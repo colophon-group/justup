@@ -65,4 +65,4 @@ A single server file runs with `node --test server/auth.test.mjs`.
 
 ## Licence
 
-The repository has no licence file, so default copyright applies.
+The code is MIT-licensed; see [LICENSE](LICENSE).
