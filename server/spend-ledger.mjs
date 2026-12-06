@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 
 const DAY = 86_400_000;
-const RETAINED_DAYS = 40;
+const RETAINED_DAYS = 40; // longer than MONTH_WINDOW_DAYS, so pruning never drops a counted row
 const SUBJECT_SCOPES = ['visitor', 'account'];
 const LIMIT_KEYS = ['monthlyNanodollars', 'dailyNanodollars', 'visitorDailyNanodollars', 'accountDailyNanodollars'];
 const amount = (v) => Number.isSafeInteger(v) && v > 0;
@@ -14,9 +14,11 @@ export class SpendError extends Error {
   constructor(code) { super(`Spend ledger: ${code}`); this.name = 'SpendError'; this.code = code; }
 }
 
-// UTC day number, and the day number of the first day of its UTC calendar month.
+// UTC day number. The monthly limit covers a rolling window of this many UTC
+// days ending today, so any provider billing cycle of 31 days or less, whatever
+// its reset day or time zone, stays within it.
 export const utcDay = (ms) => Math.floor(ms / DAY);
-export const utcMonthStartDay = (ms) => { const d = new Date(ms); return utcDay(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)); };
+export const MONTH_WINDOW_DAYS = 31;
 
 function checkedLimits(provider, limits) {
   if (!/^[a-z][a-z0-9_]{0,31}$/u.test(provider) || !limits || typeof limits !== 'object'
@@ -43,8 +45,10 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     scope TEXT, scope_key TEXT, amount_nano INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_model_spend_halts (
     provider TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;`);
-  const spent = (provider, scope, key, fromDay, toDay) => db.prepare(`SELECT coalesce(sum(settled_nano+reserved_nano),0) AS n
-    FROM justup_model_spend WHERE provider=? AND scope=? AND scope_key=? AND day>=? AND day<=?`).get(provider, scope, key, fromDay, toDay).n;
+  // No upper bound: if the clock steps back, rows dated after "today" still count.
+  const spent = (provider, scope, key, fromDay) => db.prepare(`SELECT coalesce(sum(settled_nano+reserved_nano),0) AS n
+    FROM justup_model_spend WHERE provider=? AND scope=? AND scope_key=? AND day>=?`).get(provider, scope, key, fromDay).n;
+  const monthStart = (today) => today - (MONTH_WINDOW_DAYS - 1);
   const halted = (provider) => db.prepare('SELECT reason FROM justup_model_spend_halts WHERE provider=?').get(provider) ?? null;
   function limitsFor(provider) {
     const value = configured.get(provider);
@@ -61,14 +65,14 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     db.prepare(`UPDATE justup_model_spend SET reserved_nano=reserved_nano+?,settled_nano=settled_nano+?
       WHERE provider=? AND day=? AND scope=? AND scope_key=? AND workload=?`).run(reserved, settled, provider, day, scope, key, workload);
   }
-  // Whether any app-wide room is left this UTC day and month, and no halt.
+  // Whether any app-wide room is left this UTC day and in the rolling month, and no halt.
   function status(provider) {
     const value = configured.get(provider);
     if (!value) return { available: false, reason: 'budget_unavailable' };
     if (halted(provider)) return { available: false, reason: 'budget_halted' };
     const today = utcDay(now());
-    if (spent(provider, 'app', '', utcMonthStartDay(now()), today) >= value.monthlyNanodollars
-        || spent(provider, 'app', '', today, today) >= value.dailyNanodollars) return { available: false, reason: 'budget_exhausted' };
+    if (spent(provider, 'app', '', monthStart(today)) >= value.monthlyNanodollars
+        || spent(provider, 'app', '', today) >= value.dailyNanodollars) return { available: false, reason: 'budget_exhausted' };
     return { available: true, reason: null };
   }
   // subject: {scope:'visitor'|'account', id} or null for work done for nobody in particular.
@@ -81,9 +85,9 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     return tx(db, () => {
       if (halted(provider)) throw new SpendError('budget_halted');
       const at = now(), today = utcDay(at);
-      if (spent(provider, 'app', '', utcMonthStartDay(at), today) + amountNanodollars > value.monthlyNanodollars
-          || spent(provider, 'app', '', today, today) + amountNanodollars > value.dailyNanodollars
-          || (subject && spent(provider, subject.scope, subject.id, today, today) + amountNanodollars > value[`${subject.scope}DailyNanodollars`])) {
+      if (spent(provider, 'app', '', monthStart(today)) + amountNanodollars > value.monthlyNanodollars
+          || spent(provider, 'app', '', today) + amountNanodollars > value.dailyNanodollars
+          || (subject && spent(provider, subject.scope, subject.id, today) + amountNanodollars > value[`${subject.scope}DailyNanodollars`])) {
         throw new SpendError('budget_exhausted');
       }
       add(provider, today, 'app', '', workload, 1, amountNanodollars, 0);
@@ -109,6 +113,11 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
       return { overrun };
     });
   }
+  // Stops a provider until an operator deletes the row; the first reason is kept.
+  function halt(provider, reason) {
+    if (typeof provider !== 'string' || typeof reason !== 'string' || !/^[a-z_]{1,40}$/u.test(reason)) throw new SpendError('invalid_request');
+    db.prepare('INSERT OR IGNORE INTO justup_model_spend_halts VALUES(?,?,?)').run(provider, reason, now());
+  }
   // Runs inside the caller's deletion transaction. App rows have no identity and stay.
   function deleteOwner(ownerId) {
     db.prepare(`DELETE FROM justup_model_spend WHERE scope IN ('visitor','account') AND scope_key=?`).run(ownerId);
@@ -119,5 +128,5 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     db.prepare('DELETE FROM justup_model_spend WHERE day<?').run(oldest);
     db.prepare('DELETE FROM justup_model_spend_reservations WHERE day<?').run(oldest);
   }
-  return { status, reserve, settle, deleteOwner, cleanup };
+  return { status, reserve, settle, halt, deleteOwner, cleanup };
 }

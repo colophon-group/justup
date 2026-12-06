@@ -13,6 +13,12 @@ import { createHandler,policyState } from './http.mjs';
 import { validatePolicyConfig,policyJson,policyScopes } from './policies.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { validateTrustedIngressConfig } from './ingress.mjs';
+import { createSpendLedger } from './spend-ledger.mjs';
+import { JEV_PROVIDER } from './jev.mjs';
+import { FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
+
+// Providers billed per call, whose spend the shared ledger limits.
+const PAID_PROVIDERS = [JEV_PROVIDER];
 import { createEmailVerificationApi } from './email-verification.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
 
@@ -207,7 +213,12 @@ export async function prepareRestoredDatabase({ dbPath, authFactory } = {}) {
     const result = auth.invalidateAllSessions();
     if (result && typeof result.then === 'function' || !Number.isSafeInteger(result?.sessionsDeleted) || result.sessionsDeleted < 0
         || store.db.isTransaction) throw new Error('Restored session invalidation failed.');
-    return { schemaVersion: SCHEMA_VERSION, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted: result.sessionsDeleted };
+    // The spend ledger is now as old as the backup. Paid providers stay off until an
+    // operator has compared each provider's console with the ledger and cleared the halt.
+    const ledger = createSpendLedger({ db: store.db });
+    for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database');
+    return { schemaVersion: SCHEMA_VERSION, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted: result.sessionsDeleted,
+      spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }
 }
 export function configFromEnv(env = process.env) {
@@ -230,6 +241,8 @@ export function configFromEnv(env = process.env) {
     emailVerificationEnabled:booleanEnv(env,'EMAIL_VERIFICATION_ENABLED'),
     stripeBilling:stripeBillingFromEnv(env),
     privateGenerationPath: runtimeEnv(env, 'PRIVATE_GENERATION_PATH'), backupDir: runtimeEnv(env, 'BACKUP_DIR'),
+    // Set with a runner on the fake JEV client, so scans carry the fake's version.
+    ...(booleanEnv(env, 'JEV_FAKE') ? { matching: { classifierVersion: FAKE_CLASSIFIER_VERSION } } : {}),
   }));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

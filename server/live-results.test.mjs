@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { createApplication } from './main.mjs';
 import { createIntentService } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
+import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createVisitorIdentity, createVisitorService } from './visitor.mjs';
 import { createLiveResultsService } from './live-results.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
@@ -42,7 +43,7 @@ async function setup(t, options = {}) {
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
-      matching = createMatchingService({ ...deps, ...ownership, provider: { available: () => providerAvailable,
+      matching = createMatchingService({ ...deps, ...ownership, provider: { classifierVersion: CLASSIFIER_VERSION, available: () => providerAvailable,
         classify: async ({ jobs }) => ({ decisions: jobs.map(j => ({ id: j.id, decision: classifyDecision(j) })) }) } });
       intent = createIntentService({ ...deps, ...ownership, matching });
       const visitor = createVisitorService({ ...deps, identity, intent, matching });
@@ -194,7 +195,7 @@ test('a capped reconnect preserves settled uncertainty while leaving ordinary pa
 
   const delivered = [];
   let page;
-  for (let round = 0; round < 10; round++) {
+  for (let round = 0; round < 5; round++) {
     await s.work();
     page = await s.results(page?.continuation.cursor);
     delivered.push(...page.items.map(item => item.id));

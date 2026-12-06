@@ -24,14 +24,16 @@ const MAX_CANDIDATES = 200_000;
 export const order = (a, b) => Date.parse(b.firstObserved) - Date.parse(a.firstObserved) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].includes(t.status);
 
-// provider: the JEV client ({available, classify, readiness}); the worker role
+// provider: the JEV client ({available, classify, classifierVersion, readiness}); the worker role
 // needs it, the API role never has one. ledger: the shared spend ledger, whose
 // owner rows go with the owner's other matching data.
 export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider = null, ledger = null,
   availability, readOnlyProvider = false, ownerAuthority, revisionIsCurrent, taskAdmission, readingPreferences } = {}) {
   if (!db || !feed?.eligibleJobs || !feed?.publicJob || !tasks?.enqueue || !tasks?.get || !tasks?.complete) throw new TypeError('Matching dependencies are required.');
   if (typeof readOnlyProvider !== 'boolean' || (availability != null && typeof availability !== 'function')) throw new TypeError('Invalid matching role configuration.');
-  const version = config.matching?.classifierVersion ?? CLASSIFIER_VERSION;
+  // Verdicts and scans are keyed by this version. A worker executes only scans of
+  // its provider's own version, so fake verdicts never reach a live scan.
+  const version = config.matching?.classifierVersion ?? provider?.classifierVersion ?? CLASSIFIER_VERSION;
   const batchSize = config.matching?.batchSize ?? 24, workMs = config.matching?.workMs ?? 60_000;
   // Accepted rows kept checked ahead of what the reader has fetched: one page by default.
   const lookahead = config.matching?.lookahead ?? 12;
@@ -78,7 +80,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function currentJobs(scan,viewer) { return scan.cohort==='hidden'?(viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.()??[]):feed.eligibleJobs({viewer}); }
   const scanById = (id) => db.prepare('SELECT * FROM justup_match_scans WHERE id=?').get(id);
   const rows = (id) => db.prepare('SELECT * FROM justup_match_jobs WHERE scan_id=? ORDER BY position').all(id);
-  const executionAvailable = () => !readOnlyProvider && provider?.available?.() === true && typeof provider.classify === 'function';
+  const executionAvailable = () => !readOnlyProvider && provider?.classifierVersion === version && provider.available?.() === true && typeof provider.classify === 'function';
   function available() {
     // The API has no provider key. Its trusted same-build runner heartbeat can
     // authorize enqueueing, never execution; missing/stale/failed reads close it.
@@ -286,6 +288,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (task?.kind !== 'ai_match' || typeof task.payload?.scanId !== 'string') return { status: 'failed', errorCode: 'invalid_output', output: null };
     const scan = scanById(task.payload.scanId);
     if (!scan || scan.owner_id !== task.ownerId || scan.task_id !== task.id || !taskLive(task)) return { status: 'failed', errorCode: 'revision_conflict', output: null };
+    const ownVersion = scan.classifier === version;
     let pause = null, batches = 0, evaluated = 0, cacheHits = 0, insufficient = 0;
     const started = now(), usage = { inputTokens: 0, outputTokens: 0, costNanodollars: 0, attempts: 0, ambiguousAttempts: 0 };
     const admitted=()=>{const viewer=authority(scan.owner_id,task.payload.presentationLocale);return viewer&&(!viewer.processingPolicy||viewer.processingPolicy.key===task.payload.policyKey);};
@@ -295,7 +298,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const subject = viewer?.visitor ? { scope: 'visitor', id: scan.owner_id } : { scope: 'account', id: scan.owner_id };
     while (alive() && now() - started < workMs && batches < 1 && watched(scanById(scan.id))) {
       if ((feed.generation() ?? 'unavailable') !== scan.generation || feed.coverage().stale) { pause = 'import_unavailable'; break; }
-      if (!executionAvailable()) {
+      if (!ownVersion || !executionAvailable()) {
         const reason = readOnlyProvider ? null : provider?.readiness?.().reason;
         pause = ['budget_exhausted', 'budget_halted'].includes(reason) ? reason : 'dependency_unavailable'; break;
       }

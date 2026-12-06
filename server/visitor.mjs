@@ -26,7 +26,6 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
     CREATE TABLE IF NOT EXISTS justup_recovered_drafts(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,text TEXT NOT NULL,created_at INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_recovered_drafts_owner ON justup_recovered_drafts(owner_id);
     CREATE TABLE IF NOT EXISTS justup_viewed (owner_id TEXT NOT NULL, job_id TEXT NOT NULL, first_viewed_at INTEGER NOT NULL, PRIMARY KEY(owner_id,job_id)) STRICT;`);
-  if(!db.prepare('PRAGMA table_info(justup_visitors)').all().some(c=>c.name==='matching_tasks'))db.exec('ALTER TABLE justup_visitors ADD COLUMN matching_tasks INTEGER NOT NULL DEFAULT 0');
   if(!db.prepare('PRAGMA table_info(justup_workspaces)').all().some(c=>c.name==='revision'))db.exec('ALTER TABLE justup_workspaces ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
   if(!db.prepare('PRAGMA table_info(justup_visitors)').all().some(c=>c.name==='interface_locale'))db.exec("ALTER TABLE justup_visitors ADD COLUMN interface_locale TEXT NOT NULL DEFAULT 'en'");
   const visitorRow=id=>db.prepare('SELECT * FROM justup_visitors WHERE id=? AND handed_to IS NULL AND expires_at>?').get(id,now());
@@ -79,10 +78,9 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
     if(row.submissions>=maxSubmissions || creating&&db.prepare('SELECT count(*) AS n FROM justup_searches WHERE owner_id=?').get(owner).n>=maxSearches)throw problem('task_limit',429);
   }
   function recordSubmission(owner) { if(db.prepare('UPDATE justup_visitors SET submissions=submissions+1 WHERE id=? AND handed_to IS NULL AND expires_at>? AND submissions<?').run(owner,now(),maxSubmissions).changes!==1)throw problem('task_limit',429); }
+  // AI filter spend per visitor is limited by the spend ledger's daily cap.
   function admitMatching(owner,locale) {
     if(!principal(owner,{locale}))throw problem('policy_unavailable',503);
-    if(!owner.startsWith('visitor:'))return;
-    if(db.prepare('UPDATE justup_visitors SET matching_tasks=matching_tasks+1 WHERE id=? AND handed_to IS NULL AND expires_at>? AND matching_tasks<32').run(owner,now()).changes!==1)throw problem('task_limit',429);
   }
   return {principal,fromToken,tokenRetired,open,admit,recordSubmission,admitMatching,processingAvailable,processingPolicy,refreshAvailability,issuanceEpoch,rotateIssuanceEpoch};
 }

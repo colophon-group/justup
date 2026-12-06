@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { createMatchingService, READ_WINDOW_MS } from './matching.mjs';
-import { createFakeJevClient } from './jev-fake.mjs';
-import { JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch, readJevLimits } from './jev.mjs';
+import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
+import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch, readJevLimits } from './jev.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 
 const START = Date.parse('2026-10-31T16:00:00Z');
@@ -169,7 +169,7 @@ test('only complete visible evidence checks distinguish confirmed zero from unce
 
 test('provider failure pauses and retains the condition, cursor, scan position and unresolved rows', async (t) => {
   let failing = true;
-  const provider = { available: () => true, classify: async ({ jobs }) => {
+  const provider = { classifierVersion: CLASSIFIER_VERSION, available: () => true, classify: async ({ jobs }) => {
     if (failing) throw Object.assign(new Error('safe fake outage'), { code: 'provider_unavailable' });
     return { decisions: jobs.map((j) => ({ id: j.id, decision: 'accepted' })) };
   } };
@@ -195,7 +195,7 @@ test('API heartbeat readiness queues without credentials and cannot enable provi
   t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('HTTP forbidden in API role'); });
   const s = setup(t, { count: 2 });
   const api = createMatchingService({ db: s.db, feed: s.feed, tasks: s.tasks,ownerAuthority:s.authority,revisionIsCurrent:()=>true, now: s.time,
-    readOnlyProvider: true, availability: () => ready });
+    readOnlyProvider: true, availability: () => ready, config: { matching: { classifierVersion: FAKE_CLASSIFIER_VERSION } } });
   const args = { ownerId: owner, searchId: 'api-search', revision: 1, configuration, jobs: s.jobs(), viewer };
   assert.equal(api.available(), true); assert.equal(api.readiness().executionAvailable, false);
   assert.equal(api.readiness().role, 'queue');
@@ -233,7 +233,7 @@ test('API role prohibits execution even if a provider is accidentally injected a
   const inFlight = s.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: owner }, amountNanodollars: 4200 });
   const guarded = createMatchingService({ db: s.db, feed: s.feed, tasks: s.tasks,ownerAuthority:s.authority,revisionIsCurrent:()=>true, now: s.time,
     readOnlyProvider: true, availability: () => true,
-    provider: { available: () => true, classify: async () => { executed++; return { decisions: [] }; } } });
+    provider: { classifierVersion: CLASSIFIER_VERSION, available: () => true, classify: async () => { executed++; return { decisions: [] }; } } });
   guarded.page({ ownerId: owner, searchId: 'guarded', revision: 1, configuration, jobs: s.jobs(), viewer });
   const task = s.tasks.claim(), result = await guarded.runTask(task);
   assert.equal(result.output.pause, 'dependency_unavailable'); assert.equal(executed, 0);
@@ -302,7 +302,7 @@ test('identical evidence is evaluated once within a batch and refresh timestamps
 
 test('concurrent page requests share one pending task and a canceled lease cannot commit late results', async (t) => {
   let finish;
-  const s = setup(t, { count: 2, provider: { available: () => true, classify: ({ jobs }) => new Promise((resolve) => {
+  const s = setup(t, { count: 2, provider: { classifierVersion: CLASSIFIER_VERSION, available: () => true, classify: ({ jobs }) => new Promise((resolve) => {
     finish = () => resolve({ decisions: jobs.map((j) => ({ id: j.id, decision: 'accepted' })) });
   }) } });
   const first = s.page(); s.page(); s.page({ cursor: first.continuation.cursor }); assert.equal(s.tasksMap.size, 1);
@@ -323,7 +323,7 @@ test('search/account cleanup removes private scans, cursors, cache links, decisi
 });
 
 test('malformed provider result remains pending and exposes only safe provider status', async (t) => {
-  const s = setup(t, { count: 2, provider: { available: () => true, classify: async () => ({ decisions: [{ id: 'unexpected', decision: 'accepted' }] }) } });
+  const s = setup(t, { count: 2, provider: { classifierVersion: CLASSIFIER_VERSION, available: () => true, classify: async () => ({ decisions: [{ id: 'unexpected', decision: 'accepted' }] }) } });
   const first = s.page(); await s.run(); const end = s.page({ cursor: first.continuation.cursor });
   assert.equal(end.ai.status, 'provider_unavailable'); assert.deepEqual(end.items, []);
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts').get().n, 0);
@@ -444,4 +444,22 @@ test('a visitor is held to the visitor cap', async (t) => {
   page = s.page({ ownerId: 'visitor:one', viewer: visitor, cursor: page.continuation.cursor });
   assert.equal((await s.run()).output.pause, 'budget_exhausted');
   assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='visitor' AND scope_key='visitor:one'").get().n, 1);
+});
+
+test('a fake worker never checks or answers a live scan, and the reverse', async (t) => {
+  const s = setup(t, { count: 2 });
+  assert.equal(s.provider.classifierVersion, FAKE_CLASSIFIER_VERSION);
+  const live = createMatchingService({ db: s.db, feed: s.feed, tasks: s.tasks, ownerAuthority: s.authority, revisionIsCurrent: () => true, now: s.time,
+    readOnlyProvider: true, availability: () => true, config: { matching: { classifierVersion: CLASSIFIER_VERSION } } });
+  live.page({ ownerId: owner, searchId: 'live-search', revision: 1, configuration, jobs: s.jobs(), viewer });
+  const result = await s.run();
+  assert.equal(result.output.pause, 'dependency_unavailable'); assert.equal(s.calls(), 0);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts').get().n, 0);
+  // Fake verdicts exist only under the fake version; a live read cannot reuse them.
+  const fake = s.page(); await s.run(); assert.equal(s.calls(), 1);
+  assert.equal(s.page({ cursor: fake.continuation.cursor }).items.length, 2);
+  assert.equal(live.page({ ownerId: owner, searchId: 'live-search', revision: 1, configuration, jobs: s.jobs(), viewer }).items.length, 0);
+  const misconfigured = createMatchingService({ db: s.db, feed: s.feed, tasks: s.tasks, ownerAuthority: s.authority, revisionIsCurrent: () => true, now: s.time,
+    provider: s.provider, config: { matching: { classifierVersion: CLASSIFIER_VERSION } } });
+  assert.equal(misconfigured.available(), false, 'a worker whose client has another version cannot execute');
 });

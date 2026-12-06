@@ -6,8 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { createJevClient, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
-import { createFakeJevClient } from './jev-fake.mjs';
+import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MAX_REQUEST_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
+import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { qualifyJevHeldout } from './evals/jev-qualification.mjs';
 import { assertQualificationService } from './evals/jev-qualification-cli.mjs';
@@ -35,12 +35,16 @@ const reservationFor = (jobs) => planJevBatch('Four day week', jobs).reservation
 test('limits default to 4.50 USD a month, 0.50 a day, 0.05 per visitor and 0.25 per account', () => {
   assert.deepEqual(readJevLimits({}), { monthlyNanodollars: 4_500_000_000, dailyNanodollars: 500_000_000,
     visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000 });
-  assert.equal(readJevLimits({ JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: '4999999999' }).monthlyNanodollars, 4_999_999_999);
+  assert.equal(readJevLimits({ JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: String(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS) }).monthlyNanodollars, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS);
   assert.equal(readJevLimits({ JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS: '100' }).accountDailyNanodollars, 100);
 });
 
-test('startup refuses a monthly limit of 5 USD or more, or a malformed one', () => {
-  for (const value of ['5000000000', '5000000001', '90000000000'])
+test('startup refuses a monthly limit that leaves less than the largest request below 5 USD', () => {
+  // The largest request is 28,000 bytes: (28,000 × 2 + 1,024) tokens at 42 nanodollars.
+  assert.equal(JEV_MAX_REQUEST_NANODOLLARS, 57_024 * 42);
+  assert.equal(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, 5_000_000_000 - 57_024 * 42);
+  assert(planJevBatch('Four day week', Array.from({ length: 24 }, (_, i) => job(`max-${i}`, 'x'.repeat(4000)))).reservation.inputTokens * 42 <= JEV_MAX_REQUEST_NANODOLLARS);
+  for (const value of [String(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS + 1), '4999999999', '5000000000', '90000000000'])
     assert.throws(() => readJevLimits({ JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: value }), /below 5 USD/);
   for (const value of ['', '0', '-1', '1.5', '4.5e9']) assert.throws(() => readJevLimits({ JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS: value }), /Invalid runtime/);
   const db = new DatabaseSync(':memory:');
@@ -97,7 +101,7 @@ test('a timeout, a lost connection, a bad reply or an abort settles at the full 
     invalid_response: async () => new Response('{broken', { headers: { 'Content-Type': 'application/json' } }),
     oversized: async () => new Response('x'.repeat(70_000), { headers: { 'Content-Type': 'application/json' } }),
     provider_unavailable: async () => { throw new Error('fake network interruption'); },
-    provider_rejected: async () => new Response('{}', { status: 400 }), provider_auth: async () => new Response('{}', { status: 401 }) };
+    provider_rejected: async () => new Response('{}', { status: 400 }) };
   for (const [code, fetch] of Object.entries(modes)) {
     const f = fixture(t, fetch, { timeoutMs: 5 });
     await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs }),
@@ -108,6 +112,20 @@ test('a timeout, a lost connection, a bad reply or an abort settles at the full 
   const f = fixture(t, async (_url, { signal }) => new Promise((_, reject) => { signal.addEventListener('abort', () => reject(new Error('aborted'))); controller.abort(); }));
   await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs, signal: controller.signal }), { code: 'cancelled' });
   assert.deepEqual(f.spend(), { calls: 1, reserved: 0, settled: bound });
+});
+
+test('a rejected key halts the provider instead of retrying and paying each time', async (t) => {
+  for (const status of [401, 403]) {
+    let calls = 0;
+    const f = fixture(t, async () => { calls++; return new Response('{}', { status }); }, { maxRetries: 1 });
+    await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs: [job()] }), { code: 'provider_auth', ambiguousAttempts: 1 });
+    assert.equal(calls, 1, 'no retry');
+    assert.deepEqual(f.spend(), { calls: 1, reserved: 0, settled: reservationFor([job()]) });
+    assert.equal(f.db.prepare('SELECT reason FROM justup_model_spend_halts').get().reason, 'provider_auth');
+    assert.equal(f.client.readiness().reason, 'budget_halted');
+    await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs: [job()] }), { code: 'budget_halted' });
+    assert.equal(calls, 1);
+  }
 });
 
 test('a retry is a new request with its own reservation, and respects Retry-After', async (t) => {
@@ -184,6 +202,8 @@ test('the fake client answers the real request shape through the same ledger', a
   const other = { ...job('other', 'An ordinary five day office week with a fixed schedule and no other arrangement. '.repeat(3)), evidenceHash: 'other' };
   const result = await client.classify({ subject: account, condition: 'Four day week', jobs: [job(), other] });
   assert.deepEqual(result.decisions, [{ id: 'synthetic-1', decision: 'accepted' }, { id: 'other', decision: 'rejected' }]);
+  assert.equal(client.classifierVersion, FAKE_CLASSIFIER_VERSION); assert.equal(result.classifierVersion, FAKE_CLASSIFIER_VERSION);
+  assert.notEqual(FAKE_CLASSIFIER_VERSION, CLASSIFIER_VERSION);
   assert.equal(requests.length, 1); assert.equal(requests[0].state.query, 'Four day week');
   assert(result.costNanodollars > 0 && result.costNanodollars < result.reservedNanodollars);
   assert.equal(db.prepare("SELECT settled_nano AS n FROM justup_model_spend WHERE scope='account'").get().n, result.costNanodollars);

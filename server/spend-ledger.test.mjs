@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSpendLedger, utcDay, utcMonthStartDay } from './spend-ledger.mjs';
+import { createSpendLedger, utcDay, MONTH_WINDOW_DAYS } from './spend-ledger.mjs';
 
 const USD = 1_000_000_000;
 const limits = { monthlyNanodollars: 4.5 * USD, dailyNanodollars: 0.5 * USD, visitorDailyNanodollars: 0.05 * USD, accountDailyNanodollars: 0.25 * USD };
@@ -20,10 +20,10 @@ function setup(t, { at = '2026-03-10T12:00:00Z', providerLimits = limits } = {})
   return { db, ledger, reserve, app, set: (iso) => { time = Date.parse(iso); }, advance: (ms) => { time += ms; } };
 }
 
-test('UTC day and month numbers do not depend on the local time zone', () => {
+test('UTC day numbers do not depend on the local time zone', () => {
   assert.equal(utcDay(Date.parse('2026-03-31T23:59:59.999Z')) + 1, utcDay(Date.parse('2026-04-01T00:00:00Z')));
-  assert.equal(utcMonthStartDay(Date.parse('2026-04-30T23:59:59Z')), utcDay(Date.parse('2026-04-01T00:00:00Z')));
-  assert.equal(utcMonthStartDay(Date.parse('2026-03-31T23:59:59Z')), utcDay(Date.parse('2026-03-01T00:00:00Z')));
+  assert.equal(utcDay(Date.parse('2026-04-01T00:00:00+02:00')), utcDay(Date.parse('2026-03-31T22:00:00Z')));
+  assert.equal(MONTH_WINDOW_DAYS, 31);
 });
 
 test('a reservation counts until it settles, and settles to actual usage', (t) => {
@@ -59,7 +59,7 @@ test('usage above the reservation is recorded and halts the provider until an op
   assert.equal(s.ledger.status('typesafe').available, true);
 });
 
-test('the daily limit resets at 00:00 UTC and the monthly one on the 1st, UTC', (t) => {
+test('the daily limit resets at 00:00 UTC', (t) => {
   const s = setup(t, { at: '2026-03-31T23:59:59Z' });
   s.ledger.settle(s.reserve(0.5 * USD).id, null);
   assert.deepEqual(s.ledger.status('typesafe'), { available: false, reason: 'budget_exhausted' });
@@ -67,25 +67,68 @@ test('the daily limit resets at 00:00 UTC and the monthly one on the 1st, UTC', 
   s.set('2026-04-01T00:00:00Z');
   assert.equal(s.ledger.status('typesafe').available, true);
   s.reserve(0.5 * USD);
-
-  const m = setup(t, { at: '2026-03-01T00:00:00Z' });
-  for (let day = 0; day < 9; day++) { m.ledger.settle(m.reserve(0.5 * USD).id, null); m.advance(86_400_000); }
-  assert.equal(m.app().settled, 4.5 * USD);
-  assert.deepEqual(m.ledger.status('typesafe'), { available: false, reason: 'budget_exhausted' });
-  m.set('2026-03-31T23:59:59Z');
-  assert.throws(() => m.reserve(1), { code: 'budget_exhausted' }, 'still the same UTC month');
-  m.set('2026-04-01T00:00:00Z');
-  m.reserve(0.5 * USD);
 });
 
-test('a 31-day month spent to the daily limit every day stays within the monthly limit', (t) => {
-  const s = setup(t, { at: '2026-01-01T00:00:00Z' });
-  for (let day = 0; day < 31; day++) {
-    for (;;) { try { s.ledger.settle(s.reserve(0.07 * USD).id, null); } catch (e) { assert.equal(e.code, 'budget_exhausted'); break; } }
+test('the monthly limit covers the last 31 UTC days, not the calendar month', (t) => {
+  // Nine full days at the end of March fill the month; April 1st brings no reset.
+  const m = setup(t, { at: '2026-03-23T12:00:00Z' });
+  for (let day = 0; day < 9; day++) { m.ledger.settle(m.reserve(0.5 * USD).id, null); m.advance(86_400_000); }
+  assert.equal(m.app().settled, 4.5 * USD);
+  m.set('2026-04-01T00:00:00Z');
+  assert.deepEqual(m.ledger.status('typesafe'), { available: false, reason: 'budget_exhausted' });
+  assert.throws(() => m.reserve(1), { code: 'budget_exhausted' });
+  // March 23rd is still inside the window on April 22nd (its 31st day), and drops out on April 23rd (day 32).
+  m.set('2026-04-22T23:59:59Z');
+  assert.throws(() => m.reserve(1), { code: 'budget_exhausted' }, 'spend from the last 31 days counts');
+  m.set('2026-04-23T00:00:00Z');
+  m.ledger.cleanup();
+  assert.equal(m.app().settled, 4.5 * USD, 'pruning keeps every row the window counts, and more');
+  m.reserve(0.5 * USD);
+  assert.throws(() => m.reserve(1), { code: 'budget_exhausted' }, 'only one day dropped off');
+});
+
+test('pruning at 40 days never drops a row the 31-day window counts', (t) => {
+  const s = setup(t, { at: '2026-01-01T00:00:00Z', providerLimits: { ...limits, monthlyNanodollars: 0.5 * USD } });
+  for (let day = 0; day < 40; day++) {
+    const counted = s.db.prepare("SELECT coalesce(sum(settled_nano),0) AS n FROM justup_model_spend WHERE scope='app' AND day>=?").get(utcDay(Date.parse('2026-01-01T00:00:00Z')) + day - 30).n;
+    s.ledger.cleanup();
+    assert.equal(s.db.prepare("SELECT coalesce(sum(settled_nano),0) AS n FROM justup_model_spend WHERE scope='app' AND day>=?").get(utcDay(Date.parse('2026-01-01T00:00:00Z')) + day - 30).n, counted);
+    try { s.ledger.settle(s.reserve(0.1 * USD).id, null); } catch (e) { assert.equal(e.code, 'budget_exhausted'); }
     s.advance(86_400_000);
   }
-  assert(s.app().settled <= limits.monthlyNanodollars);
-  assert(s.app().settled > limits.monthlyNanodollars - 0.07 * USD);
+});
+
+test('spend dated after today still counts when the clock steps back', (t) => {
+  const s = setup(t, { at: '2026-03-11T00:30:00Z' });
+  s.ledger.settle(s.reserve(0.5 * USD).id, null);
+  s.set('2026-03-10T23:30:00Z');
+  assert.throws(() => s.reserve(1), { code: 'budget_exhausted' });
+  const v = setup(t, { at: '2026-03-11T00:30:00Z' });
+  v.ledger.settle(v.reserve(0.05 * USD, { scope: 'visitor', id: 'visitor:one' }).id, null);
+  v.set('2026-03-10T23:30:00Z');
+  assert.throws(() => v.reserve(1, { scope: 'visitor', id: 'visitor:one' }), { code: 'budget_exhausted' });
+});
+
+test('an explicit halt keeps its first reason and blocks reservations', (t) => {
+  const s = setup(t);
+  s.ledger.halt('typesafe', 'restored_database'); s.ledger.halt('typesafe', 'provider_auth');
+  assert.equal(s.db.prepare('SELECT reason FROM justup_model_spend_halts').get().reason, 'restored_database');
+  assert.throws(() => s.reserve(1), { code: 'budget_halted' });
+  assert.throws(() => s.ledger.halt('typesafe', 'Bad reason'), { code: 'invalid_request' });
+});
+
+test('spending to the daily limit every day keeps every 31-day span within the monthly limit', (t) => {
+  const s = setup(t, { at: '2026-01-01T00:00:00Z' });
+  const perDay = [];
+  for (let day = 0; day < 90; day++) {
+    let spent = 0;
+    for (;;) { try { s.ledger.settle(s.reserve(0.07 * USD).id, null); spent += 0.07 * USD; } catch (e) { assert.equal(e.code, 'budget_exhausted'); break; } }
+    perDay.push(spent); s.advance(86_400_000);
+  }
+  for (let start = 0; start + 31 <= perDay.length; start++) {
+    assert(perDay.slice(start, start + 31).reduce((a, b) => a + b, 0) <= limits.monthlyNanodollars, `window from day ${start}`);
+  }
+  assert(perDay.slice(0, 31).reduce((a, b) => a + b, 0) > limits.monthlyNanodollars - 0.07 * USD);
 });
 
 test('visitor and account daily caps stop only their own subject', (t) => {
@@ -114,7 +157,7 @@ test('deleting an owner keeps anonymous app spend and a late settlement cannot r
   assert.deepEqual(s.app(), { reserved: 0, settled: 2100 });
 });
 
-test('rows older than 40 days are pruned; the current month is never pruned', (t) => {
+test('rows older than 40 days are pruned', (t) => {
   const s = setup(t, { at: '2026-01-01T00:00:00Z' });
   s.ledger.settle(s.reserve(1000).id, null);
   s.reserve(2000);

@@ -83,6 +83,12 @@ apply to the live client. The API process never receives the key or a client.
 Development and CI never set `TYPESAFE_API_KEY`; tests use the fake client, which
 answers the real request shape behind the ordinary client and ledger.
 
+Scans and verdicts are keyed by a classifier version, and a worker executes only
+scans of its own client's version. The fake client has its own version
+(`FAKE_CLASSIFIER_VERSION`), so its verdicts can never be served to a live scan.
+With a runner on the fake client, start the API with `JUSTUP_JEV_FAKE=true` so
+the scans it creates carry the fake's version; otherwise they stay paused.
+
 `server/spend-ledger.mjs` keeps spend in SQLite, shared by every paid provider:
 `justup_model_spend` holds one row per provider, UTC day, scope (`app`, `visitor`
 or `account`), owner and workload, with the call count, outstanding reservations
@@ -91,39 +97,54 @@ and settled spend in nanodollars. JEV uses provider `typesafe` and workload
 
 | Variable | Default | Limit |
 |---|---|---|
-| `JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS` | 4,500,000,000 (4.50 USD) | all JEV spend in the UTC calendar month |
+| `JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS` | 4,500,000,000 (4.50 USD) | all JEV spend in the rolling 31 days: today and the 30 UTC days before it |
 | `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | 500,000,000 (0.50 USD) | all JEV spend in the UTC day |
 | `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | 50,000,000 (0.05 USD) | one visitor's JEV spend in the UTC day |
 | `JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | 250,000,000 (0.25 USD) | one account's JEV spend in the UTC day |
 
-The runner refuses to start with a monthly limit of 5 USD or more, a daily limit
-above the monthly one, or a per-visitor or per-account limit above the daily one.
+The monthly window rolls because TypeSafe's reset day and time zone are unknown:
+any provider billing cycle of 31 days or less then stays within the limit. The
+runner refuses to start with a monthly limit above 5 USD minus the largest single
+request (a 28,000-byte request reserves 57,024 tokens, 2,395,008 nanodollars),
+since one request admitted just under the limit can overrun it by at most that
+before the halt stops JEV. It also refuses a daily limit above the monthly one, or
+a per-visitor or per-account limit above the daily one.
 
 Every attempt, including a retry, works like this:
 
 1. **Reserve.** The bound is twice the request's UTF-8 bytes plus 1,024 input tokens,
    at 42 nanodollars per input token (output is free). In one `BEGIN IMMEDIATE`
    transaction the ledger adds settled spend and outstanding reservations for the
-   month, the day and the owner's day. If the reservation would pass any limit,
+   rolling 31 days, the day and the owner's day. Rows dated after today still
+   count, so a clock stepping back cannot reopen spend. If the reservation would pass any limit,
    or a halt is recorded, the attempt fails with `budget_exhausted` or
    `budget_halted` before any network access. Two runners or connections cannot
    both pass the check on stale totals.
 2. **Settle.** A valid reply settles at its reported `input_tokens`, releasing the
    rest. A timeout, lost connection, error status, abort or invalid reply settles
    at the full reservation, because the provider may have billed it.
-3. **Halt.** Reported usage above the reservation is settled as reported and
-   records a durable halt in `justup_model_spend_halts`. JEV then stays unavailable
-   until an operator has checked the provider account and deleted that row:
+3. **Halt.** Some events record a durable halt in `justup_model_spend_halts`, with
+   the first reason kept:
+   - `usage_overrun`: reported usage above the reservation, which is settled as
+     reported;
+   - `provider_auth`: a 401 or 403 reply, so a rejected key is not retried and paid
+     for again;
+   - `restored_database`: restore preparation (below).
+
+   JEV then stays unavailable until an operator has compared the provider console
+   with the ledger and deleted that row:
    `DELETE FROM justup_model_spend_halts WHERE provider='typesafe'`.
 
 Visitor and account rows are deleted with the owner; app rows have no identity
 and stay, so deleting an account does not return spend. Rows older than 40 days
-are pruned. A reservation left by a crash stays outstanding until pruned, which
-only ever overstates spend. Restoring an older database rolls the ledger back to
-that backup's spend, so check the provider's usage before reopening JEV after a
-restore.
+are pruned, which never drops a row the 31-day window counts. A reservation left
+by a crash stays outstanding until pruned, which only ever overstates spend.
+Restoring an older database rolls the ledger back to that backup's spend, so
+`node server/main.mjs --prepare-restored-db` records a `restored_database` halt
+for every paid provider; clear it only after comparing the provider's usage with
+the ledger.
 
-When the month or day is spent, or a halt is recorded, the runner's heartbeat
+When the rolling month or the day is spent, or a halt is recorded, the runner's heartbeat
 reports `aiMatching:false` and scans pause with `ai.status:"dependency_unavailable"`.
 When one owner's cap is spent, that owner's scan pauses with
 `ai.status:"budget_exhausted"` and retries after a minute. Both show the browser's
@@ -219,8 +240,9 @@ The focused suite uses fixed clocks, SQLite and the fake JEV client or fake
 network responses. It proves primary candidate narrowing, uncertainty, provider
 outages, strict reply parsing, reservation before the request, settlement to
 actual usage and at the full reservation, retries, usage-overrun halts, the
-monthly, daily, visitor and account limits at UTC boundaries, the startup refusal
-at 5 USD, chronological blocking, look-ahead and the watch rule, one request per
+rolling 31-day, daily, visitor and account limits at UTC boundaries, a clock
+stepping back, the startup refusal one request below 5 USD, the restore and
+rejected-key halts, fake and live verdicts kept apart, chronological blocking, look-ahead and the watch rule, one request per
 task, stale/expired/access-bound cursors, verdicts shared across owners,
 evidence/version invalidation, cancellation and private deletion. Concurrent
 reservations from separate SQLite connections never pass a limit. API-role tests

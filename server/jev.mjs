@@ -13,6 +13,11 @@ export const JEV_ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
 export const JEV_INPUT_NANODOLLARS_PER_TOKEN = 42;
 // TypeSafe's free monthly top-up. Spend at or past it would be paid.
 const TOP_UP_NANODOLLARS = 5_000_000_000;
+const MAX_REQUEST_BYTES = 28_000;
+// The largest reservation one request can make. A request admitted just under
+// the monthly limit can overrun it by at most this before the halt stops JEV.
+export const JEV_MAX_REQUEST_NANODOLLARS = (MAX_REQUEST_BYTES * 2 + 1024) * JEV_INPUT_NANODOLLARS_PER_TOKEN;
+export const JEV_MAX_MONTHLY_LIMIT_NANODOLLARS = TOP_UP_NANODOLLARS - JEV_MAX_REQUEST_NANODOLLARS;
 const DEFAULT_LIMITS = { monthlyNanodollars: 4_500_000_000, dailyNanodollars: 500_000_000,
   visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000 };
 const CHOICES = ['accepted', 'rejected', 'insufficient_evidence'];
@@ -41,7 +46,7 @@ export class JevError extends Error {
 }
 
 // Runner startup reads the limits from JUSTUP_JEV_* variables (nanodollars).
-// A monthly limit at or above the free top-up stops startup.
+// A monthly limit that leaves less than one request below the free top-up stops startup.
 export function readJevLimits(env = process.env) {
   const limits = {
     monthlyNanodollars: integerEnv(env, 'JEV_MONTHLY_LIMIT_NANODOLLARS') ?? DEFAULT_LIMITS.monthlyNanodollars,
@@ -49,7 +54,7 @@ export function readJevLimits(env = process.env) {
     visitorDailyNanodollars: integerEnv(env, 'JEV_VISITOR_DAILY_LIMIT_NANODOLLARS') ?? DEFAULT_LIMITS.visitorDailyNanodollars,
     accountDailyNanodollars: integerEnv(env, 'JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS') ?? DEFAULT_LIMITS.accountDailyNanodollars,
   };
-  if (limits.monthlyNanodollars >= TOP_UP_NANODOLLARS) throw new Error('The JEV monthly limit must stay below 5 USD.');
+  if (limits.monthlyNanodollars > JEV_MAX_MONTHLY_LIMIT_NANODOLLARS) throw new Error('The JEV monthly limit must stay one request below 5 USD.');
   return limits;
 }
 
@@ -89,11 +94,11 @@ function question(job) {
 
 // UTF-8 bytes times two plus framing is deliberately more conservative than an
 // ordinary token estimate. It is a reservation, not measured tokenizer output.
-export function planJevBatch(condition, jobs, { maxCandidates = 24, maxRequestBytes = 28_000,
+export function planJevBatch(condition, jobs, { maxCandidates = 24, maxRequestBytes = MAX_REQUEST_BYTES,
   maxQuestionBytes = 14_000, maxInputTokens = 60_000 } = {}) {
   const state = sharedState(canonicalCondition(condition));
   if (!Array.isArray(jobs) || !Number.isInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > 24
-      || !Number.isInteger(maxRequestBytes) || maxRequestBytes < 1024 || maxRequestBytes > 28_000
+      || !Number.isInteger(maxRequestBytes) || maxRequestBytes < 1024 || maxRequestBytes > MAX_REQUEST_BYTES
       || !Number.isInteger(maxQuestionBytes) || maxQuestionBytes < 1024 || maxQuestionBytes > 14_000
       || !Number.isInteger(maxInputTokens) || maxInputTokens < 1 || maxInputTokens > 60_000) throw new JevError('invalid_request');
   const selected = [], skipped = [], seen = new Set(), questions = Object.create(null);
@@ -148,10 +153,13 @@ const defaultSleep = (ms, signal) => new Promise((resolve, reject) => {
   if (signal?.aborted) abort();
 });
 
+// classifierVersion identifies whose verdicts these are; only the fake client
+// passes its own, so its verdicts never match a live scan.
 export function createJevClient({ ledger, apiKey, fetch: fetchImpl = globalThis.fetch, now = Date.now, sleep = defaultSleep,
-  timeoutMs = 15_000, maxRetries = 1 } = {}) {
+  timeoutMs = 15_000, maxRetries = 1, classifierVersion = CLASSIFIER_VERSION } = {}) {
   if (typeof ledger?.reserve !== 'function' || typeof ledger.settle !== 'function' || typeof ledger.status !== 'function'
-      || typeof fetchImpl !== 'function' || typeof apiKey !== 'string' || apiKey.length < 8 || /\s/u.test(apiKey)) {
+      || typeof ledger.halt !== 'function' || typeof fetchImpl !== 'function' || typeof apiKey !== 'string' || apiKey.length < 8 || /\s/u.test(apiKey)
+      || typeof classifierVersion !== 'string' || !classifierVersion || classifierVersion.length > 200) {
     throw new TypeError('A spend ledger, an API key and fetch are required.');
   }
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 20_000
@@ -205,6 +213,8 @@ export function createJevClient({ ledger, apiKey, fetch: fetchImpl = globalThis.
               if (Number.isFinite(delay)) backoffMs = Math.max(backoffMs, delay);
             }
             await response.body?.cancel().catch(() => {});
+            // A rejected key stays rejected: halt instead of retrying and paying each time.
+            if ([401, 403].includes(response.status)) ledger.halt(JEV_PROVIDER, 'provider_auth');
             throw new JevError([401, 403].includes(response.status) ? 'provider_auth'
               : RETRYABLE.has(response.status) && backoffMs <= 5000 ? 'provider_unavailable' : 'provider_rejected');
           }
@@ -219,7 +229,7 @@ export function createJevClient({ ledger, apiKey, fetch: fetchImpl = globalThis.
         const result = await Promise.race([request, boundary]);
         const costNanodollars = result.usage.inputTokens * JEV_INPUT_NANODOLLARS_PER_TOKEN;
         settle(costNanodollars);
-        return { ...result, model: JEV_MODEL, classifierVersion: CLASSIFIER_VERSION, attempts, ambiguousAttempts,
+        return { ...result, model: JEV_MODEL, classifierVersion, attempts, ambiguousAttempts,
           latencyMs: Math.max(0, now() - started), requestBytes: plan.requestBytes,
           reservedInputTokens: plan.reservation.inputTokens, reservedNanodollars, costNanodollars };
       } catch (error) {
@@ -231,6 +241,6 @@ export function createJevClient({ ledger, apiKey, fetch: fetchImpl = globalThis.
       await sleep(backoffMs, signal);
     }
   }
-  return { available: () => status().available, classify,
-    readiness: () => ({ ...status(), model: JEV_MODEL, classifierVersion: CLASSIFIER_VERSION }) };
+  return { available: () => status().available, classify, classifierVersion,
+    readiness: () => ({ ...status(), model: JEV_MODEL, classifierVersion }) };
 }

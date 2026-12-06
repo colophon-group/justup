@@ -1,6 +1,9 @@
 // Development and CI stand-in for the JEV provider. It answers the real
 // request shape behind the ordinary client and spend ledger, with no network.
-import { createJevClient, JEV_MODEL } from './jev.mjs';
+import { createJevClient, JEV_MODEL, PROMPT_VERSION } from './jev.mjs';
+
+// Fake verdicts are keyed apart from live ones and can never be served to a live scan.
+export const FAKE_CLASSIFIER_VERSION = `fake-jev/${PROMPT_VERSION}`;
 
 const answer = (choice) => ({ type: 'choice', choice, confidence: 0.99, probabilities: {
   accepted: choice === 'accepted' ? 0.98 : 0.01, rejected: choice === 'rejected' ? 0.98 : 0.01,
@@ -31,5 +34,5 @@ export function fakeJevFetch({ decide = keywordDecision, onRequest = () => {} } 
 
 export function createFakeJevClient({ ledger, decide, onRequest, now } = {}) {
   return createJevClient({ ledger, apiKey: 'fake-jev-development-key', fetch: fakeJevFetch({ decide, onRequest }), now,
-    sleep: async () => {} });
+    sleep: async () => {}, classifierVersion: FAKE_CLASSIFIER_VERSION });
 }
