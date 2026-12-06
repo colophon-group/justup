@@ -18,7 +18,6 @@ test('public company reports and catalogue work without JavaScript', async ({ br
   await page.getByRole('link', { name: 'Test Library', exact: true }).click();
   await expect(page).toHaveURL(/\/companies\/library$/); await expect(page.getByRole('heading', { name: 'Test Library', exact: true })).toBeVisible();
   await expect(favicon).toHaveAttribute('href', faviconPath);
-  await expect(page.locator('#company-page a[href="https://careers.example.com/library"]')).toHaveCount(1);
   await expect(page.locator('#company-page a[href="https://employer.test/careers"]')).toHaveCount(0);
   await page.goto(`${origin}/companies/missing`); await expect(page.getByRole('heading', { name: 'Page not found.' })).toBeVisible();
   await context.close();

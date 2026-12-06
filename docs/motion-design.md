@@ -1,6 +1,6 @@
 ---
 summary: Result reveal, reading-position and reduced-motion rules for Justup.
-read_when: Changing result arrivals, scrolling, reduced motion or the news ribbon.
+read_when: Changing result arrivals, scrolling or reduced motion.
 ---
 
 # Justup motion language
@@ -34,7 +34,7 @@ The entrance ends; the marker remains. Do not remove New merely because the anim
 
 Reserve a small indicator slot for the eye and New label so changing their visibility does not reflow company names or headings. Muting must preserve readable contrast; do not lower the opacity of the entire row. Company-mark opacity can soften while text uses an explicit muted color.
 
-Motion is local and functional. Use no springs, bounce, confetti, full-page fades, flashing rows, or repeated entrance effects on already shown positions. Fresh live arrivals are one update; any visible entrances share a short time window. Infinite scrolling uses its own deliberately paced, job-by-job reveal, described below. Keep the live-dot pulse subtle. The weekly company-news ribbon (Hiring Wire) is the additional continuous motion: a fixed-height text tape moving at roughly 27 px/s, carrying selected week-over-week changes in listed jobs. A functional looking indicator runs only while matching work is active.
+Motion is local and functional. Use no springs, bounce, confetti, full-page fades, flashing rows, or repeated entrance effects on already shown positions. Fresh live arrivals are one update; any visible entrances share a short time window. Infinite scrolling uses its own deliberately paced, job-by-job reveal, described below. Keep the live-dot pulse subtle. A functional looking indicator runs only while matching work is active.
 
 ## Infinite scroll: the reveal is the pacing mechanism
 
@@ -108,7 +108,3 @@ The globe responds directly to wheel, drag and keyboard input, without a reveal 
 Country fills track the same view as the coastlines. The accessible country list remains readable as the globe rotates. Missing country evidence leaves the globe neutral. See [company reports](company-hiring-reports.md#read-the-globe).
 
 The first-search screen has no result reveal or live insertion until submission. Deleting the last search invalidates queued or pending results before showing that screen; a late response must not repopulate it. Decorative typing examples never become the input value or start a search. Focus stops them; leaving an empty field resumes them.
-
-## Hiring Wire
-
-Keep a fixed-height strip under the masthead, with continuously moving company links, short headlines, percentages and small trend charts. Each change compares the current seven days with the previous seven days, with no visible title, comparison label or contextual panel. A visual duplicate enables seamless looping; it is hidden from assistive technology and excluded from keyboard order. Use no pause controls. Keep motion running through pointer hover and clicks. Hold it while a dialog is open or the document is hidden. Keyboard navigation switches to a static, horizontally scrollable view so every focused link stays visible. Reduced motion freezes the tape and permits manual horizontal scrolling, without losing any stories. Avoid aria-live announcements of the repeating text.

@@ -12,7 +12,7 @@ creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 A new empty database initializes epoch 2. Startup rejects a populated database with any other epoch, or one
 that lacks `justup_imports`, `justup_jobs` or `job_source_identities`. There is no migration between epochs.
 
-Import snapshots, accepted search configurations, runner heartbeat messages, source-coverage snapshots, model
+Import snapshots, accepted search configurations, runner heartbeat messages, model
 catalogues and the external JEV approval ledger have independent format versions. Their `schemaVersion:1`
 values are unrelated to the database epoch.
 

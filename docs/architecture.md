@@ -20,7 +20,7 @@ read_when: You need a first picture of the code before changing a feature.
 
 | Path | Holds |
 | --- | --- |
-| `web/src/` | Browser app: `app/` layout and routes, `api/` validated client and SSE, `features/` (search, account, companies, news), `i18n/`, `public/` server rendering and Worker entry, `shared/`, `styles/`. See [web](../web/README.md). |
+| `web/src/` | Browser app: `app/` layout and routes, `api/` validated client and SSE, `features/` (search, account, companies), `i18n/`, `public/` server rendering and Worker entry, `shared/`, `styles/`. See [web](../web/README.md). |
 | `web/policies/` | Privacy and Usage notice content and their static generator. |
 | `server/` | API, runner, model broker and domain modules, each with an adjacent `*.test.mjs`. Entry `main.mjs`, feature composition `composition.mjs`. See [server](../server/README.md). |
 | `server/evals/` | Model evaluation cases and scoring ([evals](../server/evals/README.md)). |

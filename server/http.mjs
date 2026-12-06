@@ -121,7 +121,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     if (++bucket.count > ceiling) throw Object.assign(problem('rate_limit', 429), { retryAfter: Math.max(1, Math.ceil((bucket.until - at) / 1000)) });
   }
   function capabilities(locale) {
-    const result = { search: false, aiMatching: false, companyRequests: false, hiringWire: false };
+    const result = { search: false, aiMatching: false, companyRequests: false };
     for (const service of services) Object.assign(result, typeof service.capabilities === 'function' ? service.capabilities() : service.capabilities);
     return { follows:false,preferences:false,viewed:false,hiddenMatchCounts:false,visitorSearch:false,...result, ...DISABLED,
       search:authentication(locale).loginEnabled&&result.search===true,aiMatching:authentication(locale).loginEnabled&&result.aiMatching===true,companyRequests:authentication(locale).loginEnabled&&result.companyRequests===true,

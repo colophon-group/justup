@@ -21,7 +21,7 @@ The defaults are 32 requests and 128 keys per account, with no turnaround guaran
 
 ## Apply current source evidence
 
-The crawler exports a monitoring receipt per approved board and scope revision. The weekly coverage artifact remains the input for historical reports.
+The crawler exports a monitoring receipt per approved board and scope revision.
 
 Run `setup.mjs monitoring-requests --company COMPANY_ID` under the existing application database identity. It returns the current setup revision and up to 50 request IDs and exact scopes for that company. Use `--after-request` with `nextRequest` to continue. Review which complete set of boards satisfies each selected request. An unspecified scope is represented by JSON null and needs the same scope review.
 

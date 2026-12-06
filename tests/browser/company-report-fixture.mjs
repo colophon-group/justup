@@ -1,6 +1,6 @@
 // Public report protocol fixture shared by local HTML and browser contracts, never product assets.
 export function companyReportSample(companyId) {
-  return { companyId, asOf: '2026-11-01T12:00:00.000Z', sourceChecks: { state: 'unavailable', items: [] },
+  return { companyId, asOf: '2026-11-01T12:00:00.000Z',
     provenance: { source: 'jobseek_public', importVerifiedAt: '2026-11-01T12:00:00.000Z', importGeneration: 'synthetic-report-generation',
       sampleObservedFrom: '2026-11-01T11:00:00.000Z', sampleObservedThrough: '2026-11-01T12:00:00.000Z' },
     scope: { kind: 'eligible_public_listing_sample', firstObservedFrom: '2026-10-18T12:00:00.000Z', firstObservedThrough: '2026-10-30T12:00:00.000Z', completeCompanyCoverage: false },
