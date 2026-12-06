@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, truncateSync, statSync, mkdirSync, readFileSync, readdirSync, existsSync, chmodSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, statSync, mkdirSync, readFileSync, readdirSync, existsSync, chmodSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { openStore } from './store.mjs';
 import { tmpdir } from 'node:os';
-import { createApplication, createDeletionBarrier, prepareRestoredDatabase, readImportFile, configFromEnv } from './main.mjs';
+import { createApplication, createDeletionBarrier, prepareRestoredDatabase, configFromEnv } from './main.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 
 test('feature deletion and tasks compose synchronously inside the auth transaction', async (t) => {
@@ -26,14 +26,11 @@ test('feature deletion and tasks compose synchronously inside the auth transacti
   assert.equal(application.tasks.get('a', task.id), null);
   assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM feature_private').get().n, 0);
 });
-test('persistent application files are private, imports are bounded and env flags are explicit', async (t) => {
+test('persistent application files are private and env flags are explicit', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-application-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'private', 'application.sqlite');
   const application = await createApplication({ config: { dbPath: path, allowedOrigin: 'https://preview.example' }, authFactory: () => ({}) });
   assert.equal(statSync(path).mode & 0o777, 0o600); await application.close();
-  const input = join(dir, 'snapshot.json'); writeFileSync(input, '{}'); assert.deepEqual(readImportFile(input), {});
-  writeFileSync(input, '{sensitive source text'); assert.throws(() => readImportFile(input), { message: 'Invalid job import file.' });
-  truncateSync(input, 64 * 1024 * 1024 + 1); assert.throws(() => readImportFile(input), /64 MiB/);
   assert.throws(() => configFromEnv({ JUSTUP_POLICIES_REVIEWED: 'yes' }), /Invalid runtime configuration/);
   const env = configFromEnv({ JUSTUP_POLICIES_REVIEWED: 'false', JUSTUP_ALLOW_LOCAL_HTTP: 'true' });
   assert.equal(env.policiesReviewed, false); assert.equal(env.allowInsecureLocalhost, true);

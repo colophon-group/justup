@@ -2,7 +2,7 @@
 // and build configuration; import createApplication to add reviewed feature services.
 import { createServer } from 'node:http';
 import { mkdirSync, chmodSync, fchmodSync, fchownSync, readFileSync, readSync, statSync, lstatSync, readdirSync, openSync, closeSync, writeFileSync, fsyncSync, renameSync, unlinkSync, accessSync, fstatSync, realpathSync, constants } from 'node:fs';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { dirname, resolve, isAbsolute, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openStore, transaction } from './store.mjs';
@@ -126,7 +126,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   if (path !== ':memory:' && !config.sharedState) mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
   const store = openStore(path, { sharedState: config.sharedState === true });
   try {
-    const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, verificationTtlMs: config.verificationTtlMs });
+    const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, sweepTtlMs: config.sweepTtlMs, sourceTtlMs: config.sourceTtlMs });
     const tasks = createTasks({ db: store.db, now });
     const deletion = createDeletionBarrier({ generationPath: config.privateGenerationPath, backupDir: config.backupDir,
       dbPath: path, db: store.db, sharedState: config.sharedState === true });
@@ -210,41 +210,6 @@ export async function prepareRestoredDatabase({ dbPath, authFactory } = {}) {
     return { schemaVersion: SCHEMA_VERSION, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted: result.sessionsDeleted };
   } finally { store.close(); }
 }
-function parseImportBytes(bytes) {
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
-  catch { throw new Error('Invalid job import file.'); }
-}
-function readImportBytes(path) {
-  const limit = 64 * 1024 * 1024;
-  if (statSync(path).size > limit) throw new Error('Job import exceeds the 64 MiB limit.');
-  const bytes = readFileSync(path);
-  if (bytes.length > limit) throw new Error('Job import exceeds the 64 MiB limit.');
-  return bytes;
-}
-export function readImportFile(path) { return parseImportBytes(readImportBytes(path)); }
-
-function readPostingOriginReview(path, bytes, approval) {
-  // The protected controller supplies only an already-open, bounded review
-  // file through standard input and carries its approved digest separately.
-  const fd = path === null ? 0 : openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const info = fstatSync(fd), limit = 5 * 1024 * 1024;
-    if (!info.isFile() || info.nlink !== 1 || (path !== null && info.uid !== process.geteuid()) || (info.mode & 0o777) !== 0o600
-        || info.size < 1 || info.size > limit) throw new Error('Use a private posting origin review file.');
-    const buffer = Buffer.alloc(info.size + 1);
-    const raw = buffer.subarray(0, readSync(fd, buffer));
-    if (raw.length !== info.size) throw new Error('Posting origin review changed during the read.');
-    const reviewSha256 = createHash('sha256').update(raw).digest('hex');
-    if (approval && reviewSha256 !== approval.reviewSha256) throw new Error('Posting origin review differs from its approval.');
-    const snapshotSha256 = createHash('sha256').update(bytes).digest('hex');
-    if (approval && snapshotSha256 !== approval.snapshotSha256) throw new Error('Job import differs from its approval.');
-    const review = parseImportBytes(raw);
-    if (review?.snapshotSha256 !== snapshotSha256) {
-      throw new Error('Posting origin review refers to a different import file.');
-    }
-    return { originReview: review, reviewSha256 };
-  } finally { if (path !== null) closeSync(fd); }
-}
 export function configFromEnv(env = process.env) {
   return validatePolicyConfig(validateTrustedIngressConfig({
     servicesEnabled: booleanEnv(env, 'SERVICES_ENABLED'), runnerStatusPath: runtimeEnv(env, 'RUNNER_STATUS_PATH'),
@@ -259,6 +224,7 @@ export function configFromEnv(env = process.env) {
     policyLocales: policyJson(runtimeEnv(env,'POLICY_LOCALES')), policyFallbacks: policyJson(runtimeEnv(env,'POLICY_FALLBACKS')),
     policyAssetProof: policyJson(runtimeEnv(env,'POLICY_ASSET_PROOF')),
     sourceCommit: runtimeEnv(env, 'SOURCE_COMMIT'), buildIdentity: runtimeEnv(env, 'BUILD_ID'),
+    sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'), trustedIngressRequired: booleanEnv(env, 'TRUSTED_INGRESS_REQUIRED'),
     emailVerificationEnabled:booleanEnv(env,'EMAIL_VERIFICATION_ENABLED'),
@@ -275,20 +241,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     const restored = resolve(args[1]);
     if (restored === resolve(config.dbPath) || !lstatSync(restored).isFile() || lstatSync(restored).isSymbolicLink()) throw new Error('Use a separate restored application database file.');
     console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored })));
-  } else if (args[0] === '--import' && (args.length === 2 || args.length === 4 && args[2] === '--origin-review'
-      || args.length === 5 && args[2] === '--origin-review-stdin')) {
-    const bytes = readImportBytes(args[1]), snapshot = parseImportBytes(bytes);
-    let review;
-    if (args[2] === '--origin-review') review = readPostingOriginReview(args[3], bytes);
-    if (args[2] === '--origin-review-stdin') review = readPostingOriginReview(null, bytes, { reviewSha256: args[3], snapshotSha256: args[4] });
-    const store = openStore(config.dbPath, { sharedState: config.sharedState });
-    try { console.log(JSON.stringify(store.importSnapshot(snapshot, review))); }
-    finally { store.close(); }
   } else if (args.length === 0) {
     const application = await createConfiguredApplication({ config, logger: (event) => console.log(JSON.stringify(event)) });
     const port = Number(runtimeEnv(process.env, 'PORT') ?? 8787);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid application port.');
     application.server.listen(port, '127.0.0.1');
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { application.close().then(() => process.exit(0)); });
-  } else throw new Error('Usage: node server/main.mjs [--import /private/snapshot.json [--origin-review /private/review.json] | --prepare-restored-db /private/restored.sqlite]');
+  } else throw new Error('Usage: node server/main.mjs [--prepare-restored-db /private/restored.sqlite]');
 }

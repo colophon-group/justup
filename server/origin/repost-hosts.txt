@@ -1,0 +1,37 @@
+# Job marketplace and social-media hosts. A posting whose source_url is on one of these hosts, or on a
+# subdomain of one, is a copy of the employer's vacancy rather than the employer's own posting, and is
+# rejected as `repost`. One lowercase host per line; lines starting with # are comments.
+104.com.tw
+51job.com
+computrabajo.com
+hellowork.com
+hh.ru
+impactpool.org
+indeed.com
+infojobs.com.br
+infojobs.net
+jobs.ch
+jobs.cz
+jobsdb.com
+jobstreet.com
+jobteaser.com
+jobthai.com
+jobup.ch
+journaldespalaces.com
+karriere.at
+liepin.com
+linkedin.com
+mynavi.jp
+practicematch.com
+pracuj.pl
+profesia.sk
+seek.co.nz
+seek.com.au
+topjobs.sk
+universia.net
+vagas.com.br
+veryeast.cn
+welcometothejungle.com
+ycombinator.com
+yousty.ch
+zhaopin.com

@@ -86,6 +86,23 @@ test('zero-yield work resumes until the scan ends, then drains its accepted buff
   assert.equal(next.items.length, 5); assert.equal(next.continuation.state, 'exhausted');
 });
 
+test('a scan over more than 1,000 primary matches adds candidates in windows and checks every one in order', async (t) => {
+  const s = setup(t, { count: 1203, matching: { batchSize: 12, maxBatchesPerTask: 4 },
+    decisions: (j) => ['synthetic-0005', 'synthetic-1100'].includes(j.id) ? 'accepted' : 'rejected' });
+  const stored = () => s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs').get().n;
+  let result = s.page({ limit: 50 }); const items = [...result.items];
+  assert.equal(stored(), 1000, 'the first window only');
+  for (let guard = 0; result.continuation.state !== 'exhausted' && guard < 400; guard++) {
+    if ([...s.tasksMap.values()].some((x) => x.status === 'pending')) await s.run();
+    result = s.page({ limit: 50, cursor: result.continuation.cursor }); items.push(...result.items);
+  }
+  assert.equal(result.continuation.state, 'exhausted');
+  assert.equal(stored(), 1203);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE decision IS NULL').get().n, 0);
+  assert.deepEqual(items.map((j) => j.id), ['synthetic-0005', 'synthetic-1100']);
+  assert.equal(result.ai.status, 'complete');
+});
+
 test('weak, missing, oversized and truncated evidence cannot be confidently accepted', async (t) => {
   const s = setup(t, { count: 0 });
   s.setJobs([makeJob(0, { evidence: { aiEligible: true, truncated: true } }), makeJob(1, { bodyText: null }),

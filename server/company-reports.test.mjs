@@ -1,8 +1,7 @@
-// Public report contracts: real SQLite/import/publication with synthetic source
+// Public report contracts: real SQLite/ingest/publication with synthetic source
 // facts and a fake editorial transport; no external requests or native inference.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { openStore, DAY_MS } from './store.mjs';
 import { createFeed } from './feed.mjs';
@@ -13,11 +12,13 @@ import { createHiringWireEditorial } from './hiring-wire-editorial.mjs';
 import { createCompanyReports } from './company-reports.mjs';
 import { createHandler } from './http.mjs';
 import { digest } from './hiring-wire-facts.mjs';
+import { runIngest, createSourceClient } from './ingest.mjs';
+import { createFakeSource, sourceDocument, FAKE_SOURCE } from './fixtures/job-source.mjs';
 
 const AT = Date.parse('2026-11-01T12:00:00.000Z'), END = '2026-10-26T00:00:00.000Z', iso = at => new Date(at).toISOString();
 function job(id, age = 3, fields = {}) {
   return { id, companyId: 'company-1', companyName: 'Example', companySlug: 'example', title: 'Engineer',
-    sourceUrl: `https://employer.example/jobs/${id}`, firstObserved: iso(AT - age * DAY_MS), lastObserved: null,
+    sourceUrl: `https://employer.example/jobs/${id}`, firstObserved: iso(AT - age * DAY_MS), lastObserved: iso(AT),
     active: true, reserved: false, hasContent: true, locales: [], locations: [], employmentTypes: [], seniority: null,
     salary: null, bodyText: null, evidence: { source: 'jobseek_public', metadataFetchedAt: iso(AT), bodyFetchedAt: null,
       bodyUrl: null, bodySha256: null, textSha256: null, normalizationVersion: 1, bodyBytes: 0, truncated: false }, ...fields };
@@ -39,7 +40,7 @@ function snapshotV2() {
 function fixture(t, jobs = [job('visible')]) {
   const store = openStore(); t.after(() => store.close()); let at = AT;
   const now = () => at, feed = createFeed({ db: store.db, now, cursorSecret: 'x'.repeat(32) });
-  const load = (rows, extra = {}) => store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), jobs: rows, observations: [], unknownIds: [], ...extra });
+  const load = (rows, extra = {}) => store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), jobs: rows, observations: [], ...extra });
   load(jobs);
   return { store, db: store.db, feed, load, now, setNow: value => { at = value; }, reports: createCompanyReports({ db: store.db, feed, now }) };
 }
@@ -117,7 +118,9 @@ test('hiring footprint counts direct country IDs only in eligible public company
   assert.equal(before.scope.completeCompanyCoverage, false);
 
   f.setNow(AT + 1);
-  f.load([], { observations: ['multiple', 'swiss'].map(id => ({ id, active: false, observedAt: iso(AT + 1), reserved: false })) });
+  const remaining = ['unmapped', 'recent', 'other-company'].map(id => JSON.parse(f.db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get(id).data_json))
+    .map(row => ({ ...row, active: true, reserved: false, hasContent: true, bodyText: null, evidence: { ...row.evidence, metadataFetchedAt: iso(AT + 1) } }));
+  f.load(remaining, { observations: ['multiple', 'swiss'].map(id => ({ id, active: false, observedAt: iso(AT + 1), reserved: false })) });
   assert.deepEqual(f.reports.report('company-1').hiringFootprint, {
     state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 1,
     knownSampleSize: 0, unknownSampleSize: 1, countries: [],
@@ -305,16 +308,13 @@ test('source hash, publication order, pending state and future observations fail
   });
 });
 
-test('actual offline importer preserves source reports separately from a request sharing its official host', async t => {
+test('the scheduled ingest preserves source reports separately from a request sharing its official host', async t => {
   const f = fixture(t, []), id = f.feed.publishCompany({ name: 'Example', domain: 'employer.example', websiteUrl: 'https://employer.example/', evidenceUrls: ['https://employer.example/about'] });
   const reading = createReadingPreferencesService({ db: f.db, feed: f.feed, now: f.now, ownerAuthority: owner => ({ account: { id: owner }, access: { fullAccess: true } }) });
   reading.followAcceptedCompany('synthetic-owner', id);
-  const process = spawnSync('python3', ['-c', `import importlib.util,json
-spec=importlib.util.spec_from_file_location('fixture','scripts/test_import_jobs.py')
-module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-source=module.FakeSource([module.posting()],companies=[{'id':'company-1','website':'https://employer.example/'}])
-print(json.dumps(module.IMPORT.import_snapshot(source,'2026-11-01T12:00:00.000Z',max_jobs=1,now=module.NOW+module.timedelta(hours=20))))`], { encoding: 'utf8', maxBuffer: 65_536 });
-  assert.equal(process.status, 0); f.store.importSnapshot(JSON.parse(process.stdout));
+  const source = createFakeSource({ jobs: [sourceDocument('posting-1', AT - 3 * DAY_MS, { last_seen_at: AT / 1000 })],
+    companies: [{ id: 'company-1', name: 'Example', slug: 'example', website: 'https://employer.example/' }] });
+  await runIngest({ store: f.store, now: f.now, client: createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, now: f.now, sleep: async () => {} }) });
   assert.equal(f.feed.company('company-1').id, 'company-1'); assert.equal(f.feed.companies().items.length, 2);
   assert.equal(reading.follows('synthetic-owner').items[0].companyId, id);
   assert.equal(f.db.prepare('SELECT company_id FROM job_source_identities').get().company_id, 'company-1');

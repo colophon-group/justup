@@ -10,7 +10,7 @@ export interface Coverage {
   description?: string;
   verifiedAt?: string | null;
   stale?: boolean;
-  postingOrigin?: "reviewed_direct_only" | "reviewed_with_unknowns";
+  postingOrigin?: "direct_only";
   postingOriginExpiresAt?: string;
 }
 export interface SessionPolicies {

@@ -225,16 +225,18 @@ test.afterEach(async () => { await runtime?.close(); });
 function job(id, firstObserved, changes = {}) {
   return { id, companyId: 'assembled', companyName: 'Assembled Company', companySlug: 'assembled', title: `Engineer ${id}`,
     sourceUrl: `https://example.org/careers/${id}`, active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(firstObserved).toISOString(), lastObserved: null, locales: ['en'], locations: [], employmentTypes: [], seniority: null,
+    firstObserved: new Date(firstObserved).toISOString(), lastObserved: new Date(clock).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null,
     salary: null, bodyText: null, evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(clock).toISOString(),
       bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false }, ...changes };
 }
 function baseline() {
   return Array.from({ length: 32 }, (_, index) => job(index ? `baseline-${String(index).padStart(2, '0')}` : 'assembled-engineer', initial - 3 * DAY - index * 3600000));
 }
+// Every run observes its whole sweep at the current clock.
 function importJobs(jobs, observations = []) {
-  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(clock).toISOString(), verifiedAt: new Date(clock).toISOString(),
-    observations, unknownIds: [], jobs });
+  const at = new Date(clock).toISOString();
+  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: at, verifiedAt: at, observations,
+    jobs: jobs.map(row => ({ ...row, lastObserved: at, evidence: { ...row.evidence, metadataFetchedAt: at } })) });
 }
 async function startSearch(page, account = false) {
   await page.goto(runtime.origin);

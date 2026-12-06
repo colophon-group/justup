@@ -107,9 +107,9 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     })();
   }, 20);
   const at = now();
-  app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], unknownIds: [], jobs: [{
+  app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs: [{
     id: 'assembled-engineer', companyId: 'assembled', companyName: 'Assembled Company', companySlug: 'assembled', title: 'Engineer', sourceUrl: 'https://example.org/careers/engineer', active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(at - 3 * 86400000).toISOString(), lastObserved: null, locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
+    firstObserved: new Date(at - 3 * 86400000).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
     evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false },
   }] });
   await app.auth.register({ username: 'assembled-reader', password: 'Synthetic-local-account-password' });

@@ -83,9 +83,8 @@ Every PR gets one required check, `CI / decision`, from `.github/workflows/ci.ym
 | --- | --- |
 | Docs and templates only | None (checks above only) |
 | `web/`, `tests/browser/` | typecheck, build, web, deployment, browser |
-| `server/` | build, web, deployment, server, python |
-| Python importer and its tests | build, deployment, python |
-| `deploy/`, host scripts, frontend scripts | build, deployment, server, python, browser |
+| `server/` | build, web, deployment, server |
+| `deploy/`, host scripts, frontend scripts | build, deployment, server, browser |
 | CI tooling, workflows, `package.json`, lockfile, shared config, unknown paths | all |
 
 Deployment contracts import compiled assets, so the build always runs before them. A `full-ci` label runs

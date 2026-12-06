@@ -197,9 +197,9 @@ test('operator handoff bounds scopes and rows and preserves accepted premium ord
 
 test('shared website metadata keeps source-company priority separate from an earlier request',async t=>{
   const f=fixture(t);await f.accept();const iso=new Date(AT).toISOString();
-  f.store.importSnapshot({schemaVersion:1,snapshotAt:iso,verifiedAt:iso,observations:[],unknownIds:[],companyIdentities:[{companyId:'source-alias',officialDomain:'shared.example.org'}],jobs:[{
+  f.store.importSnapshot({schemaVersion:1,snapshotAt:iso,verifiedAt:iso,observations:[],companyIdentities:[{companyId:'source-alias',officialDomain:'shared.example.org'}],jobs:[{
     id:'source-job',companyId:'source-alias',companyName:'Shared Company',companySlug:'shared-company',title:'Engineer',sourceUrl:'https://shared.example.org/jobs/1',active:true,reserved:false,hasContent:true,
-    firstObserved:new Date(AT-3*86_400_000).toISOString(),lastObserved:null,locales:[],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
+    firstObserved:new Date(AT-3*86_400_000).toISOString(),lastObserved:iso,locales:[],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
     evidence:{source:'jobseek_public',metadataFetchedAt:iso,bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,bodyBytes:0,normalizationVersion:1,truncated:false}
   }]});
   f.paid('alice');const first=(await f.priority('alias-key','alice','source-alias')).body.request;
@@ -358,10 +358,10 @@ test('a requested company lists verified source-company posts and invalidates th
   };
   apply(approval);
   f.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(AT).toISOString(),verifiedAt:new Date(AT).toISOString(),
-    observations:[],unknownIds:[],jobs:['role-1','role-2'].map(id=>({
+    observations:[],jobs:['role-1','role-2'].map(id=>({
       id,companyId:sourceCompanyId,companyName:'Shared Company',companySlug:'shared',
       title:id,sourceUrl:'https://shared.example.org/jobs/'+id,active:true,reserved:false,hasContent:true,
-      firstObserved:new Date(AT-3*86400000).toISOString(),lastObserved:null,locales:['en'],locations:[],
+      firstObserved:new Date(AT-3*86400000).toISOString(),lastObserved:new Date(AT).toISOString(),locales:['en'],locations:[],
       employmentTypes:[],seniority:null,salary:null,bodyText:null,evidence:{source:'jobseek_public',metadataFetchedAt:new Date(AT).toISOString(),
         bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,bodyBytes:0,normalizationVersion:1,truncated:false},
     }))});

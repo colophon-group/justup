@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { deploymentTests } from '../../scripts/test-deployment.mjs';
 import { serverTests } from '../../scripts/test-server.mjs';
 import { webTests } from '../../scripts/test-web.mjs';
@@ -23,45 +22,16 @@ test('server absence is explicit, while a present server without tests fails clo
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('Python importer cannot exist without behavioral tests and real test failures propagate', () => {
-  const root = mkdtempSync(join(tmpdir(), 'justup-python-suite-'));
-  const runner = new URL('../../scripts/test-python.py', import.meta.url).pathname;
-  const run = () => spawnSync('python3', ['-B', runner], { cwd: root, encoding: 'utf8' });
+test('deployment contracts are discovered in every deploy directory and a missing directory fails', () => {
+  const root = mkdtempSync(join(tmpdir(), 'justup-deploy-suite-'));
   try {
-    mkdirSync(join(root, 'scripts'));
-    assert.match(run().stdout, /unavailable/);
-    writeFileSync(join(root, 'scripts/import-jobs.py'), '# fixture');
-    const missing = run();
-    assert.notEqual(missing.status, 0);
-    assert.match(missing.stderr, /Importer implementation exists without test_\*\.py behavioral contracts/);
-    writeFileSync(join(root, 'scripts/test_other.py'), 'import unittest\nclass Other(unittest.TestCase):\n def test_fixture(self): self.assertTrue(True)\n');
-    const missingImporter = run();
-    assert.notEqual(missingImporter.status, 0);
-    assert.match(missingImporter.stderr, /Job importer requires scripts\/test_import_jobs\.py/);
-    writeFileSync(join(root, 'scripts/test_import_jobs.py'), 'import unittest\nclass Importer(unittest.TestCase):\n def test_fixture(self): self.assertTrue(False)\n');
-    const failing = run();
-    assert.notEqual(failing.status, 0);
-    assert.match(failing.stderr, /FAILED \(failures=1\)/);
-    writeFileSync(join(root, 'scripts/test_import_jobs.py'), 'import unittest\nclass Importer(unittest.TestCase):\n def test_fixture(self): self.assertTrue(True)\n');
-    const passing = run();
-    assert.equal(passing.status, 0);
-    assert.match(passing.stdout, /scripts\/test_import_jobs\.py/);
-    assert.match(passing.stderr, /Ran 2 tests/);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-
-test('backend preview scripts need their own contracts instead of passing on frontend tests alone', () => {
-  const root = mkdtempSync(join(tmpdir(), 'justup-preview-suite-'));
-  try {
-    mkdirSync(join(root, 'scripts'));
+    assert.throws(() => deploymentTests(root), /directory is missing/);
     mkdirSync(join(root, 'deploy/frontend'), { recursive: true });
+    mkdirSync(join(root, 'deploy/ingest'), { recursive: true });
     writeFileSync(join(root, 'deploy/frontend/edge.test.mjs'), '// fixture');
-    assert.equal(deploymentTests(root).length, 1);
-    writeFileSync(join(root, 'scripts/preview-install.sh'), '# fixture');
-    assert.throws(() => deploymentTests(root), /without registered/);
-    writeFileSync(join(root, 'scripts/preview-limits.test.mjs'), '// fixture');
-    assert.equal(deploymentTests(root).length, 2);
+    writeFileSync(join(root, 'deploy/ingest/units.test.mjs'), '// fixture');
+    writeFileSync(join(root, 'deploy/ingest/README.md'), '# fixture');
+    assert.deepEqual(deploymentTests(root), [join(root, 'deploy/frontend/edge.test.mjs'), join(root, 'deploy/ingest/units.test.mjs')]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

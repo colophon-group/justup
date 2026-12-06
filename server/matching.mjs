@@ -13,7 +13,12 @@ const tx = (db, fn) => { db.exec('BEGIN IMMEDIATE'); try { const v = fn(); db.ex
 const fingerprint = (j) => sha({ title: j.title, companyName: j.companyName, bodyText: j.bodyText ?? null,
   evidenceHash: j.evidenceHash ?? null, evidence: { normalizationVersion: j.evidence?.normalizationVersion ?? null,
     aiEligible: j.evidence?.aiEligible ?? false, truncated: j.evidence?.truncated ?? true, quality: j.evidence?.quality ?? null } });
-const order = (a, b) => Date.parse(b.firstObserved) - Date.parse(a.firstObserved) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+// A scan adds its candidates this many at a time, ahead of the first
+// undecided one, so a large primary result is checked in order without being
+// stored at once. MAX_CANDIDATES bounds one request's input.
+export const MATCH_WINDOW = 1000;
+const MAX_CANDIDATES = 200_000;
+export const order = (a, b) => Date.parse(b.firstObserved) - Date.parse(a.firstObserved) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].includes(t.status);
 
 export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider,
@@ -117,6 +122,22 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (r) db.prepare('INSERT OR IGNORE INTO justup_match_cache_links VALUES(?,?,?)').run(scan.owner_id, scan.search_id, row.cache_key);
     return r?.decision ?? null;
   }
+  function addCandidates(scanId, ownerId, conditionHash, candidates, offset) {
+    const insert = db.prepare('INSERT INTO justup_match_jobs VALUES(?,?,?,?,?,NULL)');
+    for (const [index, j] of candidates.entries()) {
+      const evidence = fingerprint(j), key = sha({ ownerId, conditionHash, evidence, version });
+      insert.run(scanId, offset + index, j.id, evidence, key);
+    }
+  }
+  // Keep MATCH_WINDOW candidates ahead of the first undecided one. The
+  // membership hash fixes `eligible` for the scan's life, so positions agree.
+  function extend(scan, eligible) {
+    const inserted = db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=?').get(scan.id).n;
+    if (inserted >= eligible.length) return;
+    const frontier = db.prepare('SELECT min(position) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n ?? inserted;
+    const target = Math.min(eligible.length, frontier + MATCH_WINDOW);
+    if (target > inserted) tx(db, () => addCandidates(scan.id, scan.owner_id, scan.condition_hash, eligible.slice(inserted, target), inserted));
+  }
   function refresh(scan) {
     for (const row of rows(scan.id)) if (row.decision == null) {
       const decision = cached(scan, row);
@@ -126,7 +147,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function readyCount(scan) {
     const pending = db.prepare('SELECT min(position) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n;
     return db.prepare("SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=? AND position>=? AND position<? AND decision='accepted'")
-      .get(scan.id, scan.delivered, pending ?? 1001).n;
+      .get(scan.id, scan.delivered, pending ?? Number.MAX_SAFE_INTEGER).n;
   }
   function pendingCount(scan) { return db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n; }
   function schedule(scan,locale) {
@@ -162,7 +183,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     viewer=authority(ownerId,viewer?.interfaceLocale);if(!viewer)throw err('unauthenticated',401);
     const cohort=hidden?'hidden':'visible';
     if (typeof searchId !== 'string' || !searchId || searchId.length > 128 || !Number.isSafeInteger(revision) || revision < 1
-        || !Array.isArray(jobs) || jobs.length > 1000 || (generation != null && (typeof generation !== 'string' || generation.length > 128))) throw err('invalid_input');
+        || !Array.isArray(jobs) || jobs.length > MAX_CANDIDATES || (generation != null && (typeof generation !== 'string' || generation.length > 128))) throw err('invalid_input');
     generation ??= 'unavailable';
     if (!Number.isInteger(limit) || limit < 1 || limit > (snapshot?1000:50)) throw err('invalid_limit');
     let condition;
@@ -171,6 +192,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     cleanup();
     const currentPool=new Map((hidden?(viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.()??[]):feed.eligibleJobs({viewer})).map(j=>[j.id,j]));
     const eligible=jobs.filter(j=>currentPool.has(j.id)&&fingerprint(currentPool.get(j.id))===fingerprint(j)).sort(order);
+    if (new Set(eligible.map(j=>j.id)).size !== eligible.length) throw err('invalid_input');
     const membershipHash=sha(eligible.map(j=>[j.id,fingerprint(j)]));
     let scan, position = 0,createdScan=false;
     if (cursor != null) {
@@ -193,22 +215,19 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
         createdScan=true;
         if (db.prepare('SELECT count(*) AS n FROM justup_match_scans').get().n >= 96
             || db.prepare('SELECT count(*) AS n FROM justup_match_scans WHERE owner_id=?').get(ownerId).n >= 16) throw err('task_limit', 429);
-        const id = randomUUID(), seen = new Set();
+        const id = randomUUID();
         // Defend the module boundary again: supplied primary candidates may only
         // narrow the current eligible feed, never reintroduce hidden records.
         tx(db, () => {
           db.prepare('INSERT INTO justup_match_scans(id,owner_id,search_id,revision,config_hash,condition_hash,condition,classifier,generation,access_hash,state,pause_code,retry_at,task_id,round,delivered,created_at,updated_at,cohort,membership_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
             .run(id, ownerId, searchId, revision, configHash, conditionHash, condition, version, generation, accessHash, 'pending', null, null, null, 0, 0, now(), now(),cohort,membershipHash);
-          for (const [index, j] of eligible.entries()) {
-            if (seen.has(j.id)) throw err('invalid_input'); seen.add(j.id);
-            const evidence = fingerprint(j), key = sha({ ownerId, conditionHash, evidence, version });
-            db.prepare('INSERT INTO justup_match_jobs VALUES(?,?,?,?,?,NULL)').run(id, index, j.id, evidence, key);
-          }
+          addCandidates(id, ownerId, conditionHash, eligible.slice(0, MATCH_WINDOW), 0);
         });
         scan = scanById(id);
       }
     }
     if(!searchLive(scan))throw err('revision_conflict',409);
+    extend(scan, eligible);
     refresh(scan);
     if(hidden) {
       const current=new Map(currentJobs(scan,viewer).map(j=>[j.id,j]));

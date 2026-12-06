@@ -176,9 +176,9 @@ export function decodeHiringWire(value: unknown): HiringWire {
 export function decodeCoverage(value: unknown): Coverage {
   const o = record(value, "coverage");
   let postingOrigin: Pick<Coverage, "postingOrigin" | "postingOriginExpiresAt"> = {};
-  if (o.postingOrigin === "reviewed_direct_only" || o.postingOrigin === "reviewed_with_unknowns") {
+  if (o.postingOrigin === "direct_only") {
     try { postingOrigin = { postingOrigin: o.postingOrigin, postingOriginExpiresAt: date(o.postingOriginExpiresAt) }; }
-    catch { /* Optional review evidence must be usable before enabling the claim. */ }
+    catch { /* The claim needs a usable expiry. */ }
   }
   return {
     ...postingOrigin,
@@ -287,9 +287,9 @@ function decodeCompanyHistory(
     fail("company listing history periods");
   return { monitoringSince, hiringHistory: { state, scopeCount, points } };
 }
-// The store retains at most 1,000 jobs across imports (server/store.mjs),
+// A sweep holds at most 200,000 jobs (MAX_SWEEP_JOBS in server/store.mjs),
 // independently of the historical source-check contract's 2,000 scopes.
-const COMPANY_SAMPLE_LIMIT = 1000;
+const COMPANY_SAMPLE_LIMIT = 200_000;
 function sampleCount(value: unknown, label: string): number {
   const result = count(value, label);
   return result <= COMPANY_SAMPLE_LIMIT ? result : fail(label);

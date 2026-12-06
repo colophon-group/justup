@@ -61,16 +61,24 @@ export function intentModelInput({query,prior,capabilities,repair,explicitSearch
   return input;
 }
 
-export function intentCapabilities(jobs, aiAvailable = false) {
+// The distinct catalogue values of a job list, in the shape capabilitiesFrom reads.
+export function jobCatalogue(jobs) {
+  return { companies:jobs.map(j=>({companyId:j.companyId,sourceCompanyId:j.sourceCompanyId,companyName:j.companyName,companySlug:j.companySlug})),
+    locations:jobs.flatMap(j=>j.locations), employmentTypes:jobs.flatMap(j=>j.employmentTypes), postingLanguages:jobs.flatMap(j=>j.locales),
+    seniority:jobs.map(j=>j.seniority).filter(Boolean) };
+}
+export const intentCapabilities = (jobs, aiAvailable = false) => capabilitiesFrom(jobCatalogue(jobs), aiAvailable);
+// Companies are listed newest first, so the newest name of a company wins.
+export function capabilitiesFrom(catalogue, aiAvailable = false) {
   const values = (items) => [...new Set(items.filter(Boolean))].sort();
   const companies = new Map(), seniors = new Map();
-  for(const j of jobs) {
-    const existing=companies.get(j.companyId),aliases=[j.companyName,j.companySlug,j.sourceCompanyId].filter(Boolean);
-    if(existing)existing.aliases=[...new Set([...existing.aliases,...aliases])];else companies.set(j.companyId,{id:j.companyId,name:j.companyName,aliases});
-    if(j.seniority?.id)seniors.set(j.seniority.id,{id:j.seniority.id,name:j.seniority.name,aliases:[j.seniority.name].filter(Boolean)});
+  for(const c of catalogue.companies) {
+    const existing=companies.get(c.companyId),aliases=[c.companyName,c.companySlug,c.sourceCompanyId].filter(Boolean);
+    if(existing)existing.aliases=[...new Set([...existing.aliases,...aliases])];else companies.set(c.companyId,{id:c.companyId,name:c.companyName,aliases});
   }
+  for(const s of catalogue.seniority) if(s?.id)seniors.set(s.id,{id:s.id,name:s.name,aliases:[s.name].filter(Boolean)});
   return { schemaVersion:1, operators:{ companyInclude:'any canonical company ID',companyExclude:'exclude every canonical company ID',titleAny:'case-insensitive substring OR',bodyAll:'case-insensitive substring AND; missing text unknown',bodyNone:'exclude substring OR; missing text unknown',locations:'observed label or unambiguous city/country suffix OR; country suffix includes all observed labels; no remote eligibility inference',workplaces:'known workplace OR',employmentTypes:'known employment type OR',postingLanguages:'known posting language OR',seniority:'known seniority ID OR' },
-    values:{companies:[...companies.values()].sort((a,b)=>a.id.localeCompare(b.id)),locations:values(jobs.flatMap(j=>j.locations.map(l=>l.name))),workplaces:values(jobs.flatMap(j=>j.locations.map(l=>l.workplace))),employmentTypes:values(jobs.flatMap(j=>j.employmentTypes)),postingLanguages:values(jobs.flatMap(j=>j.locales)),seniority:[...seniors.values()].sort((a,b)=>a.id.localeCompare(b.id))},
+    values:{companies:[...companies.values()].sort((a,b)=>a.id.localeCompare(b.id)),locations:values(catalogue.locations.map(l=>l.name)),workplaces:values(catalogue.locations.map(l=>l.workplace)),employmentTypes:values(catalogue.employmentTypes),postingLanguages:values(catalogue.postingLanguages),seniority:[...seniors.values()].sort((a,b)=>a.id.localeCompare(b.id))},
     aiAvailable, unknownEvidence:'Unknown never proves a requirement; location labels do not prove cross-border remote eligibility.' };
 }
 
@@ -155,20 +163,24 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   const configurationFor=(owner,search)=>readingPreferences?.configurationForSearch(owner,search)??search.configuration;
   const executionAvailable=()=>typeof model?.interpretIntent==='function'&&(typeof model.available!=='function'||model.available('search_intent'));
   const available=()=>typeof availability==='function'?availability()===true:executionAvailable();
+  // The imported metadata catalogue is independent of result eligibility and
+  // has no row bound: aggregate SQL returns each distinct value once. No
+  // posting identity, title or body is read.
+  function catalogue(){
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_jobs'").get())return jobCatalogue(feed.eligibleJobs({viewer:{account:{id:'catalogue'}}}));
+    const distinct=path=>db.prepare(`SELECT DISTINCT e.value AS v FROM justup_jobs j,json_each(j.data_json,'${path}') e`).all().map(r=>r.v);
+    return {
+      companies:db.prepare(`SELECT company_id AS companyId,json_extract(data_json,'$.companyName') AS companyName,json_extract(data_json,'$.companySlug') AS companySlug
+        FROM justup_jobs GROUP BY 1,2,3 ORDER BY max(first_seen_at) DESC,company_id`).all()
+        .map(r=>({...r,companyId:feed.canonicalCompanyId?.(r.companyId)??r.companyId,sourceCompanyId:r.companyId})),
+      locations:db.prepare(`SELECT DISTINCT json_extract(e.value,'$.name') AS name,json_extract(e.value,'$.workplace') AS workplace FROM justup_jobs j,json_each(j.data_json,'$.locations') e`).all(),
+      employmentTypes:distinct('$.employmentTypes'), postingLanguages:distinct('$.locales'),
+      seniority:db.prepare(`SELECT DISTINCT json_extract(data_json,'$.seniority.id') AS id,json_extract(data_json,'$.seniority.name') AS name FROM justup_jobs WHERE json_extract(data_json,'$.seniority.id') IS NOT NULL`).all(),
+    };
+  }
   function catalogueCapabilities(){
     const aiAvailable=Boolean(matching?.available?.()??config.aiMatchingAvailable);
-    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_jobs'").get())return intentCapabilities(feed.eligibleJobs({viewer:{account:{id:'catalogue'}}}),aiAvailable);
-    // The bounded imported metadata catalogue is independent of result eligibility.
-    // SQL projects only canonical fields: no posting identity/title/body is read.
-    const rows=db.prepare(`SELECT company_id AS companyId,
-      json_extract(data_json,'$.companyName') AS companyName,json_extract(data_json,'$.companySlug') AS companySlug,
-      json_extract(data_json,'$.locations') AS locations_json,json_extract(data_json,'$.employmentTypes') AS employment_json,
-      json_extract(data_json,'$.locales') AS locales_json,json_extract(data_json,'$.seniority') AS seniority_json
-      FROM justup_jobs ORDER BY first_seen_at DESC,company_id LIMIT 1001`).all();
-    if(rows.length>1000)throw err('dependency_unavailable',503,'The imported catalogue exceeds its bound.');
-    const caps=intentCapabilities(rows.map(r=>({companyId:feed.canonicalCompanyId?.(r.companyId)??r.companyId,sourceCompanyId:r.companyId,companyName:r.companyName,companySlug:r.companySlug,
-      locations:JSON.parse(r.locations_json??'[]'),employmentTypes:JSON.parse(r.employment_json??'[]'),
-      locales:JSON.parse(r.locales_json??'[]'),seniority:r.seniority_json==null?null:JSON.parse(r.seniority_json)})),aiAvailable);
+    const caps=capabilitiesFrom(catalogue(),aiAvailable);
     for(const c of feed.requestedCompanies?.()??[]){const existing=caps.values.companies.find(v=>v.id===c.id);if(existing)existing.aliases=[...new Set([...existing.aliases,c.name])];else caps.values.companies.push({id:c.id,name:c.name,aliases:[c.name]});}
     caps.values.companies.sort((a,b)=>a.id.localeCompare(b.id));return caps;
   }

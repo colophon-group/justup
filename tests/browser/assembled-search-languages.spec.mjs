@@ -137,10 +137,10 @@ function multilingual() {
   const at = Date.now(), jobs = ['en', 'fr', 'de-CH', null].map((locale, index) => ({
     id: `language-${locale ?? 'unknown'}`, companyId: 'assembled', companyName: 'Assembled Company', companySlug: 'assembled', title: `Engineer ${locale ?? 'unknown'}`,
     sourceUrl: `https://example.org/careers/${index}`, active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(at - 3 * 86400000 - index * 3600000).toISOString(), lastObserved: null, locales: locale ? [locale] : [], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
+    firstObserved: new Date(at - 3 * 86400000 - index * 3600000).toISOString(), lastObserved: new Date(at).toISOString(), locales: locale ? [locale] : [], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
     evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false },
   }));
-  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [{ id: "assembled-engineer", active: false, observedAt: new Date(at).toISOString() }], unknownIds: [], jobs });
+  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [{ id: "assembled-engineer", active: false, observedAt: new Date(at).toISOString() }], jobs });
 }
 async function choose(page, ids) {
   await expect(page.locator('#posting-languages')).toBeEnabled(); await page.locator('#posting-languages').click();

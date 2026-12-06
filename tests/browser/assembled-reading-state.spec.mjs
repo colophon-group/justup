@@ -22,9 +22,13 @@ async function company(page) { await page.getByRole('navigation', { name: 'Main 
 async function positions(page) { await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Positions', exact: true }).click(); }
 function secondCompany() {
   const at = Date.now();
-  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], unknownIds: [], jobs: [{
+  // A sweep is complete: it carries the runtime's seeded listing again next to the new company.
+  const seeded = JSON.parse(runtime.app.store.db.prepare("SELECT data_json FROM justup_jobs WHERE id='assembled-engineer'").get().data_json);
+  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs: [{
+    ...seeded, active: true, reserved: false, hasContent: true, bodyText: null, lastObserved: new Date(at).toISOString(),
+    evidence: { ...seeded.evidence, metadataFetchedAt: new Date(at).toISOString() } }, {
     id: 'other-engineer', companyId: 'other', companyName: 'Other Company', companySlug: 'other', title: 'Engineer elsewhere', sourceUrl: 'https://example.org/careers/other', active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(at - 4 * 86400000).toISOString(), lastObserved: null, locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
+    firstObserved: new Date(at - 4 * 86400000).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText: null,
     evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false },
   }] });
 }

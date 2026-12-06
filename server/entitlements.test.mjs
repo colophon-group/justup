@@ -341,12 +341,12 @@ test('the same feed withholds fresh jobs until verified free access is activated
   const at = START, iso = (value) => new Date(value).toISOString();
   const job = (id, ageDays) => ({ id, companyId: 'company', companyName: 'Example', companySlug: 'example',
     title: `Role ${id}`, sourceUrl: `https://example.org/${id}`, active: true, reserved: false, hasContent: true,
-    firstObserved: iso(at - ageDays * DAY), lastObserved: null, locales: ['en'],
+    firstObserved: iso(at - ageDays * DAY), lastObserved: iso(at), locales: ['en'],
     locations: [{ name: null, workplace: null }], employmentTypes: [], seniority: null, salary: null, bodyText: null,
     evidence: { source: 'jobseek_public', metadataFetchedAt: iso(at), bodyFetchedAt: null, bodyUrl: null,
       bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } });
   store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at),
-    jobs: [job('fresh', 1), job('older', 3)], observations: [], unknownIds: [] });
+    jobs: [job('fresh', 1), job('older', 3)], observations: [] });
   const auth = createAuth({ db: store.db, now: () => at, config: { requiresInvitation: false },
     identityProofVerifier: async (proof) => proof });
   const feed = createFeed({ db: store.db, now: () => at, cursorSecret: 'x'.repeat(32) });

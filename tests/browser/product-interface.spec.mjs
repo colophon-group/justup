@@ -35,7 +35,7 @@ test('missing coverage metadata is omitted while legal links stay available', as
 
 const postingOriginAt = Date.parse('2026-11-01T12:00:00Z');
 const verifiedOrigin = { kind: 'imported_snapshot', stale: false, verifiedAt: new Date(postingOriginAt - 1000).toISOString(),
-  postingOrigin: 'reviewed_direct_only', postingOriginExpiresAt: new Date(postingOriginAt + 5000).toISOString() };
+  postingOrigin: 'direct_only', postingOriginExpiresAt: new Date(postingOriginAt + 5000).toISOString() };
 
 for (const locale of ['en', 'de', 'fr', 'it', 'es']) test(`the landing page displays its verified origin claim in ${locale}`, async ({ page }) => {
   await page.clock.install({ time: new Date('2030-01-01T12:00:00Z') });
@@ -50,13 +50,14 @@ for (const locale of ['en', 'de', 'fr', 'it', 'es']) test(`the landing page disp
   }
 });
 
-test('a session revalidation withdraws the origin claim when the current review has unknowns', async ({ page }) => {
+test('a session revalidation withdraws the origin claim when the current sweep no longer carries it', async ({ page }) => {
   let coverage = verifiedOrigin;
   await mockApi(page, { 'GET /session': () => session({ serverTime: new Date(postingOriginAt).toISOString(), coverage }) });
   await page.goto('/');
   const heading = page.locator('#landing-posting-origin').getByRole('heading');
   await expect(heading).toHaveText('No agencies. No reposts.');
-  coverage = { ...verifiedOrigin, postingOrigin: 'reviewed_with_unknowns' };
+  const { postingOrigin, postingOriginExpiresAt, ...withoutClaim } = verifiedOrigin;
+  coverage = withoutClaim;
   await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
   await expect(heading).toHaveText('The original source.');
 });

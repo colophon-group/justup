@@ -36,9 +36,9 @@ async function fixture(t){
       },cookie:()=>[...jar].map(([key,value])=>`${key}=${value}`).join('; ')};
   }
   async function work(){const task=app.tasks.claim({workerId:'fixture',kinds:['search_intent']});assert(task);const result=await records.runTask(task,worker.runTask);if(!result.committed)app.tasks.complete(task.id,task.leaseToken,result);records.taskFinished(task);return result;}
-  function load(){app.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(AT).toISOString(),verifiedAt:new Date(AT).toISOString(),observations:[],unknownIds:[],jobs:[['english','en'],['french','fr']].map(([id,locale])=>({
+  function load(){app.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(AT).toISOString(),verifiedAt:new Date(AT).toISOString(),observations:[],jobs:[['english','en'],['french','fr']].map(([id,locale])=>({
     id,companyId:'existing',companyName:'Existing Company',companySlug:'existing',title:'Engineer',sourceUrl:`https://example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,
-    firstObserved:new Date(AT-3*DAY).toISOString(),lastObserved:null,locales:[locale],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
+    firstObserved:new Date(AT-3*DAY).toISOString(),lastObserved:new Date(AT).toISOString(),locales:[locale],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
     evidence:{source:'jobseek_public',metadataFetchedAt:new Date(AT).toISOString(),bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,bodyBytes:0,normalizationVersion:1,truncated:false}}))});}
   async function stream(c,id,revision){const controller=new AbortController(),response=await fetch(`${base}/workspace/events?searchId=${id}&revision=${revision}&locale=en`,{headers:{cookie:c.cookie()},signal:controller.signal});assert.equal(response.status,200);
     const reader=response.body.getReader();let buffer='';

@@ -1,16 +1,20 @@
-// Application SQLite storage and allowlisted imports. Read when changing the
-// snapshot format, migrations or freshness/source-identity rules.
+// Application SQLite storage and the job sweep write boundary. Read when changing
+// the sweep format, migrations or freshness/source-identity rules.
 import { lstatSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
-import { validatePostingOriginReview } from './posting-origin.mjs';
 
 import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
+export const SOURCE_WINDOW_MS = 14 * DAY_MS;
+export const RETENTION_MS = 30 * DAY_MS;
 export const MAX_BODY_BYTES = 512 * 1024;
+export const MAX_SWEEP_JOBS = 200_000;
+export const BODY_ERRORS = Object.freeze(['body_unavailable', 'body_missing', 'body_too_large', 'body_invalid_utf8', 'body_invalid_html', 'body_invalid_source']);
+const BODY_FIELDS = ['bodyFetchedAt', 'bodyUrl', 'bodySha256', 'textSha256', 'bodyBytes', 'truncated', 'aiEligible', 'bodyError'];
 export function problem(code, status = 400, message = 'Invalid request.') {
   return Object.assign(new Error(message), { code, status });
 }
@@ -59,8 +63,9 @@ const EMPLOYMENT = new Set(['full_time', 'part_time', 'contract', 'temporary', '
 function normalizedJob(raw, snapshotAt, verifiedAt) {
   if (!raw || raw.active !== true || raw.reserved !== false || raw.hasContent !== true) throw problem('invalid_import');
   const first = timestamp(raw.firstObserved);
-  if (first > snapshotAt || first < snapshotAt - 14 * DAY_MS) throw problem('invalid_import');
-  const last = raw.lastObserved == null ? null : timestamp(raw.lastObserved);
+  if (first > snapshotAt || first < snapshotAt - SOURCE_WINDOW_MS) throw problem('invalid_import');
+  // A source clock ahead of ours cannot make a record newer than its observation.
+  const last = raw.lastObserved == null ? null : Math.min(timestamp(raw.lastObserved), verifiedAt);
   if (!Array.isArray(raw.locations) || raw.locations.length > 64) throw problem('invalid_import');
   const bodyText = raw.bodyText == null ? null : (string(raw.bodyText, MAX_BODY_BYTES), raw.bodyText);
   if (bodyText && Buffer.byteLength(bodyText) > MAX_BODY_BYTES) throw problem('invalid_import');
@@ -69,10 +74,13 @@ function normalizedJob(raw, snapshotAt, verifiedAt) {
   if (!evidence || evidence.source !== 'jobseek_public' || evidence.normalizationVersion !== 1
       || evidence.textSha256 !== textHash || !Number.isInteger(evidence.bodyBytes)
       || evidence.bodyBytes < 0 || evidence.bodyBytes > MAX_BODY_BYTES || typeof evidence.truncated !== 'boolean'
-      || (evidence.truncated && bodyText != null)) throw problem('invalid_import');
+      || (evidence.truncated && bodyText != null)
+      || (evidence.bodyError != null && !BODY_ERRORS.includes(evidence.bodyError))) throw problem('invalid_import');
   const metadataFetchedAt = timestamp(evidence.metadataFetchedAt);
   const bodyFetchedAt = evidence.bodyFetchedAt == null ? null : timestamp(evidence.bodyFetchedAt);
-  if (metadataFetchedAt > verifiedAt || (bodyFetchedAt != null && bodyFetchedAt > verifiedAt)) throw problem('invalid_import');
+  // Every record of a sweep is observed during that sweep.
+  if (metadataFetchedAt < snapshotAt || metadataFetchedAt > verifiedAt
+      || (bodyFetchedAt != null && (bodyFetchedAt < snapshotAt || bodyFetchedAt > verifiedAt))) throw problem('invalid_import');
   if (evidence.bodySha256 != null && !/^[a-f0-9]{64}$/.test(evidence.bodySha256)) throw problem('invalid_import');
   const locales = strings(raw.locales).filter((l) => l !== '_none');
   const employmentTypes = strings(raw.employmentTypes).filter((t) => EMPLOYMENT.has(t));
@@ -91,9 +99,16 @@ function normalizedJob(raw, snapshotAt, verifiedAt) {
       bodyFetchedAt: bodyFetchedAt == null ? null : new Date(bodyFetchedAt).toISOString(), bodyUrl: evidence.bodyUrl == null ? null : url(evidence.bodyUrl),
       bodySha256: evidence.bodySha256 ?? null, textSha256: textHash, normalizationVersion: 1,
       bodyBytes: evidence.bodyBytes, truncated: evidence.truncated, aiEligible: Boolean(bodyText && [...bodyText].length >= 200 && bodyFetchedAt != null),
-      bodyError: evidence.bodyError == null ? null : string(evidence.bodyError, 100) },
+      bodyError: evidence.bodyError ?? null },
   };
-  return { job, first, bodyText, textHash, sourceUrl: raw.sourceUrl };
+  // A record without a body observation or body error keeps the stored description.
+  const bodyObserved = bodyFetchedAt != null || job.evidence.bodyError != null || bodyText != null;
+  return { job, first, last, bodyText, textHash, bodyObserved };
+}
+// Whether a record passes the sweep validation, so one malformed source
+// document is withheld instead of rejecting the whole sweep.
+export function admissibleJob(raw, snapshotAt, verifiedAt) {
+  try { normalizedJob(raw, snapshotAt, verifiedAt); return true; } catch { return false; }
 }
 function applyStorageMode(path, mode, allowMissing = false) {
   let info;
@@ -105,6 +120,8 @@ function applyStorageMode(path, mode, allowMissing = false) {
   // A peer service can use a group-private file but cannot change its mode.
   if ((info.mode & 0o7777) !== mode) chmodSync(path, mode);
 }
+const metadata = (job) => JSON.stringify({ ...job, evidence: undefined });
+const RUN_ERROR = /^[a-z][a-z0-9_]{0,63}$/u;
 
 export function openStore(path = ':memory:', { sharedState = false } = {}) {
   const mode = sharedState ? 0o660 : 0o600;
@@ -116,9 +133,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     for (const file of [path, ...sidecars]) applyStorageMode(file, mode, true);
   }
   const db = new DatabaseSync(path);
-  let acceptedOriginReview = false;
   try {
-    db.function('justup_has_posting_origin_review', () => Number(acceptedOriginReview));
     if (path !== ':memory:') applyStorageMode(path, mode);
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA max_page_count = 262144;');
     if (path !== ':memory:') for (const file of sidecars) applyStorageMode(file, mode, true);
@@ -128,10 +143,16 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     throw error;
   }
   transaction(db, () => db.exec(`
-    CREATE TABLE IF NOT EXISTS justup_imports (
-      generation TEXT PRIMARY KEY, snapshot_at INTEGER NOT NULL, verified_at INTEGER NOT NULL,
-      selection_json TEXT NOT NULL, imported_count INTEGER NOT NULL, unknown_count INTEGER NOT NULL
+    CREATE TABLE IF NOT EXISTS justup_ingest_runs (
+      id INTEGER PRIMARY KEY, generation TEXT UNIQUE, status TEXT NOT NULL CHECK (status IN ('succeeded','failed')),
+      started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, newest_source_at INTEGER, found INTEGER,
+      seen INTEGER NOT NULL DEFAULT 0, new INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
+      closed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, error TEXT,
+      origin_policy TEXT, origin_rejected_json TEXT,
+      CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL)),
+      CHECK ((origin_policy IS NULL) = (origin_rejected_json IS NULL))
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_ingest_runs_succeeded ON justup_ingest_runs(id) WHERE status = 'succeeded';
     CREATE TABLE IF NOT EXISTS justup_jobs (
       id TEXT PRIMARY KEY, company_id TEXT NOT NULL, first_seen_at INTEGER NOT NULL,
       active INTEGER NOT NULL CHECK (active IN (0,1)), reserved INTEGER NOT NULL CHECK (reserved IN (0,1)),
@@ -146,13 +167,6 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       reserved INTEGER NOT NULL CHECK(reserved IN (0,1))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS job_source_identities_company ON job_source_identities(company_id);
-    CREATE TABLE IF NOT EXISTS justup_feed_omissions (
-      id TEXT PRIMARY KEY REFERENCES job_source_identities(id) ON DELETE CASCADE,
-      omitted_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_feed_selected_source_ids (
-      id TEXT PRIMARY KEY REFERENCES job_source_identities(id) ON DELETE CASCADE
-    ) STRICT;
     PRAGMA user_version = ${SCHEMA_VERSION};
   `));
   // Retain source lifecycle independently from bounded bodies/metadata, including
@@ -166,125 +180,108 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     UPDATE job_source_identities SET (verified_at,active,reserved)=(SELECT verified_at,active,reserved FROM justup_jobs WHERE id=job_source_identities.id)
       WHERE verified_at=0 AND EXISTS(SELECT 1 FROM justup_jobs WHERE id=job_source_identities.id);`);
   initializeCompanyIdentities(db);
-  function generation() {
-    return db.prepare('SELECT * FROM justup_imports ORDER BY rowid DESC LIMIT 1').get() ?? null;
+  const latestSweep = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
+  const latestRun = () => db.prepare('SELECT * FROM justup_ingest_runs ORDER BY id DESC LIMIT 1').get() ?? null;
+  // What the ingest needs before it sweeps: open jobs to look up when absent,
+  // jobs whose description needs no fetch (stored, final, or missing since
+  // `missingBefore`), and companies with a known website.
+  function ingestState({ windowStart, missingBefore }) {
+    return {
+      openIds: new Set(db.prepare('SELECT id FROM justup_jobs WHERE active=1 AND reserved=0 AND first_seen_at>=?').all(windowStart).map(r => r.id)),
+      describedIds: new Set(db.prepare(`SELECT id FROM justup_jobs WHERE json_extract(data_json,'$.evidence.bodyFetchedAt') IS NOT NULL
+        AND NOT (json_extract(data_json,'$.evidence.bodyError') IS 'body_missing' AND json_extract(data_json,'$.evidence.bodyFetchedAt')<?)`)
+        .all(new Date(missingBefore).toISOString()).map(r => r.id)),
+      identifiedCompanies: new Set(db.prepare('SELECT source_company_id FROM justup_company_aliases').all().map(r => r.source_company_id)),
+    };
   }
-  function importSnapshot(snapshot, { originReview, reviewSha256 } = {}) {
-    if (!snapshot || snapshot.schemaVersion !== 1 || !Array.isArray(snapshot.jobs) || snapshot.jobs.length > 1000
-        || !Array.isArray(snapshot.observations ?? []) || (snapshot.observations ?? []).length > 1000
-        || !Array.isArray(snapshot.unknownIds ?? []) || (snapshot.unknownIds ?? []).length > 1000) throw problem('invalid_import');
+  // One complete sweep of the source window. Everything commits together or not at all.
+  function importSnapshot(snapshot) {
+    if (!snapshot || snapshot.schemaVersion !== 1 || !Array.isArray(snapshot.jobs) || snapshot.jobs.length > MAX_SWEEP_JOBS
+        || !Array.isArray(snapshot.observations ?? []) || (snapshot.observations ?? []).length > MAX_SWEEP_JOBS
+        || (snapshot.found != null && (!Number.isSafeInteger(snapshot.found) || snapshot.found < 0))) throw problem('invalid_import');
+    const origin = snapshot.origin;
+    // A run that applied origin admission records its rule version and the postings rejected per reason.
+    if (origin !== undefined && (!origin || typeof origin.policyVersion !== 'string' || !/^[a-z0-9-]{1,64}$/u.test(origin.policyVersion)
+        || !origin.rejected || typeof origin.rejected !== 'object' || Object.keys(origin.rejected).length > 8
+        || Object.entries(origin.rejected).some(([reason, count]) => !/^[a-z_]{1,32}$/u.test(reason) || !Number.isSafeInteger(count) || count < 0))) {
+      throw problem('invalid_import');
+    }
     const snapshotAt = timestamp(snapshot.snapshotAt), verifiedAt = timestamp(snapshot.verifiedAt);
     if (verifiedAt < snapshotAt || verifiedAt > Date.now() + 60_000) throw problem('invalid_import');
     const jobs = snapshot.jobs.map((r) => normalizedJob(r, snapshotAt, verifiedAt));
-    const companyIdentities=validateCompanyIdentities(snapshot.companyIdentities);
+    const companyIdentities = validateCompanyIdentities(snapshot.companyIdentities);
     const ids = new Set(jobs.map((j) => j.job.id));
     if (ids.size !== jobs.length) throw problem('invalid_import');
     const observations = (snapshot.observations ?? []).map((o) => {
       if (o.active !== false && o.reserved !== true) throw problem('invalid_import');
       const id = string(o.id, 128), observedAt = timestamp(o.observedAt);
-      if (ids.has(id) || observedAt > verifiedAt) throw problem('invalid_import');
+      if (ids.has(id) || observedAt < snapshotAt || observedAt > verifiedAt) throw problem('invalid_import');
       ids.add(id);
       return { id, active: o.active !== false, reserved: o.reserved === true, observedAt };
     });
-    const privateFeed = snapshot.selection?.source === 'jobseek_feed_v1';
-    if (privateFeed && snapshot.selection.feed?.complete !== true) throw problem('invalid_import');
-    if (Object.hasOwn(snapshot.selection ?? {}, 'postingOriginReview')) throw problem('invalid_import');
-    let origin;
-    if (originReview !== undefined) {
-      try { origin = validatePostingOriginReview(originReview, { selection: snapshot.selection, jobs,
-        unknownCount: snapshot.unknownIds?.length ?? 0, verifiedAt, at: Date.now(), reviewSha256 }); }
-      catch { throw problem('invalid_origin_review'); }
-    }
-    const selection = boundedJson(origin ? { ...snapshot.selection, postingOriginReview: origin.record } : snapshot.selection ?? {}, 8192);
-    const admittedJobs = origin ? jobs.filter(({ job }) => origin.direct.has(job.id)) : jobs;
-    const generationId = randomUUID();
+    const newestSourceAt = Math.min(verifiedAt, jobs.reduce((newest, { first, last }) => Math.max(newest, first, last ?? 0), -1));
+    const generation = randomUUID();
     return transaction(db, () => {
-      const previous = generation();
-      if ((previous?.verified_at ?? -1) > verifiedAt) throw problem('stale_import', 409, 'A newer import is already present.');
-      const previousReview = previous && JSON.parse(previous.selection_json)?.postingOriginReview;
-      if (previousReview) {
-        if (!origin) throw problem('origin_review_required', 409, 'This feed requires a current posting origin review.');
-        if (origin.record.reviewedAt < previousReview.reviewedAt
-            || origin.record.reviewedAt === previousReview.reviewedAt && origin.record.reviewSha256 !== previousReview.reviewSha256) {
-          throw problem('stale_origin_review', 409, 'A newer posting origin review is already present.');
-        }
-        if (origin.record.reviewSha256 === previousReview.reviewSha256) {
-          return { generation: previous.generation, imported: admittedJobs.length, observed: observations.length, unknown: snapshot.unknownIds?.length ?? 0 };
-        }
-      }
-      const existing = db.prepare('SELECT company_id,first_seen_at FROM job_source_identities WHERE id=?');
+      const previous = latestSweep();
+      if (previous && previous.finished_at > verifiedAt) throw problem('stale_import', 409, 'A newer sweep is already present.');
+      const counts = { seen: 0, new: 0, updated: 0, closed: 0, failed: 0 };
+      const identity = db.prepare('SELECT company_id,first_seen_at,verified_at FROM job_source_identities WHERE id=?');
+      const stored = db.prepare('SELECT active,reserved,verified_at,data_json,body_text,evidence_hash FROM justup_jobs WHERE id=?');
       const rememberIdentity = db.prepare(`INSERT INTO job_source_identities(id,company_id,first_seen_at,verified_at,active,reserved) VALUES(?,?,?,?,1,0)
-        ON CONFLICT(id) DO UPDATE SET verified_at=excluded.verified_at,active=1,reserved=0`);
-      const priorEvidence = db.prepare(`SELECT source.verified_at,source.active,source.reserved,omission.omitted_at
-        FROM job_source_identities source LEFT JOIN justup_feed_omissions omission USING (id) WHERE source.id=?`);
-      const insert = db.prepare(`INSERT INTO justup_jobs (id, company_id, first_seen_at, active, reserved, verified_at, closed_observed_at, evidence_hash, data_json, body_text)
+        ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,verified_at=excluded.verified_at,active=1,reserved=0`);
+      const upsert = db.prepare(`INSERT INTO justup_jobs (id, company_id, first_seen_at, active, reserved, verified_at, closed_observed_at, evidence_hash, data_json, body_text)
         VALUES (?, ?, ?, 1, 0, ?, NULL, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
         company_id=excluded.company_id,active=1,reserved=0,verified_at=excluded.verified_at,closed_observed_at=NULL,
         evidence_hash=excluded.evidence_hash,data_json=excluded.data_json,body_text=excluded.body_text`);
-      for (const { job, first, bodyText, textHash } of jobs) {
-        const row = existing.get(job.id);
-        if (row && (row.first_seen_at !== first || row.company_id !== job.companyId)) throw problem('source_identity_conflict', 409, 'Source discovery time changed.');
-        const observedAt = Date.parse(job.evidence.metadataFetchedAt), prior = priorEvidence.get(job.id);
-        // A later export may carry older per-record observations. It must not
-        // reopen a closure, undo a reservation, restore unverified membership
-        // or replace newer source content.
-        if (prior?.omitted_at != null && observedAt <= prior.omitted_at) continue;
-        if (prior && (observedAt < prior.verified_at || observedAt === prior.verified_at && (!prior.active || prior.reserved))) continue;
-        rememberIdentity.run(job.id,job.companyId,first,observedAt);
-        if (!origin || origin.direct.has(job.id)) {
-          insert.run(job.id, job.companyId, first, observedAt, textHash, boundedJson(job, 16_384), bodyText);
-        }
+      for (const { job, first, bodyText, textHash, bodyObserved } of jobs) {
+        const known = identity.get(job.id);
+        // Source discovery time is immutable: a record that changes it is
+        // withheld and counted as failed. A changed company is the source's
+        // correction and is applied.
+        if (known && known.first_seen_at !== first) { counts.failed++; continue; }
+        const observedAt = Date.parse(job.evidence.metadataFetchedAt);
+        // An older observation never undoes newer lifecycle evidence.
+        if (known && observedAt < known.verified_at) continue;
+        if (job.evidence.bodyError) counts.failed++;
+        const prior = stored.get(job.id);
+        let evidenceHash = textHash, body = bodyText;
+        if (prior) {
+          const before = JSON.parse(prior.data_json);
+          if (!bodyObserved) {
+            for (const field of BODY_FIELDS) job.evidence[field] = before.evidence?.[field] ?? job.evidence[field];
+            evidenceHash = prior.evidence_hash; body = prior.body_text;
+          }
+          if (!prior.active || prior.reserved || metadata(before) !== metadata(job) || evidenceHash !== prior.evidence_hash) counts.updated++;
+        } else counts.new++;
+        counts.seen++;
+        rememberIdentity.run(job.id, job.companyId, first, observedAt);
+        upsert.run(job.id, job.companyId, first, observedAt, evidenceHash, boundedJson(job, 16_384), body);
       }
-      recordCompanyIdentities(db,companyIdentities,verifiedAt);
-      const close = db.prepare(`UPDATE justup_jobs SET active=?,reserved=?,verified_at=?,closed_observed_at=? WHERE id=?`);
+      recordCompanyIdentities(db, companyIdentities, verifiedAt);
+      const close = db.prepare('UPDATE justup_jobs SET active=?,reserved=?,verified_at=?,closed_observed_at=? WHERE id=?');
       const rememberObservation = db.prepare('UPDATE job_source_identities SET active=?,reserved=?,verified_at=? WHERE id=?');
+      const lifecycle = db.prepare('SELECT active,reserved,verified_at FROM job_source_identities WHERE id=?');
       for (const o of observations) {
-        const prior = priorEvidence.get(o.id);
-        if (prior && o.observedAt >= prior.verified_at) {
-          close.run(o.active ? 1 : 0, o.reserved ? 1 : 0, o.observedAt, o.active ? null : o.observedAt, o.id);
-          rememberObservation.run(o.active ? 1 : 0,o.reserved ? 1 : 0,o.observedAt,o.id);
-        }
+        const prior = lifecycle.get(o.id);
+        if (!prior || o.observedAt < prior.verified_at) continue;
+        if (prior.active && !prior.reserved) counts.closed++;
+        close.run(o.active ? 1 : 0, o.reserved ? 1 : 0, o.observedAt, o.active ? null : o.observedAt, o.id);
+        rememberObservation.run(o.active ? 1 : 0, o.reserved ? 1 : 0, o.observedAt, o.id);
       }
-      // A complete private feed carries the entire eligible preview selection.
-      // Omitted listings lose current verification, but absence supplies no
-      // closure fact. Keep their catalogue metadata and immutable source history.
-      if (privateFeed) {
-        const selectedIds = JSON.stringify(jobs.map(({ job }) => job.id));
-        const omitted = `active=1 AND reserved=0 AND verified_at<>0
-          AND id NOT IN (SELECT value FROM json_each(?))`;
-        // Track source membership even when a verdict keeps a listing out of
-        // the retained result rows. Later source omissions still fence it.
-        db.prepare(`INSERT INTO justup_feed_omissions (id,omitted_at)
-          SELECT id,? FROM (SELECT id FROM justup_feed_selected_source_ids UNION
-            SELECT id FROM justup_jobs WHERE active=1 AND reserved=0 AND verified_at<>0)
-          WHERE id NOT IN (SELECT value FROM json_each(?))
-          ON CONFLICT(id) DO UPDATE SET omitted_at=max(omitted_at,excluded.omitted_at)`).run(verifiedAt, selectedIds);
-        db.prepare(`UPDATE justup_jobs SET verified_at=0 WHERE ${omitted}`).run(selectedIds);
-        if (origin) {
-          db.exec('DELETE FROM justup_feed_selected_source_ids');
-          db.prepare('INSERT INTO justup_feed_selected_source_ids SELECT value FROM json_each(?)').run(selectedIds);
-          const excluded = JSON.stringify(jobs.filter(({ job }) => !origin.direct.has(job.id)).map(({ job }) => job.id));
-          db.prepare('UPDATE justup_jobs SET verified_at=0 WHERE active=1 AND reserved=0 AND id IN (SELECT value FROM json_each(?))').run(excluded);
-        }
-      }
-      if (origin) {
-        // A compatible older binary lacks this connection-local function.
-        // Its import must roll back even if the reporter is otherwise readable.
-        db.exec(`CREATE TRIGGER IF NOT EXISTS justup_require_posting_origin_review
-          BEFORE INSERT ON justup_imports WHEN justup_has_posting_origin_review() <> 1
-          BEGIN SELECT RAISE(ABORT, 'Posting origin review is required'); END;`);
-      }
-      acceptedOriginReview = Boolean(origin);
-      try {
-        db.prepare('INSERT INTO justup_imports VALUES (?, ?, ?, ?, ?, ?)').run(generationId, snapshotAt, verifiedAt, selection, jobs.length, snapshot.unknownIds?.length ?? 0);
-      } finally { acceptedOriginReview = false; }
-      // Old import metadata is not needed for cursor validity or public evidence.
-      db.prepare('DELETE FROM justup_imports WHERE rowid NOT IN (SELECT rowid FROM justup_imports ORDER BY rowid DESC LIMIT 32)').run();
-      db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run(snapshotAt - 30 * DAY_MS);
-      db.prepare(`DELETE FROM justup_jobs WHERE id NOT IN (SELECT id FROM justup_jobs
-        ORDER BY (? AND active=1 AND reserved=0 AND verified_at>0) DESC,first_seen_at DESC,id ASC LIMIT 1000)`).run(privateFeed ? 1 : 0);
-      return { generation: generationId, imported: admittedJobs.length, observed: observations.length, unknown: snapshot.unknownIds?.length ?? 0 };
+      db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,
+        origin_policy,origin_rejected_json) VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?)`).run(generation, snapshotAt, verifiedAt,
+        newestSourceAt < 0 ? null : newestSourceAt, snapshot.found ?? null, counts.seen, counts.new, counts.updated, counts.closed, counts.failed,
+        origin?.policyVersion ?? null, origin ? JSON.stringify(origin.rejected) : null);
+      db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RETENTION_MS);
+      db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run(snapshotAt - RETENTION_MS);
+      return { generation, ...counts };
     });
   }
-  return { db, transaction: (fn) => transaction(db, fn), generation, importSnapshot, close: () => db.close() };
+  function recordFailedRun({ startedAt, finishedAt, error }) {
+    if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(finishedAt) || finishedAt < startedAt
+        || typeof error !== 'string' || !RUN_ERROR.test(error)) throw problem('invalid_input');
+    transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,error)
+      VALUES ('failed',?,?,?)`).run(startedAt, finishedAt, error));
+  }
+  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, ingestState, importSnapshot, recordFailedRun, close: () => db.close() };
 }

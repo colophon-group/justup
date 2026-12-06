@@ -10,9 +10,9 @@ auth-owned restore receipt report this same epoch. `server/schema.mjs` owns the 
 creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 
 A new empty database initializes epoch 2. Startup rejects a populated database with any other epoch, or one
-that lacks `justup_imports`, `justup_jobs` or `job_source_identities`. There is no migration between epochs.
+that lacks `justup_jobs` or `job_source_identities`. There is no migration between epochs.
 
-Import snapshots, accepted search configurations, runner heartbeat messages, source-coverage snapshots, model
+Ingest runs, accepted search configurations, runner heartbeat messages, source-coverage snapshots, model
 catalogues and the external JEV approval ledger have independent format versions. Their `schemaVersion:1`
 values are unrelated to the database epoch.
 

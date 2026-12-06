@@ -2,13 +2,14 @@
 // never establish identity aliases; existing persisted mappings stay stable.
 import { validateCompanyUrl } from './companies.mjs';
 
+export const MAX_COMPANY_IDENTITIES=100_000;
 const invalid=()=>Object.assign(new Error('Invalid company identity evidence.'),{code:'invalid_import',status:400});
 const conflict=()=>Object.assign(new Error('Source company identity changed.'),{code:'source_identity_conflict',status:409});
 export function initializeCompanyIdentities(db) {
   db.exec('CREATE TABLE IF NOT EXISTS justup_company_aliases(source_company_id TEXT PRIMARY KEY,company_id TEXT NOT NULL,official_domain TEXT NOT NULL,verified_at INTEGER NOT NULL) STRICT; CREATE INDEX IF NOT EXISTS justup_company_aliases_domain ON justup_company_aliases(official_domain); CREATE INDEX IF NOT EXISTS justup_company_aliases_public ON justup_company_aliases(company_id);');
 }
 export function validateCompanyIdentities(values=[]) {
-  if(!Array.isArray(values)||values.length>1000)throw invalid();
+  if(!Array.isArray(values)||values.length>MAX_COMPANY_IDENTITIES)throw invalid();
   const seen=new Set();
   return values.map(value=>{
     if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!=='companyId,officialDomain'||typeof value.companyId!=='string'||!value.companyId||value.companyId.length>128||/[\u0000-\u001f\u007f]/.test(value.companyId)||seen.has(value.companyId)||typeof value.officialDomain!=='string'||!/^[a-zA-Z0-9.-]{1,253}$/.test(value.officialDomain))throw invalid();
