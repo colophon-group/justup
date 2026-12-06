@@ -29,13 +29,15 @@ Matching performs decision writes and the final task completion with live lease
 checks; `committed:true` means the runner must not complete the task again.
 
 The API process must not receive a JEV key or provider broker access. Compose its
-instance with `readOnlyProvider:true` and
-`availability:() => trustedFreshSameBuildHeartbeat.aiMatching === true`. Only this
-queue/read role uses the callback: `available()`, capabilities and readiness
-reflect that trusted heartbeat, and page reads can enqueue work and deliver exact
-cached decisions without a local provider credential. A missing or throwing
-callback closes availability. The worker role ignores this callback and requires
-its actual provider to be configured. Independently, `runTask` always refuses
+instance with `readOnlyProvider:true` and a `runnerClassifier` callback returning
+the `classifierVersion` of a trusted fresh same-build heartbeat whose
+`aiMatching` capability is true, otherwise null. Only this queue/read role uses
+the callback: `available()`, capabilities and readiness reflect that heartbeat,
+scans the API creates carry the runner's version, and page reads can enqueue work
+and deliver exact cached decisions without a local provider credential. A
+missing, throwing or null callback closes availability; the API then keys reads by
+the last version it saw, so a missed heartbeat replaces no scan. The worker role
+ignores this callback and requires its actual provider to be configured. Independently, `runTask` always refuses
 provider execution in the API role, even if a provider was accidentally injected;
 it pauses unresolved work with `dependency_unavailable` and makes no request.
 The API passes a ledger with no limits, used only to delete owner spend rows. No
@@ -86,8 +88,9 @@ answers the real request shape behind the ordinary client and ledger.
 Scans and verdicts are keyed by a classifier version, and a worker executes only
 scans of its own client's version. The fake client has its own version
 (`FAKE_CLASSIFIER_VERSION`), so its verdicts can never be served to a live scan.
-With a runner on the fake client, start the API with `JUSTUP_JEV_FAKE=true` so
-the scans it creates carry the fake's version; otherwise they stay paused.
+The runner publishes its client's version in its heartbeat as `classifierVersion`,
+and the API creates scans with that version, so the API and runner cannot
+disagree. A heartbeat without a version reports `aiMatching` as unavailable.
 
 `server/spend-ledger.mjs` keeps spend in SQLite, shared by every paid provider:
 `justup_model_spend` holds one row per provider, UTC day, scope (`app`, `visitor`
@@ -97,17 +100,18 @@ and settled spend in nanodollars. JEV uses provider `typesafe` and workload
 
 | Variable | Default | Limit |
 |---|---|---|
-| `JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS` | 4,500,000,000 (4.50 USD) | all JEV spend in the rolling 31 days: today and the 30 UTC days before it |
+| `JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS` | 4,500,000,000 (4.50 USD) | all JEV spend in the rolling 32 days: today and the 31 UTC days before it |
 | `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | 500,000,000 (0.50 USD) | all JEV spend in the UTC day |
 | `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | 50,000,000 (0.05 USD) | one visitor's JEV spend in the UTC day |
 | `JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | 250,000,000 (0.25 USD) | one account's JEV spend in the UTC day |
 
-The monthly window rolls because TypeSafe's reset day and time zone are unknown:
-any provider billing cycle of 31 days or less then stays within the limit. The
-runner refuses to start with a monthly limit above 5 USD minus the largest single
-request (a 28,000-byte request reserves 57,024 tokens, 2,395,008 nanodollars),
-since one request admitted just under the limit can overrun it by at most that
-before the halt stops JEV. It also refuses a daily limit above the monthly one, or
+The monthly window rolls because TypeSafe's reset day and time zone are unknown.
+A 31-day billing cycle that does not start at 00:00 UTC touches 32 UTC days, so
+any provider billing cycle of 31 days or less stays within the limit. The runner
+refuses to start with a monthly limit above 5 USD minus the largest single bill:
+TypeSafe's 65,536-token context at 42 nanodollars, 2,752,512 nanodollars, so the
+highest accepted limit is 4,997,247,488. One request admitted just under the limit
+can overrun it by at most that before the halt stops JEV. It also refuses a daily limit above the monthly one, or
 a per-visitor or per-account limit above the daily one.
 
 Every attempt, including a retry, works like this:
@@ -115,7 +119,7 @@ Every attempt, including a retry, works like this:
 1. **Reserve.** The bound is twice the request's UTF-8 bytes plus 1,024 input tokens,
    at 42 nanodollars per input token (output is free). In one `BEGIN IMMEDIATE`
    transaction the ledger adds settled spend and outstanding reservations for the
-   rolling 31 days, the day and the owner's day. Rows dated after today still
+   rolling 32 days, the day and the owner's day. Rows dated after today still
    count, so a clock stepping back cannot reopen spend. If the reservation would pass any limit,
    or a halt is recorded, the attempt fails with `budget_exhausted` or
    `budget_halted` before any network access. Two runners or connections cannot
@@ -137,7 +141,7 @@ Every attempt, including a retry, works like this:
 
 Visitor and account rows are deleted with the owner; app rows have no identity
 and stay, so deleting an account does not return spend. Rows older than 40 days
-are pruned, which never drops a row the 31-day window counts. A reservation left
+are pruned, which never drops a row the 32-day window counts. A reservation left
 by a crash stays outstanding until pruned, which only ever overstates spend.
 Restoring an older database rolls the ledger back to that backup's spend, so
 `node server/main.mjs --prepare-restored-db` records a `restored_database` halt
@@ -240,8 +244,9 @@ The focused suite uses fixed clocks, SQLite and the fake JEV client or fake
 network responses. It proves primary candidate narrowing, uncertainty, provider
 outages, strict reply parsing, reservation before the request, settlement to
 actual usage and at the full reservation, retries, usage-overrun halts, the
-rolling 31-day, daily, visitor and account limits at UTC boundaries, a clock
-stepping back, the startup refusal one request below 5 USD, the restore and
+rolling 32-day, daily, visitor and account limits at UTC boundaries, a billing
+cycle starting at 08:00 UTC, a clock stepping back, the startup refusal one
+full-context bill below 5 USD, the restore and
 rejected-key halts, fake and live verdicts kept apart, chronological blocking, look-ahead and the watch rule, one request per
 task, stale/expired/access-bound cursors, verdicts shared across owners,
 evidence/version invalidation, cancellation and private deletion. Concurrent

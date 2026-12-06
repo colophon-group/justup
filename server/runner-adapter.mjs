@@ -53,20 +53,21 @@ export function readRunnerConfig(path,env=process.env){
   const meta=lstatSync(path);if(!meta.isFile()||meta.uid!==0||(meta.mode&0o027)!==0||meta.size>32_768)throw new Error('Runner configuration is unavailable.');
   return bindRunnerConfig(JSON.parse(readFileSync(path,'utf8')),env);
 }
-export function writeRunnerStatus({path,identity,config,capabilities,ready=true,now=Date.now}){
+export function writeRunnerStatus({path,identity,config,capabilities,classifierVersion=null,ready=true,now=Date.now}){
   const parent=dirname(path),meta=lstatSync(parent);if(!isAbsolute(path)||!meta.isDirectory()||meta.isSymbolicLink()||(meta.mode&0o002)!==0)throw new Error('Runner status storage is unavailable.');
-  const value={schemaVersion:1,identity,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity,updatedAt:new Date(now()).toISOString(),ready,capabilities};
+  const value={schemaVersion:1,identity,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity,updatedAt:new Date(now()).toISOString(),ready,classifierVersion,capabilities};
   const temp=join(parent,`.runner-status-${randomUUID()}.tmp`);
   try{writeFileSync(temp,JSON.stringify(value),{flag:'wx',mode:0o640});chmodSync(temp,0o640);renameSync(temp,path);}finally{try{unlinkSync(temp);}catch(error){if(error.code!=='ENOENT')throw error;}}
 }
 // The process-local halt survives a failed queue-guard write. Every later status
 // publication stays unavailable without consulting providers or reopening work.
-export function createRunnerStatusPublisher({path,identity,config,tasks,capabilities,now=Date.now}){
+// classifierVersion is the JEV client's: the API keys the scans it creates by it.
+export function createRunnerStatusPublisher({path,identity,config,tasks,capabilities,classifierVersion=null,now=Date.now}){
   let forcedUnavailable=false;
   function heartbeat(){
     const ready=!forcedUnavailable&&!tasks.halted();
     const available=Object.fromEntries(Object.entries(capabilities).map(([kind,read])=>[kind,ready?read():false]));
-    writeRunnerStatus({path,identity,config,capabilities:available,ready,now});
+    writeRunnerStatus({path,identity,config,capabilities:available,classifierVersion,ready,now});
   }
   return {heartbeat,onHalt(){forcedUnavailable=true;heartbeat();}};
 }
@@ -100,13 +101,14 @@ export async function createRunnerDependencies(){
     const modelConfig=config.model??{},executor=isAbsolute(modelConfig.socketPath??'')?createBrokerExecutor({socketPath:modelConfig.socketPath}):undefined;
     const model=createCodexModel({config:modelConfig,onMetric:records.onModelMetric,...(executor?{execute:executor}:{})});
     const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits}});
-    const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:createJevProvider({config:config.jev,ledger}),config:{matching:config.matching}});
+    const jev=createJevProvider({config:config.jev,ledger});
+    const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,config:{matching:config.matching}});
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,model,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,buildIdentity:config.buildIdentity,hostPlanSha256:config.hostPlanSha256});
     const email=createEmailVerificationRunner({db:store.db,tasks,config,now:Date.now});
     const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now});
     const workerId=`runner-${config.sourceCommit.slice(0,12)}-${createHash('sha256').update(config.buildIdentity).digest('hex').slice(0,12)}`;
-    const statusPath=runnerStatusPath(config),{heartbeat,onHalt}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,tasks,
+    const statusPath=runnerStatusPath(config),{heartbeat,onHalt}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,tasks,classifierVersion:jev?.classifierVersion??null,
       capabilities:{search:()=>model.available('search_intent'),companyRequests:()=>model.available('company_resolution'),aiMatching:()=>matching.available(),
         ...(config.emailVerification!==undefined?{emailVerification:()=>email.available()}: {}),...(config.stripeBilling!==undefined?{stripeBilling:()=>billing.available()}: {})}});
     matching.cleanup();heartbeat();

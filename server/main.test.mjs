@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { createApplication, createDeletionBarrier, prepareRestoredDatabase, configFromEnv } from './main.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { readJevLimits } from './jev.mjs';
-import { FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 
 test('feature deletion and tasks compose synchronously inside the auth transaction', async (t) => {
@@ -228,8 +227,6 @@ test('product runtime configuration distinguishes admission, account retention a
   assert.equal(config.requiresInvitation, false); assert.equal(config.maxAccounts, null);
   assert.equal(config.accountTtlMs, null); assert.equal(config.sessionTtlMs, 1000); assert.equal(config.accountExpiresAt, 1790000000000);
   for (const value of ['0','-1','1.5','Infinity','secret-value']) assert.throws(() => configFromEnv({JUSTUP_MAX_ACCOUNTS:value}), /MAX_ACCOUNTS/);
-  assert.equal(configFromEnv({}).matching, undefined);
-  assert.deepEqual(configFromEnv({JUSTUP_JEV_FAKE:'true'}).matching, {classifierVersion:FAKE_CLASSIFIER_VERSION});
 });
 
 test('disk restore preparation invalidates sessions while preserving durable identities and private work', async (t) => {

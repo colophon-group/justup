@@ -73,9 +73,9 @@ test('actual runner status stays unavailable after cleanup halt, including guard
     t.after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});
     let at=1000;const tasks=createTasks({db,now:()=>at});
     const publishers={search:()=>true,companyRequests:()=>true,aiMatching:()=>true,emailVerification:()=>true,stripeBilling:()=>true};
-    const publisher=createRunnerStatusPublisher({path,identity:'runner',config:bindRunnerConfig(config(),env),tasks,capabilities:publishers,now:()=>at});
+    const publisher=createRunnerStatusPublisher({path,identity:'runner',config:bindRunnerConfig(config(),env),tasks,capabilities:publishers,classifierVersion:'fake-jev/fixture',now:()=>at});
     const status=()=>JSON.parse(readFileSync(path,'utf8'));
-    publisher.heartbeat();assert.equal(status().ready,true);assert.equal(status().capabilities.emailVerification,true);assert.equal(status().capabilities.stripeBilling,true);
+    publisher.heartbeat();assert.equal(status().ready,true);assert.equal(status().classifierVersion,'fake-jev/fixture');assert.equal(status().capabilities.emailVerification,true);assert.equal(status().capabilities.stripeBilling,true);
     tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
     if(persistenceFailure)tasks.haltWire=()=>{throw Error('Guard storage unavailable.');};
     const runner=createRunner({tasks,onHalt:publisher.onHalt,handlers:{hiring_wire:()=>{throw Object.assign(Error('Unproven cleanup.'),{code:'cleanup_unproven'});}}});

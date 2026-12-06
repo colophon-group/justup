@@ -22,22 +22,36 @@ export const MATCH_WINDOW = 1000;
 export const READ_WINDOW_MS = 10_000;
 const MAX_CANDIDATES = 200_000;
 export const order = (a, b) => Date.parse(b.firstObserved) - Date.parse(a.firstObserved) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const validVersion = (v) => typeof v === 'string' && v.length > 0 && v.length <= 200;
 const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].includes(t.status);
 
 // provider: the JEV client ({available, classify, classifierVersion, readiness}); the worker role
-// needs it, the API role never has one. ledger: the shared spend ledger, whose
+// needs it, the API role never has one. runnerClassifier (API role): returns the
+// classifier version the same-build runner publishes in its heartbeat while it
+// can execute AI matching, otherwise null. ledger: the shared spend ledger, whose
 // owner rows go with the owner's other matching data.
 export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider = null, ledger = null,
-  availability, readOnlyProvider = false, ownerAuthority, revisionIsCurrent, taskAdmission, readingPreferences } = {}) {
+  runnerClassifier, readOnlyProvider = false, ownerAuthority, revisionIsCurrent, taskAdmission, readingPreferences } = {}) {
   if (!db || !feed?.eligibleJobs || !feed?.publicJob || !tasks?.enqueue || !tasks?.get || !tasks?.complete) throw new TypeError('Matching dependencies are required.');
-  if (typeof readOnlyProvider !== 'boolean' || (availability != null && typeof availability !== 'function')) throw new TypeError('Invalid matching role configuration.');
-  // Verdicts and scans are keyed by this version. A worker executes only scans of
-  // its provider's own version, so fake verdicts never reach a live scan.
-  const version = config.matching?.classifierVersion ?? provider?.classifierVersion ?? CLASSIFIER_VERSION;
+  if (typeof readOnlyProvider !== 'boolean' || (runnerClassifier != null && typeof runnerClassifier !== 'function')) throw new TypeError('Invalid matching role configuration.');
+  // Verdicts and scans are keyed by the classifier version. A worker uses its
+  // provider's version and executes only scans of it, so fake verdicts never reach
+  // a live scan. The API takes the version its runner publishes and keeps the last
+  // one seen while the runner is away, so a missed heartbeat replaces no scan.
+  if (provider && !validVersion(provider.classifierVersion)) throw new TypeError('Invalid matching role configuration.');
+  let lastRunnerVersion = CLASSIFIER_VERSION;
+  function runnerVersion() {
+    let value = null;
+    try { value = runnerClassifier?.() ?? null; } catch { return null; }
+    if (!validVersion(value)) return null;
+    lastRunnerVersion = value;
+    return value;
+  }
+  const currentVersion = () => readOnlyProvider ? runnerVersion() ?? lastRunnerVersion : provider?.classifierVersion ?? CLASSIFIER_VERSION;
   const batchSize = config.matching?.batchSize ?? 24, workMs = config.matching?.workMs ?? 60_000;
   // Accepted rows kept checked ahead of what the reader has fetched: one page by default.
   const lookahead = config.matching?.lookahead ?? 12;
-  if (typeof version !== 'string' || version.length > 200 || !version || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 24
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 24
       || !Number.isInteger(lookahead) || lookahead < 12 || lookahead > 48
       || !Number.isInteger(workMs) || workMs < 1 || workMs > 60_000) throw new TypeError('Invalid matching bounds.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_match_scans (
@@ -80,12 +94,12 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function currentJobs(scan,viewer) { return scan.cohort==='hidden'?(viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.()??[]):feed.eligibleJobs({viewer}); }
   const scanById = (id) => db.prepare('SELECT * FROM justup_match_scans WHERE id=?').get(id);
   const rows = (id) => db.prepare('SELECT * FROM justup_match_jobs WHERE scan_id=? ORDER BY position').all(id);
-  const executionAvailable = () => !readOnlyProvider && provider?.classifierVersion === version && provider.available?.() === true && typeof provider.classify === 'function';
+  const executionAvailable = () => !readOnlyProvider && provider?.available?.() === true && typeof provider.classify === 'function';
   function available() {
     // The API has no provider key. Its trusted same-build runner heartbeat can
     // authorize enqueueing, never execution; missing/stale/failed reads close it.
     if (!readOnlyProvider) return executionAvailable();
-    try { return availability?.() === true; } catch { return false; }
+    return runnerVersion() != null;
   }
   function deleteScan(scan) {
     if (scan.task_id) tasks.delete(scan.owner_id, scan.task_id);
@@ -129,11 +143,11 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (r) db.prepare('INSERT OR IGNORE INTO justup_match_verdict_links VALUES(?,?,?)').run(scan.owner_id, scan.search_id, row.cache_key);
     return r?.decision ?? null;
   }
-  function addCandidates(scanId, conditionHash, candidates, offset) {
+  function addCandidates(scan, candidates, offset) {
     const insert = db.prepare('INSERT INTO justup_match_jobs VALUES(?,?,?,?,?,NULL)');
     for (const [index, j] of candidates.entries()) {
-      const evidence = fingerprint(j), key = sha({ conditionHash, evidence, version });
-      insert.run(scanId, offset + index, j.id, evidence, key);
+      const evidence = fingerprint(j), key = sha({ conditionHash: scan.condition_hash, evidence, version: scan.classifier });
+      insert.run(scan.id, offset + index, j.id, evidence, key);
     }
   }
   // Keep MATCH_WINDOW candidates ahead of the first undecided one. The
@@ -143,7 +157,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (inserted >= eligible.length) return;
     const frontier = db.prepare('SELECT min(position) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n ?? inserted;
     const target = Math.min(eligible.length, frontier + MATCH_WINDOW);
-    if (target > inserted) tx(db, () => addCandidates(scan.id, scan.condition_hash, eligible.slice(inserted, target), inserted));
+    if (target > inserted) tx(db, () => addCandidates(scan, eligible.slice(inserted, target), inserted));
   }
   function refresh(scan) {
     for (const row of rows(scan.id)) if (row.decision == null) {
@@ -195,7 +209,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (!Number.isInteger(limit) || limit < 1 || limit > (snapshot?1000:50)) throw err('invalid_limit');
     let condition;
     try { condition = canonicalCondition(configuration?.residualAi?.condition); } catch { throw err('invalid_input'); }
-    const configHash = sha({configuration,cohort}), conditionHash = sha(condition), accessHash = accessHashFor(ownerId,viewer);
+    const configHash = sha({configuration,cohort}), conditionHash = sha(condition), accessHash = accessHashFor(ownerId,viewer), version = currentVersion();
     cleanup();
     const currentPool=new Map((hidden?(viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.()??[]):feed.eligibleJobs({viewer})).map(j=>[j.id,j]));
     const eligible=jobs.filter(j=>currentPool.has(j.id)&&fingerprint(currentPool.get(j.id))===fingerprint(j)).sort(order);
@@ -229,7 +243,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
           // Creating a scan counts as a read, so a scan a live snapshot creates gets its first task.
           db.prepare('INSERT INTO justup_match_scans(id,owner_id,search_id,revision,config_hash,condition_hash,condition,classifier,generation,access_hash,state,pause_code,retry_at,task_id,round,delivered,created_at,updated_at,cohort,membership_hash,last_read_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
             .run(id, ownerId, searchId, revision, configHash, conditionHash, condition, version, generation, accessHash, 'pending', null, null, null, 0, 0, now(), now(),cohort,membershipHash,now());
-          addCandidates(id, conditionHash, eligible.slice(0, MATCH_WINDOW), 0);
+          addCandidates(scanById(id), eligible.slice(0, MATCH_WINDOW), 0);
         });
         scan = scanById(id);
       }
@@ -288,7 +302,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (task?.kind !== 'ai_match' || typeof task.payload?.scanId !== 'string') return { status: 'failed', errorCode: 'invalid_output', output: null };
     const scan = scanById(task.payload.scanId);
     if (!scan || scan.owner_id !== task.ownerId || scan.task_id !== task.id || !taskLive(task)) return { status: 'failed', errorCode: 'revision_conflict', output: null };
-    const ownVersion = scan.classifier === version;
+    const version = currentVersion(), ownVersion = scan.classifier === version;
     let pause = null, batches = 0, evaluated = 0, cacheHits = 0, insufficient = 0;
     const started = now(), usage = { inputTokens: 0, outputTokens: 0, costNanodollars: 0, attempts: 0, ambiguousAttempts: 0 };
     const admitted=()=>{const viewer=authority(scan.owner_id,task.payload.presentationLocale);return viewer&&(!viewer.processingPolicy||viewer.processingPolicy.key===task.payload.policyKey);};
