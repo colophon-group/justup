@@ -180,6 +180,39 @@ type CompanyListingMix<Item> =
   | { state: "available"; sampleSize: number; labelledSampleSize: number; unknownSampleSize: number; items: Item[] };
 export type CompanyExperienceMix = CompanyListingMix<{ min: number | null; max: number | null; count: number }>;
 export type CompanyWorkplaceMix = CompanyListingMix<{ mode: "onsite" | "remote" | "hybrid"; count: number }>;
+/** current: monitored and up to date; pending: no report yet; stale: the latest day is not covered. */
+export type CompanyReportState = "current" | "pending" | "stale";
+/** Chart ranges in days: 7D 7, 4W 28, 3M 90, 1Y 365. */
+export type CompanyActivityRange = "7D" | "4W" | "3M" | "1Y";
+export interface CompanyListingActivity {
+  /** Exclusive end of the last day: the UTC midnight that starts the report day. */
+  through: string;
+  /** New listings per UTC day, oldest first, ending the day before `through`; null is an uncovered day. 7 to 371 days. */
+  daily: (number | null)[];
+  /** Ranges the series is long enough for, shortest first. */
+  ranges: CompanyActivityRange[];
+  /** Sum of the last 7 days; null if any of them is uncovered. */
+  lastSevenDays: number | null;
+  /** Sum of the 7 days before those; null if any is uncovered or missing. */
+  previousSevenDays: number | null;
+  /** Change against the previous 7 days, one decimal; null without a nonzero baseline. */
+  percentageChange: number | null;
+}
+/** Annual base pay ranges per role, one block per currency, never converted. */
+export type CompanyRoleSalaries = { state: "unavailable" } | {
+  state: "available";
+  period: "year";
+  currencies: {
+    currency: string;
+    sampleSize: number;
+    roles: { id: string; sampleSize: number; min: number; max: number }[];
+  }[];
+};
+export type CompanySkills = { state: "unavailable" } | {
+  state: "available";
+  sampleSize: number;
+  items: { name: string; count: number }[];
+};
 
 export interface CompanyReport {
   companyId: string;
@@ -215,6 +248,15 @@ export interface CompanyReport {
   experienceMix?: CompanyExperienceMix;
   workplaceMix?: CompanyWorkplaceMix;
   hiringFootprint?: CompanyHiringFootprint;
+  /** Required whenever listingActivity, roleSalaries or skills is present. */
+  reportState?: CompanyReportState;
+  /** The company's number in the catalogue ("Company file / 007"). */
+  fileNumber?: number;
+  /** Absent for a pending report and before 7 days of history exist. */
+  listingActivity?: CompanyListingActivity;
+  /** Role ids refer to hiringRoles items. */
+  roleSalaries?: CompanyRoleSalaries;
+  skills?: CompanySkills;
   sourceChecks: {
     state: "available" | "partial" | "unavailable";
     items: {

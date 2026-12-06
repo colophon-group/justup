@@ -37,7 +37,8 @@ task or source read. The standard API no-store/noindex headers still apply.
 
 The report has `companyId`, `asOf`, `provenance`, `scope`, `freshness`,
 `monitoringSince`, `sourceChecks`, `hiringHistory`, `hiringRoles`, `reportedSalaries`, `hiringFootprint` and
-`methodology`. `asOf` is when the report was computed. Listing verification,
+`methodology`. The browser decoder also accepts the optional
+[report layout fields](#read-the-report-layout-fields). `asOf` is when the report was computed. Listing verification,
 historical observation, source generation and publication have their own explicit
 timestamps; none are replaced with the request time.
 
@@ -159,6 +160,46 @@ observations. `reasons` uses `new_scope`, `unverified_scope`, `stale_scope`,
 career pages count once. Closing a current listing cannot rewrite historical
 discovery activity. These measures describe listing activity, not hires or
 headcount. No raw source scope IDs/revisions or posting IDs/bodies are public.
+
+## Read the report layout fields
+
+The browser report decoder (`web/src/api/decode.ts`) accepts five optional fields
+for the report layout. The API does not compute them, so its responses omit
+them, and a report without them decodes as before.
+
+- `reportState` is `current`, `pending` or `stale`. It is required whenever
+  `listingActivity`, `roleSalaries` or `skills` is present. A `pending` report
+  carries none of those three.
+- `fileNumber` is the company's catalogue number, an integer from 1 to 999999.
+- `listingActivity` is `{through,daily,ranges,lastSevenDays,previousSevenDays,percentageChange}`.
+  `through` is the UTC midnight that starts the report day. `daily` holds new
+  listings per UTC day, oldest first, ending the day before `through`: 7 to 371
+  entries, each a count or null for a day without coverage. The first entry is
+  covered, so the length is the history available. The last entry is null exactly
+  when `reportState` is `stale`. `ranges` lists, shortest first, every range of
+  `7D` (7 days), `4W` (28), `3M` (90) and `1Y` (365) the series is long enough
+  for; a longer range is absent, never padded. `lastSevenDays` and
+  `previousSevenDays` sum the last 7 and the 7 before them, and are null if any
+  of those days is uncovered or missing. `percentageChange` is
+  `round((last − previous) / previous × 1000) / 10`, null without a nonzero
+  previous week. The decoder recomputes `ranges` and the three comparisons and
+  rejects a mismatch. The field is absent before 7 days of history exist.
+- `roleSalaries` is `{state:"unavailable"}` or
+  `{state:"available",period:"year",currencies:[{currency,sampleSize,roles:[{id,sampleSize,min,max}]}]}`.
+  It follows `hiringRoles.state` and needs `hiringRoles` and `reportedSalaries`.
+  Amounts are annual listing ranges in their own ISO 4217 currency, never
+  converted; `min` and `max` are both present and ordered. A currency's
+  `sampleSize` is at most its `reportedSalaries` group for that currency and
+  `year`. Role ids are `hiringRoles` item ids; a role's samples across all
+  currencies stay within its role count, and a currency's role samples within
+  the currency's `sampleSize`.
+- `skills` is `{state:"unavailable"}` or `{state:"available",sampleSize,items:[{name,count}]}`
+  with at most 20 items. It follows `hiringRoles.state`, and `sampleSize` equals
+  the role sample size. Each count is between 1 and the sample size.
+
+`tests/browser/company-report-fixture.mjs` has synthetic full, pending, stale
+and short-history reports; `web/src/api/companyReportElements.test.ts` decodes
+them and rejects malformed values.
 
 ## Display approved career pages
 

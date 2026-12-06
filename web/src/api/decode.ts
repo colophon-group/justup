@@ -9,7 +9,11 @@ import type {
   CompanyExperienceMix,
   CompanyHiringFootprint,
   CompanyHiringHistory,
+  CompanyListingActivity,
   CompanyReport,
+  CompanyReportState,
+  CompanyRoleSalaries,
+  CompanySkills,
   CompanyRequest,
   CompanyPositionsPage,
   CompanySetup,
@@ -221,7 +225,113 @@ export function decodeCompanyReport(value: unknown, expectedCompanyId: string): 
     ...(o.hiringFootprint === undefined ? {} : {
       hiringFootprint: decodeHiringFootprint(o.hiringFootprint, samples.hiringRoles),
     }),
+    ...decodeReportLayoutFields(o, asOf, samples),
   };
+}
+// The report layout's own elements: variant, file number, daily activity, pay per role and skills.
+function decodeReportLayoutFields(
+  o: Record<string, unknown>, asOf: string,
+  samples: Pick<CompanyReport, "hiringRoles" | "reportedSalaries">,
+): Pick<CompanyReport, "reportState" | "fileNumber" | "listingActivity" | "roleSalaries" | "skills"> {
+  const result: Pick<CompanyReport, "reportState" | "fileNumber" | "listingActivity" | "roleSalaries" | "skills"> = {};
+  if (o.fileNumber !== undefined) {
+    const fileNumber = count(o.fileNumber, "company file number");
+    if (fileNumber < 1 || fileNumber > 999_999) fail("company file number");
+    result.fileNumber = fileNumber;
+  }
+  const sections = ["listingActivity", "roleSalaries", "skills"] as const;
+  if (o.reportState === undefined) {
+    if (sections.some(key => o[key] !== undefined)) fail("company report state");
+    return result;
+  }
+  const state = o.reportState;
+  if (state !== "current" && state !== "pending" && state !== "stale") return fail("company report state");
+  result.reportState = state;
+  if (state === "pending") {
+    if (sections.some(key => o[key] !== undefined)) fail("pending company report");
+    return result;
+  }
+  if (o.listingActivity !== undefined) result.listingActivity = decodeListingActivity(o.listingActivity, asOf, state);
+  if (o.roleSalaries !== undefined) result.roleSalaries = decodeRoleSalaries(o.roleSalaries, samples);
+  if (o.skills !== undefined) result.skills = decodeSkills(o.skills, samples.hiringRoles);
+  return result;
+}
+const ACTIVITY_RANGES = [["7D", 7], ["4W", 28], ["3M", 90], ["1Y", 365]] as const;
+// One year plus the six days the first point of the 7-day line needs.
+const ACTIVITY_MAX_DAYS = 371;
+function decodeListingActivity(value: unknown, asOf: string, state: Exclude<CompanyReportState, "pending">): CompanyListingActivity {
+  const activity = record(value, "listing activity");
+  const DAY = 86_400_000, through = date(activity.through), end = Date.parse(through);
+  if (end % DAY !== 0 || end > Date.parse(asOf) || Date.parse(asOf) - end >= DAY) fail("listing activity period");
+  const entries: unknown[] = Array.isArray(activity.daily) && activity.daily.length >= 7 && activity.daily.length <= ACTIVITY_MAX_DAYS
+    ? activity.daily : fail("daily listings");
+  const daily = entries.map(entry => {
+    if (entry === null) return null;
+    const result = count(entry, "daily listings");
+    return result <= 100_000 ? result : fail("daily listings");
+  });
+  // The series starts on the first covered day, so its length is the history behind each range.
+  if (daily[0] === null || (daily.at(-1) === null) !== (state === "stale")) fail("listing activity coverage");
+  const ranges = ACTIVITY_RANGES.filter(([, days]) => daily.length >= days).map(([range]) => range);
+  if (!Array.isArray(activity.ranges) || JSON.stringify(activity.ranges) !== JSON.stringify(ranges)) fail("listing activity ranges");
+  const total = (days: (number | null)[]) =>
+    days.length === 7 && days.every(day => day !== null) ? days.reduce<number>((sum, day) => sum + (day ?? 0), 0) : null;
+  const lastSevenDays = total(daily.slice(-7)), previousSevenDays = total(daily.slice(-14, -7));
+  const percentageChange = lastSevenDays !== null && previousSevenDays
+    ? Math.round((lastSevenDays - previousSevenDays) / previousSevenDays * 1000) / 10 : null;
+  if (activity.lastSevenDays !== lastSevenDays || activity.previousSevenDays !== previousSevenDays
+      || activity.percentageChange !== percentageChange) fail("listing activity comparison");
+  return { through, daily, ranges, lastSevenDays, previousSevenDays, percentageChange };
+}
+function decodeRoleSalaries(
+  value: unknown, samples: Pick<CompanyReport, "hiringRoles" | "reportedSalaries">,
+): CompanyRoleSalaries {
+  const pay = record(value, "salaries by role"), roles = samples.hiringRoles, salaries = samples.reportedSalaries;
+  if (!roles || !salaries || pay.state !== roles.state) return fail("salaries by role sample");
+  if (roles.state === "unavailable" || salaries.state === "unavailable") return { state: "unavailable" };
+  if (pay.period !== "year") fail("salaries by role period");
+  const roleLimits = new Map(roles.items.map(item => [item.id, item.count] as const));
+  const annual = new Map(salaries.groups.filter(group => group.period === "year").map(group => [group.currency, group.sampleSize] as const));
+  const perRole = new Map<string, number>(), seen = new Set<string>();
+  const entries: unknown[] = Array.isArray(pay.currencies) && pay.currencies.length <= annual.size ? pay.currencies : fail("salary currencies");
+  const currencies = entries.map(value => {
+    const block = record(value, "salary currency"), currency = text(block.currency, "salary currency");
+    const sampleSize = sampleCount(block.sampleSize, "salary currency sample");
+    if (!/^[A-Z]{3}$/u.test(currency) || seen.has(currency) || !sampleSize || sampleSize > (annual.get(currency) ?? 0)) fail("salary currency");
+    seen.add(currency);
+    const ids = new Set<string>();
+    const rows: unknown[] = Array.isArray(block.roles) && block.roles.length <= roleLimits.size ? block.roles : fail("salary roles");
+    const decoded = rows.map(value => {
+      const row = record(value, "salary role"), id = text(row.id, "salary role identity");
+      const rowSample = sampleCount(row.sampleSize, "salary role sample");
+      const min = reportAmount(row.min), max = reportAmount(row.max);
+      const used = (perRole.get(id) ?? 0) + rowSample;
+      if (!roleLimits.has(id) || ids.has(id) || !rowSample || used > (roleLimits.get(id) ?? 0)
+          || min === null || max === null || min > max) return fail("salary role");
+      ids.add(id); perRole.set(id, used);
+      return { id, sampleSize: rowSample, min, max };
+    });
+    if (decoded.reduce((sum, row) => sum + row.sampleSize, 0) > sampleSize) fail("salary role denominator");
+    return { currency, sampleSize, roles: decoded };
+  });
+  return { state: "available", period: "year", currencies };
+}
+function decodeSkills(value: unknown, roles: CompanyReport["hiringRoles"]): CompanySkills {
+  const skills = record(value, "skills sample");
+  if (!roles || skills.state !== roles.state) return fail("skills sample");
+  if (roles.state === "unavailable") return { state: "unavailable" };
+  const sampleSize = sampleCount(skills.sampleSize, "skills sample size");
+  if (sampleSize !== roles.sampleSize) fail("skills sample size");
+  const entries: unknown[] = Array.isArray(skills.items) && skills.items.length <= 20 ? skills.items : fail("skills");
+  const seen = new Set<string>();
+  const items = entries.map(value => {
+    const item = record(value, "skill"), name = reportText(item.name, "skill name", 100);
+    const count = sampleCount(item.count, "skill count");
+    if (seen.has(name) || !count || count > sampleSize) fail("skill");
+    seen.add(name);
+    return { name, count };
+  });
+  return { state: "available", sampleSize, items };
 }
 function decodeCompanyHistoryProvenance(
   value: unknown, weekEnd: string, reportAt: string,
