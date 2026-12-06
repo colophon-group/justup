@@ -54,8 +54,9 @@ What is fake in a local run:
 
 - **Model.** A fixed interpreter answers searches. It recognises a role (engineer, designer, data,
   product, nurse, accountant, sales, marketing, support, logistics), countries and their main cities,
-  and "remote"; any other text searches for engineers. A requested company resolves to the typed name.
-  The AI filter is off.
+  and "remote"; any other text searches for engineers. "mentioning …" adds an AI filter condition, which the
+  fake JEV client accepts when a description contains its words. A requested company resolves to the typed
+  name.
 - **Email.** Verification mail is printed in the `npm run local` output instead of being sent.
 - **Payments.** Billing is off; the `plus` account's paid month is recorded directly in the access ledger.
 - **Notices.** The Privacy and Usage notices are treated as reviewed so that sign-in works.

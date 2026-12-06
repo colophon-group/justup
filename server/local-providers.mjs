@@ -31,7 +31,7 @@ const PLACES = [
 const FALLBACK = ROLES.at(-1);
 
 // A canned search interpretation: one recognized role (or engineering), plus
-// recognized countries and remote work. The same text always gives the same result.
+// recognized countries, remote work and a "mentioning …" description condition. The same text always gives the same result.
 export function localInterpretation({ query = '' } = {}) {
   const role = ROLES.find(item => item.pattern.test(query)) ?? FALLBACK;
   const places = PLACES.filter(([pattern]) => pattern.test(query)).map(([, country]) => country);
@@ -46,8 +46,12 @@ export function localInterpretation({ query = '' } = {}) {
     filters.workplaces = ['remote'];
     requirements.push({ id: 'remote', text: 'Remote', handling: 'primary', reason: 'Synthetic workplace evidence.', bindings: [{ field: 'workplaces', values: ['remote'] }], companyReference: null });
   }
+  // "mentioning …" becomes the AI filter's condition, answered by the fake JEV client.
+  const mention = /\bmention(?:s|ing)?\s+(.{3,200})$/iu.exec(query.trim())?.[1];
+  const residualAi = mention ? { condition: mention, requirementIds: ['mention'] } : null;
+  if (mention) requirements.push({ id: 'mention', text: `Mentions ${mention}`, handling: 'ai', reason: 'Synthetic description condition.', bindings: [], companyReference: null });
   const title = [role.title, places.length ? `in ${places.join(', ')}` : null, remote ? '(remote)' : null].filter(Boolean).join(' ');
-  return { title, configuration: { schemaVersion: 1, filters, residualAi: null }, requirements };
+  return { title, configuration: { schemaVersion: 1, filters, residualAi }, requirements };
 }
 
 const slug = value => value.normalize('NFKD').replace(/[̀-ͯ]/gu, '').toLowerCase()

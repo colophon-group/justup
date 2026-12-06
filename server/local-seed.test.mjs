@@ -74,6 +74,9 @@ test('the local interpreter is deterministic and keeps the engineering fallback'
   assert.deepEqual(designer.configuration.filters.locations, ['Switzerland']);
   assert.deepEqual(designer.configuration.filters.workplaces, ['remote']);
   assert.deepEqual(localInterpretation({ query: 'Designer in Zürich, remote' }), designer);
+  const mention = localInterpretation({ query: 'Designer mentioning customers' });
+  assert.deepEqual(mention.configuration.residualAi, { condition: 'customers', requirementIds: ['mention'] });
+  assert.equal(engineer.configuration.residualAi, null);
 });
 
 test('the Wire coverage compiles for the latest week at any time, including just after Monday midnight', () => {
