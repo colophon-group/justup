@@ -39,6 +39,6 @@ Keep payment capture, production mail and production schedules off until their a
 
 ## Release handoff and resources
 
-The [release guide](development-process.md#6-verify-a-release-before-it-goes-live) owns the complete candidate checklist, exact tree/hash comparison, deployed browser gate and production promotion. [Operations](operations.md) supplies backup/restore, host/resource and runner evidence; [frontend delivery](frontend-delivery.md) supplies immutable asset and routing evidence. Retain a compatible prior artifact and deletion-safe recovery path for rollback.
+The [release guide](development-process.md#6-verify-a-release-before-it-goes-live) owns the complete candidate checklist, deployed browser checks and production promotion. [Operations](operations.md) supplies backup/restore, host/resource and runner evidence; [frontend delivery](frontend-delivery.md) supplies immutable asset and routing evidence. Retain a compatible prior artifact and deletion-safe recovery path for rollback.
 
 Existing credentials or a passing test do not authorize a new service, paid tier or infrastructure spend. File a resource issue with purpose, alternatives, owner, environment, data scope, estimate, ceiling and cleanup, then obtain explicit approval before allocation. Keep live prices, capacity readings, host identifiers and one-off approvals in issues or protected operator notes rather than this guide.

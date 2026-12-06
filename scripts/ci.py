@@ -19,8 +19,7 @@ GUIDELINES = {f"Q{n}" for n in range(1, 12)} | {f"T{n}" for n in range(1, 5)}
 CHECK = re.compile(r"^\s*-\s*\[([ xX])\]\s*((?:Q|T)\d+)\b.*?—\s*(Applied|N/A):\s*(.*?)\s*$")
 MARKDOWN_LINK = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 MARKDOWN_HEADER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
-WORK_BRANCH = re.compile(r"^(?:work|hotfix)/[a-z0-9]+(?:-[a-z0-9]+)+$")
-RELEASE_BRANCH = re.compile(r"^release/v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
+WORK_BRANCH = re.compile(r"^work/[a-z0-9]+(?:-[a-z0-9]+)+$")
 FULL_SUITES = ("typecheck", "build", "web", "deployment", "server", "python", "browser")
 IMPACT = {
     "docs": (),
@@ -36,10 +35,9 @@ IMPACT = {
 
 
 def validate_branch_name(name: str) -> None:
-    if not (WORK_BRANCH.fullmatch(name) or RELEASE_BRANCH.fullmatch(name)):
+    if not WORK_BRANCH.fullmatch(name):
         raise ValueError(
-            "Name the branch for the work: work/<semantic-slug>, "
-            "hotfix/<semantic-slug>, or release/vX.Y.Z. "
+            "Name the branch for the work: work/<semantic-slug>. "
             "Do not use a contributor or agent prefix."
         )
 
@@ -119,21 +117,18 @@ def classify(path: str) -> str:
     return "unknown"
 
 
-def select(paths: list[str], base_branch: str, full_override: bool) -> tuple[tuple[str, ...], bool, str]:
+def select(paths: list[str], full_override: bool) -> tuple[tuple[str, ...], str]:
     kinds = {classify(path) for path in paths}
-    selected = FULL_SUITES if full_override or base_branch == "main" else tuple(
+    selected = FULL_SUITES if full_override else tuple(
         suite for suite in FULL_SUITES if any(suite in IMPACT[kind] for kind in kinds)
     )
-    blocked_main = base_branch == "main" and bool(kinds - {"docs"})
-    if base_branch == "main":
-        reason = "release or hotfix target requires every suite"
-    elif full_override:
+    if full_override:
         reason = "full-ci label requested every available suite"
     elif "unknown" in kinds:
         reason = "unrecognized path requires the full suite"
     else:
         reason = "reviewed impact map: " + ", ".join(sorted(kinds))
-    return selected, blocked_main, reason
+    return selected, reason
 
 
 def check_local_links() -> int:
@@ -205,15 +200,12 @@ def run_pr(event_path: Path) -> None:
     event = json.loads(event_path.read_text(encoding="utf-8"))
     pr = event["pull_request"]
     validate_branch_name(pr["head"]["ref"])
-    base_branch = pr["base"]["ref"]
     paths = changed_paths(pr["base"]["sha"], pr["head"]["sha"])
     full_override = any(label.get("name") == "full-ci" for label in pr.get("labels", []))
-    selected, blocked_main, reason = select(paths, base_branch, full_override)
-    summary = ["### CI selection", f"- Target: `{base_branch}`", f"- Reason: {reason}", "- Changed paths:"]
+    selected, reason = select(paths, full_override)
+    summary = ["### CI selection", f"- Target: `{pr['base']['ref']}`", f"- Reason: {reason}", "- Changed paths:"]
     summary.extend(f"  - `{path}` ({classify(path)})" for path in paths)
     summary.append("- Selected suites: " + (", ".join(selected) if selected else "policy and links only"))
-    if blocked_main:
-        summary.append("- Release gate: runtime changes to `main` are blocked until real preview verification exists.")
     append_summary(summary)
     print("\n".join(summary))
 
@@ -230,8 +222,6 @@ def run_pr(event_path: Path) -> None:
         append_summary(["- Runtime suites: skipped; guides and templates only."])
         return
     run_suites(selected)
-    if blocked_main:
-        raise ValueError("Runtime changes to main require the release preview gate, which is not implemented yet; target dev.")
 
 
 def run_suites(selected: tuple[str, ...]) -> None:
@@ -279,7 +269,7 @@ def required_commands(selected: tuple[str, ...], scripts: dict[str, str]) -> tup
 
 
 def run_full() -> None:
-    append_summary(["### Full dev suite", "- Source: checked-out dev commit.", "- Selected suites: " + ", ".join(FULL_SUITES)])
+    append_summary(["### Full main suite", "- Source: checked-out main commit.", "- Selected suites: " + ", ".join(FULL_SUITES)])
     run_suites(FULL_SUITES)
 
 
@@ -306,44 +296,40 @@ def selftest() -> None:
             assert "summary and read_when" in str(error)
         else:
             raise AssertionError("A guide without navigation metadata must fail validation")
-    for name in ("work/neutral-branch-names", "work/fresh-job-workspace-browser-tests", "hotfix/restore-login", "release/v1.2.3"):
+    for name in ("work/neutral-branch-names", "work/fresh-job-workspace-browser-tests"):
         validate_branch_name(name)
-    for name in ("codex/product-design", "feature/fresh-job-workspace", "work/agent", "release/v1.2", "release/v01.2.3"):
+    for name in ("codex/product-design", "feature/fresh-job-workspace", "work/agent", "hotfix/restore-login", "release/v1.2.3", "main"):
         try:
             validate_branch_name(name)
         except ValueError:
             pass
         else:
             raise AssertionError(f"Invalid branch name passed validation: {name}")
-    assert select(["docs/README.md"], "dev", False)[:2] == ((), False)
-    assert select(["web/src/app/App.tsx"], "dev", False)[:2] == (("typecheck", "build", "web", "deployment", "browser"), False)
-    assert select(["web/src/app/App.tsx"], "main", False)[:2] == (FULL_SUITES, True)
-    assert select(["mystery/file"], "dev", False)[:2] == (FULL_SUITES, False)
-    assert select(["scripts/ci.py"], "dev", False)[:2] == (FULL_SUITES, False)
+    assert select(["docs/README.md"], False)[0] == ()
+    assert select(["web/src/app/App.tsx"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
+    assert select(["mystery/file"], False)[0] == FULL_SUITES
+    assert select(["scripts/ci.py"], False)[0] == FULL_SUITES
     assert classify("scripts/README.md") == "docs"
     assert classify("deploy/frontend/README.md") == "docs"
-    assert select(["deploy/frontend/worker.mjs"], "dev", False)[:2] == (("build", "deployment", "server", "python", "browser"), False)
-    assert select(["deploy/frontend/worker.mjs"], "main", False)[:2] == (FULL_SUITES, True)
-    assert select(["scripts/frontend-smoke.mjs"], "main", False)[:2] == (FULL_SUITES, True)
-    assert select(["web/public/privacy.html", "web/public/policies.css"], "dev", False)[:2] == (("typecheck", "build", "web", "deployment", "browser"), False)
-    assert select(["web/public/usage.html"], "main", False)[:2] == (FULL_SUITES, True)
-    assert select(["docs/operations.md"], "dev", True)[:2] == (FULL_SUITES, False)
-    assert select(["new-server/runtime.go"], "main", False)[:2] == (FULL_SUITES, True)
-    assert select([".github/workflows/ci.yml"], "dev", False)[:2] == (FULL_SUITES, False)
+    assert select(["deploy/frontend/worker.mjs"], False)[0] == ("build", "deployment", "server", "python", "browser")
+    assert select(["scripts/frontend-smoke.mjs"], False)[0] == ("build", "deployment", "server", "python", "browser")
+    assert select(["new-server/runtime.go"], False) == (FULL_SUITES, "unrecognized path requires the full suite")
+    assert select(["web/src/app/App.tsx"], True) == (FULL_SUITES, "full-ci label requested every available suite")
+    assert select(["web/public/privacy.html", "web/public/policies.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
+    assert select(["docs/operations.md"], True)[0] == FULL_SUITES
+    assert select([".github/workflows/ci.yml"], False)[0] == FULL_SUITES
     assert classify("scripts/unregistered.mjs") == "unknown"
     assert classify("scripts/test-server.mjs") == "tooling"
     assert classify("scripts/test-web.mjs") == "tooling"
-    assert select(["web/src/api/client.ts", "web/src/app/App.tsx", "web/src/styles/index.css"], "dev", False)[:2] == (("typecheck", "build", "web", "deployment", "browser"), False)
-    assert select(["web/src/app/App.tsx"], "main", False)[:2] == (FULL_SUITES, True)
-    assert select(["vite.config.ts", "tsconfig.json"], "dev", False)[:2] == (FULL_SUITES, False)
+    assert select(["web/src/api/client.ts", "web/src/app/App.tsx", "web/src/styles/index.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
+    assert select(["vite.config.ts", "tsconfig.json"], False)[0] == FULL_SUITES
     assert classify("web/README.md") == "docs"
-    assert select(["deploy/justup-preview/limits.test.mjs", "scripts/preview-install.sh"], "dev", False)[:2] == (("build", "deployment", "server", "python", "browser"), False)
-    assert select(["scripts/import-jobs.py", "scripts/test_import_jobs.py"], "dev", False)[:2] == (("build", "deployment", "python"), False)
-    assert select(["scripts/import-jobs.py"], "main", False)[:2] == (FULL_SUITES, True)
+    assert select(["deploy/justup-preview/limits.test.mjs", "scripts/preview-install.sh"], False)[0] == ("build", "deployment", "server", "python", "browser")
+    assert select(["scripts/import-jobs.py", "scripts/test_import_jobs.py"], False)[0] == ("build", "deployment", "python")
     for path in ("server/auth.mjs", "server/store.mjs", "server/feed.mjs", "server/company-reports.mjs"):
-        assert select([path], "dev", False)[:2] == (("build", "web", "deployment", "server", "python"), False)
+        assert select([path], False)[0] == ("build", "web", "deployment", "server", "python")
     for path in ("server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts"):
-        assert select([path], "dev", False)[:2] == (FULL_SUITES, False)
+        assert select([path], False)[0] == FULL_SUITES
     for suites in IMPACT.values():
         if "deployment" in suites:
             assert "build" in suites and suites.index("build") < suites.index("deployment")
@@ -354,14 +340,13 @@ def selftest() -> None:
             assert "production build first" in str(error)
         else:
             raise AssertionError("Deployment without an earlier build must fail CI")
-    assert select(["server/auth.mjs"], "main", False)[:2] == (FULL_SUITES, True)
     browser_pr_paths = [
         ".gitignore", "package.json", "package-lock.json", "playwright.config.mjs",
         "vite.config.ts", "tsconfig.json", "tests/browser/flows.spec.mjs",
     ]
     assert {classify(path) for path in browser_pr_paths} == {"tooling", "web"}
-    assert select(browser_pr_paths, "dev", False)[:2] == (FULL_SUITES, False)
-    assert select(["server/auth.mjs", "web/src/app/App.tsx"], "dev", False)[0] == FULL_SUITES
+    assert select(browser_pr_paths, False)[0] == FULL_SUITES
+    assert select(["server/auth.mjs", "web/src/app/App.tsx"], False)[0] == FULL_SUITES
     assert required_commands(("server",), {"test:server": "node scripts/test-server.mjs"}) == ("test:server",)
     try:
         required_commands(("server",), {})

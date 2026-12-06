@@ -13,12 +13,12 @@ See [frontend delivery](../../docs/frontend-delivery.md) for approval prerequisi
 
 The [Frontend artifact workflow](../../.github/workflows/frontend-artifact.yml) cold-builds the exact event commit on a GitHub-hosted Ubuntu runner with Node 24.22.2. It provides no deployment secrets, environment or identity-token access, disables persisted checkout credentials and package-manager caching, then verifies the retained bytes. Its source-named immutable upload contains only `assets/`, `worker.mjs` and `release.json`; it has no backend origin or runtime configuration. Artifacts expire after seven days.
 
-Pull-request runs verify the actual proposed merge commit. Those uploads are test evidence, not the final candidate. For an isolated preview, select only a successful **push to protected `dev`** for the frozen exact commit, with the required CI and compatible backend checks passing. This workflow is build evidence only; it neither deploys nor supplies `Preview / verified`, and it does not change the runtime release block into `main`.
+Pull-request runs verify the actual proposed merge commit. Those uploads are test evidence, not the final candidate. For an isolated preview, select only a successful **push to protected `main`** for the exact candidate commit, with the required CI and compatible backend checks passing. This workflow is build evidence only; it does not deploy.
 
 1. Find and inspect the exact push run. Confirm its event, branch, full source commit, successful conclusion and current candidate evidence; never select the latest branch run implicitly.
 
    ```sh
-   gh run list --repo colophon-group/justup --workflow frontend-artifact.yml --event push --branch dev --commit <candidate-sha>
+   gh run list --repo colophon-group/justup --workflow frontend-artifact.yml --event push --branch main --commit <candidate-sha>
    gh run view <run-id> --repo colophon-group/justup --json event,headBranch,headSha,conclusion,url
    gh api repos/colophon-group/justup/actions/runs/<run-id>/artifacts --jq '.artifacts[] | {id,name,digest,expired}'
    ```
@@ -35,6 +35,6 @@ Pull-request runs verify the actual proposed merge commit. Those uploads are tes
 
 4. The trusted deployment phase uses the approved runtime origins and pinned official Wrangler to configure and upload those retained bytes. It must not rebuild the candidate, run its package scripts or install its application dependencies with deployment credentials. Keep the selected artifact, upload identity and compatible backend/runner evidence for rollback beyond GitHub's seven-day expiry when needed. Follow the hosting guide's route, policy, resource, deployed-byte and browser acceptance gates before sharing the deployment.
 
-The runtime configurator defaults to preview and binds its explicit deployment mode into the configuration digest. Production mode changes public-document and policy indexing rules while retaining private API/release/error protection; it does not authorize promotion. Use the same retained asset and Worker bytes after the main/candidate tree check in the release guide. The mutating acceptance harness only accepts preview mode.
+The runtime configurator defaults to preview and binds its explicit deployment mode into the configuration digest. Production mode changes public-document and policy indexing rules while retaining private API/release/error protection; it does not authorize promotion. Use the same retained asset and Worker bytes that passed [release verification](../../docs/development-process.md#6-verify-a-release-before-it-goes-live). The mutating acceptance harness only accepts preview mode.
 
 The workflow pins official [checkout v7.0.1](https://github.com/actions/checkout/releases/tag/v7.0.1), [setup-node v7.1.0](https://github.com/actions/setup-node/releases/tag/v7.1.0) and [upload-artifact v7.0.2](https://github.com/actions/upload-artifact/releases/tag/v7.0.2) commits. Their action metadata uses Node 24; no application package is added.
