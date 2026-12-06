@@ -4,7 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
-import { createMatchingService, HIDDEN_READ_WINDOW_MS } from './matching.mjs';
+import { createMatchingService, READ_WINDOW_MS } from './matching.mjs';
+import { createFakeJevClient } from './jev-fake.mjs';
+import { JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch, readJevLimits } from './jev.mjs';
+import { createSpendLedger } from './spend-ledger.mjs';
 
 const START = Date.parse('2026-10-31T16:00:00Z');
 const owner = 'owner-1';
@@ -12,14 +15,16 @@ const viewer = { account: { id: owner }, expiresAt: new Date(START + 86_400_000)
 const configuration = { schemaVersion: 1, filters: { titleAny: ['engineer'] }, residualAi: { condition: 'A documented four day week.', requirementIds: ['r1'] } };
 function makeJob(i, extra = {}) {
   const bodyText = 'The job offers a documented four day working week, with regular office hours. '.repeat(4);
-  return { id: `synthetic-${String(i).padStart(4, '0')}`, title: 'Synthetic engineer', companyName: 'Example',
+  return { id: `synthetic-${String(i).padStart(4, '0')}`, title: `Synthetic engineer ${i}`, companyName: 'Example',
     firstObserved: new Date(START - i * 60_000).toISOString(), bodyText,
     evidenceHash: createHash('sha256').update(bodyText + i).digest('hex'), evidence: { aiEligible: true, truncated: false }, ...extra };
 }
-function setup(t, { count = 10, decisions = () => 'accepted', matching = {}, provider: suppliedProvider } = {}) {
+// The default provider is the fake JEV client behind a real spend ledger; it
+// answers by job title, since the provider never sees job IDs.
+function setup(t, { count = 10, decisions = () => 'accepted', matching = {}, provider: suppliedProvider, limits = readJevLimits({}) } = {}) {
   const db = new DatabaseSync(':memory:'); db.exec('PRAGMA foreign_keys=ON;'); t.after(() => db.close());
   let time = START, generation = 'import-1', stale = false,currentAccess=viewer.access;
-  const authority=id=>({account:{id},access:currentAccess});
+  const authority=id=>id.startsWith('visitor:')?{visitor:{id},access:currentAccess}:{account:{id},access:currentAccess};
   let jobs = Array.from({ length: count }, (_, i) => makeJob(i));
   let calls = 0;
   const tasksMap = new Map();
@@ -42,16 +47,16 @@ function setup(t, { count = 10, decisions = () => 'accepted', matching = {}, pro
     eligibleJobs: () => stale ? [] : jobs.filter((j) => Date.parse(j.firstObserved) >= time - 14 * 86_400_000),
     restrictedLatestJobs: () => stale ? [] : jobs.filter((j) => Date.parse(j.firstObserved) >= time - 14 * 86_400_000),
     publicJob: (j) => ({ id: j.id, title: j.title, firstObserved: j.firstObserved }) };
-  const provider = suppliedProvider ?? { available: () => true, classify: async ({ jobs: batch }) => { calls++;
-    return { decisions: [...batch].reverse().map((j) => ({ id: j.id, decision: decisions(j) })),
-      usage: { inputTokens: 100, outputTokens: 24 }, costNanodollars: 4200, attempts: 1, ambiguousAttempts: 0 }; } };
-  const service = createMatchingService({ db, feed, tasks, provider, config: { matching }, ownerAuthority:authority,revisionIsCurrent:()=>true, now: () => time });
+  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits }, now: () => time });
+  const provider = suppliedProvider ?? createFakeJevClient({ ledger, now: () => time, onRequest: () => { calls++; },
+    decide: (posting) => decisions(jobs.find((j) => j.title === posting.title)) });
+  const service = createMatchingService({ db, feed, tasks, provider, ledger, config: { matching }, ownerAuthority:authority,revisionIsCurrent:()=>true, now: () => time });
   const page = (overrides = {}) => service.page({ ownerId: owner, searchId: 'search-1', revision: 1,
     configuration, jobs: feed.eligibleJobs(), viewer, coverage: feed.coverage(), generation, ...overrides });
   const run = async () => { const task = tasks.claim(); assert(task, 'expected queued work'); return service.runTask(task); };
   const hidden = () => service.hiddenCount({ ownerId: owner, searchId: 'search-1', revision: 1,
     configuration, jobs: feed.restrictedLatestJobs(), viewer, coverage: feed.coverage(), generation });
-  return { db, service, page, hidden, run, tasks, tasksMap, provider, feed, calls: () => calls,
+  return { db, service, page, hidden, run, tasks, tasksMap, provider, ledger, feed, calls: () => calls,
     time: () => time, advance: (ms) => { time += ms; }, setJobs: (value) => { jobs = value; },
     jobs: () => jobs,authority,setAccess:value=>currentAccess=value, setGeneration: (v) => { generation = v; }, setStale: (v) => { stale = v; } };
 }
@@ -75,22 +80,22 @@ test('an older accepted row waits for the newest unresolved row', async (t) => {
   assert.deepEqual(s.page({ cursor: waiting.continuation.cursor }).items.map((j) => j.id), s.jobs().map((j) => j.id));
 });
 
-test('zero-yield work resumes until the scan ends, then drains its accepted buffer', async (t) => {
-  const s = setup(t, { count: 80, matching: { batchSize: 12, maxBatchesPerTask: 2 },
+test('zero-yield work resumes one batch per task until the scan ends, then drains its accepted buffer', async (t) => {
+  const s = setup(t, { count: 80, matching: { batchSize: 12 },
     decisions: (j) => Number(j.id.slice(-4)) >= 72 ? 'accepted' : 'rejected' });
   let result = s.page(); let zeroPages = 0;
-  for (let i = 0; i < 5 && result.continuation.state !== 'exhausted'; i++) {
+  for (let i = 0; i < 10 && result.continuation.state !== 'exhausted'; i++) {
     await s.run(); result = s.page({ cursor: result.continuation.cursor, limit: 3 });
     if (!result.items.length) { zeroPages++; assert.notEqual(result.continuation.state, 'exhausted'); }
     if (!s.tasksMap.size || ![...s.tasksMap.values()].some((x) => x.status === 'pending')) break;
   }
-  assert.equal(zeroPages, 3); assert.equal(result.items[0].id, makeJob(72).id); assert.equal(result.continuation.state, 'open');
+  assert.equal(zeroPages, 6); assert.equal(s.calls(), 7); assert.equal(result.items[0].id, makeJob(72).id); assert.equal(result.continuation.state, 'open');
   const next = s.page({ cursor: result.continuation.cursor, limit: 50 });
   assert.equal(next.items.length, 5); assert.equal(next.continuation.state, 'exhausted');
 });
 
 test('a scan over more than 1,000 primary matches adds candidates in windows and checks every one in order', async (t) => {
-  const s = setup(t, { count: 1203, matching: { batchSize: 12, maxBatchesPerTask: 4 },
+  const s = setup(t, { count: 1203, matching: { batchSize: 24 },
     decisions: (j) => ['synthetic-0005', 'synthetic-1100'].includes(j.id) ? 'accepted' : 'rejected' });
   const stored = () => s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs').get().n;
   let result = s.page({ limit: 50 }); const items = [...result.items];
@@ -116,12 +121,12 @@ test('a hidden count over more than 1,000 candidates advances only while it is r
   await s.run();
   assert.equal(s.calls(), 1, 'one batch per task');
   // Nobody reads: the scan stops.
-  s.advance(HIDDEN_READ_WINDOW_MS);
+  s.advance(READ_WINDOW_MS);
   assert.equal(s.service.snapshotHiddenCount({ ownerId: owner, searchId: 'search-1', revision: 1, configuration,
     jobs: s.feed.restrictedLatestJobs(), viewer, coverage: s.feed.coverage(), generation: 'import-1' }).status, 'lower_bound');
   assert.equal(pending().length, 0, 'a snapshot is not a read');
   // A task leased before the reader left makes no call either.
-  s.hidden(); s.advance(HIDDEN_READ_WINDOW_MS); await s.run();
+  s.hidden(); s.advance(READ_WINDOW_MS); await s.run();
   assert.equal(s.calls(), 1);
   // While it is read, it continues to the exact count.
   let result;
@@ -218,15 +223,14 @@ test('API heartbeat readiness queues without credentials and cannot enable provi
   assert.equal(workerCannotBorrowHeartbeat.available(), false);
 });
 
-test('API role prohibits execution even if a provider is accidentally injected and purges private provider ledgers', async (t) => {
+test('API role prohibits execution even if a provider is accidentally injected and deletes owner spend rows', async (t) => {
   let executed = 0;
   const s = setup(t, { count: 1 });
-  // The default keyless API provider creates and cleans its accounting schema.
+  // The keyless API ledger has no limits; it deletes owner rows and keeps app rows.
   const api = createMatchingService({ db: s.db, feed: s.feed, tasks: s.tasks,ownerAuthority:s.authority,revisionIsCurrent:()=>true, now: s.time,
-    readOnlyProvider: true, availability: () => true });
-  s.db.prepare('INSERT INTO justup_jev_usage VALUES(?,?,?,?,?,?,?,?)').run('account', owner, START, 1, 100, 10, 4200, 0);
-  s.db.prepare('INSERT INTO justup_jev_usage VALUES(?,?,?,?,?,?,?,?)').run('project', 'project', START, 1, 100, 10, 4200, 0);
-  s.db.prepare('INSERT INTO justup_jev_reservations VALUES(?,?,?,?,?,?,?,?,?)').run('reservation', owner, 'project', START, 100, 10, 4200, 'reserved', START);
+    readOnlyProvider: true, availability: () => true, ledger: createSpendLedger({ db: s.db, now: s.time }) });
+  s.ledger.settle(s.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: owner }, amountNanodollars: 4200 }).id, 100);
+  const inFlight = s.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id: owner }, amountNanodollars: 4200 });
   const guarded = createMatchingService({ db: s.db, feed: s.feed, tasks: s.tasks,ownerAuthority:s.authority,revisionIsCurrent:()=>true, now: s.time,
     readOnlyProvider: true, availability: () => true,
     provider: { available: () => true, classify: async () => { executed++; return { decisions: [] }; } } });
@@ -234,9 +238,10 @@ test('API role prohibits execution even if a provider is accidentally injected a
   const task = s.tasks.claim(), result = await guarded.runTask(task);
   assert.equal(result.output.pause, 'dependency_unavailable'); assert.equal(executed, 0);
   s.db.exec('BEGIN IMMEDIATE'); api.deleteAccountData(owner); s.db.exec('COMMIT');
-  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_jev_usage WHERE scope='account'").get().n, 0);
-  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_jev_reservations').get().n, 0);
-  assert.equal(s.db.prepare("SELECT calls FROM justup_jev_usage WHERE scope='project'").get().calls, 1);
+  s.ledger.settle(inFlight.id, 200);
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope<>'app'").get().n, 0);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_model_spend_reservations WHERE scope_key IS NOT NULL').get().n, 0);
+  assert.deepEqual({ ...s.db.prepare("SELECT calls, settled_nano FROM justup_model_spend WHERE scope='app'").get() }, { calls: 2, settled_nano: 300 });
 });
 
 test('cursors bind owner, revision, condition, access, import generation and ten-minute expiry', (t) => {
@@ -288,7 +293,7 @@ test('exact decisions deduplicate repeated searches but invalidate changed condi
 
 test('identical evidence is evaluated once within a batch and refresh timestamps retain cached decisions', async (t) => {
   const s = setup(t, { count: 3 });
-  s.setJobs(s.jobs().map((j) => ({ ...j, evidenceHash: 'same-semantic-evidence', evidence: { ...j.evidence, metadataFetchedAt: '2026-10-31T15:00:00Z' } })));
+  s.setJobs(s.jobs().map((j) => ({ ...j, title: 'Synthetic engineer', evidenceHash: 'same-semantic-evidence', evidence: { ...j.evidence, metadataFetchedAt: '2026-10-31T15:00:00Z' } })));
   const initial = s.page(), result = await s.run(); assert.equal(result.output.evaluated, 1);
   assert.equal(s.page({ cursor: initial.continuation.cursor }).items.length, 3);
   s.setJobs(s.jobs().map((j) => ({ ...j, evidence: { ...j.evidence, metadataFetchedAt: '2026-10-31T16:00:00Z' } })));
@@ -303,16 +308,16 @@ test('concurrent page requests share one pending task and a canceled lease canno
   const first = s.page(); s.page(); s.page({ cursor: first.continuation.cursor }); assert.equal(s.tasksMap.size, 1);
   const task = s.tasks.claim(), promise = s.service.runTask(task);
   s.service.deleteSearchData(owner, 'search-1'); finish(); const result = await promise;
-  assert.equal(result.committed, undefined); assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_cache').get().n, 0);
+  assert.equal(result.committed, undefined); assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts').get().n, 0);
   assert.equal(s.tasksMap.size, 0); assert.throws(() => s.page({ cursor: first.continuation.cursor }), { code: 'stale_cursor' });
 });
 
 test('search/account cleanup removes private scans, cursors, cache links, decisions and tasks', async (t) => {
   const s = setup(t, { count: 2 }); s.page(); await s.run(); s.page({ searchId: 'search-2' });
   s.service.deleteSearchData(owner, 'search-1');
-  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_cache').get().n, 0);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts').get().n, 2, 'search-2 still links the verdicts');
   s.service.deleteAccountData(owner);
-  for (const table of ['justup_match_scans', 'justup_match_jobs', 'justup_match_cursors', 'justup_match_cache', 'justup_match_cache_links'])
+  for (const table of ['justup_match_scans', 'justup_match_jobs', 'justup_match_cursors', 'justup_match_verdicts', 'justup_match_verdict_links'])
     assert.equal(s.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
   assert.equal(s.tasksMap.size, 0);
 });
@@ -321,7 +326,7 @@ test('malformed provider result remains pending and exposes only safe provider s
   const s = setup(t, { count: 2, provider: { available: () => true, classify: async () => ({ decisions: [{ id: 'unexpected', decision: 'accepted' }] }) } });
   const first = s.page(); await s.run(); const end = s.page({ cursor: first.continuation.cursor });
   assert.equal(end.ai.status, 'provider_unavailable'); assert.deepEqual(end.items, []);
-  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_cache').get().n, 0);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts').get().n, 0);
 });
 
 test('fake 5/12/24 candidate matrix measures scan progress and buffer starvation without model claims', async (t) => {
@@ -329,7 +334,7 @@ test('fake 5/12/24 candidate matrix measures scan progress and buffer starvation
   for (const batchSize of [5, 12, 24]) {
     const s = setup(t, { count: 120, matching: { batchSize }, decisions: (j) => Number(j.id.slice(-4)) >= 108 ? 'accepted' : 'rejected' });
     let page = s.page(), workCycles = 0, emptyAfterWork = 0, accepted = 0, evaluated = 0;
-    while (page.continuation.state !== 'exhausted' && workCycles < 10) {
+    while (page.continuation.state !== 'exhausted' && workCycles < 40) {
       const task = await s.run(); workCycles++; evaluated += task.output.evaluated;
       page = s.page({ cursor: page.continuation.cursor, limit: 50 });
       accepted += page.items.length; if (!page.items.length) emptyAfterWork++;
@@ -337,7 +342,7 @@ test('fake 5/12/24 candidate matrix measures scan progress and buffer starvation
     assert.equal(evaluated, 120); assert.equal(accepted, 12); assert.equal(page.continuation.state, 'exhausted');
     report.push({ batchSize, providerCalls: s.calls(), workCycles, emptyAfterWork, accepted, evaluated });
   }
-  assert.deepEqual(report.map((r) => [r.providerCalls, r.workCycles, r.emptyAfterWork]), [[24, 6, 5], [10, 3, 2], [5, 2, 1]]);
+  assert.deepEqual(report.map((r) => [r.providerCalls, r.workCycles, r.emptyAfterWork]), [[24, 24, 21], [10, 10, 9], [5, 5, 4]]);
   t.diagnostic(`Fake deterministic scan measurements: ${JSON.stringify(report)}; no real-provider quality, latency or cost measured.`);
 });
 
@@ -345,4 +350,98 @@ test('matching accepts the numeric session deadline returned by authentication a
   const s = setup(t);
   assert.doesNotThrow(()=>s.page({viewer:{...viewer,expiresAt:START+1000}}));
   assert.throws(()=>s.page({viewer:{...viewer,expiresAt:START}}),{code:'unauthenticated'});
+});
+
+// Room for exactly one reservation of a five-posting batch: its actual usage
+// is charged after settling, so the next reservation no longer fits.
+const oneBatch = () => planJevBatch(configuration.residualAi.condition, Array.from({ length: 5 }, (_, i) => makeJob(i)))
+  .reservation.inputTokens * JEV_INPUT_NANODOLLARS_PER_TOKEN + 1000;
+
+test('verdicts are shared across owners for the same posting version and request, and kept while any search links them', async (t) => {
+  const s = setup(t, { count: 3 });
+  const other = { ...viewer, account: { id: 'owner-2' } };
+  const first = s.page(); await s.run(); assert.equal(s.calls(), 1);
+  assert.equal(s.page({ cursor: first.continuation.cursor }).items.length, 3);
+  const shared = s.page({ ownerId: 'owner-2', viewer: other, searchId: 'their-search' });
+  assert.equal(shared.items.length, 3); assert.equal(shared.continuation.state, 'exhausted'); assert.equal(s.calls(), 1);
+  const keys = s.db.prepare('SELECT DISTINCT cache_key FROM justup_match_jobs').all().map((r) => r.cache_key);
+  assert(keys.every((k) => !/owner/u.test(k)));
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts').get().n, 3);
+  s.page({ ownerId: 'owner-2', viewer: other, searchId: 'changed', configuration: { ...configuration, residualAi: { condition: 'A different condition.' } } });
+  await s.run(); assert.equal(s.calls(), 2, 'a different request is checked again');
+  s.service.deleteAccountData(owner);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts').get().n, 6, 'the other owner still links every verdict');
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_match_verdict_links WHERE owner_id=?").get(owner).n, 0);
+  s.service.deleteAccountData('owner-2');
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts').get().n, 0);
+});
+
+test('a visitor who signs up keeps the verdicts linked to their searches', async (t) => {
+  const s = setup(t, { count: 2 });
+  const visitor = { visitor: { id: 'visitor:one' }, expiresAt: viewer.expiresAt, access: viewer.access };
+  s.page({ ownerId: 'visitor:one', viewer: visitor }); await s.run();
+  s.service.transferOwner('visitor:one', owner);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdict_links WHERE owner_id=?').get(owner).n, 2);
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_match_verdict_links WHERE owner_id='visitor:one'").get().n, 0);
+  assert.equal(s.page().items.length, 2); assert.equal(s.calls(), 1);
+});
+
+test('checks stay one page of accepted rows ahead of what the reader has fetched', async (t) => {
+  for (const [lookahead, expected] of [[undefined, 3], [24, 5]]) {
+    const s = setup(t, { count: 60, matching: { batchSize: 5, ...(lookahead ? { lookahead } : {}) } });
+    const pending = () => [...s.tasksMap.values()].some((x) => x.status === 'pending');
+    for (let guard = 0; guard < 20; guard++) { s.page({ limit: 1 }); if (!pending()) break; await s.run(); }
+    assert.equal(s.calls(), expected, `look-ahead ${lookahead ?? 12}`);
+    const scan = s.db.prepare('SELECT * FROM justup_match_scans').get();
+    assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL").get(scan.id).n, 60 - expected * 5);
+    // Fetching the next page moves the reader on, and checking resumes.
+    s.page({ limit: 13 }); assert(pending()); await s.run(); assert.equal(s.calls(), expected + 1);
+  }
+  for (const lookahead of [11, 49, 12.5]) assert.throws(() => setup(t, { matching: { lookahead } }), /Invalid matching bounds/);
+});
+
+test('a visible scan stops once nobody has read it for ten seconds; live snapshots are not reads', async (t) => {
+  const s = setup(t, { count: 40, matching: { batchSize: 5 }, decisions: () => 'rejected' });
+  const pending = () => [...s.tasksMap.values()].filter((x) => x.status === 'pending').length;
+  const snapshot = (searchId) => s.service.snapshot({ ownerId: owner, searchId, revision: 1, configuration, jobs: s.jobs(), viewer });
+  const first = s.page(); assert.equal(pending(), 1);
+  s.advance(READ_WINDOW_MS);
+  const task = await s.run();
+  assert.equal(task.status, 'succeeded'); assert.equal(task.output.batches, 0); assert.equal(s.calls(), 0, 'the reader left before the task ran');
+  snapshot('search-1'); assert.equal(pending(), 0);
+  const resumed = s.page({ cursor: first.continuation.cursor }); assert.equal(pending(), 1);
+  assert.equal(resumed.continuation.state, 'pending'); assert.equal(resumed.ai.status, 'matching');
+  await s.run(); assert.equal(s.calls(), 1, 'one batch per task');
+});
+
+test('a spent limit pauses the AI filter with the existing paused state and never claims the end of the list', async (t) => {
+  const s = setup(t, { count: 30, matching: { batchSize: 5 }, decisions: () => 'rejected',
+    limits: { ...readJevLimits({}), accountDailyNanodollars: oneBatch() } });
+  let page = s.page(); await s.run(); assert.equal(s.calls(), 1);
+  page = s.page({ cursor: page.continuation.cursor });
+  const paused = await s.run();
+  assert.equal(paused.status, 'warning'); assert.equal(paused.output.pause, 'budget_exhausted'); assert.equal(s.calls(), 1);
+  page = s.page({ cursor: page.continuation.cursor });
+  assert.equal(page.continuation.state, 'paused'); assert.equal(page.ai.status, 'budget_exhausted'); assert.deepEqual(page.items, []);
+  assert.equal(page.continuation.retryAfterMs, 60_000);
+  // Another account still has its own allowance.
+  const other = { ...viewer, account: { id: 'owner-2' } };
+  s.page({ ownerId: 'owner-2', viewer: other, searchId: 'theirs', configuration: { ...configuration, residualAi: { condition: 'Their condition.' } } });
+  await s.run(); assert.equal(s.calls(), 2);
+  // A durable halt closes the provider for everyone.
+  s.db.prepare("INSERT INTO justup_model_spend_halts VALUES('typesafe','usage_overrun',0)").run();
+  assert.equal(s.service.available(), false);
+  const halted = s.page({ ownerId: 'owner-2', viewer: other, searchId: 'new', configuration: { ...configuration, residualAi: { condition: 'Halted condition.' } } });
+  assert.equal(halted.continuation.state, 'paused'); assert.equal(halted.ai.status, 'dependency_unavailable');
+  assert.equal(s.service.readiness().reason, 'dependency_unavailable');
+});
+
+test('a visitor is held to the visitor cap', async (t) => {
+  const s = setup(t, { count: 30, matching: { batchSize: 5 }, decisions: () => 'rejected',
+    limits: { ...readJevLimits({}), visitorDailyNanodollars: oneBatch() } });
+  const visitor = { visitor: { id: 'visitor:one' }, expiresAt: viewer.expiresAt, access: viewer.access };
+  let page = s.page({ ownerId: 'visitor:one', viewer: visitor }); await s.run();
+  page = s.page({ ownerId: 'visitor:one', viewer: visitor, cursor: page.continuation.cursor });
+  assert.equal((await s.run()).output.pause, 'budget_exhausted');
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope='visitor' AND scope_key='visitor:one'").get().n, 1);
 });

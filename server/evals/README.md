@@ -15,7 +15,7 @@ Read [the model guide](../../docs/models.md) before changing a task profile.
 | `luna-qualification.mjs`, `luna-qualification-cli.mjs` | Score redacted outcomes and run the cases through the product model client and broker. |
 | `luna-qualification-review.mjs` | Seals ambiguous replies to an independent reviewer's key and validates the recorded report. |
 | `luna-wire-catalogue.mjs` | Checks the tool catalogue the pinned Codex CLI actually offers. |
-| `matching-cases-v1.json`, `jev-qualification.mjs`, `jev-qualification-cli.mjs` | Synthetic held-out JEV labels, run through the queue's ordinary transport and spend guard; emits a verdict and redacted measurements. |
+| `matching-cases-v1.json`, `jev-qualification.mjs`, `jev-qualification-cli.mjs` | Synthetic held-out JEV labels, run through the queue's ordinary transport and spend ledger; emits a verdict and redacted measurements. |
 
 Local tests (`luna-qualification.test.mjs` and the adjacent server suites) use fake model responses and make
 no provider calls.

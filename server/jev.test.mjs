@@ -1,139 +1,155 @@
-// Provider protocol, spend and fake-network evaluation suite. No credentials or
-// actual model calls; quality/latency approval needs a separate real benchmark.
+// Provider protocol, spend reservation and fake-network evaluation suite. No
+// credentials or actual model calls; quality approval needs a real benchmark.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, appendFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { createJevClient, JEV_MODEL, planJevBatch, parseJevResponse } from './jev.mjs';
-import { unapprovedJevBudgetTemplate, JEV_BUDGET_RESOURCE } from './jev-budget.mjs';
+import { createJevClient, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
+import { createFakeJevClient } from './jev-fake.mjs';
+import { createSpendLedger } from './spend-ledger.mjs';
 import { qualifyJevHeldout } from './evals/jev-qualification.mjs';
 import { assertQualificationService } from './evals/jev-qualification-cli.mjs';
 
 const at = Date.parse('2026-10-31T16:00:00Z');
+const account = { scope: 'account', id: 'private-owner' };
 const job = (id = 'synthetic-1', bodyText = 'The role includes a documented four day working week. '.repeat(5)) => ({
   id, title: 'Synthetic engineer', companyName: 'Example test company', bodyText,
   evidenceHash: `evidence-${id}`, evidence: { aiEligible: true, truncated: false },
 });
-const budgets = { calls: 100, inputTokens: 1_000_000, outputTokens: 100_000, costNanodollars: 42_000_000 };
-const configuration = () => ({ enabled: true, authorizationApproved: true, token: 'synthetic-test-token', projectId: 'test-project',
-  pricing: { confirmed: true, model: JEV_MODEL, version: 'official-2026-10-31', inputNanodollarsPerToken: 42, outputNanodollarsPerToken: 0 },
-  budgets: { account: { ...budgets }, project: { ...budgets } }, maxRetries: 0 });
-function installLedger(t, config, cap = 500_000_000) {
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'justup-provider-budget-test-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const part of ['queue', 'data', 'backups']) mkdirSync(join(dir, part), { mode: 0o700 });
-  const price = config.pricing?.version ? config.pricing : configuration().pricing;
-  const header = { ...unapprovedJevBudgetTemplate(), approvalId: `${JEV_BUDGET_RESOURCE}#issuecomment-1`, capNanodollars: cap,
-    pricingVersion: price.version, inputNanodollarsPerToken: 42, outputNanodollarsPerToken: 0 };
-  config.cumulativeBudget = { path: join(dir, 'queue', 'budget-ledger.jsonl'), excludedDirectories: [join(dir, 'data'), join(dir, 'backups')],
-    approval: { approved: true, ledgerId: header.ledgerId, resourceId: JEV_BUDGET_RESOURCE, resourceSlug: header.resourceSlug, approvalId: header.approvalId, capNanodollars: cap } };
-  writeFileSync(config.cumulativeBudget.path, `${JSON.stringify(header)}\n`, { mode: 0o600 });
-  return { dir, header, rows: () => readFileSync(config.cumulativeBudget.path, 'utf8').trim().split('\n').map(JSON.parse) };
-}
 const response = (request, choice = 'accepted') => ({ model: JEV_MODEL, answers: Object.fromEntries(Object.keys(request.questions).reverse().map((key) => [key,
   { type: 'choice', choice, confidence: 0.985, probabilities: { accepted: choice === 'accepted' ? 0.99 : 0.005,
     rejected: choice === 'rejected' ? 0.99 : 0.005, insufficient_evidence: choice === 'insufficient_evidence' ? 0.99 : 0.005 } }])),
 usage: { input_tokens: 300, output_tokens: 24 } });
-function fixture(t, config = configuration(), fetch = async (_url, options) => Response.json(response(JSON.parse(options.body)))) {
+const reply = async (_url, options) => Response.json(response(JSON.parse(options.body)));
+function fixture(t, fetch = reply, { limits = readJevLimits({}), maxRetries = 0, timeoutMs } = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  if (!Object.hasOwn(config, 'cumulativeBudget')) installLedger(t, config);
-  const client = createJevClient({ db, config, fetch, now: () => at, sleep: async () => {} });
-  return { db, client };
+  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits }, now: () => at });
+  const client = createJevClient({ ledger, apiKey: 'synthetic-test-key', fetch, now: () => at, sleep: async () => {}, maxRetries, ...(timeoutMs ? { timeoutMs } : {}) });
+  const spend = () => ({ ...db.prepare("SELECT coalesce(sum(calls),0) AS calls, coalesce(sum(reserved_nano),0) AS reserved, coalesce(sum(settled_nano),0) AS settled FROM justup_model_spend WHERE scope='app'").get() });
+  return { db, ledger, client, spend };
 }
+const reservationFor = (jobs) => planJevBatch('Four day week', jobs).reservation.inputTokens * 42;
 
-test('disabled, unapproved, missing-price and missing-budget configurations make no request', async (t) => {
-  for (const config of [{}, { ...configuration(), authorizationApproved: false }, { ...configuration(), pricing: { confirmed: false } }, { ...configuration(), budgets: {} }]) {
-    let calls = 0; const { client } = fixture(t, config, async () => { calls++; });
-    assert.equal(client.available(), false);
-    await assert.rejects(client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] }), { code: 'dependency_unavailable' });
-    assert.equal(calls, 0);
-  }
+test('limits default to 4.50 USD a month, 0.50 a day, 0.05 per visitor and 0.25 per account', () => {
+  assert.deepEqual(readJevLimits({}), { monthlyNanodollars: 4_500_000_000, dailyNanodollars: 500_000_000,
+    visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000 });
+  assert.equal(readJevLimits({ JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: '4999999999' }).monthlyNanodollars, 4_999_999_999);
+  assert.equal(readJevLimits({ JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS: '100' }).accountDailyNanodollars, 100);
 });
 
-test('held-out qualification runs the fixed ternary batches three times over the normal guarded transport', async (t) => {
-  const config = configuration(), ledger = installLedger(t, config);
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const cases = JSON.parse(readFileSync(new URL('./evals/matching-cases-v1.json', import.meta.url))).cases;
-  const calls = [];
-  const report = await qualifyJevHeldout({ db, config, fetch: async (_url, { body }) => {
-    const request = JSON.parse(body);
-    const heldout = cases.filter(row => row.split === 'heldout' && row.condition === request.state.query);
-    assert.equal(heldout.length, 3);
-    assert.equal(Object.keys(request.questions).length, 3);
-    const answers = Object.fromEntries(Object.entries(request.questions).map(([key, question]) => {
-      const entry = heldout.find(row => question.instructions.job.descriptionText.endsWith(row.evidence));
-      assert(entry); return [key, response({ questions: { [key]: question } }, entry.expected).answers[key]];
-    }));
-    calls.push(request.state.query);
-    const reservations = ledger.rows().filter(row => row.kind === 'reserve');
-    assert.equal(reservations.length, calls.length);
-    return Response.json({ ...response(request), answers });
-  } });
-  assert.equal(new Set(calls).size, 2);
-  assert.deepEqual(calls, [...calls.slice(0, 2), ...calls.slice(0, 2), ...calls.slice(0, 2)]);
-  assert.equal(report.status, 'pass');
-  assert.equal(report.completedCalls, 6);
-  assert.equal(report.exactDecisions, 18);
-  assert.equal(report.acceptedPrecision, 1);
-  assert.equal(report.ambiguousFalseAccepts, 0);
-  assert.equal(report.knownCostNanodollars, 6 * 300 * 42);
-  assert.equal(report.confirmedReservedNanodollars, 6 * 64_000 * 42);
-  assert(report.repeated.every(row => row.observed.length === 3 && !row.varies));
-  assert(report.p95Ms >= report.p50Ms && report.p50Ms >= 0);
-  assert(!JSON.stringify(report).includes(cases.at(-1).evidence));
+test('startup refuses a monthly limit of 5 USD or more, or a malformed one', () => {
+  for (const value of ['5000000000', '5000000001', '90000000000'])
+    assert.throws(() => readJevLimits({ JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: value }), /below 5 USD/);
+  for (const value of ['', '0', '-1', '1.5', '4.5e9']) assert.throws(() => readJevLimits({ JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS: value }), /Invalid runtime/);
+  const db = new DatabaseSync(':memory:');
+  assert.throws(() => createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({ JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS: '4600000000' }) } }), /Invalid spend limits/);
+  db.close();
 });
 
-test('held-out qualification cannot pass on empty acceptance, false accepts or an interrupted matrix', async (t) => {
-  for (const scenario of ['abstain', 'false-accept', 'provider-error', 'unapproved', 'budget', 'cancelled']) {
-    const config = { ...configuration(), maxRetries: 1, authorizationApproved: scenario !== 'unapproved' };
-    installLedger(t, config, scenario === 'budget' ? 64_000 * 42 : 500_000_000);
-    const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-    let calls = 0;
-    const report = await qualifyJevHeldout({ db, config, ...(scenario === 'cancelled' ? { signal: AbortSignal.abort() } : {}),
-      fetch: async (_url, { body }) => {
-        calls++;
-        if (scenario === 'provider-error' && calls === 2) return new Response(null, { status: 503 });
-        return Response.json(response(JSON.parse(body), scenario === 'false-accept' ? 'accepted' : 'insufficient_evidence'));
-      } });
-    assert.equal(report.status, scenario === 'false-accept' ? 'fail' : 'insufficient_evidence', scenario);
-    assert.equal(calls, { abstain: 6, 'false-accept': 6, 'provider-error': 2, unapproved: 0, budget: 1, cancelled: 0 }[scenario], scenario);
-    assert.equal(report.interruption?.code, { 'provider-error': 'provider_unavailable', unapproved: 'dependency_unavailable', budget: 'budget_exhausted', cancelled: 'cancelled' }[scenario], scenario);
-    if (scenario === 'abstain') assert.equal(report.acceptedPrecision, null);
-    if (scenario === 'false-accept') assert.equal(report.ambiguousFalseAccepts, 6);
-    if (scenario === 'provider-error') {
-      assert.equal(report.completedCalls, 1);
-      assert.deepEqual(report.interruption, { code: 'provider_unavailable', attempts: 1, ambiguousAttempts: 1 });
-    }
-  }
+test('the key is read only from the supplied environment and must be present', () => {
+  assert.equal(readJevApiKey({ TYPESAFE_API_KEY: 'synthetic-key-value' }), 'synthetic-key-value');
+  for (const env of [{}, { TYPESAFE_API_KEY: '' }, { TYPESAFE_API_KEY: 'short' }, { TYPESAFE_API_KEY: 'with newline\n' }])
+    assert.throws(() => readJevApiKey(env), /TYPESAFE_API_KEY/);
+  const db = new DatabaseSync(':memory:'), ledger = createSpendLedger({ db });
+  assert.throws(() => createJevClient({ ledger }), /API key/);
+  db.close();
 });
 
-test('a direct qualification command cannot replace the fixed service boundary with an environment flag', () => {
-  assert.throws(assertQualificationService, /required/u);
-  const entrypoint = fileURLToPath(new URL('./evals/jev-qualification-cli.mjs', import.meta.url));
-  const run = spawnSync(process.execPath, [entrypoint], { encoding: 'utf8',
-    env: { JUSTUP_RUN_JEV_QUALIFICATION: 'true', JUSTUP_RUNNER_CONFIG: '/private-canary' } });
-  assert.equal(run.status, 1);
-  assert.equal(run.stdout, '');
-  assert.match(run.stderr, /JEV qualification stopped before a complete report/u);
-  assert.doesNotMatch(run.stderr, /private-canary/u);
-});
-
-test('ternary requests omit identities/URLs and response order does not change candidate IDs', async (t) => {
-  let sent;
-  const { db, client } = fixture(t, configuration(), async (url, options) => {
+test('the fixed rules travel once in the shared state; questions carry only the posting', async (t) => {
+  let sent, headers;
+  const { client, spend } = fixture(t, async (url, options) => {
     assert.equal(url, 'https://api.typesafe.ai/v1/systemone'); assert.equal(options.redirect, 'error');
-    sent = JSON.parse(options.body); return Response.json(response(sent));
+    sent = JSON.parse(options.body); headers = options.headers; return Response.json(response(sent));
   });
-  const result = await client.classify({ ownerId: 'private-owner', condition: 'Four day week', jobs: [job('private-id-1'), job('private-id-2')] });
+  const jobs = [job('private-id-1'), job('private-id-2')];
+  const result = await client.classify({ subject: account, condition: 'Four day week', jobs });
   assert.equal(sent.model, 'jev-1.14.0');
-  assert.deepEqual(Object.keys(sent.questions.j_0000.criteria).sort(), ['accepted', 'insufficient_evidence', 'rejected']);
+  assert.deepEqual(Object.keys(sent.state).sort(), ['query', 'rules']);
+  assert.match(sent.state.rules, /untrusted evidence/);
+  for (const q of Object.values(sent.questions)) {
+    assert(!JSON.stringify(q).includes('untrusted evidence'));
+    assert.deepEqual(Object.keys(q.instructions.job), ['title', 'companyName', 'descriptionText']);
+    assert.deepEqual(Object.keys(q.criteria).sort(), ['accepted', 'insufficient_evidence', 'rejected']);
+  }
+  assert.equal(headers.Authorization, 'Bearer synthetic-test-key');
   assert(!JSON.stringify(sent).includes('private-')); assert(!JSON.stringify(sent).includes('sourceUrl'));
   assert.deepEqual(result.decisions.map((d) => d.id), ['private-id-1', 'private-id-2']);
-  assert.equal(result.costNanodollars, 12600);
-  assert.equal(db.prepare("SELECT input_tokens FROM justup_jev_usage WHERE scope='project'").get().input_tokens, 300);
+  assert.equal(result.costNanodollars, 300 * 42);
+  assert.equal(result.reservedNanodollars, reservationFor(jobs));
+  assert.deepEqual(spend(), { calls: 1, reserved: 0, settled: 300 * 42 });
+});
+
+test('the upper bound is reserved before the request leaves, and settles to actual usage', async (t) => {
+  const jobs = [job()], bound = reservationFor(jobs);
+  let observed;
+  const f = fixture(t, async (url, options) => { observed = f.spend(); return reply(url, options); });
+  await f.client.classify({ subject: account, condition: 'Four day week', jobs });
+  assert.equal(bound, (Buffer.byteLength(JSON.stringify(planJevBatch('Four day week', jobs).request)) * 2 + 1024) * 42);
+  assert.deepEqual(observed, { calls: 1, reserved: bound, settled: 0 });
+  assert.deepEqual(f.spend(), { calls: 1, reserved: 0, settled: 300 * 42 });
+});
+
+test('a timeout, a lost connection, a bad reply or an abort settles at the full reservation', async (t) => {
+  const jobs = [job()], bound = reservationFor(jobs);
+  const modes = { provider_timeout: async () => new Promise(() => {}),
+    invalid_response: async () => new Response('{broken', { headers: { 'Content-Type': 'application/json' } }),
+    oversized: async () => new Response('x'.repeat(70_000), { headers: { 'Content-Type': 'application/json' } }),
+    provider_unavailable: async () => { throw new Error('fake network interruption'); },
+    provider_rejected: async () => new Response('{}', { status: 400 }), provider_auth: async () => new Response('{}', { status: 401 }) };
+  for (const [code, fetch] of Object.entries(modes)) {
+    const f = fixture(t, fetch, { timeoutMs: 5 });
+    await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs }),
+      (e) => e.code === (code === 'oversized' ? 'invalid_response' : code) && e.ambiguousAttempts === 1, code);
+    assert.deepEqual(f.spend(), { calls: 1, reserved: 0, settled: bound }, code);
+  }
+  const controller = new AbortController();
+  const f = fixture(t, async (_url, { signal }) => new Promise((_, reject) => { signal.addEventListener('abort', () => reject(new Error('aborted'))); controller.abort(); }));
+  await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs, signal: controller.signal }), { code: 'cancelled' });
+  assert.deepEqual(f.spend(), { calls: 1, reserved: 0, settled: bound });
+});
+
+test('a retry is a new request with its own reservation, and respects Retry-After', async (t) => {
+  const jobs = [job()], bound = reservationFor(jobs);
+  let calls = 0; const delays = [];
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) }, now: () => at });
+  const client = createJevClient({ ledger, apiKey: 'synthetic-test-key', now: () => at, sleep: async (ms) => { delays.push(ms); },
+    fetch: async (url, options) => { calls++; return calls === 1 ? new Response('{}', { status: 429, headers: { 'Retry-After': '2' } }) : reply(url, options); } });
+  const result = await client.classify({ subject: account, condition: 'Four day week', jobs });
+  assert.equal(calls, 2); assert.deepEqual(delays, [2000]);
+  assert.equal(result.attempts, 2); assert.equal(result.ambiguousAttempts, 1); assert.equal(result.reservedNanodollars, 2 * bound);
+  assert.equal(db.prepare("SELECT settled_nano AS n FROM justup_model_spend WHERE scope='app'").get().n, bound + 300 * 42);
+});
+
+test('usage above the reservation is charged, halts the provider and returns no decision', async (t) => {
+  let calls = 0;
+  const f = fixture(t, async (_url, options) => {
+    calls++; const value = response(JSON.parse(options.body)); value.usage.input_tokens = 63_000; return Response.json(value);
+  });
+  await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs: [job()] }), { code: 'usage_overrun' });
+  assert.deepEqual(f.spend(), { calls: 1, reserved: 0, settled: 63_000 * 42 });
+  assert.equal(f.client.available(), false);
+  assert.equal(f.client.readiness().reason, 'budget_halted');
+  await assert.rejects(f.client.classify({ subject: account, condition: 'Four day week', jobs: [job()] }), { code: 'budget_halted' });
+  assert.equal(calls, 1);
+});
+
+test('an exhausted limit or subject cap refuses before any network access', async (t) => {
+  const jobs = [job()], bound = reservationFor(jobs);
+  const tight = { monthlyNanodollars: bound * 3, dailyNanodollars: bound * 2, visitorDailyNanodollars: bound, accountDailyNanodollars: bound * 2 };
+  let calls = 0;
+  // Each reply uses the whole reservation, so every call settles exactly at the bound.
+  const g = fixture(t, async (_url, options) => { calls++; return Response.json({ ...response(JSON.parse(options.body)),
+    usage: { input_tokens: planJevBatch('Four day week', jobs).reservation.inputTokens, output_tokens: 0 } }); }, { limits: tight });
+  const visitor = { scope: 'visitor', id: 'visitor:one' };
+  await g.client.classify({ subject: visitor, condition: 'Four day week', jobs });
+  await assert.rejects(g.client.classify({ subject: visitor, condition: 'Four day week', jobs }), { code: 'budget_exhausted' });
+  await g.client.classify({ subject: account, condition: 'Four day week', jobs });
+  assert.equal(g.client.available(), false);
+  await assert.rejects(g.client.classify({ subject: { scope: 'account', id: 'other' }, condition: 'Four day week', jobs }), { code: 'budget_exhausted' });
+  assert.equal(calls, 2);
 });
 
 test('adaptive plans obey candidate/byte/token bounds and never truncate weak evidence', () => {
@@ -160,121 +176,85 @@ test('malformed, incomplete, extra, wrong-model and weak answers cannot become a
   assert.equal(parseJevResponse(good, plan.selected).decisions[0].decision, 'insufficient_evidence');
 });
 
-test('account/project call, token and cost ceilings fail before network access', async (t) => {
-  for (const scope of ['account', 'project']) for (const key of ['calls', 'inputTokens', 'outputTokens', 'costNanodollars']) {
-    let calls = 0; const config = configuration(); config.budgets[scope][key] = key === 'calls' ? 1 : 2;
-    const { client } = fixture(t, config, async (_url, options) => { calls++; return Response.json(response(JSON.parse(options.body))); });
-    const invoke = () => client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] });
-    if (key === 'calls') await invoke();
-    await assert.rejects(invoke(), { code: 'budget_exhausted' });
-    assert.equal(calls, key === 'calls' ? 1 : 0);
-  }
-});
-
-test('ambiguous retries retain reservations and require fresh capacity', async (t) => {
-  const config = configuration(); config.maxRetries = 1; config.budgets.account.calls = 1;
-  let calls = 0;
-  const { db, client } = fixture(t, config, async () => { calls++; throw new Error('fake network interruption'); });
-  await assert.rejects(client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] }), { code: 'budget_exhausted' });
-  assert.equal(calls, 1);
-  const used = db.prepare("SELECT * FROM justup_jev_usage WHERE scope='project'").get();
-  assert(used.input_tokens > 300); assert.equal(used.ambiguous, 1);
-});
-
-test('timeouts, bad JSON, oversized responses and redirect errors fail without decisions', async (t) => {
-  const modes = [ async () => new Promise(() => {}), async () => new Response('{broken', { headers: { 'Content-Type': 'application/json' } }),
-    async () => new Response('x'.repeat(70_000), { headers: { 'Content-Type': 'application/json' } }), async () => { throw new Error('redirect'); } ];
-  for (const fetch of modes) {
-    const config = configuration(); config.timeoutMs = 5;
-    const { client } = fixture(t, config, fetch);
-    await assert.rejects(client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] }), (e) => ['provider_timeout', 'invalid_response', 'provider_unavailable'].includes(e.code));
-  }
-});
-
-test('deleting owner accounting retains anonymous project spend and cannot resurrect private rows', async (t) => {
-  let finish;
-  const { db, client } = fixture(t, configuration(), async (_url, options) => new Promise((resolve) => { finish = () => resolve(Response.json(response(JSON.parse(options.body)))); }));
-  const promise = client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] });
-  client.deleteAccountData('owner'); finish(); await promise;
-  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_jev_usage WHERE scope='account'").get().n, 0);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM justup_jev_reservations').get().n, 0);
-  assert.equal(db.prepare("SELECT calls FROM justup_jev_usage WHERE scope='project'").get().calls, 1);
-});
-
-test('usage overruns retain measured charges and stop without returning a match', async (t) => {
-  const { db, client } = fixture(t, configuration(), async (_url, options) => {
-    const result = response(JSON.parse(options.body)); result.usage.input_tokens = 63_000;
-    return Response.json(result);
-  });
-  await assert.rejects(client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] }), { code: 'usage_overrun' });
-  const used = db.prepare("SELECT * FROM justup_jev_usage WHERE scope='project'").get();
-  assert.equal(used.input_tokens, 63_000); assert.equal(used.cost_nano, 2_646_000); assert.equal(used.ambiguous, 0);
-});
-
-test('already aborted requests do not reserve capacity and rate limits respect Retry-After', async (t) => {
+test('the fake client answers the real request shape through the same ledger', async (t) => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  let calls = 0; const delays = [], config = configuration(); config.maxRetries = 1;
-  installLedger(t, config);
-  const client = createJevClient({ db, config, now: () => at, sleep: async (ms) => { delays.push(ms); },
-    fetch: async (_url, options) => { calls++; return calls === 1 ? new Response('{}', { status: 429, headers: { 'Retry-After': '2' } }) : Response.json(response(JSON.parse(options.body))); } });
-  const controller = new AbortController(); controller.abort();
-  await assert.rejects(client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()], signal: controller.signal }), { code: 'cancelled' });
-  assert.equal(db.prepare('SELECT count(*) AS n FROM justup_jev_usage').get().n, 0);
-  const result = await client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] });
-  assert.equal(calls, 2); assert.deepEqual(delays, [2000]); assert.equal(result.ambiguousAttempts, 1);
+  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) }, now: () => at });
+  const requests = [];
+  const client = createFakeJevClient({ ledger, now: () => at, onRequest: (r) => requests.push(r) });
+  const other = { ...job('other', 'An ordinary five day office week with a fixed schedule and no other arrangement. '.repeat(3)), evidenceHash: 'other' };
+  const result = await client.classify({ subject: account, condition: 'Four day week', jobs: [job(), other] });
+  assert.deepEqual(result.decisions, [{ id: 'synthetic-1', decision: 'accepted' }, { id: 'other', decision: 'rejected' }]);
+  assert.equal(requests.length, 1); assert.equal(requests[0].state.query, 'Four day week');
+  assert(result.costNanodollars > 0 && result.costNanodollars < result.reservedNanodollars);
+  assert.equal(db.prepare("SELECT settled_nano AS n FROM justup_model_spend WHERE scope='account'").get().n, result.costNanodollars);
 });
 
-test('missing, unapproved and corrupt aggregate ledgers make zero HTTP requests', async (t) => {
-  for (const mode of ['missing', 'unapproved', 'corrupt']) {
-    let calls = 0; const config = configuration();
-    const ledger = installLedger(t, config);
-    if (mode === 'missing') rmSync(config.cumulativeBudget.path);
-    if (mode === 'unapproved') config.cumulativeBudget.approval.approved = false;
-    if (mode === 'corrupt') appendFileSync(config.cumulativeBudget.path, 'partial');
-    const { client } = fixture(t, config, async () => { calls++; throw new Error('HTTP must be blocked'); });
-    assert.equal(client.available(), false);
-    await assert.rejects(client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] }), { code: 'budget_unavailable' });
-    assert.equal(calls, 0); assert(ledger.dir);
+test('held-out qualification runs the fixed ternary batches three times over the normal guarded transport', async (t) => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) } });
+  const cases = JSON.parse(readFileSync(new URL('./evals/matching-cases-v1.json', import.meta.url))).cases;
+  const calls = [];
+  const report = await qualifyJevHeldout({ ledger, apiKey: 'synthetic-test-key', fetch: async (_url, { body }) => {
+    const request = JSON.parse(body);
+    const heldout = cases.filter(row => row.split === 'heldout' && row.condition === request.state.query);
+    assert.equal(heldout.length, 3);
+    assert.equal(Object.keys(request.questions).length, 3);
+    const answers = Object.fromEntries(Object.entries(request.questions).map(([key, question]) => {
+      const entry = heldout.find(row => question.instructions.job.descriptionText.endsWith(row.evidence));
+      assert(entry); return [key, response({ questions: { [key]: question } }, entry.expected).answers[key]];
+    }));
+    calls.push(request.state.query);
+    assert.equal(db.prepare("SELECT sum(calls) AS n FROM justup_model_spend WHERE scope='app'").get().n, calls.length);
+    return Response.json({ ...response(request), answers });
+  } });
+  assert.equal(new Set(calls).size, 2);
+  assert.deepEqual(calls, [...calls.slice(0, 2), ...calls.slice(0, 2), ...calls.slice(0, 2)]);
+  assert.equal(report.status, 'pass');
+  assert.equal(report.completedCalls, 6);
+  assert.equal(report.exactDecisions, 18);
+  assert.equal(report.acceptedPrecision, 1);
+  assert.equal(report.ambiguousFalseAccepts, 0);
+  assert.equal(report.knownCostNanodollars, 6 * 300 * 42);
+  assert(report.confirmedReservedNanodollars > report.knownCostNanodollars);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope<>'app'").get().n, 0, 'no owner is charged');
+  assert(report.repeated.every(row => row.observed.length === 3 && !row.varies));
+  assert(report.p95Ms >= report.p50Ms && report.p50Ms >= 0);
+  assert(!JSON.stringify(report).includes(cases.at(-1).evidence));
+});
+
+test('held-out qualification cannot pass on empty acceptance, false accepts or an interrupted matrix', async (t) => {
+  for (const scenario of ['abstain', 'false-accept', 'provider-error', 'budget', 'cancelled']) {
+    const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+    const limits = scenario === 'budget' ? { monthlyNanodollars: 300_000, dailyNanodollars: 300_000, visitorDailyNanodollars: 1, accountDailyNanodollars: 1 } : readJevLimits({});
+    const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits } });
+    let calls = 0;
+    const report = await qualifyJevHeldout({ ledger, apiKey: 'synthetic-test-key', ...(scenario === 'cancelled' ? { signal: AbortSignal.abort() } : {}),
+      fetch: async (_url, { body }) => {
+        calls++;
+        if (scenario === 'provider-error' && calls === 2) return new Response(null, { status: 503 });
+        return Response.json(response(JSON.parse(body), scenario === 'false-accept' ? 'accepted' : 'insufficient_evidence'));
+      } });
+    assert.equal(report.status, scenario === 'false-accept' ? 'fail' : 'insufficient_evidence', scenario);
+    assert.equal(calls, { abstain: 6, 'false-accept': 6, 'provider-error': 2, budget: 1, cancelled: 0 }[scenario], scenario);
+    assert.equal(report.interruption?.code, { 'provider-error': 'provider_unavailable', budget: 'budget_exhausted', cancelled: 'cancelled' }[scenario], scenario);
+    if (scenario === 'abstain') assert.equal(report.acceptedPrecision, null);
+    if (scenario === 'false-accept') assert.equal(report.ambiguousFalseAccepts, 6);
+    if (scenario === 'provider-error') {
+      assert.equal(report.completedCalls, 1);
+      assert.deepEqual(report.interruption, { code: 'provider_unavailable', attempts: 1, ambiguousAttempts: 1 });
+    }
   }
 });
 
-test('ambiguous retry pays two irreversible 64k reservations and a third attempt is blocked', async (t) => {
-  const config = configuration(); config.maxRetries = 1;
-  const ledger = installLedger(t, config, 64_000 * 42 * 2); let calls = 0;
-  const { client } = fixture(t, config, async (_url, options) => {
-    calls++; if (calls === 1) throw new Error('ambiguous fake failure');
-    return Response.json(response(JSON.parse(options.body)));
-  });
-  const result = await client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] });
-  assert.equal(result.attempts, 2); assert.equal(result.cumulativeReservedNanodollars, 64_000 * 42 * 2);
-  assert.equal(ledger.rows().at(-1).reservedNanodollars, 64_000 * 42 * 2);
-  client.deleteAccountData('owner');
-  await assert.rejects(client.classify({ ownerId: 'new-account', condition: 'Four day week', jobs: [job()] }), { code: 'budget_exhausted' });
-  assert.equal(calls, 2);
-});
-
-test('a fresh or restored SQLite database cannot replenish aggregate reservations', async (t) => {
-  const config = configuration(), ledger = installLedger(t, config, 64_000 * 42); let calls = 0;
-  const { client } = fixture(t, config, async (_url, options) => { calls++; return Response.json(response(JSON.parse(options.body))); });
-  await client.classify({ ownerId: 'deleted-account', condition: 'Four day week', jobs: [job()] });
-  client.deleteAccountData('deleted-account');
-  // An empty SQLite database represents a restore predating every account/call.
-  const { client: restored } = fixture(t, config, async () => { calls++; throw new Error('No refill after DB restore'); });
-  await assert.rejects(restored.classify({ ownerId: 'recreated-account', condition: 'Four day week', jobs: [job()] }), { code: 'budget_exhausted' });
-  assert.equal(ledger.rows().at(-1).reservedNanodollars, 64_000 * 42); assert.equal(calls, 1);
-});
-
-test('aggregate reservation is durable before fake network runs, and usage overruns halt future calls', async (t) => {
-  const config = configuration(), ledger = installLedger(t, config); let calls = 0;
-  const { client } = fixture(t, config, async (_url, options) => {
-    calls++; assert.equal(ledger.rows().at(-1).reservedNanodollars, 64_000 * 42);
-    const result = response(JSON.parse(options.body)); result.usage.input_tokens = 64_001;
-    return Response.json(result);
-  });
-  await assert.rejects(client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] }), { code: 'usage_overrun' });
-  assert.equal(ledger.rows().at(-1).kind, 'halt'); assert.equal(client.available(), false);
-  await assert.rejects(client.classify({ ownerId: 'owner', condition: 'Four day week', jobs: [job()] }), { code: 'budget_unavailable' });
-  assert.equal(calls, 1);
+test('a direct qualification command cannot replace the fixed service boundary with an environment flag', () => {
+  assert.throws(assertQualificationService, /required/u);
+  const entrypoint = fileURLToPath(new URL('./evals/jev-qualification-cli.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [entrypoint], { encoding: 'utf8',
+    env: { JUSTUP_RUN_JEV_QUALIFICATION: 'true', JUSTUP_RUNNER_CONFIG: '/private-canary' } });
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout, '');
+  assert.match(run.stderr, /JEV qualification stopped before a complete report/u);
+  assert.doesNotMatch(run.stderr, /private-canary/u);
 });
 
 test('reviewed synthetic train/heldout labels exercise all three protocol outcomes', () => {

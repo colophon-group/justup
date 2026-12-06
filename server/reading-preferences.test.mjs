@@ -148,7 +148,7 @@ test('follow and option changes fence late interpretation, matching pages and cl
   const running=f.run('ai_match');await Promise.resolve();assert(finishClassify);
   const changed=f.follow('alpha',false,1);assert.deepEqual(changed.invalidatedSearchIds,[search.id]);
   finishClassify({decisions:[{id:'a-en',decision:'accepted'}]});await running;
-  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_cache').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
   holdInterpret=true;const edit=await f.route('PATCH',`/searches/${search.id}`,{query:'New text',expectedRevision:2,requestKey:'new-text'}),interpreting=f.run();await Promise.resolve();
   await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:['fr']});
   finishInterpret(modelOutput());await interpreting;

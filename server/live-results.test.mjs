@@ -161,8 +161,8 @@ test('residual snapshots wait for newest resolution, retain older accepted match
   s.app.store.db.prepare("UPDATE justup_match_jobs SET decision='accepted' WHERE scan_id=? AND position=1").run(scan.id);
   // Seed the durable decision a completed older batch would commit, while the
   // newer candidate remains unresolved. Import reconciliation must reuse it.
-  s.app.store.db.prepare(`INSERT INTO justup_match_cache
-    SELECT j.cache_key,s.owner_id,s.condition_hash,j.evidence_hash,s.classifier,'accepted',?,?
+  s.app.store.db.prepare(`INSERT INTO justup_match_verdicts
+    SELECT j.cache_key,s.classifier,'accepted',?,?
     FROM justup_match_jobs j JOIN justup_match_scans s ON s.id=j.scan_id WHERE s.id=? AND j.position=1`).run(AT, AT + DAY, scan.id);
   const late = await stream.next(); assert.deepEqual(ids(late), []); assert(late.data.searches[0].reconciliation.retainedItemIds.includes('second'));
   assert.equal(s.app.store.db.prepare('SELECT delivered FROM justup_match_scans WHERE id=?').get(scan.id).delivered, 0);
@@ -194,7 +194,7 @@ test('a capped reconnect preserves settled uncertainty while leaving ordinary pa
 
   const delivered = [];
   let page;
-  for (let round = 0; round < 4; round++) {
+  for (let round = 0; round < 10; round++) {
     await s.work();
     page = await s.results(page?.continuation.cursor);
     delivered.push(...page.items.map(item => item.id));

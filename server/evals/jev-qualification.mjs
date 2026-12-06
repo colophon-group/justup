@@ -1,13 +1,11 @@
-// Fixed held-out sequence and redacted scoring through the ordinary JEV budget
-// boundary. A host entrypoint must isolate and authorize each execution.
+// Fixed held-out sequence and redacted scoring through the ordinary JEV client
+// and spend ledger. A host entrypoint must isolate and authorize each execution.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { CLASSIFIER_VERSION, JEV_MODEL, JevError, createJevClient, planJevBatch } from '../jev.mjs';
-import { JEV_ATTEMPT_INPUT_TOKENS } from '../jev-budget.mjs';
 
 const repeats = 3;
-const ownerId = 'qualification:jev-heldout-v1';
 const decisions = ['accepted', 'rejected', 'insufficient_evidence'];
 const fixtureUrl = new URL('./matching-cases-v1.json', import.meta.url);
 // The synthetic excerpts are shorter than the runtime's 200-character evidence
@@ -48,15 +46,14 @@ function publicAttempt(result, group, elapsedMs) {
   const ids = new Set(group.map(entry => entry.id));
   if (result.model !== JEV_MODEL || result.classifierVersion !== CLASSIFIER_VERSION
       || result.attempts !== 1 || result.ambiguousAttempts !== 0
-      || result.cumulativeReservedInputTokens !== JEV_ATTEMPT_INPUT_TOKENS
-      || !count(result.cumulativeReservationNanodollars) || result.cumulativeReservationNanodollars === 0
+      || !count(result.reservedNanodollars) || result.reservedNanodollars === 0
       || !count(result.usage?.inputTokens) || !count(result.usage?.outputTokens) || !count(result.costNanodollars)
       || result.decisions?.length !== group.length
       || result.decisions.some(row => !ids.delete(row.id) || !decisions.includes(row.decision))) {
     throw new Error('Qualification provider evidence is invalid.');
   }
   return { elapsedMs, inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens,
-    costNanodollars: result.costNanodollars, reservedNanodollars: result.cumulativeReservationNanodollars,
+    costNanodollars: result.costNanodollars, reservedNanodollars: result.reservedNanodollars,
     outcomes: group.map(entry => ({ caseId: entry.id, expected: entry.expected,
       observed: result.decisions.find(row => row.id === entry.id).decision })) };
 }
@@ -82,9 +79,10 @@ function score(attempts, requiredCalls) {
     p50Ms: percentile(0.5), p95Ms: percentile(0.95), repeated };
 }
 
-export async function qualifyJevHeldout({ db, config, signal, fetch }) {
+// The calls count against the app-wide JEV limits only, with no owner.
+export async function qualifyJevHeldout({ ledger, apiKey, signal, fetch }) {
   const { fixtureSha256, batches } = fixedSuite();
-  const client = createJevClient({ db, config: { ...config, maxRetries: 0 }, fetch });
+  const client = createJevClient({ ledger, apiKey, maxRetries: 0, ...(fetch ? { fetch } : {}) });
   const requiredCalls = batches.length * repeats;
   const attempts = [];
   let interruption = null;
@@ -93,7 +91,7 @@ export async function qualifyJevHeldout({ db, config, signal, fetch }) {
       if (signal?.aborted) { interruption = { code: 'cancelled', attempts: 0, ambiguousAttempts: 0 }; break; }
       const start = performance.now();
       try {
-        const result = await client.classify({ ownerId, condition, jobs, signal });
+        const result = await client.classify({ condition, jobs, signal });
         attempts.push({ round, ...publicAttempt(result, group, Math.ceil(performance.now() - start)) });
       } catch (error) {
         interruption = error instanceof JevError
