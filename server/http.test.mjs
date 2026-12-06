@@ -174,13 +174,14 @@ test('registration availability comes from backend state and public mode remains
   assert.equal((await setup(t)).guest.body.authentication.requiresInvitation,true);
 });
 
-test('explicit public reads are served while public writes remain denied', async (t) => {
+test('explicit public edition reads can report capability while public writes remain denied', async (t) => {
   let reads=0;
-  const s=await setup(t,{services:[{publicRoute:ctx=>{
-    if(ctx.path!=='/public-fixture')return null;reads++;return {body:{edition:{period:'2026-10-26'}}};
+  const s=await setup(t,{services:[{capabilities:{hiringWire:true},publicRoute:ctx=>{
+    if(ctx.path!=='/hiring-wire')return null;reads++;return {body:{edition:{period:'2026-10-26'}}};
   }}]});
-  assert.equal((await s.request('/public-fixture')).body.edition.period,'2026-10-26');
-  const denied=await s.request('/public-fixture',{method:'POST',headers:{Origin:ORIGIN,'X-CSRF-Token':s.guest.body.csrfToken,Cookie:s.guestCookie,'Content-Type':'application/json'},body:'{}'});
+  assert.equal(s.guest.body.capabilities.hiringWire,true);
+  assert.equal((await s.request('/hiring-wire')).body.edition.period,'2026-10-26');
+  const denied=await s.request('/hiring-wire',{method:'POST',headers:{Origin:ORIGIN,'X-CSRF-Token':s.guest.body.csrfToken,Cookie:s.guestCookie,'Content-Type':'application/json'},body:'{}'});
   assert.equal(denied.res.status,401);assert.equal(reads,1);
 });
 

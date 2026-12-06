@@ -133,7 +133,7 @@ test('inactive deletion and tab changes preserve per-search drafts without reloa
 });
 
 test('unsafe source URLs cause an explicit contract error and optional surfaces stay unavailable', async ({ page }) => {
-  await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed([{ ...job(1), sourceUrl: 'javascript:alert(1)' }]) }); await page.goto('/'); await expect(page.locator('#feed-status')).toContainText('invalid position source URL'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#followed-only')).toBeHidden(); await expect(page.locator('.search-config [data-posting-languages]')).toBeHidden();
+  await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed([{ ...job(1), sourceUrl: 'javascript:alert(1)' }]) }); await page.goto('/'); await expect(page.locator('#feed-status')).toContainText('invalid position source URL'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#followed-only')).toBeHidden(); await expect(page.locator('.search-config [data-posting-languages]')).toBeHidden(); await expect(page.locator('#hiring-wire')).toBeHidden();
 });
 
 test('an incorrect deletion password keeps the account and accepted results intact', async ({ page }) => {

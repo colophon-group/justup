@@ -19,7 +19,7 @@ function fixture(t) {
     jobs:companies.map(([companyId,companyName])=>({id:`job-${companyId}`,companyId,companyName,companySlug:companyId,title:'Engineer',sourceUrl:`https://group.example.org/jobs/${companyId}`,
       firstObserved:new Date(AT-3*DAY_MS).toISOString(),lastObserved:null,active:true,reserved:false,hasContent:true,locales:[],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
       evidence:{source:'jobseek_public',metadataFetchedAt:iso,bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,normalizationVersion:1,bodyBytes:0,truncated:false}}))});
-  return {store,db,feed,reading,load,reports:createCompanyReports({feed,now:()=>AT})};
+  return {store,db,feed,reading,load,reports:createCompanyReports({db,feed,now:()=>AT})};
 }
 
 test('distinct source IDs sharing an official host keep separate catalogue, follow and report identities after refresh',t=>{

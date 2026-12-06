@@ -155,12 +155,13 @@ test('priority retries reuse confirmed relationships and explicit unfollow, reje
   assert.equal((await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0].setup.priority,'premium');
 });
 
-test('progress CAS is idempotent, rejects stale changes and cannot manufacture monitoring from a boolean',async t=>{
+test('progress CAS is idempotent, rejects stale changes and cannot manufacture monitoring from a boolean or weekly history',async t=>{
   const f=fixture(t);await f.accept();
   const input={companyId:f.id,expectedRevision:1,state:'blocked',reason:'source_validation_pending'},first=f.progress.update(input);
   assert.deepEqual(f.progress.update(input),first);assert.equal(first.revision,2);
   assert.throws(()=>f.progress.update({...input,state:'queued',reason:'operator_handoff_pending'}),{code:'revision_conflict'});
   for(const bad of [{state:'monitoring',reason:null},{state:'blocked',reason:'arbitrary private configuration'},{state:'active',reason:'source_validation_pending'}])assert.throws(()=>f.progress.update({...input,expectedRevision:2,...bad}),{code:'invalid_input'});
+  f.db.exec('CREATE TABLE hiring_wire_editions(snapshot_json TEXT) STRICT');f.db.prepare('INSERT INTO hiring_wire_editions VALUES(?)').run(JSON.stringify({sourceVersion:'jobseek-coverage-v2',active:true,companyId:f.id}));
   assert.equal(f.feed.company(f.id).setup.state,'blocked');assert.equal(f.feed.company(f.id).coverage.state,'requested');
   f.companies.deleteAccountData('bob');assert.equal(f.progress.pending().items.length,0);assert.equal(f.feed.company(f.id).setup.state,'blocked');
   assert.throws(()=>f.progress.update({...input,expectedRevision:2,state:'queued',reason:'operator_handoff_pending'}),{code:'not_found'});

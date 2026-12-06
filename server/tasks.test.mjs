@@ -51,13 +51,17 @@ test('completed work leaves active capacity while exact retries survive a SQLite
   assert.equal(store.db.prepare("SELECT count(*) n FROM justup_tasks WHERE status IN ('pending','running')").get().n,0);
   const next=tasks.enqueue(input({requestKey:'work:96'}));
   assert.equal(next.status,'pending');
+  const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'edition:next'}));
+  assert.equal(wire.status,'pending');
   assert.equal(tasks.enqueue(input({requestKey:'work:0'})).id,first.id);
   store.close();store=openStore(path);tasks=createTasks({db:store.db,now:()=>at});
   assert.equal(tasks.enqueue(input({requestKey:'work:0'})).id,first.id);
   assert.equal(tasks.get('a',next.id).status,'pending');
+  assert.equal(tasks.get('__hiring_wire__',wire.id).status,'pending');
   const foreground=tasks.claim({workerId:'worker'});
   assert.equal(foreground.id,next.id);
   assert.equal(tasks.complete(next.id,foreground.leaseToken,{status:'succeeded'}),true);
+  assert.equal(tasks.claim({workerId:'worker'}).id,wire.id);
 });
 test('active and stored ceilings keep recent receipts and recover after retention', (t) => {
   const {tasks,db,advance}=setup(t,{maxActiveTasks:1,maxStoredTasks:3,retentionMs:1000});
@@ -188,14 +192,85 @@ test('safe transient task failures report retryable while validation and unknown
     assert.equal(tasks.publicView({ ...task, status: 'failed', errorCode: code }).error.retryable, false);
   }
 });
-test('one global lease holds across connections to the same database', t => {
+
+test('private Wire work reserves its system owner and cannot produce a public task envelope', t => {
+  const {tasks}=setup(t);
+  assert.throws(()=>tasks.enqueue(input({kind:'hiring_wire'})),{code:'invalid_input'});
+  assert.throws(()=>tasks.enqueue(input({ownerId:'__hiring_wire__'})),{code:'invalid_input'});
+  const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
+  assert.equal(tasks.get('a',wire.id),null);
+  assert.throws(()=>tasks.publicView(wire),{status:404});
+});
+test('all foreground kinds claim before older Wire work with one global lease', t => {
   const directory=mkdtempSync(join(tmpdir(),'task-priority-')),path=join(directory,'queue.sqlite');
   const store=openStore(path),rival=openStore(path);t.after(()=>{rival.close();store.close();rmSync(directory,{recursive:true,force:true});});
   const tasks=createTasks({db:store.db,now:()=>100_000}),other=createTasks({db:rival.db,now:()=>100_001});
-  const first=tasks.enqueue(input());
+  const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
   const foreground=other.enqueue(input({kind:'future_foreground'}));
+  assert.equal(tasks.hasForeground(),true);
   const claimed=tasks.claim({workerId:'worker'});
-  assert.equal(claimed.id,first.id);assert.equal(other.claim({workerId:'racing-worker'}),null);
+  assert.equal(claimed.id,foreground.id);assert.equal(other.claim({workerId:'racing-worker'}),null);
   tasks.complete(claimed.id,claimed.leaseToken,{status:'succeeded'});
-  assert.equal(other.claim({workerId:'racing-worker'}).id,foreground.id);
+  assert.equal(tasks.hasForeground(),false);assert.equal(other.claim({workerId:'racing-worker'}).id,wire.id);
+});
+test('Wire pause compares the live lease, never resurrects a task and bounds interruptions', t => {
+  const {tasks,advance}=setup(t,{maxAttempts:2});
+  const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
+  const first=tasks.claim({workerId:'worker'});
+  assert.equal(tasks.pauseWire(wire.id,'wrong-lease'),false);
+  assert.equal(tasks.pauseWire(wire.id,first.leaseToken),true);
+  assert.equal(tasks.get(wire.ownerId,wire.id).status,'pending');
+  assert.equal(tasks.pauseWire(wire.id,first.leaseToken),false);
+  const second=tasks.claim({workerId:'worker'});
+  assert.notEqual(second.leaseToken,first.leaseToken);
+  assert.equal(tasks.pauseWire(wire.id,second.leaseToken),true);
+  assert.equal(tasks.get(wire.ownerId,wire.id).status,'failed');
+  assert.equal(tasks.get(wire.ownerId,wire.id).errorCode,'task_preempted');
+  assert.equal(tasks.pauseWire(wire.id,second.leaseToken),false);
+  const cancelled=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'cancelled'}));
+  const lease=tasks.claim({workerId:'worker',leaseMs:1000});advance(1001);
+  assert.equal(tasks.pauseWire(cancelled.id,lease.leaseToken),false);
+});
+test('unknown cleanup halt accepts only a previously claimed private Wire identity and keeps one safe reason',t=>{
+  const {tasks,db}=setup(t);
+  const foreground=tasks.enqueue(input()),foregroundLease=tasks.claim({workerId:'worker'});
+  assert.equal(tasks.haltWire(foreground.id,foregroundLease.leaseToken),false);
+  assert.equal(tasks.complete(foreground.id,foregroundLease.leaseToken,{status:'succeeded'}),true);
+  const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
+  assert.equal(tasks.haltWire(wire.id,foregroundLease.leaseToken),false);
+  const lease=tasks.claim({workerId:'worker'});
+  assert.equal(tasks.haltWire(wire.id,'wrong-token'),false);assert.equal(tasks.halted(),false);
+  assert.equal(tasks.haltWire(wire.id,lease.leaseToken),true);assert.equal(tasks.haltWire(wire.id,lease.leaseToken),true);
+  assert.equal(db.prepare('SELECT count(*) n FROM hiring_wire_cleanup_halt').get().n,1);
+  assert.deepEqual({...db.prepare('SELECT reason FROM hiring_wire_cleanup_halt').get()},{reason:'cleanup_unproven'});
+  assert.equal(tasks.heartbeat(wire.id,lease.leaseToken),true);
+  assert.equal(tasks.complete(wire.id,lease.leaseToken,{status:'failed'}),false);
+});
+test('expired Wire ownership seals a halt before recovery, claim or availability can release the shared slot',async t=>{
+  for(const entry of ['recover','claim','halted'])await t.test(entry,t=>{
+    const {tasks,advance}=setup(t,{maxAttempts:1});
+    const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'})),lease=tasks.claim({workerId:'worker',leaseMs:1000});
+    const foreground=tasks.enqueue(input());advance(1000);
+    assert.equal(tasks[entry]({workerId:'restart'}),entry==='halted'?true:entry==='claim'?null:undefined);
+    assert.equal(tasks.halted(),true);assert.equal(tasks.claim({workerId:'restart'}),null);
+    const held=tasks.get(wire.ownerId,wire.id);
+    assert.equal(held.status,'running');assert.equal(held.leaseToken,lease.leaseToken);assert.equal(held.attempts,1);
+    assert.equal(tasks.get(foreground.ownerId,foreground.id).status,'pending');
+    advance(-1001);tasks.recover();assert.equal(tasks.halted(),true);assert.equal(tasks.claim({workerId:'clock-rollback'}),null);
+  });
+});
+test('a trusted stale cleanup report halts Wire after legacy recovery or a superseding claim',async t=>{
+  for(const superseded of [false,true])await t.test(String(superseded),t=>{
+    const {tasks,db,advance}=setup(t);
+    const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'})),lease=tasks.claim({workerId:'old-worker',leaseMs:1000});
+    advance(1001);
+    // Represent a queue recovered by an older runtime that discarded ownership
+    // without native cleanup proof. Current recovery must never create this state.
+    db.prepare("UPDATE justup_tasks SET status='pending',lease_until=NULL,lease_token=NULL,worker_id=NULL WHERE id=?").run(wire.id);
+    if(superseded)assert.notEqual(tasks.claim({workerId:'new-worker'}).leaseToken,lease.leaseToken);
+    const status=tasks.get(wire.ownerId,wire.id).status;
+    assert.equal(tasks.haltWire(wire.id,lease.leaseToken),true);
+    tasks.enqueue(input());tasks.recover();assert.equal(tasks.claim({workerId:'restart'}),null);
+    assert.equal(tasks.halted(),true);assert.equal(tasks.get(wire.ownerId,wire.id).status,status);
+  });
 });

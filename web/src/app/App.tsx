@@ -16,6 +16,7 @@ import { applyPublicMetadata, publicMetadata, type PublicDocumentState } from '.
 import type { PublicBootstrap } from "../public/bootstrap.ts";
 import wordmarkUrl from "./justup-wordmark.svg?inline";
 import { coverageDescription } from "../shared/coverage.ts";
+import { HiringWire } from "../features/news/HiringWire.tsx";
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { sessionOwner } from '../api/sessionOwner.ts';
 import { confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, postingOriginDeadline, sessionDeadlineRemaining } from './sessionCoherence.ts';
@@ -340,6 +341,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             </span>
           </span>
         </div>
+        <HiringWire client={client} connected={!!session} generation={epoch} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
         <main ref={mainRef} id="main" tabIndex={-1}>
           <div
             id="service-notice"

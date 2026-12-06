@@ -150,7 +150,7 @@ test('public HTML has a neutral textual alternative and no hiring-country infere
   await page.goto('/'); await page.getByRole('link', { name: 'Companies', exact: true }).click();
   await page.getByRole('link', { name: 'Test Library', exact: true }).click();
   await expect(page.locator('.company-footprint')).toContainText('Hiring countries are unknown.');
-  await expect(page.locator('.report-retry button')).toHaveText('Try again');
+  await expect(page.locator('.tracked-sources button')).toHaveText('Try again');
   await expect(page.locator('.company-footprint [data-country], .company-footprint [data-hiring]')).toHaveCount(0);
 });
 
