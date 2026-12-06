@@ -14,10 +14,12 @@ export const JEV_INPUT_NANODOLLARS_PER_TOKEN = 42;
 // TypeSafe's free monthly top-up. Spend at or past it would be paid.
 const TOP_UP_NANODOLLARS = 5_000_000_000;
 const MAX_REQUEST_BYTES = 28_000;
-// The largest reservation one request can make. A request admitted just under
-// the monthly limit can overrun it by at most this before the halt stops JEV.
-export const JEV_MAX_REQUEST_NANODOLLARS = (MAX_REQUEST_BYTES * 2 + 1024) * JEV_INPUT_NANODOLLARS_PER_TOKEN;
-export const JEV_MAX_MONTHLY_LIMIT_NANODOLLARS = TOP_UP_NANODOLLARS - JEV_MAX_REQUEST_NANODOLLARS;
+// TypeSafe's context window bounds what one request can be billed, whatever its
+// reservation. A request admitted just under the monthly limit can overrun it by
+// at most this before the halt stops JEV.
+const JEV_CONTEXT_TOKENS = 65_536;
+export const JEV_MAX_BILL_NANODOLLARS = JEV_CONTEXT_TOKENS * JEV_INPUT_NANODOLLARS_PER_TOKEN;
+export const JEV_MAX_MONTHLY_LIMIT_NANODOLLARS = TOP_UP_NANODOLLARS - JEV_MAX_BILL_NANODOLLARS;
 const DEFAULT_LIMITS = { monthlyNanodollars: 4_500_000_000, dailyNanodollars: 500_000_000,
   visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000 };
 const CHOICES = ['accepted', 'rejected', 'insufficient_evidence'];
@@ -54,7 +56,7 @@ export function readJevLimits(env = process.env) {
     visitorDailyNanodollars: integerEnv(env, 'JEV_VISITOR_DAILY_LIMIT_NANODOLLARS') ?? DEFAULT_LIMITS.visitorDailyNanodollars,
     accountDailyNanodollars: integerEnv(env, 'JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS') ?? DEFAULT_LIMITS.accountDailyNanodollars,
   };
-  if (limits.monthlyNanodollars > JEV_MAX_MONTHLY_LIMIT_NANODOLLARS) throw new Error('The JEV monthly limit must stay one request below 5 USD.');
+  if (limits.monthlyNanodollars > JEV_MAX_MONTHLY_LIMIT_NANODOLLARS) throw new Error('The JEV monthly limit must stay one full-context request below 5 USD.');
   return limits;
 }
 

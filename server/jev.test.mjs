@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MAX_REQUEST_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
+import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { qualifyJevHeldout } from './evals/jev-qualification.mjs';
@@ -39,11 +39,12 @@ test('limits default to 4.50 USD a month, 0.50 a day, 0.05 per visitor and 0.25 
   assert.equal(readJevLimits({ JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS: '100' }).accountDailyNanodollars, 100);
 });
 
-test('startup refuses a monthly limit that leaves less than the largest request below 5 USD', () => {
-  // The largest request is 28,000 bytes: (28,000 × 2 + 1,024) tokens at 42 nanodollars.
-  assert.equal(JEV_MAX_REQUEST_NANODOLLARS, 57_024 * 42);
-  assert.equal(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, 5_000_000_000 - 57_024 * 42);
-  assert(planJevBatch('Four day week', Array.from({ length: 24 }, (_, i) => job(`max-${i}`, 'x'.repeat(4000)))).reservation.inputTokens * 42 <= JEV_MAX_REQUEST_NANODOLLARS);
+test('startup refuses a monthly limit that leaves less than the largest bill below 5 USD', () => {
+  // The largest bill is TypeSafe's full 64k-token context at 42 nanodollars, above
+  // the largest reservation, (28,000 bytes × 2 + 1,024) tokens.
+  assert.equal(JEV_MAX_BILL_NANODOLLARS, 2_752_512);
+  assert.equal(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, 4_997_247_488);
+  assert(planJevBatch('Four day week', Array.from({ length: 24 }, (_, i) => job(`max-${i}`, 'x'.repeat(4000)))).reservation.inputTokens * 42 <= JEV_MAX_BILL_NANODOLLARS);
   for (const value of [String(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS + 1), '4999999999', '5000000000', '90000000000'])
     assert.throws(() => readJevLimits({ JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: value }), /below 5 USD/);
   for (const value of ['', '0', '-1', '1.5', '4.5e9']) assert.throws(() => readJevLimits({ JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS: value }), /Invalid runtime/);
