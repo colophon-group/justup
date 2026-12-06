@@ -3,6 +3,7 @@
 # rejected as `repost`. One lowercase host per line; lines starting with # are comments.
 104.com.tw
 51job.com
+caterer.com
 computrabajo.com
 hellowork.com
 hh.ru
@@ -26,12 +27,15 @@ practicematch.com
 pracuj.pl
 profesia.sk
 seek.co.nz
+seek.com
 seek.com.au
+teamworkonline.com
 topjobs.sk
 universia.net
 vagas.com.br
 veryeast.cn
 welcometothejungle.com
+workinhosp.com
 ycombinator.com
 yousty.ch
 zhaopin.com

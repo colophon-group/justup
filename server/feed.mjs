@@ -27,15 +27,17 @@ export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs 
   const coverage = { kind: 'imported_snapshot', verifiedAt: verifiedAt == null ? null : new Date(verifiedAt).toISOString(), stale };
   if (stale) return { ...coverage, state: 'import_unavailable', description: 'Imported listings need verification.' };
   // Every listing shown passed origin admission at this sweep, under the
-  // current lists. The claim holds until the sweep's results go stale.
+  // current lists. The claim holds until either staleness limit pauses results.
   if (run.origin_policy === ORIGIN_POLICY_VERSION) {
     coverage.postingOrigin = 'direct_only';
-    coverage.postingOriginExpiresAt = new Date(verifiedAt + sweepTtlMs).toISOString();
+    coverage.postingOriginExpiresAt = new Date(Math.min(verifiedAt + sweepTtlMs, run.newest_source_at + sourceTtlMs)).toISOString();
   }
   // Coverage is complete when every source posting in the window is shown or
-  // was rejected by origin admission; a posting lost any other way limits it.
-  const rejected = Object.values(JSON.parse(run.origin_rejected_json ?? '{}')).reduce((sum, count) => sum + count, 0);
-  return run.found != null && run.seen + rejected >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
+  // was excluded as a repost or an intermediary's. A posting lost any other
+  // way, an unknown company's included, limits it.
+  const rejected = JSON.parse(run.origin_rejected_json ?? '{}');
+  const excluded = (rejected.repost ?? 0) + (rejected.intermediary ?? 0);
+  return run.found != null && run.seen + excluded >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
 }
 export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS, cursorTtlMs = 10 * 60_000 }) {
   const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;

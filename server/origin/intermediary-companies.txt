@@ -13,7 +13,9 @@ bcforward
 bolster
 bright
 collabera
+cook-systems
 curaponte
+dellfor-technologies
 diligent-services
 distantjob
 envision-consulting
@@ -36,11 +38,14 @@ jobhive-ag
 judge
 katapult-amsterdam-b-v
 kimmel-associates
+kodiak-solutions
 kr-ger-consulting-gmbh
+launchpad-technologies
 liquid-personnel
 maven-emerging-talent
 microtech-global
 mindlance
+minnesota-cannabis-services
 mthree-recruiting-portal
 muxon
 nicoll-curtin
@@ -59,6 +64,7 @@ right-search
 roljobs-technology-services
 schaffmann-consultants-executive-search
 schwertfels-consulting
+solution-sft
 sopg-consulting
 source-multiplier
 spade-recruiting
@@ -66,6 +72,8 @@ stam-holding-gmbh
 strategic-hr-client-job-openings
 sustainable-talent
 talent-trader-group
+talentful
+technology
 the-pharmacy-hub
 top-closers
 towardjobs

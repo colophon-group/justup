@@ -17,6 +17,9 @@ const fingerprint = (j) => sha({ title: j.title, companyName: j.companyName, bod
 // undecided one, so a large primary result is checked in order without being
 // stored at once. MAX_CANDIDATES bounds one request's input.
 export const MATCH_WINDOW = 1000;
+// A hidden-count scan advances only while someone reads its count: a read
+// within this long, and one batch per task.
+export const HIDDEN_READ_WINDOW_MS = 10_000;
 const MAX_CANDIDATES = 200_000;
 export const order = (a, b) => Date.parse(b.firstObserved) - Date.parse(a.firstObserved) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].includes(t.status);
@@ -58,6 +61,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     PRIMARY KEY(owner_id,search_id,cache_key)) STRICT;`);
   if(!db.prepare('PRAGMA table_info(justup_match_scans)').all().some(c=>c.name==='cohort'))db.exec("ALTER TABLE justup_match_scans ADD COLUMN cohort TEXT NOT NULL DEFAULT 'visible'");
   if(!db.prepare('PRAGMA table_info(justup_match_scans)').all().some(c=>c.name==='membership_hash'))db.exec("ALTER TABLE justup_match_scans ADD COLUMN membership_hash TEXT NOT NULL DEFAULT ''");
+  if(!db.prepare('PRAGMA table_info(justup_match_scans)').all().some(c=>c.name==='last_read_at'))db.exec('ALTER TABLE justup_match_scans ADD COLUMN last_read_at INTEGER');
+  const watched=scan=>scan.cohort!=='hidden'||scan.last_read_at!=null&&now()-scan.last_read_at<HIDDEN_READ_WINDOW_MS;
   const authority=(owner,locale)=>typeof ownerAuthority==='function'?ownerAuthority(owner,{locale}):null;
   const accessHashFor=(owner,viewer)=>sha({ownerId:owner,access:viewer.access??null});
   function searchLive(scan) {
@@ -152,7 +157,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function pendingCount(scan) { return db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n; }
   function schedule(scan,locale) {
     const current=authority(scan.owner_id,locale);if(!current)return;
-    if (!pendingCount(scan) || scan.cohort==='visible'&&readyCount(scan) >= readyLimit || !available()) return;
+    if (!pendingCount(scan) || scan.cohort==='visible'&&readyCount(scan) >= readyLimit || !watched(scan) || !available()) return;
     // Count work cannot overtake unresolved visible work for this search.
     if(scan.cohort==='hidden'&&db.prepare("SELECT 1 FROM justup_match_jobs j JOIN justup_match_scans s ON s.id=j.scan_id WHERE s.owner_id=? AND s.search_id=? AND s.revision=? AND s.cohort='visible' AND j.decision IS NULL LIMIT 1").get(scan.owner_id,scan.search_id,scan.revision))return;
     const previous = scan.task_id ? tasks.get(scan.owner_id, scan.task_id) : null;
@@ -227,6 +232,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       }
     }
     if(!searchLive(scan))throw err('revision_conflict',409);
+    if(hidden&&!snapshot){db.prepare('UPDATE justup_match_scans SET last_read_at=? WHERE id=?').run(now(),scan.id);scan=scanById(scan.id);}
     extend(scan, eligible);
     refresh(scan);
     if(hidden) {
@@ -284,7 +290,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const admitted=()=>{const viewer=authority(scan.owner_id,task.payload.presentationLocale);return viewer&&(!viewer.processingPolicy||viewer.processingPolicy.key===task.payload.policyKey);};
     const interrupted=()=>({status:'failed',errorCode:admitted()?'task_interrupted':'processing_unavailable',output:null});
     const alive = () => { const viewer=authority(scan.owner_id,task.payload.presentationLocale);return admitted()&& !signal?.aborted&&(feed.generation()??'unavailable')===scan.generation&&!feed.coverage().stale&&viewer&&accessHashFor(scan.owner_id,viewer)===scan.access_hash&&searchLive(scan)&&taskLive(task)&&scanById(scan.id)?.task_id===task.id; };
-    while (alive() && now() - started < workMs && batches < maxBatches) {
+    const batchLimit = scan.cohort === 'hidden' ? 1 : maxBatches;
+    while (alive() && now() - started < workMs && batches < batchLimit && watched(scanById(scan.id))) {
       if ((feed.generation() ?? 'unavailable') !== scan.generation || feed.coverage().stale) { pause = 'import_unavailable'; break; }
       if (!executionAvailable()) {
         const reason = readOnlyProvider ? null : provider.readiness?.().reason;

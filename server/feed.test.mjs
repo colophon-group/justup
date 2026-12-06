@@ -69,6 +69,11 @@ test('a run that applied the current origin rule claims direct postings until it
     postingOriginExpiresAt: iso(AT + SWEEP_TTL_MS) }, 'rejected postings do not limit coverage');
   add([['match', 3]], AT, { found: 4, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(2) } });
   assert.equal(feed.coverage().state, 'limited_coverage', 'a posting lost otherwise does');
+  add([['match', 3]], AT, { found: 3, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: { unknown_company: 1, repost: 1, intermediary: 0, unclassified: 0 } } });
+  assert.equal(feed.coverage().state, 'limited_coverage', 'an unknown company is missing coverage, not policy');
+  // The source last moved 11 hours ago: its 12-hour limit pauses results before the sweep's 3 hours.
+  add([['match', 3]], AT, { sourceAt: AT - 11 * 3_600_000, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(0) } });
+  assert.equal(feed.coverage().postingOriginExpiresAt, iso(AT - 11 * 3_600_000 + SOURCE_TTL_MS));
   add([['match', 3]], AT, { origin: { policyVersion: 'origin-000000000000', rejected: rejected(0) } });
   assert.equal(feed.coverage().postingOrigin, undefined, 'a claim needs the current lists');
   add([['match', 3]], AT, { origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(0) } });

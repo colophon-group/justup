@@ -42,7 +42,8 @@ Each run is one process:
    (`JUSTUP_INGEST_BODY_BUDGET_BYTES`); the rest are fetched by later runs. Fetching also stops after 20
    consecutive failed descriptions and at the run cutoff (see [Deadline](#deadline)). An unavailable description
    is retried by the next run, a missing one (404 or 410) after a day; an oversized, non-UTF-8 or malformed one is
-   final. A posting without a description is still listed but cannot be used for model matching.
+   final. A posting without a description is still listed but cannot be used for model matching. A stored
+   description is not fetched again: the search document carries no description version or update time.
 7. **Commit.** Everything is written in one SQLite transaction (`store.importSnapshot`). Either the whole run is
    committed or nothing is.
 
@@ -124,7 +125,9 @@ The lists are plain text, one entry per line, `#` starting a comment. The rule v
 first 12 hex digits of a SHA-256 over the three lists, so it changes with every list edit. A successful run
 records the version and the per-reason counts in `justup_ingest_runs`. Coverage claims `postingOrigin:
 "direct_only"` only when the last successful run used the current version, and the claim expires with the run
-(`postingOriginExpiresAt`, the run's `verifiedAt` plus the staleness limit).
+(`postingOriginExpiresAt`: the earlier of the run's `verifiedAt` plus the sweep limit and its newest source
+observation plus the source limit, when results pause). `unknown_company` and `unclassified` rejections count as
+missing postings, so coverage shows `limited_coverage`.
 
 ## Source fields
 
@@ -160,9 +163,9 @@ Results are shown only while both hold:
   (`JUSTUP_SOURCE_TTL_MS`). This catches a source whose synchronisation has stalled while runs still succeed.
 
 Otherwise the feed and searches pause with coverage `stale:true` and state `import_unavailable`. Coverage
-`verifiedAt` is the end of the last successful run. Fresh coverage has state `limited_coverage` when the run stored
-and rejected by origin fewer postings than the source found, and claims `postingOrigin:"direct_only"` when the
-run applied the current [origin rule](#posting-origin) ([API](api.md)).
+`verifiedAt` is the end of the last successful run. Fresh coverage has state `limited_coverage` when the run
+stored, or rejected as `repost` or `intermediary`, fewer postings than the source found, and claims
+`postingOrigin:"direct_only"` when the run applied the current [origin rule](#posting-origin) ([API](api.md)).
 
 A job is eligible while it is active, unreserved, first observed within 14 days, and returned by the last
 successful run. A job missing from that run loses visibility without a closure date; it returns when a later run

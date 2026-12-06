@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
-import { createMatchingService } from './matching.mjs';
+import { createMatchingService, HIDDEN_READ_WINDOW_MS } from './matching.mjs';
 
 const START = Date.parse('2026-10-31T16:00:00Z');
 const owner = 'owner-1';
@@ -40,6 +40,7 @@ function setup(t, { count = 10, decisions = () => 'accepted', matching = {}, pro
   };
   const feed = { generation: () => generation, coverage: () => ({ kind: 'imported_snapshot', verifiedAt: new Date(START).toISOString(), stale }),
     eligibleJobs: () => stale ? [] : jobs.filter((j) => Date.parse(j.firstObserved) >= time - 14 * 86_400_000),
+    restrictedLatestJobs: () => stale ? [] : jobs.filter((j) => Date.parse(j.firstObserved) >= time - 14 * 86_400_000),
     publicJob: (j) => ({ id: j.id, title: j.title, firstObserved: j.firstObserved }) };
   const provider = suppliedProvider ?? { available: () => true, classify: async ({ jobs: batch }) => { calls++;
     return { decisions: [...batch].reverse().map((j) => ({ id: j.id, decision: decisions(j) })),
@@ -48,7 +49,9 @@ function setup(t, { count = 10, decisions = () => 'accepted', matching = {}, pro
   const page = (overrides = {}) => service.page({ ownerId: owner, searchId: 'search-1', revision: 1,
     configuration, jobs: feed.eligibleJobs(), viewer, coverage: feed.coverage(), generation, ...overrides });
   const run = async () => { const task = tasks.claim(); assert(task, 'expected queued work'); return service.runTask(task); };
-  return { db, service, page, run, tasks, tasksMap, provider, feed, calls: () => calls,
+  const hidden = () => service.hiddenCount({ ownerId: owner, searchId: 'search-1', revision: 1,
+    configuration, jobs: feed.restrictedLatestJobs(), viewer, coverage: feed.coverage(), generation });
+  return { db, service, page, hidden, run, tasks, tasksMap, provider, feed, calls: () => calls,
     time: () => time, advance: (ms) => { time += ms; }, setJobs: (value) => { jobs = value; },
     jobs: () => jobs,authority,setAccess:value=>currentAccess=value, setGeneration: (v) => { generation = v; }, setStale: (v) => { stale = v; } };
 }
@@ -101,6 +104,35 @@ test('a scan over more than 1,000 primary matches adds candidates in windows and
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE decision IS NULL').get().n, 0);
   assert.deepEqual(items.map((j) => j.id), ['synthetic-0005', 'synthetic-1100']);
   assert.equal(result.ai.status, 'complete');
+});
+
+test('a hidden count over more than 1,000 candidates advances only while it is read, and reaches the exact count', async (t) => {
+  const s = setup(t, { count: 1203, matching: { batchSize: 24 },
+    decisions: (j) => ['synthetic-0005', 'synthetic-1100'].includes(j.id) ? 'accepted' : 'rejected' });
+  s.setAccess({ kind: 'visitor', fullAccess: false });
+  const pending = () => [...s.tasksMap.values()].filter((x) => x.status === 'pending');
+  assert.equal(s.hidden().status, 'pending');
+  assert.equal(pending().length, 1);
+  await s.run();
+  assert.equal(s.calls(), 1, 'one batch per task');
+  // Nobody reads: the scan stops.
+  s.advance(HIDDEN_READ_WINDOW_MS);
+  assert.equal(s.service.snapshotHiddenCount({ ownerId: owner, searchId: 'search-1', revision: 1, configuration,
+    jobs: s.feed.restrictedLatestJobs(), viewer, coverage: s.feed.coverage(), generation: 'import-1' }).status, 'lower_bound');
+  assert.equal(pending().length, 0, 'a snapshot is not a read');
+  // A task leased before the reader left makes no call either.
+  s.hidden(); s.advance(HIDDEN_READ_WINDOW_MS); await s.run();
+  assert.equal(s.calls(), 1);
+  // While it is read, it continues to the exact count.
+  let result;
+  for (let guard = 0; guard < 100; guard++) {
+    result = s.hidden();
+    if (result.status === 'exact') break;
+    await s.run(); s.advance(1000);
+  }
+  assert.deepEqual(result, { status: 'exact', count: 2 });
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE decision IS NULL').get().n, 0);
+  assert.equal(s.calls(), Math.ceil(1203 / 24), "every candidate is checked once");
 });
 
 test('weak, missing, oversized and truncated evidence cannot be confidently accepted', async (t) => {

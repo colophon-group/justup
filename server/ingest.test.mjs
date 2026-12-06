@@ -313,7 +313,7 @@ test('origin admission rejects reposts, intermediaries and unknown companies bef
   assert.deepEqual([run.origin_policy, JSON.parse(run.origin_rejected_json)], [ORIGIN_POLICY_VERSION, rejected]);
   const coverage = f.feed.coverage();
   assert.equal(coverage.postingOrigin, 'direct_only');
-  assert.equal(coverage.state, undefined, 'every swept posting is shown or rejected');
+  assert.equal(coverage.state, 'limited_coverage', 'postings of unknown companies are missing, not excluded by policy');
   assert.equal(Date.parse(coverage.postingOriginExpiresAt), Date.parse(coverage.verifiedAt) + SWEEP_TTL_MS);
 });
 

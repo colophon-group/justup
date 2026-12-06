@@ -22,6 +22,8 @@ test('each rejection reason', () => {
   assert.equal(admitOrigin(posting({ source_url: undefined }), company), 'unclassified');
   assert.equal(admitOrigin(posting({ source_url: 'https://www.linkedin.com/jobs/view/1' }), company), 'repost');
   assert.equal(admitOrigin(posting({ source_url: 'https://LINKEDIN.com./jobs/view/1' }), company), 'repost');
+  assert.equal(admitOrigin(posting({ source_url: 'https://au.seek.com/job/1' }), company), 'repost');
+  assert.equal(admitOrigin(posting({ source_url: 'https://careers.technicalstaffingresources.com/job/1' }), company), 'intermediary');
   assert.equal(admitOrigin(posting({ source_url: 'https://acme.talentnet.community/job/1' }), company), 'intermediary');
   assert.equal(admitOrigin(posting({ company_slug: 'hays' }), { id: 'company-1', slug: 'hays' }), 'intermediary');
 });
