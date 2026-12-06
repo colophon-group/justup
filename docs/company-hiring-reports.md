@@ -41,10 +41,10 @@ The report has `companyId`, `asOf`, `provenance`, `scope`, `freshness`,
 historical observation, source generation and publication have their own explicit
 timestamps; none are replaced with the request time.
 
-`provenance.importVerifiedAt` and `importGeneration` identify the imported
-snapshot. `sampleObservedFrom`/`sampleObservedThrough` are the actual minimum and
-maximum per-record verification times among eligible sample rows (null for an
-empty sample); the final export time cannot refresh older record evidence.
+`provenance.importVerifiedAt` and `importGeneration` identify the last successful
+ingest run. `sampleObservedFrom`/`sampleObservedThrough` are the actual minimum and
+maximum per-record observation times among eligible sample rows (null for an
+empty sample).
 
 ## Read current structured samples
 
@@ -53,8 +53,8 @@ empty sample); the final export time cannot refresh older record evidence.
 window. This is the same fresh, active, unreserved public eligibility boundary
 used by the guest feed. It is independent of cookies, paid access, follows,
 private requests and saved search criteria. `completeCompanyCoverage:false`
-always applies: the bounded import is a sample, not the company's overall
-positions total. Missing or stale import evidence produces unavailable sample
+always applies: the source crawls the company's career pages, which need not list
+every position the company has. Missing or stale import evidence produces unavailable sample
 sections, not a zero-hiring claim.
 
 `hiringRoles` contains `state`, `sampleSize`, `labelledSampleSize`,
@@ -172,10 +172,11 @@ The globe uses the [country sample](#read-current-structured-samples).
 
 ## Source identity
 
-The existing public importer reads Jobseek's `company` collection in at most
-four exact-ID batches of 250 distinct companies already in the selected jobs.
-It requests only `id,website` using the same public Typesense host and
-transient scoped search key. The source repository defines `company.website`
+The ingest ([job data](job-data.md)) reads Jobseek's `company` collection in
+exact-ID batches of 250 for every company of a swept job. It requests only
+`id,slug,website` using the same public search host and transient scoped search
+key; the slug serves [posting-origin admission](job-data.md#posting-origin), and
+the website is used only for companies with no recorded official host. The source repository defines `company.website`
 explicitly in `apps/crawler/src/typesense_schema.py`; the public company-detail
 reader uses the same field. Successful lookups emit only
 `companyIdentities:[{companyId,officialDomain}]`, using the validated HTTPS website
@@ -184,8 +185,8 @@ rewrite supplies identity proof. A shared host never merges distinct source IDs
 or binds an imported company to an accepted request. Until a separately reviewed
 identity link exists, requested and imported companies can remain separate on
 the same domain; their reports, follows and priority stay separate too. Missing,
-invalid, duplicate or failed lookups omit host metadata. A changed host for an
-already recorded source ID rejects the import. No new credential, network host,
+invalid or duplicate rows omit host metadata, and a failed lookup fails
+the run. A recorded host is not replaced. No new credential, network host,
 source write or crawler setup is involved. Raw source posting IDs/company IDs
 remain unchanged. Existing stored aliases are preserved.
 
@@ -193,7 +194,6 @@ Stored `justup_company_aliases` rows where `source_company_id <> company_id` are
 
 `server/company-reports.test.mjs` owns real SQLite/publication/import/HTTP
 contracts with synthetic source facts and fake editorial transport. It also
-executes the actual offline Python importer against a fake public source and
-imports that result through the real store. The Python importer suite owns
-allowlisted occupation/domain evidence, deduplicated batches and missing or
+runs the real ingest against a fake public source. `server/ingest.test.mjs`
+owns allowlisted occupation/domain evidence, lookup batches and missing or
 failed lookup behavior.

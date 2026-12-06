@@ -100,12 +100,12 @@ function importCohorts(at) {
     return ({
     id, companyId: 'assembled', companyName: 'Assembled Company', companySlug: 'assembled', title: `Engineer ${id}`,
     sourceUrl: `https://example.org/careers/${id}`, active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(at - age).toISOString(), lastObserved: null, locales: ['en'], locations: [], employmentTypes: [], seniority: null,
+    firstObserved: new Date(at - age).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null,
     salary: null, bodyText, evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(),
       bodyFetchedAt: new Date(at).toISOString(), bodyUrl: `https://example.org/careers/${id}`, bodySha256: null, textSha256: createHash('sha256').update(bodyText).digest('hex'), bodyBytes: Buffer.byteLength(bodyText), normalizationVersion: 1, truncated: false, aiEligible: true },
   }); });
-  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at - 2 * DAY).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], unknownIds: [], jobs: jobs.filter(job => job.id === 'too-old') });
-  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], unknownIds: [], jobs: jobs.filter(job => job.id !== 'too-old') });
+  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at - 2 * DAY).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs: jobs.filter(job => job.id === 'too-old') });
+  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs: jobs.filter(job => job.id !== 'too-old') });
 }
 async function submit(page, text = 'Engineer') {
   await page.locator('#query').fill(text); await page.locator('#job-search button[type=submit]').click();

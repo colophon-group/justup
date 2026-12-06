@@ -1,0 +1,14 @@
+# Hourly sweep; a run that is still going delays the next one.
+[Unit]
+Description=Run the Justup job ingest hourly
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=1h
+AccuracySec=1min
+RandomizedDelaySec=2min
+Persistent=false
+Unit=justup-ingest.service
+
+[Install]
+WantedBy=timers.target

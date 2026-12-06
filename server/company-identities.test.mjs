@@ -14,10 +14,10 @@ const candidate=name=>({name,domain:'group.example.org',websiteUrl:'https://grou
 function fixture(t) {
   const store=openStore();t.after(()=>store.close());
   const db=store.db,feed=createFeed({db,now:()=>AT}),reading=createReadingPreferencesService({db,feed,now:()=>AT,ownerAuthority:id=>({account:{id},access:{fullAccess:true}})});
-  const load=(companies)=>store.importSnapshot({schemaVersion:1,snapshotAt:iso,verifiedAt:iso,observations:[],unknownIds:[],
+  const load=(companies)=>store.importSnapshot({schemaVersion:1,snapshotAt:iso,verifiedAt:iso,observations:[],
     companyIdentities:companies.map(([companyId])=>({companyId,officialDomain:'group.example.org'})),
     jobs:companies.map(([companyId,companyName])=>({id:`job-${companyId}`,companyId,companyName,companySlug:companyId,title:'Engineer',sourceUrl:`https://group.example.org/jobs/${companyId}`,
-      firstObserved:new Date(AT-3*DAY_MS).toISOString(),lastObserved:null,active:true,reserved:false,hasContent:true,locales:[],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
+      firstObserved:new Date(AT-3*DAY_MS).toISOString(),lastObserved:iso,active:true,reserved:false,hasContent:true,locales:[],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
       evidence:{source:'jobseek_public',metadataFetchedAt:iso,bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,normalizationVersion:1,bodyBytes:0,truncated:false}}))});
   return {store,db,feed,reading,load,reports:createCompanyReports({db,feed,now:()=>AT})};
 }
@@ -44,7 +44,7 @@ test('a different requested entity on an occupied domain conflicts instead of ad
 
 test('refresh preserves an existing stored mapping without spreading it to another source on the same host',t=>{
   const f=fixture(t),id=f.feed.publishCompany(candidate('Existing requested company'));f.load([['source-a','Subsidiary A']]);
-  // Exercise persisted alias compatibility. The importer does not approve this
+  // Exercise persisted alias compatibility. The ingest does not create this
   // mapping; any preexisting cross-ID row needs operator review before launch.
   f.db.prepare('UPDATE justup_company_aliases SET company_id=? WHERE source_company_id=?').run(id,'source-a');
   f.load([['source-a','Subsidiary A'],['source-b','Subsidiary B']]);

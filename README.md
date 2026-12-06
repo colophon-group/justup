@@ -8,9 +8,9 @@ What it does for a job seeker:
 
 - **One search bar per tab.** Write "Senior backend roles in Zurich, or remote from Switzerland. Go
   preferred." and edit the text to refine it. A model interprets the text; the text stays yours.
-- **Fresh and direct.** Postings come from crawled company career pages and disappear after 14 days. Age is
-  measured from when Justup first saw the posting. Imports that carry a posting-origin review admit only
-  listings reviewed as the employer's own vacancy.
+- **Fresh and direct.** Postings come from crawled company career pages, are refreshed every hour and
+  disappear after 14 days. Age is measured from when the posting was first seen. Agency listings and reposts
+  are left out.
 - **Newest first, always.** No sponsored listings and no relevance reordering.
 - **Visible coverage.** Browse the companies Justup covers, see their career pages, and request a company
   that is missing.
@@ -49,7 +49,6 @@ The assembled browser suite runs the built interface, the real API and SQLite to
 | `npm run build` | Typecheck, client build and the server-rendering Worker bundle. |
 | `npm run test:web` | Web unit tests. |
 | `npm run test:server` | Every `server/**/*.test.mjs`. |
-| `npm run test:python` | Python importer and tooling tests. |
 | `npm run test:deployment` | Worker and artifact checks (run `npm run build` first). |
 | `npm run test:browser` | Playwright journeys against the built app (`npx playwright install chromium` once). |
 | `npm test` | All of the above. |

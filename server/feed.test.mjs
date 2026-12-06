@@ -1,19 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore, DAY_MS } from './store.mjs';
-import { createFeed } from './feed.mjs';
+import { createFeed, SWEEP_TTL_MS, SOURCE_TTL_MS } from './feed.mjs';
+import { ORIGIN_POLICY_VERSION } from './posting-origin.mjs';
 const AT = Date.parse('2026-10-31T12:00:00Z'), iso = (v) => new Date(v).toISOString();
 const viewer = { account: { id: 'account-a' }, access: { fullAccess: true } };
 function setup(t, options = {}) {
   const s = openStore(); t.after(() => s.close()); let at = AT;
   const feed = createFeed({ db: s.db, now: () => at, cursorSecret: 'x'.repeat(32), ...options });
-  function add(rows, observedAt = AT, selection = {}) {
-    s.importSnapshot({ schemaVersion: 1, snapshotAt: iso(observedAt), verifiedAt: iso(observedAt), jobs: rows.map(([id, age, jobObservedAt = observedAt]) => ({
+  // One sweep observed at `observedAt` that found `found` source postings; the source last moved at `sourceAt`.
+  function add(rows, observedAt = AT, { sourceAt = observedAt, found = rows.length, origin } = {}) {
+    return s.importSnapshot({ schemaVersion: 1, snapshotAt: iso(observedAt), verifiedAt: iso(observedAt), found, ...(origin ? { origin } : {}), jobs: rows.map(([id, age]) => ({
       id, companyId: 'company', companyName: 'Example', companySlug: 'example', title: `Role ${id}`, sourceUrl: `https://example.org/${id}`,
-      active: true, reserved: false, hasContent: true, firstObserved: iso(AT - age * DAY_MS), lastObserved: null,
+      active: true, reserved: false, hasContent: true, firstObserved: iso(AT - age * DAY_MS), lastObserved: sourceAt == null ? null : iso(sourceAt),
       locales: ['en'], locations: [{ name: null, workplace: null }], employmentTypes: [], seniority: null, salary: null, bodyText: null,
-      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(jobObservedAt), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false },
-    })), observations: [], unknownIds: [], selection });
+      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(observedAt), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false },
+    })), observations: [] });
   }
   return { s, feed, add, advance: (ms) => { at += ms; } };
 }
@@ -25,10 +27,11 @@ test('guest 48h boundary and signed-in 14d boundary are enforced before projecti
   for (const forbidden of ['fresh', 'bodyText', 'evidenceHash', 'bodyUrl', 'evidence']) assert.ok(!text.includes(forbidden));
   assert.equal(feed.list().items[0].locations[0].workplace, null);
 });
-test('independent age expiry and verification TTL never invent closure', (t) => {
+test('independent age expiry and sweep age never invent closure', (t) => {
   const { s, feed, add, advance } = setup(t); add([['expiry', 14], ['valid', 3]]);
   advance(1); assert.deepEqual(feed.list().items.map((j) => j.id), ['valid']);
-  advance(DAY_MS); assert.equal(feed.list().items.length, 0); assert.equal(feed.coverage().stale, true);
+  advance(SWEEP_TTL_MS - 2); assert.equal(feed.coverage().stale, false);
+  advance(1); assert.equal(feed.list().items.length, 0); assert.equal(feed.coverage().stale, true);
   assert.equal(s.db.prepare("SELECT active FROM justup_jobs WHERE id='valid'").get().active, 1);
 });
 test('missing evidence pauses the feed while a fresh eligible zero completes', (t) => {
@@ -44,174 +47,118 @@ test('missing evidence pauses the feed while a fresh eligible zero completes', (
   assert.deepEqual(completed.items, []);
   assert.equal(completed.continuation.state, 'exhausted');
   assert.equal(completed.continuation.retryAfterMs, null);
-  assert.equal(completed.coverage.stale, false);
+  assert.deepEqual(completed.coverage, { kind: 'imported_snapshot', verifiedAt: iso(AT), stale: false });
 });
-test('committed imports disclose limited scope without leaking source selectors or counts', t => {
+
+test('coverage is limited when a sweep shows fewer postings than the source found', (t) => {
   const { feed, add } = setup(t);
-  const selection = {
-    source: 'jobseek_feed_v1', limitedCoverage: false, sourceScopeRowCount: 1,
-    feed: { complete: true, fullSnapshotAt: iso(AT), scope: { kind: 'all_eligible' } },
-  };
-  add([['match', 3]], AT, selection);
-  const fresh = { kind: 'imported_snapshot', verifiedAt: iso(AT), stale: false };
-  assert.deepEqual(feed.list().coverage, fresh);
-  const limited = { ...fresh, state: 'limited_coverage' };
-  const selected = { kind: 'company_ids', requestedCount: 1, requestedSetSha256: 'a'.repeat(64) };
-  for (const entry of [
-    { ...selection, limitedCoverage: true },
-    { ...selection, feed: { ...selection.feed, scope: selected } },
-    { ...selection, sourceScopeRowCount: 3 },
-    { source: 'jobseek_public' },
-    {},
-  ]) {
-    add([['match', 3]], AT, entry);
-    assert.deepEqual(feed.list().coverage, limited);
-    assert.deepEqual(feed.list().items.map(job => job.id), ['match']);
-    assert.deepEqual(feed.companies().coverage, limited);
-  }
-  add([], AT, { ...selection, limitedCoverage: true });
-  assert.deepEqual(feed.list().coverage, limited);
-  assert.equal(feed.list().continuation.state, 'exhausted');
+  add([['match', 3]], AT, { found: 2 });
+  assert.deepEqual(feed.list().coverage, { kind: 'imported_snapshot', verifiedAt: iso(AT), stale: false, state: 'limited_coverage' });
+  assert.deepEqual(feed.list().items.map((job) => job.id), ['match']);
+  add([['match', 3]], AT, { found: null });
+  assert.equal(feed.coverage().state, 'limited_coverage', 'an unknown source count is not complete');
 });
-test('an omitted listing excluded by durable evidence cannot substantiate the declared count', t => {
-  const { s, feed, add, advance } = setup(t);
-  const selection = (at, count) => ({
-    source: 'jobseek_feed_v1', limitedCoverage: false, sourceScopeRowCount: count,
-    feed: { complete: true, fullSnapshotAt: iso(at), scope: { kind: 'all_eligible' } },
-  });
-  add([['match', 3]], AT, selection(AT, 1));
-  assert.equal(feed.coverage().state, undefined);
-  advance(60_000);
-  add([], AT + 60_000, selection(AT + 60_000, 0));
-  assert.equal(feed.coverage().state, undefined);
-  advance(60_000);
-  add([['match', 3, AT]], AT + 120_000, selection(AT + 120_000, 1));
-  assert.equal(s.generation().imported_count, 1);
-  assert.deepEqual(feed.list().items, []);
-  assert.equal(feed.coverage().state, 'limited_coverage');
-  advance(60_000);
-  add([['match', 3]], AT + 180_000, selection(AT + 180_000, 1));
-  assert.equal(feed.coverage().state, undefined);
-  assert.deepEqual(feed.list().items.map(job => job.id), ['match']);
-});
-test('a feed page retries when a new import commits between coverage and listings', t => {
-  const { s, feed, add } = setup(t);
-  const selection = {
-    source: 'jobseek_feed_v1', limitedCoverage: false, sourceScopeRowCount: 1,
-    feed: { complete: true, fullSnapshotAt: iso(AT), scope: { kind: 'all_eligible' } },
-  };
-  add([['match', 3]], AT, selection);
-  assert.equal(feed.coverage().state, undefined);
-  const prepare = s.db.prepare.bind(s.db);
-  let committed = false;
-  t.mock.method(s.db, 'prepare', sql => {
-    if (!committed && sql.startsWith('SELECT * FROM justup_jobs WHERE active=1')) {
-      committed = true;
-      add([], AT, { ...selection, limitedCoverage: true });
-    }
-    return prepare(sql);
-  });
-  assert.throws(() => feed.list(), { code: 'stale_cursor', status: 409 });
-  const page = feed.list();
-  assert.deepEqual(page.items, []);
-  assert.equal(page.coverage.state, 'limited_coverage');
-});
-test('change-only imports cannot extend the freshness of the last full source snapshot', (t) => {
+
+test('a run that applied the current origin rule claims direct postings until its results go stale', (t) => {
   const { feed, add, advance } = setup(t);
-  const selection = { source: 'jobseek_feed_v1', feed: { complete: true, fullSnapshotAt: iso(AT) } };
-  add([['retained', 3]], AT, selection);
-  advance(23 * 60 * 60_000);
-  add([['retained', 3, AT]], AT + 23 * 60 * 60_000, selection);
-  assert.equal(feed.coverage().stale, false);
-  assert.equal(feed.coverage().verifiedAt, iso(AT));
-  assert.deepEqual(feed.list().items.map(job => job.id), ['retained']);
-  advance(60 * 60_000);
-  const paused = feed.list();
-  assert.equal(paused.coverage.stale, true);
-  assert.equal(paused.coverage.state, 'import_unavailable');
-  assert.equal(paused.coverage.verifiedAt, iso(AT));
-  assert.deepEqual(paused.items, []);
-  assert.deepEqual(paused.continuation, { cursor: null, state: 'paused', retryAfterMs: 5000 });
+  const rejected = (count) => ({ unknown_company: 0, repost: count, intermediary: 0, unclassified: 0 });
+  add([['match', 3]]);
+  assert.equal(feed.coverage().postingOrigin, undefined, 'no rule, no claim');
+  add([['match', 3]], AT, { found: 3, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(2) } });
+  assert.deepEqual(feed.coverage(), { kind: 'imported_snapshot', verifiedAt: iso(AT), stale: false, postingOrigin: 'direct_only',
+    postingOriginExpiresAt: iso(AT + SWEEP_TTL_MS) }, 'rejected postings do not limit coverage');
+  add([['match', 3]], AT, { found: 4, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(2) } });
+  assert.equal(feed.coverage().state, 'limited_coverage', 'a posting lost otherwise does');
+  add([['match', 3]], AT, { found: 3, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: { unknown_company: 1, repost: 1, intermediary: 0, unclassified: 0 } } });
+  assert.equal(feed.coverage().state, 'limited_coverage', 'an unknown company is missing coverage, not policy');
+  // The source last moved 11 hours ago: its 12-hour limit pauses results before the sweep's 3 hours.
+  add([['match', 3]], AT, { sourceAt: AT - 11 * 3_600_000, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(0) } });
+  assert.equal(feed.coverage().postingOriginExpiresAt, iso(AT - 11 * 3_600_000 + SOURCE_TTL_MS));
+  add([['match', 3]], AT, { origin: { policyVersion: 'origin-000000000000', rejected: rejected(0) } });
+  assert.equal(feed.coverage().postingOrigin, undefined, 'a claim needs the current lists');
+  add([['match', 3]], AT, { origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(0) } });
+  assert.deepEqual([feed.coverage().postingOrigin, feed.coverage().state], ['direct_only', undefined]);
+  advance(SWEEP_TTL_MS);
+  assert.deepEqual([feed.coverage().stale, feed.coverage().postingOrigin], [true, undefined]);
 });
-test('a refreshed private selection hides omitted jobs without recording a closure', (t) => {
-  const { s, feed, add, advance } = setup(t);
-  const selection = at => ({ source: 'jobseek_feed_v1', feed: { complete: true, fullSnapshotAt: iso(at) } });
-  const source = () => s.db.prepare("SELECT first_seen_at,active,reserved,verified_at FROM job_source_identities WHERE id='omitted'").get();
-  add([['omitted', 3]], AT, selection(AT));
-  const original = source();
-  assert.deepEqual(feed.list().items.map(row => row.id), ['omitted']);
-  advance(60_000);
-  add([], AT + 60_000, selection(AT + 60_000));
-  assert.equal(feed.list().continuation.state, 'exhausted');
-  assert.deepEqual(feed.list({ viewer }).items, []);
-  assert.deepEqual(feed.restrictedLatestJobs(), []);
-  assert.deepEqual(source(), original);
-  assert.equal(feed.company('company').name, 'Example');
-  const listing = s.db.prepare("SELECT active,closed_observed_at FROM justup_jobs WHERE id='omitted'").get();
-  assert.equal(listing.active, 1);
-  assert.equal(listing.closed_observed_at, null);
-  advance(60_000);
-  add([['omitted', 3, AT]], AT + 120_000, selection(AT + 120_000));
-  assert.deepEqual(feed.list().items, []);
-  advance(60_000);
-  add([['omitted', 3]], AT + 180_000, selection(AT + 180_000));
-  assert.deepEqual(feed.list().items.map(row => row.id), ['omitted']);
-  assert.equal(source().first_seen_at, original.first_seen_at);
+test('a successful sweep of a stalled source is stale; a moving source is fresh', (t) => {
+  const { feed, add, advance } = setup(t);
+  add([['old', 3]], AT, { sourceAt: AT - SOURCE_TTL_MS });
+  assert.equal(feed.coverage().stale, true); assert.deepEqual(feed.list({ viewer }).items, []);
+  advance(1000); add([['old', 3]], AT + 1000, { sourceAt: AT - SOURCE_TTL_MS + 2000 });
+  assert.equal(feed.coverage().stale, false); assert.deepEqual(feed.list({ viewer }).items.map(j => j.id), ['old']);
+  advance(1000); add([['newest', 0.1]], AT + 2000, { sourceAt: null });
+  assert.equal(feed.coverage().stale, false, 'a recent discovery shows the source is moving');
+  advance(1000); add([], AT + 3000);
+  assert.equal(feed.coverage().stale, true, 'an empty sweep has no source evidence');
 });
-test('private retention keeps verified jobs ahead of omitted bodies and fences stale evidence after eviction', (t) => {
-  const { s, feed, add, advance } = setup(t);
-  const selection = at => ({ source: 'jobseek_feed_v1', feed: { complete: true, fullSnapshotAt: iso(at) } });
-  const initial = [['evicted', 6], ...Array.from({ length: 999 }, (_, i) => [`recent-${i}`, 3])];
-  add(initial, AT, selection(AT));
-  advance(60_000);
-  add([['keeper', 7]], AT + 60_000, selection(AT + 60_000));
-  assert.deepEqual(feed.eligibleJobs().map(job => job.id), ['keeper']);
-  assert.equal(s.db.prepare("SELECT count(*) AS count FROM justup_jobs WHERE id='evicted'").get().count, 0);
-  assert.equal(s.db.prepare("SELECT omitted_at FROM justup_feed_omissions WHERE id='evicted'").get().omitted_at, AT + 60_000);
-  advance(60_000);
-  add([['keeper', 7, AT + 60_000], ['evicted', 6, AT]], AT + 120_000, selection(AT + 120_000));
-  assert.deepEqual(feed.eligibleJobs().map(job => job.id), ['keeper']);
-  advance(60_000);
-  add([['keeper', 7], ['evicted', 6]], AT + 180_000, selection(AT + 180_000));
-  assert.deepEqual(feed.eligibleJobs().map(job => job.id), ['evicted', 'keeper']);
-});
-test('missing, malformed or future full snapshot evidence fails closed', (t) => {
-  const { feed, add } = setup(t);
-  for (const fullSnapshotAt of [undefined, 'invalid', iso(AT + 60_000)]) {
-    add([], AT, { source: 'jobseek_feed_v1', feed: { complete: true, fullSnapshotAt } });
-    assert.equal(feed.coverage().stale, true);
-    assert.equal(feed.coverage().verifiedAt, null);
-    assert.equal(feed.list().continuation.state, 'paused');
+test('thresholds are configuration and stay bounded', (t) => {
+  const { feed, add, advance } = setup(t, { sweepTtlMs: 60_000, sourceTtlMs: 120_000 });
+  add([['a', 3]]); advance(59_999); assert.equal(feed.coverage().stale, false);
+  advance(1); assert.equal(feed.coverage().stale, true);
+  const s = openStore(); t.after(() => s.close());
+  for (const options of [{ sweepTtlMs: 0 }, { sweepTtlMs: DAY_MS + 1 }, { sourceTtlMs: 8 * DAY_MS }]) {
+    assert.throws(() => createFeed({ db: s.db, ...options }), TypeError);
   }
-  assert.throws(() => add([], AT, { source: 'jobseek_feed_v1', feed: { complete: false, fullSnapshotAt: iso(AT) } }), { code: 'invalid_import' });
 });
-test('stale evidence pauses after cursor validation and a refreshed import recovers without exposing old rows', (t) => {
-  const ttl = 5 * 60_000, { feed, add, advance, s } = setup(t, { verificationTtlMs: ttl });
-  const rows = [['first', 3], ['second', 4]]; add(rows);
-  const cursor = feed.list({ limit: 1 }).continuation.cursor;
-  advance(ttl);
-  const paused = feed.list({ cursor });
-  assert.deepEqual(paused.items, []);
-  assert.deepEqual(paused.continuation, { cursor, state: 'paused', retryAfterMs: 5000 });
-  assert.equal(paused.coverage.stale, true);
-  assert.equal(paused.coverage.state, 'import_unavailable');
-  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE active=1').get().n, 2);
-  assert.throws(() => feed.list({ cursor: cursor + 'x' }), { code: 'invalid_cursor' });
-  assert.throws(() => feed.list({ viewer, cursor }), { code: 'stale_cursor' });
-  add(rows, AT + ttl);
-  assert.throws(() => feed.list({ cursor }), { code: 'stale_cursor' });
-  const refreshed = feed.list();
-  assert.deepEqual(refreshed.items.map(j => j.id), ['first', 'second']);
-  assert.equal(refreshed.coverage.stale, false);
-  assert.equal(refreshed.continuation.state, 'exhausted');
+test('a listing missing from the latest sweep loses visibility without a closure and returns when seen again', (t) => {
+  const { s, feed, add, advance } = setup(t);
+  const source = () => s.db.prepare("SELECT first_seen_at,active,reserved FROM job_source_identities WHERE id='omitted'").get();
+  add([['omitted', 3], ['kept', 4]]);
+  const original = source();
+  assert.deepEqual(feed.list().items.map(row => row.id), ['omitted', 'kept']);
+  advance(60_000); add([['kept', 4]], AT + 60_000);
+  assert.deepEqual(feed.list({ viewer }).items.map(row => row.id), ['kept']);
+  assert.deepEqual(source(), original);
+  const listing = s.db.prepare("SELECT active,closed_observed_at FROM justup_jobs WHERE id='omitted'").get();
+  assert.deepEqual({ ...listing }, { active: 1, closed_observed_at: null });
+  advance(60_000); add([['omitted', 3], ['kept', 4]], AT + 120_000);
+  assert.deepEqual(feed.list().items.map(row => row.id), ['omitted', 'kept']);
 });
-test('cursor preserves source ordering and rejects generation/access/tamper changes', (t) => {
-  const { feed, add } = setup(t); add([['b', 3], ['a', 3], ['c', 4]]);
+test('cursors continue across a sweep without repeating or skipping served order', (t) => {
+  const { feed, add, advance } = setup(t); add([['b', 3], ['a', 3], ['c', 4], ['d', 5]]);
+  const first = feed.list({ limit: 2 }); assert.deepEqual(first.items.map(j => j.id), ['a', 'b']);
+  // The next sweep adds a newer job, withdraws one already served and keeps the rest.
+  advance(60_000); add([['new', 2.5], ['b', 3], ['c', 4], ['d', 5]], AT + 60_000);
+  const second = feed.list({ limit: 2, cursor: first.continuation.cursor });
+  assert.deepEqual(second.items.map(j => j.id), ['c', 'd']);
+  assert.equal(second.continuation.state, 'exhausted');
+  assert.deepEqual(feed.list({ limit: 5 }).items.map(j => j.id), ['new', 'b', 'c', 'd']);
+});
+test('cursor preserves source ordering and rejects access, tamper and age changes', (t) => {
+  const { feed, add, advance } = setup(t); add([['b', 3], ['a', 3], ['c', 4]]);
   const first = feed.list({ limit: 1 }); assert.equal(first.items[0].id, 'a');
   assert.equal(feed.list({ limit: 1, cursor: first.continuation.cursor }).items[0].id, 'b');
   assert.throws(() => feed.list({ viewer, cursor: first.continuation.cursor }), { code: 'stale_cursor' });
   assert.throws(() => feed.list({ cursor: first.continuation.cursor + 'x' }), { code: 'invalid_cursor' });
-  add([['d', 5]]); assert.throws(() => feed.list({ cursor: first.continuation.cursor }), { code: 'stale_cursor' });
+  advance(10 * 60_000); assert.throws(() => feed.list({ cursor: first.continuation.cursor }), { code: 'stale_cursor' });
+});
+test('stale evidence pauses after cursor validation and the next sweep resumes the same cursor', (t) => {
+  const { feed, add, advance, s } = setup(t, { sweepTtlMs: 5 * 60_000 });
+  const rows = [['first', 3], ['second', 4]]; add(rows);
+  const cursor = feed.list({ limit: 1 }).continuation.cursor;
+  advance(5 * 60_000);
+  const paused = feed.list({ cursor });
+  assert.deepEqual(paused.items, []);
+  assert.deepEqual(paused.continuation, { cursor, state: 'paused', retryAfterMs: 5000 });
+  assert.equal(paused.coverage.state, 'import_unavailable');
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE active=1').get().n, 2);
+  assert.throws(() => feed.list({ viewer, cursor }), { code: 'stale_cursor' });
+  add(rows, AT + 5 * 60_000);
+  const resumed = feed.list({ cursor });
+  assert.deepEqual(resumed.items.map(j => j.id), ['second']);
+  assert.equal(resumed.coverage.stale, false);
+});
+test('health reports the last run and the last success separately', (t) => {
+  const { s, feed, add, advance } = setup(t);
+  assert.deepEqual(feed.ingestStatus(), { lastRun: null, lastSuccess: null });
+  add([['a', 3]], AT); s.db.exec("UPDATE justup_ingest_runs SET found=7");
+  advance(60_000); s.recordFailedRun({ startedAt: AT + 1000, finishedAt: AT + 2000, error: 'source_rate_limited' });
+  const status = feed.ingestStatus();
+  assert.deepEqual(status.lastRun, { status: 'failed', startedAt: iso(AT + 1000), finishedAt: iso(AT + 2000), error: 'source_rate_limited',
+    found: null, seen: 0, new: 0, updated: 0, closed: 0, failed: 0, newestSourceAt: null });
+  assert.equal(status.lastSuccess.status, 'succeeded'); assert.equal(status.lastSuccess.found, 7); assert.equal(status.lastSuccess.new, 1);
+  assert.equal(feed.coverage().stale, false);
 });
 test('company catalogue exposes imported identity without inventing monitoring or website', (t) => {
   const { feed, add } = setup(t); add([['hidden', 1]]);

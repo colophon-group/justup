@@ -11,7 +11,7 @@ export type PostingOriginDeadline = { wall: number; monotonic: number };
 export function postingOriginDeadline(session: Session | null, started: PostingOriginDeadline): PostingOriginDeadline | null {
   const coverage = session?.coverage;
   if (!session?.serverTime || coverage?.kind !== 'imported_snapshot' || coverage.stale !== false
-      || coverage.state === 'import_unavailable' || coverage.postingOrigin !== 'reviewed_direct_only'
+      || coverage.state === 'import_unavailable' || coverage.postingOrigin !== 'direct_only'
       || !coverage.postingOriginExpiresAt || !coverage.verifiedAt) return null;
   const serverTime = Date.parse(session.serverTime), verified = Date.parse(coverage.verifiedAt), expiry = Date.parse(coverage.postingOriginExpiresAt);
   if (!(verified <= serverTime && serverTime < expiry && expiry <= verified + DAY)) return null;

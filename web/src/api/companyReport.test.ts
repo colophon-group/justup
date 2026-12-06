@@ -197,18 +197,17 @@ test('unknown aggregate bounds retain reported group counts and units without nu
   }
   assert.deepEqual(decodeCompanyReport(value, 'company'), value);
 });
-test('newer per-record evidence does not overwrite or invalidate the separate full-snapshot clock', () => {
-  const store = openStore(), fullAt = at - 2 * 3_600_000, changedAt = at - 3_600_000;
+test('a report dates its listings by the latest successful sweep', () => {
+  const store = openStore(), earlierAt = at - 2 * 3_600_000, sweptAt = at - 3_600_000;
   const job = (observedAt: number) => ({ id: 'changed-record', companyId: 'company', companyName: 'Sample company', companySlug: 'sample', title: 'Sample role', sourceUrl: 'https://example.org/jobs/changed-record',
-    firstObserved: iso(at - 3 * 86_400_000), lastObserved: null, active: true, reserved: false, hasContent: true, locales: [], locations: [], employmentTypes: [], seniority: null,
+    firstObserved: iso(at - 3 * 86_400_000), lastObserved: iso(observedAt), active: true, reserved: false, hasContent: true, locales: [], locations: [], employmentTypes: [], seniority: null,
     salary: null, bodyText: null, evidence: { source: 'jobseek_public', metadataFetchedAt: iso(observedAt), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } });
-  const load = (observedAt: number) => store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(observedAt), verifiedAt: iso(observedAt), jobs: [job(observedAt)], observations: [], unknownIds: [],
-    selection: { source: 'jobseek_feed_v1', feed: { complete: true, fullSnapshotAt: iso(fullAt) } } });
+  const load = (observedAt: number) => store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(observedAt), verifiedAt: iso(observedAt), jobs: [job(observedAt)], observations: [] });
   try {
-    load(fullAt); load(changedAt);
+    load(earlierAt); load(sweptAt);
     const feed = createFeed({ db: store.db, now: () => at });
     const raw = createCompanyReports({ db: store.db, feed, now: () => at }).report('company');
-    assert.equal(raw.provenance.importVerifiedAt, '2026-11-01T10:00:00.000Z');
+    assert.equal(raw.provenance.importVerifiedAt, '2026-11-01T11:00:00.000Z');
     assert.equal(raw.provenance.sampleObservedThrough, '2026-11-01T11:00:00.000Z');
     const value = decodeCompanyReport(raw, 'company');
     assert.equal(value.asOf, '2026-11-01T12:00:00.000Z');
@@ -234,7 +233,7 @@ test('partial, inconsistent, unbounded or misleading current sample evidence is 
     ['unavailable numeric section', v => { v.freshness.listings = 'unavailable'; }],
     ['fractional denominator', v => { v.hiringRoles.sampleSize = 5.5; }],
     ['negative count', v => { v.hiringRoles.unknownSampleSize = -1; }],
-    ['count over retained bound', v => { v.hiringRoles.sampleSize = 1001; }],
+    ['count over sweep bound', v => { v.hiringRoles.sampleSize = 200_001; }],
     ['role denominator', v => { v.hiringRoles.labelledSampleSize = 3; }],
     ['role count sum', v => { v.hiringRoles.items[0]!.count = 1; }],
     ['zero role group', v => { v.hiringRoles.items[0]!.count = 0; }],
@@ -253,25 +252,20 @@ test('partial, inconsistent, unbounded or misleading current sample evidence is 
   ];
   for (const [label, change] of cases) { const raw = currentReport(); change(raw); assert.throws(() => decodeCompanyReport(raw, 'company'), label); }
 });
-test('sample bounds match real retained imports rather than a single import request', () => {
-  const store = openStore(); let now = at;
+test('sample bounds follow the whole sweep rather than a fixed retention cap', () => {
+  const store = openStore(), now = at;
   const job = (id: string) => ({ id, companyId: 'company', companyName: 'Sample company', companySlug: 'sample', title: 'Sample role', sourceUrl: 'https://example.org/jobs/' + id,
-    firstObserved: iso(at - 3 * 86_400_000), lastObserved: null, active: true, reserved: false, hasContent: true, locales: [], locations: [], employmentTypes: [], seniority: null,
+    firstObserved: iso(at - 3 * 86_400_000), lastObserved: iso(now), active: true, reserved: false, hasContent: true, locales: [], locations: [], employmentTypes: [], seniority: null,
     salary: null, bodyText: null, evidence: { source: 'jobseek_public', metadataFetchedAt: iso(now), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } });
-  const load = (jobs: ReturnType<typeof job>[]) => store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(now), verifiedAt: iso(now), observations: [], unknownIds: [], jobs });
   try {
-    load(Array.from({ length: 1000 }, (_, index) => job('retained-' + index)));
-    now += 1000; load([job('next-import')]);
-    assert.equal(store.db.prepare('SELECT count(*) n FROM justup_jobs').get().n, 1000);
+    store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(now), verifiedAt: iso(now), observations: [], jobs: Array.from({ length: 1001 }, (_, index) => job('swept-' + index)) });
     const feed = createFeed({ db: store.db, now: () => now });
     const raw = createCompanyReports({ db: store.db, feed, now: () => now }).report('company');
     const decoded = decodeCompanyReport(raw, 'company');
     assert.equal(decoded.hiringRoles?.state, 'available');
-    if (decoded.hiringRoles?.state === 'available') assert.equal(decoded.hiringRoles.sampleSize, 1000);
+    if (decoded.hiringRoles?.state === 'available') assert.equal(decoded.hiringRoles.sampleSize, 1001);
     assert.equal(decoded.reportedSalaries?.state, 'available');
-    if (decoded.reportedSalaries?.state === 'available') assert.equal(decoded.reportedSalaries.unknownSampleSize, 1000);
-    raw.hiringRoles.sampleSize = 1001;
-    assert.throws(() => decodeCompanyReport(raw, 'company'));
+    if (decoded.reportedSalaries?.state === 'available') assert.equal(decoded.reportedSalaries.unknownSampleSize, 1001);
   } finally { store.close(); }
 });
 test('report client makes one public request for approved sources and structured samples', async () => {

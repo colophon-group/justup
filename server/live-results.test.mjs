@@ -22,13 +22,13 @@ function job(id, first = AT - 3 * DAY, title = 'Engineer') {
   const bodyText = `Synthetic posting ${id}. ` + 'The role provides a documented four day working week with full compensation. '.repeat(5);
   return { id, companyId: 'example', companyName: 'Example', companySlug: 'example', title,
     sourceUrl: `https://example.org/jobs/${id}`, active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(first).toISOString(), lastObserved: null, locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText,
+    firstObserved: new Date(first).toISOString(), lastObserved: new Date(AT).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText,
     evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(AT).toISOString(), bodyFetchedAt: new Date(AT).toISOString(),
       bodyUrl: `https://example.org/jobs/${id}`, bodySha256: null, textSha256: createHash('sha256').update(bodyText).digest('hex'),
       bodyBytes: Buffer.byteLength(bodyText), normalizationVersion: 1, truncated: false, aiEligible: true } };
 }
 async function setup(t, options = {}) {
-  const { verificationTtlMs, persistent = false, policyLocales, classifyDecision = () => 'accepted',
+  const { sweepTtlMs, persistent = false, policyLocales, classifyDecision = () => 'accepted',
     policyAssetProof=syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'fixture'}),...transportOptions } = options;
   const directory = persistent ? mkdtempSync(join(tmpdir(), 'justup-live-results-')) : null;
   const storage = directory ? { dbPath: join(directory, 'store.sqlite'), privateGenerationPath: join(directory, 'private-generation'), backupDir: join(directory, 'backups') } : {};
@@ -38,7 +38,7 @@ async function setup(t, options = {}) {
   const app = await createApplication({ now: () => time, config: { allowedOrigin: ORIGIN, policiesReviewed: true,
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'fixture',
     dbPath: ':memory:', sourceCommit: 'a'.repeat(40), buildIdentity: 'fixture-build',
-    ...storage, requiresInvitation: false, verificationTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
+    ...storage, requiresInvitation: false, sweepTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
@@ -58,7 +58,7 @@ async function setup(t, options = {}) {
   const base = `http://127.0.0.1:${app.server.address().port}/api/v1`;
   t.after(async () => { app.server.closeAllConnections(); await app.close(); if (directory) rmSync(directory, { recursive: true, force: true }); });
   function importJobs(jobs, extra = {}) { app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(time).toISOString(),
-    verifiedAt: new Date(time).toISOString(), jobs, observations: [], unknownIds: [], ...extra }); }
+    verifiedAt: new Date(time).toISOString(), jobs, observations: [], ...extra }); }
   function search(owner = 'a', id = 'search-a', residual = false) {
     const accepted = { id, revision: 1, query: 'Engineer', title: 'Engineering', description: 'Engineer', requirements: [], warnings: [],
       configuration: { schemaVersion: 1, filters: { ...Object.fromEntries(FILTERS.map(k => [k, null])), titleAny: ['engineer'] },
@@ -145,7 +145,7 @@ test('explicit stream locale requires one supported query value and binds replay
 test('closure, fourteen-day expiry and paid downgrade remove now-ineligible identities while fresh zero differs from outage', async t => {
   const s = await setup(t); s.importJobs([job('latest', AT - DAY), job('closed'), job('expiring', AT - 14 * DAY + 1000)]); s.search();
   const stream = await s.connect(); assert.deepEqual(ids(await stream.next()), ['latest','closed','expiring']);
-  s.importJobs([], { observations: [{ id: 'closed', active: false, observedAt: new Date(AT).toISOString() }] });
+  s.importJobs([job('latest', AT - DAY), job('expiring', AT - 14 * DAY + 1000)], { observations: [{ id: 'closed', active: false, observedAt: new Date(AT).toISOString() }] });
   const closed = await stream.next(); assert.deepEqual(ids(closed), ['latest','expiring']); assert(!JSON.stringify(closed).includes('"closed"'));
   s.advance(2000); s.downgrade('a');
   const expired = await stream.next(); assert.deepEqual(ids(expired), []); assert.equal(expired.data.searches[0].continuation.state, 'exhausted');
@@ -242,7 +242,7 @@ test('visitor cookies, same-origin checks, connection caps and service close enf
 });
 
 test('fresh zero and stale import remain distinct over an open connection', async t => {
-  const s = await setup(t, { verificationTtlMs: 1000 }); s.importJobs([job('designer', AT - 3 * DAY, 'Designer')]); s.search();
+  const s = await setup(t, { sweepTtlMs: 1000 }); s.importJobs([job('designer', AT - 3 * DAY, 'Designer')]); s.search();
   const stream = await s.connect(); const zero = await stream.next(); assert.deepEqual(ids(zero), []); assert.equal(zero.data.searches[0].continuation.state, 'exhausted');
   s.advance(5001); const outage = await stream.next(); assert.deepEqual(ids(outage), []); assert.equal(outage.data.searches[0].coverage.stale, true); assert.equal(outage.data.searches[0].continuation.state, 'paused');
 });

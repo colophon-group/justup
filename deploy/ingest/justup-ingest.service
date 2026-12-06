@@ -1,0 +1,58 @@
+# One sweep of the public job source into the shared application database.
+[Unit]
+Description=Justup job ingest
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/justup_preview
+
+[Service]
+Type=oneshot
+User=justup-ingest
+Group=justup-ingest
+SupplementaryGroups=justup-preview-state
+Slice=justup-preview.slice
+WorkingDirectory=/srv/justup_preview/current/app
+Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
+Environment=JUSTUP_SHARED_STATE=true
+EnvironmentFile=-/srv/justup_preview/config/ingest.env
+ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs
+# The run ends itself at JUSTUP_INGEST_DEADLINE_MS (default 40 min), before this stop.
+TimeoutStartSec=45min
+MemoryMax=512M
+# Background work on a host shared with the renderer: at most half a core, lowest CPU priority.
+CPUQuota=50%
+Nice=10
+UMask=0007
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ReadWritePaths=/srv/justup_preview/state
+ReadOnlyPaths=/srv/justup_preview/current
+InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock -/root -/home
+# Public HTTPS only: no loopback services and no private network.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+# The local DNS stub (systemd-resolved) stays reachable so source hosts resolve.
+IPAddressAllow=127.0.0.53/32
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+ProtectProc=invisible
+ProcSubset=pid
+LimitCORE=0
+LimitNOFILE=256
+StandardOutput=journal
+StandardError=journal

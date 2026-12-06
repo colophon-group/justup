@@ -11,13 +11,13 @@ German, French, Italian and Spanish.
 
 ## Rules every result follows
 
-- **Direct sources.** Every result links to the original posting found on a company's careers site. When
-  an import carries a posting-origin review (`--origin-review`), only listings reviewed as the employer's own
-  vacancy are admitted; agency listings and aggregator or social-media reposts are left out. Imports without
-  a review are not filtered this way ([job data](job-data.md)).
+- **Direct sources.** Every result links to the original posting on the careers page or applicant tracking
+  system that the job data source crawls for that company. Postings from job boards, reposting sites,
+  recruitment agencies and contractor portals are left out ([posting origin](job-data.md#posting-origin)).
 - **Fourteen days.** Publication time is when the job data source first observed the posting. A posting is
-  eligible for 14 days from then, unless it is known to be closed or its source has not been verified within
-  24 hours. Re-crawls, edits and URL changes do not reset the clock.
+  eligible for 14 days from then, while the hourly ingest still finds it open. Re-crawls, edits and URL changes
+  do not reset the clock. If the ingest has not succeeded for 3 hours, or the source has not changed for 12
+  hours, results pause instead of showing old data ([job data](job-data.md)).
 - **Newest first.** Results are always ordered by publication time, newest first, with the posting ID as
   tie-breaker. Relevance, preferences and model output never reorder them, and there is no other sort.
 - **Unknown stays unknown.** Missing salary, seniority or location is shown as missing, never guessed.
@@ -93,9 +93,8 @@ are configured as reviewed ([processing admission](processing-admission.md)).
 
 ## Job data
 
-Justup has no crawler. Jobs are imported from the Jobseek crawler: either from its public search or from a
-private feed batch, through `scripts/import-jobs.py` into SQLite ([job data](job-data.md)). Imports run on
-demand.
+Justup has no crawler. Every hour `server/ingest.mjs` copies the Jobseek crawler's public postings from the
+last 14 days into SQLite, with no manual step ([job data](job-data.md)).
 
 ## Not part of the product
 

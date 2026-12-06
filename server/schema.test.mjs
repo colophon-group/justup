@@ -23,6 +23,6 @@ test('normal startup initializes empty epoch two and refuses other or inconsiste
     assert.deepEqual(tables(db), before);
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, epoch);
   }
-  db.exec('PRAGMA user_version=2; DROP TABLE justup_imports');
+  db.exec('PRAGMA user_version=2; DROP TABLE job_source_identities');
   assert.throws(() => openStore(path), /schema/);
 });

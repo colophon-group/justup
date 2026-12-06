@@ -20,15 +20,14 @@ CHECK = re.compile(r"^\s*-\s*\[([ xX])\]\s*((?:Q|T)\d+)\b.*?—\s*(Applied|N/A):
 MARKDOWN_LINK = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 MARKDOWN_HEADER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 WORK_BRANCH = re.compile(r"^work/[a-z0-9]+(?:-[a-z0-9]+)+$")
-FULL_SUITES = ("typecheck", "build", "web", "deployment", "server", "python", "browser")
+FULL_SUITES = ("typecheck", "build", "web", "deployment", "server", "browser")
 IMPACT = {
     "docs": (),
     "web": ("typecheck", "build", "web", "deployment", "browser"),
     # The web contract suite consumes real server feed and company-report output.
-    "server": ("build", "web", "server", "deployment", "python"),
+    "server": ("build", "web", "server", "deployment"),
     "shared": FULL_SUITES,
-    "python": ("build", "python", "deployment"),
-    "deployment": ("build", "deployment", "server", "python", "browser"),
+    "deployment": ("build", "deployment", "server", "browser"),
     "tooling": FULL_SUITES,
     "unknown": FULL_SUITES,
 }
@@ -98,12 +97,10 @@ def classify(path: str) -> str:
         return "docs"
     if path.endswith(".md") and path.startswith(("apps/", "src/", "web/", "server/")):
         return "docs"
-    if path.startswith(("deploy/", "scripts/preview-")) or (path.startswith("scripts/frontend-") and path.endswith(".mjs")):
+    if path.startswith("deploy/") or (path.startswith("scripts/frontend-") and path.endswith(".mjs")):
         return "deployment"
-    if path in {"scripts/ci.py", "scripts/test-server.mjs", "scripts/test-deployment.mjs", "scripts/test-python.py", "scripts/test-web.mjs", ".gitignore", ".github/CODEOWNERS"} or path.startswith(".github/workflows/"):
+    if path in {"scripts/ci.py", "scripts/test-server.mjs", "scripts/test-deployment.mjs", "scripts/test-web.mjs", ".gitignore", ".github/CODEOWNERS"} or path.startswith(".github/workflows/"):
         return "tooling"
-    if path in {"scripts/import-jobs.py", "scripts/verify-feed-arrival.py"} or (path.startswith("scripts/test_") and path.endswith(".py")):
-        return "python"
     if path in {"package.json", "package-lock.json", "npm-shrinkwrap.json", "vite.config.ts", "tsconfig.json"}:
         return "tooling"
     if path.startswith(("web/", "tests/browser/", "src/public/")):
@@ -241,10 +238,9 @@ def run_suites(selected: tuple[str, ...]) -> None:
     if "browser" in selected and not browser_scripts_present():
         raise ValueError("The browser suite is required but its runner or lockfile is missing.")
     selftest()
-    if selected != ("python",):
-        started = time.monotonic()
-        run("npm", "ci")
-        append_summary([f"- Dependency installation: {time.monotonic() - started:.2f}s."])
+    started = time.monotonic()
+    run("npm", "ci")
+    append_summary([f"- Dependency installation: {time.monotonic() - started:.2f}s."])
     if "browser" in selected:
         started = time.monotonic()
         run(str(ROOT / "node_modules/.bin/playwright"), "install", "--with-deps", "chromium")
@@ -312,8 +308,8 @@ def selftest() -> None:
     assert classify("scripts/README.md") == "docs"
     assert select(["LICENSE", "README.md"], False)[0] == ()
     assert classify("deploy/frontend/README.md") == "docs"
-    assert select(["deploy/frontend/worker.mjs"], False)[0] == ("build", "deployment", "server", "python", "browser")
-    assert select(["scripts/frontend-smoke.mjs"], False)[0] == ("build", "deployment", "server", "python", "browser")
+    assert select(["deploy/frontend/worker.mjs"], False)[0] == ("build", "deployment", "server", "browser")
+    assert select(["scripts/frontend-smoke.mjs"], False)[0] == ("build", "deployment", "server", "browser")
     assert select(["new-server/runtime.go"], False) == (FULL_SUITES, "unrecognized path requires the full suite")
     assert select(["web/src/app/App.tsx"], True) == (FULL_SUITES, "full-ci label requested every available suite")
     assert select(["web/public/privacy.html", "web/public/policies.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
@@ -325,10 +321,9 @@ def selftest() -> None:
     assert select(["web/src/api/client.ts", "web/src/app/App.tsx", "web/src/styles/index.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
     assert select(["vite.config.ts", "tsconfig.json"], False)[0] == FULL_SUITES
     assert classify("web/README.md") == "docs"
-    assert select(["deploy/justup-preview/limits.test.mjs", "scripts/preview-install.sh"], False)[0] == ("build", "deployment", "server", "python", "browser")
-    assert select(["scripts/import-jobs.py", "scripts/test_import_jobs.py"], False)[0] == ("build", "deployment", "python")
+    assert select(["deploy/ingest/justup-ingest.service", "deploy/ingest/units.test.mjs"], False)[0] == ("build", "deployment", "server", "browser")
     for path in ("server/auth.mjs", "server/store.mjs", "server/feed.mjs", "server/company-reports.mjs"):
-        assert select([path], False)[0] == ("build", "web", "deployment", "server", "python")
+        assert select([path], False)[0] == ("build", "web", "deployment", "server")
     for path in ("server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts"):
         assert select([path], False)[0] == FULL_SUITES
     for suites in IMPACT.values():

@@ -69,7 +69,7 @@ test('private continuations bind scope, normalized filter, catalogue and members
   await assert.rejects(f.page(`view=followed&q=40&cursor=${cursor}`),{code:'stale_cursor'});
   f.follow(59);await assert.rejects(f.page(`view=followed&q=company&cursor=${cursor}`),{code:'stale_cursor'});
   const next=(await f.page('view=followed&limit=1')).body.nextCursor;
-  f.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(AT).toISOString(),verifiedAt:new Date(AT).toISOString(),jobs:[],observations:[],unknownIds:[]});
+  f.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(AT).toISOString(),verifiedAt:new Date(AT).toISOString(),jobs:[],observations:[]});
   await assert.rejects(f.page(`view=followed&cursor=${next}`),{code:'stale_cursor'});
   const expires=(await f.page('view=followed&limit=1')).body.nextCursor;f.advance(600_000);
   await assert.rejects(f.page(`view=followed&cursor=${expires}`),{code:'stale_cursor'});
@@ -79,9 +79,9 @@ test('private continuations bind scope, normalized filter, catalogue and members
 
 test('shared website metadata does not move private request or follow membership to an imported company',async t=>{
   const f=fixture(t),accepted=await f.accept(40),iso=new Date(AT).toISOString();
-  f.store.importSnapshot({schemaVersion:1,snapshotAt:iso,verifiedAt:iso,observations:[],unknownIds:[],companyIdentities:[{companyId:'source-company',officialDomain:'company40.example.org'}],jobs:[{
+  f.store.importSnapshot({schemaVersion:1,snapshotAt:iso,verifiedAt:iso,observations:[],companyIdentities:[{companyId:'source-company',officialDomain:'company40.example.org'}],jobs:[{
     id:'source-job',companyId:'source-company',companyName:'Company 40',companySlug:'company-40',title:'Engineer',sourceUrl:'https://company40.example.org/jobs/1',active:true,reserved:false,hasContent:true,
-    firstObserved:new Date(AT-3*86_400_000).toISOString(),lastObserved:null,locales:[],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
+    firstObserved:new Date(AT-3*86_400_000).toISOString(),lastObserved:iso,locales:[],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
     evidence:{source:'jobseek_public',metadataFetchedAt:iso,bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,bodyBytes:0,normalizationVersion:1,truncated:false}
   }]});
   f.db.prepare('INSERT INTO justup_company_follows VALUES(?,?,1,?)').run('bob','source-company',AT);

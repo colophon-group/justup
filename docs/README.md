@@ -7,8 +7,8 @@ read_when: You want the guide that owns a topic.
 
 Start with the [product](product.md) and the [architecture](architecture.md). Directory READMEs describe the
 code in their directory: [web](../web/README.md), [server](../server/README.md),
-[scripts](../scripts/README.md), [browser test runtime](../tests/assembled/README.md) and
-[frontend boundary](../deploy/frontend/README.md).
+[scripts](../scripts/README.md), [browser test runtime](../tests/assembled/README.md),
+[frontend boundary](../deploy/frontend/README.md) and [ingest units](../deploy/ingest/README.md).
 
 ## Overview
 
@@ -33,7 +33,7 @@ code in their directory: [web](../web/README.md), [server](../server/README.md),
 | [Motion](motion-design.md) | Result reveal, new-row marking and reduced motion. |
 | [Model tasks](models.md) | Search interpretation, company lookup and the model broker. |
 | [Residual matching](matching.md) | The JEV filter that runs after ordinary filters. |
-| [Job data](job-data.md) | Importing jobs from Jobseek. |
+| [Job data](job-data.md) | The hourly job ingest from Jobseek and when jobs are shown. |
 | [Source coverage](source-coverage.md) | Approved career-page links from coverage snapshots. |
 | [Company reports](company-hiring-reports.md) | Public company hiring reports and samples. |
 | [Product records](product-records.md) | Private journey metadata and reviewed evaluation cases. |

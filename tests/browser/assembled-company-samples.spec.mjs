@@ -9,10 +9,10 @@ test.afterEach(async () => { await runtime?.close(); });
 function importSamples() {
   const iso = value => new Date(value).toISOString();
   const job = (id, days, changes = {}) => ({ id, companyId: 'assembled', companyName: 'Assembled Company', companySlug: 'assembled', title: 'Engineer',
-    sourceUrl: `https://example.org/careers/${id}`, active: true, reserved: false, hasContent: true, firstObserved: iso(at - days * 86400000), lastObserved: null,
+    sourceUrl: `https://example.org/careers/${id}`, active: true, reserved: false, hasContent: true, firstObserved: iso(at - days * 86400000), lastObserved: iso(at),
     locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, occupation: null, bodyText: null,
     evidence: { source: 'jobseek_public', metadataFetchedAt: iso(at), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false }, ...changes });
-  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), observations: [], unknownIds: [], jobs: [
+  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), observations: [], jobs: [
     job('assembled-engineer', 3, { experience: { min: 2.5, max: 4 }, locations: [{ name: 'Office A', workplace: 'hybrid' }, { name: 'Office B', workplace: 'remote' }],
       occupation: { id: 'developer', name: 'Software developers' }, salary: { min: 90000, max: 120000, currency: 'USD', period: 'year' } }),
     job('sample-usd-year', 4, { experience: { min: 5, max: 99 }, locations: [{ name: 'Office A', workplace: 'remote' }],

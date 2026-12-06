@@ -1,10 +1,10 @@
-// Public projections and time/access filtering for the isolated imported feed.
+// Public projections and time/access filtering for the swept job feed.
 // Search implementations must use eligibleJobs, then project with publicJob.
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DAY_MS, problem } from './store.mjs';
+import { ORIGIN_POLICY_VERSION } from './posting-origin.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId } from './company-identities.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
-import { ORIGIN_POLICY_VERSION } from './posting-origin.mjs';
 
 export function publicJob(job) {
   return {
@@ -15,66 +15,60 @@ export function publicJob(job) {
     seniority: job.seniority, salary: job.salary,
   };
 }
-function verifiedImportTime(row, selection) {
-  if (selection?.source !== 'jobseek_feed_v1') return row.verified_at;
-  if (selection.feed?.complete !== true) return null;
-  const full = selection.feed.fullSnapshotAt;
-  if (typeof full !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(full)) return null;
-  const parsed = Date.parse(full);
-  if (!Number.isFinite(parsed) || new Date(parsed).toISOString() !== full || parsed > row.verified_at) return null;
-  return parsed;
-}
-export function importedCoverage(row, at, ttl = DAY_MS, countRetainedScope = () => undefined) {
-  let selection, verifiedAt = null;
-  if (row) {
-    try { selection = JSON.parse(row.selection_json); } catch { /* Unreadable import metadata. */ }
-    if (selection !== undefined) verifiedAt = verifiedImportTime(row, selection);
-  }
-  const stale = verifiedAt == null || verifiedAt > at || at - verifiedAt >= ttl;
+const HOUR_MS = 3_600_000;
+export const SWEEP_TTL_MS = 3 * HOUR_MS;
+export const SOURCE_TTL_MS = 12 * HOUR_MS;
+// Results are current while the last successful sweep is recent and the source
+// itself still moves: a sweep of a stalled source "succeeds" with old data.
+export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS } = {}) {
+  const verifiedAt = run?.finished_at ?? null;
+  const stale = verifiedAt == null || verifiedAt > at || at - verifiedAt >= sweepTtlMs
+    || run.newest_source_at == null || at - run.newest_source_at >= sourceTtlMs;
   const coverage = { kind: 'imported_snapshot', verifiedAt: verifiedAt == null ? null : new Date(verifiedAt).toISOString(), stale };
   if (stale) return { ...coverage, state: 'import_unavailable', description: 'Imported listings need verification.' };
-
-  const origin = selection?.postingOriginReview;
-  const reviewedAt = Date.parse(origin?.reviewedAt);
-  if (selection?.source === 'jobseek_feed_v1' && origin?.policyVersion === ORIGIN_POLICY_VERSION
-      && origin.manifestSha256 === selection.feed?.manifestSha256 && Number.isFinite(reviewedAt)
-      && row.verified_at <= reviewedAt && reviewedAt <= at && at - reviewedAt < ttl) {
-    coverage.postingOrigin = origin.unknown === false ? 'reviewed_direct_only' : 'reviewed_with_unknowns';
-    coverage.postingOriginExpiresAt = new Date(verifiedAt + ttl).toISOString();
+  // Every listing shown passed origin admission at this sweep, under the
+  // current lists. The claim holds until either staleness limit pauses results.
+  if (run.origin_policy === ORIGIN_POLICY_VERSION) {
+    coverage.postingOrigin = 'direct_only';
+    coverage.postingOriginExpiresAt = new Date(Math.min(verifiedAt + sweepTtlMs, run.newest_source_at + sourceTtlMs)).toISOString();
   }
-
-  const entireSourceScope = selection?.source === 'jobseek_feed_v1' && selection.limitedCoverage === false
-    && selection.feed.scope?.kind === 'all_eligible' && selection.sourceScopeRowCount === row.imported_count
-    && row.unknown_count === 0 && countRetainedScope(row) === row.imported_count;
-  return entireSourceScope ? coverage : { ...coverage, state: 'limited_coverage' };
+  // Coverage is complete when every source posting in the window is shown or
+  // was excluded as a repost or an intermediary's. A posting lost any other
+  // way, an unknown company's included, limits it.
+  const rejected = JSON.parse(run.origin_rejected_json ?? '{}');
+  const excluded = (rejected.repost ?? 0) + (rejected.intermediary ?? 0);
+  return run.found != null && run.seen + excluded >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
 }
-export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), verificationTtlMs = DAY_MS, cursorTtlMs = 10 * 60_000 }) {
-  if (!db || !Number.isSafeInteger(verificationTtlMs) || verificationTtlMs < 1 || verificationTtlMs > DAY_MS
-      || !Number.isSafeInteger(cursorTtlMs) || cursorTtlMs < 1 || cursorTtlMs > DAY_MS
+export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS, cursorTtlMs = 10 * 60_000 }) {
+  const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
+  if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS) || !window(cursorTtlMs, DAY_MS)
       || Buffer.byteLength(cursorSecret) < 32) throw new TypeError('Invalid feed configuration.');
   db.exec('CREATE TABLE IF NOT EXISTS justup_requested_companies(id TEXT PRIMARY KEY,domain TEXT NOT NULL UNIQUE,data_json TEXT NOT NULL) STRICT');
   initializeCompanyIdentities(db);
   const canonicalId=id=>canonicalCompanyId(db,id);
   initializeCompanyProgress(db);
   const setup=createCompanyProgress({db,canonicalCompanyId:canonicalId,now});
-  const latest = () => db.prepare('SELECT * FROM justup_imports ORDER BY rowid DESC LIMIT 1').get() ?? null;
+  const latest = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const generation = () => latest()?.generation ?? null;
   const access = (viewer) => viewer?.account?.id && viewer.access?.fullAccess === true ? 'account' : 'guest';
-  // The import receipt counts candidate rows. Durable closure or omission
-  // evidence may keep some of those rows out of the committed selection.
-  const retainedScope = db.prepare(`SELECT (SELECT count(*) FROM justup_jobs
-    WHERE active=1 AND reserved=0 AND first_seen_at>=justup_imports.snapshot_at-?
-      AND first_seen_at<=justup_imports.snapshot_at AND verified_at>0 AND verified_at>? AND verified_at<=?) AS count
-    FROM justup_imports WHERE generation=? AND rowid=(SELECT max(rowid) FROM justup_imports)`);
-  const coverageAt = at => importedCoverage(latest(), at, verificationTtlMs,
-    row => retainedScope.get(14 * DAY_MS, at - verificationTtlMs, at, row.generation)?.count);
+  const coverageAt = (at, run = latest()) => sweepCoverage(run, at, { sweepTtlMs, sourceTtlMs });
   const coverage = () => coverageAt(now());
+  function ingestStatus() {
+    const row = (status) => db.prepare(`SELECT * FROM justup_ingest_runs ${status ? 'WHERE status=?' : ''} ORDER BY id DESC LIMIT 1`).get(...(status ? [status] : [])) ?? null;
+    const iso = (value) => value == null ? null : new Date(value).toISOString();
+    const run = (r) => r && { status: r.status, startedAt: iso(r.started_at), finishedAt: iso(r.finished_at), error: r.error,
+      found: r.found, seen: r.seen, new: r.new, updated: r.updated, closed: r.closed, failed: r.failed, newestSourceAt: iso(r.newest_source_at) };
+    return { lastRun: run(row()), lastSuccess: run(row('succeeded')) };
+  }
+  // A job is eligible while it was seen by the latest successful sweep. Jobs
+  // missing from that sweep lose visibility without an invented closure date.
   function eligibleAt(viewer, at, restrictedLatest=false) {
-    if (coverageAt(at).stale) return [];
+    const run = latest();
+    if (coverageAt(at, run).stale) return [];
     const upper = restrictedLatest?at:at - (access(viewer) === 'guest' ? 2 * DAY_MS : 0);
     const lower=at-(restrictedLatest?2:14)*DAY_MS;
     return db.prepare(`SELECT * FROM justup_jobs WHERE active=1 AND reserved=0 AND first_seen_at${restrictedLatest?'>':'>='}? AND first_seen_at<=?
-      AND verified_at>? AND verified_at<=? ORDER BY first_seen_at DESC, id ASC`).all(lower, upper, at - verificationTtlMs, at)
+      AND verified_at>=? AND verified_at<=? ORDER BY first_seen_at DESC, id ASC`).all(lower, upper, run.started_at, at)
       .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash,
         verifiedAt: new Date(r.verified_at).toISOString() }));
   }
@@ -84,6 +78,8 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const data = Buffer.from(JSON.stringify(value)).toString('base64url');
     return `${data}.${sign(data)}`;
   }
+  // Keyset cursors on (first observed, id) survive sweeps: a page continues
+  // after the last row served, whatever the sweep added or withdrew since.
   function decode(cursor, viewer, companyId, companyScope) {
     if (typeof cursor !== 'string' || cursor.length > 2048) throw problem('invalid_cursor');
     const [data, signature, extra] = cursor.split('.');
@@ -92,35 +88,31 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw problem('invalid_cursor');
     let parsed;
     try { parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')); } catch { throw problem('invalid_cursor'); }
-    if (parsed.v !== 1 || typeof parsed.id !== 'string' || !Number.isFinite(parsed.first)
+    if (parsed.v !== 2 || typeof parsed.id !== 'string' || !Number.isSafeInteger(parsed.first)
         || !Number.isSafeInteger(parsed.createdAt)) throw problem('invalid_cursor');
     if ((parsed.companyId ?? null) !== companyId || (parsed.companyScope ?? null) !== companyScope
-        || parsed.generation !== generation() || parsed.access !== access(viewer)
-        || now() - parsed.createdAt >= cursorTtlMs || parsed.createdAt > now()) {
+        || parsed.access !== access(viewer) || now() - parsed.createdAt >= cursorTtlMs || parsed.createdAt > now()) {
       throw problem('stale_cursor', 409, 'This feed changed. Reload it and try again.');
     }
     return parsed;
   }
   function list({ viewer = null, cursor = null, limit = 12 } = {}, company = null) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
-    const importGeneration = generation();
     const at = now(), currentCoverage = coverageAt(at);
     const companyId = company?.id ?? null;
     const sourceIds = company ? setup.positionSources(companyId, at) : [];
     const companyScope = company ? createHash('sha256').update(JSON.stringify(sourceIds)).digest('hex') : null;
     const position = cursor == null ? null : decode(cursor, viewer, companyId, companyScope);
     const allowedIds = company ? new Set([companyId,...sourceIds]) : null;
-    const jobs = currentCoverage.stale ? [] : eligibleAt(viewer, at);
-    if (generation() !== importGeneration) throw problem('stale_cursor', 409, 'This feed changed. Reload it and try again.');
     if (currentCoverage.stale) return { asOf: new Date(at).toISOString(), items: [],
       continuation: { cursor, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'not_required' }, coverage: currentCoverage };
-    const matches = jobs.filter(j => (!allowedIds || allowedIds.has(j.companyId)) && (!position
+    const matches = eligibleAt(viewer, at).filter(j => (!allowedIds || allowedIds.has(j.companyId)) && (!position
       || Date.parse(j.firstObserved) < position.first || (Date.parse(j.firstObserved) === position.first && j.id > position.id)));
     const page = matches.slice(0, limit), last = page.at(-1), more = matches.length > limit;
     const items = page.map(job => publicJob(company && job.companyId !== companyId
       ? {...job, companyId, companyName:company.name} : job));
     return { asOf: new Date(at).toISOString(), items, continuation: {
-      cursor: more ? encode({ v: 1, generation: importGeneration, access: access(viewer), ...(company ? {companyId,companyScope} : {}),
+      cursor: more ? encode({ v: 2, access: access(viewer), ...(company ? {companyId,companyScope} : {}),
         createdAt: position?.createdAt ?? at, first: Date.parse(last.firstObserved), id: last.id }) : null,
       state: more ? 'open' : 'exhausted', retryAfterMs: null,
     }, ai: { status: 'not_required' }, coverage: currentCoverage };
@@ -211,5 +203,5 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?)').run(id,candidate.domain,JSON.stringify(value));return id;
   }
   const companyPositions = (id, options) => list(options,company(id));
-  return { list, companies, accountCompanies, company, companyPositions, publishCompany,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, requestedCompanies:()=>db.prepare('SELECT data_json FROM justup_requested_companies ORDER BY id').all().map(r=>JSON.parse(r.data_json)), coverage, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { list, companies, accountCompanies, company, companyPositions, publishCompany,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, requestedCompanies:()=>db.prepare('SELECT data_json FROM justup_requested_companies ORDER BY id').all().map(r=>JSON.parse(r.data_json)), coverage, ingestStatus, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }

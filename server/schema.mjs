@@ -7,6 +7,6 @@ export function assertCurrentSchema(db, { allowEmpty = false } = {}) {
   const epoch = db.prepare('PRAGMA user_version').get().user_version;
   if (allowEmpty && epoch === 0 && rows.length === 0) return 0;
   if (epoch !== SCHEMA_VERSION
-      || !['justup_imports','justup_jobs','job_source_identities'].every(name => rows.some(row => row.type === 'table' && row.name === name))) fail();
+      || !['justup_jobs','job_source_identities'].every(name => rows.some(row => row.type === 'table' && row.name === name))) fail();
   return epoch;
 }

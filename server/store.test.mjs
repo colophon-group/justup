@@ -18,7 +18,7 @@ function fixture(id = 'job-1', first = AT - 3 * DAY_MS) {
     evidence: { source: 'jobseek_public', metadataFetchedAt: iso(AT), bodyFetchedAt: iso(AT), bodyUrl: 'https://jobseek-assets.colophon-group.org/job/example/en/latest.html',
       bodySha256: 'a'.repeat(64), textSha256: createHash('sha256').update(text).digest('hex'), normalizationVersion: 1, bodyBytes: 400, truncated: false } };
 }
-const snapshot = (jobs = [fixture()], extra = {}) => ({ schemaVersion: 1, snapshotAt: iso(AT), verifiedAt: iso(AT), selection: { rule: 'fixture' }, jobs, observations: [], unknownIds: [], ...extra });
+const snapshot = (jobs = [fixture()], extra = {}) => ({ schemaVersion: 1, snapshotAt: iso(AT), verifiedAt: iso(AT), jobs, observations: [], ...extra });
 
 test('a shared database reopens without changing modes on files owned by the other service', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'justup-shared-owner-'));
@@ -65,26 +65,60 @@ test('store isolates SQLite settings and strips unapproved imported fields', (t)
   assert.ok(!row.data_json.includes('privateBoardConfig'));
   assert.deepEqual(JSON.parse(row.data_json).experience, { min: null, max: null, openEnded: true });
 });
-test('source discovery changes reject the whole import without resetting first observed', (t) => {
-  const s = openStore(); t.after(() => s.close()); s.importSnapshot(snapshot()); const generation = s.generation().generation;
-  assert.throws(() => s.importSnapshot(snapshot([fixture('new'), fixture('job-1', AT - DAY_MS)])), { code: 'source_identity_conflict' });
-  assert.equal(s.generation().generation, generation);
+test('a sweep records its counts and a run row; a changed source discovery is withheld, not rewritten', (t) => {
+  const s = openStore(); t.after(() => s.close());
+  assert.deepEqual(s.importSnapshot(snapshot([fixture('a'), fixture('b')], { found: 2 })), { generation: s.latestSweep().generation, seen: 2, new: 2, updated: 0, closed: 0, failed: 0 });
+  const renamed = fixture('b'); renamed.title = 'Senior Engineer';
+  const later = (job) => { job.evidence.metadataFetchedAt = job.evidence.bodyFetchedAt = iso(AT + 1000); return job; };
+  const result = s.importSnapshot(snapshot([later(fixture('a')), later(renamed), later(fixture('c', AT - DAY_MS)), later(fixture('d', AT - 2 * DAY_MS))],
+    { snapshotAt: iso(AT + 1000), verifiedAt: iso(AT + 2000) }));
+  assert.deepEqual({ ...result, generation: undefined }, { generation: undefined, seen: 4, new: 2, updated: 1, closed: 0, failed: 0 });
+  const conflict = later(fixture('a', AT - DAY_MS)); conflict.evidence.metadataFetchedAt = conflict.evidence.bodyFetchedAt = iso(AT + 3000);
+  assert.equal(s.importSnapshot(snapshot([conflict], { snapshotAt: iso(AT + 3000), verifiedAt: iso(AT + 3000) })).failed, 1);
+  assert.equal(s.db.prepare("SELECT first_seen_at FROM justup_jobs WHERE id='a'").get().first_seen_at, AT - 3 * DAY_MS);
+  const run = s.latestSweep();
+  assert.equal(run.status, 'succeeded'); assert.equal(run.started_at, AT + 3000); assert.equal(run.newest_source_at, AT);
+  assert.equal(s.db.prepare("SELECT found FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id LIMIT 1").get().found, 2);
+});
+test('an older sweep is refused and a failed run is recorded without touching jobs', (t) => {
+  const s = openStore(); t.after(() => s.close());
+  s.importSnapshot(snapshot([fixture()], { verifiedAt: iso(AT + 5000) }));
+  assert.throws(() => s.importSnapshot(snapshot([fixture('other')])), { code: 'stale_import', status: 409 });
+  s.recordFailedRun({ startedAt: AT + 6000, finishedAt: AT + 7000, error: 'search_unavailable' });
+  assert.equal(s.latestRun().status, 'failed'); assert.equal(s.latestRun().error, 'search_unavailable');
+  assert.equal(s.latestSweep().finished_at, AT + 5000);
+  assert.throws(() => s.recordFailedRun({ startedAt: AT, finishedAt: AT, error: 'Contains source text' }), { code: 'invalid_input' });
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 1);
 });
-test('missing refresh stays unknown while inactive and reserved observations suppress independently', (t) => {
-  const s = openStore(); t.after(() => s.close()); s.importSnapshot(snapshot([fixture('unknown'), fixture('closed'), fixture('reserved')]));
-  s.importSnapshot(snapshot([], { observations: [{ id: 'closed', active: false, observedAt: iso(AT) }, { id: 'reserved', active: true, reserved: true, observedAt: iso(AT) }], unknownIds: ['unknown'] }));
+test('inactive and reserved observations suppress independently and count as closed', (t) => {
+  const s = openStore(); t.after(() => s.close()); s.importSnapshot(snapshot([fixture('absent'), fixture('closed'), fixture('reserved')]));
+  const result = s.importSnapshot(snapshot([], { observations: [{ id: 'closed', active: false, observedAt: iso(AT) }, { id: 'reserved', active: true, reserved: true, observedAt: iso(AT) }] }));
+  assert.equal(result.closed, 2);
   const row = (id) => s.db.prepare('SELECT * FROM justup_jobs WHERE id=?').get(id);
-  assert.equal(row('unknown').active, 1);
+  assert.equal(row('absent').active, 1);
   assert.equal(row('closed').active, 0); assert.equal(row('closed').closed_observed_at, AT);
   assert.equal(row('reserved').reserved, 1); assert.equal(row('reserved').closed_observed_at, null);
 });
-test('unsafe links, body hash mismatches and oversize content fail closed', (t) => {
+test('a record without a body observation keeps the stored description; a new observation replaces it', (t) => {
+  const s = openStore(); t.after(() => s.close()); s.importSnapshot(snapshot());
+  const bare = fixture(); bare.bodyText = null; bare.title = 'Renamed';
+  bare.evidence = { ...bare.evidence, metadataFetchedAt: iso(AT + 1000), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0 };
+  assert.equal(s.importSnapshot(snapshot([bare], { snapshotAt: iso(AT + 1000), verifiedAt: iso(AT + 1000) })).updated, 1);
+  const kept = s.db.prepare('SELECT * FROM justup_jobs').get(), data = JSON.parse(kept.data_json);
+  assert.equal(kept.body_text, fixture().bodyText); assert.equal(data.title, 'Renamed');
+  assert.equal(data.evidence.bodyFetchedAt, iso(AT)); assert.equal(data.evidence.metadataFetchedAt, iso(AT + 1000));
+  assert.equal(data.evidence.aiEligible, true);
+  const failed = structuredClone(bare); failed.evidence.metadataFetchedAt = iso(AT + 2000); failed.evidence.bodyError = 'body_unavailable';
+  assert.equal(s.importSnapshot(snapshot([failed], { snapshotAt: iso(AT + 2000), verifiedAt: iso(AT + 2000) })).failed, 1);
+  assert.equal(s.db.prepare('SELECT body_text FROM justup_jobs').get().body_text, null);
+});
+test('unsafe links, body hash mismatches, unknown body errors, oversize content and pre-sweep observations fail closed', (t) => {
   const s = openStore(); t.after(() => s.close());
-  for (const edit of [(j) => { j.sourceUrl = 'javascript:alert(1)'; }, (j) => { j.evidence.textSha256 = 'a'.repeat(64); }, (j) => { j.bodyText = 'x'.repeat(524289); }]) {
+  for (const edit of [(j) => { j.sourceUrl = 'javascript:alert(1)'; }, (j) => { j.evidence.textSha256 = 'a'.repeat(64); }, (j) => { j.bodyText = 'x'.repeat(524289); },
+    (j) => { j.evidence.bodyError = 'made_up'; }, (j) => { j.evidence.metadataFetchedAt = iso(AT - 1); }]) {
     const job = fixture(); edit(job); assert.throws(() => s.importSnapshot(snapshot([job])), { code: 'invalid_import' });
   }
-  assert.equal(s.generation(), null);
+  assert.equal(s.latestSweep(), null);
 });
 test('asynchronous transaction work rolls back writes', (t) => {
   const s = openStore(); t.after(() => s.close());
@@ -92,7 +126,7 @@ test('asynchronous transaction work rolls back writes', (t) => {
   assert.equal(s.db.prepare("SELECT name FROM sqlite_master WHERE name='transient'").get(), undefined);
 });
 
-test('source identity survives evidence pruning and reopen without allowing reassignment', (t) => {
+test('source discovery time survives evidence pruning and reopen, while a company change is applied', (t) => {
   const dir = mkdtempSync(join(tmpdir(),'justup-source-identity-')); t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path = join(dir,'store.sqlite'); let store = openStore(path);
   store.importSnapshot(snapshot());
@@ -100,7 +134,12 @@ test('source identity survives evidence pruning and reopen without allowing reas
   store.db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run(AT);
   store.close(); store = openStore(path); t.after(()=>store.close());
   const reassigned = fixture(); reassigned.companyId='another-company';
-  for (const changed of [fixture('job-1',AT-DAY_MS),reassigned]) assert.throws(()=>store.importSnapshot(snapshot([changed])),{code:'source_identity_conflict'});
+  assert.equal(store.importSnapshot(snapshot([fixture('job-1',AT-DAY_MS)])).failed,1);
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n,0);
+  const { generation, ...counts } = store.importSnapshot(snapshot([reassigned]));
+  assert.deepEqual(counts, { seen:1, new:1, updated:0, closed:0, failed:0 });
+  assert.equal(store.db.prepare("SELECT company_id FROM job_source_identities WHERE id='job-1'").get().company_id,'another-company');
+  assert.equal(store.db.prepare("SELECT company_id FROM justup_jobs WHERE id='job-1'").get().company_id,'another-company');
   store.importSnapshot(snapshot());
   assert.equal(store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n,1);
   assert.equal(store.db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
@@ -129,6 +168,13 @@ test('closure knowledge survives bounded evidence eviction before a stale job re
   assert.equal(store.db.prepare('SELECT active FROM justup_jobs').get().active,1);
 });
 
+test('a source time ahead of the observation is clamped to it', (t) => {
+  const store = openStore(); t.after(() => store.close());
+  const ahead = fixture(); ahead.lastObserved = iso(AT + 3_600_000);
+  store.importSnapshot(snapshot([ahead]));
+  assert.equal(JSON.parse(store.db.prepare('SELECT data_json FROM justup_jobs').get().data_json).lastObserved, iso(AT));
+  assert.equal(store.latestSweep().newest_source_at, AT);
+});
 test('identity-only schema reopens with source observations preserved by additive migration', (t) => {
   const dir=mkdtempSync(join(tmpdir(),'justup-source-migrate-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=join(dir,'store.sqlite');let store=openStore(path);store.importSnapshot(snapshot());

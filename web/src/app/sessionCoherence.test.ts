@@ -20,12 +20,12 @@ test('nearest deadline follows server time and includes the complete request ela
   assert.equal(nextSessionDeadline(session, 10_000, 50_000), 0);
 });
 
-test('the direct-source claim needs a supported review and bounded server-time expiry', () => {
+test('the direct-source claim needs the supported policy and a bounded server-time expiry', () => {
   const coverage = { kind: 'imported_snapshot', stale: false, verifiedAt: iso(-1_000),
-    postingOrigin: 'reviewed_direct_only', postingOriginExpiresAt: iso(5_000) };
+    postingOrigin: 'direct_only', postingOriginExpiresAt: iso(5_000) };
   const started = { wall: 10_000, monotonic: 400 };
   assert.deepEqual(postingOriginDeadline(decodeSession({ ...wire(), coverage }), started), { wall: 15_000, monotonic: 5400 });
-  for (const patch of [{ stale: true }, { postingOrigin: 'reviewed_with_unknowns' }, { postingOrigin: 'new_policy' },
+  for (const patch of [{ stale: true }, { postingOrigin: undefined }, { postingOrigin: 'new_policy' },
     { postingOriginExpiresAt: undefined }, { postingOriginExpiresAt: 'invalid' }, { postingOriginExpiresAt: iso(0) },
     { verifiedAt: iso(1) }, { postingOriginExpiresAt: iso(86_400_000) }, { state: 'import_unavailable' }]) {
     const session = decodeSession({ ...wire(), coverage: { ...coverage, ...patch } });

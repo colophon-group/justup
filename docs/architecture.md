@@ -25,9 +25,9 @@ read_when: You need a first picture of the code before changing a feature.
 | `server/` | API, runner, model broker and domain modules, each with an adjacent `*.test.mjs`. Entry `main.mjs`, feature composition `composition.mjs`. See [server](../server/README.md). |
 | `server/evals/` | Model evaluation cases and scoring ([evals](../server/evals/README.md)). |
 | `server/model-schemas/` | JSON schemas for model output. |
-| `scripts/` | CI selector, test runners, job importer and feed receiver, frontend artifact tools ([scripts](../scripts/README.md)). |
+| `scripts/` | CI selector, test runners, frontend artifact tools ([scripts](../scripts/README.md)). |
 | `deploy/frontend/` | Worker boundary and artifact checks. |
-| `deploy/justup-preview/` | systemd socket and service for the private job feed receiver (`scripts/preview-feed.py`). |
+| `deploy/ingest/` | systemd service and hourly timer for the job ingest ([units](../deploy/ingest/README.md)). |
 | `tests/browser/` | Playwright specs and API fixtures. |
 | `tests/assembled/` | Runtime for browser journeys over the real API and SQLite ([assembled](../tests/assembled/README.md)). |
 
@@ -35,9 +35,8 @@ read_when: You need a first picture of the code before changing a feature.
 
 ```mermaid
 flowchart LR
-    source["Jobseek public search or feed batch"] --> importer["scripts/import-jobs.py"]
-    importer --> snapshot["Private JSON snapshot"]
-    snapshot --> store[(SQLite)]
+    source["Jobseek public search and descriptions"] --> ingest["Ingest (hourly timer)"]
+    ingest --> store[(SQLite)]
     browser["Browser"] --> edge["Worker: assets, SSR, /api/v1 forwarding"]
     edge --> api["Node API"]
     api <--> store
@@ -52,6 +51,7 @@ flowchart LR
 
 | Process | Role |
 | --- | --- |
+| Ingest (`server/ingest.mjs`) | Run hourly by a systemd timer. Sweeps Jobseek's public search for the 14-day window, records closures, fetches new descriptions and commits the run in one transaction ([job data](job-data.md)). |
 | API (`server/main.mjs`) | Serves `/api/v1` on loopback port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no provider API keys, only the Stripe webhook signing secret for `POST /api/v1/billing/stripe/webhook`, and runs no inference. |
 | Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the model broker or an optional provider, and commits the accepted result. |
 | Model broker (`server/model-broker.mjs`) | Separate user with no database access. Runs the pinned Codex CLI for search interpretation and company lookup, under fixed tool and output budgets ([models](models.md)). Only the runner can reach its socket. |
@@ -63,12 +63,12 @@ unavailable capability in `/session`, never as an empty result.
 
 ## How a job reaches a reader
 
-1. `scripts/import-jobs.py` reads Jobseek's public search or a private feed batch and writes a bounded JSON
-   snapshot ([job data](job-data.md)).
-2. `node server/main.mjs --import snapshot.json` commits it into SQLite atomically as a new import
-   generation.
-3. The API applies freshness (14 days from first observation, verification within 24 hours) and access
-   (visitors and limited accounts see 48 hours to 14 days) on every page read.
+1. Every hour the ingest sweeps Jobseek's public search for postings first seen in the last 14 days, looks up
+   open postings the sweep missed, fetches descriptions for new ones and commits the run in one SQLite
+   transaction ([job data](job-data.md)).
+2. The API shows a posting while it is active, unreserved, first seen within 14 days and returned by the last
+   successful run, and only while that run is under 3 hours old and the source itself still moves. Access
+   applies on every page read: visitors and limited accounts see 48 hours to 14 days.
 
 ## How a search returns results
 

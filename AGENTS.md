@@ -7,7 +7,7 @@ Instructions for coding agents working in this repository.
   with built-in `node:http`, `node:crypto` and `node:sqlite`; do not add a framework or package where a
   built-in serves.
 - Run the tests that cover your change: `npm run typecheck`, `npm run test:web`,
-  `node --test server/<module>.test.mjs`, `npm run test:python`. `npm run test:deployment` and
+  `node --test server/<module>.test.mjs`. `npm run test:deployment` and
   `npm run test:browser` need `npm run build` first.
 - Server tests sit next to their module as `*.test.mjs`, use isolated SQLite and fixed clocks, and never call
   a real provider.

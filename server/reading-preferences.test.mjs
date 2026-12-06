@@ -23,9 +23,9 @@ function modelOutput({filters={},ai=false}={}) {
   return {title:'Chosen work',configuration:{schemaVersion:1,filters:{...Object.fromEntries(FIELDS.map(k=>[k,null])),...filters},residualAi:ai?{condition:'A documented four day week.',requirementIds:['ai']}:null},requirements:[...(bindings.length?[{id:'primary',text:Object.values(filters).flat().join(' '),handling:'primary',reason:'Applied.',bindings,companyReference:null}]:[]),...(ai?[{id:'ai',text:'Four day week',handling:'ai',reason:'Needs evidence.',bindings:[],companyReference:null}]:[]),...(!bindings.length&&!ai?[{id:'any',text:'Any work',handling:'preference',reason:'No required restriction.',bindings:[],companyReference:null}]:[])]};
 }
 function snapshot(rows) {
-  return {schemaVersion:1,snapshotAt:iso(AT),verifiedAt:iso(AT),observations:[],unknownIds:[],jobs:rows.map(([id,companyId,locales],i)=>{
+  return {schemaVersion:1,snapshotAt:iso(AT),verifiedAt:iso(AT),observations:[],jobs:rows.map(([id,companyId,locales],i)=>{
     const bodyText=`Role ${id}. `+'We offer a documented four day working week with regular office hours and a predictable schedule. '.repeat(4),sha=createHash('sha256').update(bodyText).digest('hex');
-    return {id,companyId,companyName:companyId==='alpha'?'Alpha':'Beta',companySlug:companyId,title:'Engineer',sourceUrl:`https://example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,firstObserved:iso(AT-3*DAY_MS-i*60_000),lastObserved:null,locales,locations:[],employmentTypes:[],seniority:null,salary:null,bodyText,evidence:{source:'jobseek_public',metadataFetchedAt:iso(AT),bodyFetchedAt:iso(AT),bodyUrl:`https://example.org/jobs/${id}`,bodySha256:sha,textSha256:sha,bodyBytes:Buffer.byteLength(bodyText),normalizationVersion:1,truncated:false}};
+    return {id,companyId,companyName:companyId==='alpha'?'Alpha':'Beta',companySlug:companyId,title:'Engineer',sourceUrl:`https://example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,firstObserved:iso(AT-3*DAY_MS-i*60_000),lastObserved:iso(AT),locales,locations:[],employmentTypes:[],seniority:null,salary:null,bodyText,evidence:{source:'jobseek_public',metadataFetchedAt:iso(AT),bodyFetchedAt:iso(AT),bodyUrl:`https://example.org/jobs/${id}`,bodySha256:sha,textSha256:sha,bodyBytes:Buffer.byteLength(bodyText),normalizationVersion:1,truncated:false}};
   })};
 }
 function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]],model,provider,path=':memory:'}={}) {
@@ -89,6 +89,31 @@ test('language OR sets and followed-only intersect text filters before residual 
   const options=await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:[]});
   assert.equal(options.body.search.revision,2);assert.equal(f.interpretations(),calls);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
   await assert.rejects(()=>f.route('GET',`/searches/${search.id}/results?revision=1&cursor=${first.continuation.cursor}`),{status:409});
+});
+
+test('a catalogue above 1,000 jobs keeps every option, and residual AI checks every primary match',async t=>{
+  // The oldest job is the only German one: a bounded newest-first read would lose it.
+  const rows=Array.from({length:1203},(_,i)=>[`job-${String(i).padStart(4,'0')}`,i%2?'beta':'alpha',[i===1202?'de':'en']]);
+  // The oldest job is the only accepted one, so it is found only if the scan goes past the first 1,000.
+  let classified=0;
+  const f=fixture(t,{rows,model:()=>modelOutput({ai:true}),provider:{available:()=>true,classify:async({jobs})=>{classified+=jobs.length;return {decisions:jobs.map(j=>({id:j.id,decision:j.id==='job-1202'?'accepted':'rejected'}))};}}});
+  assert.deepEqual((await f.route('GET','/search-options')).body.postingLanguages.map(l=>l.id),['de','en']);
+  const search=await f.create({followedOnly:false,postingLanguages:['de']});
+  assert.deepEqual(search.options.postingLanguages,['de']);
+  const updated=(await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:['de','en']})).body.search;
+  assert.equal(updated.revision,2);
+  let page=(await f.route('GET',`/searches/${search.id}/results?revision=2&limit=50`)).body;
+  const items=[...page.items];
+  for(let guard=0;page.continuation.state!=='exhausted'&&guard<400;guard++){
+    const task=f.tasks.claim({workerId:'test-runner',kinds:['ai_match']});
+    if(task){const result=await f.matching.runTask(task);if(!result.committed)f.tasks.complete(task.id,task.leaseToken,result);}
+    page=(await f.route('GET',`/searches/${search.id}/results?revision=2&limit=50${page.continuation.cursor?`&cursor=${page.continuation.cursor}`:''}`)).body;
+    items.push(...page.items);
+  }
+  assert.equal(page.continuation.state,'exhausted');
+  assert.equal(classified,1203,'every primary match is checked once');
+  assert.deepEqual(items.map(j=>j.id),['job-1202']);
+  assert.equal(page.ai.status,'complete');
 });
 
 test('conflicting selected and query languages produce honest zero without dropping requirements or inferring',async t=>{
