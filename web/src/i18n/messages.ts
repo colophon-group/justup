@@ -2015,12 +2015,6 @@ export const messages = {
     "Esplora le aziende incluse e le loro pagine carriere originali. Segnalaci un’azienda che manca.",
     "Explora las empresas incluidas y sus páginas de empleo originales. Danos una pista sobre una empresa que falte."
   ],
-  "The original source.": [
-    "Die Originalquelle.",
-    "La source d’origine.",
-    "La fonte originale.",
-    "La fuente original."
-  ],
   "No agencies. No reposts.": [
     "Keine Personalvermittlungen. Keine Zweitveröffentlichungen.",
     "Pas d’agences de recrutement. Pas d’annonces republiées.",
@@ -2032,12 +2026,6 @@ export const messages = {
     "Cette édition vérifiée présente des offres publiées directement par les employeurs. Ouvre l’annonce d’origine pour en savoir plus et postuler.",
     "Questa edizione verificata presenta offerte pubblicate direttamente dai datori di lavoro. Apri l’annuncio originale per saperne di più e candidarti.",
     "Esta edición verificada recoge ofertas publicadas directamente por los empleadores. Abre el anuncio original para saber más y presentar tu candidatura."
-  ],
-  "Each result links to its reported employer source. Read the full description and apply there.": [
-    "Jeder Treffer verlinkt auf die gemeldete Arbeitgeberquelle. Lies die vollständige Beschreibung und bewirb dich dort.",
-    "Chaque résultat renvoie à la source employeur indiquée. Lis la description complète et postule là-bas.",
-    "Ogni risultato rimanda alla fonte del datore di lavoro indicata. Leggi la descrizione completa e candidati lì.",
-    "Cada resultado enlaza a la fuente empresarial indicada. Lee la descripción completa y presenta tu candidatura allí."
   ]
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 export type MessageKey = keyof typeof messages;

@@ -2,15 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openStore, DAY_MS } from './store.mjs';
 import { createFeed, SWEEP_TTL_MS, SOURCE_TTL_MS } from './feed.mjs';
-import { ORIGIN_POLICY_VERSION } from './posting-origin.mjs';
 const AT = Date.parse('2026-10-31T12:00:00Z'), iso = (v) => new Date(v).toISOString();
 const viewer = { account: { id: 'account-a' }, access: { fullAccess: true } };
 function setup(t, options = {}) {
   const s = openStore(); t.after(() => s.close()); let at = AT;
   const feed = createFeed({ db: s.db, now: () => at, cursorSecret: 'x'.repeat(32), ...options });
   // One sweep observed at `observedAt` that found `found` source postings; the source last moved at `sourceAt`.
-  function add(rows, observedAt = AT, { sourceAt = observedAt, found = rows.length, origin } = {}) {
-    return s.importSnapshot({ schemaVersion: 1, snapshotAt: iso(observedAt), verifiedAt: iso(observedAt), found, ...(origin ? { origin } : {}), jobs: rows.map(([id, age]) => ({
+  function add(rows, observedAt = AT, { sourceAt = observedAt, found = rows.length } = {}) {
+    return s.importSnapshot({ schemaVersion: 1, snapshotAt: iso(observedAt), verifiedAt: iso(observedAt), found, jobs: rows.map(([id, age]) => ({
       id, companyId: 'company', companyName: 'Example', companySlug: 'example', title: `Role ${id}`, sourceUrl: `https://example.org/${id}`,
       active: true, reserved: false, hasContent: true, firstObserved: iso(AT - age * DAY_MS), lastObserved: sourceAt == null ? null : iso(sourceAt),
       locales: ['en'], locations: [{ name: null, workplace: null }], employmentTypes: [], seniority: null, salary: null, bodyText: null,
@@ -59,28 +58,6 @@ test('coverage is limited when a sweep shows fewer postings than the source foun
   assert.equal(feed.coverage().state, 'limited_coverage', 'an unknown source count is not complete');
 });
 
-test('a run that applied the current origin rule claims direct postings until its results go stale', (t) => {
-  const { feed, add, advance } = setup(t);
-  const rejected = (count) => ({ unknown_company: 0, repost: count, intermediary: 0, unclassified: 0 });
-  add([['match', 3]]);
-  assert.equal(feed.coverage().postingOrigin, undefined, 'no rule, no claim');
-  add([['match', 3]], AT, { found: 3, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(2) } });
-  assert.deepEqual(feed.coverage(), { kind: 'imported_snapshot', verifiedAt: iso(AT), stale: false, postingOrigin: 'direct_only',
-    postingOriginExpiresAt: iso(AT + SWEEP_TTL_MS) }, 'rejected postings do not limit coverage');
-  add([['match', 3]], AT, { found: 4, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(2) } });
-  assert.equal(feed.coverage().state, 'limited_coverage', 'a posting lost otherwise does');
-  add([['match', 3]], AT, { found: 3, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: { unknown_company: 1, repost: 1, intermediary: 0, unclassified: 0 } } });
-  assert.equal(feed.coverage().state, 'limited_coverage', 'an unknown company is missing coverage, not policy');
-  // The source last moved 11 hours ago: its 12-hour limit pauses results before the sweep's 3 hours.
-  add([['match', 3]], AT, { sourceAt: AT - 11 * 3_600_000, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(0) } });
-  assert.equal(feed.coverage().postingOriginExpiresAt, iso(AT - 11 * 3_600_000 + SOURCE_TTL_MS));
-  add([['match', 3]], AT, { origin: { policyVersion: 'origin-000000000000', rejected: rejected(0) } });
-  assert.equal(feed.coverage().postingOrigin, undefined, 'a claim needs the current lists');
-  add([['match', 3]], AT, { origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejected(0) } });
-  assert.deepEqual([feed.coverage().postingOrigin, feed.coverage().state], ['direct_only', undefined]);
-  advance(SWEEP_TTL_MS);
-  assert.deepEqual([feed.coverage().stale, feed.coverage().postingOrigin], [true, undefined]);
-});
 test('a successful sweep of a stalled source is stale; a moving source is fresh', (t) => {
   const { feed, add, advance } = setup(t);
   add([['old', 3]], AT, { sourceAt: AT - SOURCE_TTL_MS });

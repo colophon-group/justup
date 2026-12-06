@@ -10,8 +10,6 @@ export interface Coverage {
   description?: string;
   verifiedAt?: string | null;
   stale?: boolean;
-  postingOrigin?: "direct_only";
-  postingOriginExpiresAt?: string;
 }
 export interface SessionPolicies {
   reviewed: boolean;
