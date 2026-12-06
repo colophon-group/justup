@@ -43,9 +43,9 @@ test('a visitor top bar reads nav, edition date, ink Sign in, then Settings', as
   await expect(page.locator('#account-open .account-plan')).toHaveCount(0);
 });
 
-for (const [kind, fullAccess, badge, german] of [['paid', true, 'PLUS', 'PLUS'], ['cancelled', true, 'PLUS', 'PLUS'], ['free', true, 'TRIAL', 'PROBEWOCHE'], ['expired', false, 'FREE', 'KOSTENLOS']]) {
-  test(`a signed-in ${kind} account shows initials and the ${badge} badge`, async ({ page }) => {
-    await mockApi(page, { 'GET /session': session({ access: { kind, fullAccess, billingEnabled: false, until: null } }) });
+for (const [kind, fullAccess, legacy, badge, german] of [['paid', true, false, 'PLUS', 'PLUS'], ['cancelled', true, false, 'PLUS', 'PLUS'], ['free', true, false, 'FREE WEEK', 'KOSTENLOSE WOCHE'], ['free', true, true, 'WELCOME MONTH', 'WILLKOMMENSMONAT'], ['expired', false, false, 'FREE', 'KOSTENLOS']]) {
+  test(`a signed-in ${legacy ? 'legacy ' : ''}${kind} account shows initials and the ${badge} badge`, async ({ page }) => {
+    await mockApi(page, { 'GET /session': session({ access: { kind, fullAccess, legacy, billingEnabled: false, until: null } }) });
     await page.goto('/');
     await expect(page.locator('#header-sign-in')).toHaveCount(0);
     await expect(page.locator('#account-open .account-initials')).toHaveText('TE');

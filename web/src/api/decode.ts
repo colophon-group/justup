@@ -617,6 +617,7 @@ export function decodeSession(value: unknown): Session {
     access: {
       kind: text(access.kind, "access kind"),
       fullAccess: flag(access.fullAccess, "access status"),
+      legacy: access.legacy === undefined ? false : flag(access.legacy, "welcome period"),
       billingEnabled: flag(access.billingEnabled, "billing status"),
       ...(access.until === undefined ? {} : { until: access.until === null ? null : date(access.until) }),
       ...optionalText(access, "description"),
@@ -640,7 +641,6 @@ export function decodeSession(value: unknown): Session {
       reason: nullableText(auth.reason, "authentication reason"),
     },
     policies: decodePolicies(policies),
-    ...(o.coverage == null ? {} : { coverage: decodeCoverage(o.coverage) }),
   };
 }
 export function decodeSalary(value: unknown): Salary | null {
@@ -856,7 +856,7 @@ export function decodeCompanyCataloguePage(value: unknown): CompanyCataloguePage
   if (new Set(items.map(item => item.id)).size !== items.length) return fail('unique company catalogue');
   const nextCursor = o.nextCursor === null ? null : text(o.nextCursor, 'company catalogue continuation');
   if (nextCursor && (nextCursor.length > 4096 || !items.length)) return fail('bounded company catalogue continuation');
-  return { items, nextCursor, ...(o.coverage == null ? {} : { coverage: decodeCoverage(o.coverage) }) };
+  return { items, nextCursor };
 }
 
 // Follow snapshots carry their owner and compare-and-set revision, never client identity.

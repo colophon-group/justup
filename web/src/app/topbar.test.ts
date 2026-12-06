@@ -15,9 +15,11 @@ test('the edition date is long, upper-cased and ordered by the interface locale'
 });
 
 test('the plan badge follows the server access kind', () => {
-  const access = (kind: string, fullAccess: boolean) => ({ kind, fullAccess, billingEnabled: false });
+  const access = (kind: string, fullAccess: boolean, legacy = false) => ({ kind, fullAccess, legacy, billingEnabled: false });
   for (const kind of ['paid', 'cancelled', 'past_due']) assert.equal(accountPlan(access(kind, true)), 'plus');
-  assert.equal(accountPlan(access('free', true)), 'trial');
+  assert.equal(accountPlan(access('free', true)), 'free-week');
+  assert.equal(accountPlan(access('free', true, true)), 'welcome-month');
+  assert.equal(accountPlan(access('expired', false, true)), 'free');
   for (const kind of ['free', 'expired', 'pending', 'ready', 'limited', 'guest']) assert.equal(accountPlan(access(kind, false)), 'free');
 });
 

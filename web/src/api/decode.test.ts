@@ -31,6 +31,20 @@ test("registration requires an invitation unless the server explicitly permits o
     assert.throws(() => decodeSession(session({ requiresInvitation: value })), /invitation requirement/);
   }
 });
+test("the welcome-month flag decodes as a boolean and defaults to the standard free week", () => {
+  const session = (access: Record<string, unknown>) => ({
+    user: { id: "a", username: "reader" },
+    csrfToken: "test-only",
+    access: { kind: "free", fullAccess: true, billingEnabled: false, ...access },
+    capabilities: {},
+    authentication: { method: "username_password", loginEnabled: true, registrationEnabled: true, reason: null },
+    policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
+  });
+  assert.equal(decodeSession(session({ legacy: true })).access.legacy, true);
+  assert.equal(decodeSession(session({ legacy: false })).access.legacy, false);
+  assert.equal(decodeSession(session({})).access.legacy, false);
+  for (const value of [null, "true", 1]) assert.throws(() => decodeSession(session({ legacy: value })), /welcome period/);
+});
 test("company-not-found hints survive search and proposal decoding with bounded plain strings", () => {
   const warnings = [
     warning({ input: "  New company  ", scope: " European division " }),

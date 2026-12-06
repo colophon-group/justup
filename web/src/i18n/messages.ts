@@ -708,7 +708,7 @@ export const messages = {
     "Einstellungen schließen",
     "Fermer les paramètres",
     "Chiudi le impostazioni",
-    "Cerrar la configuración"
+    "Cerrar ajustes"
   ],
   "Close sign in": [
     "Anmeldung schließen",
@@ -1293,14 +1293,9 @@ export const messages = {
     "Condiciones de uso"
   ],
   "PLUS": ["PLUS", "PLUS", "PLUS", "PLUS"],
-  "TRIAL": ["PROBEWOCHE", "ESSAI", "PROVA", "PRUEBA"],
+  "FREE WEEK": ["KOSTENLOSE WOCHE", "SEMAINE GRATUITE", "SETTIMANA GRATIS", "SEMANA GRATIS"],
+  "WELCOME MONTH": ["WILLKOMMENSMONAT", "MOIS DE BIENVENUE", "MESE DI BENVENUTO", "MES DE BIENVENIDA"],
   "FREE": ["KOSTENLOS", "GRATUIT", "GRATIS", "GRATIS"],
-  "Usage terms": [
-    "Nutzungsbedingungen",
-    "Conditions d’utilisation",
-    "Condizioni d’uso",
-    "Condiciones de uso"
-  ],
   "Username": [
     "Benutzername",
     "Nom d’utilisateur",
@@ -1711,7 +1706,7 @@ export const messages = {
     "Anmelden ↗",
     "Se connecter ↗",
     "Accedi ↗",
-    "Iniciar sesión ↗"
+    "Entrar ↗"
   ],
   "{count} positions still awaiting requirement checks.": [
     "{count} Stellen warten noch auf die Anforderungsprüfung.",

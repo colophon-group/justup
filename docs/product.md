@@ -89,7 +89,7 @@ A strip under the masthead shows a weekly tape of company hiring changes when a 
 ## Public pages and policies
 
 The landing page, catalogue and company reports are server rendered per language (`/`, `/de/`, `/fr/`,
-`/it/`, `/es/`). Privacy and Usage notices are static pages in all five languages
+`/it/`, `/es/`). Privacy and Terms notices are static pages in all five languages
 ([web app](../web/README.md)). Registration and private processing stay closed until the served notices
 are configured as reviewed ([processing admission](processing-admission.md)).
 

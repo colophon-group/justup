@@ -46,10 +46,10 @@ export const SECTIONS = {
 } as const;
 
 export const en = {
-  "nav.privacy": "Privacy", "nav.usage": "Usage", "nav.back": "Back to search", "nav.label": "Policy navigation",
+  "nav.privacy": "Privacy", "nav.usage": "Terms", "nav.back": "Back to search", "nav.label": "Policy navigation",
   "nav.languages": "Notice language", "brand.label": "Justup — back to search", "eyebrow": "On the record",
-  "privacy.title": "Privacy", "usage.title": "Usage",
-  "privacy.skip": "Skip to privacy information", "usage.skip": "Skip to usage information",
+  "privacy.title": "Privacy", "usage.title": "Terms",
+  "privacy.skip": "Skip to privacy information", "usage.skip": "Skip to the terms",
   "privacy.description": "How Justup handles personal information, accounts, searches, payments and your choices.",
   "usage.description": "Terms for using Justup, including access, subscriptions and your rights.",
   "status.title": "Effective notice",

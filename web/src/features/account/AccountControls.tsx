@@ -10,7 +10,7 @@ import { Dialog, useDialogSuspended } from '../../shared/Dialog';
 import { accountInitials, accountPlan, type AccountPlan } from '../../app/topbar.ts';
 import type { MessageKey } from '../../i18n/messages.ts';
 
-const planBadge = { plus: 'PLUS', trial: 'TRIAL', free: 'FREE' } as const satisfies Record<AccountPlan, MessageKey>;
+const planBadge = { plus: 'PLUS', 'free-week': 'FREE WEEK', 'welcome-month': 'WELCOME MONTH', free: 'FREE' } as const satisfies Record<AccountPlan, MessageKey>;
 
 /** The top bar's settings button: the word "Settings" for visitors, initials and plan badge when signed in. */
 export function AccountButton({ session, onOpen }: { session: Session | null; onOpen: () => void }) {
@@ -196,7 +196,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
       </form>
       <p id="sign-in-unavailable" role="status" hidden={loginEnabled}>{!session || reviewed ? t("Account access is unavailable right now. Please try again later.") : t("Account access is unavailable until the published notices and data protections are verified for this service.")}</p>
       {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("For account access, the reviewed notices are in {language}.", {language: localeName[policyLinks.fallbackLocale]})}</p> : null}
-      <p className="small-print">{t("Before signing in, read our")}{" "}<a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")}>{t("Privacy notice")}</a>{" "}{t("and")}{" "}<a href={policyLinks?.usage ?? policyDocument(locale, "usage")}>{t("Usage terms")}</a>.</p>
+      <p className="small-print">{t("Before signing in, read our")}{" "}<a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")}>{t("Privacy notice")}</a>{" "}{t("and")}{" "}<a href={policyLinks?.usage ?? policyDocument(locale, "usage")}>{t("Terms")}</a>.</p>
     </Dialog>
     <Dialog id="delete-account-dialog" open={dialog === 'delete-account'} onClose={() => onDialogChange(null)} labelledBy="delete-account-title">
       <div className="dialog-heading"><span className="eyebrow">{t("Your account")}</span><button className="icon-close" aria-label={t("Keep account")} onClick={() => onDialogChange(null)}>×</button></div>

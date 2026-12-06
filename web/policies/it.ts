@@ -1,10 +1,10 @@
 import type { PolicyCopy } from "./content.ts";
 
 export const it = {
-  "nav.privacy": "Privacy", "nav.usage": "Utilizzo", "nav.back": "Torna alla ricerca", "nav.label": "Navigazione delle informative",
+  "nav.privacy": "Privacy", "nav.usage": "Condizioni d’uso", "nav.back": "Torna alla ricerca", "nav.label": "Navigazione delle informative",
   "nav.languages": "Lingua dell’informativa", "brand.label": "Justup — torna alla ricerca", "eyebrow": "Agli atti",
-  "privacy.title": "Privacy", "usage.title": "Utilizzo",
-  "privacy.skip": "Vai alle informazioni sulla privacy", "usage.skip": "Vai alle informazioni sull’utilizzo",
+  "privacy.title": "Privacy", "usage.title": "Condizioni d’uso",
+  "privacy.skip": "Vai alle informazioni sulla privacy", "usage.skip": "Vai alle condizioni d’uso",
   "privacy.description": "Come Justup tratta i dati personali, gli account, le ricerche, i pagamenti e le tue scelte.",
   "usage.description": "Condizioni d’uso di Justup, inclusi accesso, abbonamenti e diritti.",
   "status.title": "Informativa in vigore",

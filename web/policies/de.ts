@@ -1,10 +1,10 @@
 // German equivalent of the approved English policy content.
 import type { PolicyCopy } from "./content.ts";
 export const de = {
-  "nav.privacy": "Datenschutz", "nav.usage": "Nutzung", "nav.back": "Zurück zur Suche", "nav.label": "Hinweise",
+  "nav.privacy": "Datenschutz", "nav.usage": "Nutzungsbedingungen", "nav.back": "Zurück zur Suche", "nav.label": "Hinweise",
   "nav.languages": "Sprache der Hinweise", "brand.label": "Justup — zurück zur Suche", "eyebrow": "Offengelegt",
-  "privacy.title": "Datenschutz", "usage.title": "Nutzung",
-  "privacy.skip": "Zum Datenschutzhinweis", "usage.skip": "Zum Nutzungshinweis",
+  "privacy.title": "Datenschutz", "usage.title": "Nutzungsbedingungen",
+  "privacy.skip": "Zum Datenschutzhinweis", "usage.skip": "Zu den Nutzungsbedingungen",
   "privacy.description": "Wie Justup personenbezogene Daten, Konten, Suchen, Zahlungen und Ihre Wahlmöglichkeiten behandelt.",
   "usage.description": "Bedingungen für die Nutzung von Justup, einschließlich Zugang, Abonnements und Ihrer Rechte.",
   "status.title": "Gültige Hinweise",
