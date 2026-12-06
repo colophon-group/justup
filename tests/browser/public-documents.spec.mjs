@@ -74,7 +74,7 @@ test('catalogue continuation keeps buffered rows and reports stale cursors witho
 test('company report dates hydrate consistently across browser time zones', async ({ page }) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto('/companies/library');
-  await expect(page.locator('time[datetime="2026-10-31T23:30:00Z"]')).toHaveText('Oct 31, 2026');
+  await expect(page.locator('.sample-heading')).toContainText('First seen between Oct 18, 2026 and Oct 30, 2026');
   await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeEnabled();
   expect(errors).toEqual([]);
 });
