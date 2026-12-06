@@ -2,7 +2,7 @@
 
 Justup is a job search over fresh postings from company career pages. You describe the job you want in
 plain words; Justup turns the text into filters and shows matching postings, newest first. There is no paid
-placement, and the company catalogue shows which employers and career pages are covered.
+placement, and the company catalogue shows which employers are covered.
 
 What it does for a job seeker:
 
@@ -12,8 +12,7 @@ What it does for a job seeker:
   measured from when Justup first saw the posting. Imports that carry a posting-origin review admit only
   listings reviewed as the employer's own vacancy.
 - **Newest first, always.** No sponsored listings and no relevance reordering.
-- **Visible coverage.** Browse the companies Justup covers, see their career pages, and request a company
-  that is missing.
+- **Visible coverage.** Browse the companies Justup covers and request a company that is missing.
 - **Follow companies** and limit a search to them, filter by posting language, and keep track of postings you
   have opened.
 - **Five interface languages:** English, German, French, Italian and Spanish.

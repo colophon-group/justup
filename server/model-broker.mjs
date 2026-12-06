@@ -10,9 +10,6 @@ import { pathToFileURL } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { CODEX_VERSION,codexArguments,codexEnvironment,executeCodex,validateModelData,modelCatalogueReady,MODEL_PROFILES } from './model-runner.mjs';
 import { COMPANY_EVIDENCE_MAX_BYTES, sameOfficialHost, validateCompanyUrl } from './companies.mjs';
-import { createHiringWireCodexSession } from './hiring-wire-codex.mjs';
-import { handleHiringWireCodexConnection,validWireConfiguration,validateWireOpen } from './hiring-wire-codex-broker.mjs';
-import { wireCatalogueReady,wireProfileReady,WIRE_NODE_VERSION } from './hiring-wire-codex-policy.mjs';
 
 const schemas={intent:new URL('./model-schemas/intent.schema.json',import.meta.url),company:new URL('./model-schemas/company.schema.json',import.meta.url)};
 // This schema is private orchestration state, never a socket registry entry.
@@ -307,7 +304,7 @@ function subscriptionAuth(bytes){
 }
 export function brokerConfigurationReady(config){
   try{
-    if(!validWireConfiguration(config.hiringWire)||config.enabled!==true||config.cliVersion!==CODEX_VERSION||process.getuid()===0||!modelCatalogueReady()||!/^[a-f0-9]{64}$/.test(config.buildIdentity??'')||!/^[a-f0-9]{64}$/.test(config.hostPlanSha256??''))return false;
+    if(config.enabled!==true||config.cliVersion!==CODEX_VERSION||process.getuid()===0||!modelCatalogueReady()||!/^[a-f0-9]{64}$/.test(config.buildIdentity??'')||!/^[a-f0-9]{64}$/.test(config.hostPlanSha256??''))return false;
     protectedDirectory(config.protectedAuthHome);protectedDirectory(config.invocationRoot);protectedDirectory(config.taskCwd,{root:true,immutable:true});
     if(readdirSync(config.taskCwd).length||readdirSync(config.protectedAuthHome).some(n=>n!=='auth.json'))return false;
     for(const path of [config.codexPath,join(config.protectedAuthHome,'auth.json')]){if(realpathSync(path)!==path)return false;const s=lstatSync(path);if(!s.isFile()||s.uid!==(path===config.codexPath?0:process.getuid())||(s.mode&(path===config.codexPath?0o022:0o077))!==0)return false;}
@@ -322,17 +319,14 @@ function createBrokerInvocation(config,{testOnly=false}={}) {
     finally{auth?.fill(0);if(invocation)rmSync(invocation,{recursive:true,force:true,maxRetries:1});invocation=null;auth=null;}
   }
   try {
-    if(testOnly)return {env:undefined,wireInvocation:undefined,dispose};
+    if(testOnly)return {env:undefined,dispose};
     invocation=mkdtempSync(join(config.invocationRoot,'task-'));chmodSync(invocation,0o700);
     const home=join(invocation,'home'),scratch=join(invocation,'scratch');mkdirSync(home,{mode:0o700});mkdirSync(scratch,{mode:0o700});
     auth=subscriptionAuth(readFileSync(join(config.protectedAuthHome,'auth.json')));writeFileSync(join(home,'auth.json'),auth,{mode:0o600,flag:'wx'});
-    return {env:{...codexEnvironment({codexHome:home,taskCwd:config.taskCwd}),TMPDIR:scratch},wireInvocation:{executable:config.codexPath,codexHome:home,taskCwd:config.taskCwd,scratchPath:scratch},dispose};
-  }catch(error){try{dispose();}catch{throw Object.assign(problem('dependency_unavailable'),{code:'cleanup_unproven'});}throw error;}
+    return {env:{...codexEnvironment({codexHome:home,taskCwd:config.taskCwd}),TMPDIR:scratch},dispose};
+  }catch(error){try{dispose();}catch{throw problem('dependency_unavailable');}throw error;}
 }
-export function hiringWireBrokerReady(config={}) {
-  return validWireConfiguration(config.hiringWire)&&config.hiringWire?.enabled===true&&process.versions.node===WIRE_NODE_VERSION&&config.hiringWire.modelUid===process.getuid()&&wireCatalogueReady()&&wireProfileReady({...config.hiringWire,buildIdentity:config.buildIdentity,hostPlanSha256:config.hostPlanSha256});
-}
-export function createModelBroker({config={},execute=executeCodex,fetchPage=fetchCompanyEvidence,createWireSession=createHiringWireCodexSession,testOnly=false}={}){
+export function createModelBroker({config={},execute=executeCodex,fetchPage=fetchCompanyEvidence,testOnly=false}={}){
   let busy=false;const controllers=new Set(),sockets=new Set(),operations=new Set();
   async function perform(input,signal){
     if(!testOnly&&!brokerConfigurationReady(config))throw problem('dependency_unavailable');
@@ -363,18 +357,7 @@ export function createModelBroker({config={},execute=executeCodex,fetchPage=fetc
       bytes+=chunk.length;if(bytes>32_768){reply({ok:false,error:{code:'invalid_input'}});return;}
       buffer+=decoder.write(chunk);const end=buffer.indexOf('\n');if(end<0)return;
       started=true;socket.setTimeout(0);
-      let input,raw;try{if(buffer.slice(end+1).trim())throw problem('invalid_input');raw=JSON.parse(buffer.slice(0,end));if(raw?.profile==='hiring_wire')validateWireOpen(raw);else input=requestData(raw);}catch{reply({ok:false,error:{code:'invalid_input'}});return;}
-      if(raw?.profile==='hiring_wire') {
-        if(!testOnly&&(!brokerConfigurationReady(config)||!hiringWireBrokerReady(config)||createWireSession!==createHiringWireCodexSession)){reply({ok:false,executionId:raw.executionId,error:{code:'dependency_unavailable'},cleanup:'complete'});return;}
-        if(busy){reply({ok:false,executionId:raw.executionId,error:{code:'task_limit'},cleanup:'complete'});return;}busy=true;
-        socket.removeListener('data',receiveFirst);
-        const connection=handleHiringWireCodexConnection(socket,{firstFrame:raw,signal:controller.signal,release:()=>{busy=false;},openSession:async()=>{
-          const invocation=createBrokerInvocation(config,{testOnly});
-          try{return {session:createWireSession({invocation:invocation.wireInvocation}),dispose:invocation.dispose};}
-          catch(error){try{invocation.dispose();}catch{throw Object.assign(problem('dependency_unavailable'),{code:'cleanup_unproven'});}throw error;}
-        }});
-        operations.add(connection.done);void connection.done.finally(()=>operations.delete(connection.done));return;
-      }
+      let input;try{if(buffer.slice(end+1).trim())throw problem('invalid_input');input=requestData(JSON.parse(buffer.slice(0,end)));}catch{reply({ok:false,error:{code:'invalid_input'}});return;}
       if(busy){reply({ok:false,error:{code:'task_limit'}});return;}busy=true;
       const timeout=setTimeout(()=>controller.abort(),Math.min(input.timeoutMs,60_000));
       const operation=perform(input,controller.signal).then(reply,error=>reply({ok:false,error:{code:code(error)}})).finally(()=>{clearTimeout(timeout);busy=false;operations.delete(operation);});operations.add(operation);
@@ -424,8 +407,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
     if(process.env.LISTEN_PID!==String(process.pid)||process.env.LISTEN_FDS!=='1')throw problem('dependency_unavailable');
     const path=process.env.JUSTUP_MODEL_BROKER_CONFIG;if(!isAbsolute(path)||realpathSync(path)!==path)throw problem('dependency_unavailable');const meta=lstatSync(path);if(!meta.isFile()||meta.uid!==0||(meta.mode&0o022)!==0||meta.size>16_384)throw problem('dependency_unavailable');
     const supplied=JSON.parse(readFileSync(path,'utf8'));
-    if(!plain(supplied)||Object.keys(supplied).some(key=>!['enabled','cliVersion','codexPath','protectedAuthHome','invocationRoot','taskCwd','hiringWire'].includes(key)))throw problem('dependency_unavailable');
-    if(!validWireConfiguration(supplied.hiringWire))throw problem('dependency_unavailable');
+    if(!plain(supplied)||Object.keys(supplied).some(key=>!['enabled','cliVersion','codexPath','protectedAuthHome','invocationRoot','taskCwd'].includes(key)))throw problem('dependency_unavailable');
     const config={...supplied,buildIdentity:process.env.JUSTUP_BUILD_ID,hostPlanSha256:process.env.JUSTUP_HOST_PLAN_SHA256};
     broker=createModelBroker({config});await broker.listen({fd:3});
     for(const signal of ['SIGTERM','SIGINT'])process.once(signal,()=>broker.close().then(()=>process.exit(0)));

@@ -34,10 +34,6 @@ code in their directory: [web](../web/README.md), [server](../server/README.md),
 | [Model tasks](models.md) | Search interpretation, company lookup and the model broker. |
 | [Residual matching](matching.md) | The JEV filter that runs after ordinary filters. |
 | [Job data](job-data.md) | Importing jobs from Jobseek. |
-| [Source coverage](source-coverage.md) | Approved career-page links from coverage snapshots. |
 | [Company reports](company-hiring-reports.md) | Public company hiring reports and samples. |
 | [Product records](product-records.md) | Private journey metadata and reviewed evaluation cases. |
 | [Schema](schema.md) | Database epoch and restore preparation. |
-| [Hiring Wire](hiring-wire.md) | Weekly company news editions. |
-| [Hiring Wire integration](hiring-wire-integration.md) | Wire through the API and shared runner. |
-| [Hiring Wire runtime](hiring-wire-runtime.md) | Model transport for weekly news. |

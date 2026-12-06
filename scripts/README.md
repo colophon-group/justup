@@ -39,4 +39,3 @@ See [deploy/frontend](../deploy/frontend/README.md).
 - `account-test-journey.mjs`: one disposable account through verification, activation and deletion over HTTP
   ([account verification](../docs/account-verification.md)).
 - `luna-qualification-review.mjs`: reviewer tool for sealed model answers ([evals](../server/evals/README.md)).
-- `hiring-wire/`: [Hiring Wire tools](hiring-wire/README.md).

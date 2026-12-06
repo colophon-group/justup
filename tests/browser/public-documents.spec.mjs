@@ -18,7 +18,6 @@ test('public company reports and catalogue work without JavaScript', async ({ br
   await page.getByRole('link', { name: 'Test Library', exact: true }).click();
   await expect(page).toHaveURL(/\/companies\/library$/); await expect(page.getByRole('heading', { name: 'Test Library', exact: true })).toBeVisible();
   await expect(favicon).toHaveAttribute('href', faviconPath);
-  await expect(page.locator('#company-page a[href="https://careers.example.com/library"]')).toHaveCount(1);
   await expect(page.locator('#company-page a[href="https://employer.test/careers"]')).toHaveCount(0);
   await page.goto(`${origin}/companies/missing`); await expect(page.getByRole('heading', { name: 'Page not found.' })).toBeVisible();
   await context.close();
@@ -75,7 +74,7 @@ test('catalogue continuation keeps buffered rows and reports stale cursors witho
 test('company report dates hydrate consistently across browser time zones', async ({ page }) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto('/companies/library');
-  await expect(page.locator('time[datetime="2026-10-31T23:30:00Z"]')).toHaveText('Oct 31, 2026');
+  await expect(page.locator('.sample-heading')).toContainText('First seen between Oct 18, 2026 and Oct 30, 2026');
   await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeEnabled();
   expect(errors).toEqual([]);
 });

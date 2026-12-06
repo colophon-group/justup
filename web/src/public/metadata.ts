@@ -14,7 +14,7 @@ export function canonicalPath(route: Route): string {
 }
 export function publicMetadata(route: Route, state: PublicDocumentState, origin: string, pathname: string, privateSurface = false, renderLocale: InterfaceLocale = route.locale) {
   const t = (key: Parameters<typeof translate>[1]) => translate(renderLocale, key);
-  const catalogue = t('Browse the companies included in Justup and see the career pages we track. Coverage is reported openly; request a missing company.');
+  const catalogue = t('Browse the companies included in Justup. Coverage is reported openly; request a missing company.');
   const missing = route.page === 'invalid' || state.outcome === 'not-found';
   const unavailable = state.outcome === 'unavailable';
   const pending = state.outcome === 'pending';

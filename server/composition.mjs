@@ -8,7 +8,6 @@ import { createMatchingService } from './matching.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 import { createLiveResultsService } from './live-results.mjs';
 import { createReadingPreferencesService } from './reading-preferences.mjs';
-import { createHiringWireApi } from './hiring-wire-integration.mjs';
 import { createCompanyReports } from './company-reports.mjs';
 import { createProductRecords } from './product-records.mjs';
 
@@ -74,7 +73,6 @@ export function createApiServices(deps){
   const companies=createCompanyService({...deps,...ownership,readingPreferences,config:apiConfig,model:undefined,availability:()=>heartbeat().companyRequests});
   const visitor=createVisitorService({...deps,config:apiConfig,identity,intent,matching});
   const liveResults=createLiveResultsService({...deps,intent});
-  const wire=createHiringWireApi({db:deps.db,now});
-  const reports=createCompanyReports({db:deps.db,feed:deps.feed,now});
-  return [intent,companies,matching,visitor,readingPreferences,liveResults,reports,records,wire];
+  const reports=createCompanyReports({feed:deps.feed,now});
+  return [intent,companies,matching,visitor,readingPreferences,liveResults,reports,records];
 }

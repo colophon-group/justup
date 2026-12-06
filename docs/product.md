@@ -68,21 +68,15 @@ searches, drafts and viewed postings into the account.
 
 - **Catalogue** (`/companies`): searchable list of companies with their coverage state. Public, server
   rendered, and paged.
-- **Company report** (`/companies/:id`): identity, approved career-page links with their last check
-  ([source coverage](source-coverage.md)), current role, salary, experience and workplace samples from fresh
-  postings, and historical activity where the source history supports it
-  ([company reports](company-hiring-reports.md)). The report includes a globe of hiring locations.
+- **Company report** (`/companies/:id`): identity and current role, salary, experience and workplace samples
+  from fresh postings ([company reports](company-hiring-reports.md)). The report includes a globe of hiring
+  locations.
 - **Follow** a company from the catalogue or its report, and limit any search to followed companies
   ([reading preferences](reading-preferences.md)).
 - **Request a company.** The user names a company; known companies resolve immediately, unknown ones go
   through a model-assisted identity lookup and the user confirms or rejects the candidate. An accepted
   company joins the catalogue at once, marked as requested; monitoring its career pages is a separate setup
   step tracked as queued, in progress, blocked or monitoring ([company requests](../scripts/company-requests/README.md)).
-
-## Hiring Wire
-
-A strip under the masthead shows a weekly tape of company hiring changes when a published edition exists
-([Hiring Wire](hiring-wire.md)).
 
 ## Public pages and policies
 

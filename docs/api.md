@@ -5,7 +5,7 @@ read_when: Connecting the browser or another client, or adding a backend route.
 
 # API
 
-The API serves Jobseek imports, local accounts, search interpretation, optional residual matching, reading preferences, live result delivery, company requests, public company reports and Hiring Wire editions under `/api/v1`. [Email verification](account-verification.md) and [Stripe test billing](account-billing.md) default off. The API does not write to the crawler.
+The API serves Jobseek imports, local accounts, search interpretation, optional residual matching, reading preferences, live result delivery, company requests and public company reports under `/api/v1`. [Email verification](account-verification.md) and [Stripe test billing](account-billing.md) default off. The API does not write to the crawler.
 
 ## Runtime boundary
 
@@ -158,8 +158,8 @@ Residual matching runs only after freshness and primary filters. JEV returns acc
 | Route | Input or result |
 | --- | --- |
 | `GET /companies?q=…&limit=20&cursor=…` | Public catalogue page `{items,coverage,nextCursor}` of imported identities and accepted company-request identities. |
-| `GET /companies/:id` | Public canonical identity/source evidence; absent history remains unavailable. |
-| `GET /companies/:id/report` | Public deterministic report with historical provenance, unknown/partial periods, guest-eligible role labels and reported salary samples. No query parameters or generation side effects. |
+| `GET /companies/:id` | Public canonical identity/source evidence. |
+| `GET /companies/:id/report` | Public deterministic report with guest-eligible role labels, reported salary, experience, workplace and country samples. No query parameters or generation side effects. |
 | `GET /account/companies?view=followed\|requested&q=…&limit=20&cursor=…` | Private bounded catalogue `{accountId,view,items,coverage,nextCursor}` using the same canonical company rows. |
 | `POST /account/companies/:id/priority` | `{requestKey}` → `200 {request}` for a published canonical company; a new action requires active free or paid access. Reuses or creates a confirmed private request without research. |
 | `GET /company-requests` | Account-owned requests and current state. |
@@ -181,7 +181,7 @@ A known immediate identity returns `201 {request}`; queued resolution returns `2
 
 The importer can obtain validated official-host metadata through bounded exact-ID reads of Jobseek's public `company.website`. This metadata stays with the exact source company ID; a shared host never aliases distinct source companies or an earlier requested identity. Reports, follows, priority and search filters therefore remain separate until a separately reviewed identity link exists. Existing persisted aliases are retained without new host-based inference, and older cross-ID rows require review before activation. Stored source posting identities remain immutable. See [source identity integration](reading-preferences.md).
 
-The [company report contract](company-hiring-reports.md) defines `{companyId,asOf,provenance,scope,freshness,monitoringSince,sourceChecks,hiringHistory,hiringRoles,reportedSalaries,methodology}`. Current facts use only the fresh active unreserved 48-hour–14-day public listing sample, with explicit label/salary sample coverage and `completeCompanyCoverage:false`. Historical facts use the latest published frozen `jobseek-coverage-v1` or `jobseek-coverage-v2` snapshot and its own observation/generation/publication times. `sourceChecks:{state,items:[{publicLink,trackedSince,lastVerifiedAt}]}` exposes only approved v2 career links; v1 or missing approvals remain null. Its state describes link availability, not live health or complete history. Missing or interrupted periods yield unknown counts; no current snapshot can establish monitoring start or historical zeros. Currency and salary period remain separate. Public projections contain no raw source scope or posting identities, bodies, private request/follow/search state or provider configuration.
+The [company report contract](company-hiring-reports.md) defines `{companyId,asOf,provenance,scope,freshness,hiringRoles,reportedSalaries,experienceMix,workplaceMix,hiringFootprint,methodology}`. Facts use only the fresh active unreserved 48-hour–14-day public listing sample, with explicit label/salary sample coverage and `completeCompanyCoverage:false`. Currency and salary period remain separate. Public projections contain no raw source posting identities, bodies, private request/follow/search state or provider configuration.
 
 `GET /companies/:id/positions` lists eligible imported jobs for the company, including a distinct Jobseek identity with current approved evidence for that catalogue entry. It uses the same shape and order as `GET /jobs`, with 12 items per page. Its optional `cursor` binds the canonical company, currently approved source membership, access and import generation. An expired or unavailable feed returns a paused continuation. Scoped absence only describes the current imported sample. The browser reads positions after confirming session authority and uses the server-relative clock for monitoring expiry.
 
