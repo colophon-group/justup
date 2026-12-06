@@ -1,5 +1,5 @@
 ---
-summary: Public company sampled roles, reported salaries and hiring countries, without inventing coverage.
+summary: Public company hiring activity, sampled roles and reported salaries, without inventing coverage.
 read_when: Changing company reports or the public reporting boundary.
 ---
 
@@ -36,10 +36,10 @@ private scope selectors return `400 invalid_query`. It creates no visitor sessio
 task or source read. The standard API no-store/noindex headers still apply.
 
 The report has `companyId`, `asOf`, `provenance`, `scope`, `freshness`,
-`hiringRoles`, `reportedSalaries`, `experienceMix`, `workplaceMix`, `hiringFootprint` and
-`methodology`. `asOf` is when the report was computed. Import verification and
-per-record observation have their own explicit timestamps; neither is replaced
-with the request time. `freshness.listings` is `fresh` or `unavailable`.
+`monitoringSince`, `sourceChecks`, `hiringHistory`, `hiringRoles`, `reportedSalaries`, `hiringFootprint` and
+`methodology`. `asOf` is when the report was computed. Listing verification,
+historical observation, source generation and publication have their own explicit
+timestamps; none are replaced with the request time.
 
 `provenance.importVerifiedAt` and `importGeneration` identify the imported
 snapshot. `sampleObservedFrom`/`sampleObservedThrough` are the actual minimum and
@@ -96,18 +96,79 @@ grouped). `unknownSampleSize` counts listings with no numeric salary endpoint
 presented as employee pay. A salary or role that belongs only to a withheld
 recent listing never enters these samples.
 
-The browser and public HTML share one validated report read for structured
-samples. Fresh, nonempty role and salary sections show the public
+The browser and public HTML share one validated report read for source links and
+structured samples. Fresh, nonempty role and salary sections show the public
 listing sample size and its first-observed window, never an overall openings
 total. Role counts use the whole sample as their denominator and retain
 unlabelled counts. Salary groups keep their exact currency, pay period and group
 sample size; reported, unreported and incomplete counts stay explicit. Ordered
 and one-sided bounds are displayed without conversion. Unknown aggregate bounds
 retain their unit and sample count with no invented numeric range. Stale, empty
-or unsupported numerical sections are omitted while company identity remains
-readable. A missing report leaves company identity readable, and a failed browser
-report read offers a separate retry. Legacy identity-source URLs never appear as
-career-page links.
+or unsupported numerical sections are omitted while company identity and
+independent approved career-page links remain usable.
+
+## Read attributable historical activity
+
+`server/company-reports.mjs` reads the latest **published** frozen
+`hiring_wire_editions` snapshot from the existing SQLite store. It accepts explicit
+`jobseek-coverage-v1` and `jobseek-coverage-v2`, verifies the canonical stored hash, the edition period,
+publication ordering and the shared fact compiler's schema. Source generation
+must precede publication and publication must not be in the future. Revalidation
+uses the frozen generation time: a valid historical edition does not disappear
+merely because its ingestion was more than 24 hours ago. The API receives no
+source directory, provider configuration, broker or queue constructor.
+
+`provenance.history` is null when evidence is missing, malformed, unsupported,
+unpublished, future, mismatched or tampered. Otherwise it contains
+`{source,sourceVersion,snapshotId,asOf,generatedAt,publishedAt,sha256}`.
+`freshness.history` is fresh before the next seven-day boundary and stale
+afterward; an old attributable period remains explicitly historical. No failed
+source refresh can replace it with a fabricated newer observation.
+
+`monitoringSince` is null without source coverage evidence. When supplied, it is
+the earliest `trackedSince` among the current recorded scopes for that canonical
+company. It does not mean all company career pages were tracked from that date,
+or that coverage was continuous. It is never derived from a current listing,
+account request, import timestamp or catalogue publication.
+
+`sourceChecks` is `{state,items:[{publicLink,trackedSince,lastVerifiedAt}]}` from
+those same frozen scopes. The [v2 source contract](source-coverage.md) supplies
+`publicLink:null|{url,status:"approved",provenance,approvedAt}`; v1 scopes retain
+null links. State describes link evidence only: `available` for all linked scopes,
+`partial` for some, `unavailable` for none or no history. It makes no live-health or
+coverage-completeness claim. Missing verification remains null, unsafe metadata
+closes historical evidence, and no scope identity/revision is public.
+
+`hiringHistory` has `{state,scopeCount,points}`. Without usable historical evidence
+it is `{state:"unavailable",scopeCount:0,points:[]}`. A recorded snapshot covers
+the two half-open UTC weeks ending at its actual `asOf`; it does not establish
+any older history. Every point is:
+
+```text
+{start,end,state,newListings,observedListings,completeScopeCount,scopeCount,reasons}
+```
+
+`newListings` is a distinct source listing count only when every recorded scope
+was tracked before that week's start, verified through its end, and continuously
+complete during the week. Then `state:"complete"` can truthfully include zero.
+Otherwise `newListings:null` and the point is partial or unknown.
+`observedListings` retains the distinct observations actually in the source
+snapshot, with no assertion that the incomplete period contained only those
+observations. `reasons` uses `new_scope`, `unverified_scope`, `stale_scope`,
+`missing_history` and `interrupted_scope`. Duplicate observations on overlapping
+career pages count once. Closing a current listing cannot rewrite historical
+discovery activity. These measures describe listing activity, not hires or
+headcount. No raw source scope IDs/revisions or posting IDs/bodies are public.
+
+## Display approved career pages
+
+Public company HTML and client navigation read the report’s `sourceChecks` through a bounded, validated projection. Only approved public HTTPS career links appear. Each link retains its supplied last-check date; an absent date produces no invented check status. A missing report leaves company identity readable, and a failed browser report read offers a separate retry. Legacy identity-source URLs never substitute for approved report links.
+
+The browser and public HTML render the tracking start and the two weeks from the
+same report. A fully covered week displays its verified listing count, including
+zero. Incomplete weeks say “Incomplete coverage” and omit their count and bar.
+Without a recorded snapshot the historical chart and tracking date are omitted.
+The globe uses the [country sample](#read-current-structured-samples).
 
 ## Source identity
 
@@ -130,8 +191,8 @@ remain unchanged. Existing stored aliases are preserved.
 
 Stored `justup_company_aliases` rows where `source_company_id <> company_id` are kept as they are. A matching `official_domain` does not establish an identity link, and imports neither approve nor repair existing aliases.
 
-`server/company-reports.test.mjs` owns real SQLite/import/HTTP contracts with
-synthetic listings. It also
+`server/company-reports.test.mjs` owns real SQLite/publication/import/HTTP
+contracts with synthetic source facts and fake editorial transport. It also
 executes the actual offline Python importer against a fake public source and
 imports that result through the real store. The Python importer suite owns
 allowlisted occupation/domain evidence, deduplicated batches and missing or

@@ -8,6 +8,7 @@ import type {
   CompanyCataloguePage,
   CompanyExperienceMix,
   CompanyHiringFootprint,
+  CompanyHiringHistory,
   CompanyReport,
   CompanyRequest,
   CompanyPositionsPage,
@@ -15,6 +16,8 @@ import type {
   CompanyRequestPrefill,
   CompanyWorkplaceMix,
   Coverage,
+  HiringWire,
+  HiringWireItem,
   Job,
   RequestSubmission,
   Requirement,
@@ -104,6 +107,72 @@ function date(value: unknown): string {
     : fail("timestamp");
 }
 
+// A public edition carries comparable weekly facts, never inferred history or free-form links.
+export function decodeHiringWire(value: unknown): HiringWire {
+  const envelope = record(value, "company news");
+  if (envelope.state === "unavailable" && envelope.edition === null)
+    return { state: "unavailable", edition: null };
+  if (envelope.state !== "published") fail("company news state");
+  const edition = record(envelope.edition, "company news edition");
+  try {
+    if (new TextEncoder().encode(JSON.stringify(edition)).byteLength > 16_384) fail("company news edition size");
+  } catch { return fail("company news edition size"); }
+  const bounded = (value: unknown, label: string, maximum: number) => {
+    const result = text(value, label);
+    return result.trim() && result.length <= maximum && !/[\u0000-\u001f\u007f<>]/u.test(result)
+      ? result : fail(label);
+  };
+  const identifier = (value: unknown) => {
+    const result = text(value, "news company identity");
+    return /^[A-Za-z0-9_.:-]{1,128}$/u.test(result) ? result : fail("news company identity");
+  };
+  const homepage = (value: unknown) => {
+    const result = bounded(value, "news company URL", 2048);
+    if (/[\u0000-\u0020\u007f\\?#]/u.test(result) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/iu.test(result)
+      || /^https:\/\/[^/]*@/iu.test(result)) fail("news company URL");
+    let url: URL;
+    try { url = new URL(result); } catch { return fail("news company URL"); }
+    return url.protocol === "https:" && !url.username && !url.password && !url.port
+      && !url.search && !url.hash && url.href === result && url.hostname.length <= 253
+      && /^[a-z0-9.-]+\.[a-z]{2,}$/u.test(url.hostname)
+      && !/(?:^|\.)(?:localhost|local|localdomain|internal|invalid|test|home|lan|private|corp|intranet|arpa|onion)$/u.test(url.hostname)
+      && url.hostname.split(".").every(part => part.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u.test(part))
+      ? result : fail("news company URL");
+  };
+  const period = record(edition.period, "news comparison period");
+  const start = date(period.start), end = date(period.end), previousStart = date(period.previousStart);
+  const snapshotAt = date(edition.snapshotAt), publishedAt = date(edition.publishedAt), expiresAt = date(edition.expiresAt);
+  const week = 7 * 86_400_000;
+  if (Date.parse(end) - Date.parse(start) !== week || Date.parse(start) - Date.parse(previousStart) !== week
+    || new Date(end).getUTCDay() !== 1 || Date.parse(end) % 86_400_000 !== 0
+    || snapshotAt !== end || Date.parse(publishedAt) < Date.parse(end)
+    || Date.parse(expiresAt) - Date.parse(end) !== week || Date.parse(publishedAt) >= Date.parse(expiresAt)
+    || edition.id !== end.slice(0, 10) || edition.title !== "Hiring Wire") fail("news comparison period");
+  if (!Array.isArray(edition.items) || edition.items.length < 1 || edition.items.length > 6) fail("company news items");
+  const seen = new Set<string>();
+  const items = list(edition.items, value => {
+    const item = record(value, "company news item"), company = record(item.company, "news company");
+    const id = identifier(company.id);
+    if (seen.has(id)) fail("duplicate news company");
+    seen.add(id);
+    const activity = record(item.activity, "listing activity");
+    const current = count(activity.current, "listing activity"), previous = count(activity.previous, "listing activity");
+    const change = current - previous;
+    const percentageChange = previous === 0 ? null : Math.round(change / previous * 1000) / 10;
+    if (current + previous === 0 || activity.change !== change || activity.percentageChange !== percentageChange
+      || item.scope !== "Comparable career pages") fail("listing comparison");
+    return {
+      company: { id, name: bounded(company.name, "news company name", 200), url: homepage(company.url) },
+      headline: bounded(item.headline, "news headline", 320),
+      activity: { current, previous, change, percentageChange },
+      scope: "Comparable career pages",
+    } satisfies HiringWireItem;
+  }, "company news items");
+  return { state: "published", edition: {
+    id: text(edition.id, "news edition identity"), title: "Hiring Wire", period: { start, end, previousStart },
+    snapshotAt, publishedAt, expiresAt, methodology: bounded(edition.methodology, "news methodology", 1000), items,
+  } };
+}
 export function decodeCoverage(value: unknown): Coverage {
   const o = record(value, "coverage");
   let postingOrigin: Pick<Coverage, "postingOrigin" | "postingOriginExpiresAt"> = {};
@@ -122,20 +191,104 @@ export function decodeCoverage(value: unknown): Coverage {
     ...(o.stale == null ? {} : { stale: flag(o.stale, "coverage status") }),
   };
 }
+// Career links need explicit report approval; syntactically safe legacy URLs are insufficient.
 export function decodeCompanyReport(value: unknown, expectedCompanyId: string): CompanyReport {
   const o = record(value, "company report");
   const companyId = text(o.companyId, "company report identity");
   if (companyId !== expectedCompanyId) fail("company report identity");
-  const asOf = date(o.asOf);
+  const asOf = date(o.asOf), checks = record(o.sourceChecks, "source checks");
+  if (!["available", "partial", "unavailable"].includes(String(checks.state))) fail("source check state");
+  const entries: unknown[] = Array.isArray(checks.items) && checks.items.length <= 2000 ? checks.items : fail("source checks");
+  const items: CompanyReport["sourceChecks"]["items"] = entries.map(value => {
+    const item = record(value, "source check");
+    const trackedSince = date(item.trackedSince);
+    const lastVerifiedAt = item.lastVerifiedAt === null ? null : date(item.lastVerifiedAt);
+    if (Date.parse(trackedSince) > Date.parse(asOf) || (lastVerifiedAt && Date.parse(lastVerifiedAt) > Date.parse(asOf))) fail("source check timestamp");
+    if (item.publicLink === null) return { publicLink: null, trackedSince, lastVerifiedAt };
+    const link = record(item.publicLink, "approved career link");
+    const url = safePublicCompanyURL(link.url), approvedAt = date(link.approvedAt);
+    if (!url || url !== link.url || url.length > 2048 || /[^\u0021-\u007e]|%/u.test(url) || new URL(url).search || new URL(url).hash
+      || link.status !== "approved" || !["employer-careers", "ats-careers", "reviewed-redirect"].includes(String(link.provenance))
+      || Date.parse(approvedAt) > Date.parse(asOf)) return fail("approved career link");
+    return { publicLink: { url, status: "approved", provenance: link.provenance as NonNullable<CompanyReport["sourceChecks"]["items"][number]["publicLink"]>["provenance"], approvedAt }, trackedSince, lastVerifiedAt };
+  });
+  const linked = items.filter(item => item.publicLink !== null).length;
+  const state = linked === 0 ? "unavailable" : linked === items.length ? "available" : "partial";
+  if (checks.state !== state) fail("source check state");
   const samples = decodeCompanySamples(o, asOf);
-  return { companyId, asOf, ...samples,
+  const history = decodeCompanyHistory(o, asOf, items);
+  const lastWeek = history.hiringHistory?.points.at(-1);
+  if (lastWeek && samples.provenance) {
+    const provenance = record(o.provenance, "company report provenance");
+    samples.provenance.history = decodeCompanyHistoryProvenance(provenance.history, lastWeek.end, asOf);
+  } else if (lastWeek) fail("company history provenance");
+  return { companyId, asOf, sourceChecks: { state, items }, ...samples, ...history,
     ...decodeCompanyListingMixes(o, samples.hiringRoles),
     ...(o.hiringFootprint === undefined ? {} : {
       hiringFootprint: decodeHiringFootprint(o.hiringFootprint, samples.hiringRoles),
     }),
   };
 }
-// The store retains at most 1,000 jobs across imports (server/store.mjs).
+function decodeCompanyHistoryProvenance(
+  value: unknown, weekEnd: string, reportAt: string,
+): NonNullable<NonNullable<CompanyReport["provenance"]>["history"]> {
+  const evidence = record(value, "company history provenance");
+  const source = "jobseek_public_coverage";
+  const sourceVersion = evidence.sourceVersion;
+  const snapshotId = text(evidence.snapshotId, "historical snapshot identity");
+  const sha256 = text(evidence.sha256, "historical snapshot hash");
+  const asOf = date(evidence.asOf), generatedAt = date(evidence.generatedAt), publishedAt = date(evidence.publishedAt);
+  const periodEnd = Date.parse(asOf), generated = Date.parse(generatedAt), published = Date.parse(publishedAt);
+  if (evidence.source !== source || (sourceVersion !== "jobseek-coverage-v1" && sourceVersion !== "jobseek-coverage-v2")
+    || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(snapshotId) || !/^[a-f0-9]{64}$/u.test(sha256)
+    || periodEnd !== Date.parse(weekEnd) || generated < periodEnd || generated - periodEnd > 86_400_000
+    || published < generated || published > Date.parse(reportAt)) return fail("company history provenance");
+  return { source, sourceVersion, snapshotId, sha256, asOf, generatedAt, publishedAt };
+}
+function decodeCompanyHistory(
+  report: Record<string, unknown>,
+  asOf: string,
+  sources: CompanyReport["sourceChecks"]["items"],
+): Pick<CompanyReport, "monitoringSince" | "hiringHistory"> {
+  if (report.hiringHistory === undefined && report.monitoringSince === undefined) return {};
+  const history = record(report.hiringHistory, "company listing history");
+  const scopeCount = count(history.scopeCount, "historical scope count");
+  const rawPoints: unknown[] = Array.isArray(history.points) ? history.points : fail("company listing history");
+  if (scopeCount !== sources.length) fail("company listing history");
+  if (scopeCount === 0) {
+    if (history.state !== "unavailable" || report.monitoringSince !== null || rawPoints.length !== 0)
+      fail("unavailable company listing history");
+    return { monitoringSince: null, hiringHistory: { state: "unavailable", scopeCount, points: [] } };
+  }
+  const monitoringSince = date(report.monitoringSince);
+  const earliestStart = Math.min(...sources.map(source => Date.parse(source.trackedSince)));
+  if (Date.parse(monitoringSince) !== earliestStart || rawPoints.length !== 2) fail("company tracking evidence");
+  const DAY = 86_400_000;
+  const reportAt = Date.parse(asOf);
+  const points = list<CompanyHiringHistory["points"][number]>(rawPoints, input => {
+    const point = record(input, "company listing history week");
+    const start = date(point.start), end = date(point.end);
+    const from = Date.parse(start), until = Date.parse(end);
+    const observedListings = count(point.observedListings, "historically observed listings");
+    const completeScopeCount = count(point.completeScopeCount, "complete historical scopes");
+    const verifiedScopes = sources.filter(source => Date.parse(source.trackedSince) <= from
+      && source.lastVerifiedAt !== null && Date.parse(source.lastVerifiedAt) >= until).length;
+    if (until - from !== 7 * DAY || until % DAY !== 0 || new Date(until).getUTCDay() !== 1
+      || until > reportAt || observedListings > 100_000 || completeScopeCount > verifiedScopes || point.scopeCount !== scopeCount)
+      fail("company listing history week");
+    const state = completeScopeCount === scopeCount ? "complete" : observedListings > 0 || completeScopeCount > 0 ? "partial" : "unknown";
+    const newListings = state === "complete" ? observedListings : null;
+    if (point.state !== state || point.newListings !== newListings) fail("company listing history completeness");
+    return { start, end, observedListings, completeScopeCount, scopeCount, state, newListings };
+  }, "company listing history");
+  const [previous, current] = points;
+  const state = points.every(point => point.state === "complete") ? "available" : "partial";
+  if (!previous || !current || Date.parse(previous.end) !== Date.parse(current.start) || history.state !== state)
+    fail("company listing history periods");
+  return { monitoringSince, hiringHistory: { state, scopeCount, points } };
+}
+// The store retains at most 1,000 jobs across imports (server/store.mjs),
+// independently of the historical source-check contract's 2,000 scopes.
 const COMPANY_SAMPLE_LIMIT = 1000;
 function sampleCount(value: unknown, label: string): number {
   const result = count(value, label);
@@ -177,6 +330,7 @@ function experienceYears(value: unknown): number | null {
 function decodeCompanyListingMixes(o: Record<string, unknown>, roles: CompanyReport["hiringRoles"]):
   Pick<CompanyReport, "experienceMix" | "workplaceMix"> {
   if (o.experienceMix === undefined && o.workplaceMix === undefined) return {};
+  if (!roles) return fail("listing mixes without company sample");
   const experienceMix: CompanyExperienceMix = decodeListingMix(o.experienceMix, roles, COMPANY_SAMPLE_LIMIT, (row, count) => {
     const min = experienceYears(row.min), max = experienceYears(row.max);
     if (max === 99 || min === null && max === null || min !== null && max !== null && min > max) fail("experience sample bounds");
@@ -196,7 +350,7 @@ function decodeHiringFootprint(value: unknown, roles: CompanyReport["hiringRoles
   const knownSampleSize = sampleCount(footprint.knownSampleSize, "known country sample size");
   const unknownSampleSize = sampleCount(footprint.unknownSampleSize, "unknown country sample size");
   const state = knownSampleSize > 0 ? "observed" : "unknown";
-  if (footprint.source !== source || footprint.state !== state
+  if (!roles || footprint.source !== source || footprint.state !== state
       || sampleSize !== (roles.state === "available" ? roles.sampleSize : 0)
       || knownSampleSize + unknownSampleSize !== sampleSize) fail("hiring footprint evidence");
   const entries: unknown[] = Array.isArray(footprint.countries) && footprint.countries.length <= 249
@@ -222,7 +376,9 @@ function reportAmount(value: unknown): number | null {
   return value === null ? null : typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fail("reported salary bound");
 }
 function decodeCompanySamples(o: Record<string, unknown>, asOf: string): Pick<CompanyReport, "provenance" | "scope" | "freshness" | "hiringRoles" | "reportedSalaries"> {
-  if (["provenance", "scope", "freshness", "hiringRoles", "reportedSalaries"].some(key => o[key] === undefined)) fail("company sample evidence");
+  const keys = ["provenance", "scope", "freshness", "hiringRoles", "reportedSalaries"] as const;
+  if (keys.every(key => o[key] === undefined)) return {};
+  if (keys.some(key => o[key] === undefined)) fail("company sample evidence");
   const provenance = record(o.provenance, "company sample provenance"), scope = record(o.scope, "company sample scope");
   const freshness = record(o.freshness, "company sample freshness");
   if (provenance.source !== "jobseek_public" || scope.kind !== "eligible_public_listing_sample" || scope.completeCompanyCoverage !== false
@@ -299,7 +455,8 @@ export function decodeCompany(value: unknown): Company {
     ...(websiteUrl ? { websiteUrl } : {}),
     ...(o.logoUrl == null ? {} : { logoUrl: safePublicCompanyURL(o.logoUrl) }),
     ...(o.coverage == null ? {} : { coverage: decodeCoverage(o.coverage) }),
-    // Raw legacy sources never establish career-page links; do not retain them in hydration data.
+    // Raw legacy sources never establish approved career-page links. Only the approved
+    // report sourceChecks contract may supply those; do not retain them in hydration data.
     ...(Array.isArray(o.evidenceUrls) ? { evidenceUrls: o.evidenceUrls.map(safePublicCompanyURL).filter((url): url is string => url !== null) } : {}),
     ...optionalText(o, "lastSuccessfulCheckAt"),
     ...(o.setup == null ? {} : {setup:decodeCompanySetup(o.setup)}),

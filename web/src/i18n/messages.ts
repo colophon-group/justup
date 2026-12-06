@@ -48,6 +48,19 @@ export const messages = {
   "{count} new matching position added.": ["{count} neue passende Stelle hinzugefügt.", "{count} nouvelle offre correspondante ajoutée.", "{count} nuova posizione corrispondente aggiunta.", "Se añadió {count} nueva oferta coincidente."],
   "{count} new matching positions added.": ["{count} neue passende Stellen hinzugefügt.", "{count} nouvelles offres correspondantes ajoutées.", "{count} nuove posizioni corrispondenti aggiunte.", "Se añadieron {count} nuevas ofertas coincidentes."],
   "{count} new ↑": ["{count} neu ↑", "Nouveautés : {count} ↑", "Novità: {count} ↑", "Novedades: {count} ↑"],
+  "{current} newly observed listing, compared with {previous} the previous week": [
+    "{current} neu erfasste Stellenanzeige, gegenüber {previous} in der Vorwoche",
+    "{current} nouvelle offre repérée, contre {previous} la semaine précédente",
+    "{current} nuovo annuncio rilevato, rispetto a {previous} la settimana precedente",
+    "{current} nueva oferta detectada, frente a {previous} la semana anterior"
+  ],
+  "{current} newly observed listings, compared with {previous} the previous week": [
+    "{current} neu erfasste Stellenanzeigen, gegenüber {previous} in der Vorwoche",
+    "{current} nouvelles offres repérées, contre {previous} la semaine précédente",
+    "{current} nuovi annunci rilevati, rispetto a {previous} la settimana precedente",
+    "{current} nuevas ofertas detectadas, frente a {previous} la semana anterior"
+  ],
+  "Last checked": ["Zuletzt geprüft", "Dernière vérification", "Ultima verifica", "Última comprobación"],
   "Recent listing sample": ["Stichprobe neuer Stellen", "Échantillon d’offres récentes", "Campione di annunci recenti", "Muestra de ofertas recientes"],
   "Experience in years.": ["Berufserfahrung in Jahren.", "Expérience en années.", "Esperienza in anni.", "Experiencia en años."],
   "Workplace mix.": ["Arbeitsmodelle.", "Modes de travail.", "Modalità di lavoro.", "Modalidades de trabajo."],
@@ -96,6 +109,9 @@ export const messages = {
   "Checking the existing search…": ["Bestehende Suche wird geprüft…", "Vérification de la recherche existante…", "Verifica della ricerca esistente…", "Comprobando la búsqueda existente…"],
   "Reconnect before changing saved searches.": ["Verbinde dich erneut, bevor du gespeicherte Suchen änderst.", "Reconnecte-toi avant de modifier les recherches enregistrées.", "Riconnettiti prima di modificare le ricerche salvate.", "Vuelve a conectarte antes de modificar las búsquedas guardadas."],
   "Search storage is unavailable. Reconnect before signing in to keep this draft.": ["Der Suchspeicher ist nicht verfügbar. Verbinde dich vor der Anmeldung erneut, um diesen Entwurf zu behalten.", "Le stockage des recherches est indisponible. Reconnecte-toi avant de te connecter au compte pour conserver ce brouillon.", "L’archivio delle ricerche non è disponibile. Riconnettiti prima di accedere per conservare questa bozza.", "El almacenamiento de búsquedas no está disponible. Vuelve a conectarte antes de iniciar sesión para conservar este borrador."],
+  "Company listing activity, week ending {date}": ["Aktivität der Firmenstellenanzeigen, Woche bis {date}", "Activité des offres des entreprises, semaine se terminant le {date}", "Attività degli annunci aziendali, settimana conclusa il {date}", "Actividad de ofertas de empresas, semana que termina el {date}"],
+  "Newly observed listings: {previous} previous week, {current} current week": ["Neu erfasste Stellenanzeigen: {previous} in der Vorwoche, {current} in der aktuellen Woche", "Nouvelles offres repérées : {previous} la semaine précédente, {current} cette semaine", "Nuovi annunci rilevati: {previous} la settimana precedente, {current} questa settimana", "Nuevas ofertas detectadas: {previous} la semana anterior, {current} esta semana"],
+  "Newly observed listings changed {change}; {previous} previous week, {current} current week": ["Änderung neu erfasster Stellenanzeigen: {change}; {previous} in der Vorwoche, {current} in der aktuellen Woche", "Évolution des nouvelles offres repérées : {change} ; {previous} la semaine précédente, {current} cette semaine", "Variazione dei nuovi annunci rilevati: {change}; {previous} la settimana precedente, {current} questa settimana", "Cambio en las nuevas ofertas detectadas: {change}; {previous} la semana anterior, {current} esta semana"],
   "Processing is unavailable until policies are approved for this language.": [
     "Die Verarbeitung ist erst verfügbar, wenn die Hinweise für diese Sprache freigegeben sind.",
     "Le traitement est indisponible tant que les notices ne sont pas approuvées pour cette langue.",
@@ -184,11 +200,11 @@ export const messages = {
     "Trova offerte rilevate per la prima volta negli ultimi 14 giorni. Fonti originali dei datori di lavoro, nessun posizionamento a pagamento e copertura trasparente delle aziende.",
     "Encuentra ofertas vistas por primera vez en los últimos 14 días. Fuentes originales de las empresas, sin posiciones de pago y con cobertura transparente."
   ],
-  "Browse the companies included in Justup. Coverage is reported openly; request a missing company.": [
-    "Durchsuche die Firmen auf Justup. Die Abdeckung wird offen ausgewiesen; schlage eine fehlende Firma vor.",
-    "Parcours les entreprises incluses dans Justup. La couverture est indiquée ouvertement ; demande une entreprise manquante.",
-    "Esplora le aziende incluse in Justup. La copertura è dichiarata apertamente; richiedi un’azienda mancante.",
-    "Explora las empresas incluidas en Justup. La cobertura se indica abiertamente; solicita una empresa que falte."
+  "Browse the companies included in Justup and see the career pages we track. Coverage is reported openly; request a missing company.": [
+    "Durchsuche die Firmen auf Justup und sieh dir die erfassten Karriereseiten an. Die Abdeckung wird offen ausgewiesen; schlage eine fehlende Firma vor.",
+    "Parcours les entreprises incluses dans Justup et leurs pages carrière suivies. La couverture est indiquée ouvertement ; demande une entreprise manquante.",
+    "Esplora le aziende incluse in Justup e le pagine carriere che seguiamo. La copertura è dichiarata apertamente; richiedi un’azienda mancante.",
+    "Explora las empresas incluidas en Justup y las páginas de empleo que seguimos. La cobertura se indica abiertamente; solicita una empresa que falte."
   ],
 
   "{count} position still awaiting requirement checks.": [
@@ -610,6 +626,12 @@ export const messages = {
     "Tutte le aziende",
     "Todas las empresas"
   ],
+  "At the source.": [
+    "Direkt an der Quelle.",
+    "À la source.",
+    "Alla fonte.",
+    "En la fuente."
+  ],
   "Back to search ↗": [
     "Zurück zur Suche ↗",
     "Retour à la recherche ↗",
@@ -862,6 +884,12 @@ export const messages = {
     "Aiutaci ad ampliare l’edizione.",
     "Ayuda a ampliar la edición."
   ],
+  "Hiring over time.": [
+    "Stellen im Zeitverlauf.",
+    "Les offres dans le temps.",
+    "Offerte nel tempo.",
+    "Ofertas a lo largo del tiempo."
+  ],
   "Hiring report": [
     "Stellenbericht",
     "Rapport de recrutement",
@@ -873,6 +901,30 @@ export const messages = {
     "Postes recherchés.",
     "Ruoli ricercati.",
     "Puestos buscados."
+  ],
+  "Historical hiring": [
+    "Historische Stellenaktivität",
+    "Historique des offres",
+    "Storico delle offerte",
+    "Historial de ofertas"
+  ],
+  "Incomplete coverage": [
+    "Unvollständige Abdeckung",
+    "Couverture incomplète",
+    "Copertura incompleta",
+    "Cobertura incompleta"
+  ],
+  "Newly observed listings on monitored career pages.": [
+    "Neu erfasste Stellenanzeigen auf überwachten Karriereseiten.",
+    "Nouvelles offres repérées sur les pages carrières suivies.",
+    "Nuovi annunci rilevati sulle pagine carriere monitorate.",
+    "Nuevas ofertas detectadas en las páginas de empleo que se supervisan."
+  ],
+  "Historical hiring data is not available for this company.": [
+    "Für dieses Unternehmen liegen keine historischen Stellendaten vor.",
+    "Aucun historique des offres n’est disponible pour cette entreprise.",
+    "I dati storici sulle offerte di questa azienda non sono disponibili.",
+    "No hay datos históricos de ofertas para esta empresa."
   ],
   "Interface language: English.": [
     "Sprache der Oberfläche: Deutsch.",
@@ -940,6 +992,12 @@ export const messages = {
     "Navigazione principale",
     "Navegación principal"
   ],
+  "Monitoring since": [
+    "Erfasst seit",
+    "Suivi depuis",
+    "Monitorata dal",
+    "Seguimiento desde"
+  ],
   "More details": [
     "Weitere Angaben",
     "Plus de détails",
@@ -981,6 +1039,12 @@ export const messages = {
     "Sans placement payant.",
     "Nessuna posizione a pagamento.",
     "Sin posiciones de pago."
+  ],
+  "No tracked career pages reported.": [
+    "Keine erfassten Karriereseiten gemeldet.",
+    "Aucune page carrières suivie n’est indiquée.",
+    "Nessuna pagina carriere monitorata indicata.",
+    "No se indican páginas de empleo seguidas."
   ],
   "Not met:": [
     "Nicht erfüllt:",
@@ -1945,11 +2009,11 @@ export const messages = {
     "Scopri cosa è incluso.",
     "Mira qué se incluye."
   ],
-  "Browse the included companies. Send us a lead for a company that’s missing.": [
-    "Durchsuche die enthaltenen Firmen. Gib uns einen Hinweis, wenn eine Firma fehlt.",
-    "Parcours les entreprises incluses. Envoie-nous une piste pour une entreprise manquante.",
-    "Esplora le aziende incluse. Segnalaci un’azienda che manca.",
-    "Explora las empresas incluidas. Danos una pista sobre una empresa que falte."
+  "Browse the included companies and their original career-page links. Send us a lead for a company that’s missing.": [
+    "Durchsuche die enthaltenen Firmen und ihre ursprünglichen Karriereseiten. Gib uns einen Hinweis, wenn eine Firma fehlt.",
+    "Parcours les entreprises incluses et leurs pages carrière d’origine. Envoie-nous une piste pour une entreprise manquante.",
+    "Esplora le aziende incluse e le loro pagine carriere originali. Segnalaci un’azienda che manca.",
+    "Explora las empresas incluidas y sus páginas de empleo originales. Danos una pista sobre una empresa que falte."
   ],
   "The original source.": [
     "Die Originalquelle.",

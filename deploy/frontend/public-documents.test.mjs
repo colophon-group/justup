@@ -116,20 +116,23 @@ test('production public filtered catalogue stays noindex and follow without weak
   assert.match(api.headers.get('X-Robots-Tag'), /noindex, nofollow/);
 });
 
-test('company documents preserve identity when report evidence fails', async () => {
-  const report = companyReportSample(company.id);
+test('company documents hydrate only approved report links and preserve identity when report evidence fails', async () => {
+  const report = { companyId: company.id, asOf: '2026-11-01T12:00:00Z', sourceChecks: { state: 'available', items: [{
+    publicLink: { url: 'https://careers.example.com/jobs', status: 'approved', provenance: 'employer-careers', approvedAt: '2026-10-01T00:00:00Z' },
+    trackedSince: '2026-10-01T00:00:00Z', lastVerifiedAt: '2026-10-26T00:00:00Z', privateScopeId: 'PRIVATE_SCOPE_CANARY',
+  }] } };
   for (const good of [true, false]) {
     const handle = createPublicHandler(target => json(new URL(target).pathname.endsWith('/report') ? good ? report : { ...report, companyId: 'wrong' } : company));
     const response = await handle(request('/companies/public-corp'), environment());
     assert.equal(response.status, 200); const html = await response.text();
-    assert.match(html, /Public &amp; Co/);
-    if (good) assert.match(html, /Sample size: 6/);
-    else assert.doesNotMatch(html, /Sample size/);
+    assert.match(html, /Public &amp; Co/); assert.doesNotMatch(html, /PRIVATE_SCOPE_CANARY/);
+    if (good) { assert.match(html, /href="https:\/\/careers.example.com\/jobs"/); assert.match(html, /Last checked/); }
+    else assert.doesNotMatch(html, /careers.example.com/);
   }
 });
 
 test('public reports share bounded role and salary samples and omit unsupported numerical sections', async () => {
-  for (const state of ['fresh', 'unknown-bounds', 'unavailable', 'empty']) {
+  for (const state of ['fresh', 'unknown-bounds', 'unavailable', 'empty', 'source-only']) {
     const report = companyReportSample(company.id);
     if (state === 'unavailable') report.freshness.listings = 'unavailable';
     if (state === 'unknown-bounds') { report.reportedSalaries.groups[2].min = null; report.reportedSalaries.groups[2].max = null; }
@@ -138,6 +141,7 @@ test('public reports share bounded role and salary samples and omit unsupported 
       report.hiringRoles = { state: 'available', sampleSize: 0, labelledSampleSize: 0, unknownSampleSize: 0, items: [] };
       report.reportedSalaries = { state: 'available', sampleSize: 0, reportedSampleSize: 0, groupedSampleSize: 0, incompleteSampleSize: 0, unknownSampleSize: 0, groups: [] };
     }
+    if (state === 'source-only') for (const key of ['provenance', 'scope', 'freshness', 'hiringRoles', 'reportedSalaries']) delete report[key];
     let reportReads = 0;
     const handle = createPublicHandler(target => {
       if (new URL(target).pathname.endsWith('/report')) { reportReads++; return json(report); }

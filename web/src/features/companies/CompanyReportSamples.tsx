@@ -17,9 +17,9 @@ function SampleBars({ items, sampleSize, number }: {
 
 export function CompanyReportSamples({ report }: { report: CompanyReport }) {
   const { t, locale } = useInterfaceLocale();
-  if (report.freshness.listings !== 'fresh') return null;
-  const roles = report.hiringRoles.state === 'available' && report.hiringRoles.items.length ? report.hiringRoles : null;
-  const salaries = report.reportedSalaries.state === 'available' && report.reportedSalaries.groups.length ? report.reportedSalaries : null;
+  if (report.freshness?.listings !== 'fresh') return null;
+  const roles = report.hiringRoles?.state === 'available' && report.hiringRoles.items.length ? report.hiringRoles : null;
+  const salaries = report.reportedSalaries?.state === 'available' && report.reportedSalaries.groups.length ? report.reportedSalaries : null;
   const experience = report.experienceMix?.state === 'available' && report.experienceMix.items.length ? report.experienceMix : null;
   const workplace = report.workplaceMix?.state === 'available' && report.workplaceMix.items.length ? report.workplaceMix : null;
   const size = roles?.sampleSize ?? salaries?.sampleSize ?? experience?.sampleSize ?? workplace?.sampleSize;
@@ -38,7 +38,7 @@ export function CompanyReportSamples({ report }: { report: CompanyReport }) {
     <div className="sample-heading">
       <span className="eyebrow">{t('Recent listing sample')}</span>
       <span>{t('Sample size: {count}', { count: number(size) })}</span>
-      <p>{t('First seen between {from} and {through}', { from: reportDate(report.scope.firstObservedFrom, locale), through: reportDate(report.scope.firstObservedThrough, locale) })}</p>
+      {report.scope ? <p>{t('First seen between {from} and {through}', { from: reportDate(report.scope.firstObservedFrom, locale), through: reportDate(report.scope.firstObservedThrough, locale) })}</p> : null}
       <p>{t('A sample of listings, not all company openings.')}</p>
     </div>
     <div className="sample-columns">

@@ -163,6 +163,19 @@ export interface CompanyHiringFootprint {
   unknownSampleSize: number;
   countries: { code: string; count: number }[];
 }
+export interface CompanyHiringHistory {
+  state: "available" | "partial" | "unavailable";
+  scopeCount: number;
+  points: {
+    start: string;
+    end: string;
+    state: "complete" | "partial" | "unknown";
+    newListings: number | null;
+    observedListings: number;
+    completeScopeCount: number;
+    scopeCount: number;
+  }[];
+}
 type CompanyListingMix<Item> =
   | { state: "unavailable" }
   | { state: "available"; sampleSize: number; labelledSampleSize: number; unknownSampleSize: number; items: Item[] };
@@ -172,25 +185,45 @@ export type CompanyWorkplaceMix = CompanyListingMix<{ mode: "onsite" | "remote" 
 export interface CompanyReport {
   companyId: string;
   asOf: string;
-  provenance: {
+  monitoringSince?: string | null;
+  hiringHistory?: CompanyHiringHistory;
+  // Current-sample fields are projected atomically; source-only reports can omit them.
+  provenance?: {
     source: "jobseek_public";
     importVerifiedAt: string | null;
     importGeneration: string | null;
     sampleObservedFrom: string | null;
     sampleObservedThrough: string | null;
+    history?: {
+      source: "jobseek_public_coverage";
+      sourceVersion: "jobseek-coverage-v1" | "jobseek-coverage-v2";
+      snapshotId: string;
+      asOf: string;
+      generatedAt: string;
+      publishedAt: string;
+      sha256: string;
+    };
   };
-  scope: {
+  scope?: {
     kind: "eligible_public_listing_sample";
     firstObservedFrom: string;
     firstObservedThrough: string;
     completeCompanyCoverage: false;
   };
-  freshness: { listings: "fresh" | "unavailable" };
-  hiringRoles: CompanyRoleSample;
-  reportedSalaries: CompanySalarySample;
+  freshness?: { listings: "fresh" | "unavailable" };
+  hiringRoles?: CompanyRoleSample;
+  reportedSalaries?: CompanySalarySample;
   experienceMix?: CompanyExperienceMix;
   workplaceMix?: CompanyWorkplaceMix;
   hiringFootprint?: CompanyHiringFootprint;
+  sourceChecks: {
+    state: "available" | "partial" | "unavailable";
+    items: {
+      publicLink: { url: string; status: "approved"; provenance: "employer-careers" | "ats-careers" | "reviewed-redirect"; approvedAt: string } | null;
+      trackedSince: string;
+      lastVerifiedAt: string | null;
+    }[];
+  };
 }
 export interface CompanyCataloguePage {
   items: Company[];
@@ -271,3 +304,28 @@ export interface RequestSubmission {
   request: CompanyRequest;
   task?: Task;
 }
+
+export interface HiringWireItem {
+  company: { id: string; name: string; url: string };
+  headline: string;
+  activity: {
+    current: number;
+    previous: number;
+    change: number;
+    percentageChange: number | null;
+  };
+  scope: "Comparable career pages";
+}
+export interface HiringWireEdition {
+  id: string;
+  title: "Hiring Wire";
+  period: { start: string; end: string; previousStart: string };
+  snapshotAt: string;
+  publishedAt: string;
+  expiresAt: string;
+  methodology: string;
+  items: HiringWireItem[];
+}
+export type HiringWire =
+  | { state: "unavailable"; edition: null }
+  | { state: "published"; edition: HiringWireEdition };

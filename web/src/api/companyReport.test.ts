@@ -8,14 +8,107 @@ import { openStore } from '../../../server/store.mjs';
 import { createFeed } from '../../../server/feed.mjs';
 // @ts-expect-error Real report compiler proves the projection matches current structured evidence.
 import { createCompanyReports } from '../../../server/company-reports.mjs';
-const report = () => ({ companyId: 'company', asOf: '2026-11-01T12:00:00Z', privateScopeId: 'PRIVATE_CANARY' });
+const report = () => ({ companyId: 'company', asOf: '2026-11-01T12:00:00Z', sourceChecks: { state: 'partial', items: [
+  { publicLink: { url: 'https://careers.example.com/jobs', status: 'approved', provenance: 'employer-careers', approvedAt: '2026-10-01T00:00:00Z' }, trackedSince: '2026-10-01T00:00:00Z', lastVerifiedAt: '2026-10-26T00:00:00Z' },
+  { publicLink: null, trackedSince: '2026-10-01T00:00:00Z', lastVerifiedAt: null },
+] }, privateScopeId: 'PRIVATE_CANARY' });
+test('approved report links retain attributable dates without unknown private report fields', () => {
+  const value = decodeCompanyReport(report(), 'company');
+  assert.equal(value.sourceChecks.items[0]?.publicLink?.url, 'https://careers.example.com/jobs');
+  assert.equal(value.sourceChecks.items[1]?.lastVerifiedAt, null);
+  assert.equal(Object.hasOwn(value, 'privateScopeId'), false);
+  assert.deepEqual(decodeCompanyReport({ companyId: 'company', asOf: report().asOf, sourceChecks: { state: 'unavailable', items: [] } }, 'company').sourceChecks.items, []);
+});
+test('unapproved, unsafe or inconsistent report evidence cannot supply a career link', () => {
+  for (const mutate of [
+    (v: ReturnType<typeof report>) => { v.companyId = 'another'; },
+    (v: ReturnType<typeof report>) => { v.sourceChecks.items[0]!.publicLink!.status = 'pending'; },
+    (v: ReturnType<typeof report>) => { v.sourceChecks.items[0]!.publicLink!.provenance = 'inferred'; },
+    (v: ReturnType<typeof report>) => { v.sourceChecks.items[0]!.publicLink!.url = 'https://127.0.0.1/private'; },
+    (v: ReturnType<typeof report>) => { v.sourceChecks.items[0]!.publicLink!.url = 'https://careers.example.com/jobs?secret=x'; },
+    (v: ReturnType<typeof report>) => { v.sourceChecks.items[0]!.publicLink!.approvedAt = '2026-11-02T00:00:00Z'; },
+    (v: ReturnType<typeof report>) => { v.sourceChecks.items[0]!.lastVerifiedAt = '2026-02-30T00:00:00Z'; },
+    (v: ReturnType<typeof report>) => { v.sourceChecks.state = 'available'; },
+  ]) { const value = report(); mutate(value); assert.throws(() => decodeCompanyReport(value, 'company')); }
+});
+
+test('valid producer scope counts remain supported through the 2000-scope contract limit', () => {
+  const item = report().sourceChecks.items[0]!;
+  for (const size of [1001, 2000]) {
+    const value = { ...report(), sourceChecks: { state: 'available', items: Array.from({ length: size }, () => item) } };
+    assert.equal(decodeCompanyReport(value, 'company').sourceChecks.items.length, size);
+  }
+  const oversized = { ...report(), sourceChecks: { state: 'available', items: Array.from({ length: 2001 }, () => item) } };
+  assert.throws(() => decodeCompanyReport(oversized, 'company'));
+});
+
+function historicalReport() {
+  const scopeCount = 2;
+  const base = currentReport();
+  base.sourceChecks.items[1]!.lastVerifiedAt = '2026-10-19T00:00:00Z';
+  const history = {
+    source: 'jobseek_public_coverage', sourceVersion: 'jobseek-coverage-v2', snapshotId: 'frozen-covered-cohort',
+    asOf: '2026-10-26T00:00:00Z', generatedAt: '2026-10-26T01:00:00Z', publishedAt: '2026-10-26T02:00:00Z',
+    sha256: 'e'.repeat(64),
+  };
+  return { ...base, provenance: { ...base.provenance, history }, monitoringSince: '2026-10-01T00:00:00Z', hiringHistory: {
+    state: 'partial', scopeCount,
+    points: [
+      { start: '2026-10-12T00:00:00Z', end: '2026-10-19T00:00:00Z', state: 'complete',
+        completeScopeCount: 2, scopeCount, newListings: 0 as number | null, observedListings: 0 },
+      { start: '2026-10-19T00:00:00Z', end: '2026-10-26T00:00:00Z', state: 'partial',
+        completeScopeCount: 1, scopeCount, newListings: null as number | null, observedListings: 5 },
+    ],
+  } };
+}
+
+test('published history survives hydration and distinguishes complete zero from an incomplete count', () => {
+  const raw = historicalReport();
+  const value = decodeCompanyReport(raw, 'company');
+  assert.equal(value.monitoringSince, raw.monitoringSince);
+  assert.deepEqual(value.hiringHistory, raw.hiringHistory);
+  assert.deepEqual(value.provenance?.history, raw.provenance.history);
+  assert.deepEqual(decodeCompanyReport(value, 'company'), value);
+  const absent = decodeCompanyReport({ companyId: 'company', asOf: raw.asOf,
+    sourceChecks: { state: 'unavailable', items: [] }, monitoringSince: null,
+    hiringHistory: { state: 'unavailable', scopeCount: 0, points: [] } }, 'company');
+  assert.deepEqual(absent.hiringHistory, { state: 'unavailable', scopeCount: 0, points: [] });
+});
+
+test('historical weekly totals require a matching tracked cohort and full coverage', () => {
+  const mutations: ((value: ReturnType<typeof historicalReport>) => void)[] = [
+    value => { value.monitoringSince = '2026-10-02T00:00:00Z'; },
+    value => { value.hiringHistory.scopeCount = 3; },
+    value => { value.hiringHistory.points[0]!.start = '2026-10-13T00:00:00Z'; },
+    value => { value.hiringHistory.points[0]!.start = '2026-10-05T00:00:00Z'; value.hiringHistory.points[0]!.end = '2026-10-12T00:00:00Z'; },
+    value => { value.hiringHistory.points[0]!.newListings = 4; },
+    value => { value.hiringHistory.points[1]!.newListings = 0; },
+    value => { value.hiringHistory.points[1]!.state = 'complete'; },
+    value => { value.sourceChecks.items[1]!.lastVerifiedAt = null; },
+    value => { value.provenance.history.source = 'current_import'; },
+    value => { value.provenance.history.sourceVersion = 'unknown-producer'; },
+    value => { value.provenance.history.asOf = '2026-10-25T00:00:00Z'; },
+    value => { value.provenance.history.generatedAt = '2026-10-25T00:00:00Z'; },
+    value => { value.provenance.history.publishedAt = '2026-11-02T00:00:00Z'; },
+    value => { value.provenance.history.sha256 = 'not-frozen'; },
+  ];
+  for (const mutate of mutations) {
+    const value = historicalReport();
+    mutate(value);
+    assert.throws(() => decodeCompanyReport(value, 'company'));
+  }
+  const value = historicalReport();
+  assert.throws(() => decodeCompanyReport({ ...value, provenance: { ...value.provenance, history: undefined } }, 'company'));
+});
+
 const iso = (at: number) => new Date(at).toISOString();
 const at = Date.parse('2026-11-01T12:00:00Z');
 const currentReport = () => ({ ...report(),
   provenance: { source: 'jobseek_public', importVerifiedAt: iso(at - 600_000) as string | null, importGeneration: 'public-import-one' as string | null,
-    sampleObservedFrom: iso(at - 3_600_000) as string | null, sampleObservedThrough: iso(at - 1_200_000) as string | null },
+    sampleObservedFrom: iso(at - 3_600_000) as string | null, sampleObservedThrough: iso(at - 1_200_000) as string | null,
+    history: { privateSourceId: 'PRIVATE_HISTORY_CANARY' } },
   scope: { kind: 'eligible_public_listing_sample', firstObservedFrom: iso(at - 14 * 86_400_000), firstObservedThrough: iso(at - 2 * 86_400_000), completeCompanyCoverage: false },
-  freshness: { listings: 'fresh' },
+  freshness: { listings: 'fresh', history: 'unavailable' },
   hiringRoles: { state: 'available', sampleSize: 5, labelledSampleSize: 2, unknownSampleSize: 3, items: [{ id: '23', name: 'Developer', count: 2 }] },
   reportedSalaries: { state: 'available', sampleSize: 5, reportedSampleSize: 4, groupedSampleSize: 3, incompleteSampleSize: 1, unknownSampleSize: 1,
     groups: [{ currency: 'EUR', period: 'hour', sampleSize: 1, min: 10, max: null },
@@ -64,14 +157,15 @@ test('listing mixes validate experience bounds, workplace overlap and the same p
   assert.throws(() => decodeCompanyReport({ ...report(), experienceMix, workplaceMix }, 'company'));
 });
 
-test('current report keeps exact role/sample denominators and separate currency-period bounds without private fields', () => {
+test('current report keeps exact role/sample denominators and separate currency-period bounds without private history', () => {
   const raw = currentReport(), value = decodeCompanyReport(raw, 'company');
   assert.deepEqual(value.hiringRoles, raw.hiringRoles);
   assert.deepEqual(value.reportedSalaries, raw.reportedSalaries);
   assert.equal(value.provenance?.sampleObservedFrom, raw.provenance.sampleObservedFrom);
   assert.equal(value.scope?.completeCompanyCoverage, false);
   assert.deepEqual(value.freshness, { listings: 'fresh' });
-  assert.doesNotMatch(JSON.stringify(value), /PRIVATE_CANARY/);
+  assert.equal(Object.hasOwn(value.provenance!, 'history'), false);
+  assert.doesNotMatch(JSON.stringify(value), /PRIVATE_HISTORY_CANARY|PRIVATE_CANARY/);
   assert.deepEqual(decodeCompanyReport(value, 'company'), value, 'Public hydration revalidation preserves the same projection');
 });
 test('an explicit empty current sample stays a sample and missing analytics do not become default zeroes', () => {
@@ -81,18 +175,21 @@ test('an explicit empty current sample stays a sample and missing analytics do n
   const value = decodeCompanyReport(raw, 'company');
   assert.equal(value.hiringRoles?.state, 'available');
   if (value.hiringRoles?.state === 'available') assert.equal(value.hiringRoles.sampleSize, 0);
-  assert.throws(() => decodeCompanyReport(report(), 'company'));
+  const sourceOnly = decodeCompanyReport(report(), 'company');
+  for (const field of ['provenance', 'scope', 'freshness', 'hiringRoles', 'reportedSalaries']) assert.equal(Object.hasOwn(sourceOnly, field), false);
 });
-test('unavailable current evidence discards stale numeric claims', () => {
+test('unavailable current evidence discards stale numeric claims while preserving approved career links', () => {
   const raw = currentReport(); raw.freshness.listings = 'unavailable'; raw.hiringRoles.state = 'unavailable'; raw.reportedSalaries.state = 'unavailable';
   const value = decodeCompanyReport(raw, 'company');
   assert.deepEqual(value.hiringRoles, { state: 'unavailable' }); assert.deepEqual(value.reportedSalaries, { state: 'unavailable' });
+  assert.equal(value.sourceChecks.items[0]?.publicLink?.url, report().sourceChecks.items[0]?.publicLink?.url);
   assert.deepEqual(decodeCompanyReport(value, 'company'), value);
 });
 test('unknown aggregate bounds retain reported group counts and units without numeric substitution', () => {
   const raw = currentReport(); raw.reportedSalaries.groups[0]!.min = null; raw.reportedSalaries.groups[0]!.max = null;
   const value = decodeCompanyReport(raw, 'company');
   assert.deepEqual(value.hiringRoles, raw.hiringRoles);
+  assert.deepEqual(value.sourceChecks, decodeCompanyReport(report(), 'company').sourceChecks);
   assert.equal(value.reportedSalaries?.state, 'available');
   if (value.reportedSalaries?.state === 'available') {
     assert.deepEqual(value.reportedSalaries.groups[0], { currency: 'EUR', period: 'hour', sampleSize: 1, min: null, max: null });
@@ -110,7 +207,7 @@ test('newer per-record evidence does not overwrite or invalidate the separate fu
   try {
     load(fullAt); load(changedAt);
     const feed = createFeed({ db: store.db, now: () => at });
-    const raw = createCompanyReports({ feed, now: () => at }).report('company');
+    const raw = createCompanyReports({ db: store.db, feed, now: () => at }).report('company');
     assert.equal(raw.provenance.importVerifiedAt, '2026-11-01T10:00:00.000Z');
     assert.equal(raw.provenance.sampleObservedThrough, '2026-11-01T11:00:00.000Z');
     const value = decodeCompanyReport(raw, 'company');
@@ -122,7 +219,6 @@ test('newer per-record evidence does not overwrite or invalidate the separate fu
 });
 test('partial, inconsistent, unbounded or misleading current sample evidence is rejected', () => {
   const cases: [string, (v: ReturnType<typeof currentReport>) => void][] = [
-    ['other company', v => { v.companyId = 'another'; }],
     ['partial analytics', v => { Reflect.deleteProperty(v, 'scope'); }],
     ['missing provenance', v => { v.provenance.importGeneration = null; }],
     ['other source', v => { v.provenance.source = 'title_guess'; }],
@@ -168,7 +264,7 @@ test('sample bounds match real retained imports rather than a single import requ
     now += 1000; load([job('next-import')]);
     assert.equal(store.db.prepare('SELECT count(*) n FROM justup_jobs').get().n, 1000);
     const feed = createFeed({ db: store.db, now: () => now });
-    const raw = createCompanyReports({ feed, now: () => now }).report('company');
+    const raw = createCompanyReports({ db: store.db, feed, now: () => now }).report('company');
     const decoded = decodeCompanyReport(raw, 'company');
     assert.equal(decoded.hiringRoles?.state, 'available');
     if (decoded.hiringRoles?.state === 'available') assert.equal(decoded.hiringRoles.sampleSize, 1000);
@@ -178,7 +274,7 @@ test('sample bounds match real retained imports rather than a single import requ
     assert.throws(() => decodeCompanyReport(raw, 'company'));
   } finally { store.close(); }
 });
-test('report client makes one public request for structured samples', async () => {
+test('report client makes one public request for approved sources and structured samples', async () => {
   const calls: string[] = [];
   const client = new ApiClient({ fetch: async url => { calls.push(String(url)); return new Response(JSON.stringify(currentReport()), { headers: { 'Content-Type': 'application/json' } }); } });
   const value = await client.getCompanyReport('company');

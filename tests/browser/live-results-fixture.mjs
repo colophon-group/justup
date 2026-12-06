@@ -24,6 +24,7 @@ export async function liveFixture() {
     }
     if (url.pathname === '/api/v1/session') return json(activeSession);
     if (url.pathname === '/api/v1/search-options') return json(postingLanguageCatalogue);
+    if (url.pathname === '/api/v1/hiring-wire') return json({ state: 'unavailable', edition: null });
     if (url.pathname === '/api/v1/preferences') {
       if (req.method === 'PATCH') preference = { ...preference, revision: preference.revision + 1, interfaceLocale: call.body.interfaceLocale, resolvedInterfaceLocale: call.body.interfaceLocale || 'en' };
       return json(preference);

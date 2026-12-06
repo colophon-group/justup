@@ -13,7 +13,7 @@ const features = [
   ],
   [
     "See what’s included.",
-    "Browse the included companies. Send us a lead for a company that’s missing.",
+    "Browse the included companies and their original career-page links. Send us a lead for a company that’s missing.",
   ],
   [
     "The original source.",

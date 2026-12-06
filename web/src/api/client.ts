@@ -7,6 +7,7 @@ import {
   decodeCompanyPositions,
   decodeCompanyCataloguePage,
   decodeCompanyRequest,
+  decodeHiringWire,
   decodeRequestList,
   decodeRequestSubmission,
   decodeResults,
@@ -142,7 +143,7 @@ export class ApiClient {
       mutation = method !== "GET",
       sessionVersion = this.sessionVersion;
     const companyPositions = /^\/companies\/[^/?]+\/positions(?:\?|$)/u.test(path);
-    const publicRead = !mutation && !companyPositions && (path === '/session' || path === '/companies' || path.startsWith('/companies?') || path.startsWith('/companies/'));
+    const publicRead = !mutation && !companyPositions && (path === '/session' || path === '/hiring-wire' || path === '/companies' || path.startsWith('/companies?') || path.startsWith('/companies/'));
     if ((this.suspended && !publicRead) || (companyPositions && this.owner === null))
       throw new DOMException('Session is being checked', 'AbortError');
     if (mutation && !this.csrfToken)
@@ -298,6 +299,9 @@ export class ApiClient {
   }
   getSession(signal?: AbortSignal) {
     return this.request("/session", decodeSession, { signal });
+  }
+  getHiringWire(signal?: AbortSignal) {
+    return this.request("/hiring-wire", decodeHiringWire, { signal });
   }
   getWorkspace(scope: SearchScope, signal?: AbortSignal) {
     return this.request(`${scope === "visitor" ? "/visitor" : ""}/workspace`, decodeWorkspace, { signal });
