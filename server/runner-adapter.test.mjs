@@ -6,7 +6,9 @@ import { mkdtempSync,readFileSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher } from './runner-adapter.mjs';
+import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider } from './runner-adapter.mjs';
+import { createSpendLedger } from './spend-ledger.mjs';
+import { JEV_PROVIDER,readJevLimits } from './jev.mjs';
 import { createTasks } from './tasks.mjs';
 import { createRunner } from './runner.mjs';
 
@@ -35,6 +37,21 @@ test('operator JSON cannot duplicate or override artifact and installed-plan ide
   for(const value of [{...config(),dbPath:'relative.sqlite'},{...config(),model:[]},{...config(),modulePath:'/arbitrary/plugin.mjs'}])assert.throws(()=>bindRunnerConfig(value,env),/configuration is unavailable/);
 });
 
+test('the AI filter client is off, fake or live as configured, and only live reads the key',async()=>{
+  for(const jev of [undefined,{client:'fake'},{client:'live',timeoutMs:5000,maxRetries:0}])assert.deepEqual(bindRunnerConfig({...config(),jev},env).jev,jev);
+  for(const jev of [null,{},{client:'other'},{client:'live',token:'x'},{client:'live',projectId:'x'}])assert.throws(()=>bindRunnerConfig({...config(),jev},env),/configuration is unavailable/);
+  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[JEV_PROVIDER]:readJevLimits({})}});
+  try{
+    const read=[];
+    const watched=new Proxy({TYPESAFE_API_KEY:'synthetic-key-value'},{get(target,key){read.push(key);return target[key];}});
+    assert.equal(createJevProvider({config:undefined,ledger,env:watched}),null);
+    const fake=createJevProvider({config:{client:'fake'},ledger,env:watched});
+    assert.equal(fake.available(),true);assert.deepEqual(read,[],'development never reads the key');
+    assert.equal(createJevProvider({config:{client:'live'},ledger,env:watched}).available(),true);assert.deepEqual(read,['TYPESAFE_API_KEY']);
+    assert.throws(()=>createJevProvider({config:{client:'live'},ledger,env:{}}),/TYPESAFE_API_KEY/);
+  }finally{db.close();}
+});
+
 test('queue admits only fixed Wire model and pinned source configuration without identity overrides',()=>{
   const hiringWire={enabled:true,attestationPath:'/private/wire-proof.json',providerCatalogueSha256:'d'.repeat(64),modelUid:995,socketPath:'/private/model.sock'};
   const sourceCoverage={directory:'/private/source-history',sourceVersion:'jobseek-coverage-v1'};
@@ -56,9 +73,9 @@ test('actual runner status stays unavailable after cleanup halt, including guard
     t.after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});
     let at=1000;const tasks=createTasks({db,now:()=>at});
     const publishers={search:()=>true,companyRequests:()=>true,aiMatching:()=>true,emailVerification:()=>true,stripeBilling:()=>true};
-    const publisher=createRunnerStatusPublisher({path,identity:'runner',config:bindRunnerConfig(config(),env),tasks,capabilities:publishers,now:()=>at});
+    const publisher=createRunnerStatusPublisher({path,identity:'runner',config:bindRunnerConfig(config(),env),tasks,capabilities:publishers,classifierVersion:'fake-jev/fixture',now:()=>at});
     const status=()=>JSON.parse(readFileSync(path,'utf8'));
-    publisher.heartbeat();assert.equal(status().ready,true);assert.equal(status().capabilities.emailVerification,true);assert.equal(status().capabilities.stripeBilling,true);
+    publisher.heartbeat();assert.equal(status().ready,true);assert.equal(status().classifierVersion,'fake-jev/fixture');assert.equal(status().capabilities.emailVerification,true);assert.equal(status().capabilities.stripeBilling,true);
     tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
     if(persistenceFailure)tasks.haltWire=()=>{throw Error('Guard storage unavailable.');};
     const runner=createRunner({tasks,onHalt:publisher.onHalt,handlers:{hiring_wire:()=>{throw Object.assign(Error('Unproven cleanup.'),{code:'cleanup_unproven'});}}});

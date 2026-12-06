@@ -11,6 +11,7 @@ import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createIntentService,intentModelInput,primaryMatches } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
+import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
 import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
@@ -33,7 +34,7 @@ function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-un
   const db=store.db,feed=createFeed({db,now:()=>AT}),tasks=createTasks({db,now:()=>AT}),owners=new Set(['alice','bob']);
   const ownerAuthority=id=>owners.has(id)?{account:{id},access:{fullAccess:true,kind:'account'}}:null;
   const reading=createReadingPreferencesService({db,feed,ownerAuthority,now:()=>AT});
-  const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,provider:provider??{available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
+  const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,provider:provider??{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
   let interpretations=0;
   const intent=createIntentService({db,feed,tasks,ownerAuthority,readingPreferences:reading,matching,now:()=>AT,model:{interpretIntent:input=>{interpretations++;return model?model(input):modelOutput();}},beforePrivateDelete:()=>{}});
   const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,now:()=>AT,model:{resolveCompany:async()=>({data:{status:'candidate',candidate:{name:'New Company',domain:'newcompany.com',websiteUrl:'https://newcompany.com/',evidenceUrls:['https://newcompany.com/about']},clarification:null},evidenceVerified:true})}});
@@ -77,7 +78,7 @@ test('ordered browser matching and explicit interface overrides are independent 
 
 test('language OR sets and followed-only intersect text filters before residual AI, excluding unknown evidence',async t=>{
   let input,classified=[];
-  const f=fixture(t,{model:data=>{input=data;return modelOutput({ai:true});},provider:{available:()=>true,classify:async({jobs})=>{classified.push(...jobs.map(j=>j.id));return {decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))};}}});
+  const f=fixture(t,{model:data=>{input=data;return modelOutput({ai:true});},provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>{classified.push(...jobs.map(j=>j.id));return {decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))};}}});
   f.follow('alpha',true,0);
   const search=await f.create({followedOnly:true,postingLanguages:['fr','en']});
   assert.equal(input.explicitSearchOptions.followedOnly,true);assert.deepEqual(input.explicitSearchOptions.postingLanguages,['en','fr']);
@@ -96,7 +97,7 @@ test('a catalogue above 1,000 jobs keeps every option, and residual AI checks ev
   const rows=Array.from({length:1203},(_,i)=>[`job-${String(i).padStart(4,'0')}`,i%2?'beta':'alpha',[i===1202?'de':'en']]);
   // The oldest job is the only accepted one, so it is found only if the scan goes past the first 1,000.
   let classified=0;
-  const f=fixture(t,{rows,model:()=>modelOutput({ai:true}),provider:{available:()=>true,classify:async({jobs})=>{classified+=jobs.length;return {decisions:jobs.map(j=>({id:j.id,decision:j.id==='job-1202'?'accepted':'rejected'}))};}}});
+  const f=fixture(t,{rows,model:()=>modelOutput({ai:true}),provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>{classified+=jobs.length;return {decisions:jobs.map(j=>({id:j.id,decision:j.id==='job-1202'?'accepted':'rejected'}))};}}});
   assert.deepEqual((await f.route('GET','/search-options')).body.postingLanguages.map(l=>l.id),['de','en']);
   const search=await f.create({followedOnly:false,postingLanguages:['de']});
   assert.deepEqual(search.options.postingLanguages,['de']);
@@ -142,13 +143,13 @@ test('many validated languages persist, empty selection includes unknown, and op
 
 test('follow and option changes fence late interpretation, matching pages and classifier replies',async t=>{
   let finishInterpret,finishClassify,holdInterpret=false;
-  const f=fixture(t,{model:()=>holdInterpret?new Promise(r=>{finishInterpret=r;}):modelOutput({ai:true}),provider:{available:()=>true,classify:()=>new Promise(r=>{finishClassify=r;})}});
+  const f=fixture(t,{model:()=>holdInterpret?new Promise(r=>{finishInterpret=r;}):modelOutput({ai:true}),provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:()=>new Promise(r=>{finishClassify=r;})}});
   f.follow('alpha',true,0);const search=await f.create({followedOnly:true,postingLanguages:['en']});
   await f.route('GET',`/searches/${search.id}/results?revision=1`);
   const running=f.run('ai_match');await Promise.resolve();assert(finishClassify);
   const changed=f.follow('alpha',false,1);assert.deepEqual(changed.invalidatedSearchIds,[search.id]);
   finishClassify({decisions:[{id:'a-en',decision:'accepted'}]});await running;
-  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_cache').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
   holdInterpret=true;const edit=await f.route('PATCH',`/searches/${search.id}`,{query:'New text',expectedRevision:2,requestKey:'new-text'}),interpreting=f.run();await Promise.resolve();
   await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:['fr']});
   finishInterpret(modelOutput());await interpreting;

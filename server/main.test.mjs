@@ -7,6 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { openStore } from './store.mjs';
 import { tmpdir } from 'node:os';
 import { createApplication, createDeletionBarrier, prepareRestoredDatabase, configFromEnv } from './main.mjs';
+import { createSpendLedger } from './spend-ledger.mjs';
+import { readJevLimits } from './jev.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 
 test('feature deletion and tasks compose synchronously inside the auth transaction', async (t) => {
@@ -234,7 +236,7 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   const signedUp=await application.auth.register({username:'durable',password:'only-a-fixture-password'});
   const task=application.tasks.enqueue({ownerId:signedUp.account.id,kind:'search_intent',requestKey:'durable-task',payload:{query:'A synthetic query'}});
   application.store.db.prepare('VACUUM INTO ?').run(restored);await application.close();
-  assert.deepEqual(await prepareRestoredDatabase({dbPath:restored}),{schemaVersion:2,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1});
+  assert.deepEqual(await prepareRestoredDatabase({dbPath:restored}),{schemaVersion:2,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe']});
   clock+=365*86400000;
   const reopened=await createApplication({config:{dbPath:restored,allowedOrigin:'https://preview.example',requiresInvitation:false,accountTtlMs:1000},now:()=>clock});t.after(()=>reopened.close());
   assert.equal(reopened.auth.session(signedUp.token),null);
@@ -242,4 +244,7 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   assert.deepEqual(signedIn.account,signedUp.account);assert.equal(signedIn.account.expiresAt,null);
   assert.equal(reopened.tasks.get(signedUp.account.id,task.id).payload.query,'A synthetic query');
   assert.equal(reopened.store.db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+  // The restored spend ledger is as old as the backup: the AI filter stays off until an operator clears the halt.
+  assert.deepEqual({...reopened.store.db.prepare("SELECT reason FROM justup_model_spend_halts WHERE provider='typesafe'").get()},{reason:'restored_database'});
+  assert.deepEqual(createSpendLedger({db:reopened.store.db,limits:{typesafe:readJevLimits({})}}).status('typesafe'),{available:false,reason:'budget_halted'});
 });

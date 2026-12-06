@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { createApplication } from './main.mjs';
 import { createIntentService } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
+import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createVisitorIdentity, createVisitorService } from './visitor.mjs';
 import { createLiveResultsService } from './live-results.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
@@ -42,7 +43,7 @@ async function setup(t, options = {}) {
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
-      matching = createMatchingService({ ...deps, ...ownership, provider: { available: () => providerAvailable,
+      matching = createMatchingService({ ...deps, ...ownership, provider: { classifierVersion: CLASSIFIER_VERSION, available: () => providerAvailable,
         classify: async ({ jobs }) => ({ decisions: jobs.map(j => ({ id: j.id, decision: classifyDecision(j) })) }) } });
       intent = createIntentService({ ...deps, ...ownership, matching });
       const visitor = createVisitorService({ ...deps, identity, intent, matching });
@@ -161,8 +162,8 @@ test('residual snapshots wait for newest resolution, retain older accepted match
   s.app.store.db.prepare("UPDATE justup_match_jobs SET decision='accepted' WHERE scan_id=? AND position=1").run(scan.id);
   // Seed the durable decision a completed older batch would commit, while the
   // newer candidate remains unresolved. Import reconciliation must reuse it.
-  s.app.store.db.prepare(`INSERT INTO justup_match_cache
-    SELECT j.cache_key,s.owner_id,s.condition_hash,j.evidence_hash,s.classifier,'accepted',?,?
+  s.app.store.db.prepare(`INSERT INTO justup_match_verdicts
+    SELECT j.cache_key,s.classifier,'accepted',?,?
     FROM justup_match_jobs j JOIN justup_match_scans s ON s.id=j.scan_id WHERE s.id=? AND j.position=1`).run(AT, AT + DAY, scan.id);
   const late = await stream.next(); assert.deepEqual(ids(late), []); assert(late.data.searches[0].reconciliation.retainedItemIds.includes('second'));
   assert.equal(s.app.store.db.prepare('SELECT delivered FROM justup_match_scans WHERE id=?').get(scan.id).delivered, 0);
@@ -194,7 +195,7 @@ test('a capped reconnect preserves settled uncertainty while leaving ordinary pa
 
   const delivered = [];
   let page;
-  for (let round = 0; round < 4; round++) {
+  for (let round = 0; round < 5; round++) {
     await s.work();
     page = await s.results(page?.continuation.cursor);
     delivered.push(...page.items.map(item => item.id));

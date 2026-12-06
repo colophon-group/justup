@@ -5,6 +5,7 @@ import { dirname,isAbsolute,join } from 'node:path';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
+import { createSpendLedger } from './spend-ledger.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 import { createLiveResultsService } from './live-results.mjs';
 import { createReadingPreferencesService } from './reading-preferences.mjs';
@@ -40,19 +41,22 @@ export function readRunnerObservation({config={},now=Date.now,expectedOwner}={})
     const status=readHeartbeat(path, expectedOwner);
     if(status?.schemaVersion!==1||status.sourceCommit!==config.sourceCommit||status.buildIdentity!==config.buildIdentity||typeof status.identity!=='string'||!/^[A-Za-z0-9_.:-]{1,128}$/.test(status.identity)||typeof status.ready!=='boolean'||typeof status.updatedAt!=='string')return null;
     const at=Date.parse(status.updatedAt),ageMs=now()-at;if(!Number.isSafeInteger(ageMs)||ageMs< -1000)return null;
+    const classifierVersion=status.classifierVersion??null;if(classifierVersion!==null&&(typeof classifierVersion!=='string'||!classifierVersion||classifierVersion.length>200))return null;
     const c=status.capabilities;if(!c||!['aiMatching','companyRequests','search'].every(key=>typeof c[key]==='boolean')||Object.keys(c).some(key=>!['aiMatching','companyRequests','search','emailVerification','stripeBilling'].includes(key))||Object.values(c).some(v=>typeof v!=='boolean'))return null;
     return {ready:status.ready&&ageMs<=30_000,identity:status.identity,sourceCommit:status.sourceCommit,buildIdentity:status.buildIdentity,
-      lastHeartbeat:status.updatedAt,ageMs:Math.max(0,ageMs),capabilities:status.ready&&ageMs<=30_000?{...c}:disabled()};
+      lastHeartbeat:status.updatedAt,ageMs:Math.max(0,ageMs),classifierVersion,
+      // AI matching is available only with the version the runner executes.
+      capabilities:status.ready&&ageMs<=30_000?{...c,aiMatching:c.aiMatching&&classifierVersion!==null}:disabled()};
   }catch{return null;}
 }
 export function readRunnerStatus(options){
   const observation=readRunnerObservation(options);
-  if(!observation||observation.ageMs>30_000)return {ready:false,identity:null,sourceCommit:null,buildIdentity:null,lastHeartbeat:null,capabilities:disabled()};
+  if(!observation||observation.ageMs>30_000)return {ready:false,identity:null,sourceCommit:null,buildIdentity:null,lastHeartbeat:null,classifierVersion:null,capabilities:disabled()};
   const {ageMs,...status}=observation;
   return status;
 }
 export function createApiReadiness({config={},now=Date.now}={}){
-  return ()=>{const {capabilities,...runner}=readRunnerStatus({config,now});return {ready:runner.ready,runner,capabilities};};
+  return ()=>{const {capabilities,classifierVersion,...runner}=readRunnerStatus({config,now});return {ready:runner.ready,runner,capabilities};};
 }
 export function createApiServices(deps){
   const {config={},now=Date.now}=deps;
@@ -68,8 +72,11 @@ export function createApiServices(deps){
   deps={...deps,records};
   const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
   const readingPreferences=createReadingPreferencesService({...deps,ownerAuthority:identity.principal});
-  const heartbeat=()=>readRunnerStatus({config:{dbPath:config.dbPath,runnerStatusPath:config.runnerStatusPath,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity},now}).capabilities;
-  const matching=createMatchingService({...deps,...ownership,readingPreferences,config:apiConfig,readOnlyProvider:true,availability:()=>heartbeat().aiMatching});
+  const runner=()=>readRunnerStatus({config:{dbPath:config.dbPath,runnerStatusPath:config.runnerStatusPath,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity},now}),heartbeat=()=>runner().capabilities;
+  // The API holds no limits or key: its ledger only deletes owner rows. Scans take
+  // the classifier version the runner publishes; the API never chooses one.
+  const runnerClassifier=()=>{const status=runner();return status.capabilities.aiMatching?status.classifierVersion:null;};
+  const matching=createMatchingService({...deps,...ownership,readingPreferences,config:apiConfig,ledger:createSpendLedger({db:deps.db}),readOnlyProvider:true,runnerClassifier});
   const intent=createIntentService({...deps,...ownership,readingPreferences,config:apiConfig,model:undefined,matching,availability:()=>heartbeat().search,onSearchCreated:event=>visitor.searchCreated(event),onSearchDeleted:event=>visitor.searchDeleted(event)});
   const companies=createCompanyService({...deps,...ownership,readingPreferences,config:apiConfig,model:undefined,availability:()=>heartbeat().companyRequests});
   const visitor=createVisitorService({...deps,config:apiConfig,identity,intent,matching});

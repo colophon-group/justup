@@ -12,8 +12,8 @@ creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 A new empty database initializes epoch 2. Startup rejects a populated database with any other epoch, or one
 that lacks `justup_jobs` or `job_source_identities`. There is no migration between epochs.
 
-Ingest runs, accepted search configurations, runner heartbeat messages, source-coverage snapshots, model
-catalogues and the external JEV approval ledger have independent format versions. Their `schemaVersion:1`
+Ingest runs, accepted search configurations, runner heartbeat messages, source-coverage snapshots and model
+catalogues have independent format versions. Their `schemaVersion:1`
 values are unrelated to the database epoch.
 
 ## Prepare a restored database
@@ -23,7 +23,9 @@ Restore a backup to a new separate file, then prepare it with
 revokes every restored session. It refuses the live database path and never activates or overwrites the live
 database.
 
-Recovery preserves `job_source_identities` and the complete SQL JEV usage/reservation state. The cumulative
-JEV ledger and any crash lock remain outside SQLite backups; never restore, replace or relabel that ledger to
-reset spend. The live private deletion generation is also independent of snapshots and must never be replaced
+Recovery preserves `job_source_identities` and the spend ledger as of the backup. A backup understates spend
+made after it, so preparation also records a `restored_database` halt for every paid provider. The AI filter
+stays off until an operator has compared the provider's console with the ledger and cleared the halt
+([matching](matching.md#provider-client-and-spend-ledger)). The command's output lists the halted providers
+as `spendHalted`. The live private deletion generation is also independent of snapshots and must never be replaced
 by a backed-up value.

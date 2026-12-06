@@ -1,10 +1,12 @@
 // Runs only in the fixed preview qualification unit with the ordinary
-// runner's database and its existing protected JEV configuration.
+// runner's database, its JEV limits and the runner's provider key.
 import { readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { readRunnerConfig } from '../runner-adapter.mjs';
 import { openStore } from '../store.mjs';
+import { JEV_PROVIDER, readJevApiKey, readJevLimits } from '../jev.mjs';
+import { createSpendLedger } from '../spend-ledger.mjs';
 import { qualifyJevHeldout } from './jev-qualification.mjs';
 
 export function assertQualificationService() {
@@ -24,7 +26,7 @@ async function main() {
   }
   assertQualificationService();
   const config = readRunnerConfig();
-  if (config.jev?.qualificationOnly !== true || config.jev.enabled !== true
+  if (config.jev?.qualificationOnly !== true || config.jev.client !== 'live'
       || config.sharedState !== true || config.dbPath !== '/srv/justup_preview/state/preview.sqlite'
       || (process.umask() & 0o070) !== 0) throw new Error('The preview runner database is required.');
   const controller = new AbortController();
@@ -34,7 +36,8 @@ async function main() {
   const store = openStore(config.dbPath, { sharedState: true });
   try {
     const startedAt = new Date().toISOString();
-    const result = await qualifyJevHeldout({ db: store.db, config: config.jev, signal: controller.signal });
+    const ledger = createSpendLedger({ db: store.db, limits: { [JEV_PROVIDER]: readJevLimits(process.env) } });
+    const result = await qualifyJevHeldout({ ledger, apiKey: readJevApiKey(process.env), signal: controller.signal });
     console.log(JSON.stringify({ sourceCommit: config.sourceCommit, buildIdentity: config.buildIdentity,
       hostPlanSha256: config.hostPlanSha256, startedAt, finishedAt: new Date().toISOString(), ...result }));
     process.exitCode = result.status === 'pass' ? 0 : 1;
