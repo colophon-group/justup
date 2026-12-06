@@ -14,7 +14,7 @@ projection; raw bodies, evidence hashes, scan counts and task output stay privat
 
 The default provider is disabled. Existing-key use follows the recorded
 `jev-evaluation-budget` authorization, with the initial Justup cumulative guard
-still mandatory. Follow [operations](operations.md) for protected configuration
+still mandatory. Follow operations for protected configuration
 and [release verification](development-process.md) before activation. Isolation review, confirmed
 account pricing, protected key delivery, ledger initialization and a completed
 real benchmark remain pending. No
@@ -89,7 +89,7 @@ execution is available:
   no greater than 500,000,000 nanodollars ($0.50). The protected operator steps
   below are required; an agent-authored flag or template is not approval.
 
-Use protected queue-only delivery described in [secrets](secrets.md). Only the
+Use protected queue-only delivery described in secrets. Only the
 existing shared key explicitly authorized by `jev-evaluation-budget` may be used;
 do not load Jobseek runtime configurations or unrelated legacy, dormant,
 administration or quarantine credentials.
@@ -124,7 +124,7 @@ The runtime never initializes an approved ledger or installs a real key. The ope
 1. Verify the recorded human authorization in
    `jev-evaluation-budget` and complete
    the queue/API/model identity and logging review in the
-   [operations guide](operations.md).
+   operations guide.
    Confirm actual account input pricing, free output and the supported per-request
    input maximum privately. Do not publish account balances or key values.
 2. Create a dedicated queue-owned mode-0700 directory outside the preview database
@@ -311,7 +311,7 @@ and do not measure model accuracy.
 No real-provider latency, token cost, acceptance rate or accuracy has
 been measured. Before public sharing, reviewed queue-only delivery of the approved
 existing key, verified pricing and the initialized cumulative ledger must enable
-a bounded benchmark. The [protected held-out command](operations.md#run-the-protected-jev-held-out-check)
+a bounded benchmark. The protected held-out command
 runs the six held-out cases three times through the ordinary JEV protocol. It
 groups cases by residual condition and makes at most six sequential calls without
 retries. The fixed synthetic excerpts share neutral context to meet the ordinary

@@ -173,7 +173,7 @@ usage is reported, **not a provider-enforced generation or monetary budget**.
 The native CLI does not expose a proven hard token-budget control for this path.
 Counters expose duration, bytes, calls and reported token usage; subscription
 cost/remaining allowance and editorial latency/quality have not been measured.
-The model work shares the existing preview resource ceiling; [operations](operations.md#apply-the-resource-boundary) owns its exact limits and live proof.
+The model work shares the existing preview resource ceiling; operations owns its exact limits and live proof.
 
 Failure, abort, disconnect, final completion and dispatcher `finally` cancel the
 session. Cleanup closes stdin, sends SIGTERM to the actual process group, waits
