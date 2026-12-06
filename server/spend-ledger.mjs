@@ -15,10 +15,11 @@ export class SpendError extends Error {
 }
 
 // UTC day number. The monthly limit covers a rolling window of this many UTC
-// days ending today, so any provider billing cycle of 31 days or less, whatever
-// its reset day or time zone, stays within it.
+// days ending today. A 31-day provider billing cycle that does not start at
+// 00:00 UTC touches 32 UTC days, so any cycle of 31 days or less, whatever its
+// reset day or time zone, stays within the window.
 export const utcDay = (ms) => Math.floor(ms / DAY);
-export const MONTH_WINDOW_DAYS = 31;
+export const MONTH_WINDOW_DAYS = 32;
 
 function checkedLimits(provider, limits) {
   if (!/^[a-z][a-z0-9_]{0,31}$/u.test(provider) || !limits || typeof limits !== 'object'

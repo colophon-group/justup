@@ -23,7 +23,7 @@ function setup(t, { at = '2026-03-10T12:00:00Z', providerLimits = limits } = {})
 test('UTC day numbers do not depend on the local time zone', () => {
   assert.equal(utcDay(Date.parse('2026-03-31T23:59:59.999Z')) + 1, utcDay(Date.parse('2026-04-01T00:00:00Z')));
   assert.equal(utcDay(Date.parse('2026-04-01T00:00:00+02:00')), utcDay(Date.parse('2026-03-31T22:00:00Z')));
-  assert.equal(MONTH_WINDOW_DAYS, 31);
+  assert.equal(MONTH_WINDOW_DAYS, 32);
 });
 
 test('a reservation counts until it settles, and settles to actual usage', (t) => {
@@ -69,7 +69,7 @@ test('the daily limit resets at 00:00 UTC', (t) => {
   s.reserve(0.5 * USD);
 });
 
-test('the monthly limit covers the last 31 UTC days, not the calendar month', (t) => {
+test('the monthly limit covers the last 32 UTC days, not the calendar month', (t) => {
   // Nine full days at the end of March fill the month; April 1st brings no reset.
   const m = setup(t, { at: '2026-03-23T12:00:00Z' });
   for (let day = 0; day < 9; day++) { m.ledger.settle(m.reserve(0.5 * USD).id, null); m.advance(86_400_000); }
@@ -77,22 +77,36 @@ test('the monthly limit covers the last 31 UTC days, not the calendar month', (t
   m.set('2026-04-01T00:00:00Z');
   assert.deepEqual(m.ledger.status('typesafe'), { available: false, reason: 'budget_exhausted' });
   assert.throws(() => m.reserve(1), { code: 'budget_exhausted' });
-  // March 23rd is still inside the window on April 22nd (its 31st day), and drops out on April 23rd (day 32).
-  m.set('2026-04-22T23:59:59Z');
-  assert.throws(() => m.reserve(1), { code: 'budget_exhausted' }, 'spend from the last 31 days counts');
-  m.set('2026-04-23T00:00:00Z');
+  // March 23rd is still inside the window on April 23rd (its 32nd day), and drops out on April 24th (day 33).
+  m.set('2026-04-23T23:59:59Z');
+  assert.throws(() => m.reserve(1), { code: 'budget_exhausted' }, 'spend from the last 32 days counts');
+  m.set('2026-04-24T00:00:00Z');
   m.ledger.cleanup();
   assert.equal(m.app().settled, 4.5 * USD, 'pruning keeps every row the window counts, and more');
   m.reserve(0.5 * USD);
   assert.throws(() => m.reserve(1), { code: 'budget_exhausted' }, 'only one day dropped off');
 });
 
-test('pruning at 40 days never drops a row the 31-day window counts', (t) => {
+test('a 31-day billing cycle starting at 08:00 UTC stays within the monthly limit', (t) => {
+  // A US Pacific month, 12-01T08:00Z to 01-01T08:00Z, touches 32 UTC days. Spending
+  // whenever the ledger admits it, hour by hour, never passes the limit inside it.
+  const s = setup(t, { at: '2026-12-01T08:00:00Z' });
+  const end = Date.parse('2027-01-01T08:00:00Z');
+  let cycle = 0;
+  for (let at = Date.parse('2026-12-01T08:00:00Z'); at < end; at += 3_600_000) {
+    s.set(new Date(at).toISOString());
+    for (;;) { try { s.ledger.settle(s.reserve(0.1 * USD).id, null); cycle += 0.1 * USD; } catch (e) { assert.equal(e.code, 'budget_exhausted'); break; } }
+  }
+  assert(cycle <= limits.monthlyNanodollars, `spent ${cycle / USD} USD in one cycle`);
+  assert.equal(cycle, limits.monthlyNanodollars);
+});
+
+test('pruning at 40 days never drops a row the 32-day window counts', (t) => {
   const s = setup(t, { at: '2026-01-01T00:00:00Z', providerLimits: { ...limits, monthlyNanodollars: 0.5 * USD } });
   for (let day = 0; day < 40; day++) {
-    const counted = s.db.prepare("SELECT coalesce(sum(settled_nano),0) AS n FROM justup_model_spend WHERE scope='app' AND day>=?").get(utcDay(Date.parse('2026-01-01T00:00:00Z')) + day - 30).n;
+    const counted = s.db.prepare("SELECT coalesce(sum(settled_nano),0) AS n FROM justup_model_spend WHERE scope='app' AND day>=?").get(utcDay(Date.parse('2026-01-01T00:00:00Z')) + day - 31).n;
     s.ledger.cleanup();
-    assert.equal(s.db.prepare("SELECT coalesce(sum(settled_nano),0) AS n FROM justup_model_spend WHERE scope='app' AND day>=?").get(utcDay(Date.parse('2026-01-01T00:00:00Z')) + day - 30).n, counted);
+    assert.equal(s.db.prepare("SELECT coalesce(sum(settled_nano),0) AS n FROM justup_model_spend WHERE scope='app' AND day>=?").get(utcDay(Date.parse('2026-01-01T00:00:00Z')) + day - 31).n, counted);
     try { s.ledger.settle(s.reserve(0.1 * USD).id, null); } catch (e) { assert.equal(e.code, 'budget_exhausted'); }
     s.advance(86_400_000);
   }
@@ -117,7 +131,7 @@ test('an explicit halt keeps its first reason and blocks reservations', (t) => {
   assert.throws(() => s.ledger.halt('typesafe', 'Bad reason'), { code: 'invalid_request' });
 });
 
-test('spending to the daily limit every day keeps every 31-day span within the monthly limit', (t) => {
+test('spending to the daily limit every day keeps every 32-day span within the monthly limit', (t) => {
   const s = setup(t, { at: '2026-01-01T00:00:00Z' });
   const perDay = [];
   for (let day = 0; day < 90; day++) {
@@ -125,10 +139,10 @@ test('spending to the daily limit every day keeps every 31-day span within the m
     for (;;) { try { s.ledger.settle(s.reserve(0.07 * USD).id, null); spent += 0.07 * USD; } catch (e) { assert.equal(e.code, 'budget_exhausted'); break; } }
     perDay.push(spent); s.advance(86_400_000);
   }
-  for (let start = 0; start + 31 <= perDay.length; start++) {
-    assert(perDay.slice(start, start + 31).reduce((a, b) => a + b, 0) <= limits.monthlyNanodollars, `window from day ${start}`);
+  for (let start = 0; start + 32 <= perDay.length; start++) {
+    assert(perDay.slice(start, start + 32).reduce((a, b) => a + b, 0) <= limits.monthlyNanodollars, `window from day ${start}`);
   }
-  assert(perDay.slice(0, 31).reduce((a, b) => a + b, 0) > limits.monthlyNanodollars - 0.07 * USD);
+  assert(perDay.slice(0, 32).reduce((a, b) => a + b, 0) > limits.monthlyNanodollars - 0.07 * USD);
 });
 
 test('visitor and account daily caps stop only their own subject', (t) => {
