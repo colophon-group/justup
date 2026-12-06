@@ -10,7 +10,7 @@ const cases = [
   ['es', '1 borrador guardado', 'Usar este borrador', 'Vista'],
 ];
 for (const [locale, summary, useDraft, viewed] of cases) {
-  test(`${locale} visitor recovery preserves original content`, async ({ browser }) => {
+  test(`${locale} visitor recovery preserves original content through company navigation`, async ({ browser }) => {
     const context = await browser.newContext({ locale, viewport: { width: 375, height: 900 }, reducedMotion: 'reduce' });
     const page = await context.newPage();
     await page.clock.install({ time: new Date('2026-10-27T12:00:00.000Z') });
@@ -34,6 +34,11 @@ for (const [locale, summary, useDraft, viewed] of cases) {
     await page.locator('#feed-tail').scrollIntoViewIfNeeded();
     await expect(page.getByRole('img', { name: viewed, exact: true })).toBeVisible();
     await expect(page.locator('#search-accounting')).toContainText('Salary evidence is not available for every posting.');
+    await page.locator('.topbar nav a').nth(1).click();
+    await page.getByRole('link', { name: 'Test Library', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Test Library', exact: true })).toBeVisible();
+    await page.locator('.topbar nav a').first().click();
+    await expect(page.locator('#query')).toHaveValue(draft);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
     await context.close();

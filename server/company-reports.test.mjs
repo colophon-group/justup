@@ -152,6 +152,7 @@ print(json.dumps(module.IMPORT.import_snapshot(source,'2026-11-01T12:00:00.000Z'
   assert.equal(reading.follows('synthetic-owner').items[0].companyId, id);
   assert.equal(f.db.prepare('SELECT company_id FROM job_source_identities').get().company_id, 'company-1');
   assert.equal(f.reports.report('company-1').companyId, 'company-1');
+  assert.equal(f.reports.report('company-1').hiringRoles.sampleSize, 1);
   assert.equal(f.reports.report(id).hiringRoles.sampleSize,0);
 });
 
