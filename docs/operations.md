@@ -16,7 +16,7 @@ The fixed deployment preserves the production Jobseek renderer, its network endp
 The installer binds its plan to the reviewed host's SHA256 of `/etc/machine-id`, exact hostname, script/unit bytes and fixed paths. The expected fingerprint is private operational input, not a discovered alternative host. Render the plan from the final integrated candidate, including the queue/ledger units and launchers; only that exact reviewed digest is valid. An edited script or unit changes it and requires a new review. Root performs a short installation step; the API and any model execution remain unprivileged.
 
 1. Read [the development process](development-process.md) and [credential guide](secrets.md). Review `scripts/preview-host.py`, `scripts/preview-artifact.py`, `scripts/preview-run.py`, `scripts/preview-queue-run.py`, `scripts/preview-model-run.py`, `scripts/preview-recovery.py`, `scripts/preview-verify.py` and [the unit files](../deploy/justup-preview/README.md).
-2. Run `PYTHONDONTWRITEBYTECODE=1 python3 scripts/preview-operations.test.py` off-host. Build/test the complete candidate against the current `dev` base; the core API and auth module must both exist in that exact commit.
+2. Run `PYTHONDONTWRITEBYTECODE=1 python3 scripts/preview-operations.test.py` off-host. Build/test the complete candidate against the current `main` base; the core API and auth module must both exist in that exact commit.
 3. Read the private host identity and capacity evidence. Recheck root free space, available RAM, CPU headroom, port 8787 availability and protected renderer health. Stop if this identifies a different machine or an operator hold.
 4. Render the plan locally, recording the machine fingerprint and resulting plan digest in the private review evidence:
 

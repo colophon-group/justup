@@ -3,7 +3,6 @@ name: CI
 on:
   pull_request:
     branches:
-      - dev
       - main
     types:
       - opened
@@ -13,7 +12,7 @@ on:
       - edited
       - labeled
       - unlabeled
-  # Schedules run from the default branch; the full job checks out dev explicitly.
+  # Schedules run from the default branch; the full job checks out main explicitly.
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
@@ -45,16 +44,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
-      group: ci-full-dev
+      group: ci-full-main
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: dev
+          ref: main
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: '24.22.2'
           package-manager-cache: false
-      - name: Run full dev suite
+      - name: Run full main suite
         run: python3 scripts/ci.py full

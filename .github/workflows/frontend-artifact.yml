@@ -4,7 +4,7 @@ name: Frontend artifact
 on:
   pull_request:
     branches:
-      - dev
+      - main
     types:
       - opened
       - reopened
@@ -12,7 +12,7 @@ on:
       - ready_for_review
   push:
     branches:
-      - dev
+      - main
 
 permissions:
   contents: read
@@ -45,7 +45,7 @@ jobs:
           const tree = execFileSync('git', ['rev-parse', `${process.env.GITHUB_SHA}^{tree}`], { encoding: 'utf8' }).trim();
           assert.equal(release.treeSha, tree);
           const scope = process.env.GITHUB_EVENT_NAME === 'push'
-            ? 'Protected dev push; eligible for later exact-candidate selection, not deployment approval.'
+            ? 'Protected main push; eligible for later exact-candidate selection, not deployment approval.'
             : 'Proposed pull-request merge; verification only, not a deployable final candidate.';
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
             '### Retained frontend build', scope,
