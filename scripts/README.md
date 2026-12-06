@@ -1,6 +1,6 @@
 ---
-summary: CI selection, test runners, the job importer, frontend artifact tools and host tools.
-read_when: Changing CI, a test runner, the importer, packaging or a host script.
+summary: CI selection, test runners, the job importer and feed receiver, and frontend artifact tools.
+read_when: Changing CI, a test runner, the importer, the feed receiver or frontend packaging.
 ---
 
 # Scripts
@@ -23,6 +23,7 @@ dev server cannot satisfy a browser run.
 | Script | Does |
 | --- | --- |
 | `import-jobs.py` | Exports a bounded snapshot from Jobseek's public search or a private feed batch ([job data](../docs/job-data.md)). `--company-ids-file` pins 1–100 source companies. |
+| `preview-feed.py` | Receives and imports private feed batches and returns durable receipts; its systemd units are in `deploy/justup-preview/`. |
 | `verify-feed-arrival.py` | Joins a browser observation with feed receipts and two import records to check one arrival interval offline. |
 | `company-requests/setup.mjs` | Company setup queue and monitoring receipts ([handoff](company-requests/README.md)). |
 
@@ -32,23 +33,6 @@ dev server cannot satisfy a browser run.
 retains the compiled assets and Worker. `frontend-configure.mjs` verifies a retained artifact and writes its
 runtime routing configuration. `frontend-smoke.mjs` runs bounded read-only checks against a deployed URL.
 See [deploy/frontend](../deploy/frontend/README.md).
-
-## Host tools
-
-The `preview-*` scripts package and operate the server runtime on a single Linux host with the units in
-[deploy/justup-preview](../deploy/justup-preview/README.md):
-
-| Script | Does |
-| --- | --- |
-| `preview-artifact.py` | Builds the immutable backend artifact (server files, pinned Node and Codex) from an exact commit. |
-| `preview-host.py` | Plans, installs, stages, switches and guards the host layout; installs weekly coverage artifacts. |
-| `preview-run.py`, `preview-queue-run.py`, `preview-model-run.py` | Launch the API, runner and model broker with validated `JUSTUP_*` configuration. |
-| `preview-recovery.py` | Deletion-safe SQLite backups, backup status, forward migration and restore preparation ([schema](../docs/schema.md)). |
-| `preview-feed.py` | Receives and imports private feed batches and returns durable receipts. |
-| `preview-verify.py` | Checks a running candidate's identity, readiness and served policy pages. |
-| `preview-failure-drill.py` | Records before/after state for a service crash or safety stop; never injects a failure. |
-
-Their offline tests run in the deployment suite: `PYTHONDONTWRITEBYTECODE=1 python3 scripts/preview-operations.test.py`.
 
 ## Other
 

@@ -1,6 +1,6 @@
 ---
 summary: Generate truthful weekly Hiring Wire editions from immutable comparable-source history using bounded Sol tools.
-read_when: Integrating the weekly source, editorial execution, public API, scheduler or release gate.
+read_when: Integrating the weekly source, editorial execution, public API or scheduler.
 ---
 
 # Hiring Wire

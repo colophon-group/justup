@@ -90,7 +90,7 @@ def changed_paths(base: str, head: str) -> list[str]:
 
 
 def classify(path: str) -> str:
-    if path in {"README.md", "AGENTS.md", ".github/PULL_REQUEST_TEMPLATE.md", "scripts/README.md"} or (path.startswith("deploy/") and path.endswith("/README.md")):
+    if path in {"README.md", "LICENSE", "AGENTS.md", ".github/PULL_REQUEST_TEMPLATE.md", "scripts/README.md"} or (path.startswith("deploy/") and path.endswith("/README.md")):
         return "docs"
     if path.startswith("docs/") and path.endswith(".md"):
         return "docs"
@@ -310,6 +310,7 @@ def selftest() -> None:
     assert select(["mystery/file"], False)[0] == FULL_SUITES
     assert select(["scripts/ci.py"], False)[0] == FULL_SUITES
     assert classify("scripts/README.md") == "docs"
+    assert select(["LICENSE", "README.md"], False)[0] == ()
     assert classify("deploy/frontend/README.md") == "docs"
     assert select(["deploy/frontend/worker.mjs"], False)[0] == ("build", "deployment", "server", "python", "browser")
     assert select(["scripts/frontend-smoke.mjs"], False)[0] == ("build", "deployment", "server", "python", "browser")

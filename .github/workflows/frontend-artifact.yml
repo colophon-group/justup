@@ -1,4 +1,4 @@
-# Build retained frontend bytes without deployment credentials; this is not a release gate.
+# Build retained frontend bytes without deployment credentials.
 name: Frontend artifact
 
 on:

@@ -66,7 +66,7 @@ The parent bounds stdin/stdout/stderr, elapsed time, observed tool starts and co
 
 The artifact must retain `model-runner.mjs`, `model-broker.mjs`, `model-catalogue.json`, and all three `model-schemas/*.json`: intent, company and company-discovery. The superseded domain-proposal schema is removed. Catalogue SHA256 is `0829441e0714986d05563eb5885fa7f22324eff3bf2446cc6be857a227c96402`. Argument construction rejects missing, changed, symlinked or hardlinked bytes. Broker readiness requires the file and ancestors to be root-owned and non-writable, with no group/world writable ancestor; install the asset as 0444. The fixed path comes from the installed module, never a caller/config path.
 
-The catalogue preserves every non-tool field and model instruction from the public shipped Luna record under the [retained Codex license](../deploy/justup-preview/codex-LICENSE). Seven reviewed selectors restrict shell, patch, experimental utilities, deferred search, tool mode, agent version and REPL. The static manager prevents remote refresh/cache/ETag replacement. This is supported client policy based on public metadata, not account-specific metadata or entitlement proof.
+The catalogue preserves every non-tool field and model instruction from the public shipped Luna record under the [retained Codex license](../server/codex-LICENSE). Seven reviewed selectors restrict shell, patch, experimental utilities, deferred search, tool mode, agent version and REPL. The static manager prevents remote refresh/cache/ETag replacement. This is supported client policy based on public metadata, not account-specific metadata or entitlement proof.
 
 `MODEL_PROFILES` exports the versioned exact policy descriptors and hashes. Current hashes are:
 

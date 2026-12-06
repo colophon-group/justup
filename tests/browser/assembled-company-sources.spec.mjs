@@ -4,9 +4,108 @@ import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 import { createTasks } from '../../server/tasks.mjs';
 import { createHiringWireService } from '../../server/hiring-wire.mjs';
 import { createHiringWireEditorial } from '../../server/hiring-wire-editorial.mjs';
-import { digest } from '../../server/hiring-wire-facts.mjs';
-import { verifyPublishedWire } from './release-gate.mjs';
-import { verifyWireStrip } from './release-wire.mjs';
+import { DAY, digest } from '../../server/hiring-wire-facts.mjs';
+import { decodeHiringWire } from '../../web/src/api/decode.ts';
+
+function requireThat(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function verifyPublishedWire(expected, read, clock = Date.now) {
+  const current = (await read('/api/v1/hiring-wire')).json;
+  const { edition, state } = decodeHiringWire(current);
+  requireThat(state === 'published' && edition.period.end === expected.periodEnd
+    && Date.parse(edition.publishedAt) <= Date.parse(edition.period.end) + 2 * DAY
+    && digest(edition) === expected.editionSha256 && digest(current) === digest({ state, edition }),
+  'The current public Hiring Wire edition differs from the reviewed publication.');
+  const retained = (await read(`/api/v1/hiring-wire/editions/${edition.id}`)).json;
+  requireThat(digest(retained) === digest(current), 'The period-addressed Hiring Wire edition differs from the current edition.');
+  const at = clock();
+  requireThat(Date.parse(edition.publishedAt) <= at && at < Date.parse(edition.expiresAt),
+    'The reviewed Hiring Wire edition is no longer current at the end of verification.');
+  return edition;
+}
+
+const englishNumbers = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
+const englishPeriod = new Intl.DateTimeFormat('en', {
+  month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+});
+
+async function scrollWireOnTouch(page, wire, overflow) {
+  const box = await wire.boundingBox();
+  const start = Math.round(box.x + box.width * 0.84), end = Math.round(box.x + box.width * 0.16);
+  const y = Math.round(box.y + box.height / 2);
+  const currentScroll = () => wire.evaluate(node => node.scrollLeft);
+  const maxSwipes = Math.ceil(overflow / ((start - end) / 2)) + 2;
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    for (let swipe = 0; swipe < maxSwipes; swipe++) {
+      const before = await currentScroll();
+      if (overflow - before <= 1) break;
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: start, y }] });
+      try {
+        // Stay within the touch viewport. Between moves, let Chromium process the native gesture.
+        for (const fraction of [0.2, 0.4, 0.6, 0.8, 1]) {
+          const x = Math.round(start + (end - start) * fraction);
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+        }
+      } finally { await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); }
+      await expect.poll(currentScroll).toBeGreaterThan(before);
+    }
+    expect(await currentScroll()).toBeGreaterThanOrEqual(overflow - 1);
+  } finally { await cdp.detach(); }
+}
+
+async function verifyWireStrip(page, origin, edition, { reducedMotion }) {
+  await page.emulateMedia({ reducedMotion: reducedMotion ? 'reduce' : 'no-preference' });
+  const response = await page.goto(`${origin}/`);
+  expect(response.status()).toBe(200);
+  expect(response.headers()['x-robots-tag']).toContain('noindex');
+  const wire = page.getByRole('region', {
+    name: `Company listing activity, week ending ${englishPeriod.format(new Date(edition.period.end))}`, exact: true,
+  });
+  await expect(wire).toBeVisible();
+  // Accessible reads must expose each original story once, regardless of the visual repeats.
+  const links = wire.getByRole('link');
+  await expect(links).toHaveCount(edition.items.length);
+  for (const [index, item] of edition.items.entries()) {
+    const link = links.nth(index);
+    const { current, previous, percentageChange } = item.activity;
+    const currentText = englishNumbers.format(current), previousText = englishNumbers.format(previous);
+    await expect(link).toHaveAttribute('href', `/companies/${encodeURIComponent(item.company.id)}`);
+    await expect(link.locator('.wire-company')).toHaveText(item.company.name);
+    const noun = current === 1 ? 'listing' : 'listings';
+    await expect(link.locator('.wire-headline')).toHaveText(`${currentText} newly observed ${noun}, compared with ${previousText} the previous week`);
+    const comparison = percentageChange === null
+      ? `${previousText} → ${currentText}` : `${percentageChange > 0 ? '+' : ''}${englishNumbers.format(percentageChange)}%`;
+    await expect(link.locator('.wire-change')).toHaveText(comparison);
+  }
+
+  const track = wire.locator('.wire-track');
+  if (reducedMotion) {
+    await expect(track).toHaveCSS('animation-name', 'none');
+    await expect(wire).toHaveCSS('overflow-x', 'auto');
+    await wire.scrollIntoViewIfNeeded();
+    const overflow = await wire.evaluate(node => node.scrollWidth - node.clientWidth);
+    if (overflow > 1) await scrollWireOnTouch(page, wire, overflow);
+    await expect(links.last().locator('.wire-change')).toBeInViewport({ ratio: 0.9 });
+    return;
+  }
+  await expect(track).toHaveCSS('animation-name', 'wire-ride');
+  await expect(track).toHaveCSS('animation-play-state', 'running');
+  await page.locator('.brand').focus();
+  for (const link of await links.all()) {
+    await page.keyboard.press('Tab');
+    await expect(link).toBeFocused();
+  }
+  await expect(track).toHaveCSS('animation-name', 'none');
+  const last = edition.items.at(-1).company;
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(`${origin}/companies/${encodeURIComponent(last.id)}`);
+  await expect(page.getByRole('heading', { name: last.name, level: 1, exact: true })).toBeVisible();
+}
+
 test.use({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 1100 } });
 const periodEnd = new Date();
 periodEnd.setUTCHours(0, 0, 0, 0);
@@ -18,7 +117,7 @@ test.beforeEach(async () => { runtime = await startVisitorRuntime({ now: () => v
 test.afterEach(async () => { await runtime?.close(); });
 async function publishSources({ completeCompany = false } = {}) {
   const end = periodEnd;
-  const iso = value => new Date(value).toISOString(), DAY = 86400000, period = end.toISOString();
+  const iso = value => new Date(value).toISOString(), period = end.toISOString();
   const trackedSince = iso(+end - 21 * DAY), start = iso(+end - 14 * DAY), now = () => publicationTime;
   const snapshot = { schemaVersion: 2, sourceVersion: 'jobseek-coverage-v2', snapshotId: 'assembled-approved-links', asOf: period, generatedAt: iso(+end + 3600000),
     companies: [

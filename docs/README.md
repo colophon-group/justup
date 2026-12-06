@@ -7,8 +7,8 @@ read_when: You want the guide that owns a topic.
 
 Start with the [product](product.md) and the [architecture](architecture.md). Directory READMEs describe the
 code in their directory: [web](../web/README.md), [server](../server/README.md),
-[scripts](../scripts/README.md), [browser test runtime](../tests/assembled/README.md),
-[frontend boundary](../deploy/frontend/README.md) and [host files](../deploy/justup-preview/README.md).
+[scripts](../scripts/README.md), [browser test runtime](../tests/assembled/README.md) and
+[frontend boundary](../deploy/frontend/README.md).
 
 ## Overview
 
@@ -37,7 +37,7 @@ code in their directory: [web](../web/README.md), [server](../server/README.md),
 | [Source coverage](source-coverage.md) | Approved career-page links from coverage snapshots. |
 | [Company reports](company-hiring-reports.md) | Public company hiring reports and samples. |
 | [Product records](product-records.md) | Private journey metadata and reviewed evaluation cases. |
-| [Schema](schema.md) | Database epoch, migration and forward recovery. |
+| [Schema](schema.md) | Database epoch and restore preparation. |
 | [Hiring Wire](hiring-wire.md) | Weekly company news editions. |
 | [Hiring Wire integration](hiring-wire-integration.md) | Wire through the API and shared runner. |
 | [Hiring Wire runtime](hiring-wire-runtime.md) | Model transport for weekly news. |

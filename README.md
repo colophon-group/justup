@@ -65,4 +65,6 @@ A single server file runs with `node --test server/auth.test.mjs`.
 
 ## Licence
 
-The code is MIT-licensed; see [LICENSE](LICENSE).
+The code is MIT-licensed; see [LICENSE](LICENSE). Third-party components keep their own licences: npm
+dependencies carry theirs, and `server/model-catalogue.json` contains material from OpenAI Codex under the
+[Apache License 2.0](server/codex-LICENSE).
