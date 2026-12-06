@@ -5,7 +5,7 @@ import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
 import type { CompanyRequestPrefill, Session } from "../api/types.ts";
-import { AccountControls } from "../features/account/AccountControls.tsx";
+import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
@@ -15,7 +15,7 @@ import { useRoute, pageHref, navigate } from "./useRoute.ts";
 import { applyPublicMetadata, publicMetadata, type PublicDocumentState } from '../public/metadata.ts';
 import type { PublicBootstrap } from "../public/bootstrap.ts";
 import wordmarkUrl from "./justup-wordmark.svg?inline";
-import { coverageDescription } from "../shared/coverage.ts";
+import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { sessionOwner } from '../api/sessionOwner.ts';
@@ -71,7 +71,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const publicPage = initialPublicPage?.route.locale === route.locale && initialPublicPage.route.page === route.page && (route.page !== "company" || (initialPublicPage.route.page === "company" && initialPublicPage.route.id === route.id)) ? initialPublicPage : undefined;
   const [companyDocument, setCompanyDocument] = useState<{ id: string; state: PublicDocumentState } | null>(null);
   const companyDocumentChanged = useCallback((id: string, state: PublicDocumentState) => setCompanyDocument({ id, state }), []);
-  const [editionDate] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
+  const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
   const topLink = useRef<HTMLAnchorElement>(null),
     mainRef = useRef<HTMLElement>(null);
   const focusMain = useCallback(() => mainRef.current?.focus({ preventScroll: true }), []);
@@ -264,7 +264,6 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     previousLocale.current = { locale, explicitRequestLocale };
     void refreshSession();
   }, [locale, explicitRequestLocale, refreshSession]);
-  const coverage = session?.coverage ?? publicPage?.coverage;
   return (
     <DialogSuspension.Provider value={quarantined}>
       <a
@@ -285,17 +284,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             >{t("Positions")}</a>
             <a
               href={pageHref("companies", locale)}
-              aria-current={route.page === "companies" ? "page" : undefined}
+              aria-current={route.page === "companies" ? "page" : route.page === "company" ? "true" : undefined}
             >{t("Companies")}</a>
           </nav>
-          <span id="edition-date">
-            {new Date(editionDate).toLocaleDateString(locale, {
-              weekday: "short",
-              day: "numeric",
-              month: "long",
-              timeZone: "UTC",
-            })}
-          </span>
+          <time id="edition-date" dateTime={editionDay(editionTime)}>{editionDate(editionTime, locale)}</time>
           {session?.user ? null : (
             <button
               className="header-sign-in"
@@ -303,27 +295,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               onClick={() => openSignIn()}
             >{t("Sign in")}</button>
           )}
-          <button
-            className="account"
-            id="account-open"
-            aria-label={t("Settings")}
-            aria-haspopup="dialog"
-            onClick={() => setDialog("settings")}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              aria-hidden="true"
-            >
-              <circle cx="12" cy="12" r="3" />
-              <path d="m9 3-.8 2.5-2.4 1L3.5 6 2 8.6l1.7 1.9v3L2 15.4 3.5 18l2.3-.5 2.4 1L9 21h6l.8-2.5 2.4-1 2.3.5 1.5-2.6-1.7-1.9v-3L22 8.6 20.5 6l-2.3.5-2.4-1L15 3Z" />
-            </svg>
-            <span>{t("Settings")}</span>
-          </button>
+          <AccountButton session={session} onOpen={() => setDialog("settings")} />
         </header>
         <div className="masthead">
           <a className="brand" href={pageHref("jobs", locale)} aria-label={t("Justup home")}>
@@ -410,9 +382,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             prefill={companyPrefill}
             onPrefillConsumed={consumePrefill}
           /> : null}
-          {publicPage?.outcome === "unavailable" ? <section className="page"><h1>{t('Coverage temporarily unavailable')}</h1><p>{t('The company directory could not be verified. Please try again shortly.')}</p><a className="button outline" href={pageHref(route.page === "company" ? "company" : "companies", locale, route.page === "company" ? route.id : undefined)}>{t('Try again')}</a><a href={pageHref("jobs", locale)}>{t("← Back to search")}</a></section> : null}
+          {publicPage?.outcome === "unavailable" ? <section className="page empty-state"><h1>{t('Coverage temporarily unavailable')}</h1><p>{t('The company directory could not be verified. Please try again shortly.')}</p><a className="button outline" href={pageHref(route.page === "company" ? "company" : "companies", locale, route.page === "company" ? route.id : undefined)}>{t('Try again')}</a><a href={pageHref("jobs", locale)}>{t("← Back to search")}</a></section> : null}
           {route.page === "invalid" || publicPage?.outcome === "not-found" ? (
-            <section>
+            <section className="page empty-state">
               <h1>{t("Page not found.")}</h1>
               <a className="button dark" href={pageHref("jobs", locale)}>{t("Back to search ↗")}</a>
             </section>
@@ -420,12 +392,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
           </div>
         </main>
         <footer className="policy-footer">
-          {coverage ? <p id="coverage-disclosure">
-            {coverageDescription(coverage, locale)}
-          </p> : null}
           <nav aria-label={t("Legal")}>
             <a href={policyDocument(locale, "privacy")}>{t("Privacy")}</a>
-            <a href={policyDocument(locale, "usage")}>{t("Usage")}</a>
+            <a href={policyDocument(locale, "usage")}>{t("Terms")}</a>
           </nav>
         </footer>
       </div>

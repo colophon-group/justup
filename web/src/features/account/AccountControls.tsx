@@ -7,6 +7,24 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { type ApiClient, ApiError, errorText, isAbortError } from '../../api/client';
 import type { RegistrationAcceptance, Session } from '../../api/types';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog';
+import { accountInitials, accountPlan, type AccountPlan } from '../../app/topbar.ts';
+import type { MessageKey } from '../../i18n/messages.ts';
+
+const planBadge = { plus: 'PLUS', trial: 'TRIAL', free: 'FREE' } as const satisfies Record<AccountPlan, MessageKey>;
+
+/** The top bar's settings button: the word "Settings" for visitors, initials and plan badge when signed in. */
+export function AccountButton({ session, onOpen }: { session: Session | null; onOpen: () => void }) {
+  const { t, locale } = useInterfaceLocale();
+  return <button className="account" id="account-open" aria-label={t("Settings")} aria-haspopup="dialog" onClick={onOpen}>
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="m9 3-.8 2.5-2.4 1L3.5 6 2 8.6l1.7 1.9v3L2 15.4 3.5 18l2.3-.5 2.4 1L9 21h6l.8-2.5 2.4-1 2.3.5 1.5-2.6-1.7-1.9v-3L22 8.6 20.5 6l-2.3.5-2.4-1L15 3Z" />
+    </svg>
+    {session?.user
+      ? <><span className="account-initials">{accountInitials(session.user.username, locale)}</span><span className="account-plan">{t(planBadge[accountPlan(session.access)])}</span></>
+      : <span className="account-label">{t("Settings")}</span>}
+  </button>;
+}
 
 export type AccountDialog = 'settings' | 'sign-in' | 'delete-account' | null;
 export interface AccountControlsProps {

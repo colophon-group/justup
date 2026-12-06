@@ -16,21 +16,72 @@ test('account access and billing disclosures follow the session rather than a pr
   await expect(page.locator('#settings-dialog')).toHaveCSS('background-color', 'rgb(249, 231, 212)');
 });
 
-test('unknown source kinds remain transparent without being relabelled as an imported snapshot', async ({ page }) => {
+test('the footer carries the legal links and no coverage disclosure', async ({ page }) => {
   await mockApi(page, { 'GET /session': session({ coverage: { kind: 'catalogue', verifiedAt: null, stale: false, description: 'Coverage is limited to the listed career pages.' } }) });
-  await page.goto('/');
-  await expect(page.locator('#coverage-disclosure')).not.toContainText('verification time not reported');
-  await expect(page.locator('#coverage-disclosure')).toContainText('Coverage is limited to the listed career pages.');
-  await expect(page.locator('#coverage-disclosure')).not.toContainText('Imported snapshot');
-});
-
-test('missing coverage metadata is omitted while legal links stay available', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ coverage: undefined }) });
   await page.goto('/');
   await expect(page.locator('#account-open')).toBeVisible();
   await expect(page.locator('#coverage-disclosure')).toHaveCount(0);
+  await expect(page.locator('.policy-footer')).not.toContainText('Coverage is limited');
+  await expect(page.locator('.policy-footer a')).toHaveText(['Privacy', 'Terms']);
   await expect(page.locator('.policy-footer a[href="/privacy.html"]')).toBeVisible();
   await expect(page.locator('.policy-footer a[href="/usage.html"]')).toBeVisible();
+});
+
+const editionDay = new Date('2026-12-06T10:00:00Z');
+const topbarOrder = page => page.locator('.topbar > *').evaluateAll(nodes => nodes.filter(node => getComputedStyle(node).display !== 'none').map(node => node.id || node.tagName.toLowerCase()));
+
+test('a visitor top bar reads nav, edition date, ink Sign in, then Settings', async ({ page }) => {
+  await page.clock.setFixedTime(editionDay);
+  await mockApi(page, { 'GET /session': session({ user: null }) });
+  await page.goto('/');
+  await expect(page.locator('#edition-date')).toHaveText('SUNDAY, DECEMBER 6, 2026');
+  await expect(page.locator('#edition-date')).toHaveAttribute('datetime', '2026-12-06');
+  expect(await topbarOrder(page)).toEqual(['nav', 'edition-date', 'header-sign-in', 'account-open']);
+  await expect(page.locator('#header-sign-in')).toHaveCSS('background-color', 'rgb(17, 16, 14)');
+  await expect(page.locator('#header-sign-in')).toHaveCSS('color', 'rgb(249, 231, 212)');
+  await expect(page.locator('#account-open')).toHaveText('Settings');
+  await expect(page.locator('#account-open .account-plan')).toHaveCount(0);
+});
+
+for (const [kind, fullAccess, badge, german] of [['paid', true, 'PLUS', 'PLUS'], ['cancelled', true, 'PLUS', 'PLUS'], ['free', true, 'TRIAL', 'PROBEWOCHE'], ['expired', false, 'FREE', 'KOSTENLOS']]) {
+  test(`a signed-in ${kind} account shows initials and the ${badge} badge`, async ({ page }) => {
+    await mockApi(page, { 'GET /session': session({ access: { kind, fullAccess, billingEnabled: false, until: null } }) });
+    await page.goto('/');
+    await expect(page.locator('#header-sign-in')).toHaveCount(0);
+    await expect(page.locator('#account-open .account-initials')).toHaveText('TE');
+    await expect(page.locator('#account-open .account-plan')).toHaveText(badge);
+    await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
+    await page.goto('/de/');
+    await expect(page.locator('#account-open .account-plan')).toHaveText(german);
+    await expect(page.getByRole('button', { name: 'Einstellungen', exact: true })).toBeVisible();
+  });
+}
+
+test('the top bar follows the interface locale for the date and controls', async ({ page }) => {
+  await page.clock.setFixedTime(editionDay);
+  await mockApi(page, { 'GET /session': session({ user: null }) });
+  await page.goto('/de/');
+  await expect(page.locator('#edition-date')).toHaveText('SONNTAG, 6. DEZEMBER 2026');
+  await expect(page.locator('#header-sign-in')).toHaveText('Anmelden');
+  await expect(page.locator('#account-open')).toHaveText('Einstellungen');
+  await expect(page.locator('.policy-footer a')).toHaveText(['Datenschutz', 'Nutzungsbedingungen']);
+});
+
+test('at 390px the top bar drops the date and keeps the gear, Sign in and initials only', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockApi(page, { 'GET /session': session({ user: null }) });
+  await page.goto('/');
+  await expect(page.locator('#header-sign-in')).toBeVisible();
+  expect(await topbarOrder(page)).toEqual(['nav', 'header-sign-in', 'account-open']);
+  await expect(page.locator('#account-open .account-label')).toBeHidden();
+  await expect(page.locator('#account-open svg')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
+  await mockApi(page, { 'GET /session': session({ access: { kind: 'paid', fullAccess: true, billingEnabled: false, until: null } }) });
+  await page.reload();
+  await expect(page.locator('#account-open .account-initials')).toBeVisible();
+  await expect(page.locator('#account-open .account-plan')).toBeHidden();
+  const width = await page.evaluate(() => document.documentElement.scrollWidth);
+  expect(width).toBeLessThanOrEqual(390);
 });
 
 const postingOriginAt = Date.parse('2026-11-01T12:00:00Z');

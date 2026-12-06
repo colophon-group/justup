@@ -10,7 +10,7 @@ export const de = {
   "status.title": "Gültige Hinweise",
   "status.body": "Dieses Dokument gilt für Justup, wenn Ihnen eine Funktion angeboten wird. Eine hier beschriebene Funktion kann in einer Version oder an einem Ort nicht verfügbar sein; ihre Beschreibung bedeutet nicht, dass sie aktiv ist. Wesentliche Änderungen werden vor ihrem Inkrafttreten veröffentlicht.",
   "status.version": "Version",
-  "footer.privacy": "Datenschutzhinweise lesen", "footer.usage": "Nutzungshinweise lesen",
+  "footer.privacy": "Datenschutzhinweise lesen", "footer.usage": "Nutzungsbedingungen lesen",
   "privacy.operator.heading": "Wer betreibt Justup?",
   "privacy.operator.intro": "Justup wird von {{operator}}, {{address}}, betrieben. Für Datenschutzfragen oder Anfragen zu Ihren Daten schreiben Sie an {{email}}.",
   "privacy.operator.mail": "Wenn Sie uns eine E-Mail senden, erhalten wir Ihre Adresse, Nachricht und darin enthaltene Angaben, um zu antworten. Cloudflare leitet E-Mails für diese Domain weiter; auch der Anbieter des Zielpostfachs kann sie verarbeiten.",

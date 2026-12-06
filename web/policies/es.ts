@@ -10,7 +10,7 @@ export const es = {
   "status.title": "Aviso vigente",
   "status.body": "Este documento se aplica a Justup cuando se te ofrece una función. Una función descrita aquí puede no estar disponible en una versión o lugar determinados; su descripción no significa que esté activa. Publicaremos los cambios importantes antes de que entren en vigor.",
   "status.version": "Versión", "status.date": "En vigor desde el 1 de noviembre de 2026.",
-  "footer.privacy": "Leer la información de privacidad", "footer.usage": "Leer la información de uso",
+  "footer.privacy": "Leer la información de privacidad", "footer.usage": "Leer las condiciones de uso",
   "privacy.operator.heading": "¿Quién gestiona Justup?",
   "privacy.operator.intro": "Justup está gestionado personalmente por {{operator}}, {{address}}. Para consultas sobre privacidad o solicitudes relativas a tus datos, escribe a {{email}}.",
   "privacy.operator.mail": "Si nos escribes, recibimos tu dirección, mensaje y los datos que incluyas para responder. Cloudflare encamina el correo de este dominio; el proveedor del buzón de destino también puede tratarlo.",

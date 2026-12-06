@@ -55,7 +55,7 @@ export const en = {
   "status.title": "Effective notice",
   "status.body": "This document applies to Justup when a feature is offered to you. A feature described here may be unavailable in a particular release or location; its description does not mean it is active. Material changes will be published before they take effect.",
   "status.version": "Version", "status.date": "Effective 1 November 2026.",
-  "footer.privacy": "Read the privacy information", "footer.usage": "Read the usage information",
+  "footer.privacy": "Read the privacy information", "footer.usage": "Read the terms",
   "privacy.operator.heading": "Who runs Justup?",
   "privacy.operator.intro": "Justup is operated by {{operator}}, {{address}}. For privacy questions or requests about your data, email {{email}}.",
   "privacy.operator.mail": "If you email us, we receive your address, message and any information you include so we can answer. Cloudflare routes mail for this domain; the destination mailbox provider may also process it.",
