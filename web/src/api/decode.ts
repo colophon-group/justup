@@ -175,13 +175,7 @@ export function decodeHiringWire(value: unknown): HiringWire {
 }
 export function decodeCoverage(value: unknown): Coverage {
   const o = record(value, "coverage");
-  let postingOrigin: Pick<Coverage, "postingOrigin" | "postingOriginExpiresAt"> = {};
-  if (o.postingOrigin === "direct_only") {
-    try { postingOrigin = { postingOrigin: o.postingOrigin, postingOriginExpiresAt: date(o.postingOriginExpiresAt) }; }
-    catch { /* The claim needs a usable expiry. */ }
-  }
   return {
-    ...postingOrigin,
     ...optionalText(o, "state"),
     ...optionalText(o, "kind"),
     ...optionalText(o, "description"),

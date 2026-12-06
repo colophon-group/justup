@@ -23,19 +23,19 @@ Each run is one process:
    `first_seen_at` from 14 days before the run start through the run start. The upper bound is fixed at the start,
    so postings that arrive during the run do not shift later pages. The run stops at the first page with fewer
    than 250 hits (malformed hits count) and fails with `sweep_too_large` if the source reports more than 200,000
-   postings, or with `sweep_incomplete` if it received fewer hits than the reported total by more than 5% (at
+   postings (the run still records the reported count), or with `sweep_incomplete` if it received fewer hits than the reported total by more than 5% (at
    least 25).
 3. **Lookups.** Open jobs in the store (active, unreserved, inside the window) that the sweep did not return are
    looked up by ID, 100 per request, without the active filter. An inactive result records a closure at the time
    it was observed. A reserved result records a reservation. A result that is still open and eligible counts as
    seen: a posting that closed during the sweep can shift a page, and this catches what the shift skipped. A
    posting the source no longer returns at all is not closed; it simply loses visibility (see below).
-4. **Companies.** Every swept company is read from the `company` collection (`id,slug,website`, 250 IDs per
-   request). A failed lookup fails the run. An ID the index returns more than once counts as unknown.
-5. **Origin.** The [posting-origin rule](#posting-origin) runs on every swept posting; only admitted postings are
-   described and committed. For companies without a recorded official host, the company's website is then
-   recorded if it is HTTPS on a public hostname that is not an applicant-tracking-system domain.
-6. **Descriptions.** Only postings without a stored description are fetched, from `JUSTUP_INGEST_ASSET_ORIGIN`
+4. **Companies.** Every swept company is read from the `company` collection (`id,website`, 250 IDs per
+   request). A failed lookup fails the run. An ID the index returns more than once counts as unknown. For
+   companies without a recorded official host, the company's website is recorded if it is HTTPS on a public
+   hostname that is not an applicant-tracking-system domain. Every swept posting is kept whatever its company
+   or host ([Sources](#sources)).
+5. **Descriptions.** Only postings without a stored description are fetched, from `JUSTUP_INGEST_ASSET_ORIGIN`
    (default `https://jobseek-assets.colophon-group.org`) at `/job/{id}/{locale}/latest.html`, using the first
    valid posting locale or `en`. Four requests run at a time. A run makes at most 10,000 description requests
    (`JUSTUP_INGEST_MAX_BODY_REQUESTS`) and stops once it has stored 64 MiB of description text
@@ -44,7 +44,7 @@ Each run is one process:
    is retried by the next run, a missing one (404 or 410) after a day; an oversized, non-UTF-8 or malformed one is
    final. A posting without a description is still listed but cannot be used for model matching. A stored
    description is not fetched again: the search document carries no description version or update time.
-7. **Commit.** Everything is written in one SQLite transaction (`store.importSnapshot`). Either the whole run is
+6. **Commit.** Everything is written in one SQLite transaction (`store.importSnapshot`). Either the whole run is
    committed or nothing is.
 
 Every request has a 20-second timeout and no redirects. A JSON response is limited to 8 MiB and a description to
@@ -86,7 +86,7 @@ first run on an empty store describes up to 10,000 postings; later hourly runs d
 The run prints one JSON line. On success:
 
 ```json
-{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"failed":3,"rejected":{"unknown_company":4,"repost":17,"intermediary":52,"unclassified":0},"deferred":0,"durationMs":61234,
+{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"failed":3,"deferred":0,"durationMs":61234,
  "hosts":{"key":{"requests":1,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":null},
           "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":97500,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}},
           "asset":{"requests":312,"rateLimited":0,"retries":1,"pausedMs":38875,"advertised":null}}}
@@ -96,38 +96,21 @@ The run prints one JSON line. On success:
 
 `found` is the source's count for the window, `seen` the postings stored as listed, `new` those not stored before,
 `updated` those whose listing fields changed or that reopened, `closed` the closures and reservations recorded,
-`failed` the descriptions that could not be read plus records withheld as invalid, `rejected` the postings the
-origin rule did not admit, per reason, and `deferred` the descriptions
+`failed` the descriptions that could not be read plus records withheld as invalid, and `deferred` the descriptions
 left for a later run. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).
-On failure the line is `{"event":"ingest","status":"failed","error":"<class>","durationMs":…,"hosts":{…}}`, the process
-exits with status 1, and the failure is recorded in `justup_ingest_runs`. Error classes include `key_unavailable`,
+On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"durationMs":…,"hosts":{…}}`,
+the process exits with status 1, and the failure is recorded in `justup_ingest_runs`. `found` is the source's count
+for the window once the first page has reported it, and `null` before that; the run row stores it too. Error classes include `key_unavailable`,
 `key_host_mismatch`, `source_unreachable`, `source_rate_limited`, `source_unavailable`, `search_unavailable`,
 `search_invalid`, `sweep_too_large`, `sweep_incomplete`, `timeout`, `stale_import` and `internal_error`.
 
 `GET /api/v1/health` reports the last run and the last successful run under `ingest`.
 
-## Posting origin
+## Sources
 
-Only the employer's own postings are admitted. `admitOrigin` in `server/posting-origin.mjs` rejects a swept
-posting, with the first matching reason:
-
-- `unknown_company`: the company index has no single row for the posting's company, or its slug differs from
-  the posting's.
-- `unclassified`: the posting's `source_url` has no parseable host.
-- `repost`: the `source_url` host, or a parent domain of it, is on `server/origin/repost-hosts.txt` (job
-  boards and marketplaces that republish other employers' postings).
-- `intermediary`: the `source_url` host is on `server/origin/intermediary-hosts.txt` (agency and contractor
-  portals), or the company slug is on `server/origin/intermediary-companies.txt` (reviewed recruitment and
-  staffing agencies).
-
-The lists are plain text, one entry per line, `#` starting a comment. The rule version is `origin-` plus the
-first 12 hex digits of a SHA-256 over the three lists, so it changes with every list edit. A successful run
-records the version and the per-reason counts in `justup_ingest_runs`. Coverage claims `postingOrigin:
-"direct_only"` only when the last successful run used the current version, and the claim expires with the run
-(`postingOriginExpiresAt`: the earlier of the run's `verifiedAt` plus the sweep limit and its newest source
-observation plus the source limit, when results pause). `unknown_company` and `unclassified` rejections count as
-missing postings, so coverage shows `limited_coverage`.
+The crawler's registry decides which boards are sources. Justup does not check where a posting comes from. Every posting the sweep returns is admitted when it is active,
+has content, is not `tdm_reserved` and was first seen inside the window.
 
 ## Source fields
 
@@ -164,8 +147,7 @@ Results are shown only while both hold:
 
 Otherwise the feed and searches pause with coverage `stale:true` and state `import_unavailable`. Coverage
 `verifiedAt` is the end of the last successful run. Fresh coverage has state `limited_coverage` when the run
-stored, or rejected as `repost` or `intermediary`, fewer postings than the source found, and claims
-`postingOrigin:"direct_only"` when the run applied the current [origin rule](#posting-origin) ([API](api.md)).
+stored fewer postings than the source found, or did not record the source count ([API](api.md)).
 
 A job is eligible while it is active, unreserved, first observed within 14 days, and returned by the last
 successful run. A job missing from that run loses visibility without a closure date; it returns when a later run

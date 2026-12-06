@@ -12,8 +12,10 @@ German, French, Italian and Spanish.
 ## Rules every result follows
 
 - **Direct sources.** Every result links to the original posting on the careers page or applicant tracking
-  system that the job data source crawls for that company. Postings from job boards, reposting sites,
-  recruitment agencies and contractor portals are left out ([posting origin](job-data.md#posting-origin)).
+  system that the job data source crawls for that company. The crawler's registry decides which boards are
+  sources. Justup admits every posting the crawler provides that is active, has content, is not
+  `tdm_reserved` and is inside the window, and does not check where a posting comes from
+  ([sources](job-data.md#sources)).
 - **Fourteen days.** Publication time is when the job data source first observed the posting. A posting is
   eligible for 14 days from then, while the hourly ingest still finds it open. Re-crawls, edits and URL changes
   do not reset the clock. If the ingest has not succeeded for 3 hours, or the source has not changed for 12

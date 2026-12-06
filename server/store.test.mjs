@@ -87,7 +87,11 @@ test('an older sweep is refused and a failed run is recorded without touching jo
   s.recordFailedRun({ startedAt: AT + 6000, finishedAt: AT + 7000, error: 'search_unavailable' });
   assert.equal(s.latestRun().status, 'failed'); assert.equal(s.latestRun().error, 'search_unavailable');
   assert.equal(s.latestSweep().finished_at, AT + 5000);
+  assert.equal(s.latestRun().found, null);
+  s.recordFailedRun({ startedAt: AT + 8000, finishedAt: AT + 9000, error: 'sweep_too_large', found: 250_000 });
+  assert.deepEqual([s.latestRun().error, s.latestRun().found], ['sweep_too_large', 250_000]);
   assert.throws(() => s.recordFailedRun({ startedAt: AT, finishedAt: AT, error: 'Contains source text' }), { code: 'invalid_input' });
+  for (const found of [-1, 1.5, '7']) assert.throws(() => s.recordFailedRun({ startedAt: AT, finishedAt: AT, error: 'timeout', found }), { code: 'invalid_input' });
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 1);
 });
 test('inactive and reserved observations suppress independently and count as closed', (t) => {

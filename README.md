@@ -9,8 +9,8 @@ What it does for a job seeker:
 - **One search bar per tab.** Write "Senior backend roles in Zurich, or remote from Switzerland. Go
   preferred." and edit the text to refine it. A model interprets the text; the text stays yours.
 - **Fresh and direct.** Postings come from crawled company career pages, are refreshed every hour and
-  disappear after 14 days. Age is measured from when the posting was first seen. Agency listings and reposts
-  are left out.
+  disappear after 14 days. Age is measured from when the posting was first seen. The crawler's registry
+  decides which boards are sources; Justup does not check where a posting comes from.
 - **Newest first, always.** No sponsored listings and no relevance reordering.
 - **Visible coverage.** Browse the companies Justup covers, see their career pages, and request a company
   that is missing.

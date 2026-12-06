@@ -2,7 +2,6 @@
 // Search implementations must use eligibleJobs, then project with publicJob.
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DAY_MS, problem } from './store.mjs';
-import { ORIGIN_POLICY_VERSION } from './posting-origin.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId } from './company-identities.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
 
@@ -26,18 +25,8 @@ export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs 
     || run.newest_source_at == null || at - run.newest_source_at >= sourceTtlMs;
   const coverage = { kind: 'imported_snapshot', verifiedAt: verifiedAt == null ? null : new Date(verifiedAt).toISOString(), stale };
   if (stale) return { ...coverage, state: 'import_unavailable', description: 'Imported listings need verification.' };
-  // Every listing shown passed origin admission at this sweep, under the
-  // current lists. The claim holds until either staleness limit pauses results.
-  if (run.origin_policy === ORIGIN_POLICY_VERSION) {
-    coverage.postingOrigin = 'direct_only';
-    coverage.postingOriginExpiresAt = new Date(Math.min(verifiedAt + sweepTtlMs, run.newest_source_at + sourceTtlMs)).toISOString();
-  }
-  // Coverage is complete when every source posting in the window is shown or
-  // was excluded as a repost or an intermediary's. A posting lost any other
-  // way, an unknown company's included, limits it.
-  const rejected = JSON.parse(run.origin_rejected_json ?? '{}');
-  const excluded = (rejected.repost ?? 0) + (rejected.intermediary ?? 0);
-  return run.found != null && run.seen + excluded >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
+  // Coverage is complete when the sweep shows every posting the source found in the window.
+  return run.found != null && run.seen >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
 }
 export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS, cursorTtlMs = 10 * 60_000 }) {
   const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
