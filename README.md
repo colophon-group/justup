@@ -22,21 +22,46 @@ Justup is in development and has not been released.
 
 ## Run it locally
 
-You need Node.js 24 (CI uses 24.22.2) and Python 3.
+You need Node.js 24 (CI uses 24.22.2) and Git. From a fresh clone:
 
 ```sh
 npm ci
-npm run dev
+npm run seed:local
+npm run local
 ```
 
-The interface runs at `http://127.0.0.1:5173`. On its own it shows "service unavailable" states, because
-the API is served from the same origin in a deployment. To start the API by itself:
+Open `http://127.0.0.1:5173`. `npm run local` starts the API on `127.0.0.1:8787`, the queue runner and the
+Vite dev server, which forwards `/api/v1` to the API. Ctrl-C stops all three.
 
-```sh
-JUSTUP_DB_PATH=/tmp/justup.sqlite JUSTUP_ORIGIN=http://localhost:5173 JUSTUP_ALLOW_LOCAL_HTTP=true \
-  node server/main.mjs
-curl http://127.0.0.1:8787/api/v1/health
-```
+`npm run seed:local` replaces the local store in `.justup/local/` (ignored by Git) and prints the accounts.
+Run it again to start over; stop `npm run local` first. The store holds invented data only:
+
+- 600 postings first seen over the last 14 days, in nine countries, with salaries in CHF, EUR, GBP, SEK
+  and USD. Posting links point to `example.test` hosts.
+- 36 companies: 30 imported, 6 requested by the `plus` account, with setup pending, in progress, blocked
+  and monitoring.
+- One published Hiring Wire edition with two weeks of history per imported company, which the company
+  reports chart. Career-page links point to `example.com` hosts.
+
+| Account | Password | Access |
+| --- | --- | --- |
+| (not signed in) | | Visitor: postings older than 48 hours. |
+| `new-reader` | `local-password` | Signed up, not verified. |
+| `free-week` | `local-password` | Free week active; one saved search. |
+| `plus` | `local-password` | Paid access active; one saved search and six company requests. |
+
+What is fake in a local run:
+
+- **Model.** A fixed interpreter answers searches. It recognises a role (engineer, designer, data,
+  product, nurse, accountant, sales, marketing, support, logistics), countries and their main cities,
+  and "remote"; any other text searches for engineers. A requested company resolves to the typed name.
+  The AI filter is off.
+- **Email.** Verification mail is printed in the `npm run local` output instead of being sent.
+- **Payments.** Billing is off; the `plus` account's paid month is recorded directly in the access ledger.
+- **Notices.** The Privacy and Usage notices are treated as reviewed so that sign-in works.
+
+No key is read in local mode. The seeded postings pause one day after seeding and the Hiring Wire edition
+expires on the Monday after its week; run `npm run seed:local` again to refresh both.
 
 The assembled browser suite runs the built interface, the real API and SQLite together on your machine; see
 [tests/assembled](tests/assembled/README.md).

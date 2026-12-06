@@ -8,6 +8,7 @@ import { join, resolve, extname, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createPublicHandler } from '../../web/worker-dist/worker.mjs';
+import { localInterpretation } from '../../server/local-providers.mjs';
 export async function startVisitorRuntime({ now = Date.now, interpretIntent, classify, knownCompanyRequests = false } = {}) {
   const ingressSecret = 'A'.repeat(43);
   const dir = mkdtempSync(join(tmpdir(), 'justup-assembled-visitor-')), ref = process.env.JUSTUP_ASSEMBLED_API_REF;
@@ -88,14 +89,13 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   const reading = app.services.find(service => typeof service.preferences === 'function');
   if (!records?.runTask || !identity?.principal || !reading?.preferences)
     throw new Error('API source must include the reviewed visitor, reading-preferences and product-record composition before current-source assembly can pass.');
-  const filters = ['companyInclude', 'companyExclude', 'titleAny', 'bodyAll', 'bodyNone', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
   const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
   const matching = createMatchingService({ db, feed: app.feed, tasks: app.tasks, now, ...ownership, readingPreferences: reading, records,
     provider: { classifierVersion, available: () => matchingAvailable, classify: input => invokeModel(classify, input) } });
   const worker = createIntentService({ db, feed: app.feed, tasks: app.tasks, now, ...ownership, matching, readingPreferences: reading, records,
     model: { interpretIntent: async input => { modelCalls++; modelInputs.push(input); records.onModelMetric({ kind: 'search_intent', model: 'gpt-6-luna', usage: { inputTokens: 10, outputTokens: 3 } });
       if (interpretIntent) return invokeModel(interpretIntent, input);
-      return { title: 'Engineering', configuration: { schemaVersion: 1, filters: { ...Object.fromEntries(filters.map(key => [key, null])), titleAny: ['engineer'] }, residualAi: null }, requirements: [{ id: 'role', text: 'Engineer', handling: 'primary', reason: 'Synthetic title evidence.', bindings: [{ field: 'titleAny', values: ['engineer'] }], companyReference: null }] };
+      return localInterpretation(input);
     } },
   });
   queue = setInterval(() => {

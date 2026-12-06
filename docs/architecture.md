@@ -57,6 +57,11 @@ flowchart LR
 | Model broker (`server/model-broker.mjs`) | Separate user with no database access. Runs the pinned Codex CLI for search interpretation and company lookup, under fixed tool and output budgets ([models](models.md)). Only the runner can reach its socket. |
 | Worker (`deploy/frontend/worker.mjs`) | Serves static assets, server-renders public pages per language and forwards API requests with an ingress secret and the client address. |
 
+The local run (`npm run local`, [README](../README.md#run-it-locally)) composes the same API and runner in
+one process from `server/local-runtime.mjs`, with the deterministic model and console mail of
+`server/local-providers.mjs` in place of the broker and Resend, and a Vite dev server in place of the Worker.
+`server/local-seed.mjs` fills its store with synthetic data through the import, Wire publication and HTTP API.
+
 All optional providers (JEV, Resend, Stripe) are off unless configured, and model features are off unless
 `JUSTUP_SERVICES_ENABLED=true` and the broker reports a current attestation. A missing dependency shows as an
 unavailable capability in `/session`, never as an empty result.
