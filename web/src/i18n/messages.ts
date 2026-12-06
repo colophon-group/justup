@@ -2021,11 +2021,11 @@ export const messages = {
     "Nessuna agenzia di reclutamento. Nessun annuncio ripubblicato.",
     "Sin agencias de contratación. Sin anuncios republicados."
   ],
-  "This verified edition lists jobs directly from employers. Open the original posting to read more and apply.": [
-    "Diese geprüfte Ausgabe zeigt Stellen direkt von Arbeitgebern. Öffne das Originalinserat, um mehr zu erfahren und dich zu bewerben.",
-    "Cette édition vérifiée présente des offres publiées directement par les employeurs. Ouvre l’annonce d’origine pour en savoir plus et postuler.",
-    "Questa edizione verificata presenta offerte pubblicate direttamente dai datori di lavoro. Apri l’annuncio originale per saperne di più e candidarti.",
-    "Esta edición verificada recoge ofertas publicadas directamente por los empleadores. Abre el anuncio original para saber más y presentar tu candidatura."
+  "Jobs come from employers’ own career pages. No recruitment agency listings or reposts from job aggregators or social media.": [
+    "Die Stellen stammen von den eigenen Karriereseiten der Arbeitgeber. Keine Personalagenturen und keine Reposts von Jobportalen oder sozialen Medien.",
+    "Les offres proviennent des sites carrière des employeurs. Aucune agence de recrutement ni republication issue d’agrégateurs ou de réseaux sociaux.",
+    "Le offerte provengono dalle pagine carriere dei datori di lavoro. Nessuna agenzia di reclutamento né ripubblicazione da aggregatori o social media.",
+    "Las ofertas proceden de las páginas de empleo de las empresas. Sin agencias de selección ni republicaciones de agregadores o redes sociales."
   ]
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 export type MessageKey = keyof typeof messages;

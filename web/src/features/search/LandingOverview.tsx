@@ -15,7 +15,7 @@ const features = [
   ],
   [
     "No agencies. No reposts.",
-    "This verified edition lists jobs directly from employers. Open the original posting to read more and apply.",
+    "Jobs come from employers’ own career pages. No recruitment agency listings or reposts from job aggregators or social media.",
   ],
 ] as const;
 

@@ -109,8 +109,7 @@ for the window once the first page has reported it, and `null` before that; the 
 
 ## Sources
 
-The crawler's registry decides which boards are sources: a board is in it because it is an employer's own.
-Justup does not check where a posting comes from. Every posting the sweep returns is admitted when it is active,
+The crawler's registry decides which boards are sources. Justup does not check where a posting comes from. Every posting the sweep returns is admitted when it is active,
 has content, is not `tdm_reserved` and was first seen inside the window.
 
 ## Source fields

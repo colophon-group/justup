@@ -36,9 +36,10 @@ test('missing coverage metadata is omitted while legal links stay available', as
 for (const locale of ['en', 'de', 'fr', 'it', 'es']) test(`the landing page states its source claim in ${locale} without a coverage check`, async ({ page }) => {
   await mockApi(page, { 'GET /session': session({ coverage: { kind: 'imported_snapshot', stale: true, verifiedAt: null, state: 'import_unavailable' } }) });
   await page.goto(locale === 'en' ? '/' : `/${locale}/`);
-  const source = page.locator('#landing-overview .landing-feature').nth(3);
-  await expect(source.getByRole('heading')).toHaveText(translate(locale, 'No agencies. No reposts.'));
-  await expect(source.getByRole('paragraph')).toHaveText(translate(locale, 'This verified edition lists jobs directly from employers. Open the original posting to read more and apply.'));
+  const heading = page.getByRole('heading', { name: translate(locale, 'No agencies. No reposts.'), exact: true });
+  await expect(heading).toBeVisible();
+  const source = page.locator('#landing-overview .landing-feature', { has: heading });
+  await expect(source.getByRole('paragraph')).toHaveText(translate(locale, 'Jobs come from employers’ own career pages. No recruitment agency listings or reposts from job aggregators or social media.'));
 });
 
 test('checking new positions refreshes the accepted revision without interpreting the unsent draft', async ({ page }) => {
