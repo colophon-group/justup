@@ -11,8 +11,10 @@ German, French, Italian and Spanish.
 
 ## Rules every result follows
 
-- **Direct sources.** Every result links to the employer's posting or the applicant-tracking system linked
-  from the employer's careers site. Agency listings and aggregator or social-media reposts are excluded.
+- **Direct sources.** Every result links to the original posting found on a company's careers site. When
+  an import carries a posting-origin review (`--origin-review`), only listings reviewed as the employer's own
+  vacancy are admitted; agency listings and aggregator or social-media reposts are left out. Imports without
+  a review are not filtered this way ([job data](job-data.md)).
 - **Fourteen days.** Publication time is when the job data source first observed the posting. A posting is
   eligible for 14 days from then, unless it is known to be closed or its source has not been verified within
   24 hours. Re-crawls, edits and URL changes do not reset the clock.

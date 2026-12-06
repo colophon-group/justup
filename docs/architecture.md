@@ -48,12 +48,13 @@ flowchart LR
     runner -. optional .-> jev["JEV relevance model"]
     runner -. optional .-> email["Resend email"]
     runner -. optional .-> stripe["Stripe test mode"]
+    stripe -. "signed webhook" .-> edge
 ```
 
 | Process | Role |
 | --- | --- |
-| API (`server/main.mjs`) | Serves `/api/v1` on loopback port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no model or payment keys and runs no inference. |
-| Runner (`server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the model broker or an optional provider, and commits the accepted result. |
+| API (`server/main.mjs`) | Serves `/api/v1` on loopback port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no provider API keys, only the Stripe webhook signing secret for `POST /api/v1/billing/stripe/webhook`, and runs no inference. |
+| Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the model broker or an optional provider, and commits the accepted result. |
 | Model broker (`server/model-broker.mjs`) | Separate user with no database access. Runs the pinned Codex CLI for search interpretation and company lookup, under fixed tool and output budgets ([models](models.md)). Only the runner can reach its socket. |
 | Worker (`deploy/frontend/worker.mjs`) | Serves static assets, server-renders public pages per language and forwards API requests with an ingress secret and the client address. |
 

@@ -55,5 +55,4 @@ Their offline tests run in the deployment suite: `PYTHONDONTWRITEBYTECODE=1 pyth
 - `account-test-journey.mjs`: one disposable account through verification, activation and deletion over HTTP
   ([account verification](../docs/account-verification.md)).
 - `luna-qualification-review.mjs`: reviewer tool for sealed model answers ([evals](../server/evals/README.md)).
-- `justup-incident-watch.py`: local read-only incident poller; tested by `test_incident_watch.py`.
 - `hiring-wire/`: [Hiring Wire tools](hiring-wire/README.md).

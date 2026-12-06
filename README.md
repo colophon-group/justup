@@ -8,8 +8,9 @@ What it does for a job seeker:
 
 - **One search bar per tab.** Write "Senior backend roles in Zurich, or remote from Switzerland. Go
   preferred." and edit the text to refine it. A model interprets the text; the text stays yours.
-- **Fresh and direct.** Postings come from employers' own career pages and disappear after 14 days. Age is
-  measured from when Justup first saw the posting.
+- **Fresh and direct.** Postings come from crawled company career pages and disappear after 14 days. Age is
+  measured from when Justup first saw the posting. Imports that carry a posting-origin review admit only
+  listings reviewed as the employer's own vacancy.
 - **Newest first, always.** No sponsored listings and no relevance reordering.
 - **Visible coverage.** Browse the companies Justup covers, see their career pages, and request a company
   that is missing.
