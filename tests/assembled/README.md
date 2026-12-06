@@ -1,9 +1,11 @@
 ---
-summary: Run the local built browser/Worker against real API, auth, SQLite and measured deterministic queue work.
-read_when: Verifying live result arrival/reconnect, approved company sources, visitor bootstrap, lost responses, handoff, reclamation or locale propagation across the assembled boundary.
+summary: Run the built browser app and Worker against the real API, auth, SQLite and deterministic queue work.
+read_when: Verifying live results, company sources, visitor bootstrap, lost responses, handoff or locale propagation across the assembled boundary.
 ---
 
-The default assembled browser suite loads the checked-out `server/` source. It never substitutes a pinned older producer or skips an incompatible source. The compatible backend is composed in the same source tree. CI must verify this default path before the integration can be accepted; an explicit archived API is diagnostic component evidence, never a replacement for the current-source check.
+# Assembled browser runtime
+
+The assembled browser suite loads the checked-out `server/` source and composes it with the built frontend. It never substitutes an older backend or skips an incompatible source; an explicitly archived API (below) is only for component comparison.
 
 Run the current-source journey after building:
 
@@ -39,7 +41,7 @@ JUSTUP_TEST_PORT=4202 JUSTUP_PUBLIC_TEST_PORT=4203 JUSTUP_ASSEMBLED_TEST_PORT=42
 
 `assembled-company-sources.spec.mjs` publishes a frozen synthetic v2 coverage snapshot through the real Wire service and SQLite, then checks approved links and missing check dates in public HTML and client navigation. Deleting that published evidence removes the source list while preserving company identity. It does not intercept API responses or qualify real source coverage.
 
-Local synthetic admission configuration enables the test languages and binds the built draft notice bytes. It neither approves real notices nor activates a deployment. This proves the application boundary with deterministic model output; it does not qualify a provider's language quality, matching quality, latency or cost. The Wire and import schemas remain version 1; the application database contract is version 2.
+Local synthetic admission configuration enables the test languages and binds the built draft notice bytes. This proves the application boundary with deterministic model output; it does not qualify a provider's language quality, matching quality, latency or cost. The Wire and import schemas remain version 1; the application database contract is version 2.
 
 The company-sample journey imports structured rows through the actual store and
 checks public HTML, hydration and client navigation against the same HTTP report.

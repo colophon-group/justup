@@ -1,14 +1,21 @@
 ---
-summary: Fixed model fixtures and protected Luna and JEV qualification paths.
-read_when: Changing model cases, scoring, numeric broker metrics or preparing a protected live qualification.
+summary: Fixed model evaluation cases and the scoring tools for Luna and JEV.
+read_when: Changing model cases, scoring or numeric broker metrics, or running a live evaluation.
 ---
 
 # Model evaluation
 
-Read [the model guide](../../docs/models.md) before changing a task profile or preparing a live check. `intent-heldout.json` and `company-heldout.json` record broader provider-free contracts. `luna-qualification-v1.json` fixes the case order, expectations and repeats. `luna-qualification.mjs` scores redacted outcomes. `luna-qualification-review.mjs` seals ambiguous replies to the independent reviewer's key and validates the exact operator-recorded report. The [protected host procedure](../../docs/operations.md#run-a-protected-luna-qualification) binds the artifact, installed plan and one-use grant to a fixed transient sandbox and explains the offline reviewer command. Actual host execution and an independent human verdict remain release evidence. Local tests use fake model responses and make no provider or host calls.
+Read [the model guide](../../docs/models.md) before changing a task profile.
 
-`matching-cases-v1.json` defines the synthetic held-out JEV labels. The
-[JEV procedure](../../docs/operations.md#run-the-protected-jev-held-out-check)
-uses `jev-qualification-cli.mjs` to run them through the protected queue's
-ordinary transport and spend guard. It emits a fixed verdict and redacted
-measurements. The real job-slice evaluation remains a separate release check.
+| File | Holds |
+| --- | --- |
+| `intent-heldout.json`, `company-heldout.json` | Provider-free contracts for search interpretation and company identity. |
+| `reviewed-cases.json`, `reading-preferences-v1.json` | Reviewed synthetic cases ([product records](../../docs/product-records.md)) and multilingual reading-state cases. |
+| `luna-qualification-v1.json` | Fixed case order, expectations and repeats for a live Luna run. |
+| `luna-qualification.mjs`, `luna-qualification-cli.mjs` | Score redacted outcomes and run the cases through the product model client and broker. |
+| `luna-qualification-review.mjs` | Seals ambiguous replies to an independent reviewer's key and validates the recorded report. |
+| `luna-wire-catalogue.mjs` | Checks the tool catalogue the pinned Codex CLI actually offers. |
+| `matching-cases-v1.json`, `jev-qualification.mjs`, `jev-qualification-cli.mjs` | Synthetic held-out JEV labels, run through the queue's ordinary transport and spend guard; emits a verdict and redacted measurements. |
+
+Local tests (`luna-qualification.test.mjs` and the adjacent server suites) use fake model responses and make
+no provider calls.

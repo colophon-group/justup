@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
-GUIDELINES = {f"Q{n}" for n in range(1, 12)} | {f"T{n}" for n in range(1, 5)}
+GUIDELINES = {f"Q{n}" for n in range(1, 11)} | {f"T{n}" for n in range(1, 5)}
 CHECK = re.compile(r"^\s*-\s*\[([ xX])\]\s*((?:Q|T)\d+)\b.*?—\s*(Applied|N/A):\s*(.*?)\s*$")
 MARKDOWN_LINK = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 MARKDOWN_HEADER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
@@ -269,7 +269,7 @@ def required_commands(selected: tuple[str, ...], scripts: dict[str, str]) -> tup
 
 
 def run_full() -> None:
-    append_summary(["### Full main suite", "- Source: checked-out main commit.", "- Selected suites: " + ", ".join(FULL_SUITES)])
+    append_summary(["### Full suite", "- Source: checked-out commit.", "- Selected suites: " + ", ".join(FULL_SUITES)])
     run_suites(FULL_SUITES)
 
 
@@ -316,7 +316,7 @@ def selftest() -> None:
     assert select(["new-server/runtime.go"], False) == (FULL_SUITES, "unrecognized path requires the full suite")
     assert select(["web/src/app/App.tsx"], True) == (FULL_SUITES, "full-ci label requested every available suite")
     assert select(["web/public/privacy.html", "web/public/policies.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
-    assert select(["docs/operations.md"], True)[0] == FULL_SUITES
+    assert select(["docs/product.md"], True)[0] == FULL_SUITES
     assert select([".github/workflows/ci.yml"], False)[0] == FULL_SUITES
     assert classify("scripts/unregistered.mjs") == "unknown"
     assert classify("scripts/test-server.mjs") == "tooling"
@@ -361,6 +361,12 @@ def selftest() -> None:
         "Q9 Rule — Applied: dependency decision is in the [workflow issue](https://github.com/colophon-group/justup/issues/18)",
     )
     validate_pr_body(linked)
+    try:
+        validate_pr_body(body + "\n- [x] Q11 Rule — N/A: no behavior in this guide")
+    except ValueError as error:
+        assert "Unexpected or repeated" in str(error)
+    else:
+        raise AssertionError("A retired checklist item must fail validation")
     try:
         validate_pr_body(body.replace("[x] Q1", "[ ] Q1"))
     except ValueError:

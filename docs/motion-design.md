@@ -5,7 +5,7 @@ read_when: Changing result arrivals, scrolling, reduced motion or the news ribbo
 
 # Justup motion language
 
-The lists reveal older rows at a 450 ms cadence with an ink reveal. Capability-gated live search snapshots insert accepted arrivals while retaining keyed rows and reading position. Local contracts verify this browser behavior; deployed stream acceptance remains required.
+The lists reveal older rows at a 450 ms cadence with an ink reveal. Capability-gated live search snapshots insert accepted arrivals while retaining keyed rows and reading position. Browser contracts in `tests/browser/` verify this behavior.
 
 ## Visual baseline
 
@@ -58,7 +58,7 @@ An empty filtered server page is a Looking state, not an End state. A timeout, f
 
 ### Buffering, work limits, and ordering
 
-Proposed initial limits are a small queue of up to six ready matches, a refill trigger around two remaining matches, and at most one continuation request in flight for the current search revision. Final values require latency and cost measurement. Do not preload the whole search. A bounded candidate scan can yield its cursor when matching is expensive; resuming does not restart the scan or re-evaluate completed candidates.
+The browser keeps a small queue of ready matches and at most one continuation request in flight for the current search revision. Do not preload the whole search. A bounded candidate scan can yield its cursor when matching is expensive; resuming does not restart the scan or re-evaluate completed candidates.
 
 Work refills the buffer according to actual consumption and proximity to the loaded end. Stop consuming new rows and refilling when the user leaves that area, changes the search, or backgrounds the tab. Finish the current visible row so no half-revealed text remains. Do not turn the loader's animation loop into repeated requests. Each continuation has a server work limit as well as the deliberate browser reveal cadence.
 

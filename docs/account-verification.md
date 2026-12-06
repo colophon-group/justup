@@ -1,11 +1,11 @@
 ---
-summary: Verify mailbox ownership with a bounded one-time code delivered by the existing queue.
-read_when: Wiring account verification, reviewing provider data, configuring email or verifying deletion and restore.
+summary: Verify mailbox ownership with a bounded one-time code delivered by the task queue.
+read_when: Changing account verification, email delivery or verification data handling.
 ---
 
 # Verify account ownership
 
-The API keeps username/password sign-in and uses Resend only to deliver a one-time mailbox ownership code. Verification marks an account ready for its ordinary free period; the person must still choose the existing `POST /access/activate` action. A mailbox is not proof of a unique person or former Jobseek membership. No matching name, email or invitation grants the welcome month. Former Jobseek eligibility closes when Jobseek account creation ends at retirement, before Justup opens. The authoritative former-user proof source remains unconfigured and must be established before Jobseek authentication is retired; no matching email alone grants the welcome month.
+The API keeps username/password sign-in and uses Resend only to deliver a one-time mailbox ownership code. Verification marks an account ready for its ordinary free period; the person must still choose the `POST /access/activate` action. A mailbox is not proof of a unique person or former Jobseek membership, and no matching name, email or invitation grants the welcome month. A former-user proof source is not configured.
 
 ## Browser contract
 
@@ -31,11 +31,11 @@ The API has no outbound provider key or internet egress. `JUSTUP_EMAIL_VERIFICAT
 
 The existing protected queue JSON accepts an optional `emailVerification` object. It is absent, exactly `{enabled:false}`, or exactly `{enabled:true,apiKey,verificationKey,maxDaily,maxMonthly}`. The API launcher accepts only its boolean enable flag and rejects provider keys. Enabled queue configuration requires the two fixed modules `email-verification.mjs` and `account-provider-clients.mjs` in the exact artifact.
 
-Deliver the domain-restricted `RESEND_API_KEY` from Doppler `justup-runtime/dev` into `apiKey` through the protected operator path. The full-access Resend and Stripe setup credentials in `justup-admin/admin` are administration-only. Never load the admin configuration, bootstrap copy, Doppler token or provider keys into API, browser, model broker or CI.
+The queue loads the domain-restricted Resend sending key into `apiKey` from its protected configuration. Provider keys never reach the API, browser, model broker or CI.
 
 `verificationKey` is a separate stable, high-entropy, printable ASCII secret of 32–512 bytes delivered only to the queue. It derives codes and pseudonymous mailbox subjects with distinct HMAC purposes. Its nonsecret SHA-256 fingerprint is pinned in storage; changing the key refuses startup instead of silently creating another identity namespace. Key rotation or replacing this pin requires a separately reviewed identity migration. Preserve it through backup/restore; it is global configuration evidence, not a personal redemption tombstone.
 
-`maxDaily` is 1–10 and `maxMonthly` is 1–100. Both must be explicit and within the operator's available free allowance. The queue atomically reserves a send against UTC day/month counters before calling Resend. An uncertain provider outcome still spends the reservation. The same challenge's crash retry reuses its reservation, derived code and provider idempotency key. There is no automatic new challenge, paid fallback or allowance expansion. Account deletion removes personal proof but does not reduce aggregate send counts.
+`maxDaily` is 1–10 and `maxMonthly` is 1–100. Both must be explicit. The queue atomically reserves a send against UTC day/month counters before calling Resend. An uncertain provider outcome still spends the reservation. The same challenge's crash retry reuses its reservation, derived code and provider idempotency key. There is no automatic new challenge, paid fallback or allowance expansion. Account deletion removes personal proof but does not reduce aggregate send counts.
 
 The fixed client sends a plain-text template from `Justup <accounts@notify.justup.work>` to exactly one recipient at `https://api.resend.com/emails`. It rejects redirects, bounds response bytes to 32 KiB and each HTTP attempt to five seconds, and redacts errors. Resend's [documented idempotency header](https://resend.com/docs/dashboard/emails/idempotency-keys) retains a key for 24 hours; a challenge expires within that window. Cancellation or deletion during a started network request cannot recall an email already accepted by Resend; the late response cannot recreate a challenge, identity or access grant.
 
@@ -54,115 +54,14 @@ Delivery uses fixed, code-only templates in the admitted request locale: English
 
 API cleanup runs at startup, ordinary verification reads/writes and the existing one-minute maintenance tick. Recipient scrubbing, proof consumption and personal row deletion use the existing deletion barrier so old backups cannot restore removed bytes. Physical removal has no elapsed-time guarantee while the API is stopped. Restore preparation clears all outstanding challenges as it invalidates every session; it preserves verified account identity and existing period deadlines in the deletion-safe restored database.
 
-Resend receives recipient, fixed subject and code-bearing message. Its Ireland sending region does not change US storage of message content and logs. Provider retention and any legally required records must be accurately disclosed before real use; local deletion cannot claim to erase a delivered message or undisclosed provider storage.
+Resend receives the recipient, a fixed subject and the code-bearing message. Local deletion cannot erase a delivered message or the provider's copy.
 
-## Verification and remaining gates
+## Tests
 
 `server/email-verification.test.mjs` exercises real SQLite/auth/queue/HTTP with fake delivery: retry, original session, attempt budget, explicit activation, overlap, deletion/re-registration, deletion and policy pause during a provider wait, restore invalidation and send ceilings. `account-provider-clients.test.mjs` covers fixed requests, response bounds/redaction and preparatory Stripe test signatures/account isolation. No provider is contacted.
 
-The [ordinary Stripe test adapter](account-billing.md) already composes restricted test credentials, fixed current-state reconciliation, the raw-body signed webhook route, test Checkout and provider termination before deletion. Its source integration is separate from real sandbox/hosted-UI proof. It does not qualify the conditional Managed Payments target, live pricing, tax, refunds or any live charge.
-
-Before activation, review the actual served policy statements, free quota allocation, protected key delivery, exact API/queue artifacts and live fake-account email journey. Qualify provider timeouts/retries and deletion/restore under the real service identities. Source tests do not approve these operations.
-
-
-## Run one bounded operator mailbox proof
-
-`scripts/account-test-journey.mjs` is the reusable HTTP journey. Its adjacent
+`scripts/account-test-journey.mjs` drives one disposable account through registration, a verification email, code confirmation, activation of the ordinary week and password-confirmed deletion over HTTP. Its adjacent
 `server/account-test-journey.test.mjs` uses real HTTP/auth/SQLite, the existing
 leased runner and the actual fixed Resend client with synthetic transport and
 mailbox input. This source proof sends no real message. Its receipt explicitly
 reports `emailControl:synthetic_code` and `stripeTestMode:not_run`.
-
-The current approved notice source is `2026-11-01.1`. That version describes the
-registration acceptance record; its ten reviewed page hashes are owned by the
-[policy release record](policies.md). The operator packet must explicitly supply
-that version and exact deployed proof; this helper has no policy-version default
-and cannot approve or update runtime proof.
-
-Before the operator entrypoint is run, review one concrete private test packet
-under the provider-approval work item `account-provider-resources`. The release
-owner supplies the exact recipient authorization and nonsecret provider facts; a coding agent does not
-read provider keys or perform setup to fill this packet. Required facts are:
-
-1. Exact compatible frontend/API/queue source and build identities, isolated test
-   database, active deletion-generation/backup barrier, admitted notice version
-   and locale with exact retained asset/page hashes. Live-profile registration
-   remains disabled. The helper checks API `/version` and current locale policy;
-   the existing policy verifier owns actual served-byte and frontend/queue proof.
-2. Existing Resend Free team capacity and shared allowance, verified
-   `notify.justup.work` sender, the fixed `Justup <accounts@notify.justup.work>`
-   sender and queue-only domain-restricted sending key. Pin the separate stable
-   verification-key fingerprint. Reserve at most **one send** for this run,
-   with explicit `maxDaily:1,maxMonthly:1` in its isolated queue configuration
-   and no paid fallback. Capacity on a shared team must be checked separately.
-3. One exact, operator-controlled recipient address, affirmative permission to
-   send that single verification message, selected locale, and the operator who
-   will read the actual mailbox. Keep the address and permission receipt in
-   protected notes. A provider acceptance response is not mailbox control.
-4. Reviewed run/cleanup scope: one generated disposable account, one email,
-   code confirmation, one explicit ordinary-week activation, replay rejection
-   and password-confirmed account deletion. No checkout, provider setup, OAuth,
-   former-user cohort import, promotional subscription, paid conversion, live
-   charge or new resource is part of this command.
-
-The operator prepares a mode-0600 JSON file outside Git with exactly these
-fields (and `inviteCode` only if the approved test profile requires it):
-
-| Field | Value |
-| --- | --- |
-| `apiBase` | Exact approved HTTPS same-origin API base ending `/api/v1`; loopback HTTP is supported only for isolated tests. |
-| `origin` | Exact approved browser origin used by Origin/CSRF checks. |
-| `sourceCommit`, `buildIdentity` | Exact expected API candidate, never a moving branch alias. |
-| `policyVersion`, `locale` | Explicit current admitted version `2026-11-01.1` and one `en/de/fr/it/es` request locale, bound to the approved deployed bytes. |
-| `recipient` | The single privately authorized mailbox. |
-| `mode` | Exactly `operator-mailbox`; synthetic mode is import-only. |
-
-After that exact packet and recipient scope are reviewed, the authorized
-operator runs the reviewed source with Node 24.22.2:
-
-```sh
-node scripts/account-test-journey.mjs \
-  --approved-packet /absolute/private/account-proof-packet.json \
-  --private-recovery /absolute/private/account-proof-recovery.json
-```
-
-This is an explicit operator mutation command, never a CI check or automatic
-post-merge action. It supplies no provider key and changes no capability/review
-flag. The already configured isolated API/queue own the send. The command does
-not retry or resend email. It polls delivery at most ten times, then accepts an
-eight-digit code through hidden terminal input with a two-minute bound. Never
-supply a code from provider logs or a synthetic callback as real mailbox proof.
-The resulting fixed-field receipt distinguishes `delivery:queue_sent` from
-`emailControl:operator_mailbox_code`. Queue `sent` proves only that the selected
-transport accepted the request; it does not prove inbox delivery until the
-operator reads and confirms the code. Record the separately reviewed runtime
-adapter identity with the receipt. Provider message contents, codes, cookies,
-tokens, credentials and recipient never enter its output.
-
-The helper writes and syncs a mode-0600 recovery file **before** registration.
-The file contains only this generated account's credentials and target identity;
-never attach it to a PR or issue. Its `finally` path recovers a lost registration
-reply through that account's login, deletes only that account, verifies guest
-state and rejected subsequent login, then removes the recovery file. A network,
-policy, billing or deletion outage can prevent confirmed cleanup. Such a run
-fails `cleanup_unconfirmed`, retains the protected recovery file and cannot
-produce a passing receipt. Reconcile that exact account with the existing
-password-confirmed deletion path before another run; do not infer deletion from
-session expiry or remove the recovery file early. Account deletion does not
-recall a delivered message or establish deletion of Resend's provider copy.
-
-Keep `account-access` (durable account access) and `account-provider-resources`
-(identity/email and billing qualification) open until real-adapter/mailbox and
-the actual Stripe sandbox journeys are evidenced.
-
-## Verify one isolated Stripe sandbox checkout
-
-Review actual nonsecret sandbox identity, restricted test runtime scope, approved test offer and portal
-configuration IDs, webhook route/secret delivery, fixed account/API version and
-zero-spend scope. Through the existing [billing routes](account-billing.md),
-complete one hosted **test-mode** checkout using provider test payment details,
-verify a genuinely signed test webhook/current-state reconciliation, cancellation,
-failed renewal, restore invalidation and provider-terminated final deletion.
-Synthetic signed events prove protocol behavior only. Ordinary sandbox success
-is not Managed Payments eligibility or live merchant/tax qualification. Record
-that evidence separately; this mailbox helper never calls Stripe.

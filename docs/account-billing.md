@@ -1,16 +1,11 @@
 ---
-summary: Configure isolated test billing, reconcile paid access and terminate payment activity before account deletion.
-read_when: Wiring account billing, reviewing provider isolation or preparing test-mode release evidence.
+summary: Stripe test-mode checkout, paid-access reconciliation and provider termination before account deletion.
+read_when: Changing account billing or billing data handling.
 ---
 
 # Account billing
 
-The existing API and shared queue support isolated **ordinary Stripe TEST
-Checkout**. Billing defaults off. This does not qualify the intended first paid
-web release, which targets Stripe Managed Payments only if Stripe confirms
-Justup's eligibility. No live key, price, charge, country, tax arrangement or fee
-allowance is approved by this implementation. Follow the `account-provider-resources`
-decision and the [release guide](development-process.md) before real activation.
+The API and shared queue support **Stripe test-mode Checkout**. Billing defaults off. No live key, price, charge, tax arrangement or Managed Payments profile is implemented.
 
 ## Connect the account interface
 
@@ -61,19 +56,17 @@ secret, not an outbound provider key. Its protected environment accepts:
 
 The queue's optional `stripeBilling` is absent, `{enabled:false}`, or exactly
 `{enabled:true,accountId,offers,portalConfigurationId,origin,apiKey}`. The origin
-and offers must match the API's approved configuration; the payload binds their
+and offers must match the API's configuration; the payload binds their
 canonical hash. Only an explicitly scoped `rk_test_` runtime key is accepted.
-The current administrative setup key is not a runtime credential. Doppler is the
-durable source; never inject `justup-admin` into runtime or CI. See
-[credential setup](secrets.md). Missing key, offer or portal fixtures leave billing
-unavailable; source code never provisions them.
+Missing key, offer or portal configuration leaves billing unavailable; source
+code never provisions them.
 
 All provider requests use the fixed Stripe API origin, pinned API version,
 five-second request bounds, a 32 KiB response ceiling and rejected redirects.
 The client checks the exact sandbox account before resource access. Mutations
 use stable private operation idempotency keys. Hosted checkout expires after
 30–31 minutes, uses the canonical frontend root for both return paths and
-explicitly disables Managed Payments for this ordinary test profile.
+explicitly disables Managed Payments.
 
 ## Receive and reconcile provider events
 
@@ -164,7 +157,7 @@ with a persisted non-null deadline cannot start checkout, avoiding a network
 dependency during ordinary account expiry. Restore invalidation removes hosted
 URLs and invalidates termination proof; it cannot revive payment authority.
 
-## Inventory private state and qualification
+## Private state
 
 The application retains an owner mapping, random billing reference, minimal
 customer/subscription/current settled invoice/charge IDs, locale/policy context
@@ -191,27 +184,7 @@ part of reviewed notices and real qualification. No new analytics recipient,
 daemon, database epoch or package dependency is introduced.
 
 Adjacent suites use real SQLite/auth/task/HTTP boundaries and fake providers.
-They prove signature tampering/replay closure, duplicate/order behavior, refunds,
+They cover signature tampering/replay closure, duplicate/order behavior, refunds,
 current-state access, pending deletion, ambiguous customer creation, closure
-races, temporary-account denial, restore and old/unaware deletion rollback. The
-operator suite compares Python launchers with actual Node configuration. These
-checks do not qualify real payment delivery, account isolation, hosted UI,
-provider data handling or live release readiness.
-
-## Qualify the Managed Payments target separately
-
-[Stripe's eligibility review](https://docs.stripe.com/payments/managed-payments/eligibility)
-must confirm the account and product, including an eligible product tax code.
-[Managed Checkout](https://docs.stripe.com/payments/managed-payments/update-checkout)
-requires `managed_payments[enabled]=true` for a new subscription and forbids the
-ordinary profile's `automatic_tax` and `payment_method_types` parameters.
-Adaptive Pricing and tax mean a base-price amount/currency equality check cannot
-be reused as its settlement validator.
-
-The minimum separate profile needs tax/presentment-aware paid-service fixtures,
-delayed-payment failure and cancellation/refund tests, a confirmed account/product
-receipt, required/forbidden request-field checks and matching Link disclosures.
-[Link handles transaction emails and management](https://docs.stripe.com/payments/managed-payments/how-it-works);
-Customer Portal remains optional. [Sandbox purchases do not appear in Link](https://docs.stripe.com/payments/managed-payments/set-up),
-so a live Link test must not be claimed under test-only authorization. No live
-Managed Payments route or self-certified eligibility is enabled here.
+races, temporary-account denial, restore and old/unaware deletion rollback. A
+Python suite compares the launchers with the actual Node configuration.

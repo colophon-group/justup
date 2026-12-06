@@ -1,6 +1,6 @@
 ---
-summary: Read attributable public company hiring activity, sampled roles and reported salaries without inventing coverage.
-read_when: Integrating company reports, reviewing source gaps or verifying the public reporting boundary.
+summary: Public company hiring activity, sampled roles and reported salaries, without inventing coverage.
+read_when: Changing company reports or the public reporting boundary.
 ---
 
 # Company hiring reports
@@ -11,8 +11,7 @@ Company pages highlight countries observed in current public listing samples.
 The country list and its sample count are also readable in public HTML with
 JavaScript disabled. An empty, stale or unmapped sample keeps the globe neutral
 and labels the hiring countries unknown. The report's scope and observation
-timestamps describe exactly which listings contributed. Deployed first-release
-proof is tracked in [#110](https://github.com/colophon-group/justup/issues/110).
+timestamps describe exactly which listings contributed.
 
 Pointer dragging, wheel input, arrow keys and Home rotate or reset a fixed-scale
 orthographic view. Horizontal touch dragging rotates; vertical touch gestures
@@ -106,8 +105,7 @@ sample size; reported, unreported and incomplete counts stay explicit. Ordered
 and one-sided bounds are displayed without conversion. Unknown aggregate bounds
 retain their unit and sample count with no invented numeric range. Stale, empty
 or unsupported numerical sections are omitted while company identity and
-independent approved career-page links remain usable. Historical activity and
-monitoring-start presentation remain separate report work.
+independent approved career-page links remain usable.
 
 ## Read attributable historical activity
 
@@ -170,14 +168,13 @@ The browser and public HTML render the tracking start and the two weeks from the
 same report. A fully covered week displays its verified listing count, including
 zero. Incomplete weeks say “Incomplete coverage” and omit their count and bar.
 Without a recorded snapshot the historical chart and tracking date are omitted.
-The globe uses the [country sample](#read-current-structured-samples). All factual
-sections require the deployed source qualification below.
+The globe uses the [country sample](#read-current-structured-samples).
 
-## Verify source identity and release readiness
+## Source identity
 
 The existing public importer reads Jobseek's `company` collection in at most
 four exact-ID batches of 250 distinct companies already in the selected jobs.
-It requests only `id,website` using the same approved public Typesense host and
+It requests only `id,website` using the same public Typesense host and
 transient scoped search key. The source repository defines `company.website`
 explicitly in `apps/crawler/src/typesense_schema.py`; the public company-detail
 reader uses the same field. Successful lookups emit only
@@ -190,26 +187,13 @@ the same domain; their reports, follows and priority stay separate too. Missing,
 invalid, duplicate or failed lookups omit host metadata. A changed host for an
 already recorded source ID rejects the import. No new credential, network host,
 source write or crawler setup is involved. Raw source posting IDs/company IDs
-remain unchanged. Existing stored aliases are preserved, so older cross-ID rows
-must be reviewed before activation; these imports neither approve nor repair
-them.
+remain unchanged. Existing stored aliases are preserved.
 
-Before activation against any existing application database, inspect
-`justup_company_aliases` rows where `source_company_id <> company_id`. Those
-stored links need an explicit identity review; a matching `official_domain`
-does not establish that review. This fix preserves their state and does not
-silently remap existing public URLs or private follows.
+Stored `justup_company_aliases` rows where `source_company_id <> company_id` are kept as they are. A matching `official_domain` does not establish an identity link, and imports neither approve nor repair existing aliases.
 
 `server/company-reports.test.mjs` owns real SQLite/publication/import/HTTP
 contracts with synthetic source facts and fake editorial transport. It also
 executes the actual offline Python importer against a fake public source and
 imports that result through the real store. The Python importer suite owns
 allowlisted occupation/domain evidence, deduplicated batches and missing or
-failed lookup behavior. Run the pinned Node 24 server suite and Python suite.
-
-These deterministic checks do not qualify a real historical export, establish
-complete source history or prove a deployed report. The source producer and
-published snapshot must be verified through the approved read-only transfer
-path, then representative company reports and their unknown/partial states must
-be checked in the retained deployed browser before release. No host, native
-model, provider, scheduler or user activation is performed by this work.
+failed lookup behavior.

@@ -12,7 +12,7 @@ on:
       - edited
       - labeled
       - unlabeled
-  # Schedules run from the default branch; the full job checks out main explicitly.
+  # Schedules run on main; a manual dispatch runs the full suite on the ref it was started from.
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
@@ -27,11 +27,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.22.2'
           package-manager-cache: false
@@ -44,16 +44,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
-      group: ci-full-main
+      group: ci-full-${{ github.ref }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.22.2'
           package-manager-cache: false
-      - name: Run full main suite
+      - name: Run full suite
         run: python3 scripts/ci.py full

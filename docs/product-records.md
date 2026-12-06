@@ -1,11 +1,11 @@
 ---
-summary: Inspect bounded private journey metadata and curate reviewed evaluation cases without sampling user text.
-read_when: Reporting invited-use evidence, investigating missing measurements or comparing reviewed model cases.
+summary: Private journey metadata and reviewed evaluation cases, collected without sampling user text.
+read_when: Changing product records, reading their report, or comparing reviewed model cases.
 ---
 
-# Read product evidence
+# Product records
 
-The composed API stores a small private collection in the existing SQLite database. It adds no external analytics recipient, public telemetry endpoint, browser identifier or provider execution. Run the local operator command with existing authorized filesystem access:
+The composed API stores a small private collection in the existing SQLite database. It adds no external analytics recipient, public telemetry endpoint, browser identifier or provider execution. Run the local command with existing authorized filesystem access:
 
 ```sh
 node server/product-records-cli.mjs --db /private/justup.sqlite
@@ -13,7 +13,7 @@ node server/product-records-cli.mjs --db /private/justup.sqlite
 
 The default JSON report contains aggregate event counts, access/locale cohort sizes, observed return use and execution summaries. It exports no owner, task, search, company or posting identifiers. A cohort is the number of **retained owner records observed in that access segment**, not people or all visitors. An owner can appear in several segments. Visitor handoff moves the same observations to the verified account without changing their original segment. Distinct visitor cookies can belong to one person; multiple visitors can merge into one account. No unique-person count or conversion rate is inferred.
 
-Read missing-data warnings with every report. Seven-day retention, deletion, row eviction and optional collection failures remove observations. Public reads without an existing signed-in account are unmeasured and allocate no owner or cookies. Browser rendering, unreported outbound navigation, company-candidate rejection and actual application/hire outcomes are unmeasured. Access to the local command requires the same private database access as the application; there is no browser export or remote operator API. Keep explicit exports in private operator storage and remove them when their review is finished.
+Read missing-data warnings with every report. Seven-day retention, deletion, row eviction and optional collection failures remove observations. Public reads without an existing signed-in account are unmeasured and allocate no owner or cookies. Browser rendering, unreported outbound navigation, company-candidate rejection and actual application/hire outcomes are unmeasured. Access to the local command requires the same private database access as the application; there is no browser export or remote operator API.
 
 ## Interpret events
 
@@ -68,6 +68,6 @@ The private review queue contains at most 200 references for seven days. A searc
 node server/product-records-cli.mjs --db /private/justup.sqlite compare /private/baseline.json /private/candidate.json
 ```
 
-Each observation array contains `id`, `version`, `failed`, `output`, `durationMs`, `inputTokens`, `outputTokens` and `costNanodollars`; unknown measurements are explicitly null. Successful output must follow the case's task schema. The tool compares output against the reviewed expectation deterministically, excludes tuning cases, retains failures and missing cases in the held-out denominator, and reports p95 latency plus unknown cost. A missing case/latency/cost produces `insufficient_evidence`. A complete set produces `comparison_only`, never model approval. Accuracy here is exact agreement with the curated output, not model self-reported correctness, clicks or acceptance. Thresholds, representative launch segments, stochastic/provider evidence and numerical go/no-go decisions remain the release owner's `release-verification` work; this collection alone is no additional first-preview approval gate.
+Each observation array contains `id`, `version`, `failed`, `output`, `durationMs`, `inputTokens`, `outputTokens` and `costNanodollars`; unknown measurements are explicitly null. Successful output must follow the case's task schema. The tool compares output against the reviewed expectation deterministically, excludes tuning cases, retains failures and missing cases in the held-out denominator, and reports p95 latency plus unknown cost. A missing case/latency/cost produces `insufficient_evidence`. A complete set produces `comparison_only`, never model approval. Accuracy here is exact agreement with the curated output, not model self-reported correctness, clicks or acceptance.
 
 The adjacent `product-records.test.mjs` suite owns storage, retry/retention/allowlist/export/comparison contracts; `visitor.test.mjs` owns the composed HTTP lifecycle and source-opening path. Both use real SQLite, fixed clocks and fake models, run in the ordinary server lane, and normally finish in a few seconds without external calls.
