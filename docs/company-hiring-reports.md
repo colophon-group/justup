@@ -174,9 +174,8 @@ The globe uses the [country sample](#read-current-structured-samples).
 
 The ingest ([job data](job-data.md)) reads Jobseek's `company` collection in
 exact-ID batches of 250 for every company of a swept job. It requests only
-`id,slug,website` using the same public search host and transient scoped search
-key; the slug serves [posting-origin admission](job-data.md#posting-origin), and
-the website is used only for companies with no recorded official host. The source repository defines `company.website`
+`id,website` using the same public search host and transient scoped search
+key; the website is used only for companies with no recorded official host. The source repository defines `company.website`
 explicitly in `apps/crawler/src/typesense_schema.py`; the public company-detail
 reader uses the same field. Successful lookups emit only
 `companyIdentities:[{companyId,officialDomain}]`, using the validated HTTPS website

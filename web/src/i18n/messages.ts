@@ -1988,29 +1988,17 @@ export const messages = {
     "Esplora le aziende incluse e le loro pagine carriere originali. Segnalaci un’azienda che manca.",
     "Explora las empresas incluidas y sus páginas de empleo originales. Danos una pista sobre una empresa que falte."
   ],
-  "The original source.": [
-    "Die Originalquelle.",
-    "La source d’origine.",
-    "La fonte originale.",
-    "La fuente original."
-  ],
   "No agencies. No reposts.": [
     "Keine Personalvermittlungen. Keine Zweitveröffentlichungen.",
     "Pas d’agences de recrutement. Pas d’annonces republiées.",
     "Nessuna agenzia di reclutamento. Nessun annuncio ripubblicato.",
     "Sin agencias de contratación. Sin anuncios republicados."
   ],
-  "This verified edition lists jobs directly from employers. Open the original posting to read more and apply.": [
-    "Diese geprüfte Ausgabe zeigt Stellen direkt von Arbeitgebern. Öffne das Originalinserat, um mehr zu erfahren und dich zu bewerben.",
-    "Cette édition vérifiée présente des offres publiées directement par les employeurs. Ouvre l’annonce d’origine pour en savoir plus et postuler.",
-    "Questa edizione verificata presenta offerte pubblicate direttamente dai datori di lavoro. Apri l’annuncio originale per saperne di più e candidarti.",
-    "Esta edición verificada recoge ofertas publicadas directamente por los empleadores. Abre el anuncio original para saber más y presentar tu candidatura."
-  ],
-  "Each result links to its reported employer source. Read the full description and apply there.": [
-    "Jeder Treffer verlinkt auf die gemeldete Arbeitgeberquelle. Lies die vollständige Beschreibung und bewirb dich dort.",
-    "Chaque résultat renvoie à la source employeur indiquée. Lis la description complète et postule là-bas.",
-    "Ogni risultato rimanda alla fonte del datore di lavoro indicata. Leggi la descrizione completa e candidati lì.",
-    "Cada resultado enlaza a la fuente empresarial indicada. Lee la descripción completa y presenta tu candidatura allí."
+  "Jobs come from employers’ own career pages. No recruitment agency listings or reposts from job aggregators or social media.": [
+    "Die Stellen stammen von den eigenen Karriereseiten der Arbeitgeber. Keine Personalagenturen und keine Reposts von Jobportalen oder sozialen Medien.",
+    "Les offres proviennent des sites carrière des employeurs. Aucune agence de recrutement ni republication issue d’agrégateurs ou de réseaux sociaux.",
+    "Le offerte provengono dalle pagine carriere dei datori di lavoro. Nessuna agenzia di reclutamento né ripubblicazione da aggregatori o social media.",
+    "Las ofertas proceden de las páginas de empleo de las empresas. Sin agencias de selección ni republicaciones de agregadores o redes sociales."
   ]
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 export type MessageKey = keyof typeof messages;

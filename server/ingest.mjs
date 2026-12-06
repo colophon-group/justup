@@ -8,7 +8,6 @@ import { openStore, admissibleJob, SOURCE_WINDOW_MS, MAX_BODY_BYTES, MAX_SWEEP_J
 import { validateCompanyIdentities } from './company-identities.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { createPacer, retryAfterMs, MAX_PAUSE_MS } from './source-rate.mjs';
-import { admitOrigin, ORIGIN_POLICY_VERSION, ORIGIN_REASONS } from './posting-origin.mjs';
 
 export const DEFAULT_SOURCE = Object.freeze({
   keyUrl: 'https://jseek.co/api/typesense-key',
@@ -387,7 +386,7 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
   const startedAt = now();
   // Requests stop at the cutoff, which leaves COMMIT_MARGIN_MS of the deadline for the commit.
   const until = startedAt + deadlineMs - COMMIT_MARGIN_MS;
-  let deferred = 0, rejected = 0;
+  let deferred = 0, rejected = 0, found = null;
   try {
     const windowStart = startedAt - SOURCE_WINDOW_MS;
     const state = store.ingestState({ windowStart, missingBefore: startedAt - MISSING_BODY_RETRY_MS });
@@ -396,20 +395,20 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
     // not shift later pages. Jobs that close mid-sweep can shift a page; the
     // lookup of open jobs below finds any known job a page skipped.
     const filter = `is_active:=true && has_content:=true && tdm_reserved:!=true && first_seen_at:>=${Math.ceil(windowStart / 1000)} && first_seen_at:<=${Math.floor(startedAt / 1000)}`;
-    const jobs = new Map(), sources = new Map();
-    const keep = (job, raw) => { jobs.set(job.id, job); sources.set(job.id, Object.fromEntries(SOURCE_FIELDS.filter((key) => Object.hasOwn(raw, key)).map((key) => [key, raw[key]]))); };
-    let found = null, received = 0;
+    const jobs = new Map();
+    let received = 0;
     for (let page = 1; ; page++) {
       const result = await client.query({ ...base, filter_by: filter, sort_by: 'first_seen_at:desc', per_page: PAGE_SIZE, page }, { until });
       if (found == null) {
         if (!Number.isSafeInteger(result.found) || result.found < 0) throw new IngestFailure('search_invalid');
-        if (result.found > MAX_SWEEP_JOBS) throw new IngestFailure('sweep_too_large');
+        // Recorded first, so a run that fails on the size of the window still reports it.
         found = result.found;
+        if (found > MAX_SWEEP_JOBS) throw new IngestFailure('sweep_too_large');
       }
       const fetchedAt = iso(now()), docs = documents(result, PAGE_SIZE);
       for (const raw of docs) {
         const job = normalizeDocument(raw, fetchedAt, windowStart, startedAt);
-        if (job && !jobs.has(job.id)) keep(job, raw);
+        if (job && !jobs.has(job.id)) jobs.set(job.id, job);
       }
       received += docs.received;
       if (docs.received < PAGE_SIZE) break;
@@ -430,19 +429,18 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
           observations.push({ id: raw.id, active: raw.is_active !== false, reserved: raw.tdm_reserved === true, observedAt });
         } else {
           const job = normalizeDocument(raw, observedAt, windowStart, startedAt);
-          if (job) keep(job, raw);
+          if (job) jobs.set(job.id, job);
         }
       }
     }
-    // Every swept company is read from the source's company index: admission
-    // needs its slug, and its website gives the official host. A failed lookup
-    // fails the run, since unclassified postings could not be admitted.
+    // Every swept company is read from the source's company index: its website
+    // gives the official host. A failed lookup fails the run.
     const companies = new Map(), ambiguous = new Set();
     const companyIds = [...new Set([...jobs.values()].map((job) => job.companyId))];
     for (let start = 0; start < companyIds.length; start += COMPANY_BATCH) {
       const batch = companyIds.slice(start, start + COMPANY_BATCH), wanted = new Set(batch);
       const rows = documents(await client.query({ collection: 'company', q: '*', query_by: 'name', filter_by: idFilter(batch),
-        include_fields: 'id,slug,website', per_page: batch.length }, { until }), batch.length);
+        include_fields: 'id,website', per_page: batch.length }, { until }), batch.length);
       for (const row of rows) {
         if (!wanted.has(row.id)) continue;
         if (companies.has(row.id)) ambiguous.add(row.id);
@@ -450,12 +448,6 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
       }
     }
     for (const id of ambiguous) companies.delete(id);
-    // Origin admission comes before descriptions: a rejected posting is never fetched.
-    const rejections = Object.fromEntries(ORIGIN_REASONS.map((reason) => [reason, 0]));
-    for (const [id, job] of jobs) {
-      const verdict = admitOrigin(sources.get(id), companies.get(job.companyId));
-      if (verdict !== 'direct') { rejections[verdict]++; jobs.delete(id); }
-    }
     const companyIdentities = [];
     for (const companyId of new Set([...jobs.values()].map((job) => job.companyId))) {
       const domain = state.identifiedCompanies.has(companyId) ? null : officialDomain(companies.get(companyId)?.website);
@@ -477,17 +469,17 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
     const verifiedAt = now();
     const admitted = [...jobs.values()].filter((job) => admissibleJob(job, startedAt, verifiedAt) || (rejected++, false));
     const result = store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(startedAt), verifiedAt: iso(verifiedAt), found,
-      jobs: admitted, observations, companyIdentities, origin: { policyVersion: ORIGIN_POLICY_VERSION, rejected: rejections } });
+      jobs: admitted, observations, companyIdentities });
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
-      closed: result.closed, failed: result.failed + rejected, rejected: rejections, deferred, durationMs: now() - startedAt,
+      closed: result.closed, failed: result.failed + rejected, deferred, durationMs: now() - startedAt,
       hosts: client.stats() };
     log(summary);
     return summary;
   } catch (error) {
     const code = error instanceof IngestFailure || /^[a-z][a-z0-9_]{0,63}$/u.test(error?.code ?? '') ? error.code : 'internal_error';
     const finishedAt = Math.max(now(), startedAt);
-    try { store.recordFailedRun({ startedAt, finishedAt, error: code }); } catch { /* The log line still reports the failure. */ }
-    log({ event: 'ingest', status: 'failed', error: code, durationMs: finishedAt - startedAt, hosts: client.stats() });
+    try { store.recordFailedRun({ startedAt, finishedAt, error: code, found }); } catch { /* The log line still reports the failure. */ }
+    log({ event: 'ingest', status: 'failed', error: code, found, durationMs: finishedAt - startedAt, hosts: client.stats() });
     throw error instanceof IngestFailure ? error : Object.assign(new IngestFailure(code), { cause: error });
   }
 }
