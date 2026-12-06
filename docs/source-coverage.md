@@ -21,14 +21,6 @@ covers exact decoded bytes. The compiler retains the original snapshot values
 and separately hashes its canonical representation for stored edition evidence.
 Neither read path rewrites or upgrades immutable v1 artifacts or stored snapshots.
 
-## Install a weekly artifact
-
-`scripts/preview-host.py install-coverage` installs one weekly producer wrapper for a given UTC Monday and source version. It takes the period, source version, SHA-256 of the **entire wrapper file**, active backend build identity and installed host-plan digest, and reads the wrapper on standard input. The wrapper digest is separate from the inner snapshot hash.
-
-The command checks the active immutable build, installed plan and exact wrapper bytes. The checker runs as the queue identity with the retained Node runtime, the same decoder and fact compiler as Hiring Wire, and no inherited provider configuration. The snapshot must have been generated within the first 24 hours of the UTC Monday and be at most 24 hours old at verification. The output records both digests and aggregate comparison and suppression counts. A valid but insufficient history returns zero comparisons. The runner's `sourceCoverage` configuration then names the directory and version.
-
-Installation publishes the complete bytes atomically as `YYYY-MM-DD.json`, owned by root with the dedicated queue group, mode `0640` in a `0750` directory. A fresh replay of the same bytes returns the same evidence without replacing the file. Different bytes for an installed period and version are refused. Each version retains at most four periods. The intake leaves services and their configuration untouched. The weekly runner discovers the installed file using its existing schedule.
-
 ## Validate v2 links
 
 The v2 shape retains the same companies, scope/revision coverage and posting

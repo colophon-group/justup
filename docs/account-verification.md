@@ -29,7 +29,7 @@ Safe errors include `verification_unavailable` (503), `verification_invalid` (40
 
 The API has no outbound provider key or internet egress. `JUSTUP_EMAIL_VERIFICATION_ENABLED=true` enables new send requests only when the exact-build, recent queue heartbeat also reports `emailVerification:true`. An absent flag is disabled. An already delivered code remains confirmable during queue/model unavailability; current API enablement, locale policy, private-generation and original-session checks still apply. The capability describes new-send availability, so a browser should preserve a `sent` challenge even when that capability becomes false. Queue delivery rechecks its current processing proof, lease and original live session before and after the provider wait; the existing processing proof has a bounded revocation window described in [processing admission](processing-admission.md).
 
-The existing protected queue JSON accepts an optional `emailVerification` object. It is absent, exactly `{enabled:false}`, or exactly `{enabled:true,apiKey,verificationKey,maxDaily,maxMonthly}`. The API launcher accepts only its boolean enable flag and rejects provider keys. Enabled queue configuration requires the two fixed modules `email-verification.mjs` and `account-provider-clients.mjs` in the exact artifact.
+The existing protected queue JSON accepts an optional `emailVerification` object. It is absent, exactly `{enabled:false}`, or exactly `{enabled:true,apiKey,verificationKey,maxDaily,maxMonthly}`. The API reads only its boolean enable flag.
 
 The queue loads the domain-restricted Resend sending key into `apiKey` from its protected configuration. Provider keys never reach the API, browser, model broker or CI.
 

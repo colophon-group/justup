@@ -11,8 +11,7 @@ read_when: You need a first picture of the code before changing a feature.
   `web/src/app/useRoute.ts`.
 - **Server:** plain Node 24 ES modules (`.mjs`) with built-in `node:http`, `node:crypto` and `node:sqlite`.
   No framework and no runtime npm packages.
-- **Database:** one SQLite file. Schema epoch and migration live in `server/schema.mjs`
-  ([schema](schema.md)).
+- **Database:** one SQLite file. The schema epoch lives in `server/schema.mjs` ([schema](schema.md)).
 - **Edge:** a Cloudflare Worker serves the compiled assets, renders public pages and forwards `/api/v1` to
   the API ([deploy/frontend](../deploy/frontend/README.md)).
 - **Tooling:** Python 3 and Node scripts in `scripts/`.
@@ -26,9 +25,9 @@ read_when: You need a first picture of the code before changing a feature.
 | `server/` | API, runner, model broker and domain modules, each with an adjacent `*.test.mjs`. Entry `main.mjs`, feature composition `composition.mjs`. See [server](../server/README.md). |
 | `server/evals/` | Model evaluation cases and scoring ([evals](../server/evals/README.md)). |
 | `server/model-schemas/` | JSON schemas for model output. |
-| `scripts/` | CI selector, test runners, job importer, packaging and host tools ([scripts](../scripts/README.md)). |
+| `scripts/` | CI selector, test runners, job importer and feed receiver, frontend artifact tools ([scripts](../scripts/README.md)). |
 | `deploy/frontend/` | Worker boundary and artifact checks. |
-| `deploy/justup-preview/` | systemd units and runtime pins for a single Linux host ([host files](../deploy/justup-preview/README.md)). |
+| `deploy/justup-preview/` | systemd socket and service for the private job feed receiver (`scripts/preview-feed.py`). |
 | `tests/browser/` | Playwright specs and API fixtures. |
 | `tests/assembled/` | Runtime for browser journeys over the real API and SQLite ([assembled](../tests/assembled/README.md)). |
 

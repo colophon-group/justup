@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createProductRecords,RECORD_RETENTION_MS } from './product-records.mjs';
 import { compareEvaluation,checkedCase,CASE_RETENTION_MS } from './evaluation-records.mjs';
-import { migrateSchemaV1 } from './schema.mjs';
 import { createTasks } from './tasks.mjs';
 import { runProductRecordsCli } from './product-records-cli.mjs';
 
@@ -74,16 +73,6 @@ test('operator CLI defaults to aggregate and explicitly imports/exports only rev
   assert.equal(JSON.parse(runProductRecordsCli(['--db',path,'cases-export'])).cases.length,cases.length);
   const report=runProductRecordsCli(['--db',path]);assert(!report.includes('private-search'));assert(!report.includes('Backend at Acme'));
   const large=join(directory,'large.json');writeFileSync(large,'x'.repeat(4*1024*1024+1));assert.throws(()=>runProductRecordsCli(['--db',path,'cases-import',large]));
-});
-
-
-test('stable product evidence survives the offline epoch-one rename without a collection-owned version bump',t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(readFileSync(new URL('./fixtures/schema-v1.sql',import.meta.url),'utf8'));
-  const records=createProductRecords({db,now:()=>AT,ownerAuthority:id=>id==='owner'?{account:{id},access:{kind:'free'}}:null});
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version,1);
-  records.observe({ownerId:'owner',event:'search_submitted',key:'task-1',referenceId:'search-1',outcome:'accepted'});records.evaluations.importCase(cases[0]);records.evaluations.stage({ownerId:'owner',referenceId:'search-1',revision:1,task:'search_intent',reason:'edit_requires_review'});
-  const tables=['justup_journey_events','justup_model_executions','justup_evaluation_candidates','justup_evaluation_cases'],rows=()=>tables.map(name=>db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()),before=rows();
-  migrateSchemaV1(db);assert.deepEqual(rows(),before);assert.equal(db.prepare('PRAGMA user_version').get().user_version,2);
 });
 
 test('matching execution preserves confirmed numeric cost and keeps an ambiguous attempt cost unknown',async t=>{

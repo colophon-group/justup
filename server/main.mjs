@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname, resolve, isAbsolute, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openStore, transaction } from './store.mjs';
-import { SCHEMA_VERSION, migrateDatabaseFile } from './schema.mjs';
+import { SCHEMA_VERSION } from './schema.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createHandler,policyState } from './http.mjs';
@@ -195,9 +195,8 @@ export async function createConfiguredApplication({ config = {}, ...options } = 
   return createApplication({ ...options, config: { ...configured, readiness: createApiReadiness({ config: configured, now: options.now ?? Date.now }) },
     serviceFactories: [createApiServices] });
 }
-export async function prepareRestoredDatabase({ dbPath, authFactory, migrateV1 = false } = {}) {
+export async function prepareRestoredDatabase({ dbPath, authFactory } = {}) {
   if (typeof dbPath !== 'string' || dbPath === ':memory:' || !lstatSync(dbPath).isFile() || lstatSync(dbPath).isSymbolicLink()) throw new Error('Use an existing restored application database file.');
-  if (migrateV1) migrateDatabaseFile(dbPath);
   const store = openStore(dbPath);
   try {
     const createAuth = authFactory ?? (await import('./auth.mjs')).createAuth;
@@ -272,12 +271,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   process.umask(config.sharedState ? 0o007 : 0o077);
   const args = process.argv.slice(2);
   if (!config.dbPath || (!config.allowedOrigin && args.length === 0)) throw new Error('Set explicit JUSTUP_DB_PATH and JUSTUP_ORIGIN.');
-  if (args[0] === '--migrate-db' && args.length === 1) {
-    console.log(JSON.stringify(migrateDatabaseFile(config.dbPath)));
-  } else if (args[0] === '--prepare-restored-db' && (args.length === 2 || args.length === 3 && args[2] === '--migrate-v1')) {
+  if (args[0] === '--prepare-restored-db' && args.length === 2) {
     const restored = resolve(args[1]);
     if (restored === resolve(config.dbPath) || !lstatSync(restored).isFile() || lstatSync(restored).isSymbolicLink()) throw new Error('Use a separate restored application database file.');
-    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, migrateV1: args[2] === '--migrate-v1' })));
+    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored })));
   } else if (args[0] === '--import' && (args.length === 2 || args.length === 4 && args[2] === '--origin-review'
       || args.length === 5 && args[2] === '--origin-review-stdin')) {
     const bytes = readImportBytes(args[1]), snapshot = parseImportBytes(bytes);

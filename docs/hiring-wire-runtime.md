@@ -66,10 +66,6 @@ shape has exactly these five keys:
 Build identity and host-plan hash come from the existing trusted `JUSTUP_*`
 runtime identity, outside that nested object. There are no caller-selected
 commands, modules, schema paths, model/provider names, URLs or environment maps.
-The preview launchers fix the socket at
-`/srv/justup_preview/broker/model.sock`, the model-side proof at
-`/srv/justup_preview/model/config/hiring-wire-reviewed.json`, and the sanitized
-queue proof at `/srv/justup_preview/broker/hiring-wire-reviewed.json`.
 No proof file or observed provider hash is checked in or manufactured.
 
 `wireProfileReady()` requires the socket's existing root-owned private boundary

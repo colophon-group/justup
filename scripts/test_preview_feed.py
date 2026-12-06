@@ -203,83 +203,6 @@ class ApprovedIntakeTests(unittest.TestCase):
         yield 9
 
 
-class DataWriterFenceTests(unittest.TestCase):
-    def test_inherited_import_writer_blocks_a_real_switch_entry_point_until_exit(self):
-        host = FEED.host_module()
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        real_fstat = os.fstat
-        def root_stat(fd):
-            fields = list(real_fstat(fd))
-            fields[4] = 0
-            return os.stat_result(fields)
-        cmd = [os.sys.executable, '-c', 'import sys; sys.stdin.read(1)']
-        with patch.object(host, 'DATA_WRITER_LOCK', root / 'writer.lock'), \
-                patch.object(host.os, 'geteuid', return_value=0), patch.object(host.os, 'fstat', side_effect=root_stat), \
-                patch.object(host, 'switch', return_value={'activated': False}) as switch, \
-                patch.object(host.sys, 'argv', ['preview-host.py', 'switch', '--build-identity', 'b' * 64]), \
-                patch.object(host.sys, 'stdout', new_callable=io.StringIO) as output, \
-                patch.object(host.sys, 'stderr', new_callable=io.StringIO) as error:
-            with host.data_writer_lock() as fd:
-                child = subprocess.Popen(cmd, stdin=subprocess.PIPE, pass_fds=(fd,))
-            try:
-                self.assertEqual(host.main(), 1)
-                self.assertEqual(json.loads(error.getvalue())['error'], 'PreviewDataWriterBusy')
-                switch.assert_not_called()
-            finally:
-                child.communicate(input=b'0', timeout=5)
-            self.assertEqual(host.main(), 0)
-            self.assertEqual(json.loads(output.getvalue())['result'], {'activated': False})
-            switch.assert_called_once_with('b' * 64)
-
-    def test_recovery_takes_the_writer_fence_before_guard_and_candidate_selection(self):
-        spec = importlib.util.spec_from_file_location('feed_recovery', Path(__file__).with_name('preview-recovery.py'))
-        recovery = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(recovery)
-        for command, flags in [
-            ('restore', ['--snapshot', '/private/backup', '--destination', '/private/restored']),
-            ('migrate', ['--database', '/private/state.sqlite', '--backup-dir', '/private',
-                         '--build-identity', 'b' * 64]),
-        ]:
-            with self.subTest(command=command):
-                holding, busy = False, True
-
-                @contextmanager
-                def lease():
-                    nonlocal holding
-                    if busy:
-                        raise ValueError('Busy fixture.')
-                    holding = True
-                    try:
-                        yield
-                    finally:
-                        holding = False
-
-                def context(*args, **kwargs):
-                    self.assertTrue(holding)
-                    return {'schemaVersion': 2}, ['current-node', '--prepare-restored-db']
-
-                def recover(*args, **kwargs):
-                    self.assertTrue(holding)
-                    return {'activated': False}
-
-                operator = SimpleNamespace(data_writer_lock=lease, require_idle_preview=lambda: self.assertTrue(holding))
-                with patch.object(recovery, 'load_operator_module', return_value=operator), \
-                        patch.object(recovery, 'operational_context', side_effect=context) as inspect, \
-                        patch.object(recovery, 'restore' if command == 'restore' else 'migrate_live',
-                                     side_effect=recover) as action, \
-                        patch.object(recovery.sys, 'argv', ['preview-recovery.py', command, '--generation', '/private/generation', *flags]), \
-                        patch.object(recovery.sys, 'stdout', new_callable=io.StringIO), \
-                        patch.object(recovery.sys, 'stderr', new_callable=io.StringIO):
-                    self.assertEqual(recovery.main(), 1)
-                    inspect.assert_not_called()
-                    action.assert_not_called()
-                    busy = False
-                    self.assertEqual(recovery.main(), 0)
-                    self.assertEqual(inspect.call_count, 1 if command == 'restore' else 2)
-                    action.assert_called_once()
-                    self.assertFalse(holding)
-
-
 class PrepareTests(unittest.TestCase):
     def prepare(self, inbox, receipts):
         uid, gid = os.geteuid(), os.getegid()
@@ -486,38 +409,6 @@ class TransportTests(unittest.TestCase):
 
 
 class ImportSequenceTests(unittest.TestCase):
-    def test_operator_imports_with_private_config_owned_by_the_api_uid(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary).resolve()
-            config = base / 'config' / 'api.json'
-            config.parent.mkdir()
-            config.write_text(json.dumps({
-                'JUSTUP_ORIGIN': 'https://preview.example',
-                'JUSTUP_CSRF_SECRET': 'a' * 32,
-                'JUSTUP_CURSOR_SECRET': 'b' * 32,
-                'JUSTUP_TRUSTED_INGRESS_SECRET': 'c' * 42 + 'A',
-            }))
-            config.chmod(0o600)
-            manifest = {'sourceCommit': 'a' * 40, 'buildIdentity': SHA, 'files': {'app/server/ingress.mjs': SHA}}
-            api_uid, file_uid = 7101, 7101
-            original = Path.lstat
-
-            def owned_config(path):
-                meta = original(path)
-                if path != config:
-                    return meta
-                fields = list(meta)
-                fields[4] = file_uid
-                return os.stat_result(fields)
-
-            with patch.object(FEED, 'BASE', base), patch.object(FEED.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=api_uid)), \
-                 patch.object(os, 'getuid', return_value=0), patch.object(Path, 'lstat', autospec=True, side_effect=owned_config):
-                environment = FEED.node_import_environment(manifest)
-                self.assertEqual(environment['JUSTUP_ORIGIN'], 'https://preview.example')
-                file_uid = api_uid + 1
-                with self.assertRaisesRegex(ValueError, 'canonical private'):
-                    FEED.node_import_environment(manifest)
-
     def test_candidate_read_does_not_accept_a_replaced_path(self):
         with tempfile.TemporaryDirectory() as root:
             candidate = Path(root) / 'candidate.json'

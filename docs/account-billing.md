@@ -186,5 +186,4 @@ daemon, database epoch or package dependency is introduced.
 Adjacent suites use real SQLite/auth/task/HTTP boundaries and fake providers.
 They cover signature tampering/replay closure, duplicate/order behavior, refunds,
 current-state access, pending deletion, ambiguous customer creation, closure
-races, temporary-account denial, restore and old/unaware deletion rollback. A
-Python suite compares the launchers with the actual Node configuration.
+races, temporary-account denial, restore and old/unaware deletion rollback.
