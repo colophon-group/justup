@@ -34,6 +34,8 @@ export interface Session {
   access: {
     kind: string;
     fullAccess: boolean;
+    /** True when a free period is the Jobseek welcome month rather than the standard free week. */
+    legacy: boolean;
     billingEnabled: boolean;
     until?: string | null;
     description?: string;
@@ -47,7 +49,6 @@ export interface Session {
     reason: string | null;
   };
   policies: SessionPolicies;
-  coverage?: Coverage;
 }
 export type SearchScope = "account" | "visitor";
 export interface SavedWorkspaceState {
@@ -226,7 +227,6 @@ export interface CompanyReport {
 export interface CompanyCataloguePage {
   items: Company[];
   nextCursor: string | null;
-  coverage?: Coverage;
 }
 export interface Job {
   id: string;

@@ -1,16 +1,16 @@
 import type { PolicyCopy } from "./content.ts";
 
 export const it = {
-  "nav.privacy": "Privacy", "nav.usage": "Utilizzo", "nav.back": "Torna alla ricerca", "nav.label": "Navigazione delle informative",
+  "nav.privacy": "Privacy", "nav.usage": "Condizioni d’uso", "nav.back": "Torna alla ricerca", "nav.label": "Navigazione delle informative",
   "nav.languages": "Lingua dell’informativa", "brand.label": "Justup — torna alla ricerca", "eyebrow": "Agli atti",
-  "privacy.title": "Privacy", "usage.title": "Utilizzo",
-  "privacy.skip": "Vai alle informazioni sulla privacy", "usage.skip": "Vai alle informazioni sull’utilizzo",
+  "privacy.title": "Privacy", "usage.title": "Condizioni d’uso",
+  "privacy.skip": "Vai alle informazioni sulla privacy", "usage.skip": "Vai alle condizioni d’uso",
   "privacy.description": "Come Justup tratta i dati personali, gli account, le ricerche, i pagamenti e le tue scelte.",
   "usage.description": "Condizioni d’uso di Justup, inclusi accesso, abbonamenti e diritti.",
   "status.title": "Informativa in vigore",
   "status.body": "Questo documento si applica a Justup quando una funzione ti viene offerta. Una funzione qui descritta può non essere disponibile in una determinata versione o luogo; la descrizione non significa che sia attiva. Le modifiche sostanziali saranno pubblicate prima della loro entrata in vigore.",
   "status.version": "Versione", "status.date": "In vigore dal 1° novembre 2026.",
-  "footer.privacy": "Leggi le informazioni sulla privacy", "footer.usage": "Leggi le informazioni sull’utilizzo",
+  "footer.privacy": "Leggi le informazioni sulla privacy", "footer.usage": "Leggi le condizioni d’uso",
   "privacy.operator.heading": "Chi gestisce Justup?",
   "privacy.operator.intro": "Justup è gestito da {{operator}}, {{address}}. Per domande sulla privacy o richieste relative ai tuoi dati, scrivi a {{email}}.",
   "privacy.operator.mail": "Se ci scrivi, riceviamo il tuo indirizzo, il messaggio e le informazioni che includi per rispondere. Cloudflare instrada la posta per questo dominio; anche il fornitore della casella di destinazione può trattarla.",

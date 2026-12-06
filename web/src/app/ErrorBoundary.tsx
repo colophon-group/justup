@@ -7,7 +7,7 @@ function PageFailure() {
   return <main className="paper"><h1>{t('This page could not load.')}</h1>
     <p>{t('Your saved data remains with the service.')}</p>
     <button className="button dark" onClick={() => location.reload()}>{t('Reload Justup')}</button>
-    <p><a href={policyDocument(locale, "privacy")}>{t('Privacy')}</a> · <a href={policyDocument(locale, "usage")}>{t('Usage')}</a></p>
+    <p><a href={policyDocument(locale, "privacy")}>{t('Privacy')}</a> · <a href={policyDocument(locale, "usage")}>{t('Terms')}</a></p>
   </main>;
 }
 export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {

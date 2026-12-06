@@ -106,7 +106,6 @@ export async function renderPublicDocument(request: Request, env: Record<string,
         const page = decodeCompanyCataloguePage(response.value);
         if (page.items.length > MAX_COMPANIES) throw new Error('Unbounded public catalogue');
         initial.companies = page.items.map(publicCompany);
-        if (page.coverage) initial.coverage = page.coverage;
         initial.catalogue = { query: catalogueQuery, cursor, nextCursor: page.nextCursor };
       }
       else {

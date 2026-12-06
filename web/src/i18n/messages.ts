@@ -708,7 +708,7 @@ export const messages = {
     "Einstellungen schließen",
     "Fermer les paramètres",
     "Chiudi le impostazioni",
-    "Cerrar la configuración"
+    "Cerrar ajustes"
   ],
   "Close sign in": [
     "Anmeldung schließen",
@@ -1210,15 +1210,15 @@ export const messages = {
   ],
   "Settings": [
     "Einstellungen",
-    "Paramètres",
+    "Réglages",
     "Impostazioni",
-    "Configuración"
+    "Ajustes"
   ],
   "Sign in": [
     "Anmelden",
     "Se connecter",
     "Accedi",
-    "Iniciar sesión"
+    "Entrar"
   ],
   "Sign out": [
     "Abmelden",
@@ -1286,18 +1286,16 @@ export const messages = {
     "Prova un’altra segnalazione",
     "Probar otra pista"
   ],
-  "Usage": [
-    "Nutzung",
-    "Utilisation",
-    "Utilizzo",
-    "Uso"
-  ],
-  "Usage terms": [
+  "Terms": [
     "Nutzungsbedingungen",
     "Conditions d’utilisation",
     "Condizioni d’uso",
     "Condiciones de uso"
   ],
+  "PLUS": ["PLUS", "PLUS", "PLUS", "PLUS"],
+  "FREE WEEK": ["KOSTENLOSE WOCHE", "SEMAINE GRATUITE", "SETTIMANA GRATIS", "SEMANA GRATIS"],
+  "WELCOME MONTH": ["WILLKOMMENSMONAT", "MOIS DE BIENVENUE", "MESE DI BENVENUTO", "MES DE BIENVENIDA"],
+  "FREE": ["KOSTENLOS", "GRATUIT", "GRATIS", "GRATIS"],
   "Username": [
     "Benutzername",
     "Nom d’utilisateur",
@@ -1708,7 +1706,7 @@ export const messages = {
     "Anmelden ↗",
     "Se connecter ↗",
     "Accedi ↗",
-    "Iniciar sesión ↗"
+    "Entrar ↗"
   ],
   "{count} positions still awaiting requirement checks.": [
     "{count} Stellen warten noch auf die Anforderungsprüfung.",
@@ -1840,36 +1838,6 @@ export const messages = {
     "Non indiqué",
     "Non segnalato",
     "No indicado"
-  ],
-  "Company coverage": [
-    "Firmenabdeckung",
-    "Couverture des entreprises",
-    "Copertura aziende",
-    "Cobertura de empresas"
-  ],
-  "verified {date}": [
-    "geprüft am {date}",
-    "vérifié le {date}",
-    "verificato il {date}",
-    "verificado el {date}"
-  ],
-  "refresh needed": [
-    "Aktualisierung nötig",
-    "actualisation nécessaire",
-    "aggiornamento necessario",
-    "actualización necesaria"
-  ],
-  "An imported snapshot does not imply continuous monitoring.": [
-    "Ein importierter Datenstand bedeutet keine fortlaufende Überwachung.",
-    "Un instantané importé n’implique pas un suivi continu.",
-    "Un’istantanea importata non implica un monitoraggio continuo.",
-    "Una instantánea importada no implica un seguimiento continuo."
-  ],
-  "See the company catalogue for reported sources and coverage.": [
-    "Im Firmenkatalog findest du die gemeldeten Quellen und die Abdeckung.",
-    "Consulte le catalogue des entreprises pour les sources et la couverture indiquées.",
-    "Consulta il catalogo aziende per le fonti e la copertura segnalate.",
-    "Consulta el catálogo de empresas para ver las fuentes y la cobertura indicadas."
   ],
   "This page could not load.": [
     "Diese Seite konnte nicht geladen werden.",
