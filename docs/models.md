@@ -1,11 +1,11 @@
 ---
-summary: Task-specific Codex profiles, company web discovery, broker isolation and model qualification.
-read_when: Composing the runner, reviewing a model profile or enabling an independently qualified provider.
+summary: Task-specific Codex profiles, company web discovery, broker isolation and model task availability.
+read_when: Composing the runner, changing a model profile or prompt, or adding an evaluation case.
 ---
 
 # Model tasks
 
-Search interpretation and company resolution use pinned Codex **0.159.2**, named model **gpt-6-luna**, low reasoning and scoped ChatGPT subscription authentication. Model availability is off until a reviewed current-build attestation and the applicable quality/isolation/retention checks pass. A policy hash identifies configuration; it does not establish account entitlement, provider availability or an observed tool catalogue.
+Search interpretation and company resolution use pinned Codex **0.159.2**, named model **gpt-6-luna**, low reasoning and scoped ChatGPT subscription authentication. Model availability is off until a current-build attestation is configured for each task profile. A policy hash identifies configuration; it does not establish account entitlement, provider availability or an observed tool catalogue.
 
 Use Node 24.22.2. These modules use Node built-ins only. Run the provider-free boundary contracts with:
 
@@ -13,7 +13,7 @@ Use Node 24.22.2. These modules use Node built-ins only. Run the provider-free b
 node --test server/model-runner.test.mjs server/model-broker.test.mjs
 ```
 
-The broader service contracts are `server/intent.test.mjs`, `server/companies.test.mjs` and `server/runner.test.mjs`. Tests use isolated local state, fake process JSONL and injected HTTPS; they never copy authentication or call a model. Versioned held-out cases and gates live in `server/evals/`. Their declared live-quality results remain unmeasured until explicitly qualified.
+The broader service contracts are `server/intent.test.mjs`, `server/companies.test.mjs` and `server/runner.test.mjs`. Tests use isolated local state, fake process JSONL and injected HTTPS; they never copy authentication or call a model. Versioned held-out cases live in `server/evals/` ([evals](../server/evals/README.md)).
 
 ## Choose the task profile
 
@@ -52,9 +52,9 @@ A candidate's domain must match the inspected domain. Its website and evidence U
 
 ## Operate the isolated broker
 
-`server/main.mjs`, `composition.mjs` and `runner-adapter.mjs` compose API/queue roles. The API receives readiness metadata and cannot launch inference. The queue connects through a root-owned 0660 Unix socket; only its client group has access. The separate non-root model UID has no database, JEV, API, administration or Docker access. Host restrictions must establish these denied paths.
+`server/main.mjs`, `composition.mjs` and `runner-adapter.mjs` compose API/queue roles. The API receives readiness metadata and cannot launch inference. The queue connects through a root-owned 0660 Unix socket; only its client group has access. The separate non-root model UID has no database, JEV, API, administration or Docker access.
 
-The broker requires systemd activation on exactly FD 3 with matching `LISTEN_PID` and `LISTEN_FDS=1`. `JUSTUP_MODEL_BROKER_CONFIG` selects a root-owned non-writable JSON file containing `enabled`, `cliVersion`, `codexPath`, `protectedAuthHome`, `invocationRoot` and `taskCwd`, plus optional fixed `hiringWire` configuration from [the Wire runtime contract](hiring-wire-runtime.md). The trusted launcher supplies canonical `JUSTUP_BUILD_ID` and `JUSTUP_HOST_PLAN_SHA256`; operator JSON cannot override them. All paths are canonical absolute paths. The task directory is empty, root-owned and immutable. Auth and invocation directories are private to the model UID.
+The broker requires systemd activation on exactly FD 3 with matching `LISTEN_PID` and `LISTEN_FDS=1`. `JUSTUP_MODEL_BROKER_CONFIG` selects a root-owned non-writable JSON file containing `enabled`, `cliVersion`, `codexPath`, `protectedAuthHome`, `invocationRoot` and `taskCwd`, plus optional fixed `hiringWire` configuration from [the Wire runtime contract](hiring-wire-runtime.md). The trusted launcher supplies canonical `JUSTUP_BUILD_ID` and `JUSTUP_HOST_PLAN_SHA256`; the JSON file cannot override them. All paths are canonical absolute paths. The task directory is empty, root-owned and immutable. Auth and invocation directories are private to the model UID.
 
 The socket accepts exactly `{schemaId:'intent'|'company',prompt,timeoutMs}`. The private discovery schema is not a socket entry. Input is at most 24,576 UTF-8 bytes, a frame at most 32,768 bytes, deadline at most 60 seconds, and one task runs globally. Responses contain only schema-validated final data, numeric usage/counts and bounded verification provenance or safe error codes. Raw web content, tool traces and provider exception messages do not cross the socket.
 
@@ -62,7 +62,7 @@ Each request gets private invocation home/scratch. The broker copies only fresh 
 
 The parent bounds stdin/stdout/stderr, elapsed time, observed tool starts and completion usage; it sends TERM then KILL to the whole child group, including surviving descendants. The 6,000 output-token check uses actual completed usage, not a provider-side hard cap. Runs copy back only bounded subscription refresh state and remove invocation files after success or failure. Broker startup refuses any nonempty invocation root, including owned stale directories, and preserves its bytes rather than assuming native descendants are gone. This affects Luna as well as Wire. Reviewed recovery must stop the broker/runner, prove native idle and cleanup, handle retained private refresh state, and promptly remove private invocation files within the approved retention boundary before restart; never copy their contents into logs or review artifacts. Crash recovery and retention still need actual host verification. `--ephemeral` is not proof that logs/caches contain no prompts, and no provider zero-retention promise is made.
 
-## Bind policy and qualification to the artifact
+## Bind policy and attestation to the artifact
 
 The artifact must retain `model-runner.mjs`, `model-broker.mjs`, `model-catalogue.json`, and all three `model-schemas/*.json`: intent, company and company-discovery. The superseded domain-proposal schema is removed. Catalogue SHA256 is `0829441e0714986d05563eb5885fa7f22324eff3bf2446cc6be857a227c96402`. Argument construction rejects missing, changed, symlinked or hardlinked bytes. Broker readiness requires the file and ancestors to be root-owned and non-writable, with no group/world writable ancestor; install the asset as 0444. The fixed path comes from the installed module, never a caller/config path.
 
@@ -84,22 +84,8 @@ The root-owned reviewed report binds those same global identities, exact socket,
 
 A sibling profile, an old empty-company proof or a matching arbitrary global hash cannot approve a profile. Missing/stale/mismatched identities stay unavailable independently for each kind. A current model outage must not close existing sessions, account deletion or ordinary feed access. No approved report is generated by tests or by the profile constants.
 
-## Review evidence and qualify the candidate
+## Evaluate
 
 `server/evals/luna-wire-catalogue.mjs` inspects all pinned tool carriers: top-level Responses tools, Responses Lite AdditionalTools, nested namespaces and optional metadata inventory. Unknown carriers fail. `assertTaskWireCatalogue` requires intent's complete zero offer or exactly one native company `web.run` namespace, with no extra utility/local/hosted tools. Retained diagnostics contain counts/hashes, not messages or schemas. Used-call counts and self-reports cannot establish the offered catalogue.
 
-### Measure task quality
-
-`server/evals/luna-qualification-v1.json` fixes 20 synthetic search requests, 18 public company-identity requests and two repeat observations per task. Four unambiguous company cases supply only a name, including the repeated case. They must return the expected official domain or its exact bare-host or `www` variant, with verified evidence and at least one observed native web start on every run. Supplied-domain cases measure grounded decisions. Each ambiguous reply that names the right subject receives a pending verdict and an answer digest. The qualification process seals those answers for the independent reviewer. The [protected review procedure](operations.md#review-the-protected-clarification-answers) uses the root-bound result and the reviewer's local key to display the exact replies and apply explicit decisions tied to each digest.
-
-After the reviewed operator-script upgrade and exact build switch, use the [protected Luna procedure](operations.md#run-a-protected-luna-qualification) for a one-use run through the product model client and broker. The operator command creates one fixed transient service inside the preview slice. The queue launcher checks its kernel identity and the denial of private runtime paths and Internet sockets before invoking the evaluator. The evaluator uses the model socket and the independent exact-build attestation. The ordinary runner and qualification hold the same broker-directory lock so they cannot exercise these paths concurrently.
-
-The result file contains case IDs, outcome classes, normalization verdicts, ambiguous-answer digests, numeric usage, latency and observed company web-start counts, plus the sealed clarification payload. A successful intent broker reply establishes zero web starts because its executor refuses the first tool start. The company count comes from the validated broker reply. Missing counters, unsafe acceptance, ambiguous guesses or unverified candidates stop the run. Pending manual review prevents a passing report. Cost remains unknown without an authorized billing source.
-
-The root grant is a start authorization for this fixed measurement, not approval to activate a profile. Actual dedicated-UID authentication, offered tools, denied paths, cleanup, provider data handling and retention must be verified first. The company cases require live official-page availability; a failed fetch cannot count as a model-quality success. Review the redacted result and the separate profile gates before enabling either product task. No live qualification result exists yet.
-
-The pinned source establishes the configuration path: [Luna/native registration](https://github.com/openai/codex/blob/ff6aec96948b70d94983af2641a6b67c94faeff5/codex-rs/core/src/tools/spec_plan.rs), [native web configuration](https://github.com/openai/codex/blob/ff6aec96948b70d94983af2641a6b67c94faeff5/codex-rs/ext/web-search/src/extension.rs), [web executor/events](https://github.com/openai/codex/blob/ff6aec96948b70d94983af2641a6b67c94faeff5/codex-rs/ext/web-search/src/tool.rs), [JSONL mapping](https://github.com/openai/codex/blob/ff6aec96948b70d94983af2641a6b67c94faeff5/codex-rs/exec/src/event_processor_with_jsonl_output.rs), [static manager selection](https://github.com/openai/codex/blob/ff6aec96948b70d94983af2641a6b67c94faeff5/codex-rs/model-provider/src/provider.rs#L557-L579) and [Lite serialization](https://github.com/openai/codex/blob/ff6aec96948b70d94983af2641a6b67c94faeff5/codex-rs/core/src/client.rs#L902-L938). [Official OpenAI web-search documentation](https://learn.chatgpt.com/docs/web-search) explains that native web is separate from sandboxed command networking.
-
-Current local evidence is provider-free: schema/grounding checks, exact task routing, complete synthetic catalogue rejection, process/tool/output budgets and profile-specific proof tests. Historical custom-provider Darwin empty-tool captures apply only to the old tool-free profile, not current company web or default-account qualification. This change performs no native capture, inference, authentication, credential read or host action. Current-candidate actual wire, live quality, latency and cost remain unmeasured.
-
-Before enabling either task, review its supported policy or complete actual wire independently, then establish exact default-provider availability, pinned host binary/artifact/installed-plan identity, fresh dedicated-UID authentication, denied private paths, inherited-skill exclusion and success/failure/crash retention. Run the relevant versioned held-out gates with measured usage, latency and variance; require zero ambiguous guesses, unsupported candidates or dropped hard requirements. Rebuild and requalify when the candidate changes. The isolated deployed preview still needs end-to-end request/deletion/resource/browser verification.
+`server/evals/luna-qualification-v1.json` fixes 20 synthetic search requests, 18 public company-identity requests and two repeat observations per task. Name-only company cases must return the expected official domain or its bare-host or `www` variant, with verified evidence and at least one observed native web start on every run. Ambiguous replies are sealed for an independent reviewer by `luna-qualification-review.mjs`.

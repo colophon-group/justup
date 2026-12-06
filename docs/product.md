@@ -1,0 +1,101 @@
+---
+summary: What Justup does for a job seeker and how each feature behaves.
+read_when: You want to understand the product before changing a feature.
+---
+
+# Product
+
+Justup is a job search over postings collected from company career pages. Its promise is **fresh jobs, no
+paid placement, visible coverage**. The domain is `justup.work`. The interface is available in English,
+German, French, Italian and Spanish.
+
+## Rules every result follows
+
+- **Direct sources.** Every result links to the employer's posting or the applicant-tracking system linked
+  from the employer's careers site. Agency listings and aggregator or social-media reposts are excluded.
+- **Fourteen days.** Publication time is when the job data source first observed the posting. A posting is
+  eligible for 14 days from then, unless it is known to be closed or its source has not been verified within
+  24 hours. Re-crawls, edits and URL changes do not reset the clock.
+- **Newest first.** Results are always ordered by publication time, newest first, with the posting ID as
+  tie-breaker. Relevance, preferences and model output never reorder them, and there is no other sort.
+- **Unknown stays unknown.** Missing salary, seniority or location is shown as missing, never guessed.
+
+## Search workspace
+
+The main screen is a set of search tabs. Each tab has one natural-language search field, a compact options
+line (posting languages and "Followed companies only") and a list of results.
+
+- **Submitting a search.** The text goes to a model ([search interpretation](models.md)), which returns a
+  validated configuration of filters, a short tab title and an internal description. Every requirement is
+  accounted for as a filter, a residual condition for the AI filter ([matching](matching.md)), a nonbinding
+  preference, or unsatisfied with a reason that the interface shows as a warning. A partial interpretation
+  needs explicit confirmation; it is never applied silently.
+- **Refining.** The user edits the text and submits again. The model receives the previous configuration and
+  both texts and returns the new configuration. Removing a requirement from the text removes its filter.
+  A failed or late interpretation leaves the last accepted search and its results in place.
+- **Tabs.** Each tab keeps its text, unsent draft, title, configuration and position. Drafts are saved on the
+  server with revision checks, so two browser tabs cannot overwrite each other silently.
+- **Results.** Rows show structured facts (title, company, locations, workplace, employment type, posting
+  language, seniority, salary when reported) and age. Rows do not expand; opening one goes to the employer
+  and marks the posting as viewed, across searches and sessions.
+- **Scrolling.** Older matches are revealed one row at a time as the reader scrolls
+  ([motion](motion-design.md)). "Looking for more matches" and "No more matches in the last 14 days" are
+  distinct states.
+- **Live arrivals.** While a search is open, new matching postings arrive over Server-Sent Events and are
+  inserted without moving the row being read ([live results](live-results.md)).
+
+## Signed-out visitors
+
+A visitor can search without an account ([visitor search](visitor-search.md)). Visitor state is tied to a
+cookie and lasts 24 hours. Visitors see postings between 48 hours and 14 days old; the newest 48 hours are
+hidden, with a confirmed count of hidden matches where one is known. Signing in carries the visitor's
+searches, drafts and viewed postings into the account.
+
+## Accounts and access
+
+- Local username and password accounts ([accounts](auth.md)). Registration is invitation-only by default and
+  capped at 30 accounts by default; both are configuration. Sessions last seven days.
+- A new account has the same limited access as a visitor. Verifying an email address
+  ([account verification](account-verification.md)) makes a free period ready; the user then activates it
+  deliberately. The free period is seven days, or one calendar month for a verified former Jobseek user.
+- Paid access uses Stripe Checkout in test mode only ([billing](account-billing.md)), with `weekly` and
+  `monthly` plans whose prices come from configuration. Billing and email verification are off by default.
+- Deleting an account removes its searches, drafts, follows, requests and billing records.
+
+## Companies
+
+- **Catalogue** (`/companies`): searchable list of companies with their coverage state. Public, server
+  rendered, and paged.
+- **Company report** (`/companies/:id`): identity, approved career-page links with their last check
+  ([source coverage](source-coverage.md)), current role, salary, experience and workplace samples from fresh
+  postings, and historical activity where the source history supports it
+  ([company reports](company-hiring-reports.md)). The report includes a globe of hiring locations.
+- **Follow** a company from the catalogue or its report, and limit any search to followed companies
+  ([reading preferences](reading-preferences.md)).
+- **Request a company.** The user names a company; known companies resolve immediately, unknown ones go
+  through a model-assisted identity lookup and the user confirms or rejects the candidate. An accepted
+  company joins the catalogue at once, marked as requested; monitoring its career pages is a separate setup
+  step tracked as queued, in progress, blocked or monitoring ([company requests](../scripts/company-requests/README.md)).
+
+## Hiring Wire
+
+A strip under the masthead shows a weekly tape of company hiring changes when a published edition exists
+([Hiring Wire](hiring-wire.md)).
+
+## Public pages and policies
+
+The landing page, catalogue and company reports are server rendered per language (`/`, `/de/`, `/fr/`,
+`/it/`, `/es/`). Privacy and Usage notices are static pages in all five languages
+([web app](../web/README.md)). Registration and private processing stay closed until the served notices
+are configured as reviewed ([processing admission](processing-admission.md)).
+
+## Job data
+
+Justup has no crawler. Jobs are imported from the Jobseek crawler: either from its public search or from a
+private feed batch, through `scripts/import-jobs.py` into SQLite ([job data](job-data.md)). Imports run on
+demand.
+
+## Not part of the product
+
+Email alerts, CV upload, auto-apply, recommendations outside a search, employer advertising, generated
+posting summaries, an application tracker and mobile apps.

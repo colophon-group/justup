@@ -5,11 +5,11 @@ read_when: Preparing job evidence, checking freshness, or reviewing the read-onl
 
 # Import and refresh company jobs
 
-The explicit operator command `scripts/import-jobs.py` copies allowlisted listing metadata and normalized description text into a private JSON export. It never connects to a database, writes to Jobseek, changes a crawler configuration or schedules work. No real job content belongs in Git, issues, PRs, test fixtures or application logs. The application exposes structured fields and the original employer link; normalized description text remains server-side evidence for matching.
+`scripts/import-jobs.py` copies allowlisted listing metadata and normalized description text into a private JSON export. It never connects to a database, writes to Jobseek, changes a crawler configuration or schedules work. No real job content belongs in Git, issues, PRs, test fixtures or application logs. The application exposes structured fields and the original employer link; normalized description text remains server-side evidence for matching.
 
 ## Import a private feed batch
 
-The crawler-side exporter writes a versioned manifest and ordered data parts under one private batch directory. Transfer that immutable directory through the approved private path before running this command. The parent, batch directory and files must be owned by the importing user and inaccessible to other users; symlinks and altered part digests are rejected. The importer reads only the fields and body evidence in that batch. It does not need the old Jobseek website, public search key or asset host.
+The crawler-side exporter writes a versioned manifest and ordered data parts under one private batch directory. The parent, batch directory and files must be owned by the importing user and inaccessible to other users; symlinks and altered part digests are rejected. The importer reads only the fields and body evidence in that batch. It does not need the old Jobseek website, public search key or asset host.
 
 1. Supply the exact manifest, an existing private output directory outside Git, and the previous accepted export if this is a change batch. Keep the previous export until the next batch is accepted.
 
@@ -29,7 +29,7 @@ The producer reports closures and reservations as explicit rows. A listing omitt
 
 ### Admit reviewed direct-employer listings
 
-The protected operator may use an explicit posting origin review with a complete normalized private-feed candidate. The Jobs API does not infer who posted a listing from the company name, intermediary host or presence in a crawler feed. Review the evidence that the original posting advertises the employer's own vacancy. An employer-authorized applicant tracking system can qualify when the employer's careers page establishes that relationship. Use `recruitment_agency` for an intermediary listing, `repost` for an aggregator or social copy, and `unknown` when publisher or vacancy ownership cannot be established. Review the current listing before using an earlier classification after a source change.
+An optional posting-origin review can accompany a complete normalized private-feed candidate. The importer does not infer who posted a listing from the company name, intermediary host or presence in a crawler feed. A reviewer records whether the original posting advertises the employer's own vacancy. An employer-authorized applicant tracking system can qualify when the employer's careers page establishes that relationship. Use `recruitment_agency` for an intermediary listing, `repost` for an aggregator or social copy, and `unknown` when publisher or vacancy ownership cannot be established.
 
 The private review file is a JSON object with `schemaVersion:1`, `policyVersion:"direct-employer-v1"`, `manifestSha256`, `snapshotSha256`, `reviewedAt`, and `postings`. The digests refer to the exact Jobseek manifest and normalized candidate bytes. The manifest ties the review to the source scope and cursor. Use a UTC review timestamp at or after candidate verification in `YYYY-MM-DDTHH:mm:ss.sssZ` form. Every candidate listing has one entry with `id`, `companyId`, `sourceUrl`, `verdict` and `evidenceUrl`. Copy `sourceUrl` exactly from the candidate. For a known verdict, retain the authoritative HTTPS evidence URL. Use `null` for an unknown verdict. Keep the review, exact bytes and actual evidence in the protected release record. Do not put private job text, credentials or the review file in Git or logs.
 
@@ -42,14 +42,14 @@ node server/main.mjs --import /private/job-data/snapshot.json \
 
 The store applies the review and generation in one transaction. Only reviewed direct listings reach search, the hidden count and live result eligibility. Agency, repost and unknown classifications withdraw older eligibility while preserving source lifecycle. The last reviewed source membership is retained even for withheld listings, so a later source omission still fences older evidence. A newer review can correct a verdict. An older or conflicting equal-time review is rejected, and replaying the accepted review returns its existing generation. A database that has accepted a reviewed import requires a valid review on subsequent imports. Its import trigger also rejects writes from a compatible older binary that lacks review support. Existing unreviewed databases still accept compatible imports and cannot pass browser release preflight. A fresh complete review reports `postingOrigin:"reviewed_direct_only"`. Unknown verdicts and unnormalizable source records report `reviewed_with_unknowns`. Stale coverage supplies neither status. The public API supplies no evidence URLs or raw review counts.
 
-When coverage reports a posting-origin status, `postingOriginExpiresAt` is the time the underlying full snapshot reaches the configured feed verification limit. The browser uses the session's server time to show the direct-employer claim only during that evidence window. The [protected intake](operations.md#consume-the-next-approved-feed-batch) prepares a pinned candidate, consumes its exact review and returns the durable source acknowledgement. Confirm the protected sender and receiver, source reviews, cadence and recovery on the deployed candidate before using the recurring feed.
+When coverage reports a posting-origin status, `postingOriginExpiresAt` is the time the underlying full snapshot reaches the configured feed verification limit. The browser uses the session's server time to show the direct-employer claim only during that window.
 
 ## Import from the public source
 
-The existing public-source path remains available while its Jobseek-hosted bootstrap and asset endpoints operate. It is an explicit bounded export, not the recurrent private feed.
+The public-source path reads Jobseek's public search. It is an explicit bounded export.
 
 1. Choose a fixed UTC snapshot time and a private output directory outside every Git checkout. Protect the directory with mode `0700`. The command requires the directory to exist, creates the export with mode `0600`, and replaces the destination atomically.
-2. Obtain the public bootstrap metadata from [the Jobseek public search key endpoint](https://jseek.co/api/typesense-key). Independently approve the public Typesense hostname before supplying it to `--typesense-host`; do not copy the scoped key into a command, file or log. The command fetches its own transient public scoped key, checks that the returned host exactly matches this argument, requires HTTPS on port 443 and refuses redirects. The approved hostname is an explicit network boundary, not an automatically trusted bootstrap suggestion.
+2. Obtain the public bootstrap metadata from [the Jobseek public search key endpoint](https://jseek.co/api/typesense-key). Check the public Typesense hostname before supplying it to `--typesense-host`; do not copy the scoped key into a command, file or log. The command fetches its own transient public scoped key, checks that the returned host exactly matches this argument, requires HTTPS on port 443 and refuses redirects. The hostname argument is an explicit network boundary, not an automatically trusted bootstrap suggestion.
 3. Run an initial bounded export, replacing the illustrative hostname, time and output path:
 
    ```sh
@@ -60,8 +60,8 @@ The existing public-source path remains available while its Jobseek-hosted boots
      --output /private/job-data/snapshot.json
    ```
 
-4. Review the printed counts and the export's `selection` metadata. Verify sampled original source links using the intended browser environment. Transfer the export through the deployment's approved private data path and use the application store's import operation. The import command does not deploy or transfer files.
-5. For a refresh, use a new fixed snapshot time, `--previous /private/job-data/snapshot.json` and a different output filename. This performs a new bounded sample and independently checks all known IDs from the previous export. Keep the previous file until the new import is accepted; remove superseded exports under the deployment's export retention policy.
+4. Review the printed counts and the export's `selection` metadata, then load it with `node server/main.mjs --import /private/job-data/snapshot.json`. The import command does not transfer files.
+5. For a refresh, use a new fixed snapshot time, `--previous /private/job-data/snapshot.json` and a different output filename. This performs a new bounded sample and independently checks all known IDs from the previous export.
 
 No real import is run by the default test suite. Run focused deterministic checks with `python3 -m unittest discover -s scripts -p 'test_import_jobs.py'`. These tests own the public-source and normalization boundary, use only synthetic documents and fake HTTP results, and take less than one second locally. API and store tests own eligibility, cursors, closure visibility and access control.
 
@@ -85,13 +85,13 @@ New source fields cannot enter the export implicitly. Company identities use onl
 
 Location arrays are paired by their original position. Positive int32 GeoNames IDs from `location_direct_ids` become canonical decimal strings; booleans, fractions, zero, negative and out-of-range numbers remain unknown. Existing opaque string IDs remain compatible. IDs are never inferred from location labels. A missing workplace value is `unknown`; only explicit `onsite`, `remote` or `hybrid` values become those workplace types. A location label alone makes no claim about cross-border remote eligibility. Employment values are limited to `full_time`, `part_time`, `contract`, `temporary`, `volunteer` and `full_or_part`. Missing or negative experience is unknown; a maximum of 99 is represented as open ended. Other unknown fields remain null or empty rather than guessed.
 
-The importer also makes at most four public `company` collection lookups of 250 distinct selected company IDs, requesting only `id,website` from the same approved Typesense host. The explicit source `website` field supplies a validated HTTPS official hostname for optional `companyIdentities:[{companyId,officialDomain}]`; missing, duplicate, invalid, ATS or failed results omit that metadata. No name, slug, posting URL, parent-domain guess or `www` rewrite creates identity proof. The store accepts at most 1,000 unique source company IDs already in its immutable source registry. This metadata stays bound to the exact source ID: sharing a host cannot merge separate source companies or bind one to an earlier requested company. A later conflicting domain rejects the whole import. Source posting/company IDs and discovery times remain unchanged. Existing persisted alias mappings are retained without being re-inferred or repaired by host lookup; any older cross-ID mapping requires review before activation. There is no automatic identity-link approval path. The [reading-state guide](reading-preferences.md) describes this boundary; the [report guide](company-hiring-reports.md) records the audited public source fields and remaining real-data qualification.
+The importer also makes at most four public `company` collection lookups of 250 distinct selected company IDs, requesting only `id,website` from the same approved Typesense host. The explicit source `website` field supplies a validated HTTPS official hostname for optional `companyIdentities:[{companyId,officialDomain}]`; missing, duplicate, invalid, ATS or failed results omit that metadata. No name, slug, posting URL, parent-domain guess or `www` rewrite creates identity proof. The store accepts at most 1,000 unique source company IDs already in its immutable source registry. This metadata stays bound to the exact source ID: sharing a host cannot merge separate source companies or bind one to an earlier requested company. A later conflicting domain rejects the whole import. Source posting/company IDs and discovery times remain unchanged. Existing persisted alias mappings are retained without being re-inferred or repaired by host lookup; any older cross-ID mapping requires review before activation. There is no automatic identity-link approval path. The [reading-state guide](reading-preferences.md) describes this boundary; the [report guide](company-hiring-reports.md) records the public source fields.
 
 Positive int32 `occupation_id` plus a nonempty source `occupation_name` become the optional structured occupation label used by company reports. Missing or malformed occupation evidence stays null. The report does not infer roles from title sampling queries or call another classifier.
 
 ### Refresh a fixed QA company cohort
 
-For operator QA, add `--company-ids-file /private/job-data/companies.json` to the same import command. Keep this selector outside Git in the protected data directory, with mode `0600`. Its exact schema is:
+For a fixed test cohort, add `--company-ids-file /private/job-data/companies.json` to the same import command. Keep this selector outside Git in the protected data directory, with mode `0600`. Its exact schema is:
 
 ```json
 {"schemaVersion":1,"companyIds":["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]}
@@ -103,7 +103,7 @@ Freeze company identities rather than posting IDs: use a fresh fixed `--snapshot
 
 Private snapshot metadata adds `selection.companySelection:{schemaVersion:1,requestedCount,requestedSetSha256,missingCount}`. The digest is SHA-256 of UTF-8 compact JSON containing the sorted UUID list. `missingCount` counts requested companies with no eligible exported job; it does not assert that those companies have no vacancies. The command's count receipt includes that metadata and `observedLocales`, the declared locales present in exported jobs. Review missing companies and language gaps explicitly rather than inferring full coverage. No company UUID list enters the selection metadata or a public API.
 
-This option selects a QA export, not an approved product launch segment. It does not delete earlier evidence already in the store, restrict the product's whole inventory, approve career URLs, qualify source history or schedule a refresh.
+This option selects a test export. It does not delete earlier evidence already in the store, restrict the product's whole inventory or schedule a refresh.
 
 ## Description evidence
 
@@ -124,6 +124,6 @@ The store rechecks independent rolling 14-day expiry and bounded verification ag
 
 The final export timestamp cannot replace a record's observation time. An older record observation cannot overwrite newer content, undo a reservation or reopen a known closure. Equal-time active evidence also cannot reverse closure/reservation. A newer positive observation can reopen it. Unknown/missing IDs preserve earlier evidence until its own verification lifetime expires.
 
-The store retains at most 1,000 job bodies/metadata and 32 import summaries, prunes evidence older than 30 days, and enforces the existing 1 GiB SQLite page ceiling. The small identity registry persists independently of result eligibility; it retains latest activity/reservation observation but no bodies or account data. Future volume still requires resource review. These bounds are deployment capacity, not a reason to recreate accounts or replace the runtime when access widens.
+The store retains at most 1,000 job bodies/metadata and 32 import summaries, prunes evidence older than 30 days, and enforces the existing 1 GiB SQLite page ceiling. The small identity registry persists independently of result eligibility; it retains latest activity/reservation observation but no bodies or account data.
 
-The current command does **not** schedule refreshes. The [operations guide](operations.md) must own the monitored transfer, application import, acknowledgement and failure recovery before a fresh-feed launch claim. An API read cannot refresh evidence or invent success. This guide authorizes no host change or service spend.
+The importer does **not** schedule refreshes. An API read cannot refresh evidence or invent success.

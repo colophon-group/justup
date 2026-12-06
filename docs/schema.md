@@ -1,55 +1,35 @@
 ---
-summary: Application database epoch, offline product-name migration and forward recovery.
-read_when: Changing durable SQL names, selecting a release or restoring existing state.
+summary: Application database epoch, the epoch-1 naming migration and forward recovery.
+read_when: Changing durable SQL names, migrating or restoring a database.
 ---
 
-# Preserve application state across releases
+# Database schema
 
 The application SQLite schema epoch is **2**. `PRAGMA user_version`, the immutable application manifest, `/api/v1/version.schemaVersion` and the auth-owned restore receipt report this same epoch. A new empty database initializes epoch 2. An existing epoch-1 database requires the explicit offline migration below; startup never silently renames it. A populated database with epoch 0, mixed old/new names, unknown old objects, incompatible columns, broken foreign keys or failed integrity checks is rejected.
 
 Import snapshots, accepted search configurations, runner heartbeat messages, source-coverage snapshots, model catalogues and the external JEV approval ledger have independent format versions. Their `schemaVersion:1` values remain unchanged.
 
-## Upgrade an existing epoch-1 database
+## Migrate an epoch-1 database
 
-Use the current reviewed protected operator scripts. Keep these scripts installed independently of the selected immutable application release: selecting an older application must not select older launch or recovery tools. First complete the scripts-only operator update and stage the exact epoch-2 target artifact as described in [operations](operations.md). Review the target source commit/build, available backup capacity and the live independent deletion generation before running:
+Stop every writer and keep a deletion-safe backup first, then run the fixed migration primitive:
 
 ```sh
-systemd-run --unit=justup-preview-schema-migrate --collect --wait --pipe \
-  --slice=justup-preview.slice \
-  /usr/bin/python3 /srv/justup_preview/ops/preview-recovery.py migrate \
-  --database /srv/justup_preview/state/preview.sqlite \
-  --backup-dir /srv/justup_preview/state/backups \
-  --generation /srv/justup_preview/state/private-generation \
-  --build-identity "$JUSTUP_PREVIEW_BUILD_ID"
+JUSTUP_DB_PATH=/absolute/private/application.sqlite node server/main.mjs --migrate-db
 ```
 
-The command requires root, the current epoch-1 artifact and the exact retained epoch-2 target. It creates and fsyncs `.preview-schema-migration.lock`, which blocks protected API/queue launches. It stops the named preview services and guard, then checks the kernel identities of all processes to prove that the dedicated API, queue and model users have no remaining processes. SQLite's write lock does not establish this service quiescence: WAL readers can survive `BEGIN IMMEDIATE` or `BEGIN EXCLUSIVE`.
+No migration proceeds while `private-generation.pending` exists. One SQLite transaction validates the old schema, renames tables, replaces the seven explicitly named indexes and commits epoch 2. It preserves rows, row IDs, foreign-key relationships, task leases/retries/payloads/receipts, import history, source first-seen identity and closure tombstones, cursors, matching decisions and SQL spend. JSON and task-kind values are not rewritten. No compatibility views or parallel SQL stores are created. An interrupted transaction leaves either the previous complete schema or the committed new one. SQLite's write lock does not prove that no other process is reading: WAL readers can survive `BEGIN IMMEDIATE` or `BEGIN EXCLUSIVE`, so writers must be stopped first. `scripts/preview-recovery.py migrate` wraps the same primitive for the single-host deployment.
 
-With those identities idle, it takes an online SQLite backup under the unchanged live deletion generation. No backup or migration proceeds while `private-generation.pending` exists. The target artifact's fixed migration command runs as the API identity with the shared state group and a minimal credential-free environment. One SQLite transaction validates the reviewed old schema, renames tables, replaces the seven explicitly named indexes and commits epoch 2. It preserves rows, row IDs, foreign-key relationships, task leases/retries/payloads/receipts, import history, source first-seen identity and closure tombstones, cursors, matching decisions and SQL spend. JSON and task-kind values are not rewritten. No compatibility views or parallel SQL stores are created.
-
-The protected command independently checks its bounded receipt, resulting epoch/integrity and unchanged deletion generation before removing its own maintenance lock. It leaves every writer stopped. Select the staged epoch-2 build through the ordinary `switch` operation and repeat the complete identity/readiness/data/browser checks before reopening routing. A fresh empty deployment needs no migration.
-
-A failure leaves the lock and stopped services for review. Do not automatically clear or age out the lock. Reconcile the exact target identity, database integrity and epoch, backup digest, pending deletion state and stopped process identities before a reviewed operator removes that exact maintenance marker and resumes the appropriate forward recovery. Transaction interruption leaves the previous complete schema or the committed new schema; an unknown outcome must be inspected. Never use a global service restart to resolve it.
-
-For an isolated local database, after independently stopping every writer and retaining a deletion-safe backup, the same fixed primitive is `JUSTUP_DB_PATH=/absolute/private/application.sqlite node server/main.mjs --migrate-db`. It does not prove host quiescence or replace the protected host operation.
+A fresh empty database needs no migration.
 
 ## Restore forward; do not downgrade
 
-There is **no epoch-2 to epoch-1 downgrade**. A retained epoch-1 application is unsupported against epoch-2 data. Current protected API/queue launchers inspect SQLite read-only against the selected manifest before executing application code. The host switch compares the actual database epoch with its target after stopping services; mismatches leave the existing links unchanged and writers stopped.
+There is **no epoch-2 to epoch-1 downgrade**. An epoch-1 application is unsupported against epoch-2 data. The host launchers inspect SQLite read-only against the selected artifact before executing application code.
 
-A retained epoch-1 snapshot is only a forward-recovery input. Restore it to a new separate file with an explicit epoch-2 target and `--migrate-v1`:
+A retained epoch-1 snapshot is only a forward-recovery input. Restore it to a new separate file and prepare it with `node server/main.mjs --prepare-restored-db /private/restored.sqlite --migrate-v1`.
 
-```sh
-python3 /srv/justup_preview/ops/preview-recovery.py restore \
-  --snapshot /srv/justup_preview/state/backups/backup-EXACT-REVIEWED-NAME.sqlite \
-  --generation /srv/justup_preview/state/private-generation \
-  --destination /srv/justup_preview/state/restored-forward.sqlite \
-  --build-identity "$JUSTUP_PREVIEW_BUILD_ID" --migrate-v1
-```
+The auth-owned helper migrates the separate epoch-1 file to epoch 2 before revoking every restored session. Without the explicit flag, an epoch-1 snapshot is rejected. Epoch-2 snapshots use ordinary same-epoch preparation without that flag. Preparation never activates or overwrites the live database.
 
-The target's auth-owned helper migrates the separate epoch-1 file to epoch 2 before revoking every restored session. Without the explicit flag, an epoch-1 snapshot is rejected. Epoch-2 snapshots use ordinary same-epoch restoration without that flag. Both paths require the current live deletion generation, stopped dedicated identities, an absent deletion-pending marker and a successful schema/session-invalidation receipt. They never activate or overwrite the live database. Review ownership, live-path replacement and stopped WAL sidecar cleanup separately as described in [operations](operations.md).
-
-Recovery preserves `job_source_identities` and the complete SQL JEV usage/reservation state. The cumulative JEV ledger and any crash lock remain outside SQLite backups. Its resource ID, historical `demo-jev-evaluation-budget` slug, approval header, prefix/hash chain and bytes must remain unchanged. Never restore, replace or relabel that ledger to reset spend. The live private deletion generation is also independent of snapshots and must never be replaced by a backed-up value.
+Recovery preserves `job_source_identities` and the complete SQL JEV usage/reservation state. The cumulative JEV ledger and any crash lock remain outside SQLite backups; never restore, replace or relabel that ledger to reset spend. The live private deletion generation is also independent of snapshots and must never be replaced by a backed-up value.
 
 ## Exact naming inventory
 
@@ -81,6 +61,6 @@ The seven explicitly named indexes use the same prefix map: `demo_jobs_order`, `
 
 Existing stable `auth_*`, `access_*`, `job_source_identities`, `hiring_wire_*` and other `justup_*` names stay unchanged. In particular, preserve `justup_processing_admission` rows and exact locale `policy_scope`, interface locales, aliases, positive and negative follows, viewed records, recovered drafts, Wire cleanup halts, frozen editions, executions and selection recipes.
 
-Product configuration already uses `JUSTUP_*`; no `JUSTUP_DEMO_*` aliases are accepted by protected launchers. Runtime modules/imports and `import-jobs.py` already use stable names. The `preview-*` scripts, units and `/srv/justup_preview` paths still describe the temporary deployment boundary. Historical private `.demo/` storage stays ignored so it cannot enter Git. Legacy names remain only in this migration contract/fixtures, explicit rejection tests and the protected external ledger identity.
+Product configuration uses `JUSTUP_*`; no `JUSTUP_DEMO_*` aliases are accepted. Historical private `.demo/` storage stays ignored by Git. Legacy names remain only in this migration contract, its fixtures, explicit rejection tests and the external JEV ledger identity.
 
 SQLite semantics: [table rename and references](https://sqlite.org/lang_altertable.html), [transaction locking in WAL mode](https://www.sqlite.org/lang_transaction.html).

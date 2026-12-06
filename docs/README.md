@@ -1,58 +1,43 @@
 ---
-summary: Find the owning guide for product, implementation, operations or contribution work.
-read_when: You need to understand or change Justup and want the right starting point.
+summary: Index of every Justup guide.
+read_when: You want the guide that owns a topic.
 ---
 
-# Justup guidebook
+# Guidebook
 
-Choose the task you are doing. The [product guide](product-design.md) defines accepted first-release behavior; implementation guides distinguish working behavior from release requirements. A guide is the home for its current facts. Change history and open decisions belong in issues and commits.
+Start with the [product](product.md) and the [architecture](architecture.md). Directory READMEs describe the
+code in their directory: [web](../web/README.md), [server](../server/README.md),
+[scripts](../scripts/README.md), [browser test runtime](../tests/assembled/README.md),
+[frontend boundary](../deploy/frontend/README.md) and [host files](../deploy/justup-preview/README.md).
 
-## Understand and change the product
+## Overview
 
-| Task | Owning guide |
+| Guide | Covers |
 | --- | --- |
-| See the service components and follow a job or search through them | [Service overview](service-overview.md) |
-| Understand the accepted user experience and release scope | [Product design](product-design.md) |
-| Check the accepted interface against remaining release gaps | [Interface readiness](interface-readiness.md) |
-| Understand the server's main boundaries before changing a feature | [Backend design](backend-design.md) and [server directory](../server/README.md) |
-| Change result arrival, scrolling or reduced motion | [Motion design](motion-design.md) |
-| Review approved Privacy and Usage notices and exact admission evidence | [Policy release record](policies.md) and [provider evidence](policy-review-package.md) |
+| [Product](product.md) | What Justup does and the rules every result follows. |
+| [Architecture](architecture.md) | Code layout, processes, and how a job and a search flow through them. |
+| [Development](development-process.md) | Branches, issues, the PR checklist, tests, docs and CI selection. |
 
-## Build a user journey
+## Features
 
-| Task | Owning guide |
+| Guide | Covers |
 | --- | --- |
-| Run or change the browser application | [Web application](../web/README.md) |
-| Connect a browser or another client to the server | [API](api.md) |
-| Change accounts, sessions, access or deletion | [Authentication and accounts](auth.md) |
-| Integrate subscription transitions and billing | [Account billing](account-billing.md) |
-| Verify an account email before a free period | [Account verification](account-verification.md) |
-| Let a visitor search and carry work into an account | [Visitor search](visitor-search.md) |
-| Save followed companies, posting languages or interface language | [Reading preferences](reading-preferences.md) |
-| Deliver live matches and reconnect without losing accepted results | [Live results](live-results.md) |
-| Interpret and filter search results | [Matching](matching.md) and [model work](models.md) |
-| Import current jobs from the approved source | [Job data](job-data.md) |
-| Show career-page source links and coverage history | [Source coverage](source-coverage.md) |
-| Show company hiring activity with honest unknowns | [Company hiring reports](company-hiring-reports.md) |
-| Publish weekly company-activity news | [Hiring Wire](hiring-wire.md) |
-
-## Operate and release
-
-| Task | Owning guide |
-| --- | --- |
-| Choose placement, isolation and recovery for a release | [Deployment plan](deployment-plan.md) |
-| Build and verify the exact website assets | [Frontend delivery](frontend-delivery.md) and [frontend deployment directory](../deploy/frontend/README.md) |
-| Configure, start, observe or recover the API and worker | [Operations](operations.md), [preview deployment directory](../deploy/justup-preview/README.md) and [repository scripts](../scripts/README.md) |
-| Configure phone pages and the local Codex incident watcher | [Incident alerting](incident-alerting.md) |
-| Migrate or restore the application database | [Database schema](schema.md) |
-| Approve which language and policy assets may process private work | [Processing admission](processing-admission.md) |
-| Run weekly news through the API and shared worker | [Hiring Wire integration](hiring-wire-integration.md) |
-| Review the bounded model transport used for weekly news | [Hiring Wire runtime](hiring-wire-runtime.md) |
-| Inspect bounded product measurements and reviewed model cases | [Product evidence](product-evidence.md) |
-| Set up local access or change credential ownership | [Secrets](secrets.md) |
-
-## Contribute
-
-| Task | Owning guide |
-| --- | --- |
-| File a discovery, make a change, test a pull request or prepare a release | [Development and release process](development-process.md) |
+| [API](api.md) | HTTP rules, routes and response shapes. |
+| [Accounts](auth.md) | Local accounts, sessions, registration and deletion. |
+| [Account verification](account-verification.md) | Email ownership codes before a free period. |
+| [Account billing](account-billing.md) | Stripe test-mode checkout and paid-access reconciliation. |
+| [Processing admission](processing-admission.md) | Policy approval per language and the shared processing gate. |
+| [Visitor search](visitor-search.md) | Signed-out searches, hidden-match counts and sign-in handoff. |
+| [Reading preferences](reading-preferences.md) | Follows, posting-language options and interface language. |
+| [Live results](live-results.md) | Server-Sent Events for result arrivals and reconnects. |
+| [Motion](motion-design.md) | Result reveal, new-row marking and reduced motion. |
+| [Model tasks](models.md) | Search interpretation, company lookup and the model broker. |
+| [Residual matching](matching.md) | The JEV filter that runs after ordinary filters. |
+| [Job data](job-data.md) | Importing jobs from Jobseek. |
+| [Source coverage](source-coverage.md) | Approved career-page links from coverage snapshots. |
+| [Company reports](company-hiring-reports.md) | Public company hiring reports and samples. |
+| [Product records](product-records.md) | Private journey metadata and reviewed evaluation cases. |
+| [Schema](schema.md) | Database epoch, migration and forward recovery. |
+| [Hiring Wire](hiring-wire.md) | Weekly company news editions. |
+| [Hiring Wire integration](hiring-wire-integration.md) | Wire through the API and shared runner. |
+| [Hiring Wire runtime](hiring-wire-runtime.md) | Model transport for weekly news. |

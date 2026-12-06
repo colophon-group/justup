@@ -1,11 +1,20 @@
-# AGENTS.md — Justup
+# AGENTS.md
 
-Justup is a public job-discovery product in development. Use this file to find the guide for the work at hand.
+Instructions for coding agents working in this repository.
 
-Start at [README.md](README.md), then use the [guidebook](docs/README.md) to choose a guide. Read the [development and release guide](docs/development-process.md) before filing issues, committing, reviewing or releasing. Read the [secrets guide](docs/secrets.md) when working with credentials.
-
-Before editing a file, read its short header when present and the nearest directory README when present. For earlier context, inspect the file's Git history and search issues for the semantic slug in its commit subjects. If you find separate work, follow the issue-filing path in the development guide; keep the current change focused.
-
-Keep code and docs about the current state; follow the [guide rewrite rule](docs/development-process.md#keep-guides-current) when changing documentation. Do not provision a new external service or infrastructure spend without an explicitly approved resource issue, even if credentials are available.
-
-Work on a short-lived `work/<slug>` branch and open a pull request into `main`, the only long-lived branch; it merges after the required `CI / decision` check passes. Name branches for the work, not the contributor. Never add yourself as a commit coauthor or add agent self-credit to repository text; see the development guide.
+- Node.js 24 (CI pins 24.22.2), Python 3. Install with `npm ci`.
+- The web app is React with strict TypeScript in `web/`. The server is plain Node ES modules in `server/`
+  with built-in `node:http`, `node:crypto` and `node:sqlite`; do not add a framework or package where a
+  built-in serves.
+- Run the tests that cover your change: `npm run typecheck`, `npm run test:web`,
+  `node --test server/<module>.test.mjs`, `npm run test:python`. `npm run test:deployment` and
+  `npm run test:browser` need `npm run build` first.
+- Server tests sit next to their module as `*.test.mjs`, use isolated SQLite and fixed clocks, and never call
+  a real provider.
+- Read the short header of a file and the nearest directory README before editing. The
+  [guidebook](docs/README.md) lists the guides.
+- Docs describe the code as it is. Update the owning guide in the same change as the behaviour.
+- Work on a `work/<slug>` branch and open a pull request into `main`. Complete the checklist in the pull
+  request template. A maintainer reviews and merges; `CI / decision` must pass. See the
+  [development guide](docs/development-process.md).
+- Do not add AI-assistant attribution to commits, pull requests or code.

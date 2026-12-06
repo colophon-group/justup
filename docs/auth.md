@@ -1,11 +1,11 @@
 ---
-summary: Integrate durable local accounts, admission controls, session security and deletion.
-read_when: Wiring authentication, changing deployment admission policy or preparing a database restore.
+summary: Local accounts, admission controls, session security and deletion.
+read_when: Changing authentication, registration admission, sessions or account deletion.
 ---
 
 # Accounts and sessions
 
-Justup implements local username/password accounts in [`server/auth.mjs`](../server/auth.mjs), using Node 24 built-in crypto and SQLite. Accounts are durable by default. Sign-out and session expiry revoke authentication without deleting the account, its saved searches or its company requests. New accounts have limited access. A trusted ownership proof makes the free period ready; a separate deliberate activation starts seven days, or one calendar month when authoritative former-Jobseek eligibility is proved. The [email verification adapter](account-verification.md) provides mailbox ownership proof through the existing queue. It does not establish former-Jobseek eligibility or automatically activate access. The [isolated test billing adapter](account-billing.md) signs no browser grants: it verifies provider notifications and reconciles current paid state through the existing queue. Billing defaults disabled; ordinary test Checkout does not qualify the conditional Managed Payments live target. Password recovery and the authoritative former-user proof source are not implemented.
+Justup implements local username/password accounts in [`server/auth.mjs`](../server/auth.mjs), using Node 24 built-in crypto and SQLite. Accounts are durable by default. Sign-out and session expiry revoke authentication without deleting the account, its saved searches or its company requests. New accounts have limited access. A trusted ownership proof makes the free period ready; a separate deliberate activation starts seven days, or one calendar month when former-Jobseek eligibility is proved. [Email verification](account-verification.md) provides mailbox ownership proof through the existing queue; it does not establish former-Jobseek eligibility or activate access. [Test billing](account-billing.md) verifies provider notifications and reconciles current paid state through the queue; it defaults off. Password recovery and a former-user proof source are not implemented.
 
 ## Configure admission and lifetime
 
@@ -20,7 +20,7 @@ Open one SQLite `DatabaseSync` connection and call `createAuth({db,config,now,de
 | `accountTtlMs` | `null` | Optional positive lifetime for **new** temporary accounts. No automatic account age deletion when null. |
 | `accountExpiresAt` | `null` | Optional Unix-millisecond deployment deadline for **new** temporary accounts. The earlier of this and the relative lifetime wins. |
 
-Main maps these to `JUSTUP_REQUIRES_INVITATION`, `JUSTUP_INVITE_CODE`, `JUSTUP_MAX_ACCOUNTS`, `JUSTUP_SESSION_TTL_MS`, `JUSTUP_ACCOUNT_TTL_MS` and `JUSTUP_ACCOUNT_EXPIRES_AT`. Nullable environment settings accept `none`. Booleans accept only `true` or `false`; malformed values stop startup without printing their contents. A restricted preview can keep invitation admission and the 30-account cap while using the same durable account system.
+Main maps these to `JUSTUP_REQUIRES_INVITATION`, `JUSTUP_INVITE_CODE`, `JUSTUP_MAX_ACCOUNTS`, `JUSTUP_SESSION_TTL_MS`, `JUSTUP_ACCOUNT_TTL_MS` and `JUSTUP_ACCOUNT_EXPIRES_AT`. Nullable environment settings accept `none`. Booleans accept only `true` or `false`; malformed values stop startup without printing their contents.
 
 Registration stores the resolved account deadline once. Changing or removing deployment policy never invents, extends or removes existing account deadlines. Existing databases receive an additive nullable `account_expires_at` column; existing accounts retain identity, credentials and sessions and acquire no automatic deadline. A passed absolute deployment deadline closes new registration. Invitation checking, account capacity and the final account deadline are enforced on the server, including after password hashing finishes.
 
@@ -32,7 +32,7 @@ Invitations occupy at most 256 UTF-8 bytes and compare fixed-size SHA-256 digest
 
 The HTTP `/session` response publishes `user` with nullable account expiry, an ISO `expiresAt` session deadline (null for guests), and `authentication.requiresInvitation`. The backend's `registrationState()` supplies `{enabled,reason}` with `registration_closed`, `account_limit` or null. HTTP also checks reviewed policies, working deletion protections and successful maintenance. The browser cannot authorize registration or infer it from an invite input. A missing `requiresInvitation` must be treated conservatively by clients.
 
-Both login and registration remain unavailable until the operator configures genuinely reviewed HTTPS Privacy/Usage URLs and a reviewed policy version. The server default `product-draft-5` is unreviewed. Approved `2026-11-01.1` public pages still require exact deployed proof and deletion readiness before activation. Model availability is independent of account login and deletion.
+Login and registration stay unavailable until reviewed HTTPS Privacy/Usage URLs and a reviewed policy version are configured ([processing admission](processing-admission.md)). The server default `product-draft-5` is unreviewed. Model availability is independent of account login and deletion.
 
 Public `POST /auth/register` additionally requires
 `acceptance:{usageVersion,locale,adultAndCapable:true}`. The declaration accompanies
@@ -80,7 +80,7 @@ The core's durable filesystem barrier completes before private SQL deletion and 
 
 `cleanup()` removes expired sessions and only accounts with an explicit stored deadline, using the same atomic deletion hooks. Failure rolls back the entire cleanup, including earlier deletions. The core runs it at startup and once per minute; a maintenance failure closes authentication until a successful retry. Expired temporary rows still consume the admission cap until cleanup succeeds. Durable accounts have no inactivity/age deletion in this module.
 
-`invalidateAllSessions()` is a protected restore helper, never a public route. It deletes restored token hashes, clears one-time email challenges and hosted billing URLs, and invalidates billing-termination proof while preserving accounts, their stored deadlines and factual registration acceptance. The explicit main restore-preparation command invokes it on a separate database without feature cleanup. Backups and WAL can contain earlier bytes; the deployment recovery barrier, backup expiry and protected restore workflow remain required. Logical deletion alone does not erase every historical file. Imported public job evidence is not account-owned.
+`invalidateAllSessions()` is a protected restore helper, never a public route. It deletes restored token hashes, clears one-time email challenges and hosted billing URLs, and invalidates billing-termination proof while preserving accounts, their stored deadlines and factual registration acceptance. The explicit main restore-preparation command invokes it on a separate database without feature cleanup. Backups and WAL can contain earlier bytes; the private-generation barrier makes old backups fail on restore. Logical deletion alone does not erase every historical file. Imported public job evidence is not account-owned.
 
 ## Errors and verification
 
