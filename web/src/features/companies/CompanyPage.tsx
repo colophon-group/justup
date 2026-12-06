@@ -61,8 +61,8 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
     onDocumentState?.(id, { outcome: error ? error.missing ? 'not-found' : 'unavailable' : company ? 'ready' : 'pending', company: company ?? undefined });
   }, [id, company, error, onDocumentState]);
   const monitoringTime = useMonitoringClock([company?.setup], monitoringClock);
-  if (error) return <section id="company-page" className="page"><a className="back" href={pageHref("jobs", locale)}>{t("← Back to search")}</a><h1>{t(error.missing ? 'Page not found.' : 'Report unavailable.')}</h1>{!error.missing ? <p role="status">{notice(error.message)}</p> : null}{!error.missing ? <button className="button outline" onClick={() => setRetry(value => value + 1)}>{t("Try again")}</button> : null}</section>;
-  if (!company) return <section id="company-page" className="page"><p role="status">{t("Opening the company report…")}</p></section>;
+  if (error) return <section id="company-page" className="page empty-state"><a className="back" href={pageHref("jobs", locale)}>{t("← Back to search")}</a><h1>{t(error.missing ? 'Page not found.' : 'Report unavailable.')}</h1>{!error.missing ? <p role="status">{notice(error.message)}</p> : null}{!error.missing ? <button className="button outline" onClick={() => setRetry(value => value + 1)}>{t("Try again")}</button> : null}</section>;
+  if (!company) return <section id="company-page" className="page empty-state"><p role="status">{t("Opening the company report…")}</p></section>;
   const companyReport = report?.companyId === id ? report : null;
   const monitoringSince = companyReport?.monitoringSince;
   return <section id="company-page" className="page">

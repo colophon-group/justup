@@ -1,9 +1,9 @@
 // French equivalent of the approved notice content.
 import type { PolicyCopy } from "./content.ts";
 export const fr = {
-  "nav.privacy": "Vie privée", "nav.usage": "Utilisation", "nav.back": "Retour à la recherche", "nav.label": "Informations légales",
+  "nav.privacy": "Vie privée", "nav.usage": "Conditions d’utilisation", "nav.back": "Retour à la recherche", "nav.label": "Informations légales",
   "nav.languages": "Langue des notices", "brand.label": "Justup — retour à la recherche", "eyebrow": "En toute transparence",
-  "privacy.title": "Vie privée", "usage.title": "Utilisation",
+  "privacy.title": "Vie privée", "usage.title": "Conditions d’utilisation",
   "privacy.skip": "Aller aux informations sur la vie privée", "usage.skip": "Aller aux conditions d’utilisation",
   "privacy.description": "Comment Justup traite les données personnelles, les comptes, les recherches, les paiements et vos choix.",
   "usage.description": "Conditions d’utilisation de Justup, notamment l’accès, les abonnements et vos droits.",

@@ -148,9 +148,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, newest_source_at INTEGER, found INTEGER,
       seen INTEGER NOT NULL DEFAULT 0, new INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
       closed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, error TEXT,
-      origin_policy TEXT, origin_rejected_json TEXT,
-      CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL)),
-      CHECK ((origin_policy IS NULL) = (origin_rejected_json IS NULL))
+      CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS justup_ingest_runs_succeeded ON justup_ingest_runs(id) WHERE status = 'succeeded';
     CREATE TABLE IF NOT EXISTS justup_jobs (
@@ -199,13 +197,6 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     if (!snapshot || snapshot.schemaVersion !== 1 || !Array.isArray(snapshot.jobs) || snapshot.jobs.length > MAX_SWEEP_JOBS
         || !Array.isArray(snapshot.observations ?? []) || (snapshot.observations ?? []).length > MAX_SWEEP_JOBS
         || (snapshot.found != null && (!Number.isSafeInteger(snapshot.found) || snapshot.found < 0))) throw problem('invalid_import');
-    const origin = snapshot.origin;
-    // A run that applied origin admission records its rule version and the postings rejected per reason.
-    if (origin !== undefined && (!origin || typeof origin.policyVersion !== 'string' || !/^[a-z0-9-]{1,64}$/u.test(origin.policyVersion)
-        || !origin.rejected || typeof origin.rejected !== 'object' || Object.keys(origin.rejected).length > 8
-        || Object.entries(origin.rejected).some(([reason, count]) => !/^[a-z_]{1,32}$/u.test(reason) || !Number.isSafeInteger(count) || count < 0))) {
-      throw problem('invalid_import');
-    }
     const snapshotAt = timestamp(snapshot.snapshotAt), verifiedAt = timestamp(snapshot.verifiedAt);
     if (verifiedAt < snapshotAt || verifiedAt > Date.now() + 60_000) throw problem('invalid_import');
     const jobs = snapshot.jobs.map((r) => normalizedJob(r, snapshotAt, verifiedAt));
@@ -268,20 +259,21 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         close.run(o.active ? 1 : 0, o.reserved ? 1 : 0, o.observedAt, o.active ? null : o.observedAt, o.id);
         rememberObservation.run(o.active ? 1 : 0, o.reserved ? 1 : 0, o.observedAt, o.id);
       }
-      db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,
-        origin_policy,origin_rejected_json) VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?)`).run(generation, snapshotAt, verifiedAt,
-        newestSourceAt < 0 ? null : newestSourceAt, snapshot.found ?? null, counts.seen, counts.new, counts.updated, counts.closed, counts.failed,
-        origin?.policyVersion ?? null, origin ? JSON.stringify(origin.rejected) : null);
+      db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed)
+        VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?)`).run(generation, snapshotAt, verifiedAt,
+        newestSourceAt < 0 ? null : newestSourceAt, snapshot.found ?? null, counts.seen, counts.new, counts.updated, counts.closed, counts.failed);
       db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RETENTION_MS);
       db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run(snapshotAt - RETENTION_MS);
       return { generation, ...counts };
     });
   }
-  function recordFailedRun({ startedAt, finishedAt, error }) {
+  // A failed run, with the source's count for the window when the source reported one.
+  function recordFailedRun({ startedAt, finishedAt, error, found = null }) {
     if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(finishedAt) || finishedAt < startedAt
-        || typeof error !== 'string' || !RUN_ERROR.test(error)) throw problem('invalid_input');
-    transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,error)
-      VALUES ('failed',?,?,?)`).run(startedAt, finishedAt, error));
+        || typeof error !== 'string' || !RUN_ERROR.test(error)
+        || (found !== null && (!Number.isSafeInteger(found) || found < 0))) throw problem('invalid_input');
+    transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error)
+      VALUES ('failed',?,?,?,?)`).run(startedAt, finishedAt, found, error));
   }
   return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, ingestState, importSnapshot, recordFailedRun, close: () => db.close() };
 }

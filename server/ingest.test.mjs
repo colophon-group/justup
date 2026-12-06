@@ -6,14 +6,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openStore, DAY_MS } from './store.mjs';
-import { createFeed, SWEEP_TTL_MS } from './feed.mjs';
-import { ORIGIN_POLICY_VERSION } from './posting-origin.mjs';
+import { openStore, DAY_MS, MAX_SWEEP_JOBS } from './store.mjs';
+import { createFeed } from './feed.mjs';
 import { runIngest, createSourceClient, htmlText, normalizeDocument, ingestConfigFromEnv, IngestFailure, SOURCE_FIELDS, PAGE_SIZE, DEFAULT_SOURCE, COMMIT_MARGIN_MS } from './ingest.mjs';
 import { advertisedLimit, retryAfterMs } from './source-rate.mjs';
 import { createFakeSource, sourceDocument, FAKE_SOURCE } from './fixtures/job-source.mjs';
 
-const NO_REJECTIONS = { unknown_company: 0, repost: 0, intermediary: 0, unclassified: 0 };
 const AT = Date.parse('2026-11-01T12:00:00.000Z'), iso = (ms) => new Date(ms).toISOString();
 const describedBody = (id) => `<html><head><title>x</title></head><body><h1>${id}</h1><p>${'A documented role with ordinary duties. '.repeat(8)}</p></body></html>`;
 function setup(t, { count = 3, ...options } = {}) {
@@ -35,7 +33,7 @@ test('a full sweep pages the whole window, describes every new job and commits o
   const f = setup(t, { count: PAGE_SIZE * 2 + 7 });
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 507, seen: 507, new: 507,
-    updated: 0, closed: 0, failed: 0, rejected: NO_REJECTIONS, deferred: 0, durationMs: undefined, hosts: undefined });
+    updated: 0, closed: 0, failed: 0, deferred: 0, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.lines, [summary]);
   // Request counts per host are in the log line; with a frozen clock every paced start is a recorded pause.
   // Three sweep pages and one company lookup, 500 ms apart at 120/min.
@@ -79,7 +77,7 @@ test('a later sweep updates, closes and withdraws postings and describes only ne
   const bodiesBefore = f.source.calls.body.length, runStart = f.now();
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 4, seen: 4, new: 1,
-    updated: 1, closed: 2, failed: 0, rejected: NO_REJECTIONS, deferred: 0, durationMs: undefined, hosts: undefined });
+    updated: 1, closed: 2, failed: 0, deferred: 0, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.source.calls.body.slice(bodiesBefore), ['job-new']);
   const lookups = f.source.calls.search.filter(({ search }) => search.collection === 'job_posting' && search.filter_by.startsWith('id:='));
   assert.equal(lookups.length, 1);
@@ -105,7 +103,7 @@ test('a failure mid-sweep commits nothing, records the failure class and logs it
   f.source.fail = (kind, call, search) => kind === 'search' && search.page === 2 ? new Response('busy', { status: 503 }) : null;
   await assert.rejects(f.run(), (error) => error instanceof IngestFailure && error.code === 'source_unavailable');
   assert.deepEqual(f.store.db.prepare('SELECT id,verified_at,data_json FROM justup_jobs ORDER BY id').all(), before);
-  assert.deepEqual({ ...f.lines.at(-1), durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'failed', error: 'source_unavailable', durationMs: undefined, hosts: undefined });
+  assert.deepEqual({ ...f.lines.at(-1), durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'failed', error: 'source_unavailable', found: PAGE_SIZE + 3, durationMs: undefined, hosts: undefined });
   assert.equal(f.lines.at(-1).hosts.search.retries, 2);
   assert.equal(f.store.latestRun().status, 'failed'); assert.equal(f.store.latestRun().error, 'source_unavailable');
   assert.equal(f.store.latestSweep().started_at, AT);
@@ -294,41 +292,45 @@ test('descriptions stop after a run of consecutive failures', async (t) => {
   assert.deepEqual([summary.status, f.source.calls.body.length, summary.failed, summary.deferred], ['succeeded', 20, 20, 10]);
 });
 
-test('origin admission rejects reposts, intermediaries and unknown companies before descriptions, and records why', async (t) => {
-  const f = setup(t, { count: 6 });
-  const [, repost, portal, agency, unknown, mismatch] = f.source.jobs;
-  repost.source_url = 'https://www.linkedin.com/jobs/view/1';
-  portal.source_url = 'https://jobs.talentnet.community/apply/2';
-  Object.assign(agency, { company_id: 'company-2', company_slug: 'hays' });
-  unknown.company_id = 'company-3';
-  Object.assign(mismatch, { company_id: 'company-4', company_slug: 'renamed' });
-  f.source.companies = [{ id: 'company-1', slug: 'example' }, { id: 'company-2', slug: 'hays' }, { id: 'company-4', slug: 'other' }];
+test('every posting the source provides is admitted, whatever its host or company', async (t) => {
+  const f = setup(t, { count: 4 });
+  const [, board, agency, unindexed] = f.source.jobs;
+  board.source_url = 'https://www.linkedin.com/jobs/view/1';
+  Object.assign(agency, { company_id: 'company-2', company_name: 'Hays', company_slug: 'hays' });
+  unindexed.company_id = 'company-3';
+  f.source.companies = [{ id: 'company-1', slug: 'example' }, { id: 'company-2', slug: 'hays' }];
   const summary = await f.run();
-  const rejected = { unknown_company: 2, repost: 1, intermediary: 2, unclassified: 0 };
-  assert.deepEqual([summary.found, summary.seen, summary.failed, summary.rejected], [6, 1, 0, rejected]);
-  assert.deepEqual(f.lines[0].rejected, rejected);
-  assert.deepEqual(f.source.calls.body, ['job-0000']);
-  assert.deepEqual(f.visible(), ['job-0000']);
-  const run = f.store.db.prepare('SELECT origin_policy, origin_rejected_json FROM justup_ingest_runs').get();
-  assert.deepEqual([run.origin_policy, JSON.parse(run.origin_rejected_json)], [ORIGIN_POLICY_VERSION, rejected]);
-  const coverage = f.feed.coverage();
-  assert.equal(coverage.postingOrigin, 'direct_only');
-  assert.equal(coverage.state, 'limited_coverage', 'postings of unknown companies are missing, not excluded by policy');
-  assert.equal(Date.parse(coverage.postingOriginExpiresAt), Date.parse(coverage.verifiedAt) + SWEEP_TTL_MS);
+  assert.deepEqual([summary.found, summary.seen, summary.new, summary.failed], [4, 4, 4, 0]);
+  assert.deepEqual(f.source.calls.body.toSorted(), ['job-0000', 'job-0001', 'job-0002', 'job-0003']);
+  assert.deepEqual(f.visible(), ['job-0000', 'job-0001', 'job-0002', 'job-0003']);
+  assert.equal(f.feed.coverage().state, undefined, 'the sweep shows everything the source found');
 });
 
-test('a failed or ambiguous company lookup cannot admit a posting', async (t) => {
+test('an ambiguous company row records no website; a failed company lookup fails the run', async (t) => {
   const f = setup(t, { count: 2 });
   f.source.jobs[1].company_id = 'company-2';
+  f.source.companies = [{ id: 'company-1', website: 'https://employer.example/' }, { id: 'company-2', website: 'https://second.example/' }];
   // The index answers with company-2 twice and without company-1.
   f.source.page = (search, result) => (search.collection === 'company' ? { ...result, hits: [result.hits[1], result.hits[1]] } : result);
   const summary = await f.run();
-  assert.deepEqual([summary.seen, summary.rejected.unknown_company], [0, 2]);
+  assert.equal(summary.seen, 2);
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM justup_company_aliases').get().n, 0);
   f.source.page = (search, result) => result;
   f.source.fail = (kind, call, search) => (kind === 'search' && search?.collection === 'company' ? new Response('{}', { status: 400 }) : null);
   f.advance(60_000);
   await assert.rejects(f.run(), { code: 'search_unavailable' });
   assert.equal(f.store.db.prepare("SELECT error FROM justup_ingest_runs ORDER BY rowid DESC LIMIT 1").get().error, 'search_unavailable');
+});
+
+test('a window larger than the sweep cap fails the run and still records the source count', async (t) => {
+  const f = setup(t, { count: 3 });
+  f.source.page = (search, result) => search.sort_by ? { ...result, found: MAX_SWEEP_JOBS + 1 } : result;
+  await assert.rejects(f.run(), { code: 'sweep_too_large' });
+  assert.deepEqual({ ...f.lines.at(-1), durationMs: undefined, hosts: undefined },
+    { event: 'ingest', status: 'failed', error: 'sweep_too_large', found: MAX_SWEEP_JOBS + 1, durationMs: undefined, hosts: undefined });
+  assert.deepEqual([f.store.latestRun().status, f.store.latestRun().found], ['failed', MAX_SWEEP_JOBS + 1]);
+  assert.equal(f.feed.ingestStatus().lastRun.found, MAX_SWEEP_JOBS + 1);
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 0);
 });
 
 test('a run makes at most the configured number of description requests', async (t) => {
@@ -340,10 +342,10 @@ test('a run makes at most the configured number of description requests', async 
 test('every swept company is looked up each run, and a website is recorded only for a company without a host', async (t) => {
   const f = setup(t, { count: 2 });
   Object.assign(f.source.jobs[1], { company_id: 'company-2', company_slug: 'second' });
-  f.source.companies = [{ id: 'company-1', slug: 'example', website: 'https://employer.example/' }, { id: 'company-2', slug: 'second', website: 'https://second.example/' }];
+  f.source.companies = [{ id: 'company-1', website: 'https://employer.example/' }, { id: 'company-2', website: 'https://second.example/' }];
   await f.run();
   const companySearches = () => f.source.calls.search.filter(({ search }) => search.collection === 'company');
-  assert.deepEqual(companySearches().map(({ search }) => [search.include_fields, search.filter_by]), [['id,slug,website', 'id:=[`company-1`,`company-2`]']]);
+  assert.deepEqual(companySearches().map(({ search }) => [search.include_fields, search.filter_by]), [['id,website', 'id:=[`company-1`,`company-2`]']]);
   const domain = (id) => f.store.db.prepare('SELECT official_domain FROM justup_company_aliases WHERE source_company_id=?').get(id)?.official_domain;
   assert.deepEqual([domain('company-1'), domain('company-2')], ['employer.example', 'second.example']);
   f.source.companies[0].website = 'https://moved.example/';

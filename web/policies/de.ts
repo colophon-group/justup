@@ -1,16 +1,16 @@
 // German equivalent of the approved English policy content.
 import type { PolicyCopy } from "./content.ts";
 export const de = {
-  "nav.privacy": "Datenschutz", "nav.usage": "Nutzung", "nav.back": "Zurück zur Suche", "nav.label": "Hinweise",
+  "nav.privacy": "Datenschutz", "nav.usage": "Nutzungsbedingungen", "nav.back": "Zurück zur Suche", "nav.label": "Hinweise",
   "nav.languages": "Sprache der Hinweise", "brand.label": "Justup — zurück zur Suche", "eyebrow": "Offengelegt",
-  "privacy.title": "Datenschutz", "usage.title": "Nutzung",
-  "privacy.skip": "Zum Datenschutzhinweis", "usage.skip": "Zum Nutzungshinweis",
+  "privacy.title": "Datenschutz", "usage.title": "Nutzungsbedingungen",
+  "privacy.skip": "Zum Datenschutzhinweis", "usage.skip": "Zu den Nutzungsbedingungen",
   "privacy.description": "Wie Justup personenbezogene Daten, Konten, Suchen, Zahlungen und Ihre Wahlmöglichkeiten behandelt.",
   "usage.description": "Bedingungen für die Nutzung von Justup, einschließlich Zugang, Abonnements und Ihrer Rechte.",
   "status.title": "Gültige Hinweise",
   "status.body": "Dieses Dokument gilt für Justup, wenn Ihnen eine Funktion angeboten wird. Eine hier beschriebene Funktion kann in einer Version oder an einem Ort nicht verfügbar sein; ihre Beschreibung bedeutet nicht, dass sie aktiv ist. Wesentliche Änderungen werden vor ihrem Inkrafttreten veröffentlicht.",
   "status.version": "Version",
-  "footer.privacy": "Datenschutzhinweise lesen", "footer.usage": "Nutzungshinweise lesen",
+  "footer.privacy": "Datenschutzhinweise lesen", "footer.usage": "Nutzungsbedingungen lesen",
   "privacy.operator.heading": "Wer betreibt Justup?",
   "privacy.operator.intro": "Justup wird von {{operator}}, {{address}}, betrieben. Für Datenschutzfragen oder Anfragen zu Ihren Daten schreiben Sie an {{email}}.",
   "privacy.operator.mail": "Wenn Sie uns eine E-Mail senden, erhalten wir Ihre Adresse, Nachricht und darin enthaltene Angaben, um zu antworten. Cloudflare leitet E-Mails für diese Domain weiter; auch der Anbieter des Zielpostfachs kann sie verarbeiten.",

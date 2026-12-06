@@ -708,7 +708,7 @@ export const messages = {
     "Einstellungen schließen",
     "Fermer les paramètres",
     "Chiudi le impostazioni",
-    "Cerrar la configuración"
+    "Cerrar ajustes"
   ],
   "Close sign in": [
     "Anmeldung schließen",
@@ -1210,15 +1210,15 @@ export const messages = {
   ],
   "Settings": [
     "Einstellungen",
-    "Paramètres",
+    "Réglages",
     "Impostazioni",
-    "Configuración"
+    "Ajustes"
   ],
   "Sign in": [
     "Anmelden",
     "Se connecter",
     "Accedi",
-    "Iniciar sesión"
+    "Entrar"
   ],
   "Sign out": [
     "Abmelden",
@@ -1286,18 +1286,16 @@ export const messages = {
     "Prova un’altra segnalazione",
     "Probar otra pista"
   ],
-  "Usage": [
-    "Nutzung",
-    "Utilisation",
-    "Utilizzo",
-    "Uso"
-  ],
-  "Usage terms": [
+  "Terms": [
     "Nutzungsbedingungen",
     "Conditions d’utilisation",
     "Condizioni d’uso",
     "Condiciones de uso"
   ],
+  "PLUS": ["PLUS", "PLUS", "PLUS", "PLUS"],
+  "FREE WEEK": ["KOSTENLOSE WOCHE", "SEMAINE GRATUITE", "SETTIMANA GRATIS", "SEMANA GRATIS"],
+  "WELCOME MONTH": ["WILLKOMMENSMONAT", "MOIS DE BIENVENUE", "MESE DI BENVENUTO", "MES DE BIENVENIDA"],
+  "FREE": ["KOSTENLOS", "GRATUIT", "GRATIS", "GRATIS"],
   "Username": [
     "Benutzername",
     "Nom d’utilisateur",
@@ -1708,7 +1706,7 @@ export const messages = {
     "Anmelden ↗",
     "Se connecter ↗",
     "Accedi ↗",
-    "Iniciar sesión ↗"
+    "Entrar ↗"
   ],
   "{count} positions still awaiting requirement checks.": [
     "{count} Stellen warten noch auf die Anforderungsprüfung.",
@@ -1840,36 +1838,6 @@ export const messages = {
     "Non indiqué",
     "Non segnalato",
     "No indicado"
-  ],
-  "Company coverage": [
-    "Firmenabdeckung",
-    "Couverture des entreprises",
-    "Copertura aziende",
-    "Cobertura de empresas"
-  ],
-  "verified {date}": [
-    "geprüft am {date}",
-    "vérifié le {date}",
-    "verificato il {date}",
-    "verificado el {date}"
-  ],
-  "refresh needed": [
-    "Aktualisierung nötig",
-    "actualisation nécessaire",
-    "aggiornamento necessario",
-    "actualización necesaria"
-  ],
-  "An imported snapshot does not imply continuous monitoring.": [
-    "Ein importierter Datenstand bedeutet keine fortlaufende Überwachung.",
-    "Un instantané importé n’implique pas un suivi continu.",
-    "Un’istantanea importata non implica un monitoraggio continuo.",
-    "Una instantánea importada no implica un seguimiento continuo."
-  ],
-  "See the company catalogue for reported sources and coverage.": [
-    "Im Firmenkatalog findest du die gemeldeten Quellen und die Abdeckung.",
-    "Consulte le catalogue des entreprises pour les sources et la couverture indiquées.",
-    "Consulta il catalogo aziende per le fonti e la copertura segnalate.",
-    "Consulta el catálogo de empresas para ver las fuentes y la cobertura indicadas."
   ],
   "This page could not load.": [
     "Diese Seite konnte nicht geladen werden.",
@@ -2015,29 +1983,17 @@ export const messages = {
     "Esplora le aziende incluse e le loro pagine carriere originali. Segnalaci un’azienda che manca.",
     "Explora las empresas incluidas y sus páginas de empleo originales. Danos una pista sobre una empresa que falte."
   ],
-  "The original source.": [
-    "Die Originalquelle.",
-    "La source d’origine.",
-    "La fonte originale.",
-    "La fuente original."
-  ],
   "No agencies. No reposts.": [
     "Keine Personalvermittlungen. Keine Zweitveröffentlichungen.",
     "Pas d’agences de recrutement. Pas d’annonces republiées.",
     "Nessuna agenzia di reclutamento. Nessun annuncio ripubblicato.",
     "Sin agencias de contratación. Sin anuncios republicados."
   ],
-  "This verified edition lists jobs directly from employers. Open the original posting to read more and apply.": [
-    "Diese geprüfte Ausgabe zeigt Stellen direkt von Arbeitgebern. Öffne das Originalinserat, um mehr zu erfahren und dich zu bewerben.",
-    "Cette édition vérifiée présente des offres publiées directement par les employeurs. Ouvre l’annonce d’origine pour en savoir plus et postuler.",
-    "Questa edizione verificata presenta offerte pubblicate direttamente dai datori di lavoro. Apri l’annuncio originale per saperne di più e candidarti.",
-    "Esta edición verificada recoge ofertas publicadas directamente por los empleadores. Abre el anuncio original para saber más y presentar tu candidatura."
-  ],
-  "Each result links to its reported employer source. Read the full description and apply there.": [
-    "Jeder Treffer verlinkt auf die gemeldete Arbeitgeberquelle. Lies die vollständige Beschreibung und bewirb dich dort.",
-    "Chaque résultat renvoie à la source employeur indiquée. Lis la description complète et postule là-bas.",
-    "Ogni risultato rimanda alla fonte del datore di lavoro indicata. Leggi la descrizione completa e candidati lì.",
-    "Cada resultado enlaza a la fuente empresarial indicada. Lee la descripción completa y presenta tu candidatura allí."
+  "Jobs come from employers’ own career pages. No recruitment agency listings or reposts from job aggregators or social media.": [
+    "Die Stellen stammen von den eigenen Karriereseiten der Arbeitgeber. Keine Personalagenturen und keine Reposts von Jobportalen oder sozialen Medien.",
+    "Les offres proviennent des sites carrière des employeurs. Aucune agence de recrutement ni republication issue d’agrégateurs ou de réseaux sociaux.",
+    "Le offerte provengono dalle pagine carriere dei datori di lavoro. Nessuna agenzia di reclutamento né ripubblicazione da aggregatori o social media.",
+    "Las ofertas proceden de las páginas de empleo de las empresas. Sin agencias de selección ni republicaciones de agregadores o redes sociales."
   ]
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 export type MessageKey = keyof typeof messages;
