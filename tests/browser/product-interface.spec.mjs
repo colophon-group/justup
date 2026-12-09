@@ -206,11 +206,18 @@ test('the Followed only control draws one tick on a transparent box', async ({ p
   expect(await marks()).toEqual({ before: '"✓"', beforeColor: 'rgb(249, 231, 212)', after: 'none', background: 'rgb(17, 16, 14)' });
 });
 
-for (const [width, limit] of [[1411, 80], [390, 55]]) test(`the first-search options row sits close above the Justup Way at ${width}px`, async ({ browser }) => {
+for (const width of [1411, 390]) test(`the empty sync status adds no space under the first-search form at ${width}px`, async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width, height: 1000 } });
   const page = await context.newPage(); await mockApi(page); await page.goto('/');
-  await expect(page.locator('#workspace-sync-status')).toHaveAttribute('role', 'status');
-  const gap = await page.evaluate(() => document.querySelector('#landing-overview').getBoundingClientRect().top - document.querySelector('.search-options').getBoundingClientRect().bottom);
-  expect(gap).toBeLessThan(limit);
+  const status = page.locator('#workspace-sync-status');
+  await expect(status).toHaveAttribute('role', 'status'); await expect(status).toBeEmpty();
+  const layout = await page.evaluate(() => {
+    const box = selector => document.querySelector(selector).getBoundingClientRect();
+    const style = getComputedStyle(document.querySelector('#workspace-sync-status'));
+    return { height: box('#workspace-sync-status').height, margins: style.marginTop + ' ' + style.marginBottom,
+      extra: box('.search-main').height - Math.max(box('#search-intro').bottom, box('.search-compose').bottom) + box('.search-main').top };
+  });
+  expect(layout.height).toBe(0); expect(layout.margins).toBe('0px 0px');
+  expect(Math.abs(layout.extra)).toBeLessThan(1);
   await context.close();
 });
