@@ -1,5 +1,5 @@
 // Published Hiring Wire reads and system-owned weekly tasks. Read before wiring
-// source history, editorial transport, publication or retention into the runner.
+// source history, the editorial model, publication or retention into the runner.
 import { randomUUID } from 'node:crypto';
 import { DAY, METHOD, bounded, canonical, compileWireSnapshot, digest, exact, iso, periodFor, renderWireItems, token, validateWireSelection, wireError } from './hiring-wire-facts.mjs';
 import { DEFAULT_SCRIPT, validateEditorialExecution, validateSelectionScript } from './hiring-wire-editorial.mjs';
@@ -115,7 +115,7 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
       const shortlist=[...factSet.facts].sort((a,b)=>Math.abs(b.change)-Math.abs(a.change)||b.current-a.current||a.company.id.localeCompare(b.company.id)).slice(0,64);
       const result=bounded(await editorial.generateHiringWire({snapshot:{id:snapshot.snapshotId,sha256:edition.snapshot_sha256,asOf:period.end,factsVersion:factSet.version},facts:shortlist,previousEditions:previous,workspace},{signal}),65_536);
       if(signal?.aborted)throw wireError('task_timeout');
-      exact(result,['data','execution']);const selection=validateWireSelection(result.data,factSet.facts,snapshot.snapshotId),execution=validateEditorialExecution(result.execution);
+      exact(result,['data','execution']);const selection=validateWireSelection(result.data,factSet.facts,snapshot.snapshotId),execution=validateEditorialExecution(result.execution,editorial.model?.());
       const usedWorkspace=readWorkspace();
       if(execution.workspaceRevision!==usedWorkspace.revision || execution.workspaceSha256!==usedWorkspace.sha256)throw wireError('invalid_output');
       return tx(db,()=>{
@@ -132,9 +132,6 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
         return {status:'succeeded',output,committed:true};
       });
     } catch(error) {
-      // This trusted transport failure means native cleanup was not proved.
-      // Preserve it for the runner's durable halt rather than releasing a lease.
-      if(error?.code==='cleanup_unproven')throw error;
       const preempted=signal?.aborted&&signal.reason?.code==='task_preempted';
       const code=preempted?'task_preempted':['dependency_unavailable','task_timeout','revision_conflict','invalid_output'].includes(error.code)?error.code:'invalid_output';
       if(attempt)tx(db,()=>{

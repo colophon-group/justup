@@ -40,7 +40,8 @@ the last version it saw, so a missed heartbeat replaces no scan. The worker role
 ignores this callback and requires its actual provider to be configured. Independently, `runTask` always refuses
 provider execution in the API role, even if a provider was accidentally injected;
 it pauses unresolved work with `dependency_unavailable` and makes no request.
-The API passes a ledger with no limits, used only to delete owner spend rows. No
+The API passes a ledger without JEV limits; it deletes owner spend rows and checks the Claude limits
+read-only when a search is submitted ([model tasks](models.md)). No
 fake successful provider is substituted for the heartbeat.
 
 The page interface is:
@@ -97,8 +98,8 @@ and the API creates scans with that version, so the API and runner cannot
 disagree. A heartbeat without a version reports `aiMatching` as unavailable.
 
 `server/spend-ledger.mjs` keeps spend in SQLite, shared by every paid provider:
-`justup_model_spend` holds one row per provider, UTC day, scope (`app`, `visitor`
-or `account`), owner and workload, with the call count, outstanding reservations
+`justup_model_spend` holds one row per provider, UTC day, scope (`app`, `visitor`,
+`account` or the anonymous `visitor_pool`), owner and workload, with the call count, outstanding reservations
 and settled spend in nanodollars. JEV uses provider `typesafe` and workload
 `ai_filter`. The runner reads its limits at startup, in nanodollars:
 

@@ -1,5 +1,5 @@
 // Local assembled proof: current or explicitly archived API source, real HTTP/SQLite/auth/composition,
-// built Worker/assets, and a deterministic injected queue interpreter. No provider calls.
+// built Worker/assets, and a deterministic interpreter behind the real model client. No provider calls.
 import { createServer } from 'node:https';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -8,7 +8,6 @@ import { join, resolve, extname, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createPublicHandler } from '../../web/worker-dist/worker.mjs';
-import { localInterpretation } from '../../server/local-providers.mjs';
 export async function startVisitorRuntime({ now = Date.now, interpretIntent, classify, knownCompanyRequests = false } = {}) {
   const ingressSecret = 'A'.repeat(43);
   const dir = mkdtempSync(join(tmpdir(), 'justup-assembled-visitor-')), ref = process.env.JUSTUP_ASSEMBLED_API_REF;
@@ -62,7 +61,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     execFileSync('tar', ['-x', '-C', source], { input: execFileSync('git', ['archive', API_COMMIT], { maxBuffer: 64 * 1024 * 1024 }), env: { ...process.env, LC_ALL: 'C' } });
   }
   const load = name => import(pathToFileURL(join(source, 'server', name)).href);
-  const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs');
+  const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { localInterpretation } = await load('local-providers.mjs');
   const origin = `https://127.0.0.1:${process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204}`;
   const generation = join(dir, 'private-generation'), backups = join(dir, 'backups'), status = join(dir, 'runner-status.json');
   mkdirSync(backups); writeFileSync(generation, '00000000-0000-4000-8000-000000000000\n', {mode:0o600});
@@ -93,10 +92,8 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   const matching = createMatchingService({ db, feed: app.feed, tasks: app.tasks, now, ...ownership, readingPreferences: reading, records,
     provider: { classifierVersion, available: () => matchingAvailable, classify: input => invokeModel(classify, input) } });
   const worker = createIntentService({ db, feed: app.feed, tasks: app.tasks, now, ...ownership, matching, readingPreferences: reading, records,
-    model: { interpretIntent: async input => { modelCalls++; modelInputs.push(input); records.onModelMetric({ kind: 'search_intent', model: 'gpt-6-luna', usage: { inputTokens: 10, outputTokens: 3 } });
-      if (interpretIntent) return invokeModel(interpretIntent, input);
-      return localInterpretation(input);
-    } },
+    client: createFakeModelClient({ db, answers: { search_intent: input => { modelCalls++; modelInputs.push(input);
+      return interpretIntent ? invokeModel(interpretIntent, input) : localInterpretation(input); } } }),
   });
   queue = setInterval(() => {
     if (busy || !available || closing) return;

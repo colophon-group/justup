@@ -238,13 +238,13 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   const signedUp=await application.auth.register({username:'durable',password:'only-a-fixture-password'});
   const task=application.tasks.enqueue({ownerId:signedUp.account.id,kind:'search_intent',requestKey:'durable-task',payload:{query:'A synthetic query'}});
   application.store.db.prepare('VACUUM INTO ?').run(restored);await application.close();
-  assert.deepEqual(await prepareRestoredDatabase({dbPath:restored}),{schemaVersion:2,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe']});
+  assert.deepEqual(await prepareRestoredDatabase({dbPath:restored}),{schemaVersion:2,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe','anthropic']});
   // The CLI prepares a restore with only the live path, without the serving configuration or its secrets.
   const cli=join(dir,'cli.sqlite');rmSync(cli,{force:true});
   const before=new DatabaseSync(restored);before.exec(`VACUUM INTO '${cli}'`);before.close();
   const entry=new URL('./main.mjs',import.meta.url).pathname,run=(env,file)=>spawnSync(process.execPath,[entry,'--prepare-restored-db',file],{env:{PATH:process.env.PATH,...env},encoding:'utf8',timeout:30_000});
   const prepared=run({JUSTUP_DB_PATH:path},cli);
-  assert.equal(prepared.status,0,prepared.stderr);assert.deepEqual(JSON.parse(prepared.stdout),{schemaVersion:2,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:0,spendHalted:['typesafe']});
+  assert.equal(prepared.status,0,prepared.stderr);assert.deepEqual(JSON.parse(prepared.stdout),{schemaVersion:2,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:0,spendHalted:['typesafe','anthropic']});
   assert.match(run({},cli).stderr,/JUSTUP_DB_PATH/);
   assert.match(run({JUSTUP_DB_PATH:path},path).stderr,/separate restored/);
   clock+=365*86400000;

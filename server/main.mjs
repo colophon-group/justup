@@ -15,11 +15,12 @@ import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { validateTrustedIngressConfig } from './ingress.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
+import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
 import { createEmailVerificationApi } from './email-verification.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
 
 // Providers billed per call, whose spend the shared ledger limits.
-const PAID_PROVIDERS = [JEV_PROVIDER];
+const PAID_PROVIDERS = [JEV_PROVIDER, ANTHROPIC_PROVIDER];
 
 // Hold a durable pending marker across the SQL transaction. Backup/restore must
 // reject any pending marker, including one retained after a process crash.
@@ -239,6 +240,8 @@ export function configFromEnv(env = process.env) {
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
     emailVerificationEnabled:booleanEnv(env,'EMAIL_VERIFICATION_ENABLED'),
     stripeBilling:stripeBillingFromEnv(env),
+    // The same limits the runner enforces, so a search it would refuse fails at submission.
+    modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
     privateGenerationPath: runtimeEnv(env, 'PRIVATE_GENERATION_PATH'), backupDir: runtimeEnv(env, 'BACKUP_DIR'),
   }, { secretRequired: true }));
 }

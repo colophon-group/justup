@@ -160,7 +160,7 @@
     "discoveryMaximumObservedOutputTokens": 512
   },
   "evaluationStatus": {
-    "providerFreeContracts": "required; exercised by model-runner.test.mjs and model-broker.test.mjs",
+    "providerFreeContracts": "required; exercised by model-broker.test.mjs",
     "liveQuality": "not_run",
     "actualWireObserved": false,
     "latencyAndCost": "unmeasured; report observed usage/latency and variance before qualification",

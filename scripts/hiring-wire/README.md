@@ -5,7 +5,7 @@ read_when: Operating the shared runner's weekly task, validating its authoritati
 
 # Hiring Wire commands
 
-These commands run without model credentials. They never start a provider, install a timer or publish an edition themselves. Read [the Wire contract](../../docs/hiring-wire.md) before connecting a history source or the separately qualified Sol subscription transport.
+These commands run without model credentials. They never start a provider, install a timer or publish an edition themselves. Read [the Wire contract](../../docs/hiring-wire.md) before connecting a history source.
 
 `node scripts/hiring-wire/enqueue.mjs` queues the latest completed Monday-to-Monday UTC period in the existing shared task database. Set the absolute existing `JUSTUP_DB_PATH`; use `JUSTUP_SHARED_STATE=true` only in the reviewed shared runtime. `--period 2026-11-02T00:00:00.000Z` selects an explicit period. The command prints only the task identity/status and edition period. Failed attempts can be requeued against the same immutable edition snapshot, with a maximum of eight task identities per period.
 
@@ -35,6 +35,6 @@ for protected configuration, recovery boundaries and verification limits.
 
 `node scripts/hiring-wire/check-snapshot.mjs --artifact --source-version jobseek-coverage-v2 --period 2026-11-02T00:00:00.000Z < "$private_producer_wrapper"` validates the exact Jobseek wrapper, its inner hash and the compiled period. Use the [reviewed host handoff](../../docs/source-coverage.md#install-a-weekly-artifact) to install the verified bytes for the runner.
 
-The durable selection script is a small declarative recipe in `hiring_wire_tool_versions`. Sol reads, replaces and executes it through the exported narrow tools in `server/hiring-wire-editorial.mjs`. It controls shortlist filtering, sorting, the item budget and avoidance of recent selections. Arbitrary JavaScript, commands, paths and URLs are rejected. Each edition saves the exact recipe revision and content; the newest 32 working revisions remain available. Source changes use normal repository review, while bounded recipe updates form the editorial workspace.
+The durable selection script is a small declarative recipe in `hiring_wire_tool_versions`. The model reads, replaces and executes it through the exported narrow tools in `server/hiring-wire-editorial.mjs`. It controls shortlist filtering, sorting, the item budget and avoidance of recent selections. Arbitrary JavaScript, commands, paths and URLs are rejected. Each edition saves the exact recipe revision and content; the newest 32 working revisions remain available. Source changes use normal repository review, while bounded recipe updates form the editorial workspace.
 
 The server suite recursively discovers the Wire tests, including the CLI contract, with `node scripts/test-server.mjs`. Synthetic fixtures are test-only and cannot become shipped editions. No new package or permanent service is used.

@@ -1,24 +1,25 @@
-// Fixed queue bootstrap. Only this role reads the JEV key and limits and can
-// reach the dedicated model broker; API composition receives availability only.
+// Fixed queue bootstrap. Only this role reads the JEV and Claude keys and can
+// reach the dedicated company-research broker; API composition receives
+// availability and spend limits only.
 import { lstatSync,readFileSync,writeFileSync,renameSync,unlinkSync,chmodSync,realpathSync } from 'node:fs';
 import { dirname,isAbsolute,join,resolve } from 'node:path';
 import { createHash,randomUUID } from 'node:crypto';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
-import { createCodexModel } from './model-runner.mjs';
-import { createBrokerExecutor } from './model-broker.mjs';
+import { createBrokerExecutor,createCompanyModel } from './model-broker.mjs';
 import { runtimeEnv } from './config.mjs';
 import { createVisitorIdentity } from './visitor.mjs';
 import { createReadingPreferencesService } from './reading-preferences.mjs';
 import { runnerStatusPath } from './composition.mjs';
 import { createHiringWireRunner } from './hiring-wire-integration.mjs';
-import { validWireConfiguration } from './hiring-wire-codex-broker.mjs';
+import { validWireConfiguration } from './hiring-wire-integration.mjs';
 import { createProductRecords } from './product-records.mjs';
 import { SOURCE_COVERAGE_VERSIONS } from './source-coverage.mjs';
 import { createEmailVerificationRunner,validateEmailVerificationConfig } from './email-verification.mjs';
 import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-billing.mjs';
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
+import { ANTHROPIC_PROVIDER,createModelClient,readAnthropicApiKey,readModelChoice,readModelLimits } from './anthropic.mjs';
 
 function validSourceCoverage(value) {
   return value===undefined||value!==null&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype
@@ -32,6 +33,12 @@ function validJevConfiguration(value){
   return value===undefined||value!==null&&typeof value==='object'&&!Array.isArray(value)
     &&Object.keys(value).every(k=>['client','timeoutMs','maxRetries','qualificationOnly'].includes(k))&&value.client==='live';
 }
+// anthropic: absent leaves search and Hiring Wire off; {client:'live'} calls the
+// Claude API with the runner's key. Only the local launcher injects the fake client.
+function validModelClientConfiguration(value){
+  return value===undefined||value!==null&&typeof value==='object'&&!Array.isArray(value)
+    &&Object.keys(value).length===1&&value.client==='live';
+}
 export function runnerIdentity(env=process.env){
   const sourceCommit=runtimeEnv(env,'SOURCE_COMMIT'),buildIdentity=runtimeEnv(env,'BUILD_ID'),hostPlanSha256=runtimeEnv(env,'HOST_PLAN_SHA256');
   if(!/^[a-f0-9]{40}$/.test(sourceCommit??'')||!/^[a-f0-9]{64}$/.test(buildIdentity??'')||!/^[a-f0-9]{64}$/.test(hostPlanSha256??''))throw new Error('Runner build identity is unavailable.');
@@ -39,7 +46,7 @@ export function runnerIdentity(env=process.env){
 }
 export function bindRunnerConfig(config,env=process.env){
   const identity=runnerIdentity(env);
-  if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!['dbPath','sharedState','runnerStatusPath','model','jev','matching','sweepTtlMs','sourceTtlMs','hiringWire','sourceCoverage','emailVerification','stripeBilling'].includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||config.model!=null&&(typeof config.model!=='object'||Array.isArray(config.model)||Object.hasOwn(config.model,'sourceCommit')||Object.hasOwn(config.model,'buildIdentity')||Object.hasOwn(config.model,'hostPlanSha256'))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev))throw new Error('Runner configuration is unavailable.');
+  if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!['dbPath','sharedState','runnerStatusPath','model','anthropic','jev','matching','sweepTtlMs','sourceTtlMs','hiringWire','sourceCoverage','emailVerification','stripeBilling'].includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||config.model!=null&&(typeof config.model!=='object'||Array.isArray(config.model)||Object.hasOwn(config.model,'sourceCommit')||Object.hasOwn(config.model,'buildIdentity')||Object.hasOwn(config.model,'hostPlanSha256'))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev)||!validModelClientConfiguration(config.anthropic))throw new Error('Runner configuration is unavailable.');
   validateEmailVerificationConfig(config.emailVerification);
   validateStripeBillingConfig(config.stripeBilling);
   // Only the trusted launcher derives these from the verified artifact and
@@ -58,17 +65,13 @@ export function writeRunnerStatus({path,identity,config,capabilities,classifierV
   const temp=join(parent,`.runner-status-${randomUUID()}.tmp`);
   try{writeFileSync(temp,JSON.stringify(value),{flag:'wx',mode:0o640});chmodSync(temp,0o640);renameSync(temp,path);}finally{try{unlinkSync(temp);}catch(error){if(error.code!=='ENOENT')throw error;}}
 }
-// The process-local halt survives a failed queue-guard write. Every later status
-// publication stays unavailable without consulting providers or reopening work.
 // classifierVersion is the JEV client's: the API keys the scans it creates by it.
-export function createRunnerStatusPublisher({path,identity,config,tasks,capabilities,classifierVersion=null,now=Date.now}){
-  let forcedUnavailable=false;
+export function createRunnerStatusPublisher({path,identity,config,capabilities,classifierVersion=null,now=Date.now}){
   function heartbeat(){
-    const ready=!forcedUnavailable&&!tasks.halted();
-    const available=Object.fromEntries(Object.entries(capabilities).map(([kind,read])=>[kind,ready?read():false]));
-    writeRunnerStatus({path,identity,config,capabilities:available,classifierVersion,ready,now});
+    const available=Object.fromEntries(Object.entries(capabilities).map(([kind,read])=>[kind,read()]));
+    writeRunnerStatus({path,identity,config,capabilities:available,classifierVersion,ready:true,now});
   }
-  return {heartbeat,onHalt(){forcedUnavailable=true;heartbeat();}};
+  return {heartbeat};
 }
 // Completion observation is non-destructive in the queue role. The API owns
 // receipt release, including its private-deletion and backup barrier.
@@ -82,22 +85,27 @@ export function createJevProvider({config,ledger,env=process.env}){
   const bounds={...(config.timeoutMs===undefined?{}:{timeoutMs:config.timeoutMs}),...(config.maxRetries===undefined?{}:{maxRetries:config.maxRetries})};
   return createJevClient({ledger,apiKey:readJevApiKey(env),...bounds});
 }
+export function createModelProvider({config,ledger,env=process.env}){
+  if(config===undefined)return null;
+  return createModelClient({ledger,apiKey:readAnthropicApiKey(env),models:readModelChoice(env)});
+}
 export async function createRunnerDependencies(){
   const config=readRunnerConfig();
   if(config.jev?.qualificationOnly===true)throw new Error('The JEV configuration is reserved for protected qualification.');
   // Limits are checked before anything opens, so an unsafe limit stops startup.
-  const jevLimits=readJevLimits(process.env);
+  const jevLimits=readJevLimits(process.env),modelLimits=readModelLimits(process.env);
   // Shared-state startup checks the service's operator-owned umask; never change
   // a caller's process mask silently or point this at another application's DB.
   if(config.sharedState===true&&(process.umask()&0o070)!==0)throw new Error('Shared runner state requires group access.');
-  return composeRunnerDependencies({config,jevLimits});
+  return composeRunnerDependencies({config,jevLimits,modelLimits});
 }
 // Queue composition over bound configuration. The deployed runner passes only its
-// configuration and gets the brokered model, the live JEV client and the Resend
-// client. The local launcher (server/local-runtime.mjs) passes its deterministic
-// model, a factory for the fake JEV client over the runner's ledger, and its
-// console mail client.
-export async function composeRunnerDependencies({config,jevLimits,model:injectedModel,jevClient,emailClient}){
+// configuration and limits and gets the brokered company model, the live Claude
+// and JEV clients and the Resend client. The local launcher
+// (server/local-runtime.mjs) passes its deterministic company model, factories
+// for the fake model and JEV clients over the runner's ledger, and its console
+// mail client.
+export async function composeRunnerDependencies({config,jevLimits,modelLimits,companyModel:injectedCompanyModel,modelClient,jevClient,emailClient}){
   const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs')]);
   const store=openStore(config.dbPath,{sharedState:config.sharedState===true});let heartbeatTimer,cleanupTimer;
   try{
@@ -106,24 +114,25 @@ export async function composeRunnerDependencies({config,jevLimits,model:injected
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
     const records=createProductRecords({db:store.db,tasks,ownerAuthority:identity.principal});
     const readingPreferences=createReadingPreferencesService({db:store.db,feed,ownerAuthority:identity.principal});
-    const modelConfig=config.model??{},executor=!injectedModel&&isAbsolute(modelConfig.socketPath??'')?createBrokerExecutor({socketPath:modelConfig.socketPath}):undefined;
-    const model=injectedModel??createCodexModel({config:modelConfig,onMetric:records.onModelMetric,...(executor?{execute:executor}:{})});
-    const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits}});
+    const modelConfig=config.model??{},executor=!injectedCompanyModel&&isAbsolute(modelConfig.socketPath??'')?createBrokerExecutor({socketPath:modelConfig.socketPath}):undefined;
+    const companyModel=injectedCompanyModel??createCompanyModel({config:modelConfig,onMetric:records.onModelMetric,...(executor?{execute:executor}:{})});
+    const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[ANTHROPIC_PROVIDER]:modelLimits}});
     const jev=jevClient?jevClient({ledger}):createJevProvider({config:config.jev,ledger});
+    const client=modelClient?modelClient({ledger}):createModelProvider({config:config.anthropic,ledger});
     const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,config:{matching:config.matching}});
-    const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,model,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model,readingPreferences,...ownership,records});
-    const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,buildIdentity:config.buildIdentity,hostPlanSha256:config.hostPlanSha256});
+    const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
+    const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});
     const email=createEmailVerificationRunner({db:store.db,tasks,config,now:Date.now,client:emailClient});
     const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now});
     const workerId=`runner-${config.sourceCommit.slice(0,12)}-${createHash('sha256').update(config.buildIdentity).digest('hex').slice(0,12)}`;
-    const statusPath=runnerStatusPath(config),{heartbeat,onHalt}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,tasks,classifierVersion:jev?.classifierVersion??null,
-      capabilities:{search:()=>model.available('search_intent'),companyRequests:()=>model.available('company_resolution'),aiMatching:()=>matching.available(),
+    const statusPath=runnerStatusPath(config),{heartbeat}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,classifierVersion:jev?.classifierVersion??null,
+      capabilities:{search:()=>client?.available('search_intent')===true,companyRequests:()=>companyModel.available('company_resolution'),aiMatching:()=>matching.available(),
         ...(config.emailVerification!==undefined?{emailVerification:()=>email.available()}: {}),...(config.stripeBilling!==undefined?{stripeBilling:()=>billing.available()}: {})}});
-    matching.cleanup();heartbeat();
+    matching.cleanup();intent.cleanup();heartbeat();
     heartbeatTimer=setInterval(()=>{try{heartbeat();}catch{ /* stale status fails closed in the API */ }},10_000);
-    cleanupTimer=setInterval(()=>{try{matching.cleanup();}catch{ /* task/page paths retry bounded cleanup */ }},60_000);
+    cleanupTimer=setInterval(()=>{try{matching.cleanup();intent.cleanup();}catch{ /* task/page paths retry bounded cleanup */ }},60_000);
     return {tasks,handlers:{search_intent:(task,options)=>records.runTask(task,intent.runTask,options),company_resolution:(task,options)=>records.runTask(task,companies.runTask,options),ai_match:(task,options)=>records.runTask(task,matching.runTask,options),hiring_wire:wire.runTask,email_verification:email.runTask,
-      ...Object.fromEntries(billing.kinds.map(kind=>[kind,billing.runTask]))},...createBillingRunnerHooks({billing,onTaskFinished:records.taskFinished,beforeClaim:wire.beforeClaim}),onHalt,workerId,
+      ...Object.fromEntries(billing.kinds.map(kind=>[kind,billing.runTask]))},...createBillingRunnerHooks({billing,onTaskFinished:records.taskFinished,beforeClaim:wire.beforeClaim}),workerId,
       close(){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);try{writeRunnerStatus({path:statusPath,identity:workerId,config,capabilities:{search:false,companyRequests:false,aiMatching:false},ready:false});}finally{store.close();}}};
   }catch(error){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);store.close();throw error;}
 }

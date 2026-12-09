@@ -6,11 +6,10 @@ import { mkdtempSync,readFileSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider } from './runner-adapter.mjs';
+import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider,createModelProvider } from './runner-adapter.mjs';
+import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER,readJevLimits } from './jev.mjs';
-import { createTasks } from './tasks.mjs';
-import { createRunner } from './runner.mjs';
 
 const env={JUSTUP_SOURCE_COMMIT:'a'.repeat(40),JUSTUP_BUILD_ID:'b'.repeat(64),JUSTUP_HOST_PLAN_SHA256:'c'.repeat(64)};
 const config=()=>({dbPath:'/preview/state/application.sqlite',model:{enabled:false}});
@@ -52,40 +51,42 @@ test('the runner configuration turns the AI filter off or on with the live clien
   }finally{db.close();}
 });
 
-test('queue admits only fixed Wire model and pinned source configuration without identity overrides',()=>{
-  const hiringWire={enabled:true,attestationPath:'/private/wire-proof.json',providerCatalogueSha256:'d'.repeat(64),modelUid:995,socketPath:'/private/model.sock'};
+test('the Claude client is off or live as configured, and only live reads the key',()=>{
+  for(const anthropic of [undefined,{client:'live'}])assert.deepEqual(bindRunnerConfig({...config(),anthropic},env).anthropic,anthropic);
+  for(const anthropic of [null,{},{client:'fake'},{client:'other'},{client:'live',apiKey:'x'},{client:'live',model:'claude-opus'}])assert.throws(()=>bindRunnerConfig({...config(),anthropic},env),/configuration is unavailable/);
+  const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[ANTHROPIC_PROVIDER]:readModelLimits({})}});
+  try{
+    const read=[];
+    const watched=new Proxy({ANTHROPIC_API_KEY:'synthetic-anthropic-key-value'},{get(target,key){read.push(key);return target[key];}});
+    assert.equal(createModelProvider({config:undefined,ledger,env:watched}),null);assert.deepEqual(read,[]);
+    assert.equal(createModelProvider({config:{client:'live'},ledger,env:watched}).available('hiring_wire'),true);assert.ok(read.includes('ANTHROPIC_API_KEY'));
+    assert.throws(()=>createModelProvider({config:{client:'live'},ledger,env:{}}),/ANTHROPIC_API_KEY/);
+  }finally{db.close();}
+});
+
+test('queue admits only an enabled flag for Wire and pinned source configuration without identity overrides',()=>{
+  const hiringWire={enabled:true};
   const sourceCoverage={directory:'/private/source-history',sourceVersion:'jobseek-coverage-v1'};
   const input={...config(),hiringWire,sourceCoverage},bound=bindRunnerConfig(input,env);
   assert.deepEqual(bound.hiringWire,hiringWire);assert.deepEqual(bound.sourceCoverage,sourceCoverage);
   const v2={...sourceCoverage,sourceVersion:'jobseek-coverage-v2'};
   assert.deepEqual(bindRunnerConfig({...input,sourceCoverage:v2},env).sourceCoverage,v2);
-  assert.equal(bound.buildIdentity,env.JUSTUP_BUILD_ID);assert.equal(bound.hostPlanSha256,env.JUSTUP_HOST_PLAN_SHA256);
   assert.deepEqual(bindRunnerConfig({...config(),hiringWire:{enabled:false}},env).hiringWire,{enabled:false});
-  for(const patch of [{hiringWire:{...hiringWire,buildIdentity:'e'.repeat(64)}},{hiringWire:{enabled:false,module:'/tmp/caller.mjs'}},
+  for(const patch of [{hiringWire:{...hiringWire,buildIdentity:'e'.repeat(64)}},{hiringWire:{enabled:false,module:'/tmp/caller.mjs'}},{hiringWire:{enabled:true,socketPath:'/private/model.sock'}},
     {sourceCoverage:{...sourceCoverage,directory:'relative'}},{sourceCoverage:{...sourceCoverage,directory:'/private/../source'}},
     {sourceCoverage:{...sourceCoverage,sourceVersion:'caller-version'}},{sourceCoverage:{...sourceCoverage,command:'caller-command'}}]) {
     assert.throws(()=>bindRunnerConfig({...input,...patch},env),/configuration is unavailable/);
   }
 });
-test('actual runner status stays unavailable after cleanup halt, including guard write failure and later heartbeat',async t=>{
-  for(const persistenceFailure of [false,true])await t.test(String(persistenceFailure),async t=>{
-    const directory=mkdtempSync(join(tmpdir(),'runner-halt-status-')),path=join(directory,'runner.json'),db=new DatabaseSync(':memory:');
-    t.after(()=>{db.close();rmSync(directory,{recursive:true,force:true});});
-    let at=1000;const tasks=createTasks({db,now:()=>at});
-    const publishers={search:()=>true,companyRequests:()=>true,aiMatching:()=>true,emailVerification:()=>true,stripeBilling:()=>true};
-    const publisher=createRunnerStatusPublisher({path,identity:'runner',config:bindRunnerConfig(config(),env),tasks,capabilities:publishers,classifierVersion:'fake-jev/fixture',now:()=>at});
-    const status=()=>JSON.parse(readFileSync(path,'utf8'));
-    publisher.heartbeat();assert.equal(status().ready,true);assert.equal(status().classifierVersion,'fake-jev/fixture');assert.equal(status().capabilities.emailVerification,true);assert.equal(status().capabilities.stripeBilling,true);
-    tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
-    if(persistenceFailure)tasks.haltWire=()=>{throw Error('Guard storage unavailable.');};
-    const runner=createRunner({tasks,onHalt:publisher.onHalt,handlers:{hiring_wire:()=>{throw Object.assign(Error('Unproven cleanup.'),{code:'cleanup_unproven'});}}});
-    t.after(()=>runner.stop());
-    if(persistenceFailure)await assert.rejects(runner.runOnce(),/Guard storage unavailable/);
-    else assert.equal(await runner.runOnce(),true);
-    assert.equal(tasks.halted(),!persistenceFailure);assert.equal(runner.ready(),false);
-    const unavailable={search:false,companyRequests:false,aiMatching:false,emailVerification:false,stripeBilling:false};
-    assert.equal(status().ready,false);assert.deepEqual(status().capabilities,unavailable);
-    at+=10_000;publisher.heartbeat();
-    assert.equal(status().updatedAt,new Date(at).toISOString());assert.equal(status().ready,false);assert.deepEqual(status().capabilities,unavailable);
-  });
+test('runner status publishes each capability as its client reports it',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'runner-status-')),path=join(directory,'runner.json');
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  let search=true,at=1000;
+  const publisher=createRunnerStatusPublisher({path,identity:'runner',config:bindRunnerConfig(config(),env),classifierVersion:'fake-jev/fixture',now:()=>at,
+    capabilities:{search:()=>search,companyRequests:()=>false,aiMatching:()=>true}});
+  const status=()=>JSON.parse(readFileSync(path,'utf8'));
+  publisher.heartbeat();assert.equal(status().ready,true);assert.equal(status().classifierVersion,'fake-jev/fixture');
+  assert.deepEqual(status().capabilities,{search:true,companyRequests:false,aiMatching:true});
+  search=false;at+=10_000;publisher.heartbeat();
+  assert.equal(status().updatedAt,new Date(at).toISOString());assert.equal(status().capabilities.search,false);
 });

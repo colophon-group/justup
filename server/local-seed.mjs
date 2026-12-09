@@ -11,7 +11,7 @@ import { createTasks } from './tasks.mjs';
 import { createEntitlements } from './entitlements.mjs';
 import { createHiringWireService } from './hiring-wire.mjs';
 import { createHiringWireEditorial } from './hiring-wire-editorial.mjs';
-import { createLocalWireTransport } from './local-providers.mjs';
+import { createFakeModelClient } from './model-fake.mjs';
 import { LOCAL_ORIGIN, LOCAL_ROOT, localConfig, localPaths, newLocalKeys, openLocalApplication, openLocalRunner } from './local-runtime.mjs';
 import { companySetupCommand } from '../scripts/company-requests/setup.mjs';
 
@@ -143,7 +143,7 @@ async function publishWire(db, companies, at) {
   const { publishedAt, snapshot } = syntheticCoverage(companies, at), now = () => publishedAt;
   const tasks = createTasks({ db, now });
   const wire = createHiringWireService({ db, tasks, now, source: { authoritative: true, version: snapshot.sourceVersion, readSnapshot: async () => snapshot },
-    editorial: createHiringWireEditorial({ transport: createLocalWireTransport() }) });
+    editorial: createHiringWireEditorial({ client: createFakeModelClient({ db }) }) });
   wire.enqueuePeriod(snapshot.asOf);
   const task = tasks.claim({ workerId: 'local-seed', kinds: ['hiring_wire'] });
   if (!(await wire.runTask(task)).committed) throw new Error('The local Hiring Wire edition was not published.');

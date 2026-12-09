@@ -2,9 +2,7 @@
 // event: these records contain metadata only and never establish model quality.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { JEV_MODEL, CLASSIFIER_VERSION, PROMPT_VERSION } from './jev.mjs';
-import { modelProfile } from './model-runner.mjs';
 import { createEvaluationRecords } from './evaluation-records.mjs';
 import { DAY_MS, transaction } from './store.mjs';
 
@@ -18,7 +16,6 @@ const LOCALES = new Set(['en','de','fr','it','es']);
 const token = value => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 const number = value => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000_000_000;
 const hash = value => createHash('sha256').update(value).digest('hex');
-const promptHashes=Object.fromEntries(['search_intent','company_resolution'].map(kind=>[kind,hash(readFileSync(new URL(kind==='search_intent'?'./model-runner.mjs':'./model-broker.mjs',import.meta.url)))]));
 export function accessSegment(viewer) {
   if(viewer?.visitor || viewer?.access?.kind==='guest')return 'visitor';
   const access=viewer?.access;
@@ -71,9 +68,13 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,befor
       });
     }catch{return false;}
   }
+  // A model client reports each call: model, prompt and tool versions, usage and cost.
   function onModelMetric(metric) {
     const active=context.getStore();if(!active||!TASKS.has(metric?.kind)||!token(metric.model))return;
     active.model=metric.model;
+    if(token(metric.promptVersion??''))active.promptVersion=metric.promptVersion;
+    if(token(metric.toolVersion??''))active.toolVersion=metric.toolVersion;
+    if(metric.costNanodollars!==undefined)active.costNanodollars=number(metric.costNanodollars)&&active.costNanodollars!==null?(active.costNanodollars??0)+metric.costNanodollars:null;
     if(number(metric.usage?.inputTokens)&&number(metric.usage?.outputTokens)) {
       active.inputTokens=(active.inputTokens??0)+metric.usage.inputTokens;
       active.outputTokens=(active.outputTokens??0)+metric.usage.outputTokens;
@@ -91,8 +92,9 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,befor
           const output=result?.output,matching=task.kind==='ai_match',usageKnown=matching?number(output?.inputTokens)&&number(output?.outputTokens)&&output.ambiguousAttempts===0:!state.missingUsage&&state.inputTokens!=null;
           const code=result?.errorCode??result?.status??'failed',outcome=CODES.has(code)?code:'failed';
           const model=matching?JEV_MODEL:state.model??'unobserved';
-          const prompt=matching?PROMPT_VERSION:promptHashes[task.kind];
-          db.prepare('INSERT OR IGNORE INTO justup_model_executions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(task.ownerId,task.id,task.attempts,task.kind,now(),model,prompt,matching?CLASSIFIER_VERSION:modelProfile(task.kind).toolPolicySha256,outcome,Math.max(0,now()-started),usageKnown?(matching?output.inputTokens:state.inputTokens):null,usageKnown?(matching?output.outputTokens:state.outputTokens):null,matching&&usageKnown&&output.attempts>0&&number(output.costNanodollars)?output.costNanodollars:null,state.compilationFailures,state.repairs,matching&&number(output?.evaluated)?output.evaluated:null,matching&&number(output?.cacheHits)?output.cacheHits:null,matching&&number(output?.insufficient)?output.insufficient:null);
+          const prompt=matching?PROMPT_VERSION:state.promptVersion??'unobserved';
+          const cost=matching?(usageKnown&&output.attempts>0&&number(output.costNanodollars)?output.costNanodollars:null):usageKnown&&number(state.costNanodollars)?state.costNanodollars:null;
+          db.prepare('INSERT OR IGNORE INTO justup_model_executions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(task.ownerId,task.id,task.attempts,task.kind,now(),model,prompt,matching?CLASSIFIER_VERSION:state.toolVersion??'none',outcome,Math.max(0,now()-started),usageKnown?(matching?output.inputTokens:state.inputTokens):null,usageKnown?(matching?output.outputTokens:state.outputTokens):null,cost,state.compilationFailures,state.repairs,matching&&number(output?.evaluated)?output.evaluated:null,matching&&number(output?.cacheHits)?output.cacheHits:null,matching&&number(output?.insufficient)?output.insufficient:null);
           if(task.kind==='search_intent'&&result?.committed===true)taskFinished(task);
           cleanup();
         });

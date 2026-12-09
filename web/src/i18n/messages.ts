@@ -304,6 +304,19 @@ export const messages = {
     "Il limite di attività è stato raggiunto.",
     "Se ha alcanzado el límite de tareas."
   ],
+  // The Italian of the next two entries is drafted and not yet reviewed.
+  "Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.": [
+    "Die Suche ist pausiert: Justup hat sein Limit für das Lesen neuer Suchen erreicht. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "La recherche est en pause : Justup a atteint sa limite de lecture de nouvelles recherches. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "La ricerca è in pausa: Justup ha raggiunto il limite per la lettura di nuove ricerche. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "La búsqueda está en pausa: Justup ha alcanzado su límite para leer nuevas búsquedas. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
+  "You have reached today's limit for new searches. Your saved searches and their results still work.": [
+    "Du hast das heutige Limit für neue Suchen erreicht. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
+    "Vous avez atteint la limite de nouvelles recherches pour aujourd’hui. Vos recherches enregistrées et leurs résultats restent disponibles.",
+    "Hai raggiunto il limite di nuove ricerche per oggi. Le tue ricerche salvate e i relativi risultati continuano a funzionare.",
+    "Has alcanzado el límite de nuevas búsquedas de hoy. Tus búsquedas guardadas y sus resultados siguen funcionando."
+  ],
   "This request key was already used.": [
     "Dieser Anfrageschlüssel wurde bereits verwendet.",
     "Cette clé de demande a déjà été utilisée.",

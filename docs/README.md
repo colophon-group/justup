@@ -31,7 +31,7 @@ code in their directory: [web](../web/README.md), [server](../server/README.md),
 | [Reading preferences](reading-preferences.md) | Follows, posting-language options and interface language. |
 | [Live results](live-results.md) | Server-Sent Events for result arrivals and reconnects. |
 | [Motion](motion-design.md) | Result reveal, new-row marking and reduced motion. |
-| [Model tasks](models.md) | Search interpretation, company lookup and the model broker. |
+| [Model tasks](models.md) | The Claude adapter and spend limits for search and Hiring Wire, and the company lookup broker. |
 | [Residual matching](matching.md) | The JEV filter that runs after ordinary filters. |
 | [Job data](job-data.md) | The hourly job ingest from Jobseek and when jobs are shown. |
 | [Source coverage](source-coverage.md) | Approved career-page links from coverage snapshots. |
@@ -40,4 +40,3 @@ code in their directory: [web](../web/README.md), [server](../server/README.md),
 | [Schema](schema.md) | Database epoch and restore preparation. |
 | [Hiring Wire](hiring-wire.md) | Weekly company news editions. |
 | [Hiring Wire integration](hiring-wire-integration.md) | Wire through the API and shared runner. |
-| [Hiring Wire runtime](hiring-wire-runtime.md) | Model transport for weekly news. |

@@ -61,26 +61,6 @@
                 }
               ]
             },
-            "bodyAll": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/terms"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "bodyNone": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/terms"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "locations": {
               "anyOf": [
                 {
@@ -136,8 +116,6 @@
             "companyInclude",
             "companyExclude",
             "titleAny",
-            "bodyAll",
-            "bodyNone",
             "locations",
             "workplaces",
             "employmentTypes",
@@ -238,8 +216,6 @@
                     "companyInclude",
                     "companyExclude",
                     "titleAny",
-                    "bodyAll",
-                    "bodyNone",
                     "locations",
                     "workplaces",
                     "employmentTypes",

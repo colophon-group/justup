@@ -17,7 +17,7 @@ import { createLiveResultsService } from './live-results.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 
 const DAY = 86_400_000, AT = Date.parse('2026-11-01T12:00:00Z'), ORIGIN = 'https://preview.example.org';
-const FILTERS = ['companyInclude','companyExclude','titleAny','bodyAll','bodyNone','locations','workplaces','employmentTypes','postingLanguages','seniority'];
+const FILTERS = ['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
 const paid = { kind: 'paid', fullAccess: true, premium: false, until: null };
 function job(id, first = AT - 3 * DAY, title = 'Engineer') {
   const bodyText = `Synthetic posting ${id}. ` + 'The role provides a documented four day working week with full compensation. '.repeat(5);

@@ -25,12 +25,14 @@ export function hiringWirePeriodEnd(at) {
   return day.toISOString();
 }
 
-// Factories are an isolated-test seam. Production composition supplies none;
-// operator JSON cannot select a module, command, provider, schema or factory.
-export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,sourceCoverage,buildIdentity,hostPlanSha256,factories={}}={}) {
-  const {validWireConfiguration,createHiringWireCodexTransport}=await import('./hiring-wire-codex-broker.mjs');
+export const validWireConfiguration=value=>value===undefined||exact(value,['enabled'])&&typeof value.enabled==='boolean';
+
+// client: the runner's model client, or null when no model is configured.
+// The source factory is an isolated-test seam; operator JSON cannot select a
+// module, command, provider, schema or factory.
+export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,sourceCoverage,client=null,factories={}}={}) {
   if(!validWireConfiguration(hiringWire)||typeof now!=='function'||!db||!tasks)throw invalid();
-  if(Object.keys(factories).some(key=>!['source','transport'].includes(key))||Object.values(factories).some(value=>typeof value!=='function'))throw invalid();
+  if(Object.keys(factories).some(key=>key!=='source')||Object.values(factories).some(value=>typeof value!=='function'))throw invalid();
   let source=null,editorial=null;
   if(sourceCoverage!==undefined) {
     if(!exact(sourceCoverage,['directory','sourceVersion'])||typeof sourceCoverage.directory!=='string'
@@ -43,9 +45,8 @@ export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,s
     }
   }
   if(hiringWire?.enabled===true) {
-    if(!/^[a-f0-9]{64}$/u.test(buildIdentity??'')||!/^[a-f0-9]{64}$/u.test(hostPlanSha256??''))throw invalid();
     const {createHiringWireEditorial}=await import('./hiring-wire-editorial.mjs');
-    editorial=createHiringWireEditorial({transport:(factories.transport??createHiringWireCodexTransport)({config:{...hiringWire,buildIdentity,hostPlanSha256}})});
+    editorial=createHiringWireEditorial({client});
   }
   const service=createHiringWireService({db,tasks,now,source,editorial});
   db.exec(`CREATE TABLE IF NOT EXISTS hiring_wire_schedule (
@@ -54,7 +55,6 @@ export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,s
   ) STRICT;`);
   const scheduled=end=>db.prepare('SELECT * FROM hiring_wire_schedule WHERE period_end=?').get(end);
   async function beforeClaim() {
-    if(tasks.halted?.())return {state:'cleanup_unproven'};
     if(hiringWire?.enabled!==true)return {state:'disabled'};
     if(!source)return {state:'source_unconfigured'};
     let at=now();
@@ -95,7 +95,6 @@ export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,s
     const frozen=db.prepare('SELECT 1 FROM hiring_wire_editions WHERE period_end=? AND snapshot_sha256 IS NOT NULL').get(end);
     if(!frozen&&typeof source.hasSnapshot==='function') {
       const available=await source.hasSnapshot({periodEnd:end});
-      if(tasks.halted?.())return {state:'cleanup_unproven'};
       at=now();
       if(at<endAt||at-endAt>LAG)return {state:'publication_window_closed',periodEnd:end};
       if(at<schedule.next_attempt)return {state:schedule.outcome,periodEnd:end};
@@ -109,7 +108,6 @@ export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,s
     // Revalidate after file I/O. Queue admission and its schedule reference
     // commit together, so a competing scheduler cannot skip task backoff.
     return transaction(db,()=>{
-      if(tasks.halted?.())return {state:'cleanup_unproven'};
       at=now();
       if(at<endAt||at-endAt>LAG)return {state:'publication_window_closed',periodEnd:end};
       const current=scheduled(end);

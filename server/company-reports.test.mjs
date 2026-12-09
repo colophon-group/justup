@@ -1,5 +1,5 @@
 // Public report contracts: real SQLite/ingest/publication with synthetic source
-// facts and a fake editorial transport; no external requests or native inference.
+// facts and a fake editorial model; no external requests.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -8,7 +8,7 @@ import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createReadingPreferencesService } from './reading-preferences.mjs';
 import { createHiringWireService } from './hiring-wire.mjs';
-import { createHiringWireEditorial } from './hiring-wire-editorial.mjs';
+import { fakeWireEditorial } from './hiring-wire-fixtures.mjs';
 import { createCompanyReports } from './company-reports.mjs';
 import { createHandler } from './http.mjs';
 import { digest } from './hiring-wire-facts.mjs';
@@ -46,8 +46,7 @@ function fixture(t, jobs = [job('visible')]) {
 }
 async function publish(f, value = snapshot()) {
   const now = () => Date.parse(END) + 2 * 3_600_000, tasks = createTasks({ db: f.db, now });
-  const editorial = createHiringWireEditorial({ transport: { qualified: () => true, executionId: () => 'synthetic-publication',
-    step: async ({ context }) => ({ type: 'final', data: { snapshotId: context.snapshot.id, items: [{ factId: context.facts[0].id, angle: 'counts' }] } }) } });
+  const editorial = await fakeWireEditorial(f.db, (context) => ({ snapshotId: context.snapshot.id, items: [{ factId: context.facts[0].id, angle: 'counts' }] }));
   const wire = createHiringWireService({ db: f.db, tasks, now, source: { authoritative: true, version: value.sourceVersion, readSnapshot: async () => value }, editorial });
   wire.enqueuePeriod(END);
   const task = tasks.claim({ workerId: 'report-test', kinds: ['hiring_wire'] });

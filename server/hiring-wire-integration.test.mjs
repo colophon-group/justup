@@ -1,5 +1,5 @@
-// Weekly integration contracts: real SQLite and editorial dispatcher, fixed
-// synthetic source/fake transport only. Server CI lane; no native/provider calls.
+// Weekly integration contracts: real SQLite, editorial and model client, fixed
+// synthetic source and the fake Messages API only. Server CI lane; no provider calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,9 +11,11 @@ import { createRunner } from './runner.mjs';
 import { createHiringWireApi,createHiringWireRunner,hiringWirePeriodEnd } from './hiring-wire-integration.mjs';
 import { SOURCE_COVERAGE_VERSION } from './source-coverage.mjs';
 import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
+import { createFakeModelClient,providerError,toolUse } from './model-fake.mjs';
+import { readModelLimits } from './anthropic.mjs';
+import { createSpendLedger } from './spend-ledger.mjs';
 
-const model={enabled:true,attestationPath:'/unavailable/wire-proof.json',providerCatalogueSha256:'a'.repeat(64),modelUid:995,socketPath:'/unavailable/model.sock'};
-const identity={buildIdentity:'b'.repeat(64),hostPlanSha256:'c'.repeat(64)};
+const model={enabled:true};
 const sourceCoverage={directory:'/protected/history',sourceVersion:SOURCE_COVERAGE_VERSION};
 const published=api=>api.publicRoute({method:'GET',path:'/hiring-wire'}).body;
 function state(t,{path=':memory:',at=AT}={}) {
@@ -21,20 +23,22 @@ function state(t,{path=':memory:',at=AT}={}) {
   let instant=at;const now=()=>instant,tasks=createTasks({db,now});
   return {db,tasks,now,setNow:value=>instant=value};
 }
-function fakes({snapshot=()=>{const value=wireFixture();value.sourceVersion=SOURCE_COVERAGE_VERSION;return value;},step,cancel,hasSnapshot=async()=>true}={}) {
-  let reads=0,calls=0,cancels=0,turn=0;
-  return {reads:()=>reads,calls:()=>calls,cancels:()=>cancels,factories:{
-    source:()=>({authoritative:true,version:SOURCE_COVERAGE_VERSION,hasSnapshot,readSnapshot:async()=>{reads++;return snapshot();}}),
-    transport:({config})=>{
-      assert.equal(config.buildIdentity,identity.buildIdentity);assert.equal(config.hostPlanSha256,identity.hostPlanSha256);
-      return {qualified:()=>true,executionId:()=>`integration-execution-${++turn}`,
-        async step(request,options){calls++;return step?step(request,options):{type:'final',data:{snapshotId:request.context.snapshot.id,items:[{factId:request.context.facts[0].id,angle:'increase'}]}};},
-        async cancel(){cancels++;await cancel?.();}};
-    }
-  }};
+// calls counts editorial generations; decide(context, {signal}) returns the
+// selection from the facts the model read, or throws providerError(...).
+function fakes({snapshot=()=>{const value=wireFixture();value.sourceVersion=SOURCE_COVERAGE_VERSION;return value;},decide,hasSnapshot=async()=>true,client=true}={}) {
+  let reads=0,calls=0;
+  const answer=(task,results,options)=>{
+    const facts=results.find(r=>r.name==='read_facts')?.result;
+    if(!facts){calls++;return toolUse([{name:'read_facts',input:{}}]);}
+    const context={snapshot:task.snapshot,facts};
+    return decide?decide(context,options):{snapshotId:context.snapshot.id,items:[{factId:facts[0].id,angle:'increase'}]};
+  };
+  return {reads:()=>reads,calls:()=>calls,
+    client:db=>client?createFakeModelClient({ledger:createSpendLedger({db,limits:{anthropic:readModelLimits({})}}),answers:{hiring_wire:answer}}):null,
+    factories:{source:()=>({authoritative:true,version:SOURCE_COVERAGE_VERSION,hasSnapshot,readSnapshot:async()=>{reads++;return snapshot();}})}};
 }
 async function composition(s,fake,extra={}) {
-  const wire=await createHiringWireRunner({...s,...identity,hiringWire:model,sourceCoverage,factories:fake.factories,...extra});
+  const wire=await createHiringWireRunner({...s,hiringWire:model,sourceCoverage,client:fake.client(s.db),factories:fake.factories,...extra});
   const runner=createRunner({tasks:s.tasks,handlers:{hiring_wire:wire.runTask},beforeClaim:wire.beforeClaim,workerId:'weekly-test',pollMs:10});
   return {wire,runner,api:createHiringWireApi({db:s.db,now:s.now})};
 }
@@ -65,7 +69,7 @@ test('queue source selection binds explicit v2 and rejects a different returned 
 });
 test('default disabled runner schedules nothing and public reader ignores private configuration',async t=>{
   const s=state(t),deps={db:s.db,now:s.now};
-  for(const key of ['hiringWire','sourceCoverage','buildIdentity','hostPlanSha256'])Object.defineProperty(deps,key,{get(){throw Error('private configuration read');}});
+  for(const key of ['hiringWire','sourceCoverage','client'])Object.defineProperty(deps,key,{get(){throw Error('private configuration read');}});
   const api=createHiringWireApi(deps),wire=await createHiringWireRunner(s);
   assert.deepEqual(await wire.beforeClaim(),{state:'disabled'});assert.equal(published(api).state,'unavailable');
   assert.deepEqual(Object.keys(api).sort(),['capabilities','publicRoute']);
@@ -76,7 +80,7 @@ test('enabled weekly path publishes synthetic facts once across SQLite restart a
   const path=join(directory,'weekly.sqlite'),s=state(t,{path}),fake=fakes();
   const {runner,wire,api}=await composition(s,fake);
   assert.equal(await runner.runOnce(),true);assert.equal(published(api).edition.items[0].activity.current,3);
-  assert.equal(fake.reads(),1);assert.equal(fake.calls(),1);assert.equal(fake.cancels(),1);
+  assert.equal(fake.reads(),1);assert.equal(fake.calls(),1);
   for(let i=0;i<20;i++)assert.equal((await wire.beforeClaim()).state,'published');
   assert.equal(s.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,1);
   s.db.close();
@@ -123,7 +127,7 @@ test('dependency retries use the frozen snapshot and stop after bounded backoff'
   let probes=0;
   const fake=fakes({
     hasSnapshot:async()=>++probes===1,
-    step:()=>{throw Object.assign(new Error(),{code:'dependency_unavailable'});},
+    decide:()=>{throw providerError(503,'api_error','Synthetic outage.');},
   });
   const {runner,wire,api}=await composition(s,fake);
   await runner.runOnce();assert.equal(published(api).state,'unavailable');
@@ -168,15 +172,15 @@ test('a disappearing source does not let a terminal task reset the polling inter
   assert.equal((await wire.beforeClaim()).state,'publication_window_closed');
   assert.equal(probes,2);
 });
-test('actual transport with missing independent proof makes zero broker or editorial calls',async t=>{
-  const s=state(t),fake=fakes();delete fake.factories.transport;
+test('without a model client the edition waits on the dependency and makes no editorial call',async t=>{
+  const s=state(t),fake=fakes({client:false});
   const {runner,wire,api}=await composition(s,fake);
   await runner.runOnce();assert.equal((await wire.beforeClaim()).state,'dependency_unavailable');
   assert.equal(published(api).state,'unavailable');assert.equal(fake.reads(),1);assert.equal(fake.calls(),0);
 });
 test('invalid facts and unsupported editorial output never get an automatic lucky retry',async t=>{
   for(const mode of ['facts','quality'])await t.test(mode,async t=>{
-    const s=state(t),fake=fakes(mode==='facts'?{snapshot:()=>({...wireFixture(),sourceVersion:SOURCE_COVERAGE_VERSION,privateQuery:'forbidden'})}:{step:()=>({type:'final',data:{snapshotId:'invented',items:[]}})});
+    const s=state(t),fake=fakes(mode==='facts'?{snapshot:()=>({...wireFixture(),sourceVersion:SOURCE_COVERAGE_VERSION,privateQuery:'forbidden'})}:{decide:()=>({snapshotId:'invented',items:[{factId:'invented',angle:'counts'}]})});
     const {runner,wire,api}=await composition(s,fake);await runner.runOnce();
     assert.equal((await wire.beforeClaim()).state,'invalid_output');
     s.setNow(AT+86_400_000);for(let i=0;i<100;i++)await wire.beforeClaim();
@@ -203,77 +207,41 @@ test('writing the schedule reference and queue task is atomic',async t=>{
   assert.equal((await wire.beforeClaim()).state,'pending');
   assert.equal(s.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,1);
 });
-test('configuration pins source version and rejects JSON identity or caller-selected modules',async t=>{
+test('configuration pins source version and rejects extra keys or caller-selected modules',async t=>{
   const s=state(t);
-  for(const extra of [{hiringWire:{...model,buildIdentity:'d'.repeat(64)}},{sourceCoverage:{...sourceCoverage,sourceVersion:'caller-version'}},
+  for(const extra of [{hiringWire:{...model,buildIdentity:'d'.repeat(64)}},{hiringWire:{enabled:'yes'}},{factories:{transport:()=>({})}},{sourceCoverage:{...sourceCoverage,sourceVersion:'caller-version'}},
     {sourceCoverage:{...sourceCoverage,directory:'/protected/../other'}},{sourceCoverage:{...sourceCoverage,module:'/tmp/caller.mjs'}}]) {
-    await assert.rejects(createHiringWireRunner({...s,...identity,hiringWire:model,sourceCoverage,...extra}),TypeError);
+    await assert.rejects(createHiringWireRunner({...s,hiringWire:model,sourceCoverage,...extra}),TypeError);
   }
 });
-test('preempted weekly editorial awaits cleanup, publishes nothing, then resumes the same task after foreground work',async t=>{
-  const s=state(t);let started,cleaning,releaseCleanup,turn=0,cancellations=0,cleaned=false;
-  const active=new Promise(resolve=>started=resolve),cleanup=new Promise(resolve=>cleaning=resolve);
-  const fake=fakes({step:async(request,{signal})=>{
+test('preempted weekly editorial settles, publishes nothing, then resumes the same task after foreground work',async t=>{
+  const s=state(t);let started,turn=0,settled=false;
+  const active=new Promise(resolve=>started=resolve);
+  const fake=fakes({decide:async(context,{signal})=>{
     if(++turn===1) {
-      started();await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Object.assign(Error('aborted'),{code:'task_timeout'})),{once:true}));
+      started();await new Promise((_,reject)=>signal.addEventListener('abort',()=>{settled=true;reject(Error('aborted'));},{once:true}));
     }
-    return {type:'final',data:{snapshotId:request.context.snapshot.id,items:[{factId:request.context.facts[0].id,angle:'increase'}]}};
-  },cancel:async()=>{if(++cancellations===1){cleaning();await new Promise(resolve=>releaseCleanup=resolve);cleaned=true;}}});
+    return {snapshotId:context.snapshot.id,items:[{factId:context.facts[0].id,angle:'increase'}]};
+  }});
   const {wire,api}=await composition(s,fake),runner=createRunner({tasks:s.tasks,beforeClaim:wire.beforeClaim,pollMs:10,handlers:{
-    hiring_wire:wire.runTask,search_intent:()=>{assert.equal(cleaned,true);return {status:'succeeded'};}
+    hiring_wire:wire.runTask,search_intent:()=>{assert.equal(settled,true);return {status:'succeeded'};}
   }});
   const pending=runner.runOnce();await active;
   const wireId=s.db.prepare("SELECT id FROM justup_tasks WHERE kind='hiring_wire'").get().id;
   const foreground=s.tasks.enqueue({ownerId:'account',kind:'search_intent',requestKey:'interactive',payload:{}});
-  await cleanup;
-  assert.equal(published(api).state,'unavailable');assert.equal(s.tasks.get('__hiring_wire__',wireId).status,'running');
-  assert.equal(s.tasks.claim({workerId:'racing-runner'}),null);
-  releaseCleanup();await pending;
+  await pending;
   assert.equal(s.tasks.get('__hiring_wire__',wireId).status,'pending');assert.equal(published(api).state,'unavailable');
   assert.equal(s.db.prepare('SELECT error_code FROM hiring_wire_executions').get().error_code,'task_preempted');
   await runner.runOnce();assert.equal(s.tasks.get('account',foreground.id).status,'succeeded');
-  await runner.runOnce();assert.equal(published(api).state,'published');assert.equal(fake.cancels(),2);
+  await runner.runOnce();assert.equal(published(api).state,'published');assert.equal(fake.calls(),2);
   assert.equal(s.db.prepare("SELECT count(*) n FROM justup_tasks WHERE kind='hiring_wire'").get().n,1);
 });
-test('cleanup failure after lease expiry durably halts claim/recovery/scheduling across reopen and clock rollback',async t=>{
-  const directory=mkdtempSync(join(tmpdir(),'wire-halt-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  const path=join(directory,'halt.sqlite'),s=state(t,{path});let unready=0;
-  const fake=fakes({cancel:()=>{s.setNow(AT+30_001);throw Object.assign(Error('fixed cleanup failure'),{code:'cleanup_unproven'});}});
-  const {wire,api}=await composition(s,fake);
-  const runner=createRunner({tasks:s.tasks,beforeClaim:wire.beforeClaim,onHalt:()=>unready++,handlers:{hiring_wire:wire.runTask}});
-  t.after(()=>runner.stop());await runner.runOnce();
-  const held=s.db.prepare("SELECT id,lease_token FROM justup_tasks WHERE kind='hiring_wire'").get();
-  assert.equal(unready,1);assert.equal(runner.ready(),false);assert.equal(s.tasks.halted(),true);
-  assert.equal(published(api).state,'unavailable');assert.equal(s.tasks.get('__hiring_wire__',held.id).status,'running');
-  assert.equal(s.tasks.complete(held.id,held.lease_token,{status:'succeeded'}),false);
-  assert.equal(s.tasks.pauseWire(held.id,held.lease_token),false);
-  s.tasks.enqueue({ownerId:'account',kind:'search_intent',requestKey:'foreground',payload:{}});
-  assert.equal(await runner.runOnce(),false);assert.deepEqual(await wire.beforeClaim(),{state:'cleanup_unproven'});
-  assert.equal(s.db.prepare('SELECT count(*) n FROM hiring_wire_cleanup_halt').get().n,1);
-  runner.stop();s.db.close();
-  const restarted=state(t,{path,at:AT+86_400_000}),next=await composition(restarted,fake);
-  restarted.tasks.recover();assert.equal(restarted.tasks.claim({workerId:'restart'}),null);
-  assert.equal(restarted.tasks.get('__hiring_wire__',held.id).status,'running');
-  assert.deepEqual(await next.wire.beforeClaim(),{state:'cleanup_unproven'});
-  assert.equal(await next.runner.runOnce(),false);assert.equal(fake.calls(),1);
-  assert.equal(restarted.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,2);
-  assert.equal(restarted.db.prepare('SELECT count(*) n FROM hiring_wire_schedule').get().n,1);
-  restarted.setNow(AT-1000);restarted.tasks.recover();
-  assert.equal(next.runner.ready(),false);assert.equal(restarted.tasks.claim({workerId:'clock-rollback'}),null);
-  assert.deepEqual(await next.wire.beforeClaim(),{state:'cleanup_unproven'});assert.equal(fake.calls(),1);
-});
-test('reopened expired Wire ownership seals a halt before readiness or a new weekly tick',async t=>{
+test('a Wire task whose runner died is recovered after its lease and published',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'wire-expired-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const path=join(directory,'queue.sqlite'),s=state(t,{path}),fake=fakes(),{wire}=await composition(s,fake);
-  await wire.beforeClaim();const held=s.tasks.claim({workerId:'suspended',leaseMs:1000});
-  const foreground=s.tasks.enqueue({ownerId:'account',kind:'search_intent',requestKey:'foreground',payload:{}});
+  await wire.beforeClaim();const held=s.tasks.claim({workerId:'died',leaseMs:1000});
   s.db.close();
-  const restarted=state(t,{path,at:AT+7*86_400_000}),next=await composition(restarted,fake);
-  assert.deepEqual(await next.wire.beforeClaim(),{state:'cleanup_unproven'});
-  assert.equal(next.runner.ready(),false);restarted.tasks.recover();assert.equal(await next.runner.runOnce(),false);
-  assert.equal(restarted.tasks.claim({workerId:'restart'}),null);
-  assert.equal(restarted.tasks.get('__hiring_wire__',held.id).status,'running');
-  assert.equal(restarted.tasks.get('account',foreground.id).status,'pending');
-  assert.equal(restarted.db.prepare('SELECT count(*) n FROM hiring_wire_schedule').get().n,1);
-  assert.equal(fake.calls(),0);assert.equal(fake.reads(),0);
+  const restarted=state(t,{path,at:AT+60_000}),next=await composition(restarted,fake);
+  assert.equal(await next.runner.runOnce(),true);
+  assert.equal(restarted.tasks.get('__hiring_wire__',held.id).status,'succeeded');assert.equal(published(next.api).state,'published');
 });

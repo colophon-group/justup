@@ -105,6 +105,8 @@ test('processing admission, free-period and edge notices are translated as owned
     'The free period is unavailable.',
     'Choose a supported interface language.',
     'This task could not finish.',
+    'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
+    "You have reached today's limit for new searches. Your saved searches and their results still work.",
   ] as const;
   for (const key of notices) {
     assert.equal(translateNotice('en', key), key);
