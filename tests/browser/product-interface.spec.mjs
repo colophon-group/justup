@@ -191,3 +191,26 @@ test('a manual refresh does not reuse the previous reveal count for offscreen ne
   await page.clock.runFor(600);
   await expect(page.locator('[data-job]')).toHaveCount(0);
 });
+
+test('the Followed only control draws one tick on a transparent box', async ({ page }) => {
+  const follows = session({ capabilities: { search: true, companyRequests: true, follows: true, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false } });
+  await mockApi(page, { 'GET /session': follows, 'GET /follows': { items: [] } });
+  await page.goto('/');
+  const box = page.locator('#followed-only');
+  const marks = () => box.evaluate(el => ({
+    before: getComputedStyle(el, '::before').content, beforeColor: getComputedStyle(el, '::before').color,
+    after: getComputedStyle(el, '::after').content, background: getComputedStyle(el).backgroundColor,
+  }));
+  expect(await marks()).toEqual({ before: '"✓"', beforeColor: 'rgba(0, 0, 0, 0)', after: 'none', background: 'rgba(0, 0, 0, 0)' });
+  await box.check();
+  expect(await marks()).toEqual({ before: '"✓"', beforeColor: 'rgb(249, 231, 212)', after: 'none', background: 'rgb(17, 16, 14)' });
+});
+
+for (const [width, limit] of [[1411, 80], [390, 55]]) test(`the first-search options row sits close above the Justup Way at ${width}px`, async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width, height: 1000 } });
+  const page = await context.newPage(); await mockApi(page); await page.goto('/');
+  await expect(page.locator('#workspace-sync-status')).toHaveAttribute('role', 'status');
+  const gap = await page.evaluate(() => document.querySelector('#landing-overview').getBoundingClientRect().top - document.querySelector('.search-options').getBoundingClientRect().bottom);
+  expect(gap).toBeLessThan(limit);
+  await context.close();
+});

@@ -4,7 +4,7 @@ export type InterfaceLocale = (typeof INTERFACE_LOCALES)[number];
 export const localeName: Record<InterfaceLocale, string> = {
   en: 'English', de: 'Deutsch', fr: 'Français', it: 'Italiano', es: 'Español',
 };
-/** The BCP 47 locale for dates and numbers: English is formatted as British English (day before month). */
+/** The BCP 47 locale for dates: English is formatted as British English (day before month). */
 export function formattingLocale(locale: InterfaceLocale): string {
   return locale === 'en' ? 'en-GB' : locale;
 }

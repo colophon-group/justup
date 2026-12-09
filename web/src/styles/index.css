@@ -87,11 +87,11 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .add-search { border: 0; padding: 4px 0; font-size: 12px; font-weight: 600; }
 .search-main { min-width: 0; }
 .search-intro { margin-bottom: 26px; }
-.search-intro h1 { font: 900 clamp(44px, 5.4vw, 66px)/1 var(--display); text-transform: uppercase; letter-spacing: -.8px; margin: 13px 0 17px; max-width: 9.5em; text-wrap: balance; overflow-wrap: anywhere; }
+.search-intro h1 { font: 900 clamp(44px, 5.4vw, 66px)/1 var(--display); text-transform: uppercase; letter-spacing: -.8px; margin: 13px 0 17px; max-width: 9.5em; text-wrap: balance; overflow-wrap: anywhere; hyphens: auto; }
 .search-intro h1 span { display: inline-block; font-size: .66em; line-height: 1.1; letter-spacing: -.8px; color: var(--cream); }
 .search-intro p { font-size: 15px; font-weight: 500; line-height: 1.6; margin: 0; }
 .is-first-search .search-workspace { grid-template-columns: 1fr; margin: 10px 0 0; padding: 23px 0 42px; }
-.is-first-search .search-main { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1fr); gap: 65px; align-items: center; }
+.is-first-search .search-main { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1fr); column-gap: 65px; row-gap: 0; align-items: center; }
 .is-first-search .search-intro { align-self: start; margin: 0; }
 .is-first-search .search-intro h1 { font-size: clamp(68px, 7.6vw, 96px); line-height: .94; letter-spacing: -1.7px; margin: 16px 0 23px; max-width: none; }
 .is-first-search .search-intro p { font-size: 17px; line-height: 1.55; letter-spacing: -.15px; max-width: 400px; }
@@ -115,6 +115,7 @@ form label { display: block; font-size: var(--text-control); font-weight: 600; l
 .search-submit span { padding-left: 8px; }
 .search-guidance { font-size: 12px; font-weight: 500; line-height: 1.6; margin: 10px 0 0; max-width: 670px; }
 #search-status:empty, #live-status:empty, #search-accounting:empty { display: none; }
+#workspace-sync-status:empty { margin: 0; }
 .helper, #search-status, #request-status { font-size: 12px; line-height: 1.65; margin: 13px 0 23px; overflow-wrap: anywhere; }
 #search-accounting { font-size: 11px; line-height: 1.65; margin-top: 12px; }
 .requirement-list { padding: 0; list-style: none; display: grid; gap: 8px; }
@@ -307,7 +308,7 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
   .topbar nav { margin-left: auto; }
   .motto { font-size: 11px; }
   .search-workspace { grid-template-columns: 210px minmax(0, 1fr); gap: 28px; }
-  .is-first-search .search-main { gap: 35px; }
+  .is-first-search .search-main { column-gap: 35px; }
   .is-first-search .search-intro h1 { font-size: clamp(60px, 8vw, 76px); }
   .landing-overview { grid-template-columns: 1fr; gap: 24px; }
   .landing-overview-lead h2 { font-size: 36px; }
@@ -425,10 +426,12 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
 .language-trigger > svg, .language-trigger > span { flex-shrink: 0; }
 .language-trigger > strong { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .followed-only label { white-space: nowrap; cursor: pointer; }
-.followed-only input { appearance: none; display: inline-grid; place-content: center; width: 12px; height: 12px; margin: 0; border: 1px solid var(--ink); font-size: 10px; line-height: 1; cursor: inherit; }
-.followed-only input::before { content: "✓"; color: transparent; }
-.followed-only input:checked { background: var(--ink); }
-.followed-only input:checked::before { color: var(--cream); }
+/* One tick, drawn as the mockup's ✓ glyph; the global checkbox tick (::after) is switched off here. */
+.followed-only input[type=checkbox] { appearance: none; display: inline-grid; place-content: center; width: 12px; height: 12px; margin: 0; background: transparent; border: 1px solid var(--ink); font-size: 10px; line-height: 1; cursor: inherit; }
+.followed-only input[type=checkbox]::before { content: "✓"; color: transparent; }
+.followed-only input[type=checkbox]::after { content: none; }
+.followed-only input[type=checkbox]:checked { background: var(--ink); }
+.followed-only input[type=checkbox]:checked::before { color: var(--cream); }
 .followed-only input:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .followed-only:has(input:disabled) { opacity: .6; }
 .language-trigger:hover:not(:disabled), .followed-only label:hover:not(:has(input:disabled)) { text-decoration: none; background: var(--cream); }
