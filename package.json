@@ -17,7 +17,9 @@
     "build": "npm run typecheck && vite build --config vite.config.ts && vite build --config vite.config.ts --ssr src/public/worker.ts",
     "preview": "vite preview --config vite.config.ts --host 127.0.0.1 --port 4173",
     "typecheck": "tsc --noEmit",
-    "test:web": "node scripts/test-web.mjs"
+    "test:web": "node scripts/test-web.mjs",
+    "seed:local": "node scripts/seed-local.mjs",
+    "local": "node scripts/local.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",

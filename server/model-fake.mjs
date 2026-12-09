@@ -3,18 +3,12 @@
 // the adapter, its ledger reservations and its output checks all run as live.
 import { createModelClient, MODELS, readModelLimits, WORKLOADS } from './anthropic.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
+import { localInterpretation } from './local-providers.mjs';
 
 // Fake answers are recorded under their own model, never a live one.
 export const FAKE_MODEL = 'fake-model';
 const FAKE_CATALOGUE = Object.freeze({ ...MODELS, [FAKE_MODEL]: MODELS[WORKLOADS.search_intent.model] });
 const FAKE_MODELS = Object.freeze(Object.fromEntries(Object.keys(WORKLOADS).map((workload) => [workload, FAKE_MODEL])));
-const FILTERS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
-
-// A search for engineering titles, whatever the query says.
-export function fakeInterpretation() {
-  return { title: 'Engineering', configuration: { schemaVersion: 1, filters: { ...Object.fromEntries(FILTERS.map((key) => [key, null])), titleAny: ['engineer'] }, residualAi: null },
-    requirements: [{ id: 'role', text: 'Engineer', handling: 'primary', reason: 'Synthetic title evidence.', bindings: [{ field: 'titleAny', values: ['engineer'] }], companyReference: null }] };
-}
 
 // An answer that asks for tools instead of answering: [{name, input}].
 const TOOL_USE = Symbol('toolUse');
@@ -33,7 +27,8 @@ export function providerError(status, type = 'api_error', message = 'Synthetic p
   return Object.assign(new Error(message), { providerStatus: status, providerType: type });
 }
 
-const DEFAULT_ANSWERS = Object.freeze({ search_intent: fakeInterpretation, hiring_wire: fakeWireSelection });
+// Search answers with the local run's canned interpreter (server/local-providers.mjs).
+const DEFAULT_ANSWERS = Object.freeze({ search_intent: localInterpretation, hiring_wire: fakeWireSelection });
 // The schema tells the workloads apart: the request carries no workload name.
 const workloadOf = (schema) => (schema?.required ?? []).includes('snapshotId') ? 'hiring_wire' : 'search_intent';
 

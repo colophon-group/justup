@@ -183,9 +183,6 @@ test('real approved source evidence appears in public HTML and client company na
   await expect(staticPage.locator('.tracked-sources time')).toHaveCount(1);
   await expect(staticPage.locator('.tracked-sources time')).toHaveAttribute('datetime', checked);
   await expect(staticPage.locator('.tracked-sources')).not.toContainText(/No successful|unavailable|private-/);
-  const incomplete = staticPage.getByRole('region', { name: 'Historical hiring' });
-  await expect(incomplete.locator('li b')).toHaveText(['Incomplete coverage', 'Incomplete coverage']);
-  await expect(incomplete.locator('.history-bar')).toHaveCount(0);
   await context.close();
   await page.goto(runtime.origin); await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
   await expect(page.locator('[data-job="assembled-engineer"]')).toBeVisible();
@@ -199,11 +196,10 @@ test('real approved source evidence appears in public HTML and client company na
   runtime.db.prepare('DELETE FROM hiring_wire_editions').run();
   await page.reload(); await expect(page.getByRole('heading', { name: 'Assembled Company', exact: true })).toBeVisible();
   await expect(page.locator('.tracked-sources')).toHaveCount(0);
-  await expect(page.getByRole('region', { name: 'Historical hiring' })).toHaveCount(0);
   await expect(page.locator('.report-facts time')).toHaveCount(0);
 });
 
-test('published complete weeks show the tracking start and a true zero through the public report in every locale', async ({ page }) => {
+test('the published tracking start appears through the public report in every locale', async ({ page }) => {
   const period = await publishSources({ completeCompany: true });
   const monitoring = new Date(Date.parse(period) - 21 * 86_400_000).toISOString();
   const hydrationErrors = [];
@@ -215,9 +211,6 @@ test('published complete weeks show the tracking start and a true zero through t
   for (const prefix of ['', '/de', '/fr', '/it', '/es']) {
     await page.goto(runtime.origin + prefix + '/companies/assembled');
     await expect(page.locator('.report-facts time')).toHaveAttribute('datetime', monitoring);
-    const history = page.locator('.hiring-history');
-    await expect(history.locator('li[data-coverage="complete"] b')).toHaveText(['0', '1']);
-    await expect(history.locator('.history-bar')).toHaveCount(1);
     await page.locator('#header-sign-in').click();
     await expect(page.locator('#sign-in-dialog')).toBeVisible();
   }

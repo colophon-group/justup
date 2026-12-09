@@ -9,10 +9,11 @@ function validSecret(value) {
     && Buffer.from(value, 'base64url').toString('base64url') === value;
 }
 
-export function validateTrustedIngressConfig(config) {
-  if (config.trustedIngressRequired !== undefined && typeof config.trustedIngressRequired !== 'boolean'
-      || config.trustedIngressSecret !== undefined && !validSecret(config.trustedIngressSecret)
-      || config.trustedIngressRequired === true && config.trustedIngressSecret === undefined) {
+// The deployed API (configFromEnv) requires the secret. A configuration built in
+// code without one (the local run, tests) rate-limits by the direct socket peer.
+export function validateTrustedIngressConfig(config, { secretRequired = false } = {}) {
+  if (config.trustedIngressSecret !== undefined && !validSecret(config.trustedIngressSecret)
+      || secretRequired && config.trustedIngressSecret === undefined) {
     throw new TypeError('Invalid trusted ingress configuration.');
   }
   return config;

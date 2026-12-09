@@ -18,10 +18,8 @@ import { SOURCE_COVERAGE_VERSIONS } from './source-coverage.mjs';
 import { createEmailVerificationRunner,validateEmailVerificationConfig } from './email-verification.mjs';
 import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-billing.mjs';
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
-import { createFakeJevClient } from './jev-fake.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { ANTHROPIC_PROVIDER,createModelClient,readAnthropicApiKey,readModelChoice,readModelLimits } from './anthropic.mjs';
-import { createFakeModelClient } from './model-fake.mjs';
 
 function validSourceCoverage(value) {
   return value===undefined||value!==null&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype
@@ -30,16 +28,16 @@ function validSourceCoverage(value) {
 }
 
 // jev: absent leaves the AI filter off; {client:'live'} calls the provider with
-// the runner's key; {client:'fake'} answers locally for development.
+// the runner's key. The runner configuration cannot select another client.
 function validJevConfiguration(value){
   return value===undefined||value!==null&&typeof value==='object'&&!Array.isArray(value)
-    &&Object.keys(value).every(k=>['client','timeoutMs','maxRetries','qualificationOnly'].includes(k))&&['live','fake'].includes(value.client);
+    &&Object.keys(value).every(k=>['client','timeoutMs','maxRetries','qualificationOnly'].includes(k))&&value.client==='live';
 }
 // anthropic: absent leaves search and Hiring Wire off; {client:'live'} calls the
-// Claude API with the runner's key; {client:'fake'} answers locally for development.
+// Claude API with the runner's key. Only the local launcher injects the fake client.
 function validModelClientConfiguration(value){
   return value===undefined||value!==null&&typeof value==='object'&&!Array.isArray(value)
-    &&Object.keys(value).every(k=>k==='client')&&['live','fake'].includes(value.client);
+    &&Object.keys(value).length===1&&value.client==='live';
 }
 export function runnerIdentity(env=process.env){
   const sourceCommit=runtimeEnv(env,'SOURCE_COMMIT'),buildIdentity=runtimeEnv(env,'BUILD_ID'),hostPlanSha256=runtimeEnv(env,'HOST_PLAN_SHA256');
@@ -83,12 +81,12 @@ export function createBillingRunnerHooks({billing,onTaskFinished,beforeClaim}){
 }
 export function createJevProvider({config,ledger,env=process.env}){
   if(config===undefined)return null;
+  if(config.client!=='live')throw new Error('The JEV configuration is unavailable.');
   const bounds={...(config.timeoutMs===undefined?{}:{timeoutMs:config.timeoutMs}),...(config.maxRetries===undefined?{}:{maxRetries:config.maxRetries})};
-  return config.client==='live'?createJevClient({ledger,apiKey:readJevApiKey(env),...bounds}):createFakeJevClient({ledger});
+  return createJevClient({ledger,apiKey:readJevApiKey(env),...bounds});
 }
 export function createModelProvider({config,ledger,env=process.env}){
   if(config===undefined)return null;
-  if(config.client==='fake')return createFakeModelClient({ledger});
   return createModelClient({ledger,apiKey:readAnthropicApiKey(env),models:readModelChoice(env)});
 }
 export async function createRunnerDependencies(){
@@ -99,6 +97,15 @@ export async function createRunnerDependencies(){
   // Shared-state startup checks the service's operator-owned umask; never change
   // a caller's process mask silently or point this at another application's DB.
   if(config.sharedState===true&&(process.umask()&0o070)!==0)throw new Error('Shared runner state requires group access.');
+  return composeRunnerDependencies({config,jevLimits,modelLimits});
+}
+// Queue composition over bound configuration. The deployed runner passes only its
+// configuration and limits and gets the brokered company model, the live Claude
+// and JEV clients and the Resend client. The local launcher
+// (server/local-runtime.mjs) passes its deterministic company model, factories
+// for the fake model and JEV clients over the runner's ledger, and its console
+// mail client.
+export async function composeRunnerDependencies({config,jevLimits,modelLimits,companyModel:injectedCompanyModel,modelClient,jevClient,emailClient}){
   const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs')]);
   const store=openStore(config.dbPath,{sharedState:config.sharedState===true});let heartbeatTimer,cleanupTimer;
   try{
@@ -107,14 +114,15 @@ export async function createRunnerDependencies(){
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
     const records=createProductRecords({db:store.db,tasks,ownerAuthority:identity.principal});
     const readingPreferences=createReadingPreferencesService({db:store.db,feed,ownerAuthority:identity.principal});
-    const modelConfig=config.model??{},executor=isAbsolute(modelConfig.socketPath??'')?createBrokerExecutor({socketPath:modelConfig.socketPath}):undefined;
-    const companyModel=createCompanyModel({config:modelConfig,onMetric:records.onModelMetric,...(executor?{execute:executor}:{})});
+    const modelConfig=config.model??{},executor=!injectedCompanyModel&&isAbsolute(modelConfig.socketPath??'')?createBrokerExecutor({socketPath:modelConfig.socketPath}):undefined;
+    const companyModel=injectedCompanyModel??createCompanyModel({config:modelConfig,onMetric:records.onModelMetric,...(executor?{execute:executor}:{})});
     const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[ANTHROPIC_PROVIDER]:modelLimits}});
-    const jev=createJevProvider({config:config.jev,ledger}),client=createModelProvider({config:config.anthropic,ledger});
+    const jev=jevClient?jevClient({ledger}):createJevProvider({config:config.jev,ledger});
+    const client=modelClient?modelClient({ledger}):createModelProvider({config:config.anthropic,ledger});
     const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,config:{matching:config.matching}});
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});
-    const email=createEmailVerificationRunner({db:store.db,tasks,config,now:Date.now});
+    const email=createEmailVerificationRunner({db:store.db,tasks,config,now:Date.now,client:emailClient});
     const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now});
     const workerId=`runner-${config.sourceCommit.slice(0,12)}-${createHash('sha256').update(config.buildIdentity).digest('hex').slice(0,12)}`;
     const statusPath=runnerStatusPath(config),{heartbeat}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,classifierVersion:jev?.classifierVersion??null,

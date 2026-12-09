@@ -237,24 +237,29 @@ export function configFromEnv(env = process.env) {
     sourceCommit: runtimeEnv(env, 'SOURCE_COMMIT'), buildIdentity: runtimeEnv(env, 'BUILD_ID'),
     sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
-    trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'), trustedIngressRequired: booleanEnv(env, 'TRUSTED_INGRESS_REQUIRED'),
+    trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
     emailVerificationEnabled:booleanEnv(env,'EMAIL_VERIFICATION_ENABLED'),
     stripeBilling:stripeBillingFromEnv(env),
     // The same limits the runner enforces, so a search it would refuse fails at submission.
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
     privateGenerationPath: runtimeEnv(env, 'PRIVATE_GENERATION_PATH'), backupDir: runtimeEnv(env, 'BACKUP_DIR'),
-  }));
+  }, { secretRequired: true }));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const config = configFromEnv();
-  process.umask(config.sharedState ? 0o007 : 0o077);
   const args = process.argv.slice(2);
-  if (!config.dbPath || (!config.allowedOrigin && args.length === 0)) throw new Error('Set explicit JUSTUP_DB_PATH and JUSTUP_ORIGIN.');
   if (args[0] === '--prepare-restored-db' && args.length === 2) {
+    // Preparation reads only the live path (to refuse it) and the state mode, never
+    // the serving configuration or its secrets.
+    const livePath = runtimeEnv(process.env, 'DB_PATH');
+    process.umask(booleanEnv(process.env, 'SHARED_STATE') ? 0o007 : 0o077);
+    if (!livePath) throw new Error('Set explicit JUSTUP_DB_PATH.');
     const restored = resolve(args[1]);
-    if (restored === resolve(config.dbPath) || !lstatSync(restored).isFile() || lstatSync(restored).isSymbolicLink()) throw new Error('Use a separate restored application database file.');
+    if (restored === resolve(livePath) || !lstatSync(restored).isFile() || lstatSync(restored).isSymbolicLink()) throw new Error('Use a separate restored application database file.');
     console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored })));
   } else if (args.length === 0) {
+    const config = configFromEnv();
+    process.umask(config.sharedState ? 0o007 : 0o077);
+    if (!config.dbPath || !config.allowedOrigin) throw new Error('Set explicit JUSTUP_DB_PATH and JUSTUP_ORIGIN.');
     const application = await createConfiguredApplication({ config, logger: (event) => console.log(JSON.stringify(event)) });
     const port = Number(runtimeEnv(process.env, 'PORT') ?? 8787);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid application port.');

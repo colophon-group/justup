@@ -8,7 +8,6 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider,createModelProvider } from './runner-adapter.mjs';
 import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
-import { FAKE_MODEL } from './model-fake.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER,readJevLimits } from './jev.mjs';
 
@@ -37,31 +36,29 @@ test('operator JSON cannot duplicate or override artifact and installed-plan ide
   for(const value of [{...config(),dbPath:'relative.sqlite'},{...config(),model:[]},{...config(),modulePath:'/arbitrary/plugin.mjs'}])assert.throws(()=>bindRunnerConfig(value,env),/configuration is unavailable/);
 });
 
-test('the AI filter client is off, fake or live as configured, and only live reads the key',async()=>{
-  for(const jev of [undefined,{client:'fake'},{client:'live',timeoutMs:5000,maxRetries:0}])assert.deepEqual(bindRunnerConfig({...config(),jev},env).jev,jev);
-  for(const jev of [null,{},{client:'other'},{client:'live',token:'x'},{client:'live',projectId:'x'}])assert.throws(()=>bindRunnerConfig({...config(),jev},env),/configuration is unavailable/);
+test('the runner configuration turns the AI filter off or on with the live client only',async()=>{
+  for(const jev of [undefined,{client:'live',timeoutMs:5000,maxRetries:0}])assert.deepEqual(bindRunnerConfig({...config(),jev},env).jev,jev);
+  for(const jev of [null,{},{client:'fake'},{client:'other'},{client:'live',token:'x'},{client:'live',projectId:'x'}])assert.throws(()=>bindRunnerConfig({...config(),jev},env),/configuration is unavailable/);
   const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[JEV_PROVIDER]:readJevLimits({})}});
   try{
     const read=[];
     const watched=new Proxy({TYPESAFE_API_KEY:'synthetic-key-value'},{get(target,key){read.push(key);return target[key];}});
     assert.equal(createJevProvider({config:undefined,ledger,env:watched}),null);
-    const fake=createJevProvider({config:{client:'fake'},ledger,env:watched});
-    assert.equal(fake.available(),true);assert.deepEqual(read,[],'development never reads the key');
+    assert.throws(()=>createJevProvider({config:{client:'fake'},ledger,env:watched}),/configuration is unavailable/);
+    assert.deepEqual(read,[],'no key is read before the client is known');
     assert.equal(createJevProvider({config:{client:'live'},ledger,env:watched}).available(),true);assert.deepEqual(read,['TYPESAFE_API_KEY']);
     assert.throws(()=>createJevProvider({config:{client:'live'},ledger,env:{}}),/TYPESAFE_API_KEY/);
   }finally{db.close();}
 });
 
-test('the Claude client is off, fake or live as configured, and only live reads the key',()=>{
-  for(const anthropic of [undefined,{client:'fake'},{client:'live'}])assert.deepEqual(bindRunnerConfig({...config(),anthropic},env).anthropic,anthropic);
-  for(const anthropic of [null,{},{client:'other'},{client:'live',apiKey:'x'},{client:'live',model:'claude-opus'}])assert.throws(()=>bindRunnerConfig({...config(),anthropic},env),/configuration is unavailable/);
+test('the Claude client is off or live as configured, and only live reads the key',()=>{
+  for(const anthropic of [undefined,{client:'live'}])assert.deepEqual(bindRunnerConfig({...config(),anthropic},env).anthropic,anthropic);
+  for(const anthropic of [null,{},{client:'fake'},{client:'other'},{client:'live',apiKey:'x'},{client:'live',model:'claude-opus'}])assert.throws(()=>bindRunnerConfig({...config(),anthropic},env),/configuration is unavailable/);
   const db=new DatabaseSync(':memory:'),ledger=createSpendLedger({db,limits:{[ANTHROPIC_PROVIDER]:readModelLimits({})}});
   try{
     const read=[];
     const watched=new Proxy({ANTHROPIC_API_KEY:'synthetic-anthropic-key-value'},{get(target,key){read.push(key);return target[key];}});
-    assert.equal(createModelProvider({config:undefined,ledger,env:watched}),null);
-    const fake=createModelProvider({config:{client:'fake'},ledger,env:watched});
-    assert.equal(fake.available('search_intent'),true);assert.equal(fake.modelFor('hiring_wire'),FAKE_MODEL);assert.deepEqual(read,[],'development never reads the key');
+    assert.equal(createModelProvider({config:undefined,ledger,env:watched}),null);assert.deepEqual(read,[]);
     assert.equal(createModelProvider({config:{client:'live'},ledger,env:watched}).available('hiring_wire'),true);assert.ok(read.includes('ANTHROPIC_API_KEY'));
     assert.throws(()=>createModelProvider({config:{client:'live'},ledger,env:{}}),/ANTHROPIC_API_KEY/);
   }finally{db.close();}

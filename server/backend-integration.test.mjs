@@ -9,7 +9,8 @@ import {createConfiguredApplication} from './main.mjs';
 import {createIntentService} from './intent.mjs';
 import {createCompanyProgress} from './company-progress.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
-import {createFakeModelClient,fakeInterpretation} from './model-fake.mjs';
+import {createFakeModelClient} from './model-fake.mjs';
+import {localInterpretation} from './local-providers.mjs';
 import {readModelLimits} from './anthropic.mjs';
 import {createSpendLedger} from './spend-ledger.mjs';
 
@@ -26,7 +27,7 @@ async function fixture(t){
   const records=app.services.find(service=>typeof service.onModelMetric==='function'),reading=app.services.find(service=>typeof service.preferences==='function'),identity=app.services.find(service=>service.identity)?.identity;
   let modelCalls=0;
   const worker=createIntentService({db,feed:app.feed,tasks:app.tasks,now:()=>AT,ownerAuthority:identity.principal,visitorIdentity:identity,readingPreferences:reading,records,
-    client:createFakeModelClient({ledger:createSpendLedger({db,limits:{anthropic:readModelLimits({})}}),answers:{search_intent:()=>{modelCalls++;return fakeInterpretation();}}})});
+    client:createFakeModelClient({ledger:createSpendLedger({db,limits:{anthropic:readModelLimits({})}}),answers:{search_intent:input=>{modelCalls++;return localInterpretation(input);}}})});
   function client(){const jar=new Map();let csrf;
     return {snapshot:()=>({jar:[...jar],csrf}),restore:snapshot=>{jar.clear();for(const [key,value]of snapshot.jar)jar.set(key,value);csrf=snapshot.csrf;},
       async call(path,method='GET',body,headers={}){

@@ -63,6 +63,23 @@ All optional providers (Claude, JEV, Resend, Stripe) are off unless configured. 
 the broker's current attestation. A missing dependency shows as an
 unavailable capability in `/session`, never as an empty result.
 
+The local run (`npm run local`, [README](../README.md#run-it-locally)) composes the same API and runner in
+one process from `server/local-runtime.mjs`, with a Vite dev server in place of the Worker. It builds its
+configuration in code, so it reads no environment variable and no provider key, and it turns services on
+without a broker. The runner receives its providers from the caller instead of its configuration:
+
+- the fake model client of `server/model-fake.mjs` for search and Hiring Wire, answering with the canned
+  interpreter of `server/local-providers.mjs` behind the real Claude adapter and spend ledger;
+- the deterministic company model of `server/local-providers.mjs` in place of the broker;
+- the fake JEV client of `server/jev-fake.mjs` for the AI filter, behind the ordinary spend ledger;
+- a mail client that prints verification codes to the console in place of Resend.
+
+Billing is off: there is no Stripe configuration, and the seeded paid account's month is a billing event
+written to the entitlement ledger. The deployed runner cannot select these stand-ins: its configuration
+accepts only the live Claude and JEV clients and requires the Resend key, and the deployed API requires the ingress
+secret. `server/local-seed.mjs` fills the local store with synthetic data through the import, Wire
+publication and HTTP API.
+
 ## How a job reaches a reader
 
 1. Every hour the ingest sweeps Jobseek's public search for postings first seen in the last 14 days, looks up
