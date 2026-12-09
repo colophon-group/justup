@@ -1,12 +1,12 @@
 // Top bar presentation: the edition date and the signed-in account summary.
-import type { InterfaceLocale } from '../i18n/locales.ts';
+import { formattingLocale, type InterfaceLocale } from '../i18n/locales.ts';
 import type { Session } from '../api/types.ts';
 
 export type AccountPlan = 'plus' | 'free-week' | 'welcome-month' | 'free';
 
-/** The edition date in the interface locale's long form, upper-cased, e.g. "SUNDAY, DECEMBER 6, 2026". */
+/** The edition date in the interface locale's long form, upper-cased, e.g. "SUNDAY, 6 DECEMBER 2026". */
 export function editionDate(iso: string, locale: InterfaceLocale): string {
-  return new Date(iso).toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+  return new Date(iso).toLocaleDateString(formattingLocale(locale), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
     .toLocaleUpperCase(locale);
 }
 

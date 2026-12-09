@@ -1,5 +1,5 @@
 import { safePublicCompanyURL } from '../../api/publicCompanyUrls.ts';
-import type { InterfaceLocale } from "../../i18n/locales.ts";
+import { formattingLocale, type InterfaceLocale } from "../../i18n/locales.ts";
 import { translate } from "../../i18n/messages.ts";
 import type { Company, CompanySetup } from '../../api/types.ts';
 import {useEffect,useState} from 'react';
@@ -55,5 +55,5 @@ export function safeSourceUrl(value: string | undefined): string | null {
 }
 export function reportDate(value: string, locale: InterfaceLocale = 'en'): string {
   const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(date) : translate(locale, 'Not reported');
+  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(formattingLocale(locale), { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(date) : translate(locale, 'Not reported');
 }

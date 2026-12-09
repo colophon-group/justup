@@ -34,7 +34,7 @@ test('a visitor top bar reads nav, edition date, ink Sign in, then Settings', as
   await page.clock.setFixedTime(editionDay);
   await mockApi(page, { 'GET /session': session({ user: null }) });
   await page.goto('/');
-  await expect(page.locator('#edition-date')).toHaveText('SUNDAY, DECEMBER 6, 2026');
+  await expect(page.locator('#edition-date')).toHaveText('SUNDAY, 6 DECEMBER 2026');
   await expect(page.locator('#edition-date')).toHaveAttribute('datetime', '2026-12-06');
   expect(await topbarOrder(page)).toEqual(['nav', 'edition-date', 'header-sign-in', 'account-open']);
   await expect(page.locator('#header-sign-in')).toHaveCSS('background-color', 'rgb(17, 16, 14)');
@@ -190,4 +190,34 @@ test('a manual refresh does not reuse the previous reveal count for offscreen ne
   await expect(page.locator('#refresh-results')).toBeEnabled();
   await page.clock.runFor(600);
   await expect(page.locator('[data-job]')).toHaveCount(0);
+});
+
+test('the Followed only control draws one tick on a transparent box', async ({ page }) => {
+  const follows = session({ capabilities: { search: true, companyRequests: true, follows: true, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false } });
+  await mockApi(page, { 'GET /session': follows, 'GET /follows': { items: [] } });
+  await page.goto('/');
+  const box = page.locator('#followed-only');
+  const marks = () => box.evaluate(el => ({
+    before: getComputedStyle(el, '::before').content, beforeColor: getComputedStyle(el, '::before').color,
+    after: getComputedStyle(el, '::after').content, background: getComputedStyle(el).backgroundColor,
+  }));
+  expect(await marks()).toEqual({ before: '"✓"', beforeColor: 'rgba(0, 0, 0, 0)', after: 'none', background: 'rgba(0, 0, 0, 0)' });
+  await box.check();
+  expect(await marks()).toEqual({ before: '"✓"', beforeColor: 'rgb(249, 231, 212)', after: 'none', background: 'rgb(17, 16, 14)' });
+});
+
+for (const width of [1411, 390]) test(`the empty sync status adds no space under the first-search form at ${width}px`, async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width, height: 1000 } });
+  const page = await context.newPage(); await mockApi(page); await page.goto('/');
+  const status = page.locator('#workspace-sync-status');
+  await expect(status).toHaveAttribute('role', 'status'); await expect(status).toBeEmpty();
+  const layout = await page.evaluate(() => {
+    const box = selector => document.querySelector(selector).getBoundingClientRect();
+    const style = getComputedStyle(document.querySelector('#workspace-sync-status'));
+    return { height: box('#workspace-sync-status').height, margins: style.marginTop + ' ' + style.marginBottom,
+      extra: box('.search-main').height - Math.max(box('#search-intro').bottom, box('.search-compose').bottom) + box('.search-main').top };
+  });
+  expect(layout.height).toBe(0); expect(layout.margins).toBe('0px 0px');
+  expect(Math.abs(layout.extra)).toBeLessThan(1);
+  await context.close();
 });

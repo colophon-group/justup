@@ -27,7 +27,7 @@ German, French, Italian and Spanish.
 ## Search workspace
 
 The main screen is a set of search tabs. Each tab has one natural-language search field, a compact options
-line (posting languages and "Followed companies only") and a list of results.
+line (posting languages and "Followed only") and a list of results.
 
 - **Submitting a search.** The text goes to a model ([search interpretation](models.md)), which returns a
   validated configuration of filters, a short tab title and an internal description. Every requirement is

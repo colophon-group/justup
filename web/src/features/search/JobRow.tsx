@@ -1,5 +1,6 @@
 import { pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
+import { formattingLocale } from "../../i18n/locales.ts";
 import { useEffect, useRef } from "react";
 import type { Job } from "../../api/types.ts";
 import { CompanyMark } from "../../shared/CompanyMark.tsx";
@@ -69,7 +70,7 @@ export function JobRow({
           <span className="new-badge" aria-hidden={!job.isNew || viewed} style={{ visibility: job.isNew && !viewed ? "visible" : "hidden" }}>{t("New")}</span>
           <time
             dateTime={job.firstObserved}
-            title={t("First observed {date}", { date: new Date(job.firstObserved).toLocaleDateString(locale) })}
+            title={t("First observed {date}", { date: new Date(job.firstObserved).toLocaleDateString(formattingLocale(locale)) })}
           >
             {ageText(job.firstObserved, locale)}
           </time>
