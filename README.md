@@ -40,8 +40,9 @@ Run it again to start over; stop `npm run local` first. The store holds invented
   and USD. Posting links point to `example.test` hosts.
 - 36 companies: 30 imported, 6 requested by the `plus` account, with setup pending, in progress, blocked
   and monitoring.
-- One published Hiring Wire edition with two weeks of history per imported company, which the company
-  reports chart. Career-page links point to `example.com` hosts.
+- One published Hiring Wire edition, and two weeks of report history per imported company in the API's
+  company reports. The report page shows no history section. Career-page links point to `example.com`
+  hosts.
 
 | Account | Password | Access |
 | --- | --- | --- |

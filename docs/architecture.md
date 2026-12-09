@@ -57,14 +57,24 @@ flowchart LR
 | Model broker (`server/model-broker.mjs`) | Separate user with no database access. Runs the pinned Codex CLI for search interpretation and company lookup, under fixed tool and output budgets ([models](models.md)). Only the runner can reach its socket. |
 | Worker (`deploy/frontend/worker.mjs`) | Serves static assets, server-renders public pages per language and forwards API requests with an ingress secret and the client address. |
 
-The local run (`npm run local`, [README](../README.md#run-it-locally)) composes the same API and runner in
-one process from `server/local-runtime.mjs`, with the deterministic model and console mail of
-`server/local-providers.mjs` in place of the broker and Resend, and a Vite dev server in place of the Worker.
-`server/local-seed.mjs` fills its store with synthetic data through the import, Wire publication and HTTP API.
-
 All optional providers (JEV, Resend, Stripe) are off unless configured, and model features are off unless
 `JUSTUP_SERVICES_ENABLED=true` and the broker reports a current attestation. A missing dependency shows as an
 unavailable capability in `/session`, never as an empty result.
+
+The local run (`npm run local`, [README](../README.md#run-it-locally)) composes the same API and runner in
+one process from `server/local-runtime.mjs`, with a Vite dev server in place of the Worker. It builds its
+configuration in code, so it reads no environment variable and no provider key, and it turns services on
+without a broker. The runner receives its providers from the caller instead of its configuration:
+
+- the deterministic search and company model of `server/local-providers.mjs` in place of the broker;
+- the fake JEV client of `server/jev-fake.mjs` for the AI filter, behind the ordinary spend ledger;
+- a mail client that prints verification codes to the console in place of Resend.
+
+Billing is off: there is no Stripe configuration, and the seeded paid account's month is a billing event
+written to the entitlement ledger. The deployed runner cannot select these stand-ins: its configuration
+accepts only the live JEV client and requires the Resend key, and the deployed API requires the ingress
+secret. `server/local-seed.mjs` fills the local store with synthetic data through the import, Wire
+publication and HTTP API.
 
 ## How a job reaches a reader
 

@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LOCAL_ACCOUNTS, seedLocalStore, syntheticCoverage, syntheticSnapshot } from './local-seed.mjs';
+import { LOCAL_ACCOUNTS, LOCAL_PASSWORD, apiClient, seedLocalStore, syntheticCoverage, syntheticSnapshot } from './local-seed.mjs';
 import { compileWireSnapshot } from './hiring-wire-facts.mjs';
-import { localConfig, openLocalApplication } from './local-runtime.mjs';
+import { localConfig, openLocalApplication, openLocalRunner } from './local-runtime.mjs';
+import { FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { localInterpretation } from './local-providers.mjs';
 
 const DAY = 86_400_000;
@@ -64,6 +65,39 @@ test('the local seed fills postings, catalogue, history and accounts in every ac
   assert.equal(db.prepare("SELECT count(*) AS n FROM justup_searches").get().n, 2);
 });
 
+test('a Plus search with a mentioning condition gets verdicts from the fake JEV client', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'justup-local-ai-')));
+  let application, deps;
+  t.after(async () => {
+    try { deps?.close(); application?.server.closeAllConnections(); await application?.close(); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  await seedLocalStore({ root });
+  const config = await localConfig({ root });
+  application = await openLocalApplication(config);
+  const opened = await openLocalRunner(config, { log: () => {} }), runner = opened.runner;
+  deps = opened.deps;
+  await new Promise(resolve => application.server.listen(0, '127.0.0.1', resolve));
+  const request = apiClient(`http://127.0.0.1:${application.server.address().port}`), drain = async () => { while (await runner.runOnce()); };
+  await request('/session');
+  await request('/auth/login', { method: 'POST', body: { username: 'plus', password: LOCAL_PASSWORD } });
+  const { search } = await request('/searches', { method: 'POST', body: { query: 'Accountant mentioning customers', requestKey: 'local-ai-filter' } });
+  await drain();
+  const ready = (await request('/searches')).items.find(item => item.id === search.id);
+  assert.deepEqual(ready.configuration.residualAi, { condition: 'customers', requirementIds: ['mention'] });
+  const results = `/searches/${search.id}/results?revision=${ready.revision}`;
+  assert.equal((await request(results)).ai.status, 'matching');
+  await drain();
+  const served = await request(results);
+  const { db } = application.store;
+  const scans = db.prepare('SELECT classifier, condition FROM justup_match_scans WHERE search_id = ?').all(search.id);
+  assert.ok(scans.length > 0 && scans.every(scan => scan.classifier === FAKE_CLASSIFIER_VERSION && scan.condition === 'customers'));
+  const verdicts = db.prepare('SELECT classifier, decision FROM justup_match_verdicts').all();
+  assert.ok(verdicts.length > 0 && verdicts.every(verdict => verdict.classifier === FAKE_CLASSIFIER_VERSION));
+  assert.ok(verdicts.some(verdict => verdict.decision === 'accepted'));
+  assert.ok(served.items.length > 0, 'accepted postings are served');
+});
+
 test('the local interpreter is deterministic and keeps the engineering fallback', () => {
   const engineer = localInterpretation({ query: 'Engineer' });
   assert.deepEqual(localInterpretation({ query: 'anything unrecognized' }), engineer);
@@ -74,6 +108,7 @@ test('the local interpreter is deterministic and keeps the engineering fallback'
   assert.deepEqual(designer.configuration.filters.locations, ['Switzerland']);
   assert.deepEqual(designer.configuration.filters.workplaces, ['remote']);
   assert.deepEqual(localInterpretation({ query: 'Designer in Zürich, remote' }), designer);
+  assert.deepEqual(localInterpretation({ query: 'Accountant in Stockholm' }).configuration.filters.locations, ['Sweden']);
   const mention = localInterpretation({ query: 'Designer mentioning customers' });
   assert.deepEqual(mention.configuration.residualAi, { condition: 'customers', requirementIds: ['mention'] });
   assert.equal(engineer.configuration.residualAi, null);

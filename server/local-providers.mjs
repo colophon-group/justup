@@ -27,6 +27,7 @@ const PLACES = [
   [/\blondon\b|\bunited kingdom\b|\buk\b/iu, 'United Kingdom'],
   [/\bamsterdam\b|\bnetherlands\b/iu, 'Netherlands'],
   [/\bnew york\b|\bunited states\b|\busa\b/iu, 'United States'],
+  [/\bstockholm\b|\bsweden\b|\bsverige\b/iu, 'Sweden'],
 ];
 const FALLBACK = ROLES.at(-1);
 

@@ -150,7 +150,7 @@ async function publishWire(db, companies, at) {
 }
 
 // A cookie-holding API client for one account, as the browser would use it.
-function apiClient(base) {
+export function apiClient(base) {
   const jar = new Map(); let csrf = '';
   return async function request(path, { method = 'GET', body, headers = {} } = {}) {
     const response = await fetch(`${base}/api/v1${path}`, { method, headers: { Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '), 'X-Justup-Locale': 'en',
