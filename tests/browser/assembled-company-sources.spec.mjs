@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 import { createTasks } from '../../server/tasks.mjs';
 import { createHiringWireService } from '../../server/hiring-wire.mjs';
-import { createHiringWireEditorial } from '../../server/hiring-wire-editorial.mjs';
+import { fakeWireEditorial } from '../../server/hiring-wire-fixtures.mjs';
 import { DAY, digest } from '../../server/hiring-wire-facts.mjs';
 import { decodeHiringWire } from '../../web/src/api/decode.ts';
 
@@ -139,9 +139,8 @@ async function publishSources({ completeCompany = false } = {}) {
   };
   if (completeCompany) snapshot.scopes = snapshot.scopes.filter(scope => scope.lastVerifiedAt !== null);
   const tasks = createTasks({ db: runtime.db, now });
-  const editorial = createHiringWireEditorial({ transport: { qualified: () => true, executionId: () => 'assembled-publication',
-    step: async ({ context }) => ({ type: 'final', data: { snapshotId: context.snapshot.id, items: ['museum', 'assembled'].map(id =>
-      ({ factId: context.facts.find(fact => fact.company.id === id).id, angle: 'counts' })) } }) } });
+  const editorial = await fakeWireEditorial(runtime.db, context => ({ snapshotId: context.snapshot.id, items: ['museum', 'assembled'].map(id =>
+    ({ factId: context.facts.find(fact => fact.company.id === id).id, angle: 'counts' })) }));
   const wire = createHiringWireService({ db: runtime.db, tasks, now, source: { authoritative: true, version: snapshot.sourceVersion, readSnapshot: async () => snapshot }, editorial });
   wire.enqueuePeriod(period); const task = tasks.claim({ workerId: 'assembled-company', kinds: ['hiring_wire'] });
   expect((await wire.runTask(task)).committed).toBe(true);

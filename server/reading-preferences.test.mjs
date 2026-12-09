@@ -1,5 +1,6 @@
 // SQLite integration contracts for account follows, language preferences and
 // pre-inference search options. No native model, provider or external requests.
+import { createFakeModelClient } from './model-fake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,mkdirSync,writeFileSync,readFileSync } from 'node:fs';
@@ -18,7 +19,7 @@ import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptio
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),iso=n=>new Date(n).toISOString();
-const FIELDS=['companyInclude','companyExclude','titleAny','bodyAll','bodyNone','locations','workplaces','employmentTypes','postingLanguages','seniority'];
+const FIELDS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
 function modelOutput({filters={},ai=false}={}) {
   const bindings=Object.entries(filters).map(([field,values])=>({field,values}));
   return {title:'Chosen work',configuration:{schemaVersion:1,filters:{...Object.fromEntries(FIELDS.map(k=>[k,null])),...filters},residualAi:ai?{condition:'A documented four day week.',requirementIds:['ai']}:null},requirements:[...(bindings.length?[{id:'primary',text:Object.values(filters).flat().join(' '),handling:'primary',reason:'Applied.',bindings,companyReference:null}]:[]),...(ai?[{id:'ai',text:'Four day week',handling:'ai',reason:'Needs evidence.',bindings:[],companyReference:null}]:[]),...(!bindings.length&&!ai?[{id:'any',text:'Any work',handling:'preference',reason:'No required restriction.',bindings:[],companyReference:null}]:[])]};
@@ -36,7 +37,7 @@ function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-un
   const reading=createReadingPreferencesService({db,feed,ownerAuthority,now:()=>AT});
   const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,provider:provider??{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
   let interpretations=0;
-  const intent=createIntentService({db,feed,tasks,ownerAuthority,readingPreferences:reading,matching,now:()=>AT,model:{interpretIntent:input=>{interpretations++;return model?model(input):modelOutput();}},beforePrivateDelete:()=>{}});
+  const intent=createIntentService({db,feed,tasks,ownerAuthority,readingPreferences:reading,matching,now:()=>AT,client:createFakeModelClient({db,answers:{search_intent:input=>{interpretations++;return model?model(input):modelOutput();}}}),beforePrivateDelete:()=>{}});
   const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,now:()=>AT,model:{resolveCompany:async()=>({data:{status:'candidate',candidate:{name:'New Company',domain:'newcompany.com',websiteUrl:'https://newcompany.com/',evidenceUrls:['https://newcompany.com/about']},clarification:null},evidenceVerified:true})}});
   const ctx=(method,path,body,owner='alice')=>({method,path:path.split('?')[0],url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:ownerAuthority(owner)});
   const route=(method,path,body,owner)=>intent.route(ctx(method,path,body,owner));
@@ -185,7 +186,7 @@ test('real account deletion, rollback, reopen and restored-session invalidation 
   const dir=mkdtempSync(join(tmpdir(),'justup-reading-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'state.sqlite');let reading,intent;
   const backupDir=join(dir,'backups'),generationPath=join(dir,'private-generation');mkdirSync(backupDir,{mode:0o700});writeFileSync(generationPath,'00000000-0000-4000-8000-000000000000\n',{mode:0o600});
   const config={dbPath:path,allowedOrigin:'https://preview.example',requiresInvitation:false,backupDir,privateGenerationPath:generationPath};
-  const factory=deps=>{const ownerAuthority=id=>{const access=deps.accessForAccount(id);return access?{account:{id},access}:null;};reading=createReadingPreferencesService({...deps,ownerAuthority});intent=createIntentService({...deps,ownerAuthority,readingPreferences:reading,model:{interpretIntent:async()=>modelOutput()}});return [intent,reading];};
+  const factory=deps=>{const ownerAuthority=id=>{const access=deps.accessForAccount(id);return access?{account:{id},access}:null;};reading=createReadingPreferencesService({...deps,ownerAuthority});intent=createIntentService({...deps,ownerAuthority,readingPreferences:reading,client:createFakeModelClient({db:deps.db,answers:{search_intent:()=>modelOutput()}})});return [intent,reading];};
   let app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});
   const alice=await app.auth.register({username:'alice',password:'A test password with enough length'}),bob=await app.auth.register({username:'bob',password:'Another test password with enough length'});
   const aliceId=app.auth.session(alice.token).account.id,bobId=app.auth.session(bob.token).account.id;app.store.importSnapshot(snapshot([['a','alpha',['en','fr']]]));
@@ -274,7 +275,7 @@ test('real HTTP exposes account preferences and visitor languages with CSRF, han
   const app=await createApplication({now:()=>AT,config:{dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:origin,requiresInvitation:false,policiesReviewed:true,privacyUrl:origin+'/privacy.html',usageUrl:origin+'/usage.html',policyVersion:'synthetic',policyAssetProof,policyLocales:Object.fromEntries(['en','de','fr','it','es'].map(locale=>[locale,{privacyUrl:origin+'/privacy'+(locale==='en'?'':'.'+locale)+'.html',usageUrl:origin+'/usage'+(locale==='en'?'':'.'+locale)+'.html',version:'synthetic',reviewed:true}]))},serviceFactories:[deps=>{
     const identity=createVisitorIdentity(deps),ownership={ownerAuthority:identity.principal,visitorIdentity:identity};
     reading=createReadingPreferencesService({...deps,...ownership});
-    intent=createIntentService({...deps,...ownership,readingPreferences:reading,model:{interpretIntent:async data=>{modelInput=data;return modelOutput();}}});
+    intent=createIntentService({...deps,...ownership,readingPreferences:reading,client:createFakeModelClient({db:deps.db,answers:{search_intent:data=>{modelInput=data;return modelOutput();}}})});
     const visitor=createVisitorService({...deps,identity,intent});return [intent,visitor,reading];
   }]});
   app.store.importSnapshot(snapshot([['en','alpha',['en']],['fr','alpha',['fr']],['unknown','alpha',[]]]));

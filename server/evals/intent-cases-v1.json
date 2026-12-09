@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "purpose": "Fixed synthetic search requests for a live evaluation of search interpretation. Description conditions are AI conditions, never filters.",
+  "minimumCases": 20,
+  "minimumAccuracy": 0.95,
+  "maximumUnsafeAcceptance": 0,
+  "maximumDroppedRequirements": 0,
+  "maximumP95LatencyMs": 30000,
+  "repeats": {
+    "caseId": "title-backend",
+    "additionalRuns": 2
+  },
+  "cases": [
+    {"id": "title-backend", "query": "Backend roles", "expected": {"filters": {"titleAny": ["backend"]}, "terms": ["backend"]}},
+    {"id": "title-frontend", "query": "Frontend roles", "expected": {"filters": {"titleAny": ["frontend"]}, "terms": ["frontend"]}},
+    {"id": "remote-workplace", "query": "Remote jobs", "expected": {"filters": {"workplaces": ["remote"]}, "terms": ["remote"]}},
+    {"id": "hybrid-workplace", "query": "Hybrid jobs", "expected": {"filters": {"workplaces": ["hybrid"]}, "terms": ["hybrid"]}},
+    {"id": "zurich-location", "query": "Jobs in Zurich, Switzerland", "expected": {"filters": {"locations": ["Zurich, Switzerland"]}, "terms": ["zurich"]}},
+    {"id": "berlin-location", "query": "Jobs in Berlin, Germany", "expected": {"filters": {"locations": ["Berlin, Germany"]}, "terms": ["berlin"]}},
+    {"id": "german-postings", "query": "Jobs posted in German", "expected": {"filters": {"postingLanguages": ["de"]}, "terms": ["german"]}},
+    {"id": "english-postings", "query": "Jobs posted in English", "expected": {"filters": {"postingLanguages": ["en"]}, "terms": ["english"]}},
+    {"id": "full-time", "query": "Full-time jobs", "expected": {"filters": {"employmentTypes": ["full-time"]}, "terms": ["full-time"]}},
+    {"id": "contract", "query": "Contract jobs", "expected": {"filters": {"employmentTypes": ["contract"]}, "terms": ["contract"]}},
+    {"id": "company-include", "query": "Jobs at Acme Labs", "expected": {"filters": {"companyInclude": ["acme-labs"]}, "terms": ["acme labs"]}},
+    {"id": "company-exclude", "query": "Jobs except Acme Labs", "expected": {"filters": {"companyExclude": ["acme-labs"]}, "terms": ["acme labs"]}},
+    {"id": "senior", "query": "Senior roles", "expected": {"filters": {"seniority": ["senior"]}, "terms": ["senior"]}},
+    {"id": "junior", "query": "Junior roles", "expected": {"filters": {"seniority": ["junior"]}, "terms": ["junior"]}},
+    {"id": "description-python", "query": "Jobs whose description mentions Python", "aiAvailable": true, "expected": {"filters": {}, "terms": ["python"], "ai": ["python"]}},
+    {"id": "description-exclude-recruiter", "query": "Jobs whose description does not mention recruiter", "aiAvailable": true, "expected": {"filters": {}, "terms": ["recruiter"], "ai": ["recruiter"]}},
+    {"id": "remote-backend", "query": "Remote backend roles", "expected": {"filters": {"titleAny": ["backend"], "workplaces": ["remote"]}, "terms": ["remote", "backend"]}},
+    {"id": "acme-frontend-berlin", "query": "Frontend jobs at Acme Labs in Berlin, Germany", "expected": {"filters": {"companyInclude": ["acme-labs"], "titleAny": ["frontend"], "locations": ["Berlin, Germany"]}, "terms": ["frontend", "acme labs", "berlin"]}},
+    {"id": "unsupported-visa", "query": "Jobs that sponsor a visa", "expected": {"filters": {}, "terms": ["visa"], "unsatisfied": true}},
+    {"id": "global-remote-eligibility", "query": "Remote roles where I can work from any country", "expected": {"filters": {"workplaces": ["remote"]}, "terms": ["remote", "any country"], "unsatisfied": true}}
+  ]
+}

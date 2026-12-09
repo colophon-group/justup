@@ -87,7 +87,7 @@ let runtime;
 test.afterEach(async () => { await runtime?.close(); runtime = undefined; });
 const DAY = 86400000;
 function interpretation(residual = false) {
-  const fields = ['companyInclude', 'companyExclude', 'titleAny', 'bodyAll', 'bodyNone', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
+  const fields = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
   return { title: 'Engineering', configuration: { schemaVersion: 1,
     filters: { ...Object.fromEntries(fields.map(key => [key, null])), titleAny: ['engineer'] },
     residualAi: residual ? { condition: 'A documented four day working week.', requirementIds: ['week'] } : null },

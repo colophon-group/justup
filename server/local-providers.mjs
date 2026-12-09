@@ -1,9 +1,8 @@
-// Deterministic stand-ins for the model broker, the Wire editorial model and the
-// mail provider. The local run (scripts/local.mjs), its seed and the assembled
-// browser runtime use them; the deployed runner composes the real providers.
-import { WIRE_PROFILE } from './hiring-wire-editorial.mjs';
-
-const FILTERS = ['companyInclude', 'companyExclude', 'titleAny', 'bodyAll', 'bodyNone', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
+// Deterministic stand-ins for search interpretation, company resolution and the
+// mail provider. The local run (scripts/local.mjs), its seed, the assembled
+// browser runtime and the fake model client (server/model-fake.mjs) use them;
+// the deployed runner composes the real providers.
+const FILTERS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
 const REASON = 'Synthetic title evidence.';
 // Recognized words in a query. Everything else falls back to the engineering interpretation.
 const ROLES = [
@@ -65,24 +64,11 @@ export function localCompanyResolution({ input = '' } = {}) {
     websiteUrl: `https://${host}/`, evidenceUrls: [`https://${host}/careers`] } }, evidenceVerified: true };
 }
 
-// The queue's model interface (search interpretation and company resolution).
-export function createLocalModel() {
+// The queue's company resolution model. Search and Wire use the fake model client.
+export function createLocalCompanyModel() {
   return {
-    available: kind => kind === 'search_intent' || kind === 'company_resolution',
-    interpretIntent: async input => localInterpretation(input),
+    available: kind => kind === 'company_resolution',
     resolveCompany: async input => localCompanyResolution(input),
-  };
-}
-
-// The Wire editorial transport: selects up to six facts with the most current activity.
-export function createLocalWireTransport() {
-  let executions = 0;
-  return {
-    qualified: descriptor => descriptor?.profile === WIRE_PROFILE,
-    executionId: () => `local-wire-${++executions}`,
-    step: async ({ context }) => ({ type: 'final', data: { snapshotId: context.snapshot.id,
-      items: [...context.facts].sort((a, b) => b.current - a.current || a.id.localeCompare(b.id)).slice(0, 6)
-        .map(fact => ({ factId: fact.id, angle: 'counts' })) } }),
   };
 }
 

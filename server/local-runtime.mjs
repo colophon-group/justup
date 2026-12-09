@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { createConfiguredApplication } from './main.mjs';
 import { composeRunnerDependencies } from './runner-adapter.mjs';
 import { createRunner } from './runner.mjs';
-import { createConsoleMailClient, createLocalModel } from './local-providers.mjs';
+import { createConsoleMailClient, createLocalCompanyModel } from './local-providers.mjs';
+import { createFakeModelClient } from './model-fake.mjs';
+import { readModelLimits } from './anthropic.mjs';
 import { POLICY_LOCALES } from './policies.mjs';
 import { DAY_MS } from './store.mjs';
 import { readJevLimits } from './jev.mjs';
@@ -80,8 +82,10 @@ export async function openLocalApplication(config, options = {}) {
 }
 
 export async function openLocalRunner(config, { log = line => console.log(line) } = {}) {
-  // The fake JEV client (server/jev-fake.mjs) answers the AI filter under the default spend limits.
-  const deps = await composeRunnerDependencies({ config: config.runner, jevLimits: readJevLimits({}), model: createLocalModel(),
+  // The fake model client (server/model-fake.mjs) answers search and Wire, and the fake JEV
+  // client (server/jev-fake.mjs) the AI filter, both under the default spend limits.
+  const deps = await composeRunnerDependencies({ config: config.runner, jevLimits: readJevLimits({}), modelLimits: readModelLimits({}),
+    companyModel: createLocalCompanyModel(), modelClient: ({ ledger }) => createFakeModelClient({ ledger }),
     jevClient: ({ ledger }) => createFakeJevClient({ ledger }), emailClient: createConsoleMailClient({ write: log }) });
   return { deps, runner: createRunner({ ...deps, pollMs: 250 }) };
 }

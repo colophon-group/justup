@@ -41,10 +41,10 @@ test('retention and row caps are transactional; a failed deletion barrier rolls 
 });
 test('execution joins real queue attempts, repair counts and numeric metrics; retries and late deletion never inflate runs',async t=>{
   const f=fixture(t),queued=f.tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'one',payload:{query:'private query must stay out',searchId:'search-1'}}),task=f.tasks.claim({workerId:'fixture'});
-  const handler=async()=>{f.records.onModelMetric({kind:'search_intent',model:'gpt-6-luna',usage:{inputTokens:12,outputTokens:4},rawTrace:'private trace'});f.records.compilation(false);f.records.compilation(true);return {status:'succeeded',output:{searchId:'search-1'}};};
+  const handler=async()=>{f.records.onModelMetric({kind:'search_intent',model:'fake-model',promptVersion:'intent-0123456789abcdef',usage:{inputTokens:12,outputTokens:4},costNanodollars:3200,rawTrace:'private trace'});f.records.compilation(false);f.records.compilation(true);return {status:'succeeded',output:{searchId:'search-1'}};};
   await f.records.runTask(task,handler);await f.records.runTask(task,handler);
-  const rows=f.db.prepare('SELECT * FROM justup_model_executions').all();assert.equal(rows.length,1);assert.equal(rows[0].input_tokens,12);assert.equal(rows[0].compilation_failures,1);assert.equal(rows[0].repairs,1);assert.equal(rows[0].cost_nanodollars,null);assert.match(rows[0].prompt_version,/^[a-f0-9]{64}$/);
-  assert(!JSON.stringify(rows).includes('private'));assert.equal(f.records.report().executions[0].unknownCostRuns,1);
+  const rows=f.db.prepare('SELECT * FROM justup_model_executions').all();assert.equal(rows.length,1);assert.equal(rows[0].input_tokens,12);assert.equal(rows[0].compilation_failures,1);assert.equal(rows[0].repairs,1);assert.equal(rows[0].cost_nanodollars,3200);assert.equal(rows[0].prompt_version,'intent-0123456789abcdef');assert.equal(rows[0].model,'fake-model');
+  assert(!JSON.stringify(rows).includes('private'));assert.equal(f.records.report().executions[0].unknownCostRuns,0);
   let release;const pending=f.records.runTask(task,async()=>{await new Promise(resolve=>release=resolve);return {status:'failed',errorCode:'private exception'};});
   f.db.exec('BEGIN IMMEDIATE');f.records.deleteAccountData('owner');f.tasks.deleteOwner('owner');f.owners.delete('owner');f.db.exec('COMMIT');release();await pending;
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_model_executions').get().n,0);assert.equal(f.tasks.get('owner',queued.id),null);

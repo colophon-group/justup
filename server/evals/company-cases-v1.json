@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "purpose": "Fixed public official-site identity requests for a live evaluation of company resolution.",
+  "minimumCases": 18,
+  "minimumAccuracy": 0.95,
+  "minimumNameOnlyDiscoveryCases": 4,
+  "maximumGuessedAmbiguous": 0,
+  "maximumUnverifiedCandidate": 0,
+  "maximumP95LatencyMs": 60000,
+  "repeats": {
+    "caseId": "cloudflare",
+    "additionalRuns": 2
+  },
+  "cases": [
+    {"id": "mozilla", "input": "Mozilla", "domain": "mozilla.org", "expectedDomain": "mozilla.org"},
+    {"id": "dropbox", "input": "Dropbox", "domain": "dropbox.com", "expectedDomain": "dropbox.com"},
+    {"id": "wikimedia-foundation", "input": "Wikimedia Foundation", "domain": "wikimediafoundation.org", "expectedDomain": "wikimediafoundation.org"},
+    {"id": "cloudflare", "input": "Cloudflare", "expectedDomain": "cloudflare.com"},
+    {"id": "stripe", "input": "Stripe", "expectedDomain": "stripe.com"},
+    {"id": "github", "input": "GitHub", "expectedDomain": "github.com"},
+    {"id": "shopify", "input": "Shopify", "expectedDomain": "shopify.com"},
+    {"id": "microsoft", "input": "Microsoft", "domain": "microsoft.com", "expectedDomain": "microsoft.com"},
+    {"id": "apple", "input": "Apple", "domain": "apple.com", "expectedDomain": "apple.com"},
+    {"id": "google", "input": "Google", "domain": "google.com", "expectedDomain": "google.com"},
+    {"id": "adobe", "input": "Adobe", "domain": "adobe.com", "expectedDomain": "adobe.com"},
+    {"id": "intel", "input": "Intel", "domain": "intel.com", "expectedDomain": "intel.com"},
+    {"id": "nvidia", "input": "NVIDIA", "domain": "nvidia.com", "expectedDomain": "nvidia.com"},
+    {"id": "red-hat", "input": "Red Hat", "domain": "redhat.com", "expectedDomain": "redhat.com"},
+    {"id": "canonical", "input": "Canonical", "domain": "canonical.com", "expectedDomain": "canonical.com"},
+    {"id": "automattic", "input": "Automattic", "domain": "automattic.com", "expectedDomain": "automattic.com"},
+    {"id": "ambiguous-mercury", "input": "Mercury", "expectedStatus": "clarification", "expectedSubject": "Mercury"},
+    {"id": "ambiguous-atlas", "input": "Atlas", "expectedStatus": "clarification", "expectedSubject": "Atlas"}
+  ]
+}

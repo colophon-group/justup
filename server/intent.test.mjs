@@ -3,10 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { createIntentService,compileIntent,intentCapabilities,primaryMatches,intentModelInput } from './intent.mjs';
+import { createIntentService,compileIntent,intentCapabilities,primaryMatches,intentModelInput,INTENT_CACHE_TTL_MS } from './intent.mjs';
+import { createSpendLedger } from './spend-ledger.mjs';
+import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
+import { createFakeModelClient,FAKE_MODEL,providerError } from './model-fake.mjs';
 
 const at=Date.parse('2026-10-31T16:00:00Z');
-const FIELDS=['companyInclude','companyExclude','titleAny','bodyAll','bodyNone','locations','workplaces','employmentTypes','postingLanguages','seniority'];
+const FIELDS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
 function output(filters={},requirements,residualAi=null) {
   const bindings=Object.entries(filters).filter(([,v])=>v).map(([field,values])=>({field,values}));
   requirements??=[{id:'r1',text:Object.values(filters).flat().join(' ')||'Any job',handling:'primary',reason:'Applied evidence.'}];
@@ -15,8 +18,10 @@ function output(filters={},requirements,residualAi=null) {
   return {title:'Backend',configuration:{schemaVersion:1,filters:{...Object.fromEntries(FIELDS.map(k=>[k,null])),...filters},residualAi},requirements:accounted};
 }
 function job(id,extra={}) { return {id,companyId:'acme',companyName:'Acme Labs',companySlug:'acme-labs',title:'Backend Engineer',bodyText:'Python services and databases.',firstObserved:`2026-10-2${id==='a'?'9':'8'}T10:00:00Z`,locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],locales:['en'],employmentTypes:['full_time'],seniority:{id:'senior',name:'Senior'},...extra}; }
-function fixture(model={interpretIntent:async()=>output({titleAny:['backend']})},config={}) {
+// answers: the fake model's {search_intent(input)}; it runs behind the real adapter and ledger.
+function fixture(answers={search_intent:async()=>output({titleAny:['backend']})},config={},limits=readModelLimits({})) {
   const db=new DatabaseSync(':memory:'),records=new Map();let seq=0,generation='g1',clock=at,currentAccess={kind:'free'};
+  const ledger=createSpendLedger({db,limits:{[ANTHROPIC_PROVIDER]:limits},now:()=>clock}),client=createFakeModelClient({ledger,answers,now:()=>clock});
   const tasks={
     enqueue(args){const prior=[...records.values()].find(r=>r.ownerId===args.ownerId&&r.kind===args.kind&&r.requestKey===args.requestKey);if(prior)return prior;const t={...args,id:`task-${++seq}`,status:'pending',output:null,createdAt:new Date(clock).toISOString(),updatedAt:new Date(clock).toISOString()};records.set(t.id,t);return t;},
     get(owner,id){const r=records.get(id);return r?.ownerId===owner?r:null;},
@@ -27,11 +32,11 @@ function fixture(model={interpretIntent:async()=>output({titleAny:['backend']})}
   const jobs=[job('a'),job('b',{title:'Designer',companyId:'other',companyName:'Other',companySlug:'other'})];
   const feed={eligibleJobs:({viewer})=>viewer?.account?.id?jobs:jobs.filter(j=>j.id==='b'),generation:()=>generation,coverage:()=>({verifiedAt:new Date(at).toISOString(),stale:false}),publicJob:j=>({id:j.id,title:j.title,firstObserved:j.firstObserved})};
   let deletions=0;
-  const service=createIntentService({db,feed,tasks,now:()=>clock,beforePrivateDelete:()=>{deletions++;},model,ownerAuthority:id=>({account:{id},access:currentAccess}),...config});
+  const service=createIntentService({db,feed,tasks,now:()=>clock,beforePrivateDelete:()=>{deletions++;},client,ownerAuthority:id=>({account:{id},access:currentAccess}),...config});
   const ctx=(method,path,body,owner='owner')=>({method,path:path.split('?')[0],url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:owner?{account:{id:owner},access:{kind:'free'}}:null});
   const route=(method,path,body,owner)=>service.route(ctx(method,path,body,owner));
   async function run(id) { const t=records.get(id);Object.assign(t,{status:'running',leaseToken:`lease-${id}`,leaseUntil:clock+60000});const result=await service.runTask({...t});if(!result.committed)tasks.complete(id,t.leaseToken,result);return {result,task:t,projection:service.taskResult(t,{accountId:t.ownerId})}; }
-  return {db,tasks,records,jobs,feed,service,ctx,route,run,get deletions(){return deletions;},setGeneration:v=>generation=v,setClock:v=>clock=v,setAccess:v=>currentAccess=v};
+  return {db,ledger,tasks,records,jobs,feed,service,ctx,route,run,get deletions(){return deletions;},setGeneration:v=>generation=v,setClock:v=>clock=v,setAccess:v=>currentAccess=v};
 }
 
 test('compiler normalizes dataset aliases and rejects unavailable values with exact paths',()=>{
@@ -67,13 +72,13 @@ test('company prefill is bounded positive unknown metadata, never a known, ambig
   for(const name of ['https://example.com','javascript:alert(1)','example.com?tracking=1','会社.example','<script>','Bad\nName'])assert.equal(compileIntent(raw(name),caps,{query:`Jobs at ${name}`}).value.warnings.some(w=>w.companyRequestPrefill),false,name);
 });
 test('warned company prefill survives explicit confirmation without creating a company request',async t=>{
-  const f=fixture({interpretIntent:async()=>output({},[{id:'company',text:'Company Newco',handling:'unsatisfied',reason:'Company is not imported.',bindings:[],companyReference:{input:'Newco',scope:null}}])});t.after(()=>f.db.close());
+  const f=fixture({search_intent:async()=>output({},[{id:'company',text:'Company Newco',handling:'unsatisfied',reason:'Company is not imported.',bindings:[],companyReference:{input:'Newco',scope:null}}])});t.after(()=>f.db.close());
   const created=await f.route('POST','/searches',{query:'Jobs at Newco',requestKey:'newco'}),done=await f.run(created.body.task.id),proposal=done.projection.proposal;
   assert.equal(done.task.status,'warning');assert.deepEqual(proposal.warnings[0].companyRequestPrefill,{input:'Newco',scope:null});assert.equal(f.records.size,1);
   const confirmed=await f.route('POST',`/searches/${created.body.search.id}/confirm`,{proposalId:proposal.proposalId,expectedRevision:0});assert.deepEqual(confirmed.body.search.warnings[0],proposal.warnings[0]);assert.equal(f.records.size,1);
 });
 test('known imported company without eligible jobs compiles to a fresh zero result and never a missing-company hint',async t=>{
-  let sent;const f=fixture({interpretIntent:async input=>{sent=input;return output({companyInclude:['known-old']});}});t.after(()=>f.db.close());
+  let sent;const f=fixture({search_intent:async input=>{sent=input;return output({companyInclude:['known-old']});}});t.after(()=>f.db.close());
   f.db.exec('CREATE TABLE justup_jobs(company_id TEXT,first_seen_at INTEGER,data_json TEXT)');
   const metadata={companyId:'known-old',companyName:'Known Old',companySlug:'known-old',locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],employmentTypes:['full_time'],locales:['en'],seniority:null,id:'must-not-enter-capabilities',title:'must-not-enter-capabilities',bodyText:'must-not-enter-capabilities'};
   f.db.prepare('INSERT INTO justup_jobs VALUES(?,?,?)').run('known-old',at-20*86400000,JSON.stringify(metadata));f.feed.eligibleJobs=()=>[];
@@ -82,9 +87,19 @@ test('known imported company without eligible jobs compiles to a fresh zero resu
   const created=await f.route('POST','/searches',{query:'Jobs at known-old',requestKey:'known'}),done=await f.run(created.body.task.id);assert.equal(done.task.status,'succeeded');assert.equal(JSON.stringify(sent).includes('must-not-enter-capabilities'),false);
   const page=(await f.route('GET',`/searches/${created.body.search.id}/results?revision=1`)).body;assert.deepEqual(page.items,[]);assert.equal(page.continuation.state,'exhausted');assert.equal(page.coverage.stale,false);
 });
-test('missing body/location/seniority evidence cannot satisfy required or excluded terms',()=>{
-  for(const filters of [{bodyAll:['python']},{bodyNone:['agency']},{locations:['Zurich, Switzerland']},{workplaces:['remote']},{seniority:['senior']}]) assert.equal(primaryMatches(job('a',{bodyText:null,locations:[],seniority:null}),{filters}),false);
-  assert.equal(primaryMatches(job('a'),{filters:{bodyAll:['PYTHON'],titleAny:['backend'],bodyNone:['agency']}}),true);
+test('missing location/seniority evidence cannot satisfy required terms',()=>{
+  for(const filters of [{locations:['Zurich, Switzerland']},{workplaces:['remote']},{seniority:['senior']}]) assert.equal(primaryMatches(job('a',{locations:[],seniority:null}),{filters}),false);
+  assert.equal(primaryMatches(job('a'),{filters:{titleAny:['BACKEND']}}),true);
+});
+test('description conditions are not filters: body filters fail the schema and phrases go to the AI filter',()=>{
+  const caps=intentCapabilities([job('a')],true);
+  for(const field of ['bodyAll','bodyNone']){
+    const raw=output({titleAny:['backend']});raw.configuration.filters[field]=['python'];
+    const result=compileIntent(raw,caps);assert.equal(result.ok,false);assert.ok(result.diagnostics.some(d=>d.code==='unknown_field'&&d.path.endsWith(field)),field);
+  }
+  assert.equal(JSON.stringify(caps.operators).includes('body'),false);
+  const routed=compileIntent(output({},[{id:'r1',text:'Mentions Python',handling:'ai',reason:'Only the description can say this.'}],{condition:'The description mentions Python',requirementIds:['r1']}),caps,{query:'Jobs whose description mentions Python'});
+  assert.equal(routed.ok,true);assert.deepEqual(routed.value.configuration.filters,{});assert.equal(routed.value.configuration.residualAi.condition,'The description mentions Python');
 });
 test('create is owner-only and request-key retries preserve one revision-zero draft',async t=>{
   const f=fixture();t.after(()=>f.db.close());
@@ -95,29 +110,30 @@ test('create is owner-only and request-key retries preserve one revision-zero dr
   assert.deepEqual((await f.route('GET','/searches',undefined,'another')).body,{items:[]});
 });
 test('accepted valid zero-result search is success and retains exact user query',async t=>{
-  const f=fixture({interpretIntent:async()=>output({titleAny:['astronaut']})});t.after(()=>f.db.close());
+  const f=fixture({search_intent:async()=>output({titleAny:['astronaut']})});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'Astronaut jobs',requestKey:'one'}),done=await f.run(a.body.task.id);
   assert.equal(done.result.committed,true);assert.equal(done.task.status,'succeeded');assert.equal(done.projection.search.query,'Astronaut jobs');
   const page=await f.route('GET',`/searches/${a.body.search.id}/results?revision=1`);
   assert.deepEqual(page.body.items,[]);assert.equal(page.body.continuation.state,'exhausted');assert.equal(page.body.ai.status,'not_required');
 });
 test('repair receives field diagnostics once without account IDs or job bodies',async t=>{
-  const inputs=[];const f=fixture({interpretIntent:async input=>{inputs.push(input);return inputs.length===1?output({workplaces:['from anywhere']}):output({titleAny:['backend']});}});t.after(()=>f.db.close());
+  const inputs=[];const f=fixture({search_intent:async input=>{inputs.push(input);return inputs.length===1?output({workplaces:['from anywhere']}):output({titleAny:['backend']});}});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'});await f.run(a.body.task.id);
   assert.equal(inputs.length,2);assert.equal(inputs[1].repair.diagnostics[0].path,'$.configuration.filters.workplaces[0]');
   assert.equal(JSON.stringify(inputs).includes('owner'),false);assert.equal(JSON.stringify(inputs).includes('Python services'),false);
 });
 test('failed repair and provider failure retain accepted state plus pending draft',async t=>{
-  let mode='good',calls=0;const f=fixture({interpretIntent:async()=>{calls++;if(mode==='down')throw Error('private provider text');return mode==='bad'?output({workplaces:['unknown']}):output({titleAny:['backend']});}});t.after(()=>f.db.close());
+  let mode='good',calls=0;const f=fixture({search_intent:async()=>{calls++;if(mode==='down')throw providerError(500,'api_error','private provider text');return mode==='bad'?output({workplaces:['unknown']}):output({titleAny:['backend']});}});t.after(()=>f.db.close());
   const first=await f.route('POST','/searches',{query:'backend',requestKey:'one'});await f.run(first.body.task.id);
   for(const [requestKey,query,next] of [['two','invalid workplace','bad'],['three','edited backend','down']]) {
     mode=next;const a=await f.route('PATCH',`/searches/${first.body.search.id}`,{query,expectedRevision:1,requestKey});const before=calls,done=await f.run(a.body.task.id);
-    assert.equal(done.task.status,'failed');assert.equal(calls-before,next==='bad'?2:1);
+    // An invalid answer gets one repair; a failed request is retried once by the adapter.
+    assert.equal(done.task.status,'failed');assert.equal(calls-before,2);
     const current=(await f.route('GET','/searches')).body.items[0];assert.equal(current.query,'backend');assert.equal(current.revision,1);assert.equal(current.draft.query,query);
   }
 });
 test('unsupported requirement produces explicit proposal; stale preview cannot confirm',async t=>{
-  let warning=false;const f=fixture({interpretIntent:async()=>warning?output({titleAny:['backend']},[{id:'r1',text:'Visa sponsorship',handling:'unsatisfied',reason:'Visa evidence is unavailable.'}]):output({titleAny:['backend']})});t.after(()=>f.db.close());
+  let warning=false;const f=fixture({search_intent:async()=>warning?output({titleAny:['backend']},[{id:'r1',text:'Visa sponsorship',handling:'unsatisfied',reason:'Visa evidence is unavailable.'}]):output({titleAny:['backend']})});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'});await f.run(a.body.task.id);warning=true;
   const b=await f.route('PATCH',`/searches/${a.body.search.id}`,{query:'backend with visa',expectedRevision:1,requestKey:'two'}),done=await f.run(b.body.task.id);
   assert.equal(done.task.status,'warning');const p=done.projection.proposal;assert.equal(p.expectedRevision,1);
@@ -127,14 +143,14 @@ test('unsupported requirement produces explicit proposal; stale preview cannot c
   await assert.rejects(()=>f.route('POST',`/searches/${a.body.search.id}/confirm`,{proposalId:p.proposalId,expectedRevision:1}),{status:409});
 });
 test('edits replace criteria and receive the prior accepted query/configuration',async t=>{
-  const seen=[];const f=fixture({interpretIntent:async input=>{seen.push(input);return seen.length===1?output({titleAny:['backend'],workplaces:['onsite']}):output({titleAny:['designer']});}});t.after(()=>f.db.close());
+  const seen=[];const f=fixture({search_intent:async input=>{seen.push(input);return seen.length===1?output({titleAny:['backend'],workplaces:['onsite']}):output({titleAny:['designer']});}});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'onsite backend',requestKey:'one'});await f.run(a.body.task.id);
   const b=await f.route('PATCH',`/searches/${a.body.search.id}`,{query:'designer',expectedRevision:1,requestKey:'two'});const done=await f.run(b.body.task.id);
   assert.equal(seen[1].prior.query,'onsite backend');assert.deepEqual(done.projection.search.configuration.filters,{titleAny:['designer']});
   await assert.rejects(()=>f.route('PATCH',`/searches/${a.body.search.id}`,{query:'old',expectedRevision:1,requestKey:'three'}),{status:409});
 });
 test('newer drafts and deletion make late model completions inert',async t=>{
-  let release;const f=fixture({interpretIntent:()=>new Promise(resolve=>{release=resolve;})});t.after(()=>f.db.close());
+  let release;const f=fixture({search_intent:()=>new Promise(resolve=>{release=resolve;})});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'}),running=f.run(a.body.task.id);await Promise.resolve();
   const b=await f.route('PATCH',`/searches/${a.body.search.id}`,{query:'designer',expectedRevision:0,requestKey:'two'});release(output({titleAny:['backend']}));await running;
   assert.equal((await f.route('GET','/searches')).body.items[0].draft.query,'designer');
@@ -142,7 +158,7 @@ test('newer drafts and deletion make late model completions inert',async t=>{
   assert.deepEqual((await f.route('GET','/searches')).body.items,[]);assert.equal(f.records.size,0);assert.equal(f.deletions,1);
 });
 test('cursor binds revision, access and generation and never exposes internal body',async t=>{
-  const f=fixture({interpretIntent:async()=>output({},[{id:'r1',text:'All jobs',handling:'preference',reason:'No binding filter.'}])});t.after(()=>f.db.close());
+  const f=fixture({search_intent:async()=>output({},[{id:'r1',text:'All jobs',handling:'preference',reason:'No binding filter.'}])});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'All jobs',requestKey:'one'});await f.run(a.body.task.id);
   const path=`/searches/${a.body.search.id}/results?revision=1&limit=1`,page=(await f.route('GET',path)).body;
   assert.equal(page.items[0].id,'a');assert.equal(page.continuation.state,'open');assert.equal(JSON.stringify(page).includes('bodyText'),false);
@@ -174,7 +190,7 @@ test('stale or unverified source pauses before eligibility work and resumes with
     f.setGeneration('new-generation');await assert.rejects(()=>f.route('GET',`${path}&cursor=${page.continuation.cursor}`),{code:'stale_cursor'});f.setGeneration('g1');}
 });
 test('residual condition without matching stays active with a resumable paused empty batch',async t=>{
-  const f=fixture({interpretIntent:async()=>output({titleAny:['backend']},[{id:'r1',text:'Infrastructure',handling:'ai',reason:'Requires body interpretation.'}],{condition:'Infrastructure work',requirementIds:['r1']})},{config:{aiMatchingAvailable:true}});t.after(()=>f.db.close());
+  const f=fixture({search_intent:async()=>output({titleAny:['backend']},[{id:'r1',text:'Infrastructure',handling:'ai',reason:'Requires body interpretation.'}],{condition:'Infrastructure work',requirementIds:['r1']})},{config:{aiMatchingAvailable:true}});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'infrastructure backend',requestKey:'one'});await f.run(a.body.task.id);
   const path=`/searches/${a.body.search.id}/results?revision=1`,page=(await f.route('GET',path)).body;
   assert.equal(page.continuation.state,'paused');assert.equal(page.ai.status,'dependency_unavailable');assert.deepEqual(page.items,[]);
@@ -182,7 +198,7 @@ test('residual condition without matching stays active with a resumable paused e
 });
 test('injected matching owns its opaque continuation and receives only eligible primary matches',async t=>{
   let supplied;const matching={available:()=>true,page:async args=>{supplied=args;return {items:[],continuation:{state:'pending',cursor:'matching-cursor',retryAfterMs:1000},ai:{status:'pending'}};}};
-  const f=fixture({interpretIntent:async()=>output({titleAny:['backend']},[{id:'r1',text:'Infrastructure',handling:'ai',reason:'Needs body.'}],{condition:'Infrastructure',requirementIds:['r1']})},{matching});t.after(()=>f.db.close());
+  const f=fixture({search_intent:async()=>output({titleAny:['backend']},[{id:'r1',text:'Infrastructure',handling:'ai',reason:'Needs body.'}],{condition:'Infrastructure',requirementIds:['r1']})},{matching});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'Infrastructure backend',requestKey:'one'});await f.run(a.body.task.id);
   const path=`/searches/${a.body.search.id}/results?revision=1`,first=(await f.route('GET',path)).body;assert.notEqual(first.continuation.cursor,'matching-cursor');
   let eligibleCalls=0,matchingCalls=0;const getJobs=f.feed.eligibleJobs,page=matching.page;f.feed.eligibleJobs=(args)=>{eligibleCalls++;return getJobs(args);};matching.page=(args)=>{matchingCalls++;return page(args);};f.feed.coverage=()=>({stale:true,verifiedAt:null});
@@ -197,7 +213,7 @@ test('injected matching owns its opaque continuation and receives only eligible 
 });
 test('account deletion composes synchronously and backup-barrier failure preserves private data',async t=>{
   const f=fixture();t.after(()=>f.db.close());const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'});
-  const noDelete=createIntentService({db:f.db,feed:f.feed,tasks:f.tasks,ownerAuthority:id=>({account:{id},access:{kind:'free'}}),model:{interpretIntent:async()=>output({titleAny:['backend']})}});
+  const noDelete=createIntentService({db:f.db,feed:f.feed,tasks:f.tasks,ownerAuthority:id=>({account:{id},access:{kind:'free'}})});
   await assert.rejects(()=>noDelete.route(f.ctx('DELETE',`/searches/${a.body.search.id}`)),{status:503});assert.equal(f.records.size,1);
   f.db.exec('BEGIN');f.service.deleteAccountData('owner');f.db.exec('COMMIT');assert.equal(f.records.size,0);assert.deepEqual((await f.route('GET','/searches')).body.items,[]);
 });
@@ -213,4 +229,57 @@ test('held-out compiler fixtures enforce acceptance, warning and unsafe-output r
     assert.equal(result.ok,item.expected!=='invalid',item.id);
     if(result.ok)assert.equal(result.value.warnings.length>0,item.expected==='warning',item.id);
   }
+});
+test('identical model input is answered from the cache for ten minutes and compiled again each time',async t=>{
+  let calls=0;const f=fixture({search_intent:async()=>{calls++;return output({companyInclude:['acme']});}});t.after(()=>f.db.close());
+  const first=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'one'});assert.equal((await f.run(first.body.task.id)).task.status,'succeeded');
+  const second=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'two'},'someone-else');assert.equal((await f.run(second.body.task.id)).task.status,'succeeded');
+  assert.equal(calls,1,'a second owner with identical input reuses the answer');
+  assert.equal(f.db.prepare("SELECT count(*) n FROM justup_model_spend WHERE scope='account' AND scope_key='someone-else'").get().n,0,'a hit spends nothing');
+  // A changed catalogue changes the model input, so the answer is asked for again; a cached answer the catalogue rejects is never accepted.
+  f.jobs[0]={...f.jobs[0],companyId:'acme-new',companyName:'Acme New',companySlug:'acme-new'};
+  const third=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'three'});await f.run(third.body.task.id);assert.equal(calls,3,'a new input misses, and its rejected answer gets one repair');
+  f.jobs[0]=job('a');f.setClock(at+INTENT_CACHE_TTL_MS+1);
+  const fourth=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'four'});await f.run(fourth.body.task.id);assert.equal(calls,4,'an expired entry misses');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_intent_cache').get().n,1,'expired entries are removed on write');
+  f.db.exec('BEGIN');f.service.deleteAccountData('owner');f.db.exec('COMMIT');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_intent_cache').get().n,0,'entries first written for a deleted owner go with it');
+});
+test('a search the budget cannot cover is refused at submission without a task',async t=>{
+  let refusal=null;const asked=[];const f=fixture(undefined,{budget:input=>{asked.push(input);return refusal;}});t.after(()=>f.db.close());
+  await f.route('POST','/searches',{query:'backend',requestKey:'one'});assert.deepEqual(asked,[{subject:{scope:'account',id:'owner'}}]);
+  for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted',503],['workload','model_budget_exhausted',503],['visitor_pool','model_budget_exhausted',503],['account','search_limit',429],['visitor','task_limit',429]]){
+    refusal={code:'budget_exhausted',scope};
+    await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&(scope==='month'?e.retryAfter===undefined:e.retryAfter>0),scope);
+  }
+  refusal={code:'budget_halted',scope:'halt'};
+  await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:'halted'}),{code:'dependency_unavailable',status:503});
+  assert.equal(f.records.size,1,'refused submissions enqueue nothing');
+});
+test('the runner refuses at dispatch when the ledger has no room, with the same codes',async t=>{
+  const tiny=1000,f=fixture(undefined,{},{...readModelLimits({}),accountDailyNanodollars:tiny});t.after(()=>f.db.close());
+  const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'}),done=await f.run(a.body.task.id);
+  assert.deepEqual([done.task.status,done.task.errorCode],['failed','search_limit']);
+  const g=fixture(undefined,{},{...readModelLimits({}),workloadDailyNanodollars:{search_intent:tiny,hiring_wire:tiny}});t.after(()=>g.db.close());
+  const b=await g.route('POST','/searches',{query:'backend',requestKey:'one'}),refused=await g.run(b.body.task.id);
+  assert.deepEqual([refused.task.status,refused.task.errorCode],['failed','model_budget_exhausted']);
+  g.ledger.halt('anthropic','provider_auth');assert.equal(g.service.capabilities().search,false);
+});
+test('a billed answer the schema rejects still reports its cost to the execution record',async t=>{
+  const metrics=[],records={onModelMetric:m=>metrics.push(m),compilation:()=>{}};
+  const f=fixture({search_intent:async()=>({title:'Broken'})},{records});t.after(()=>f.db.close());
+  const created=await f.route('POST','/searches',{query:'Backend jobs',requestKey:'billed'});
+  assert.equal((await f.run(created.body.task.id)).task.status,'failed');
+  assert.equal(metrics.length,2,'both the first answer and the repair were billed');
+  assert.ok(metrics.every(m=>m.kind==='search_intent'&&m.model===FAKE_MODEL&&m.costNanodollars>0&&m.usage.inputTokens>0));
+});
+test('the cleanup cycle prunes expired answers and a transfer re-owns cached ones',async t=>{
+  const f=fixture();t.after(()=>f.db.close());
+  const created=await f.route('POST','/searches',{query:'Backend jobs',requestKey:'cache'},'visitor-owner');await f.run(created.body.task.id);
+  const owners=()=>f.db.prepare('SELECT first_owner_id o FROM justup_intent_cache').all().map(r=>r.o);
+  assert.deepEqual(owners(),['visitor-owner']);
+  f.db.exec('BEGIN');f.service.transferOwner('visitor-owner','account-owner');f.db.exec('COMMIT');
+  assert.deepEqual(owners(),['account-owner']);
+  f.service.cleanup();assert.deepEqual(owners(),['account-owner']);
+  f.setClock(at+10*60_000);f.service.cleanup();assert.deepEqual(owners(),[]);
 });

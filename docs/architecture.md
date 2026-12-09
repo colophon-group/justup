@@ -41,7 +41,8 @@ flowchart LR
     edge --> api["Node API"]
     api <--> store
     store <--> runner["Task runner"]
-    runner -. "Unix socket" .-> broker["Model broker"]
+    runner -. optional .-> claude["Claude API"]
+    runner -. "Unix socket" .-> broker["Company research broker"]
     broker -.-> codex["Codex CLI"]
     runner -. optional .-> jev["JEV relevance model"]
     runner -. optional .-> email["Resend email"]
@@ -53,12 +54,13 @@ flowchart LR
 | --- | --- |
 | Ingest (`server/ingest.mjs`) | Run hourly by a systemd timer. Sweeps Jobseek's public search for the 14-day window, records closures, fetches new descriptions and commits the run in one transaction ([job data](job-data.md)). |
 | API (`server/main.mjs`) | Serves `/api/v1` on loopback port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no provider API keys, only the Stripe webhook signing secret for `POST /api/v1/billing/stripe/webhook`, and runs no inference. |
-| Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the model broker or an optional provider, and commits the accepted result. |
-| Model broker (`server/model-broker.mjs`) | Separate user with no database access. Runs the pinned Codex CLI for search interpretation and company lookup, under fixed tool and output budgets ([models](models.md)). Only the runner can reach its socket. |
+| Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the Claude API (search, Hiring Wire), the company research broker or an optional provider, and commits the accepted result. It alone holds the provider keys ([models](models.md)). |
+| Company research broker (`server/model-broker.mjs`) | Separate user with no database access. Runs the pinned Codex CLI for company lookup, under fixed tool and output budgets ([models](models.md)). Only the runner can reach its socket. |
 | Worker (`deploy/frontend/worker.mjs`) | Serves static assets, server-renders public pages per language and forwards API requests with an ingress secret and the client address. |
 
-All optional providers (JEV, Resend, Stripe) are off unless configured, and model features are off unless
-`JUSTUP_SERVICES_ENABLED=true` and the broker reports a current attestation. A missing dependency shows as an
+All optional providers (Claude, JEV, Resend, Stripe) are off unless configured. Search and Hiring Wire need
+`JUSTUP_SERVICES_ENABLED=true` and a configured Claude client within its spend limits; company lookup needs
+the broker's current attestation. A missing dependency shows as an
 unavailable capability in `/session`, never as an empty result.
 
 The local run (`npm run local`, [README](../README.md#run-it-locally)) composes the same API and runner in
@@ -66,13 +68,15 @@ one process from `server/local-runtime.mjs`, with a Vite dev server in place of 
 configuration in code, so it reads no environment variable and no provider key, and it turns services on
 without a broker. The runner receives its providers from the caller instead of its configuration:
 
-- the deterministic search and company model of `server/local-providers.mjs` in place of the broker;
+- the fake model client of `server/model-fake.mjs` for search and Hiring Wire, answering with the canned
+  interpreter of `server/local-providers.mjs` behind the real Claude adapter and spend ledger;
+- the deterministic company model of `server/local-providers.mjs` in place of the broker;
 - the fake JEV client of `server/jev-fake.mjs` for the AI filter, behind the ordinary spend ledger;
 - a mail client that prints verification codes to the console in place of Resend.
 
 Billing is off: there is no Stripe configuration, and the seeded paid account's month is a billing event
 written to the entitlement ledger. The deployed runner cannot select these stand-ins: its configuration
-accepts only the live JEV client and requires the Resend key, and the deployed API requires the ingress
+accepts only the live Claude and JEV clients and requires the Resend key, and the deployed API requires the ingress
 secret. `server/local-seed.mjs` fills the local store with synthetic data through the import, Wire
 publication and HTTP API.
 
@@ -89,8 +93,9 @@ publication and HTTP API.
 
 1. The browser submits the text. The API checks ownership and policy admission, records the search and a
    task, and returns `202` with the task.
-2. The runner leases the task and sends the text, the prior configuration and the filter capabilities to the
-   broker. The compiler validates the model output and allows one bounded repair.
+2. The runner leases the task and sends the text, the prior configuration and the filter capabilities to
+   Claude through `server/anthropic.mjs` ([models](models.md)). The compiler validates the model output and
+   allows one bounded repair.
 3. The accepted configuration becomes a new search revision. Primary filters run over eligible postings;
    an optional residual condition is evaluated by JEV after them ([matching](matching.md)).
 4. The browser reads result pages by revision and cursor, and receives later arrivals over SSE
