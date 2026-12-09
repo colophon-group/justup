@@ -1,0 +1,77 @@
+// The access notice between the column labels and the feed: the gate over the newest matches without full
+// access, the free-period notice during a free week or welcome month, and nothing with Plus.
+import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
+import { formattingLocale } from "../../i18n/locales.ts";
+import type { HiddenMatches } from "../../api/types.ts";
+import { ghostRows, type FeedAccess } from "./access.ts";
+
+interface Props {
+  access: FeedAccess;
+  hidden: HiddenMatches;
+  onSignIn: () => void;
+  onPlans: () => void;
+}
+export function AccessNotice({ access, hidden, onSignIn, onPlans }: Props) {
+  const { t, locale } = useInterfaceLocale();
+  if (access.kind === "full") return null;
+  if (access.kind === "free-period") {
+    const until = new Date(access.until).toLocaleDateString(formattingLocale(locale), { day: "numeric", month: "long", year: "numeric" });
+    return (
+      <section id="access-notice" className="access-notice free-period-notice" aria-label={t(access.legacy ? "Your welcome month" : "Your free week")}>
+        <span className="eyebrow">{t(access.legacy ? "Your welcome month" : "Your free week")}</span>
+        <p>{t("Full access until {date}.", { date: until })}</p>
+        <button type="button" className="text-link" onClick={onPlans}>{t("Explore Plus ↗")}</button>
+      </section>
+    );
+  }
+  const count = hidden.count ?? 0;
+  const heading = count > 0
+    ? t(hidden.status === "exact" ? count === 1 ? "{count} recent match hidden" : "{count} recent matches hidden"
+      : count === 1 ? "At least {count} recent match hidden" : "At least {count} recent matches hidden", { count: count.toLocaleString(locale) })
+    : t(access.kind === "visitor" ? "See what just came in." : "Keep your search fresh.");
+  const countStatus = hidden.status === "pending" ? t("Checking recent hidden matches…")
+    : hidden.status === "unavailable" ? t("The recent hidden-match count is unavailable.")
+    : hidden.status === "lower_bound" && count === 0 ? t("No recent hidden matches confirmed yet.") : null;
+  const prompt = (
+    <div className="access-notice access-prompt">
+      <div className="access-copy">
+        <span className="eyebrow">{t("Latest matches")}</span>
+        <h2 id="hidden-matches-title" role="status" aria-live="polite">{heading}</h2>
+        <p>{access.kind === "visitor" ? t("Sign in for a free week of full access. Older matches are available below.")
+          : access.freePeriodEnded ? t("Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.")
+          : t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}</p>
+        {countStatus ? <p id="hidden-matches-status" className="small-print" role="status">{countStatus}</p> : null}
+      </div>
+      <div className="access-actions">
+        {access.kind === "visitor" ? <>
+          <button type="button" className="button dark" onClick={onSignIn}>{t("Start your free week ↗")}</button>
+          <span className="small-print">{t("No card required.")}</span>
+        </> : <button type="button" className="button dark" onClick={onPlans}>{t("See Plus plans ↗")}</button>}
+      </div>
+    </div>
+  );
+  if (count === 0) return <section id="access-notice" aria-labelledby="hidden-matches-title">{prompt}</section>;
+  const layers = ghostRows(count);
+  return (
+    <section id="access-notice" className="access-gate" aria-labelledby="hidden-matches-title">
+      <div className="access-stack" aria-hidden="true" inert>
+        {Array.from({ length: layers }, (_, index) => {
+          const depth = 4 - layers + index;
+          return (
+            <div className="access-ghost" data-depth={depth} key={depth}>
+              <span className="ghost-age" />
+              <div className="ghost-story">
+                <span className="ghost-title" style={{ width: `${[62, 78, 57, 72][depth]}%` }} />
+                <span className="ghost-meta" />
+                <span className="ghost-pay" />
+              </div>
+              <div className="ghost-employer"><span className="ghost-mark" /><span className="ghost-name" /></div>
+              <span className="ghost-arrow">↗</span>
+            </div>
+          );
+        })}
+      </div>
+      {prompt}
+    </section>
+  );
+}

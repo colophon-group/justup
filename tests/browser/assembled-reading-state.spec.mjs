@@ -72,7 +72,8 @@ test('follows filter real saved results; unfollow refreshes revisions without ch
     await company(other); await expect(other.locator('[data-company="assembled"]').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
     await other.locator('[data-company="assembled"]').getByRole('button', { name: 'Follow Assembled Company', exact: true }).click();
     await positions(other); await expect(other.locator('[data-job="assembled-engineer"]')).toHaveClass(/viewed/);
-    await other.locator('#followed-only').click(); await expect(other.locator('#followed-only')).not.toBeChecked(); await expect(other.locator('[data-job]')).toHaveCount(2);
+    await other.locator('#followed-only').click(); await expect(other.locator('#followed-only')).not.toBeChecked();
+    await expect.poll(async () => { await other.locator('#feed-tail').scrollIntoViewIfNeeded(); return other.locator('[data-job]').count(); }).toBe(2);
     expect(runtime.modelCalls()).toBe(1);
   } finally { await device.close(); }
 });

@@ -78,7 +78,12 @@ export const messages = {
   "Your earlier check was interrupted. Submit this text when you want to try again.": ["Deine vorige Prüfung wurde unterbrochen. Sende diesen Text, wenn du es erneut versuchen möchtest.", "La vérification précédente a été interrompue. Envoie ce texte quand tu souhaites réessayer.", "La verifica precedente è stata interrotta. Invia questo testo quando vuoi riprovare.", "La comprobación anterior se interrumpió. Envía este texto cuando quieras volver a intentarlo."],
   "Sign in to keep your searches and continue.": ["Melde dich an, um deine Suchen zu behalten und fortzufahren.", "Connecte-toi pour conserver tes recherches et continuer.", "Accedi per conservare le tue ricerche e continuare.", "Inicia sesión para conservar tus búsquedas y continuar."],
   "Sign in to continue": ["Anmelden und fortfahren", "Se connecter pour continuer", "Accedi per continuare", "Inicia sesión para continuar"],
-  "Viewed": ["Angesehen", "Consultée", "Visualizzata", "Vista"],
+  "Viewed": [
+    "Angesehen",
+    "Consulté",
+    "Visualizzato",
+    "Visto"
+  ],
   "Retry saving": ["Speichern erneut versuchen", "Réessayer l’enregistrement", "Riprova a salvare", "Volver a guardar"],
   "Review draft conflict": ["Entwurfskonflikt prüfen", "Examiner le conflit de brouillons", "Esamina il conflitto tra bozze", "Revisar el conflicto de borradores"],
   "This workspace changed in another tab. Your unsaved text is still in the search field.": ["Dieser Arbeitsbereich wurde in einem anderen Tab geändert. Dein ungespeicherter Text steht noch im Suchfeld.", "Cet espace a changé dans un autre onglet. Ton texte non enregistré est toujours dans le champ de recherche.", "Questo spazio è cambiato in un’altra scheda. Il testo non salvato è ancora nel campo di ricerca.", "Este espacio cambió en otra pestaña. Tu texto sin guardar sigue en el campo de búsqueda."],
@@ -807,12 +812,6 @@ export const messages = {
     "Eliminare il tuo account?",
     "¿Eliminar tu cuenta?"
   ],
-  "Direct from employer": [
-    "Direkt vom Arbeitgeber",
-    "Directement de l’employeur",
-    "Direttamente dal datore di lavoro",
-    "Directamente del empleador"
-  ],
   "Employer / source": [
     "Arbeitgeber / Quelle",
     "Employeur / source",
@@ -1016,12 +1015,6 @@ export const messages = {
     "Plus de détails",
     "Altri dettagli",
     "Más detalles"
-  ],
-  "More in this edition": [
-    "Mehr in dieser Ausgabe",
-    "Plus dans cette édition",
-    "Altro in questa edizione",
-    "Más en esta edición"
   ],
   "Name, website or industry": [
     "Name, Website oder Branche",
@@ -1250,12 +1243,6 @@ export const messages = {
     "Recommencer",
     "Ricomincia",
     "Empezar de nuevo"
-  ],
-  "Still checking for matching positions…": [
-    "Passende Stellen werden weiter geprüft…",
-    "Vérification des offres correspondantes…",
-    "Verifica delle posizioni corrispondenti…",
-    "Seguimos comprobando ofertas coincidentes…"
   ],
   "THE JUSTUP WAY": [
     "SO GEHT JUSTUP",
@@ -1633,12 +1620,6 @@ export const messages = {
     "Ricerca in pausa. Potrebbero esserci altri risultati.",
     "Búsqueda en pausa. Puede haber más resultados."
   ],
-  "You’re through the available matches.": [
-    "Du hast alle verfügbaren Treffer gesehen.",
-    "Tu as vu tous les résultats disponibles.",
-    "Hai visto tutti i risultati disponibili.",
-    "Has visto todos los resultados disponibles."
-  ],
   "Some positions lacked enough evidence to confirm a match.": [
     "Bei einigen Stellen reichten die Angaben nicht aus, um einen Treffer zu bestätigen.",
     "Pour certains postes, les informations disponibles n’ont pas permis de confirmer une correspondance.",
@@ -1657,12 +1638,6 @@ export const messages = {
     "Nessun risultato tra le offerte disponibili.",
     "No hay coincidencias entre las ofertas disponibles."
   ],
-  "No matching positions found in the completed search.": [
-    "In der abgeschlossenen Suche wurden keine passenden Stellen gefunden.",
-    "Aucun poste correspondant trouvé dans la recherche terminée.",
-    "Nessuna posizione corrispondente trovata nella ricerca completata.",
-    "No se encontraron ofertas coincidentes en la búsqueda completada."
-  ],
   "More results are not available yet.": [
     "Weitere Ergebnisse sind noch nicht verfügbar.",
     "Aucun autre résultat disponible pour le moment.",
@@ -1677,50 +1652,187 @@ export const messages = {
   ],
   "{count} recent match hidden": [
     "{count} neuer Treffer verborgen",
-    "{count} résultat récent masqué",
-    "{count} risultato recente nascosto",
-    "{count} resultado reciente oculto"
+    "{count} offre récente masquée",
+    "{count} offerta recente nascosta",
+    "{count} coincidencia reciente oculta"
   ],
   "{count} recent matches hidden": [
     "{count} neue Treffer verborgen",
-    "{count} résultats récents masqués",
-    "{count} risultati recenti nascosti",
-    "{count} resultados recientes ocultos"
+    "{count} offres récentes masquées",
+    "{count} offerte recenti nascoste",
+    "{count} coincidencias recientes ocultas"
   ],
   "At least {count} recent match hidden": [
     "Mindestens {count} neuer Treffer verborgen",
-    "Au moins {count} résultat récent masqué",
-    "Almeno {count} risultato recente nascosto",
-    "Al menos {count} resultado reciente oculto"
+    "Au moins {count} offre récente masquée",
+    "Almeno {count} offerta recente nascosta",
+    "Al menos {count} coincidencia reciente oculta"
+  ],
+  "now": [
+    "jetzt",
+    "à l’instant",
+    "ora",
+    "ahora"
+  ],
+  "Company career page": [
+    "Karriereseite des Unternehmens",
+    "Site carrière de l’entreprise",
+    "Pagina carriere dell’azienda",
+    "Página de empleo de la empresa"
+  ],
+  "Open {title} at {company} in a new tab": [
+    "{title} bei {company} in neuem Tab öffnen",
+    "Ouvrir {title} chez {company} dans un nouvel onglet",
+    "Apri {title} presso {company} in una nuova scheda",
+    "Abrir {title} en {company} en una pestaña nueva"
+  ],
+  "Looking for more matches…": [
+    "Weitere Treffer werden gesucht…",
+    "Recherche d’autres offres…",
+    "Ricerca di altre offerte…",
+    "Buscando más coincidencias…"
+  ],
+  "You’ve reached the back page.": [
+    "Du bist auf der letzten Seite.",
+    "Vous avez atteint la dernière page.",
+    "Hai raggiunto l’ultima pagina.",
+    "Has llegado a la última página."
+  ],
+  "No more matches in the last 14 days. Live updates stay on.": [
+    "Keine weiteren Treffer aus den letzten 14 Tagen. Live-Updates bleiben aktiv.",
+    "Plus d’offres correspondantes sur les 14 derniers jours. Les mises à jour restent actives.",
+    "Nessun’altra offerta negli ultimi 14 giorni. Gli aggiornamenti in tempo reale restano attivi.",
+    "No hay más coincidencias de los últimos 14 días. Las actualizaciones siguen activas."
+  ],
+  "No more matches in the last 14 days.": [
+    "Keine weiteren Treffer aus den letzten 14 Tagen.",
+    "Plus d’offres correspondantes sur les 14 derniers jours.",
+    "Nessun’altra offerta negli ultimi 14 giorni.",
+    "No hay más coincidencias de los últimos 14 días."
+  ],
+  "No more older matches.": [
+    "Keine weiteren älteren Treffer.",
+    "Aucune autre offre plus ancienne.",
+    "Nessun’altra offerta meno recente.",
+    "No hay más coincidencias anteriores."
+  ],
+  "The latest matches stay hidden until you have full access.": [
+    "Die neuesten Treffer bleiben bis zum vollen Zugang verborgen.",
+    "Les dernières offres restent masquées jusqu’à l’accès complet.",
+    "Le ultime offerte restano nascoste fino all’accesso completo.",
+    "Las últimas coincidencias siguen ocultas hasta tener acceso completo."
+  ],
+  "No older matches.": [
+    "Keine älteren Treffer.",
+    "Aucune offre plus ancienne.",
+    "Nessuna offerta meno recente.",
+    "No hay coincidencias anteriores."
+  ],
+  "Full access includes the latest eligible matches.": [
+    "Voller Zugang umfasst die neuesten passenden Treffer.",
+    "L’accès complet inclut les dernières offres éligibles.",
+    "L’accesso completo include le ultime offerte pertinenti.",
+    "El acceso completo incluye las últimas coincidencias elegibles."
+  ],
+  "No matches for this search.": [
+    "Keine Treffer für diese Suche.",
+    "Aucun résultat pour cette recherche.",
+    "Nessun risultato per questa ricerca.",
+    "No hay coincidencias para esta búsqueda."
+  ],
+  "Try changing your search, or ask us to add a company.": [
+    "Ändere deine Suche oder schlage ein Unternehmen vor.",
+    "Modifiez votre recherche ou proposez une entreprise.",
+    "Modifica la ricerca o chiedici di aggiungere un’azienda.",
+    "Cambia tu búsqueda o solicita que añadamos una empresa."
+  ],
+  "Latest matches": [
+    "Neueste Treffer",
+    "Dernières offres",
+    "Ultime offerte",
+    "Últimas coincidencias"
+  ],
+  "See what just came in.": [
+    "Sieh, was gerade neu ist.",
+    "Découvrez les dernières arrivées.",
+    "Scopri le ultime novità.",
+    "Descubre lo recién llegado."
+  ],
+  "Keep your search fresh.": [
+    "Halte deine Suche aktuell.",
+    "Gardez votre recherche à jour.",
+    "Mantieni aggiornata la tua ricerca.",
+    "Mantén tu búsqueda al día."
+  ],
+  "Sign in for a free week of full access. Older matches are available below.": [
+    "Melde dich für eine kostenlose Woche mit vollem Zugang an. Ältere Treffer findest du unten.",
+    "Connectez-vous pour une semaine gratuite d’accès complet. Des offres plus anciennes sont disponibles ci-dessous.",
+    "Accedi per una settimana gratuita di accesso completo. Le offerte meno recenti sono qui sotto.",
+    "Entra para una semana gratis de acceso completo. Las coincidencias anteriores están disponibles abajo."
+  ],
+  "Start your free week ↗": [
+    "Kostenlose Woche starten ↗",
+    "Commencer votre semaine gratuite ↗",
+    "Inizia la tua settimana gratuita ↗",
+    "Empieza tu semana gratis ↗"
+  ],
+  "No card required.": [
+    "Keine Karte nötig.",
+    "Aucune carte requise.",
+    "Nessuna carta richiesta.",
+    "Sin tarjeta."
+  ],
+  "Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.": [
+    "Dein kostenloser Zeitraum ist abgelaufen. Abonniere für die neuesten Treffer. Deine Suchen und gefolgten Unternehmen bleiben gespeichert.",
+    "Votre période gratuite est terminée. Abonnez-vous pour voir les dernières offres. Vos recherches et entreprises suivies restent enregistrées.",
+    "Il tuo periodo gratuito è terminato. Abbonati per vedere le ultime offerte. Le tue ricerche e le aziende seguite restano salvate.",
+    "Tu periodo gratis ha terminado. Suscríbete para ver las últimas coincidencias. Tus búsquedas y empresas seguidas se conservan."
+  ],
+  "Your searches and followed companies stay saved. Subscribe to see the latest matches.": [
+    "Deine Suchen und gefolgten Unternehmen bleiben gespeichert. Abonniere für die neuesten Treffer.",
+    "Vos recherches et entreprises suivies restent enregistrées. Abonnez-vous pour consulter les dernières offres.",
+    "Le tue ricerche e le aziende seguite restano salvate. Abbonati per vedere le ultime offerte.",
+    "Tus búsquedas y empresas seguidas se conservan. Suscríbete para ver las últimas coincidencias."
+  ],
+  "See Plus plans ↗": [
+    "Plus-Abos ansehen ↗",
+    "Voir les offres Plus ↗",
+    "Vedi i piani Plus ↗",
+    "Ver planes Plus ↗"
+  ],
+  "Your free week": [
+    "Deine kostenlose Woche",
+    "Votre semaine gratuite",
+    "La tua settimana gratuita",
+    "Tu semana gratis"
+  ],
+  "Your welcome month": [
+    "Dein Willkommensmonat",
+    "Votre mois de bienvenue",
+    "Il tuo mese di benvenuto",
+    "Tu mes de bienvenida"
+  ],
+  "Full access until {date}.": [
+    "Voller Zugang bis {date}.",
+    "Accès complet jusqu’au {date}.",
+    "Accesso completo fino al {date}.",
+    "Acceso completo hasta el {date}."
+  ],
+  "Explore Plus ↗": [
+    "Plus entdecken ↗",
+    "Découvrir Plus ↗",
+    "Scopri Plus ↗",
+    "Descubrir Plus ↗"
   ],
   "At least {count} recent matches hidden": [
     "Mindestens {count} neue Treffer verborgen",
-    "Au moins {count} résultats récents masqués",
-    "Almeno {count} risultati recenti nascosti",
-    "Al menos {count} resultados recientes ocultos"
-  ],
-  "Your current account access does not include these matches.": [
-    "Dein aktueller Kontozugriff umfasst diese Treffer nicht.",
-    "Ton accès actuel n’inclut pas ces résultats.",
-    "L’accesso attuale al tuo account non include questi risultati.",
-    "El acceso actual a tu cuenta no incluye estos resultados."
+    "Au moins {count} offres récentes masquées",
+    "Almeno {count} offerte recenti nascoste",
+    "Al menos {count} coincidencias recientes ocultas"
   ],
   "Checking recent hidden matches…": ["Neue verborgene Treffer werden geprüft…", "Vérification des résultats récents masqués…", "Verifica dei risultati recenti nascosti…", "Comprobando resultados recientes ocultos…"],
   "The recent hidden-match count is unavailable.": ["Die Anzahl neuer verborgener Treffer ist nicht verfügbar.", "Le nombre de résultats récents masqués est indisponible.", "Il numero di risultati recenti nascosti non è disponibile.", "El número de resultados recientes ocultos no está disponible."],
   "No recent hidden matches confirmed yet.": ["Noch keine neuen verborgenen Treffer bestätigt.", "Aucun résultat récent masqué confirmé pour le moment.", "Nessun risultato recente nascosto ancora confermato.", "Aún no se han confirmado resultados recientes ocultos."],
-  "Sign in to keep your search and review account access.": ["Melde dich an, um deine Suche zu behalten und den Kontozugriff zu prüfen.", "Connecte-toi pour conserver ta recherche et consulter l’accès de ton compte.", "Accedi per conservare la ricerca e verificare l’accesso dell’account.", "Inicia sesión para conservar tu búsqueda y consultar el acceso de tu cuenta."],
-  "Account access ↗": [
-    "Kontozugriff ↗",
-    "Accès au compte ↗",
-    "Accesso all’account ↗",
-    "Acceso a la cuenta ↗"
-  ],
-  "Sign in ↗": [
-    "Anmelden ↗",
-    "Se connecter ↗",
-    "Accedi ↗",
-    "Entrar ↗"
-  ],
   "{count} positions still awaiting requirement checks.": [
     "{count} Stellen warten noch auf die Anforderungsprüfung.",
     "{count} postes attendent encore la vérification des critères.",
@@ -1924,7 +2036,7 @@ export const messages = {
     "Ibrido",
     "Híbrido"
   ],
-  "On site": [
+  "On-site": [
     "Vor Ort",
     "Sur site",
     "In sede",

@@ -198,14 +198,15 @@ for (const decision of ['accepted', 'insufficient_evidence']) test(`real hidden 
   } });
   try {
     importCohorts(at); await page.goto(runtime.origin); await submit(page, 'Engineer four day working week');
+    await page.locator('#feed-tail').scrollIntoViewIfNeeded();
     await expect(page.locator('[data-job="assembled-engineer"]')).toBeVisible(); await arrived;
-    await expect(page.locator('#hidden-matches-title')).toHaveText('Checking recent hidden matches…');
-    await expect(page.locator('#feed-status')).toContainText('through the available matches');
+    await expect(page.locator('#hidden-matches-status')).toHaveText('Checking recent hidden matches…');
+    await expect(page.locator('#feed-status')).toContainText('No more older matches.');
     await page.locator('#query').fill('Unsent exact refinement  ');
     await page.locator('[data-job="assembled-engineer"]').evaluate(row => { window.heldVisitorRow = row; });
     const readsBeforeCompletion = runtime.calls.filter(call => call.path.endsWith('/results')).length;
     release();
-    await expect(page.locator('#hidden-matches-title')).toHaveText(decision === 'accepted' ? '1 recent match hidden' : 'No recent hidden matches confirmed yet.', { timeout: 10_000 });
+    await expect(page.locator(decision === 'accepted' ? '#hidden-matches-title' : '#hidden-matches-status')).toHaveText(decision === 'accepted' ? '1 recent match hidden' : 'No recent hidden matches confirmed yet.', { timeout: 10_000 });
     expect(await page.locator('[data-job="assembled-engineer"]').evaluate(row => window.heldVisitorRow === row)).toBe(true);
     await expect(page.locator('#query')).toHaveValue('Unsent exact refinement  ');
     await expect(page.locator('[data-job="withheld-private"], [data-job="too-old"]')).toHaveCount(0);
@@ -263,7 +264,7 @@ for (const outcome of visibleCheckOutcomes) test(`visible residual ${outcome.dec
     await started;
     const status = page.locator('#feed-status');
     await expect(page.locator('#live-status')).toContainText('Live results connected.');
-    await expect(status).toContainText('Still checking for matching positions…');
+    await expect(status).toContainText('Looking for more matches…');
     await expect(page.locator('[data-job]')).toHaveCount(0);
     release();
     await expect(status).toContainText(outcome.message, { timeout: 10_000 });

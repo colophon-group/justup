@@ -1,0 +1,135 @@
+// The results panel in each access state, and the result row, at desktop and phone widths.
+import { expect, test } from '@playwright/test';
+import { mockApi, session, search, job, completed, access, capture } from './api-fixture.mjs';
+
+const now = new Date('2026-12-10T12:00:00.000Z');
+const row = index => ({
+  ...job(index), firstObserved: new Date(now.getTime() - index * 3 * 86400000).toISOString(),
+  company: { ...job(index).company, id: 'orbit', name: 'Orbit' },
+  locations: [{ name: 'Zurich, Switzerland', workplace: 'on_site' }],
+  salary: { min: 135000, max: 165000, currency: 'CHF', period: 'year' },
+});
+const states = {
+  visitor: { session: session({ user: null, access: access.visitor, capabilities: { search: true, visitorSearch: true, viewed: true } }), prefix: '/visitor' },
+  freePeriodEnded: { session: session({ access: access.freePeriodEnded }), prefix: '' },
+  freeWeek: { session: session({ access: access.freeWeek }), prefix: '' },
+  welcomeMonth: { session: session({ access: access.welcomeMonth }), prefix: '' },
+  plus: { session: session({ access: access.plus }), prefix: '' },
+};
+const open = async (page, state, { hidden = { status: 'exact', count: 2 }, items = [row(0), row(1)] } = {}) => {
+  await page.clock.setFixedTime(now);
+  const { session: current, prefix } = states[state];
+  await mockApi(page, {
+    'GET /session': current,
+    [`GET ${prefix}/searches`]: { items: [search()] },
+    [`GET ${prefix}/searches/search-1/results`]: { ...completed(items), ...(current.access.fullAccess ? {} : { hiddenMatches: hidden }) },
+  });
+  await page.goto('/');
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect(page.locator('[data-job]')).toHaveCount(items.length);
+};
+
+for (const width of [1411, 390]) {
+  test.describe(`at ${width}px`, () => {
+    test.beforeEach(async ({ page }) => { await page.setViewportSize({ width, height: 900 }); });
+
+    test('a visitor sees the gate over the newest matches and an invitation to the free week', async ({ page }) => {
+      await open(page, 'visitor');
+      const gate = page.locator('#access-notice');
+      await expect(gate).toHaveClass(/access-gate/);
+      await expect(gate.locator('.eyebrow')).toHaveText('Latest matches');
+      await expect(page.locator('#hidden-matches-title')).toHaveText('2 recent matches hidden');
+      await expect(gate).toContainText('Sign in for a free week of full access. Older matches are available below.');
+      await expect(gate.locator('.small-print')).toHaveText('No card required.');
+      await expect(page.locator('.access-ghost')).toHaveCount(2);
+      await expect(page.locator('#feed-status')).toContainText('No more older matches.');
+      await expect(page.locator('#feed-status')).toContainText('The latest matches stay hidden until you have full access.');
+      if (width > 720) {
+        const order = await page.locator('#search-results > *').evaluateAll(nodes => nodes.map(node => node.id || node.className));
+        expect(order.indexOf('column-labels')).toBeLessThan(order.indexOf('access-notice'));
+        expect(order.indexOf('access-notice')).toBeLessThan(order.indexOf('feed'));
+      } else await expect(page.locator('.column-labels')).toBeHidden();
+      await capture(page, `${width}-visitor`);
+      await page.getByRole('button', { name: 'Start your free week ↗', exact: true }).click();
+      await expect(page.locator('#sign-in-dialog')).toBeVisible();
+    });
+
+    test('a visitor without hidden matches sees the plain notice', async ({ page }) => {
+      await open(page, 'visitor', { hidden: { status: 'exact', count: 0 } });
+      await expect(page.locator('#access-notice')).not.toHaveClass(/access-gate/);
+      await expect(page.locator('#hidden-matches-title')).toHaveText('See what just came in.');
+      await expect(page.locator('.access-stack')).toHaveCount(0);
+    });
+
+    test('a signed-in account whose free period ended sees the gate and the Plus plans', async ({ page }) => {
+      await open(page, 'freePeriodEnded', { hidden: { status: 'exact', count: 1 } });
+      await expect(page.locator('#hidden-matches-title')).toHaveText('1 recent match hidden');
+      await expect(page.locator('#access-notice')).toContainText('Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.');
+      await expect(page.locator('#access-notice .small-print')).toHaveCount(0);
+      await expect(page.locator('.access-ghost')).toHaveCount(1);
+      await capture(page, `${width}-free-period-ended`);
+      await page.getByRole('button', { name: 'See Plus plans ↗', exact: true }).click();
+      await expect(page.locator('#settings-dialog')).toBeVisible();
+    });
+
+    test('a signed-in account without hidden matches sees the plain notice', async ({ page }) => {
+      await open(page, 'freePeriodEnded', { hidden: { status: 'exact', count: 0 } });
+      await expect(page.locator('#hidden-matches-title')).toHaveText('Keep your search fresh.');
+    });
+
+    for (const [state, eyebrow, date] of [['freeWeek', 'Your free week', '17 December 2026'], ['welcomeMonth', 'Your welcome month', '5 January 2027']]) {
+      test(`${eyebrow.toLowerCase()} shows a slim notice with the end of full access`, async ({ page }) => {
+        await open(page, state);
+        const notice = page.locator('#access-notice');
+        await expect(notice).toHaveClass(/free-period-notice/);
+        await expect(notice.locator('.eyebrow')).toHaveText(eyebrow);
+        await expect(notice.locator('p')).toHaveText(`Full access until ${date}.`);
+        await expect(page.locator('#hidden-matches-title')).toHaveCount(0);
+        await expect(page.locator('#feed-status')).toContainText('You’ve reached the back page.');
+        await capture(page, `${width}-${state}`);
+        await notice.getByRole('button', { name: 'Explore Plus ↗', exact: true }).click();
+        await expect(page.locator('#settings-dialog')).toBeVisible();
+      });
+    }
+
+    test('Plus shows no notice and the end of the edition', async ({ page }) => {
+      await open(page, 'plus');
+      await expect(page.locator('#access-notice')).toHaveCount(0);
+      await expect(page.locator('#feed-status .end-mark')).toHaveText('—');
+      await expect(page.locator('#feed-status')).toContainText('You’ve reached the back page.');
+      await expect(page.locator('#feed-status')).toContainText('No more matches in the last 14 days.');
+      await capture(page, `${width}-plus`);
+    });
+
+    test('Plus with no matches suggests changing the search', async ({ page }) => {
+      await open(page, 'plus', { items: [] });
+      await expect(page.locator('#feed-status')).toContainText('No matches for this search.');
+      await expect(page.locator('#feed-status')).toContainText('Try changing your search, or ask us to add a company.');
+    });
+
+    test('a result row carries line icons, the compact salary, the employer initial and an arrow link', async ({ page }) => {
+      await open(page, 'plus');
+      const first = page.locator('[data-job="job-0"]');
+      await expect(first.locator('time')).toHaveText('now');
+      await expect(page.locator('[data-job="job-1"] time')).toHaveText('3d');
+      await expect(first.locator('.job-facts .job-fact')).toHaveText(['Zurich, Switzerland', 'On-site']);
+      await expect(first.locator('.job-facts .listing-icon')).toHaveCount(2);
+      await expect(first.locator('.job-salary')).toHaveText('CHF 135k–165k');
+      await expect(first.locator('.job-salary .listing-icon')).toHaveCount(1);
+      await expect(first.locator('.job-company .mark')).toHaveText('O');
+      const arrow = first.getByRole('link', { name: 'Open Librarian 0 at Orbit in a new tab', exact: true });
+      await expect(arrow).toHaveAttribute('href', 'https://employer.test/careers/0');
+      await expect(arrow).toHaveAttribute('target', '_blank');
+      const story = await first.locator('.job-story').boundingBox(), employer = await first.locator('.job-employer').boundingBox(), box = await arrow.boundingBox();
+      if (width > 720) {
+        await expect(first.locator('.job-source')).toHaveText('Company career page');
+        expect(employer.x).toBeGreaterThan(story.x + story.width);
+      } else {
+        await expect(first.locator('.job-source')).toBeHidden();
+        expect(employer.y).toBeGreaterThanOrEqual(story.y + story.height);
+        expect(Math.abs(employer.x - story.x)).toBeLessThan(2);
+      }
+      expect(box.x).toBeGreaterThan(story.x + story.width);
+    });
+  });
+}

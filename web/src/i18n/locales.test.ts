@@ -61,7 +61,7 @@ test('preference response rejects malformed, unknown or inconsistent metadata', 
 
 test('counted notices use locale plural rules and number separators', () => {
   const forms = {one:'{count} recent match hidden',other:'{count} recent matches hidden'} as const;
-  assert.equal(translateCount('fr',1,forms), '1 résultat récent masqué');
+  assert.equal(translateCount('fr',1,forms), '1 offre récente masquée');
   assert.equal(translateCount('de',2000,forms), '2.000 neue Treffer verborgen');
 });
 

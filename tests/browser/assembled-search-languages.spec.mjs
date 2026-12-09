@@ -167,7 +167,7 @@ test('real visitor catalogue allocates no owner; creation, filtering, handoff an
   await choose(page, ['fr', 'de-CH']);
   expect(runtime.count('justup_visitors')).toBe(0); expect(runtime.modelCalls()).toBe(0);
   await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
-  await expect(page.locator('[data-job]')).toHaveCount(2);
+  await revealAll(page, 2);
   await expect(page.locator('[data-job="language-fr"]')).toBeVisible(); await expect(page.locator('[data-job="language-de-CH"]')).toBeVisible();
   await expect(page.locator('[data-job="language-unknown"]')).toHaveCount(0);
   const created = runtime.calls.find(call => call.method === 'POST' && call.path === '/api/v1/visitor/searches');
@@ -212,6 +212,7 @@ test('the reading-state check verifies real persisted choices after fresh sign-i
   const accountId = (await read('/api/v1/session')).json.user.id;
   await page.locator('#query').fill('Engineer');
   await page.locator('#job-search button[type=submit]').click();
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded();
   await expect(page.locator('[data-job="language-fr"]')).toBeVisible();
   const [search] = (await read('/api/v1/searches')).json.items;
   const reading = await exerciseReadingState(page, read, search, 'https://example.org/careers/1');

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { emptyWorkspace, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
-import { salaryText } from "./format.ts";
+import { ageText, metadataText, salaryText, workplaceKind } from "./format.ts";
 import type { Search } from "../../api/types.ts";
 const search = (id = "s", revision = 1, query = "Library jobs"): Search => ({
   id,
@@ -119,6 +119,21 @@ test("salary formatting retains source period and one-sided bounds, omitting unk
     salaryText({ min: null, max: null, currency: "USD", period: "year" }),
     "",
   );
+});
+test("result rows show salaries in thousands and drop the yearly unit", () => {
+  assert.equal(salaryText({ min: 135000, max: 165000, currency: "CHF", period: "year" }, "en", { compact: true }), "CHF 135k–165k");
+  assert.equal(salaryText({ min: 92500, max: null, currency: "EUR", period: "annual" }, "de", { compact: true }), "Ab EUR 92,5k");
+  assert.equal(salaryText({ min: 6000, max: 7000, currency: "CHF", period: "month" }, "en", { compact: true }), "CHF 6k–7k / month");
+  assert.equal(salaryText({ min: 40.5, max: 40.5, currency: "EUR", period: "hour" }, "en", { compact: true }), "EUR 40.5 / hour");
+});
+test("row age reads now under a minute, then minutes, hours and days", () => {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60000).toISOString();
+  assert.deepEqual([ageText(ago(0)), ageText(ago(12)), ageText(ago(300)), ageText(ago(4320))], ["now", "12m", "5h", "3d"]);
+  assert.equal(ageText(ago(0), "fr"), "à l’instant");
+});
+test("workplace values map to their row icon and On-site label", () => {
+  assert.deepEqual(["remote", "Hybrid", "on_site", "onsite", "field"].map(workplaceKind), ["remote", "hybrid", "onsite", "onsite", null]);
+  assert.equal(metadataText("on_site", "en"), "On-site");
 });
 test("a delayed initial list cannot replace a search accepted after that list was requested", () => {
   const accepted = workspaceReducer(emptyWorkspace(), {

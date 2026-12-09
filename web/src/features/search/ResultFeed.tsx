@@ -10,6 +10,8 @@ import type { Search, Session } from "../../api/types.ts";
 import { useViewportReveal } from "../../shared/useViewportReveal.ts";
 import { JobRow } from "./JobRow.tsx";
 import { useFeed } from "./useFeed.ts";
+import { AccessNotice } from "./AccessNotice.tsx";
+import { feedAccess } from "./access.ts";
 interface Props {
   client: ApiClient;
   search: Search;
@@ -48,12 +50,7 @@ export function ResultFeed({
       if (reason !== 'reconnect') onLiveInvalidated(reason);
     } });
   useEffect(() => { setLiveConnected(stream.status === 'live'); }, [stream.status, setLiveConnected]);
-  const hidden = feed.hiddenMatches;
-  const hiddenTitle = hidden.status === "pending" ? t("Checking recent hidden matches…")
-    : hidden.status === "unavailable" ? t("The recent hidden-match count is unavailable.")
-    : hidden.count === 0 ? t("No recent hidden matches confirmed yet.")
-    : t(hidden.status === "exact" ? hidden.count === 1 ? "{count} recent match hidden" : "{count} recent matches hidden"
-      : hidden.count === 1 ? "At least {count} recent match hidden" : "At least {count} recent matches hidden", { count: (hidden.count ?? 0).toLocaleString(locale) });
+  const access = feedAccess(session), limitedAccess = access.kind === "visitor" || access.kind === "member";
   const newJobs = feed.jobs.filter(job => job.isNew && !viewed.has(job.id) && !job.viewed);
   const canContinue =
     !feed.error &&
@@ -89,7 +86,7 @@ export function ResultFeed({
           <i />
           <i />
           <i />
-        </span>{t("Still checking for matching positions…")}</span>
+        </span>{t("Looking for more matches…")}</span>
     );
   else if (
     feed.continuation.state === "paused" ||
@@ -108,9 +105,17 @@ export function ResultFeed({
   else if (feed.continuation.state === "exhausted") {
     if (feed.ai.status === "insufficient_evidence")
       status = t("Some positions lacked enough evidence to confirm a match.");
-    else if (feed.jobs.length) status = t("You’re through the available matches.");
+    else if (feed.jobs.length && limitedAccess)
+      status = <>{t("No more older matches.")}<span className="end-note">{t("The latest matches stay hidden until you have full access.")}</span></>;
+    else if (feed.jobs.length)
+      status = <>
+        <span className="end-mark" aria-hidden="true">—</span>{t("You’ve reached the back page.")}
+        <span className="end-note">{t(stream.status === "live" ? "No more matches in the last 14 days. Live updates stay on." : "No more matches in the last 14 days.")}</span>
+      </>;
     else if (limitedCoverage) status = t("No matches in the available listings.");
-    else status = t("No matching positions found in the completed search.");
+    else if (limitedAccess)
+      status = <>{t("No older matches.")}<span className="end-note">{t("Full access includes the latest eligible matches.")}</span></>;
+    else status = <>{t("No matches for this search.")}<span className="end-note">{t("Try changing your search, or ask us to add a company.")}</span></>;
   } else
     status = (
       <>
@@ -136,27 +141,13 @@ export function ResultFeed({
           <span className="eyebrow">{t("Last 14 days")}</span>
           <span className="feed-order">{t("Newest first")}</span>
         </div>
-        {feed.received && session?.access.fullAccess !== true && (hidden.status !== "exact" || hidden.count > 0) ? hidden.count !== null && hidden.count > 0 ? (
-          <section id="hidden-matches" className="hidden-matches" aria-labelledby="hidden-matches-title">
-            <div className="compressed-matches" aria-hidden="true"><i /><i /><i /></div>
-            <div className="hidden-matches-prompt">
-              <div>
-                <span className="eyebrow">{t("More in this edition")}</span>
-                <h2 id="hidden-matches-title" role="status" aria-live="polite">{hiddenTitle}</h2>
-                <p>{session?.user ? t("Your current account access does not include these matches.") : t("Sign in to keep your search and review account access.")}</p>
-              </div>
-              <button className="button dark" onClick={() => session?.user ? onAccount() : onSignIn('Sign in to keep your search and review account access.')}>
-                {session?.user ? t("Account access ↗") : t("Sign in ↗")}
-              </button>
-            </div>
-          </section>
-        ) : <p id="hidden-matches" className="small-print" role="status" aria-live="polite"><span id="hidden-matches-title">{hiddenTitle}</span></p> : null}
         <div className="column-labels" aria-hidden="true">
           <span>{t("First seen")}</span>
           <span>{t("Position")}</span>
           <span>{t("Employer / source")}</span>
           <span>{t("Open")}</span>
         </div>
+        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} onSignIn={() => onSignIn()} onPlans={onAccount} /> : null}
         <div id="feed">
           {visible.map((job, index) => (
             <JobRow

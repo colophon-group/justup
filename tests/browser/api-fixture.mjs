@@ -1,4 +1,6 @@
 // Test-only minimal v1 contract fixtures. Never included in the deployed static tree.
+import { mkdir } from 'node:fs/promises';
+import { join, isAbsolute } from 'node:path';
 export const search = (revision = 1, query = 'Remote library jobs') => ({ id: 'search-1', revision, query, title: 'Library desk', description: 'Metadata only; not a visible summary.', configuration: {}, options: { followedOnly: false, postingLanguages: [] }, status: 'ready', requirements: [{ text: 'Remote work', handling: 'primary' }, { text: 'No night shifts', handling: 'residual_ai' }], warnings: [{ code: 'incomplete_salary_evidence', message: 'Salary evidence is not available for every posting.' }] });
 export const postingLanguageCatalogue = { postingLanguages: [{ id: 'en', name: 'English' }], emptySelection: 'any', selectionOperator: 'or', queryCombination: 'intersection' };
 export const company = { id: 'library', name: 'Test Library', description: 'A test-only public library.', coverage: { state: 'imported_snapshot' }, sources: [{ url: 'https://employer.test/careers' }] };
@@ -11,6 +13,21 @@ export const session = (overrides = {}) => {
     result.capabilities = { ...result.capabilities, visitorSearch: overrides.capabilities?.visitorSearch ?? result.visitor !== null };
   }
   return result;
+};
+// Session access in the server's own kinds (server/entitlements.mjs), one per state the results panel shows.
+export const access = {
+  visitor: { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false },
+  freePeriodEnded: { kind: 'expired', fullAccess: false, legacy: false, billingEnabled: false, description: 'Your free period has ended.' },
+  freeWeek: { kind: 'free', fullAccess: true, legacy: false, billingEnabled: false, until: '2026-12-17T12:00:00.000Z' },
+  welcomeMonth: { kind: 'free', fullAccess: true, legacy: true, billingEnabled: false, until: '2027-01-05T12:00:00.000Z' },
+  plus: { kind: 'paid', fullAccess: true, legacy: false, billingEnabled: false, until: '2027-01-10T12:00:00.000Z' },
+};
+export const capture = async (page, name) => {
+  const directory = process.env.JUSTUP_CAPTURE_DIR;
+  if (!directory) return;
+  if (!isAbsolute(directory)) throw new Error('JUSTUP_CAPTURE_DIR must be an absolute review-artifact directory.');
+  await mkdir(directory, { recursive: true });
+  await page.screenshot({ path: join(directory, name + '.png'), fullPage: false });
 };
 export const completed = (items = [job(1)], revision = 1, searchId = 'search-1') => ({ searchId, revision, items, continuation: { state: 'exhausted', cursor: null, retryAfterMs: null }, ai: { status: 'not_required' } });
 export const task = (id, status = 'pending', result = null, kind = 'search_intent') => ({ id, kind, status, createdAt: '2026-10-31T08:00:00Z', updatedAt: '2026-10-31T08:00:01Z', result, error: null });
