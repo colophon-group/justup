@@ -182,12 +182,12 @@ test('visibility return rechecks a suspended deadline and can show the next publ
   });
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => ++reads === 1 ? published() : next });
-  await page.goto('/'); await expect(page.locator('#hiring-wire')).toHaveAttribute('aria-label', /October 26/);
+  await page.goto('/'); await expect(page.locator('#hiring-wire')).toHaveAttribute('aria-label', /26 October/);
   await page.locator('#query').fill('Museum jobs'); const before = await page.locator('#query').boundingBox();
   await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange')); });
   await page.clock.setSystemTime(new Date('2026-11-02T00:00:01.000Z'));
   await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: false }); document.dispatchEvent(new Event('visibilitychange')); });
-  await expect(page.locator('#hiring-wire')).toHaveAttribute('aria-label', /November 2/);
+  await expect(page.locator('#hiring-wire')).toHaveAttribute('aria-label', /2 November/);
   expect(reads).toBe(2); expect((await page.locator('#query').boundingBox()).y).toBe(before.y);
 });
 

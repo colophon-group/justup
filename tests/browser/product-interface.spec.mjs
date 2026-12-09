@@ -34,7 +34,7 @@ test('a visitor top bar reads nav, edition date, ink Sign in, then Settings', as
   await page.clock.setFixedTime(editionDay);
   await mockApi(page, { 'GET /session': session({ user: null }) });
   await page.goto('/');
-  await expect(page.locator('#edition-date')).toHaveText('SUNDAY, DECEMBER 6, 2026');
+  await expect(page.locator('#edition-date')).toHaveText('SUNDAY, 6 DECEMBER 2026');
   await expect(page.locator('#edition-date')).toHaveAttribute('datetime', '2026-12-06');
   expect(await topbarOrder(page)).toEqual(['nav', 'edition-date', 'header-sign-in', 'account-open']);
   await expect(page.locator('#header-sign-in')).toHaveCSS('background-color', 'rgb(17, 16, 14)');

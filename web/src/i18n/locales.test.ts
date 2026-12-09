@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { INTERFACE_LOCALES, parseInterfaceLocale, resolveInterfaceLocale, resolvePresentationLocale } from './locales.ts';
+import { INTERFACE_LOCALES, formattingLocale, parseInterfaceLocale, resolveInterfaceLocale, resolvePresentationLocale } from './locales.ts';
 import { messages, translate, translateNotice, translateCount, type MessageKey } from './messages.ts';
 import { salaryText, metadataText } from '../features/search/format.ts';
 
@@ -19,6 +19,12 @@ test('locale resolution is ordered, regional-aware and safe without browser glob
   assert.equal(parseInterfaceLocale('es'), 'es');
   assert.equal(parseInterfaceLocale(undefined), null);
   assert.equal(parseInterfaceLocale('de-CH'), null);
+});
+test('English dates are formatted as British English; other languages keep their own locale', () => {
+  assert.equal(formattingLocale('en'), 'en-GB');
+  for (const locale of ['de', 'fr', 'it', 'es'] as const) assert.equal(formattingLocale(locale), locale);
+  const day = new Date('2026-10-31T23:30:00Z');
+  assert.equal(new Intl.DateTimeFormat(formattingLocale('en'), { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(day), '31 Oct 2026');
 });
 test('every catalogue supplies all five languages and preserves interpolation fields', () => {
   const fields = (value: string) => [...value.matchAll(/\{([A-Za-z][A-Za-z0-9]*)\}/gu)].map(match => match[1]).sort();
