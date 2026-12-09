@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { createIntentService,compileIntent,intentCapabilities,primaryMatches,intentModelInput,INTENT_CACHE_TTL_MS } from './intent.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
-import { createFakeModelClient,providerError } from './model-fake.mjs';
+import { createFakeModelClient,FAKE_MODEL,providerError } from './model-fake.mjs';
 
 const at=Date.parse('2026-10-31T16:00:00Z');
 const FIELDS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
@@ -250,7 +250,7 @@ test('a search the budget cannot cover is refused at submission without a task',
   await f.route('POST','/searches',{query:'backend',requestKey:'one'});assert.deepEqual(asked,[{subject:{scope:'account',id:'owner'}}]);
   for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted',503],['workload','model_budget_exhausted',503],['visitor_pool','model_budget_exhausted',503],['account','search_limit',429],['visitor','task_limit',429]]){
     refusal={code:'budget_exhausted',scope};
-    await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&e.retryAfter>0,scope);
+    await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&(scope==='month'?e.retryAfter===undefined:e.retryAfter>0),scope);
   }
   refusal={code:'budget_halted',scope:'halt'};
   await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:'halted'}),{code:'dependency_unavailable',status:503});
@@ -264,4 +264,22 @@ test('the runner refuses at dispatch when the ledger has no room, with the same 
   const b=await g.route('POST','/searches',{query:'backend',requestKey:'one'}),refused=await g.run(b.body.task.id);
   assert.deepEqual([refused.task.status,refused.task.errorCode],['failed','model_budget_exhausted']);
   g.ledger.halt('anthropic','provider_auth');assert.equal(g.service.capabilities().search,false);
+});
+test('a billed answer the schema rejects still reports its cost to the execution record',async t=>{
+  const metrics=[],records={onModelMetric:m=>metrics.push(m),compilation:()=>{}};
+  const f=fixture({search_intent:async()=>({title:'Broken'})},{records});t.after(()=>f.db.close());
+  const created=await f.route('POST','/searches',{query:'Backend jobs',requestKey:'billed'});
+  assert.equal((await f.run(created.body.task.id)).task.status,'failed');
+  assert.equal(metrics.length,2,'both the first answer and the repair were billed');
+  assert.ok(metrics.every(m=>m.kind==='search_intent'&&m.model===FAKE_MODEL&&m.costNanodollars>0&&m.usage.inputTokens>0));
+});
+test('the cleanup cycle prunes expired answers and a transfer re-owns cached ones',async t=>{
+  const f=fixture();t.after(()=>f.db.close());
+  const created=await f.route('POST','/searches',{query:'Backend jobs',requestKey:'cache'},'visitor-owner');await f.run(created.body.task.id);
+  const owners=()=>f.db.prepare('SELECT first_owner_id o FROM justup_intent_cache').all().map(r=>r.o);
+  assert.deepEqual(owners(),['visitor-owner']);
+  f.db.exec('BEGIN');f.service.transferOwner('visitor-owner','account-owner');f.db.exec('COMMIT');
+  assert.deepEqual(owners(),['account-owner']);
+  f.service.cleanup();assert.deepEqual(owners(),['account-owner']);
+  f.setClock(at+10*60_000);f.service.cleanup();assert.deepEqual(owners(),[]);
 });

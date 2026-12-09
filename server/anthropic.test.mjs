@@ -13,8 +13,8 @@ import { decoderSchema, validateModelData } from './model-output.mjs';
 const KEY = 'test-key-0123456789abcdef';
 const schema = { type: 'object', additionalProperties: false, required: ['kind', 'name'],
   properties: { kind: { type: 'string', enum: ['alpha', 'beta'] }, name: { type: 'string', minLength: 1, maxLength: 8 } } };
-const message = (data, { stop = 'end_turn', usage = { input_tokens: 100, output_tokens: 20 } } = {}) =>
-  Response.json({ type: 'message', content: [{ type: 'text', text: typeof data === 'string' ? data : JSON.stringify(data) }], stop_reason: stop, usage });
+const message = (data, { stop = 'end_turn', usage = { input_tokens: 100, output_tokens: 20 }, model = 'claude-haiku-5-5' } = {}) =>
+  Response.json({ type: 'message', model, content: [{ type: 'text', text: typeof data === 'string' ? data : JSON.stringify(data) }], stop_reason: stop, usage });
 
 function setup(t, replies, { limits = readModelLimits({}) } = {}) {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
@@ -119,7 +119,7 @@ test('a request beyond the priced input size is refused before any reservation',
 
 test('the tool loop runs in-process tools, caches the moving prefix and returns the final answer', async (t) => {
   const s = setup(t, [
-    Response.json({ content: [{ type: 'tool_use', id: 'call-1', name: 'read', input: { n: 2 } }], stop_reason: 'tool_use', usage: { input_tokens: 50, output_tokens: 5 } }),
+    Response.json({ model: 'claude-haiku-5-5', content: [{ type: 'tool_use', id: 'call-1', name: 'read', input: { n: 2 } }], stop_reason: 'tool_use', usage: { input_tokens: 50, output_tokens: 5 } }),
     message({ kind: 'beta', name: 'done' }),
   ]);
   const ran = [];
@@ -133,7 +133,7 @@ test('the tool loop runs in-process tools, caches the moving prefix and returns 
   assert.equal(second.messages.length, 3);
   assert.deepEqual(second.messages[2].content[0], { type: 'tool_result', tool_use_id: 'call-1', content: '{"value":4}', cache_control: { type: 'ephemeral' } });
   assert.equal(second.messages[0].content[0].cache_control, undefined, 'only the newest block carries the breakpoint');
-  const unknown = setup(t, [Response.json({ content: [{ type: 'tool_use', id: 'x', name: 'shell', input: {} }], stop_reason: 'tool_use', usage: { input_tokens: 1, output_tokens: 1 } })]);
+  const unknown = setup(t, [Response.json({ model: 'claude-haiku-5-5', content: [{ type: 'tool_use', id: 'x', name: 'shell', input: {} }], stop_reason: 'tool_use', usage: { input_tokens: 1, output_tokens: 1 } })]);
   await assert.rejects(unknown.client.call({ workload: 'hiring_wire', system: 'Wire.', input: {}, schema, tools: [{ name: 'read', inputSchema: { type: 'object' }, run: () => ({}) }] }), { code: 'invalid_output' });
 });
 
@@ -162,4 +162,19 @@ test('the fake client answers through the same adapter and ledger under its own 
   assert.ok(db.prepare("SELECT settled_nano FROM justup_model_spend WHERE scope='app'").get().settled_nano > 0);
   const failing = createFakeModelClient({ ledger, answers: { search_intent: () => { throw providerError(529, 'overloaded_error'); } } });
   await assert.rejects(failing.call({ workload: 'search_intent', system: 'S.', input: {}, schema }), { code: 'provider_unavailable' });
+});
+
+test('a reply from another model is billed as reported, never used, and reported on the error', async (t) => {
+  const s = setup(t, [message({ kind: 'alpha', name: 'ok' }, { model: 'claude-sonnet-5-5', usage: { input_tokens: 100, output_tokens: 20 } })]);
+  const price = MODELS['claude-haiku-5-5'], cost = 100 * price.input + 20 * price.output;
+  await assert.rejects(s.call(), (error) => error.code === 'invalid_output' && error.spent.costNanodollars === cost && error.spent.model === 'claude-sonnet-5-5');
+  assert.equal(s.requests.length, 1, 'no retry');
+  assert.deepEqual(s.spend(), { reserved: 0, settled: cost });
+});
+
+test('an answer the schema rejects still reports its spend', async (t) => {
+  const s = setup(t, [message({ kind: 'gamma', name: 'ok' })]);
+  const price = MODELS['claude-haiku-5-5'];
+  await assert.rejects(s.call(), (error) => error.code === 'invalid_output' && error.spent.costNanodollars === 100 * price.input + 20 * price.output
+    && error.spent.usage.inputTokens === 100 && Array.isArray(error.issues));
 });

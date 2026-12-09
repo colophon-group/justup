@@ -128,9 +128,9 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,co
     const statusPath=runnerStatusPath(config),{heartbeat}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,classifierVersion:jev?.classifierVersion??null,
       capabilities:{search:()=>client?.available('search_intent')===true,companyRequests:()=>companyModel.available('company_resolution'),aiMatching:()=>matching.available(),
         ...(config.emailVerification!==undefined?{emailVerification:()=>email.available()}: {}),...(config.stripeBilling!==undefined?{stripeBilling:()=>billing.available()}: {})}});
-    matching.cleanup();heartbeat();
+    matching.cleanup();intent.cleanup();heartbeat();
     heartbeatTimer=setInterval(()=>{try{heartbeat();}catch{ /* stale status fails closed in the API */ }},10_000);
-    cleanupTimer=setInterval(()=>{try{matching.cleanup();}catch{ /* task/page paths retry bounded cleanup */ }},60_000);
+    cleanupTimer=setInterval(()=>{try{matching.cleanup();intent.cleanup();}catch{ /* task/page paths retry bounded cleanup */ }},60_000);
     return {tasks,handlers:{search_intent:(task,options)=>records.runTask(task,intent.runTask,options),company_resolution:(task,options)=>records.runTask(task,companies.runTask,options),ai_match:(task,options)=>records.runTask(task,matching.runTask,options),hiring_wire:wire.runTask,email_verification:email.runTask,
       ...Object.fromEntries(billing.kinds.map(kind=>[kind,billing.runTask]))},...createBillingRunnerHooks({billing,onTaskFinished:records.taskFinished,beforeClaim:wire.beforeClaim}),workerId,
       close(){clearInterval(heartbeatTimer);clearInterval(cleanupTimer);try{writeRunnerStatus({path:statusPath,identity:workerId,config,capabilities:{search:false,companyRequests:false,aiMatching:false},ready:false});}finally{store.close();}}};

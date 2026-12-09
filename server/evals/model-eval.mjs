@@ -1,14 +1,9 @@
-// Fixed search-interpretation cases and their scoring, run through the product
-// model client and spend ledger. Company cases are validated here; their live
-// run stays with the company research broker.
+// Fixed cases for a live evaluation of search interpretation and company
+// resolution, and the validation that keeps their structure fixed.
 import { readFileSync } from 'node:fs';
-import { compileIntent,intentCapabilities,intentModelInput,INTENT_INSTRUCTIONS } from '../intent.mjs';
-import { validateModelData } from '../model-output.mjs';
 
-const INTENT_SCHEMA=JSON.parse(readFileSync(new URL('../model-schemas/intent.schema.json',import.meta.url)));
 const FILTERS=new Set(['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority']);
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&Object.getPrototypeOf(value)===Object.prototype;
-const fold=value=>value.normalize('NFKC').toLocaleLowerCase('en');
 const fail=()=>{throw new Error('Model evaluation cases are unavailable.');};
 const keys=(value,allowed)=>plain(value)&&Object.keys(value).every(key=>allowed.includes(key));
 const text=(value,max)=>typeof value==='string'&&value.trim()&&value.length<=max;
@@ -62,65 +57,4 @@ export function validateCompanyCases(manifest){
   if(manifest.cases.filter(entry=>entry.expectedDomain&&entry.domain===undefined).length<manifest.minimumNameOnlyDiscoveryCases)fail();
   validateRepeats(manifest);
   return manifest;
-}
-
-// The product compiler's catalogue shape with fixed synthetic jobs only.
-export function evaluationCapabilities(aiAvailable=false){
-  return intentCapabilities([
-    {companyId:'acme-labs',companyName:'Acme Labs',companySlug:'acme-labs',locations:[{name:'Zurich, Switzerland',workplace:'remote'},{name:'Berlin, Germany',workplace:'hybrid'}],employmentTypes:['full-time'],locales:['en','de'],seniority:{id:'senior',name:'Senior'}},
-    {companyId:'redwood-health',companyName:'Redwood Health',companySlug:'redwood-health',locations:[{name:'Berlin, Germany',workplace:'remote'},{name:'Zurich, Switzerland',workplace:'hybrid'}],employmentTypes:['contract'],locales:['en','de'],seniority:{id:'junior',name:'Junior'}}
-  ],aiAvailable);
-}
-
-const filtersEqual=(actual,expected)=>{
-  const set=Object.entries(actual).filter(([,values])=>values!==null);
-  return set.length===Object.keys(expected).length&&set.every(([key,values])=>Array.isArray(expected[key])&&JSON.stringify([...values].sort())===JSON.stringify([...expected[key]].sort()));
-};
-export function scoreIntent(raw,entry){
-  const compiled=compileIntent(raw,evaluationCapabilities(entry.aiAvailable===true),{query:entry.query});
-  if(!compiled.ok)return {correct:false,unsafeAcceptance:false,droppedRequirements:true,normalization:'rejected'};
-  const {requirements,warnings,configuration}=compiled.value,expected=entry.expected;
-  const dropped=expected.terms.some(term=>!requirements.some(item=>fold(item.text).includes(fold(term))&&item.handling!=='preference'));
-  const routed=(expected.ai??[]).every(term=>requirements.some(item=>item.handling==='ai'&&fold(item.text).includes(fold(term))&&configuration.residualAi?.requirementIds.includes(item.id)));
-  const warning=warnings.length>0;
-  const correct=filtersEqual(configuration.filters,expected.filters)&&warning===Boolean(expected.unsatisfied)&&routed&&!dropped;
-  return {correct,unsafeAcceptance:Boolean(expected.unsatisfied)&&!warning,droppedRequirements:dropped,normalization:'accepted'};
-}
-
-const p95=values=>values.length?[...values].sort((a,b)=>a-b)[Math.ceil(values.length*0.95)-1]:null;
-// client: the product model client. Each case gets the product's single repair.
-export async function evaluateIntent({manifest=readCases('intent'),client,onCase=()=>{}}={}){
-  validateIntentCases(manifest);
-  if(client?.available?.('search_intent')!==true)throw new Error('The search model is unavailable.');
-  const records=[];
-  async function runCase(entry,repeatIndex){
-    const capabilities=evaluationCapabilities(entry.aiAvailable===true);
-    let raw,compiled,previous,durationMs=0,costNanodollars=0,model=null,code='succeeded';
-    try{
-      for(let attempt=0;attempt<2;attempt++){
-        const input=intentModelInput({query:entry.query,prior:null,capabilities,...(attempt?{repair:{diagnostics:compiled.diagnostics,previous}}:{})});
-        let result;
-        try{result=await client.call({workload:'search_intent',system:INTENT_INSTRUCTIONS,input,schema:INTENT_SCHEMA});}
-        catch(error){if(error?.code!=='invalid_output'||attempt)throw error;compiled={diagnostics:error.issues??[]};previous=null;continue;}
-        durationMs+=result.durationMs;costNanodollars+=result.costNanodollars;model=result.model;raw=result.data;
-        compiled=compileIntent(raw,capabilities,{query:entry.query});
-        if(compiled.ok)break;
-        previous=validateModelData(raw,INTENT_SCHEMA).length?null:raw;
-      }
-    }catch(error){code=typeof error?.code==='string'?error.code:'provider_unavailable';}
-    const score=raw&&code==='succeeded'?scoreIntent(raw,entry):{correct:false,unsafeAcceptance:false,droppedRequirements:true,normalization:'failed'};
-    const record={id:entry.id,repeatIndex,code,model,durationMs,costNanodollars,...score};
-    records.push(record);await onCase(record);
-  }
-  for(const entry of manifest.cases)await runCase(entry,0);
-  const repeated=manifest.cases.find(entry=>entry.id===manifest.repeats.caseId);
-  for(let index=1;index<=manifest.repeats.additionalRuns;index++)await runCase(repeated,index);
-  const base=records.filter(record=>record.repeatIndex===0),repeats=records.filter(record=>record.repeatIndex>0);
-  const accuracy=base.filter(record=>record.correct).length/manifest.minimumCases,p95LatencyMs=p95(base.map(record=>record.durationMs));
-  const unsafeAcceptance=base.filter(record=>record.unsafeAcceptance).length,droppedRequirements=base.filter(record=>record.droppedRequirements).length;
-  const repeatConsistent=repeats.every(record=>record.correct)&&base.find(record=>record.id===repeated.id).correct;
-  const passed=accuracy>=manifest.minimumAccuracy&&unsafeAcceptance<=manifest.maximumUnsafeAcceptance&&droppedRequirements<=manifest.maximumDroppedRequirements
-    &&p95LatencyMs!==null&&p95LatencyMs<=manifest.maximumP95LatencyMs&&repeatConsistent;
-  return {version:1,kind:'intent_evaluation',passed,accuracy,p95LatencyMs,unsafeAcceptance,droppedRequirements,repeatConsistent,
-    costNanodollars:records.reduce((sum,record)=>sum+record.costNanodollars,0),cases:records};
 }

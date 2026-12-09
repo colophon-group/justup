@@ -180,8 +180,10 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     const row=db.prepare('SELECT output_json FROM justup_intent_cache WHERE key=? AND created_at>?').get(key,now()-INTENT_CACHE_TTL_MS);
     return row?JSON.parse(row.output_json):null;
   }
+  // Expired answers go on every store and in the runner's cleanup cycle.
+  function cleanup(){db.prepare('DELETE FROM justup_intent_cache WHERE created_at<=?').run(now()-INTENT_CACHE_TTL_MS);}
   function remember(key,output,owner){
-    db.prepare('DELETE FROM justup_intent_cache WHERE created_at<=?').run(now()-INTENT_CACHE_TTL_MS);
+    cleanup();
     db.prepare('INSERT INTO justup_intent_cache VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET output_json=excluded.output_json,created_at=excluded.created_at').run(key,JSON.stringify(output),now(),owner);
   }
   // Ledger refusals keep their meaning on the task: the day's or month's search
@@ -275,6 +277,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
           remember(key,raw,task.ownerId);
         }
         catch(error) {
+          // A failed call that was billed still counts in the execution record.
+          if(error?.spent)try{records?.onModelMetric({kind:'search_intent',model:error.spent.model,promptVersion:INTENT_PROMPT_VERSION,usage:error.spent.usage,costNanodollars:error.spent.costNanodollars});}catch{}
           if(signal?.aborted||error?.code==='task_timeout')return {status:'failed',errorCode:'task_timeout'};
           if(error?.code==='budget_exhausted')return {status:'failed',errorCode:budgetCode(error)};
           if(error?.code==='budget_halted')return {status:'failed',errorCode:'dependency_unavailable'};
@@ -469,8 +473,11 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     if(!refusal)return;
     if(refusal.code!=='budget_exhausted')throw err('dependency_unavailable',503);
     const code=budgetCode(refusal);
+    const error=err(code,code==='model_budget_exhausted'?503:429);
+    // The rolling month has no reopening time worth a retry hint.
+    if(refusal.scope==='month')throw error;
     // Daily limits open again at 00:00 UTC; the HTTP layer caps the hint at an hour.
-    throw Object.assign(err(code,code==='model_budget_exhausted'?503:429),{retryAfter:Math.max(1,Math.ceil((86_400_000-now()%86_400_000)/1000))});
+    throw Object.assign(error,{retryAfter:Math.max(1,Math.ceil((86_400_000-now()%86_400_000)/1000))});
   }
   function transferOwner(from,to) {
     tasks.cancelOwner?.(from);
@@ -480,6 +487,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
       db.prepare('UPDATE justup_searches SET owner_id=?,draft_json=? WHERE owner_id=? AND id=?').run(to,draft?JSON.stringify(draft):null,from,r.id);
     }
     db.prepare('UPDATE justup_search_proposals SET owner_id=? WHERE owner_id=?').run(to,from);
+    // A visitor's cached answers move with its searches, so the account's deletion removes them.
+    db.prepare('UPDATE justup_intent_cache SET first_owner_id=? WHERE first_owner_id=?').run(to,from);
     for(const table of ['justup_search_cursors','justup_search_delegate_cursors','justup_search_submissions'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(from);
   }
   function admitVisitorCreation(body){
@@ -490,5 +499,5 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     // No visitor exists yet: this checks the app's limits and the shared visitor pool.
     admitBudget('new-visitor',{visitor:{}});
   }
-  return {transferOwner,admitVisitorCreation,snapshot,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,runTask};
+  return {cleanup,transferOwner,admitVisitorCreation,snapshot,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,runTask};
 }

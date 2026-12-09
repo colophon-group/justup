@@ -5,7 +5,7 @@ read_when: Operating the shared runner's weekly task, validating its authoritati
 
 # Hiring Wire commands
 
-These commands run without model credentials. They never start a provider, install a timer or publish an edition themselves. Read [the Wire contract](../../docs/hiring-wire.md) before connecting a history source or the separately qualified Sol subscription transport.
+These commands run without model credentials. They never start a provider, install a timer or publish an edition themselves. Read [the Wire contract](../../docs/hiring-wire.md) before connecting a history source.
 
 `node scripts/hiring-wire/enqueue.mjs` queues the latest completed Monday-to-Monday UTC period in the existing shared task database. Set the absolute existing `JUSTUP_DB_PATH`; use `JUSTUP_SHARED_STATE=true` only in the reviewed shared runtime. `--period 2026-11-02T00:00:00.000Z` selects an explicit period. The command prints only the task identity/status and edition period. Failed attempts can be requeued against the same immutable edition snapshot, with a maximum of eight task identities per period.
 

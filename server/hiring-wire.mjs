@@ -115,7 +115,7 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
       const shortlist=[...factSet.facts].sort((a,b)=>Math.abs(b.change)-Math.abs(a.change)||b.current-a.current||a.company.id.localeCompare(b.company.id)).slice(0,64);
       const result=bounded(await editorial.generateHiringWire({snapshot:{id:snapshot.snapshotId,sha256:edition.snapshot_sha256,asOf:period.end,factsVersion:factSet.version},facts:shortlist,previousEditions:previous,workspace},{signal}),65_536);
       if(signal?.aborted)throw wireError('task_timeout');
-      exact(result,['data','execution']);const selection=validateWireSelection(result.data,factSet.facts,snapshot.snapshotId),execution=validateEditorialExecution(result.execution);
+      exact(result,['data','execution']);const selection=validateWireSelection(result.data,factSet.facts,snapshot.snapshotId),execution=validateEditorialExecution(result.execution,editorial.model?.());
       const usedWorkspace=readWorkspace();
       if(execution.workspaceRevision!==usedWorkspace.revision || execution.workspaceSha256!==usedWorkspace.sha256)throw wireError('invalid_output');
       return tx(db,()=>{

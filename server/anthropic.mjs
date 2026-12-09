@@ -196,7 +196,10 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
         const usage = usageOf(value);
         if (!usage) throw new ModelError('invalid_output');
         const costNanodollars = costOf(usage, price);
-        if (settle(costNanodollars)) throw new ModelError('usage_overrun');
+        const spent = { model: typeof value?.model === 'string' ? value.model : model, usage, costNanodollars };
+        if (settle(costNanodollars)) throw new ModelError('usage_overrun', { spent });
+        // A reply from another model is billed as reported but never used.
+        if (value?.model !== body.model) throw new ModelError('invalid_output', { spent });
         return { value, usage, costNanodollars };
       } catch (error) {
         // No usable reply: the provider may have billed it, so the reservation is spent.
@@ -222,7 +225,16 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
       ...(tools.length ? { tools: tools.map((t) => ({ name: t.name, description: t.description ?? '', input_schema: t.inputSchema })) } : {}) };
     const messages = [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(input) }] }];
     const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, webSearches: 0 };
-    let costNanodollars = 0;
+    let costNanodollars = 0, replyModel = model;
+    // A failed call still reports what it spent, so execution records keep the cost.
+    const spentOn = (error) => {
+      if (!(error instanceof ModelError)) return error;
+      const last = error.spent;
+      if (last) { for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) usage[key] += last.usage[key]; costNanodollars += last.costNanodollars; replyModel = last.model; }
+      error.spent = costNanodollars > 0 ? { model: replyModel, usage, costNanodollars } : undefined;
+      return error;
+    };
+    try {
     for (let turn = 1; turn <= row.maxTurns; turn++) {
       if (combined.aborted) throw new ModelError('task_timeout');
       // The cache breakpoint moves to the newest block, so each turn reads the last one's prefix.
@@ -253,9 +265,10 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
       // The issues name paths and rule codes only, never output text.
       const issues = validateModelData(data, schema);
       if (issues.length) throw new ModelError('invalid_output', { issues: issues.slice(0, 8) });
-      return { data, usage, costNanodollars, model, durationMs: Math.max(0, now() - started), turns: turn };
+      return { data, usage, costNanodollars, model: reply.value.model, durationMs: Math.max(0, now() - started), turns: turn };
     }
     throw new ModelError('invalid_output');
+    } catch (error) { throw spentOn(error); }
   }
   return { available, call, modelFor };
 }

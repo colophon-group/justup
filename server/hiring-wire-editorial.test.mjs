@@ -70,3 +70,12 @@ test('expired tool sessions and more than twelve calls cannot continue',t=>{
   for(let i=0;i<12;i++)limited.call({id:`call-${i}`,name:'read_selection_script',arguments:{}});
   assert.throws(()=>limited.call({id:'call-13',name:'read_facts',arguments:{}}),{code:'invalid_output'});
 });
+test('the receipt names the configured Wire model or the edition is rejected',async t=>{
+  const {db,input}=context(t),{editorial}=editorialFor(db,task=>({snapshotId:task.snapshot.id,items:[]}));
+  assert.equal(editorial.model(),FAKE_MODEL);
+  const answer={snapshotId:input.snapshot.id,items:[{factId:input.facts[0].id,angle:'counts'}]};
+  const stray=createHiringWireEditorial({client:{available:()=>true,modelFor:()=>FAKE_MODEL,call:async()=>({data:answer,model:'another-model'})}});
+  await assert.rejects(stray.generateHiringWire(input),{code:'invalid_output'});
+  const same=createHiringWireEditorial({client:{available:()=>true,modelFor:()=>FAKE_MODEL,call:async()=>({data:answer,model:FAKE_MODEL})}});
+  assert.equal((await same.generateHiringWire(context(t).input)).execution.model,FAKE_MODEL);
+});

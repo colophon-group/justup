@@ -34,10 +34,11 @@ export function previewSelection(script,facts,prior) {
     .sort((a,b)=>(script.sort==='most_activity'?b.current-a.current:Math.abs(b.change)-Math.abs(a.change)) || a.company.id.localeCompare(b.company.id))
     .slice(0,script.maxItems).map(f=>({factId:f.id,angle:f.previous===0?'new_activity':f.change>0?'increase':f.change<0?'decrease':'steady'}));
 }
-export function validateEditorialExecution(execution) {
+// model: the configured Wire model, which the receipt must name.
+export function validateEditorialExecution(execution,model) {
   exact(execution,['executionId','model','profile','promptVersion','toolVersion','toolSchemaSha256','elapsedMs','toolCalls','workspaceRevision','workspaceSha256']);
   token(execution.executionId); token(execution.workspaceRevision);
-  token(execution.model);
+  token(execution.model);if(execution.model!==model)throw wireError('invalid_output');
   if(execution.profile!==WIRE_PROFILE || execution.promptVersion!==WIRE_PROMPT_VERSION || execution.toolVersion!==WIRE_TOOL_VERSION || execution.toolSchemaSha256!==WIRE_TOOL_SHA256 || !Number.isInteger(execution.elapsedMs) || execution.elapsedMs<0 || execution.elapsedMs>90_000 || !Number.isInteger(execution.toolCalls) || execution.toolCalls<0 || execution.toolCalls>12 || !/^[a-f0-9]{64}$/u.test(execution.workspaceSha256)) throw wireError('invalid_output');
   return {...execution};
 }
@@ -68,9 +69,10 @@ export function createHiringWireToolSession({snapshot,facts,previousEditions,wor
     bounded({context,messages:[...messages,message]},WIRE_LIMITS.maxInputBytes);messages.push(message);
     return bounded(message.result,65_536);
   }
-  function finish(data,{model}={}) {
+  // model: the model that answered; expected: the configured Wire model.
+  function finish(data,{model,expected}={}) {
     check();validateWireSelection(data,context.facts,context.snapshot.id);const current=workspace.read();finished=true;
-    return {data:bounded(data,8192),execution:validateEditorialExecution({executionId,model,profile:WIRE_PROFILE,promptVersion:WIRE_PROMPT_VERSION,toolVersion:WIRE_TOOL_VERSION,toolSchemaSha256:WIRE_TOOL_SHA256,elapsedMs:Math.floor(clock()-started),toolCalls:messages.length,workspaceRevision:current.revision,workspaceSha256:current.sha256})};
+    return {data:bounded(data,8192),execution:validateEditorialExecution({executionId,model,profile:WIRE_PROFILE,promptVersion:WIRE_PROMPT_VERSION,toolVersion:WIRE_TOOL_VERSION,toolSchemaSha256:WIRE_TOOL_SHA256,elapsedMs:Math.floor(clock()-started),toolCalls:messages.length,workspaceRevision:current.revision,workspaceSha256:current.sha256},expected)};
   }
   return {call,finish,context:()=>bounded(context,262_144),messages:()=>bounded(messages,262_144),remainingMs:()=>Math.max(0,90_000-(clock()-started))};
 }
@@ -87,8 +89,8 @@ export function createHiringWireEditorial({client}={}) {
     let result;
     try{result=await client.call({workload:WIRE_PROFILE,system:WIRE_INSTRUCTIONS,input:{snapshot:session.context().snapshot},schema:WIRE_SELECTION_SCHEMA,tools,signal});}
     catch(error){if(error?.name==='ModelError')throw wireError(modelCode(error.code));throw error;}
-    if(result?.model!==client.modelFor(WIRE_PROFILE))throw wireError('invalid_output');
-    return session.finish(result.data,{model:result.model});
+    // The adapter already rejects a reply from another model; the receipt check guards it.
+    return session.finish(result.data,{model:result.model,expected:client.modelFor(WIRE_PROFILE)});
   }
-  return {available,generateHiringWire};
+  return {available,generateHiringWire,model:()=>client?.modelFor?.(WIRE_PROFILE)};
 }

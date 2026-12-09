@@ -24,5 +24,5 @@ export async function fakeWireEditorial(db,decide,{available=true}={}) {
     return decide({snapshot:task.snapshot,facts:facts.result,previousEditions:prior.result},attempts);
   };
   const editorial=createHiringWireEditorial({client:available?createFakeModelClient({ledger,answers:{hiring_wire:answer}}):null});
-  return {available:editorial.available,generateHiringWire:(...args)=>{attempts++;return editorial.generateHiringWire(...args);},attempts:()=>attempts};
+  return {available:editorial.available,model:editorial.model,generateHiringWire:(...args)=>{attempts++;return editorial.generateHiringWire(...args);},attempts:()=>attempts};
 }

@@ -29,7 +29,10 @@ The service contracts are `server/intent.test.mjs`, `server/hiring-wire*.test.mj
 
 `createModelClient({ledger,apiKey,models})` returns `{available(workload),call(request),modelFor(workload)}`. A call
 names its workload, a system prompt, the input, the output JSON schema and, for Wire, the tools it may run. It
-returns `{data,usage,costNanodollars,model,durationMs,turns}`. Callers cannot choose a model, endpoint or price.
+returns `{data,usage,costNanodollars,model,durationMs,turns}`, where `model` is the one the reply names. A reply naming
+another model than the request is settled at its reported usage and fails as `invalid_output`. A failed call that
+was billed carries `{model,usage,costNanodollars}` on the error as `spent`, so execution records keep the cost.
+Callers cannot choose a model, endpoint or price.
 
 | Workload | Model | Output tokens | Deadline | Requests | Prompt cache |
 | --- | --- | --- | --- | --- | --- |
@@ -62,7 +65,8 @@ comparing the provider console with the ledger:
 ## Spend limits
 
 The ledger (`server/spend-ledger.mjs`) is shared with the AI filter. The provider is `anthropic`. Limits come from
-these variables, in nanodollars; the runner and the API read the same ones.
+these variables, in nanodollars; the runner and the API read the same ones. Each unset variable takes the
+default below.
 
 | Variable `JUSTUP_ANTHROPIC_…` | Default | Counts |
 | --- | --- | --- |
@@ -85,14 +89,16 @@ a search is submitted, using a typical search reservation, and refuses early:
 | A visitor's daily limit | `task_limit` (429) | The task limit has been reached. |
 | Halted provider | `dependency_unavailable` (503) | This feature is temporarily unavailable. |
 
-A refusal carries `Retry-After` until the next UTC day, capped at an hour. The browser translates these messages in
+A daily refusal carries `Retry-After` until the next UTC day, capped at an hour; a monthly refusal carries none. The browser translates these messages in
 all five languages.
 
 ## Configure the runner
 
-The runner configuration's `anthropic` key selects the client. Absent, search and Wire are unavailable.
-`{client:'fake'}` uses `server/model-fake.mjs` and reads no key. `{client:'live'}` reads `ANTHROPIC_API_KEY` from the
-runner's environment; nothing else reads it. The API process imports the limits, never the key.
+The runner configuration's `anthropic` key is absent, which leaves search and Wire unavailable, or exactly
+`{client:'live'}`, which reads `ANTHROPIC_API_KEY` from the runner's environment; nothing else reads it. The
+configuration cannot select the fake. The local run (`server/local-runtime.mjs`) injects
+`server/model-fake.mjs` through `composeRunnerDependencies({modelClient})` and reads no key. The API process
+imports the limits, never the key.
 
 ## Search interpretation
 
@@ -106,8 +112,9 @@ valid zero result remains valid.
 
 The prompt version is a hash of the instructions and the schema. An identical model input (query, prior search,
 capabilities and repair) with the same model and prompt version is answered from a ten-minute cache and compiled
-again against the current catalogue. A cached answer costs nothing and counts against no limit. Cache rows are
-deleted with the account that first asked.
+again against the current catalogue. A cached answer costs nothing and counts against no limit. Each row belongs to the owner who first asked; a
+visitor's rows move to the account at sign-in, and they are deleted with that owner. The runner's cleanup cycle
+removes expired rows every minute.
 
 The full catalogue compiler remains authoritative even when the prompt carries a partial relevance projection. A
 known company with no eligible jobs is still a known identity. An unsatisfied positive company requirement can offer
@@ -116,8 +123,8 @@ a bounded company-request prefill, which requires the user's form action and nev
 ## Hiring Wire
 
 The editorial offers the model five in-process tools over fixed aggregate facts and a declarative selection recipe;
-see [Hiring Wire](hiring-wire.md). The model ID the adapter reports is checked against the configured one and stored
-with the edition. A provider failure or spend refusal leaves the edition unpublished as `dependency_unavailable`.
+see [Hiring Wire](hiring-wire.md). The adapter rejects a reply from a model other than the one it requested; the edition's receipt must name the
+configured Wire model and is stored with the edition. A provider failure or spend refusal leaves the edition unpublished as `dependency_unavailable`.
 
 ## Resolve a company
 
@@ -183,8 +190,7 @@ An empty-catalogue proof or a matching arbitrary global hash cannot approve the 
 
 ## Evaluate
 
-`server/evals/model-eval.mjs` validates the fixed cases and scores search interpretation through the product model
-client and spend ledger. `intent-cases-v1.json` holds 20 synthetic search requests and two repeat observations; its
+`server/evals/model-eval.mjs` validates the fixed cases. `intent-cases-v1.json` holds 20 synthetic search requests and two repeat observations; its
 two description cases expect an AI condition, never a filter. `company-cases-v1.json` holds 18 public
 company-identity requests. Name-only company cases must return the expected official domain or its bare-host or `www`
 variant, with verified evidence.

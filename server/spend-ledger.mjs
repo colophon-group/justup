@@ -53,9 +53,14 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     CREATE INDEX IF NOT EXISTS justup_model_spend_owner ON justup_model_spend(scope_key) WHERE scope<>'app';
     CREATE TABLE IF NOT EXISTS justup_model_spend_reservations (
     id TEXT PRIMARY KEY, provider TEXT NOT NULL, day INTEGER NOT NULL, workload TEXT NOT NULL,
-    scope TEXT, scope_key TEXT, amount_nano INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
+    scope TEXT, scope_key TEXT, amount_nano INTEGER NOT NULL, created_at INTEGER NOT NULL,
+    pooled INTEGER NOT NULL DEFAULT 0 CHECK(pooled IN (0,1))) STRICT;
     CREATE TABLE IF NOT EXISTS justup_model_spend_halts (
     provider TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;`);
+  // Reservations made before the visitor pool existed charged no pool.
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('justup_model_spend_reservations') WHERE name='pooled'").get()) {
+    db.exec('ALTER TABLE justup_model_spend_reservations ADD COLUMN pooled INTEGER NOT NULL DEFAULT 0 CHECK(pooled IN (0,1))');
+  }
   // No upper bound: if the clock steps back, rows dated after "today" still count.
   const spent = (provider, scope, key, fromDay) => db.prepare(`SELECT coalesce(sum(settled_nano+reserved_nano),0) AS n
     FROM justup_model_spend WHERE provider=? AND scope=? AND scope_key=? AND day>=?`).get(provider, scope, key, fromDay).n;
@@ -121,10 +126,12 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
       const at = now(), today = utcDay(at);
       add(provider, today, 'app', '', workload, 1, amountNanodollars, 0);
       if (subject) add(provider, today, subject.scope, subject.id, workload, 1, amountNanodollars, 0);
-      if (subject?.scope === 'visitor' && value.visitorPoolDailyNanodollars !== undefined) add(provider, today, 'visitor_pool', '', workload, 1, amountNanodollars, 0);
+      // The reservation records whether it charged the pool, so settlement undoes exactly that.
+      const pooled = subject?.scope === 'visitor' && value.visitorPoolDailyNanodollars !== undefined;
+      if (pooled) add(provider, today, 'visitor_pool', '', workload, 1, amountNanodollars, 0);
       const id = randomUUID();
-      db.prepare('INSERT INTO justup_model_spend_reservations VALUES(?,?,?,?,?,?,?,?)')
-        .run(id, provider, today, workload, subject?.scope ?? null, subject?.id ?? null, amountNanodollars, at);
+      db.prepare('INSERT INTO justup_model_spend_reservations(id,provider,day,workload,scope,scope_key,amount_nano,created_at,pooled) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(id, provider, today, workload, subject?.scope ?? null, subject?.id ?? null, amountNanodollars, at, pooled ? 1 : 0);
       return { id, amountNanodollars };
     });
   }
@@ -138,7 +145,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
       const settled = actualNanodollars ?? r.amount_nano, overrun = settled > r.amount_nano;
       update(r.provider, r.day, 'app', '', r.workload, -r.amount_nano, settled);
       if (r.scope && r.scope_key !== null) update(r.provider, r.day, r.scope, r.scope_key, r.workload, -r.amount_nano, settled);
-      if (r.scope === 'visitor') update(r.provider, r.day, 'visitor_pool', '', r.workload, -r.amount_nano, settled);
+      if (r.pooled === 1) update(r.provider, r.day, 'visitor_pool', '', r.workload, -r.amount_nano, settled);
       db.prepare('DELETE FROM justup_model_spend_reservations WHERE id=?').run(id);
       if (overrun) db.prepare('INSERT OR IGNORE INTO justup_model_spend_halts VALUES(?,?,?)').run(r.provider, 'usage_overrun', now());
       return { overrun };
@@ -152,7 +159,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
   // Runs inside the caller's deletion transaction. App rows have no identity and stay.
   function deleteOwner(ownerId) {
     db.prepare(`DELETE FROM justup_model_spend WHERE scope IN ('visitor','account') AND scope_key=?`).run(ownerId);
-    // The scope stays, so a settling visitor reservation still updates the anonymous pool row.
+    // The pooled flag stays, so a settling visitor reservation still updates the anonymous pool row.
     db.prepare('UPDATE justup_model_spend_reservations SET scope_key=NULL WHERE scope_key=?').run(ownerId);
   }
   function cleanup() {

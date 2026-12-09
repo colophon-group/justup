@@ -252,3 +252,27 @@ test('the visitor pool caps all visitors together and survives visitor deletion'
   assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope_key='v1'").get().n, 0);
   assert.throws(() => createSpendLedger({ db: s.db, limits: { typesafe: { ...limits, visitorPoolDailyNanodollars: 0.01 * USD } } }), TypeError, 'a pool below one visitor is refused');
 });
+
+test('settlement undoes only the pool charge its reservation made, whatever the current limits', (t) => {
+  const s = setup(t);
+  const pool = () => ({ ...(s.db.prepare("SELECT coalesce(sum(reserved_nano),0) AS reserved, coalesce(sum(settled_nano),0) AS settled, count(*) AS n FROM justup_model_spend WHERE scope='visitor_pool'").get()) });
+  const visitor = { scope: 'visitor', id: 'v1' };
+  // Reserved before a pool was configured: no pool row exists, and settling under a pool adds none.
+  const unpooled = s.reserve(0.02 * USD, visitor);
+  const pooledLedger = createSpendLedger({ db: s.db, limits: { typesafe: { ...limits, visitorPoolDailyNanodollars: 0.1 * USD } }, now: () => Date.parse('2026-03-10T12:00:00Z') });
+  pooledLedger.settle(unpooled.id, 0.01 * USD);
+  assert.deepEqual(pool(), { reserved: 0, settled: 0, n: 0 });
+  // Reserved under the pool: settling without a pool still releases the pool's reservation.
+  const pooled = pooledLedger.reserve({ provider: 'typesafe', workload: 'ai_filter', subject: visitor, amountNanodollars: 0.02 * USD });
+  assert.deepEqual(pool(), { reserved: 0.02 * USD, settled: 0, n: 1 });
+  s.ledger.settle(pooled.id, 0.015 * USD);
+  assert.deepEqual(pool(), { reserved: 0, settled: 0.015 * USD, n: 1 });
+});
+
+test('a reservation table from before the pool gains the pooled column', (t) => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  db.exec('CREATE TABLE justup_model_spend_reservations (id TEXT PRIMARY KEY, provider TEXT NOT NULL, day INTEGER NOT NULL, workload TEXT NOT NULL, scope TEXT, scope_key TEXT, amount_nano INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT');
+  db.exec("INSERT INTO justup_model_spend_reservations VALUES('old','typesafe',1,'ai_filter','visitor','v1',5,1)");
+  createSpendLedger({ db });
+  assert.equal(db.prepare("SELECT pooled FROM justup_model_spend_reservations WHERE id='old'").get().pooled, 0);
+});
