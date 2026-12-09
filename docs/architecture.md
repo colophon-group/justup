@@ -93,8 +93,9 @@ publication and HTTP API.
 
 1. The browser submits the text. The API checks ownership and policy admission, records the search and a
    task, and returns `202` with the task.
-2. The runner leases the task and sends the text, the prior configuration and the filter capabilities to the
-   broker. The compiler validates the model output and allows one bounded repair.
+2. The runner leases the task and sends the text, the prior configuration and the filter capabilities to
+   Claude through `server/anthropic.mjs` ([models](models.md)). The compiler validates the model output and
+   allows one bounded repair.
 3. The accepted configuration becomes a new search revision. Primary filters run over eligible postings;
    an optional residual condition is evaluated by JEV after them ([matching](matching.md)).
 4. The browser reads result pages by revision and cursor, and receives later arrivals over SSE
