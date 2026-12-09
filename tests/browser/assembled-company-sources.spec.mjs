@@ -27,7 +27,7 @@ async function verifyPublishedWire(expected, read, clock = Date.now) {
 }
 
 const englishNumbers = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
-const englishPeriod = new Intl.DateTimeFormat('en', {
+const englishPeriod = new Intl.DateTimeFormat('en-GB', {
   month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC',
 });
 
