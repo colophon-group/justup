@@ -9,9 +9,11 @@ import {createConfiguredApplication} from './main.mjs';
 import {createIntentService} from './intent.mjs';
 import {createCompanyProgress} from './company-progress.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
+import {createFakeModelClient,fakeInterpretation} from './model-fake.mjs';
+import {readModelLimits} from './anthropic.mjs';
+import {createSpendLedger} from './spend-ledger.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),DAY=86_400_000,ORIGIN='http://127.0.0.1:18787';
-const FILTERS=['companyInclude','companyExclude','titleAny','bodyAll','bodyNone','locations','workplaces','employmentTypes','postingLanguages','seniority'];
 async function fixture(t){
   const dir=mkdtempSync(join(tmpdir(),'justup-backend-integration-')),statusPath=join(dir,'runner-status.json'),sourceCommit='a'.repeat(40),buildIdentity='synthetic-build';
   writeFileSync(statusPath,JSON.stringify({schemaVersion:1,identity:'fixture-queue',sourceCommit,buildIdentity,ready:true,updatedAt:new Date(AT).toISOString(),capabilities:{search:true,companyRequests:true,aiMatching:false}}),{mode:0o640});
@@ -24,8 +26,7 @@ async function fixture(t){
   const records=app.services.find(service=>typeof service.onModelMetric==='function'),reading=app.services.find(service=>typeof service.preferences==='function'),identity=app.services.find(service=>service.identity)?.identity;
   let modelCalls=0;
   const worker=createIntentService({db,feed:app.feed,tasks:app.tasks,now:()=>AT,ownerAuthority:identity.principal,visitorIdentity:identity,readingPreferences:reading,records,
-    model:{interpretIntent:async()=>{modelCalls++;records.onModelMetric({kind:'search_intent',model:'gpt-6-luna',usage:{inputTokens:10,outputTokens:3}});
-      return {title:'Engineering',configuration:{schemaVersion:1,filters:{...Object.fromEntries(FILTERS.map(key=>[key,null])),titleAny:['engineer']},residualAi:null},requirements:[{id:'role',text:'Engineer',handling:'primary',reason:'Title evidence.',bindings:[{field:'titleAny',values:['engineer']}],companyReference:null}]};}}});
+    client:createFakeModelClient({ledger:createSpendLedger({db,limits:{anthropic:readModelLimits({})}}),answers:{search_intent:()=>{modelCalls++;return fakeInterpretation();}}})});
   function client(){const jar=new Map();let csrf;
     return {snapshot:()=>({jar:[...jar],csrf}),restore:snapshot=>{jar.clear();for(const [key,value]of snapshot.jar)jar.set(key,value);csrf=snapshot.csrf;},
       async call(path,method='GET',body,headers={}){

@@ -1,11 +1,11 @@
 ---
-summary: Generate truthful weekly Hiring Wire editions from immutable comparable-source history using bounded Sol tools.
+summary: Generate truthful weekly Hiring Wire editions from immutable comparable-source history using bounded model tools.
 read_when: Integrating the weekly source, editorial execution, public API or scheduler.
 ---
 
 # Hiring Wire
 
-Hiring Wire is a first-release feature. `server/hiring-wire.mjs` provides the complete consumer and publication transaction. It never manufactures an edition when source history or the separately qualified Sol runtime is unavailable. This module ships no published fixture. Preview is a deployment state, and the invited preview still needs a real, verified source and subscription execution path.
+Hiring Wire is a first-release feature. `server/hiring-wire.mjs` provides the complete consumer and publication transaction. It never manufactures an edition when source history or the model client is unavailable. This module ships no published fixture. A deployment still needs a real, verified source.
 
 ## Choose the right guide
 
@@ -13,12 +13,12 @@ Hiring Wire is a first-release feature. `server/hiring-wire.mjs` provides the co
 | --- | --- |
 | Validate source history, compute facts or publish a public edition | This guide and [source coverage](source-coverage.md) |
 | Configure the existing API, queue and weekly schedule | [Hiring Wire integration](hiring-wire-integration.md) |
-| Qualify the private Sol subscription transport and cleanup | [Hiring Wire runtime](hiring-wire-runtime.md) |
+| Choose the model, its price and spend limits | [Model tasks](models.md) |
 | Prove a complete deployed edition and failure paths | [Release verification](development-process.md#6-verify-a-release-before-it-goes-live) |
 
 `periodEnd` is Monday at 00:00 UTC. The current half-open week is `[periodEnd - 7 days, periodEnd)`; the preceding week is `[periodEnd - 14 days, periodEnd - 7 days)`. A task can publish within 48 hours after its period ends. The trusted configuration can set `publicationLagMs` between one and seven days and `retainedEditions` between eight and 52; defaults are 48 hours and 52 editions. A retry cannot silently switch snapshots, facts or previous editions. A newer published edition prevents an older pending period from publishing out of order.
 
-The integration uses the fixed 48-hour window and 52-edition defaults. [Hiring Wire integration](hiring-wire-integration.md) owns queue-only configuration, priority, restart and the durable cleanup-halt recovery contract. An expired running lease or unproven native cleanup stops Wire claims and marks runner readiness unavailable until reviewed recovery; ordinary stored-feed and account access remain independent. Wire is disabled by default; enabling it does not qualify the native runtime or establish authoritative historical coverage.
+The integration uses the fixed 48-hour window and 52-edition defaults. [Hiring Wire integration](hiring-wire-integration.md) owns queue-only configuration, priority and restart. Ordinary stored-feed and account access stay independent of Wire. Wire is disabled by default; enabling it does not establish authoritative historical coverage.
 
 ## Authoritative source contract
 
@@ -55,9 +55,9 @@ The consumer accepts at most 500 companies, 2,000 scopes, 128 coverage intervals
 
 The existing imported jobs snapshot is insufficient for this interface. `server/store.mjs` imports recent active listings, while Jobseek's `apps/crawler/src/exporter.py` projects `first_seen_at`, `last_seen_at` and current activity without a fourteen-day scope-coverage ledger. `apps/crawler/src/queries/monitor.py` updates latest success/failure state. Those current-state fields cannot prove uninterrupted history or recover closed first observations omitted from the public snapshot. A producer with durable interval evidence is a required integration gate; no backfill may infer that evidence from listing presence or absence.
 
-## Sol and its maintained tools
+## The model and its maintained tools
 
-`server/hiring-wire-editorial.mjs` exports the versioned `WIRE_TOOLS` JSON schemas, `WIRE_SELECTION_SCHEMA`, `WIRE_PROFILE_DESCRIPTOR`, and `createHiringWireToolSession(input,{executionId,signal})`. A separately qualified subscription CLI runtime can call the pure tool session through ephemeral stdio or its existing broker. The session takes only `{snapshot:{id,sha256,asOf,factsVersion},facts,previousEditions,workspace}`. The `workspace` callbacks stay in the trusted worker; the model receives no database handle or filesystem path.
+`server/hiring-wire-editorial.mjs` exports the versioned `WIRE_TOOLS` JSON schemas, `WIRE_SELECTION_SCHEMA`, `WIRE_INSTRUCTIONS`, `WIRE_LIMITS`, and `createHiringWireToolSession(input,{executionId,signal})`. The tools run in the runner process; the model reaches them only through the Messages API tool loop. The session takes only `{snapshot:{id,sha256,asOf,factsVersion},facts,previousEditions,workspace}`. The `workspace` callbacks stay in the trusted worker; the model receives no database handle or filesystem path.
 
 | Tool | Exact arguments | Effect |
 | --- | --- | --- |
@@ -67,15 +67,19 @@ The existing imported jobs snapshot is insufficient for this interface. `server/
 | `replace_selection_script` | `{expectedRevision,script}` | Compare-and-set a bounded declarative recipe. |
 | `preview_selection` | `{}` | Execute the current recipe on fixed facts and previous selections. |
 
-The recipe is `{version:1,minCurrent:0..100000,maxItems:1..6,sort:"largest_change"|"most_activity",excludeRecent:boolean}`. It materially changes the selected candidates, ordering, maximum size and avoidance of companies featured in the prior two editions. This is the durable script/tool workspace Sol can maintain. It cannot run arbitrary code, read files, launch a process, install tools or change source evidence. At most four replacements and twelve total calls are allowed during a 90-second session. Each tool result is at most 64 KiB; the combined aggregate context and tool transcript is at most 256 KiB. Abort, timeout, unknown arguments, unknown tools and excessive output stop the session.
+The recipe is `{version:1,minCurrent:0..100000,maxItems:1..6,sort:"largest_change"|"most_activity",excludeRecent:boolean}`. It materially changes the selected candidates, ordering, maximum size and avoidance of companies featured in the prior two editions. This is the durable script/tool workspace the model can maintain. It cannot run arbitrary code, read files, launch a process, install tools or change source evidence. At most four replacements and twelve total calls are allowed during a 90-second session. Each tool result is at most 64 KiB; the combined aggregate context and tool transcript is at most 256 KiB. Abort, timeout, unknown arguments, unknown tools and excessive output stop the session.
 
-The final output is exactly `{snapshotId,items:[{factId,angle}]}` with one to six distinct companies. The angle is the truthful `increase`, `decrease`, `steady` or `new_activity` for that fact, or `counts` to choose a before/after headline. Sol selects companies and supported headline templates. Application code renders all prose, numbers and links from validated facts; a free-form headline or a model-supplied count/link rejects the output.
+The final output is exactly `{snapshotId,items:[{factId,angle}]}` with one to six distinct companies. The angle is the truthful `increase`, `decrease`, `steady` or `new_activity` for that fact, or `counts` to choose a before/after headline. The model selects companies and supported headline templates. Application code renders all prose, numbers and links from validated facts; a free-form headline or a model-supplied count/link rejects the output.
 
-The tool session's `finish(data)` produces `{data,execution}`. The execution receipt contains exactly `executionId`, `model`, `profile`, `promptVersion`, `toolVersion`, `toolSchemaSha256`, `elapsedMs`, `toolCalls`, `workspaceRevision` and `workspaceSha256`. The fixed model/profile are `gpt-6.1-sol` / `hiring_wire`. The receipt is generated by the trusted dispatcher and is not model output. It records execution; it does not replace runtime qualification.
+The tool session's `finish(data)` produces `{data,execution}`. The execution receipt contains exactly `executionId`, `model`, `profile`, `promptVersion`, `toolVersion`, `toolSchemaSha256`, `elapsedMs`, `toolCalls`, `workspaceRevision` and `workspaceSha256`. The model is the ID the adapter reports, which must equal the configured Wire model; the profile is `hiring_wire`. The receipt is generated by the trusted dispatcher and is not model output.
 
-`createHiringWireEditorial({transport})` is the bounded step-transport adapter. A transport implements `qualified(WIRE_PROFILE_DESCRIPTOR)`, `executionId()` and async `step(request,{signal})`. Its response is exactly `{type:"tools",calls:[{id,name,arguments}]}` or `{type:"final",data}`. Requests contain the descriptor, execution identity, safe context, allowed tools, prior tool results and editorial instructions. One execution identity spans the entire session. The adapter always calls an optional `cancel(executionId)` cleanup hook when it finishes or fails, including while a native tool request is paused. The real transport must close that process and enforce its own global deadline. The adapter also aborts an unresponsive step at the remaining session deadline.
-
-The real runtime must prove the pinned subscription CLI version, supported Sol model, complete allowed tool catalogue, immutable build/host identity, environment allowlist, dedicated process/resource boundary, denied private paths, trace retention and abort behavior before `qualified` returns true. Existing Luna intent/company qualification cannot authorize Sol or its tools. No Anthropic/API key path, generic shell, home directory, authentication material, Docker, account database or production source access is part of this profile. Native/provider execution is intentionally absent from tests and is not activated by these modules.
+`createHiringWireEditorial({client})` runs one session through the model client's `hiring_wire` workload. The model
+first receives only the snapshot identity; it reads facts, prior editions and the recipe through the tools. The
+client sends at most thirteen requests within the 90-second deadline, caches the system prompt and the transcript
+prefix between turns, and reserves each request in the spend ledger. A provider failure, spend refusal or halt is
+`dependency_unavailable`, which the schedule retries with bounded backoff; a timeout is `task_timeout`; any
+unsupported tool call or final claim is `invalid_output`. An aborted request settles before the runner releases
+the shared slot. Tests run the editorial through the real client over `server/model-fake.mjs`.
 
 ## Public reads, persistence and retention
 
@@ -89,4 +93,4 @@ Rollback stops new enqueueing/dispatch while retaining already published reads. 
 
 ## Verification
 
-Run `node --test server/hiring-wire*.test.mjs`, then the existing recursive server suite. The Wire owner maintains deterministic fact, protocol, SQLite/runner, publication and CLI contracts in the server CI lane; the focused budget is under two seconds, without network or provider calls. `server/hiring-wire-evals-v1.json` versions reviewed and held-out cases with exact factual acceptance 100%, unsafe acceptance 0%, deterministic evaluation under one second and zero provider calls. This evaluates factual/claim constraints; real Sol selection quality, latency and subscription availability remain part of the separately qualified runtime/preview proof.
+Run `node --test server/hiring-wire*.test.mjs`, then the existing recursive server suite. The Wire owner maintains deterministic fact, protocol, SQLite/runner, publication and CLI contracts in the server CI lane; the focused budget is under two seconds, without network or provider calls. `server/hiring-wire-evals-v1.json` versions reviewed and held-out cases with exact factual acceptance 100%, unsafe acceptance 0%, deterministic evaluation under one second and zero provider calls. This evaluates factual/claim constraints; model selection quality and latency are measured by a live evaluation.

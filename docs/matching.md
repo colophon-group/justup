@@ -40,7 +40,8 @@ the last version it saw, so a missed heartbeat replaces no scan. The worker role
 ignores this callback and requires its actual provider to be configured. Independently, `runTask` always refuses
 provider execution in the API role, even if a provider was accidentally injected;
 it pauses unresolved work with `dependency_unavailable` and makes no request.
-The API passes a ledger with no limits, used only to delete owner spend rows. No
+The API passes a ledger without JEV limits; it deletes owner spend rows and checks the Claude limits
+read-only when a search is submitted ([model tasks](models.md)). No
 fake successful provider is substituted for the heartbeat.
 
 The page interface is:

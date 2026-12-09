@@ -236,7 +236,7 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   const signedUp=await application.auth.register({username:'durable',password:'only-a-fixture-password'});
   const task=application.tasks.enqueue({ownerId:signedUp.account.id,kind:'search_intent',requestKey:'durable-task',payload:{query:'A synthetic query'}});
   application.store.db.prepare('VACUUM INTO ?').run(restored);await application.close();
-  assert.deepEqual(await prepareRestoredDatabase({dbPath:restored}),{schemaVersion:2,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe']});
+  assert.deepEqual(await prepareRestoredDatabase({dbPath:restored}),{schemaVersion:2,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe','anthropic']});
   clock+=365*86400000;
   const reopened=await createApplication({config:{dbPath:restored,allowedOrigin:'https://preview.example',requiresInvitation:false,accountTtlMs:1000},now:()=>clock});t.after(()=>reopened.close());
   assert.equal(reopened.auth.session(signedUp.token),null);

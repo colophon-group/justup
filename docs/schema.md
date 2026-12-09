@@ -24,8 +24,9 @@ revokes every restored session. It refuses the live database path and never acti
 database.
 
 Recovery preserves `job_source_identities` and the spend ledger as of the backup. A backup understates spend
-made after it, so preparation also records a `restored_database` halt for every paid provider. The AI filter
-stays off until an operator has compared the provider's console with the ledger and cleared the halt
-([matching](matching.md#provider-client-and-spend-ledger)). The command's output lists the halted providers
+made after it, so preparation also records a `restored_database` halt for every paid provider (`typesafe`,
+`anthropic`). The AI filter, search and Hiring Wire stay off until an operator has compared each provider's
+console with the ledger and cleared its halt ([matching](matching.md#provider-client-and-spend-ledger),
+[model tasks](models.md#the-claude-adapter)). The command's output lists the halted providers
 as `spendHalted`. The live private deletion generation is also independent of snapshots and must never be replaced
 by a backed-up value.

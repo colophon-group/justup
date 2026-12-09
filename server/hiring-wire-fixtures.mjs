@@ -9,3 +9,20 @@ export function wireFixture() {
     postings:[{id:'restricted-old-1',scopeId:'internal-board',firstObserved:'2026-10-20T00:00:00.000Z'},{id:'restricted-old-2',scopeId:'internal-board',firstObserved:'2026-10-25T00:00:00.000Z'},
       {id:'restricted-new-1',scopeId:'internal-board',firstObserved:'2026-10-26T00:00:00.000Z'},{id:'restricted-new-2',scopeId:'internal-board',firstObserved:'2026-10-28T00:00:00.000Z'},{id:'restricted-new-3',scopeId:'internal-board',firstObserved:'2026-11-01T00:00:00.000Z'}]};
 }
+
+// A Wire editorial on the real model client over the fake Messages API. decide
+// receives {snapshot, facts, previousEditions} as read through the tools and the
+// 1-based editorial attempt, and returns the selection or throws providerError(...).
+export async function fakeWireEditorial(db,decide,{available=true}={}) {
+  const [{ createHiringWireEditorial },{ createFakeModelClient,toolUse },{ readModelLimits },{ createSpendLedger }]=await Promise.all([
+    import('./hiring-wire-editorial.mjs'),import('./model-fake.mjs'),import('./anthropic.mjs'),import('./spend-ledger.mjs')]);
+  let attempts=0;
+  const ledger=createSpendLedger({db,limits:{anthropic:readModelLimits({})}});
+  const answer=(task,results)=>{
+    const facts=results.find(r=>r.name==='read_facts'),prior=results.find(r=>r.name==='read_prior_editions');
+    if(!facts||!prior)return toolUse([{name:'read_facts',input:{}},{name:'read_prior_editions',input:{}}]);
+    return decide({snapshot:task.snapshot,facts:facts.result,previousEditions:prior.result},attempts);
+  };
+  const editorial=createHiringWireEditorial({client:available?createFakeModelClient({ledger,answers:{hiring_wire:answer}}):null});
+  return {available:editorial.available,generateHiringWire:(...args)=>{attempts++;return editorial.generateHiringWire(...args);},attempts:()=>attempts};
+}

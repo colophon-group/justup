@@ -1,25 +1,199 @@
-// Fixed-registry Unix-socket broker for a dedicated model UID. Read before
-// provisioning its socket/auth: it must have no API, SQLite, JEV or admin access.
+// Company identity resolution through the pinned Codex CLI: the runner's client,
+// the fixed-registry Unix-socket broker for a dedicated model UID, the Codex
+// process boundary and the trusted evidence fetcher. Read before provisioning its
+// socket/auth: it must have no API, SQLite, JEV or admin access. Search and
+// Hiring Wire run on the Claude adapter (anthropic.mjs) instead.
 import { createServer,createConnection,BlockList,isIP } from 'node:net';
 import { request as httpsRequest } from 'node:https';
 import { Resolver } from 'node:dns/promises';
 import { createHash,randomUUID } from 'node:crypto';
-import { mkdtempSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmSync,lstatSync,readdirSync,realpathSync,chmodSync } from 'node:fs';
-import { isAbsolute,join,resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
+import { closeSync,constants,fstatSync,openSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmSync,lstatSync,readdirSync,realpathSync,chmodSync,statSync } from 'node:fs';
+import { isAbsolute,join,resolve,dirname } from 'node:path';
+import { fileURLToPath,pathToFileURL } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
-import { CODEX_VERSION,codexArguments,codexEnvironment,executeCodex,validateModelData,modelCatalogueReady,MODEL_PROFILES } from './model-runner.mjs';
+import { performance } from 'node:perf_hooks';
+import { validateModelData } from './model-output.mjs';
 import { COMPANY_EVIDENCE_MAX_BYTES, sameOfficialHost, validateCompanyUrl } from './companies.mjs';
-import { createHiringWireCodexSession } from './hiring-wire-codex.mjs';
-import { handleHiringWireCodexConnection,validWireConfiguration,validateWireOpen } from './hiring-wire-codex-broker.mjs';
-import { wireCatalogueReady,wireProfileReady,WIRE_NODE_VERSION } from './hiring-wire-codex-policy.mjs';
 
-const schemas={intent:new URL('./model-schemas/intent.schema.json',import.meta.url),company:new URL('./model-schemas/company.schema.json',import.meta.url)};
-// This schema is private orchestration state, never a socket registry entry.
-const discoverySchema=new URL('./model-schemas/company-discovery.schema.json',import.meta.url);
 const SAFE=new Set(['dependency_unavailable','provider_unavailable','invalid_input','invalid_output','task_timeout','output_limit','tool_limit','tool_not_allowed','token_limit','task_limit']);
 const problem=(code)=>Object.assign(new Error('Model research is unavailable.'),{code:SAFE.has(code)?code:'provider_unavailable'});
 const plain=(v)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
+
+export const CODEX_VERSION='0.159.2';
+export const LUNA_MODEL='gpt-6-luna';
+// SHA256 of canonical JSON []: the catalogue of a run with no tools.
+const EMPTY_TOOL_CATALOG_SHA256='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+export const CODEX_SOURCE_COMMIT='ff6aec96948b70d94983af2641a6b67c94faeff5';
+// Public Codex 0.159.2 / ff6aec96948b70d94983af2641a6b67c94faeff5
+// models-manager/models.json: preserve the complete shipped Luna record except
+// seven tool selectors. This is client policy, never account availability proof.
+export const MODEL_CATALOGUE_SHA256='0829441e0714986d05563eb5885fa7f22324eff3bf2446cc6be857a227c96402';
+const cataloguePath=fileURLToPath(new URL('./model-catalogue.json',import.meta.url));
+// Policy hashes identify supported configuration, never an observed wire capture.
+// The same restricted model metadata supports both profiles: native web.run is
+// selected by web_search; supports_search_tool controls deferred tool discovery.
+const profile=(kind,webSearch,maximumNativeToolCalls)=>{
+  const policy=Object.freeze({version:1,kind,cliVersion:CODEX_VERSION,sourceCommit:CODEX_SOURCE_COMMIT,model:LUNA_MODEL,modelCatalogueSha256:MODEL_CATALOGUE_SHA256,webSearch,webContextSize:'low',nativeToolNames:Object.freeze(webSearch==='disabled'?[]:['web.run']),maximumNativeToolCalls});
+  return Object.freeze({...policy,toolPolicySha256:createHash('sha256').update(JSON.stringify(policy)).digest('hex')});
+};
+export const MODEL_PROFILES=Object.freeze({company_resolution:profile('company_resolution','live',2)});
+export function modelProfile(kind){if(!Object.hasOwn(MODEL_PROFILES,kind))throw problem('invalid_input');return MODEL_PROFILES[kind];}
+
+
+function checkedCatalogue({immutable=false}={}) {
+  let fd;
+  try {
+    if(realpathSync(cataloguePath)!==cataloguePath)throw problem('dependency_unavailable');
+    fd=openSync(cataloguePath,constants.O_RDONLY|constants.O_NOFOLLOW);
+    const before=fstatSync(fd);
+    if(!before.isFile()||before.nlink!==1||before.size<1||before.size>131_072)throw problem('dependency_unavailable');
+    if(immutable){
+      if(before.uid!==0||(before.mode&0o222)!==0)throw problem('dependency_unavailable');
+      for(let parent=dirname(cataloguePath);;parent=dirname(parent)){
+        const meta=statSync(parent);
+        if(!meta.isDirectory()||meta.uid!==0||(meta.mode&0o022)!==0)throw problem('dependency_unavailable');
+        if(parent===dirname(parent))break;
+      }
+    }
+    const bytes=readFileSync(fd),after=fstatSync(fd);
+    if(['dev','ino','size','mtimeMs','ctimeMs'].some(key=>before[key]!==after[key])||createHash('sha256').update(bytes).digest('hex')!==MODEL_CATALOGUE_SHA256)throw problem('dependency_unavailable');
+    return cataloguePath;
+  }catch{throw problem('dependency_unavailable');}
+  finally{if(fd!==undefined)closeSync(fd);}
+}
+// Called by the dedicated-UID broker before it can accept any work. Worktree
+// diagnostics validate the same pinned bytes but cannot establish this boundary.
+export function modelCatalogueReady(){try{checkedCatalogue({immutable:true});return true;}catch{return false;}}
+
+const DISABLED=['shell_tool','unified_exec','apps','plugins','remote_plugin','memories','multi_agent','multi_agent_v2','agent_message_board','hooks','request_permissions_tool','browser_use','browser_use_external','computer_use','in_app_browser','image_generation','artifact','chronicle','code_mode','code_mode_host','code_mode_only','skill_mcp_dependency_install','tool_suggest','goals','workspace_dependencies','auth_elicitation','deferred_executor','enable_fanout','shell_snapshot','network_proxy','view_image','sleep_tool','skill_search','default_mode_request_user_input','send_message_to_user_async','token_budget','current_time_reminder'];
+export function codexArguments({kind,schemaPath,taskCwd}) {
+  if(kind!=='company_resolution'||!isAbsolute(schemaPath)||!isAbsolute(taskCwd)) throw problem('invalid_input');
+  const catalogue=checkedCatalogue(),policy=modelProfile(kind);
+  return ['--no-daemon','exec','--ignore-user-config','--strict-config','--ephemeral','--json','--sandbox','read-only','--skip-git-repo-check','--cd',taskCwd,'--model',LUNA_MODEL,'--output-schema',schemaPath,
+    ...DISABLED.flatMap(feature=>['--disable',feature]),
+    ...[`model_catalog_json=${JSON.stringify(catalogue)}`,'approval_policy="never"','forced_login_method="chatgpt"','allow_login_shell=false','project_doc_max_bytes=0','skills.config=[]','skills.bundled.enabled=false','skills.include_instructions=false','cloud.skills.enabled=false','orchestrator.mcp.enabled=false','agents.enabled=false','tools.experimental_request_user_input.enabled=false','tools.update_plan.enabled=false','mcp_servers={}','apps._default.enabled=false','memories.generate_memories=false','memories.use_memories=false','history.persistence="none"','analytics.enabled=false','feedback.enabled=false','model_reasoning_effort="low"',`web_search=${JSON.stringify(policy.webSearch)}`,'tools.web_search.context_size="low"'].flatMap(v=>['--config',v]),'-'];
+}
+export function codexEnvironment({codexHome,taskCwd}) {
+  // Never inherit process.env: no admin, DB, SSH, Docker, proxy, cloud or API keys.
+  return {HOME:codexHome,CODEX_HOME:codexHome,TMPDIR:taskCwd,PATH:'/usr/bin:/bin',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NO_COLOR:'1'};
+}
+function profileAttestationMatches(report,config,kind){
+  const expected=Object.hasOwn(MODEL_PROFILES,kind)?MODEL_PROFILES[kind]:null,configured=config.taskProfiles?.[kind],attested=report.taskProfiles?.[kind];
+  if(!expected||!plain(configured)||!plain(attested)||configured.enabled!==true||attested.enabled!==true)return false;
+  for(const entry of [configured,attested])if(entry.toolPolicySha256!==expected.toolPolicySha256||entry.modelCatalogueSha256!==MODEL_CATALOGUE_SHA256)return false;
+  const proof=attested.toolProof;
+  if(!plain(proof)||JSON.stringify(proof.toolNames)!==JSON.stringify(expected.nativeToolNames))return false;
+  if(proof.kind==='supported_static_policy')return proof.actualWireObserved===false&&proof.sourceCommit===CODEX_SOURCE_COMMIT&&!Object.hasOwn(proof,'toolCatalogSha256');
+  if(proof.kind!=='actual_wire'||proof.actualWireObserved!==true||!/^[a-f0-9]{64}$/.test(proof.toolCatalogSha256??''))return false;
+  // Company research must observe its native web tool: an empty catalogue is no proof.
+  return proof.toolCatalogSha256!==EMPTY_TOOL_CATALOG_SHA256;
+}
+export function modelAttestationMatches(report,config={}, {kind='company_resolution'}={}) {
+  return plain(report)&&/^[a-f0-9]{64}$/.test(config.buildIdentity??'')&&/^[a-f0-9]{64}$/.test(config.hostPlanSha256??'')&&profileAttestationMatches(report,config,kind)&&
+    report.cliVersion===CODEX_VERSION&&report.model===LUNA_MODEL&&report.buildIdentity===config.buildIdentity&&report.hostPlanSha256===config.hostPlanSha256&&
+    report.approved===true&&report.executorBoundary==='dedicated_uid_broker'&&report.socketPath===config.socketPath&&report.deniedPathsVerified===true&&report.retentionVerified===true&&
+    (kind!=='company_resolution'||config.companyResearchVerified===true&&report.companyResearchVerified===true);
+}
+export function checkModelIsolation(config={}, {kind='company_resolution'}={}) {
+  if(config.enabled!==true||config.isolationVerified!==true||config.cliVersion!==CODEX_VERSION) return false;
+  try {
+    // The client intentionally cannot inspect the model UID's protected auth.
+    // Root-owned socket and reviewed proof describe the independent boundary.
+    if(!isAbsolute(config.socketPath)||realpathSync(config.socketPath)!==config.socketPath) return false;
+    const socket=statSync(config.socketPath);
+    if(!socket.isSocket()||socket.uid!==0||(socket.mode&0o007)!==0) return false;
+    const parent=statSync(dirname(config.socketPath));if(!parent.isDirectory()||parent.uid!==0||(parent.mode&0o022)!==0)return false;
+    if(!Object.hasOwn(MODEL_PROFILES,kind)||!isAbsolute(config.attestationPath)) return false;
+    if(realpathSync(config.attestationPath)!==config.attestationPath) return false;
+    const reportFile=statSync(config.attestationPath);
+    if(!reportFile.isFile()||reportFile.uid!==0||(reportFile.mode&0o022)!==0||reportFile.size>16_384) return false;
+    const report=JSON.parse(readFileSync(config.attestationPath,'utf8'));
+    return modelAttestationMatches(report,config,{kind});
+  } catch {return false;}
+}
+
+export function executeCodex({executable,args,cwd,env,stdin,signal,timeoutMs=45_000,maxStdoutBytes=262_144,maxStderrBytes=16_384,kind='company_resolution',maxToolCalls,allowWeb,maxOutputTokens=6000}) {
+  const policy=Object.hasOwn(MODEL_PROFILES,kind)?MODEL_PROFILES[kind]:null;
+  maxToolCalls??=policy?.maximumNativeToolCalls;
+  if(!policy||allowWeb!==undefined||!Number.isSafeInteger(maxToolCalls)||maxToolCalls<0||maxToolCalls>policy.maximumNativeToolCalls||Buffer.byteLength(stdin)>24_576||!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120_000||!Number.isInteger(maxOutputTokens)||maxOutputTokens<1||maxOutputTokens>6000) return Promise.reject(problem('invalid_input'));
+  return new Promise((resolve,reject)=>{
+    if(signal?.aborted) {reject(problem('task_timeout'));return;}
+    let child,done=false,budgetTimer,killTimer,stdoutBytes=0,stderrBytes=0,lineBuffer='',message=null,usage=null,turns=0,toolCalls=0;
+    const decoder=new StringDecoder('utf8'),webItems=new Map();
+    const eventCounts={agentMessages:0,reasoningItems:0,webSearches:0,commandExecutions:0,fileChanges:0,mcpCalls:0,otherItems:0};
+    function kill(finished) {if(!child?.pid){finished();return;}try{process.kill(-child.pid,'SIGTERM');}catch{}killTimer=setTimeout(()=>{try{process.kill(-child.pid,'SIGKILL');}catch{}finished();},100);}
+    function stop(code) {if(done)return;done=true;clearTimeout(budgetTimer);signal?.removeEventListener('abort',abort);kill(()=>reject(Object.assign(problem(code),{metrics:{eventCounts:{...eventCounts},stdoutBytes,stderrBytes,usage}})));}
+    const abort=()=>stop('task_timeout');
+    function event(e) {
+      if(!plain(e)||typeof e.type!=='string') return stop('invalid_output');
+      if(e.type==='error'||e.type==='turn.failed') return stop('provider_unavailable');
+      if(e.type==='turn.started'&&++turns>1) return stop('tool_limit');
+      if(e.type==='turn.completed') {
+        // Codex emits zero totals when no usage update was received.
+        if(usage||!plain(e.usage)||!['input_tokens','output_tokens'].every(k=>Number.isSafeInteger(e.usage[k])&&e.usage[k]>0)) return stop('invalid_output');
+        if(['cached_input_tokens','reasoning_output_tokens'].some(k=>e.usage[k]!=null&&(!Number.isSafeInteger(e.usage[k])||e.usage[k]<0)))return stop('invalid_output');
+        usage={inputTokens:e.usage.input_tokens,cachedInputTokens:e.usage.cached_input_tokens??0,outputTokens:e.usage.output_tokens,reasoningOutputTokens:e.usage.reasoning_output_tokens??0};
+        if(usage.outputTokens>maxOutputTokens) return stop('token_limit');
+      }
+      if(e.type.startsWith('item.')) {
+        const item=e.item;
+        if(!plain(item)||typeof item.type!=='string') return stop('invalid_output');
+        if(e.type==='item.started'||e.type==='item.completed'&&item.type==='agent_message')eventCounts[({agent_message:'agentMessages',reasoning:'reasoningItems',web_search:'webSearches',command_execution:'commandExecutions',file_change:'fileChanges',mcp_tool_call:'mcpCalls'})[item.type]??'otherItems']++;
+        // The fixed profile excludes every local/utility tool. Web item limits
+        // react to observed starts; a search HTTP request may be in flight.
+        // These events do not prove the catalogue offered to the model.
+        if(item.type==='web_search'){
+          if(kind!=='company_resolution')return stop('tool_not_allowed');
+          if(typeof item.id!=='string'||!item.id||item.id.length>256)return stop('invalid_output');
+          if(e.type==='item.started'){
+            if(webItems.has(item.id))return stop('invalid_output');
+            if(++toolCalls>maxToolCalls)return stop('tool_limit');
+            webItems.set(item.id,false);
+          }else if(e.type==='item.completed'){
+            if(webItems.get(item.id)!==false)return stop('invalid_output');
+            if(!plain(item.action)||!['search','open_page','find_in_page'].includes(item.action.type))return stop('tool_not_allowed');
+            webItems.set(item.id,true);
+          }else return stop('invalid_output');
+        }else if(!['agent_message','reasoning'].includes(item.type)) return stop('tool_not_allowed');
+        if(item.type==='agent_message'&&e.type==='item.completed') {
+          if(typeof item.text!=='string'||Buffer.byteLength(item.text)>65_536) return stop('output_limit');
+          message=item.text;
+        }
+      }
+    }
+    try{child=spawn(executable,args,{cwd,env,shell:false,detached:true,stdio:['pipe','pipe','pipe']});}catch{reject(problem('dependency_unavailable'));return;}
+    signal?.addEventListener('abort',abort,{once:true});
+    budgetTimer=setTimeout(()=>stop('task_timeout'),timeoutMs);
+    child.once('error',()=>stop('dependency_unavailable'));
+    child.stdout.on('data',chunk=>{
+      if(done)return;stdoutBytes+=chunk.length;if(stdoutBytes>maxStdoutBytes)return stop('output_limit');
+      lineBuffer+=decoder.write(chunk);let end;
+      while((end=lineBuffer.indexOf('\n'))>=0&&!done){const line=lineBuffer.slice(0,end);lineBuffer=lineBuffer.slice(end+1);if(!line.trim())continue;try{event(JSON.parse(line));}catch{return stop('invalid_output');}}
+    });
+    child.stderr.on('data',chunk=>{stderrBytes+=chunk.length;if(stderrBytes>maxStderrBytes)stop('output_limit');});
+    child.stdin.on('error',()=>{ /* close/error path decides the safe failure code */ });
+    child.stdin.end(stdin);
+    child.once('close',(code)=>{
+      clearTimeout(budgetTimer);signal?.removeEventListener('abort',abort);
+      // Escalation still targets surviving descendants after the direct child
+      // exits; clearing it here would leave SIGTERM-ignoring grandchildren alive.
+      if(done)return;
+      clearTimeout(killTimer);
+      lineBuffer+=decoder.end();
+      if(lineBuffer.trim()){try{event(JSON.parse(lineBuffer));}catch{return stop('invalid_output');}}
+      if(done)return;
+      if([...webItems.values()].some(completed=>!completed))return stop('provider_unavailable');
+      if(code!==0||!message||!usage)return stop(code!==0?'provider_unavailable':'invalid_output');
+      let data;try{data=JSON.parse(message);}catch{return stop('invalid_output');}
+      done=true;kill(()=>resolve({data,usage,toolCalls,stdoutBytes,stderrBytes,eventCounts}));
+    });
+  });
+}
+
+const schemas={company:new URL('./model-schemas/company.schema.json',import.meta.url)};
+// This schema is private orchestration state, never a socket registry entry.
+const discoverySchema=new URL('./model-schemas/company-discovery.schema.json',import.meta.url);
 const code=(e)=>SAFE.has(e?.code)?e.code:'provider_unavailable';
 const schema=(id)=>JSON.parse(readFileSync(schemas[id],'utf8'));
 function abortable(promise,signal){return new Promise((resolveValue,reject)=>{if(signal?.aborted){reject(problem('task_timeout'));return;}let timer;const abort=()=>{timer=setTimeout(()=>reject(problem('task_timeout')),250);};signal?.addEventListener('abort',abort,{once:true});Promise.resolve(promise).then(resolveValue,reject).finally(()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);});});}
@@ -307,7 +481,7 @@ function subscriptionAuth(bytes){
 }
 export function brokerConfigurationReady(config){
   try{
-    if(!validWireConfiguration(config.hiringWire)||config.enabled!==true||config.cliVersion!==CODEX_VERSION||process.getuid()===0||!modelCatalogueReady()||!/^[a-f0-9]{64}$/.test(config.buildIdentity??'')||!/^[a-f0-9]{64}$/.test(config.hostPlanSha256??''))return false;
+    if(config.enabled!==true||config.cliVersion!==CODEX_VERSION||process.getuid()===0||!modelCatalogueReady()||!/^[a-f0-9]{64}$/.test(config.buildIdentity??'')||!/^[a-f0-9]{64}$/.test(config.hostPlanSha256??''))return false;
     protectedDirectory(config.protectedAuthHome);protectedDirectory(config.invocationRoot);protectedDirectory(config.taskCwd,{root:true,immutable:true});
     if(readdirSync(config.taskCwd).length||readdirSync(config.protectedAuthHome).some(n=>n!=='auth.json'))return false;
     for(const path of [config.codexPath,join(config.protectedAuthHome,'auth.json')]){if(realpathSync(path)!==path)return false;const s=lstatSync(path);if(!s.isFile()||s.uid!==(path===config.codexPath?0:process.getuid())||(s.mode&(path===config.codexPath?0o022:0o077))!==0)return false;}
@@ -322,34 +496,25 @@ function createBrokerInvocation(config,{testOnly=false}={}) {
     finally{auth?.fill(0);if(invocation)rmSync(invocation,{recursive:true,force:true,maxRetries:1});invocation=null;auth=null;}
   }
   try {
-    if(testOnly)return {env:undefined,wireInvocation:undefined,dispose};
+    if(testOnly)return {env:undefined,dispose};
     invocation=mkdtempSync(join(config.invocationRoot,'task-'));chmodSync(invocation,0o700);
     const home=join(invocation,'home'),scratch=join(invocation,'scratch');mkdirSync(home,{mode:0o700});mkdirSync(scratch,{mode:0o700});
     auth=subscriptionAuth(readFileSync(join(config.protectedAuthHome,'auth.json')));writeFileSync(join(home,'auth.json'),auth,{mode:0o600,flag:'wx'});
-    return {env:{...codexEnvironment({codexHome:home,taskCwd:config.taskCwd}),TMPDIR:scratch},wireInvocation:{executable:config.codexPath,codexHome:home,taskCwd:config.taskCwd,scratchPath:scratch},dispose};
-  }catch(error){try{dispose();}catch{throw Object.assign(problem('dependency_unavailable'),{code:'cleanup_unproven'});}throw error;}
+    return {env:{...codexEnvironment({codexHome:home,taskCwd:config.taskCwd}),TMPDIR:scratch},dispose};
+  }catch(error){dispose();throw error;}
 }
-export function hiringWireBrokerReady(config={}) {
-  return validWireConfiguration(config.hiringWire)&&config.hiringWire?.enabled===true&&process.versions.node===WIRE_NODE_VERSION&&config.hiringWire.modelUid===process.getuid()&&wireCatalogueReady()&&wireProfileReady({...config.hiringWire,buildIdentity:config.buildIdentity,hostPlanSha256:config.hostPlanSha256});
-}
-export function createModelBroker({config={},execute=executeCodex,fetchPage=fetchCompanyEvidence,createWireSession=createHiringWireCodexSession,testOnly=false}={}){
+export function createModelBroker({config={},execute=executeCodex,fetchPage=fetchCompanyEvidence,testOnly=false}={}){
   let busy=false;const controllers=new Set(),sockets=new Set(),operations=new Set();
   async function perform(input,signal){
     if(!testOnly&&!brokerConfigurationReady(config))throw problem('dependency_unavailable');
     const invocation=createBrokerInvocation(config,{testOnly});
     try{
       const env=invocation.env;
-      const kind=input.schemaId==='intent'?'search_intent':'company_resolution';
+      const kind='company_resolution';
       const executeStage=({prompt,schemaPath,signal:stageSignal=signal,timeoutMs,maxOutputTokens=6000,maxToolCalls=MODEL_PROFILES[kind].maximumNativeToolCalls})=>execute({executable:config.codexPath,args:codexArguments({kind,schemaPath,taskCwd:config.taskCwd??'/empty'}),cwd:config.taskCwd,env,stdin:prompt,signal:stageSignal,timeoutMs,kind,maxToolCalls,maxOutputTokens});
-      if(input.schemaId==='company'){
-        let task;try{task=companyInput(JSON.parse(input.prompt));}catch{throw problem('invalid_input');}
-        const result=await resolveCompanyIdentity(task,{executeStage,fetchPage,signal,timeoutMs:input.timeoutMs});
-        return {ok:true,...result};
-      }
-      const result=await abortable(executeStage({prompt:input.prompt,schemaPath:schemas.intent.pathname,timeoutMs:Math.min(input.timeoutMs,30_000)}),signal);
-      if(validateModelData(result.data,schema(input.schemaId)).length)throw problem('invalid_output');
-      const usage=usageData(result.usage);
-      return {ok:true,data:result.data,usage,evidenceVerified:false,evidenceProvenance:[]};
+      let task;try{task=companyInput(JSON.parse(input.prompt));}catch{throw problem('invalid_input');}
+      const result=await resolveCompanyIdentity(task,{executeStage,fetchPage,signal,timeoutMs:input.timeoutMs});
+      return {ok:true,...result};
     }finally{invocation.dispose();}
   }
   const server=createServer(socket=>{
@@ -363,18 +528,7 @@ export function createModelBroker({config={},execute=executeCodex,fetchPage=fetc
       bytes+=chunk.length;if(bytes>32_768){reply({ok:false,error:{code:'invalid_input'}});return;}
       buffer+=decoder.write(chunk);const end=buffer.indexOf('\n');if(end<0)return;
       started=true;socket.setTimeout(0);
-      let input,raw;try{if(buffer.slice(end+1).trim())throw problem('invalid_input');raw=JSON.parse(buffer.slice(0,end));if(raw?.profile==='hiring_wire')validateWireOpen(raw);else input=requestData(raw);}catch{reply({ok:false,error:{code:'invalid_input'}});return;}
-      if(raw?.profile==='hiring_wire') {
-        if(!testOnly&&(!brokerConfigurationReady(config)||!hiringWireBrokerReady(config)||createWireSession!==createHiringWireCodexSession)){reply({ok:false,executionId:raw.executionId,error:{code:'dependency_unavailable'},cleanup:'complete'});return;}
-        if(busy){reply({ok:false,executionId:raw.executionId,error:{code:'task_limit'},cleanup:'complete'});return;}busy=true;
-        socket.removeListener('data',receiveFirst);
-        const connection=handleHiringWireCodexConnection(socket,{firstFrame:raw,signal:controller.signal,release:()=>{busy=false;},openSession:async()=>{
-          const invocation=createBrokerInvocation(config,{testOnly});
-          try{return {session:createWireSession({invocation:invocation.wireInvocation}),dispose:invocation.dispose};}
-          catch(error){try{invocation.dispose();}catch{throw Object.assign(problem('dependency_unavailable'),{code:'cleanup_unproven'});}throw error;}
-        }});
-        operations.add(connection.done);void connection.done.finally(()=>operations.delete(connection.done));return;
-      }
+      let input;try{if(buffer.slice(end+1).trim())throw problem('invalid_input');input=requestData(JSON.parse(buffer.slice(0,end)));}catch{reply({ok:false,error:{code:'invalid_input'}});return;}
       if(busy){reply({ok:false,error:{code:'task_limit'}});return;}busy=true;
       const timeout=setTimeout(()=>controller.abort(),Math.min(input.timeoutMs,60_000));
       const operation=perform(input,controller.signal).then(reply,error=>reply({ok:false,error:{code:code(error)}})).finally(()=>{clearTimeout(timeout);busy=false;operations.delete(operation);});operations.add(operation);
@@ -392,8 +546,8 @@ export function createModelBroker({config={},execute=executeCodex,fetchPage=fetc
   return {listen,close,ready:()=>!busy&&brokerConfigurationReady(config)};
 }
 
-export function createBrokerExecutor({socketPath,onReply}={}){
-  if(!isAbsolute(socketPath)||onReply!==undefined&&typeof onReply!=='function')throw new TypeError('An absolute broker socket and optional numeric reply observer are required.');
+export function createBrokerExecutor({socketPath}={}){
+  if(!isAbsolute(socketPath))throw new TypeError('An absolute broker socket is required.');
   return function execute({schemaId,stdin,timeoutMs,signal}={}){
     let input;try{input=requestData({schemaId,prompt:stdin,timeoutMs});}catch(error){return Promise.reject(error);}
     return new Promise((resolveReply,reject)=>{
@@ -407,15 +561,40 @@ export function createBrokerExecutor({socketPath,onReply}={}){
       socket.on('data',chunk=>{
         bytes+=chunk.length;if(bytes>75_000)return finish(problem('output_limit'));buffer+=decoder.write(chunk);const end=buffer.indexOf('\n');if(end<0)return;
         try{if(buffer.slice(end+1).trim())throw problem('invalid_output');const r=JSON.parse(buffer.slice(0,end));if(!plain(r)||typeof r.ok!=='boolean')throw problem('invalid_output');if(!r.ok)throw problem(r.error?.code);if(validateModelData(r.data,schema(schemaId)).length)throw problem('invalid_output');const usage=usageData(r.usage);
-          // The qualification observer receives only validated numeric counters.
-          // A successful intent reply implies zero starts: its broker execution
-          // rejects the first native tool start and does not send a count.
-          // Ordinary product callers omit the observer and retain their result.
-          if(onReply){const toolCalls=schemaId==='intent'?0:r.toolCalls;if(schemaId==='intent'&&r.toolCalls!==undefined&&r.toolCalls!==0||!Number.isSafeInteger(toolCalls)||toolCalls<0||toolCalls>2)throw problem('invalid_output');onReply(Object.freeze({schemaId,toolCalls,usage:Object.freeze({...usage})}));}
           finish(null,{data:r.data,usage,evidenceVerified:r.evidenceVerified===true,evidenceProvenance:r.evidenceProvenance??[]});}catch(error){finish(problem(code(error)));}
       });
     });
   };
+}
+
+export function companyTask(input) {
+  const limits={input:300,domain:253,careerUrl:2048,scope:500};
+  if(!plain(input)||Object.keys(input).filter(k=>k!=='presentationLocale').sort().join(',')!=='careerUrl,domain,input,scope'||input.presentationLocale!==undefined&&!['en','de','fr','it','es'].includes(input.presentationLocale)||Object.keys(limits).some(k=>input[k]===null?k==='input':typeof input[k]!=='string'||!input[k].trim()||input[k].length>limits[k]||/[\u0000-\u001f\u007f]/.test(input[k])))throw problem('invalid_input');
+  return JSON.stringify({input:input.input,domain:input.domain,careerUrl:input.careerUrl,scope:input.scope,...(input.presentationLocale?{presentationLocale:input.presentationLocale}:{})});
+}
+// The broker's prompts and evidence rules are this file, so its hash versions them in execution records.
+const COMPANY_PROMPT_VERSION=createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).digest('hex');
+// The runner's company resolution client. The API/DB UID cannot launch a model with
+// its own filesystem access: a trusted dedicated-UID broker is required.
+export function createCompanyModel({config={},execute=executeCodex,onMetric=()=>{}}={}) {
+  const kind='company_resolution';
+  function available(requested){return requested===kind&&execute!==executeCodex&&checkModelIsolation(config,{kind});}
+  async function resolveCompany(input,{signal}={}) {
+    if(!available(kind))throw problem('dependency_unavailable');
+    const started=performance.now(),companySchema=schema('company');
+    let outcome='provider_unavailable',usage=null;
+    try{
+      // Only the broker constructs company stage prompts and fetched evidence.
+      const result=await execute({schemaId:'company',stdin:companyTask(input),signal,timeoutMs:60_000});
+      usage=result.usage;
+      if(validateModelData(result.data,companySchema).length) throw problem('invalid_output');
+      const verified=result.data.status==='candidate'&&result.evidenceVerified===true;
+      if(result.data.status==='candidate'&&verified!==true) throw problem('invalid_output');
+      outcome='succeeded';return {data:result.data,evidenceVerified:verified===true,...(result.evidenceProvenance?{evidenceProvenance:result.evidenceProvenance}:{})};
+    }catch(error){outcome=['dependency_unavailable','task_timeout','output_limit','tool_limit','tool_not_allowed','token_limit','invalid_output'].includes(error.code)?error.code:'provider_unavailable';throw problem(outcome);}
+    finally{try{onMetric({kind,model:LUNA_MODEL,promptVersion:COMPANY_PROMPT_VERSION,toolVersion:MODEL_PROFILES[kind].toolPolicySha256,code:outcome,durationMs:Math.round(performance.now()-started),usage});}catch{ /* diagnostics must not alter task behavior */ }}
+  }
+  return {available,resolveCompany};
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
@@ -424,8 +603,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
     if(process.env.LISTEN_PID!==String(process.pid)||process.env.LISTEN_FDS!=='1')throw problem('dependency_unavailable');
     const path=process.env.JUSTUP_MODEL_BROKER_CONFIG;if(!isAbsolute(path)||realpathSync(path)!==path)throw problem('dependency_unavailable');const meta=lstatSync(path);if(!meta.isFile()||meta.uid!==0||(meta.mode&0o022)!==0||meta.size>16_384)throw problem('dependency_unavailable');
     const supplied=JSON.parse(readFileSync(path,'utf8'));
-    if(!plain(supplied)||Object.keys(supplied).some(key=>!['enabled','cliVersion','codexPath','protectedAuthHome','invocationRoot','taskCwd','hiringWire'].includes(key)))throw problem('dependency_unavailable');
-    if(!validWireConfiguration(supplied.hiringWire))throw problem('dependency_unavailable');
+    if(!plain(supplied)||Object.keys(supplied).some(key=>!['enabled','cliVersion','codexPath','protectedAuthHome','invocationRoot','taskCwd'].includes(key)))throw problem('dependency_unavailable');
     const config={...supplied,buildIdentity:process.env.JUSTUP_BUILD_ID,hostPlanSha256:process.env.JUSTUP_HOST_PLAN_SHA256};
     broker=createModelBroker({config});await broker.listen({fd:3});
     for(const signal of ['SIGTERM','SIGINT'])process.once(signal,()=>broker.close().then(()=>process.exit(0)));

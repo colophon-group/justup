@@ -6,6 +6,7 @@ import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
+import { ANTHROPIC_PROVIDER, readModelLimits, typicalReservationNanodollars } from './anthropic.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 import { createLiveResultsService } from './live-results.mjs';
 import { createReadingPreferencesService } from './reading-preferences.mjs';
@@ -73,11 +74,14 @@ export function createApiServices(deps){
   const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
   const readingPreferences=createReadingPreferencesService({...deps,ownerAuthority:identity.principal});
   const runner=()=>readRunnerStatus({config:{dbPath:config.dbPath,runnerStatusPath:config.runnerStatusPath,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity},now}),heartbeat=()=>runner().capabilities;
-  // The API holds no limits or key: its ledger only deletes owner rows. Scans take
+  // The API holds no key. Its ledger knows the model limits, to refuse a search the
+  // runner could not afford; the AI filter's limits stay with the runner. Scans take
   // the classifier version the runner publishes; the API never chooses one.
+  const ledger=createSpendLedger({db:deps.db,limits:{[ANTHROPIC_PROVIDER]:config.modelLimits??readModelLimits({})}});
+  const searchBudget=({subject})=>ledger.check({provider:ANTHROPIC_PROVIDER,workload:'search_intent',subject,amountNanodollars:typicalReservationNanodollars('search_intent',config.modelChoice)});
   const runnerClassifier=()=>{const status=runner();return status.capabilities.aiMatching?status.classifierVersion:null;};
-  const matching=createMatchingService({...deps,...ownership,readingPreferences,config:apiConfig,ledger:createSpendLedger({db:deps.db}),readOnlyProvider:true,runnerClassifier});
-  const intent=createIntentService({...deps,...ownership,readingPreferences,config:apiConfig,model:undefined,matching,availability:()=>heartbeat().search,onSearchCreated:event=>visitor.searchCreated(event),onSearchDeleted:event=>visitor.searchDeleted(event)});
+  const matching=createMatchingService({...deps,...ownership,readingPreferences,config:apiConfig,ledger,readOnlyProvider:true,runnerClassifier});
+  const intent=createIntentService({...deps,...ownership,readingPreferences,config:apiConfig,matching,budget:searchBudget,availability:()=>heartbeat().search,onSearchCreated:event=>visitor.searchCreated(event),onSearchDeleted:event=>visitor.searchDeleted(event)});
   const companies=createCompanyService({...deps,...ownership,readingPreferences,config:apiConfig,model:undefined,availability:()=>heartbeat().companyRequests});
   const visitor=createVisitorService({...deps,config:apiConfig,identity,intent,matching});
   const liveResults=createLiveResultsService({...deps,intent});

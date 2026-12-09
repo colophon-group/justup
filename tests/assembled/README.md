@@ -17,16 +17,16 @@ JUSTUP_TEST_PORT=4202 JUSTUP_PUBLIC_TEST_PORT=4203 JUSTUP_ASSEMBLED_TEST_PORT=42
 For a separate component comparison, explicitly select an immutable API input:
 
 ```sh
-JUSTUP_ASSEMBLED_API_REF=253caa98777b7f29454157628fd2a6ec6e39dfad \
+JUSTUP_ASSEMBLED_API_REF=<commit> \
 JUSTUP_TEST_PORT=4202 JUSTUP_PUBLIC_TEST_PORT=4203 JUSTUP_ASSEMBLED_TEST_PORT=4204 \
 npm run test:browser -- tests/browser/assembled-visitor-bootstrap.spec.mjs
 ```
 
-Run `npm run build` first under Node 24.22.2. An explicit ref is archived from local Git objects into a temporary directory; no fetch, credential loading or backend edit occurs. Without that variable, tests use the current source. Git, tar and OpenSSL must be available. Temporary TLS material, a local synthetic account, SQLite files, deletion generation and backup directory are isolated and removed afterward.
+Run `npm run build` first under Node 24.22.2. An explicit ref is archived from local Git objects into a temporary directory; no fetch, credential loading or backend edit occurs. Without that variable, tests use the current source. The selected source must provide `server/model-fake.mjs`, which the runtime loads for its interpreter; earlier commits do not. Git, tar and OpenSSL must be available. Temporary TLS material, a local synthetic account, SQLite files, deletion generation and backup directory are isolated and removed afterward.
 
 The local HTTPS adapter supplies a synthetic Workers ingress binding and simulated incoming Cloudflare client address. The same synthetic secret is configured on the real API; no production credential or browser-supplied forwarding address is used.
 
-These journeys do not intercept or fabricate API responses. They run the built frontend and Worker over local HTTPS, the real HTTP API, authentication, cookie/CSRF rules, SQLite, private-deletion barrier and fixed feature composition. A deterministic local interpreter supplies structured output to real leased tasks, wrapped in the candidate's model-execution and journey hooks. Transport fault injection drops or holds actual committed HTTP responses. Multiple queued holds select matching replies in arrival order and expose a completion signal after their transport attempt, including canceled reads. It does not replace their bodies or bypass authorization.
+These journeys do not intercept or fabricate API responses. They run the built frontend and Worker over local HTTPS, the real HTTP API, authentication, cookie/CSRF rules, SQLite, private-deletion barrier and fixed feature composition. A deterministic local interpreter answers through the candidate's real model client and spend ledger for real leased tasks, wrapped in its model-execution and journey hooks. Transport fault injection drops or holds actual committed HTTP responses. Multiple queued holds select matching replies in arrival order and expose a completion signal after their transport attempt, including canceled reads. It does not replace their bodies or bypass authorization.
 
 The HTTPS adapter forwards SSE response chunks immediately and honors response backpressure. A closed browser connection cancels the response reader and propagates cancellation to the API. Other responses retain buffered delivery and the existing committed-JSON loss/hold behavior. The narrow `liveConnections()` and `dropLiveConnections()` test controls count or disconnect those real stream sockets; event identities recorded on reconnect come from actual `Last-Event-ID` request headers. They cannot fabricate event payloads.
 

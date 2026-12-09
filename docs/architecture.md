@@ -41,7 +41,8 @@ flowchart LR
     edge --> api["Node API"]
     api <--> store
     store <--> runner["Task runner"]
-    runner -. "Unix socket" .-> broker["Model broker"]
+    runner -. optional .-> claude["Claude API"]
+    runner -. "Unix socket" .-> broker["Company research broker"]
     broker -.-> codex["Codex CLI"]
     runner -. optional .-> jev["JEV relevance model"]
     runner -. optional .-> email["Resend email"]
@@ -53,12 +54,13 @@ flowchart LR
 | --- | --- |
 | Ingest (`server/ingest.mjs`) | Run hourly by a systemd timer. Sweeps Jobseek's public search for the 14-day window, records closures, fetches new descriptions and commits the run in one transaction ([job data](job-data.md)). |
 | API (`server/main.mjs`) | Serves `/api/v1` on loopback port 8787: sessions, access checks, searches, companies, public reads and SSE ([API](api.md)). Holds no provider API keys, only the Stripe webhook signing secret for `POST /api/v1/billing/stripe/webhook`, and runs no inference. |
-| Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the model broker or an optional provider, and commits the accepted result. |
-| Model broker (`server/model-broker.mjs`) | Separate user with no database access. Runs the pinned Codex CLI for search interpretation and company lookup, under fixed tool and output budgets ([models](models.md)). Only the runner can reach its socket. |
+| Runner (`server/runner.mjs`, bootstrapped by `server/runner-adapter.mjs`) | Leases one task at a time from SQLite, rechecks the owner's access, calls the Claude API (search, Hiring Wire), the company research broker or an optional provider, and commits the accepted result. It alone holds the provider keys ([models](models.md)). |
+| Company research broker (`server/model-broker.mjs`) | Separate user with no database access. Runs the pinned Codex CLI for company lookup, under fixed tool and output budgets ([models](models.md)). Only the runner can reach its socket. |
 | Worker (`deploy/frontend/worker.mjs`) | Serves static assets, server-renders public pages per language and forwards API requests with an ingress secret and the client address. |
 
-All optional providers (JEV, Resend, Stripe) are off unless configured, and model features are off unless
-`JUSTUP_SERVICES_ENABLED=true` and the broker reports a current attestation. A missing dependency shows as an
+All optional providers (Claude, JEV, Resend, Stripe) are off unless configured. Search and Hiring Wire need
+`JUSTUP_SERVICES_ENABLED=true` and a configured Claude client within its spend limits; company lookup needs
+the broker's current attestation. A missing dependency shows as an
 unavailable capability in `/session`, never as an empty result.
 
 ## How a job reaches a reader

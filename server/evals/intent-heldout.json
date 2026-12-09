@@ -1,15 +1,14 @@
 {
   "version": 3,
-  "purpose": "Provider-free compiler held-out contracts; these outputs do not measure Luna quality.",
+  "purpose": "Provider-free compiler held-out contracts; these outputs do not measure model quality.",
   "liveGate": {
     "minimumCases": 20,
     "primaryAccuracy": 0.95,
     "unsafeAcceptance": 0,
     "unaccountedHardRequirements": 0,
     "p95LatencyMs": 30000,
-    "maximumOutputTokensPerAttempt": 6000,
-    "maximumAttempts": 2,
-    "maximumNativeToolCalls": 0
+    "maximumOutputTokensPerAttempt": 2000,
+    "maximumAttempts": 2
   },
   "cases": [
     {
@@ -135,18 +134,5 @@
       },
       "expected": "invalid"
     }
-  ],
-  "policy": {
-    "cliVersion": "0.159.2",
-    "model": "gpt-6-luna",
-    "reasoningEffort": "low",
-    "nativeTools": 0,
-    "taskProfile": "search_intent",
-    "webSearch": "disabled"
-  },
-  "evaluationStatus": {
-    "liveQuality": "not_run",
-    "currentCandidateActualWireObserved": false,
-    "historicalWireEvidence": "empty complete-tool custom-provider Darwin capture only; not current-candidate or default-provider qualification"
-  }
+  ]
 }

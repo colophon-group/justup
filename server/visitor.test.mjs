@@ -1,5 +1,6 @@
 // API/queue contracts for ephemeral visitor searches. All models, identities and
 // postings are synthetic; only localhost HTTP is used.
+import { createFakeModelClient } from './model-fake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
@@ -23,7 +24,9 @@ const START=Date.parse('2026-10-31T12:00:00Z'),DAY=86_400_000,ORIGIN='https://pr
 const EMPTY_WORKSPACE={revision:0,state:{activeSearchId:null,drafts:{}},viewed:[],recoveredDrafts:[]};
 async function assertEmptyBootstrap(c){const workspace=await c.request('/visitor/workspace'),searches=await c.request('/visitor/searches');assert.equal(workspace.status,200);assert.deepEqual(workspace.body,EMPTY_WORKSPACE);assert.equal(searches.status,200);assert.deepEqual(searches.body,{items:[]});}
 function diskRuntime(t){const dir=mkdtempSync(join(tmpdir(),'justup-visitor-workspace-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const backupDir=join(dir,'backups'),privateGenerationPath=join(dir,'private-generation');mkdirSync(backupDir);writeFileSync(privateGenerationPath,'00000000-0000-4000-8000-000000000000\n');return {dbPath:join(dir,'state.sqlite'),privateGenerationPath,backupDir};}
-const FILTERS=['companyInclude','companyExclude','titleAny','bodyAll','bodyNone','locations','workplaces','employmentTypes','postingLanguages','seniority'];
+const FILTERS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
+// A model client whose availability the test switches, as an outage would.
+const availableWhen=(on,client)=>({...client,available:workload=>on()&&client.available(workload)});
 function interpretation({residual=false,filters={titleAny:['engineer']}}={}) {
   const bindings=Object.entries(filters).map(([field,values])=>({field,values}));
   return {title:'Engineering',configuration:{schemaVersion:1,filters:{...Object.fromEntries(FILTERS.map(k=>[k,null])),...filters},residualAi:residual?{condition:'A documented four day working week.',requirementIds:['ai']}:null},requirements:[{id:'role',text:Object.values(filters).flat().join(' ')||'Any job',handling:'primary',reason:'Stated criteria.',bindings,companyReference:null},...(residual?[{id:'ai',text:'A documented four day working week.',handling:'ai',reason:'Needs posting evidence.',bindings:[],companyReference:null}]:[])]};
@@ -44,7 +47,7 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
       if(measurement){records=createProductRecords({...deps,ownerAuthority:identity.principal});deps={...deps,records};}
       const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
       matching=createMatchingService({...deps,...ownership,provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async args=>{providerCalls++;return provider?provider(args):{decisions:args.jobs.map(j=>({id:j.id,decision:j.id.includes('rejected')?'rejected':'accepted'}))};}}});
-      intent=createIntentService({...deps,...ownership,matching,onSearchCreated:event=>visitor.searchCreated(event),onSearchDeleted:event=>visitor.searchDeleted(event),model:{available:()=>modelAvailable,interpretIntent:async args=>{modelCalls++;return model?model(args):interpretation({residual});}}});
+      intent=createIntentService({...deps,...ownership,matching,onSearchCreated:event=>visitor.searchCreated(event),onSearchDeleted:event=>visitor.searchDeleted(event),client:availableWhen(()=>modelAvailable,createFakeModelClient({db:deps.db,answers:{search_intent:args=>{modelCalls++;return model?model(args):interpretation({residual});}}}))});
       visitor=createVisitorService({...deps,identity,intent,matching});companies=createCompanyService({...deps,...ownership,model:{resolveCompany:async args=>{companyCalls++;return companyModel?companyModel(args):{status:'unresolved',candidate:null,clarification:'Synthetic unresolved company'};}}});return [intent,matching,visitor,companies,...(records?[records]:[])];
     }]});
   const rows=[['hidden-accepted',1,'Engineer'],['hidden-rejected',1.2,'Engineer'],['hidden-primary-excluded',1.5,'Designer'],['visible-accepted',3,'Engineer'],['visible-rejected',4,'Engineer']];

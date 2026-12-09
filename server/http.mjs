@@ -6,6 +6,7 @@ import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyCon
 import { problem, boundedJson } from './store.mjs';
 import { emailSessionHash } from './email-verification.mjs';
 import { createTrustedIngress } from './ingress.mjs';
+import { TASK_ERROR_MESSAGES } from './tasks.mjs';
 
 const DISABLED = { sse: false };
 const GUEST_ACCESS = { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false, until: null };
@@ -36,7 +37,8 @@ const SAFE_ERRORS = new Map([
   ['invalid_provider_signature','Invalid provider notification.'],
   ['provider_mode_mismatch','Invalid provider notification.'],
   ['not_found', 'Not found.'], ['rate_limit', 'Too many requests. Try again later.'],
-  ['task_limit', 'The task limit has been reached.'], ['idempotency_conflict', 'This request key was already used.'],
+  ['task_limit', TASK_ERROR_MESSAGES.task_limit], ['search_limit', TASK_ERROR_MESSAGES.search_limit],
+  ['model_budget_exhausted', TASK_ERROR_MESSAGES.model_budget_exhausted], ['idempotency_conflict', 'This request key was already used.'],
   ['stale_cursor', 'This feed changed. Reload it and try again.'], ['invalid_cursor', 'Invalid cursor.'],
   ['invalid_limit', 'Invalid page size.'], ['invalid_query', 'Invalid query.'],
   ['dependency_unavailable', 'This feature is temporarily unavailable.'],
