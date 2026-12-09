@@ -78,7 +78,11 @@ the provider. The runner chooses the client from `jev` in its configuration:
 |---|---|
 | absent | none: the AI filter is unavailable |
 | `{client:"live"}` | `createJevClient`, with the bearer token read from `TYPESAFE_API_KEY` in the runner's environment |
-| `{client:"fake"}` | `createFakeJevClient` from `server/jev-fake.mjs`, for development |
+
+Any other value stops the runner at startup. The fake client, `createFakeJevClient`
+from `server/jev-fake.mjs`, cannot be selected by configuration. The local run
+passes it to `composeRunnerDependencies` as `jevClient`, a factory that receives the
+runner's spend ledger; tests pass it to the matching service directly.
 
 `timeoutMs` (default 15,000, at most 20,000) and `maxRetries` (0 or 1, default 1)
 apply to the live client. The API process never receives the key or a client.

@@ -236,11 +236,11 @@ export function configFromEnv(env = process.env) {
     sourceCommit: runtimeEnv(env, 'SOURCE_COMMIT'), buildIdentity: runtimeEnv(env, 'BUILD_ID'),
     sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
-    trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'), trustedIngressRequired: booleanEnv(env, 'TRUSTED_INGRESS_REQUIRED'),
+    trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
     emailVerificationEnabled:booleanEnv(env,'EMAIL_VERIFICATION_ENABLED'),
     stripeBilling:stripeBillingFromEnv(env),
     privateGenerationPath: runtimeEnv(env, 'PRIVATE_GENERATION_PATH'), backupDir: runtimeEnv(env, 'BACKUP_DIR'),
-  }));
+  }, { secretRequired: true }));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const config = configFromEnv();

@@ -13,6 +13,7 @@ import { createConsoleMailClient, createLocalModel } from './local-providers.mjs
 import { POLICY_LOCALES } from './policies.mjs';
 import { DAY_MS } from './store.mjs';
 import { readJevLimits } from './jev.mjs';
+import { createFakeJevClient } from './jev-fake.mjs';
 
 export const LOCAL_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const LOCAL_ORIGIN = 'http://127.0.0.1:5173';
@@ -67,10 +68,10 @@ export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, ke
     requiresInvitation: false, maxAccounts: null, csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, emailVerificationEnabled: true,
     // Every local browser shares one loopback address; the deployed per-client limits would block a reviewer switching accounts.
     rateLimits: { auth: 60, mutation: 300, read: 1200 } };
-  // The fake JEV client (server/jev-fake.mjs) answers the AI filter under the default spend limits.
-  const runner = { ...identity, ...freshness, sharedState: false, jev: { client: 'fake' },
-    // The console mail client replaces Resend; the placeholder key is never sent anywhere.
-    emailVerification: { enabled: true, apiKey: 'local-console', verificationKey: keys.verificationKey, maxDaily: 10, maxMonthly: 100 } };
+  // The runner gets its model, AI filter client and mail client from openLocalRunner, so its
+  // configuration names no provider and carries no provider key.
+  const runner = { ...identity, ...freshness, sharedState: false,
+    emailVerification: { enabled: true, verificationKey: keys.verificationKey, maxDaily: 10, maxMonthly: 100 } };
   return { paths, api, runner };
 }
 
@@ -79,7 +80,9 @@ export async function openLocalApplication(config, options = {}) {
 }
 
 export async function openLocalRunner(config, { log = line => console.log(line) } = {}) {
-  const deps = await composeRunnerDependencies({ config: config.runner, jevLimits: readJevLimits({}), model: createLocalModel(), emailClient: createConsoleMailClient({ write: log }) });
+  // The fake JEV client (server/jev-fake.mjs) answers the AI filter under the default spend limits.
+  const deps = await composeRunnerDependencies({ config: config.runner, jevLimits: readJevLimits({}), model: createLocalModel(),
+    jevClient: ({ ledger }) => createFakeJevClient({ ledger }), emailClient: createConsoleMailClient({ write: log }) });
   return { deps, runner: createRunner({ ...deps, pollMs: 250 }) };
 }
 
