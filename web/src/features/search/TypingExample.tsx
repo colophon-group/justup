@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { interfaceExamples } from "../../i18n/examples.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
+import { searchExamples } from "./examples.ts";
+import { initialTyping, shownText, stepTyping } from "./typingSchedule.ts";
 export function TypingExample({
   enabled,
   reducedMotion,
@@ -9,42 +10,15 @@ export function TypingExample({
   reducedMotion: boolean;
 }) {
   const { locale } = useInterfaceLocale();
-  const searchExamples = interfaceExamples[locale];
-  const [state, setState] = useState({ index: 0, position: 0, erasing: false });
+  const prompts = searchExamples[locale];
+  const [state, setState] = useState(initialTyping);
   const [visible, setVisible] = useState(true);
-  useEffect(() => { setState({ index: 0, position: 0, erasing: false }); }, [locale]);
-  const prompt = searchExamples[state.index] ?? searchExamples[0] ?? "";
+  useEffect(() => { setState(initialTyping); }, [locale]);
   useEffect(() => {
     if (!enabled || reducedMotion || !visible) return;
-    const full = state.position === prompt.length,
-      empty = state.position === 0;
-    const delay =
-      full && !state.erasing
-        ? 3200 + Math.min(3000, Math.max(0, prompt.length - 70) * 22)
-        : state.erasing
-          ? 13
-          : empty
-            ? 350
-            : 24;
-    const timer = setTimeout(
-      () =>
-        setState((current) =>
-          current.erasing
-            ? current.position === 0
-              ? {
-                  index: (current.index + 1) % searchExamples.length,
-                  position: 0,
-                  erasing: false,
-                }
-              : { ...current, position: current.position - 1 }
-            : current.position === prompt.length
-              ? { ...current, erasing: true }
-              : { ...current, position: current.position + 1 },
-        ),
-      delay,
-    );
+    const timer = setTimeout(() => setState(current => stepTyping(current, prompts)), state.delay);
     return () => clearTimeout(timer);
-  }, [enabled, reducedMotion, state, prompt, visible]);
+  }, [enabled, reducedMotion, visible, state, prompts]);
   useEffect(() => {
     const update = () => setVisible(!document.hidden);
     document.addEventListener("visibilitychange", update);
@@ -57,7 +31,7 @@ export function TypingExample({
       aria-hidden="true"
       hidden={!enabled || !visible}
     >
-      {reducedMotion ? prompt : prompt.slice(0, state.position)}
+      {reducedMotion ? prompts[state.index] : shownText(state, prompts)}
     </span>
   );
 }

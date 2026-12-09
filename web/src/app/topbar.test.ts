@@ -5,12 +5,12 @@ import { accountInitials, accountPlan, editionDate, editionDay } from './topbar.
 const day = '2026-12-06T08:30:00.000Z';
 
 test('the edition date is long, upper-cased and ordered by the interface locale', () => {
-  assert.equal(editionDate(day, 'en'), 'SUNDAY, DECEMBER 6, 2026');
+  assert.equal(editionDate(day, 'en'), 'SUNDAY, 6 DECEMBER 2026');
   assert.equal(editionDate(day, 'de'), 'SONNTAG, 6. DEZEMBER 2026');
   assert.equal(editionDate(day, 'fr'), 'DIMANCHE 6 DÉCEMBRE 2026');
   assert.equal(editionDate(day, 'it'), 'DOMENICA 6 DICEMBRE 2026');
   assert.equal(editionDate(day, 'es'), 'DOMINGO, 6 DE DICIEMBRE DE 2026');
-  assert.equal(editionDate('2026-12-06T23:59:00.000Z', 'en'), 'SUNDAY, DECEMBER 6, 2026');
+  assert.equal(editionDate('2026-12-06T23:59:00.000Z', 'en'), 'SUNDAY, 6 DECEMBER 2026');
   assert.equal(editionDay(day), '2026-12-06');
 });
 

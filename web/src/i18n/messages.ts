@@ -19,7 +19,7 @@ export const messages = {
   "Reload follows": ["Gefolgte Unternehmen neu laden", "Recharger les abonnements", "Ricarica le aziende seguite", "Recargar empresas seguidas"],
   "Company follows are unavailable. Reload follows to try again.": ["Gefolgte Unternehmen sind nicht verfügbar. Lade sie erneut, um es noch einmal zu versuchen.", "Les abonnements sont indisponibles. Recharge-les pour réessayer.", "Le aziende seguite non sono disponibili. Ricaricale per riprovare.", "Las empresas seguidas no están disponibles. Recárgalas para reintentarlo."],
   "The follow change could not be confirmed. Reload follows before trying again.": ["Die Änderung konnte nicht bestätigt werden. Lade die gefolgten Unternehmen vor einem erneuten Versuch neu.", "La modification de l’abonnement n’a pas pu être confirmée. Recharge les abonnements avant de réessayer.", "Non è stato possibile confermare la modifica. Ricarica le aziende seguite prima di riprovare.", "No se pudo confirmar el cambio. Recarga las empresas seguidas antes de reintentarlo."],
-  "Followed companies only": ["Nur gefolgte Unternehmen", "Entreprises suivies uniquement", "Solo aziende seguite", "Solo empresas seguidas"],
+  "Followed only": ["Nur gefolgte", "Suivies seulement", "Solo seguite", "Solo seguidas"],
   "Unsaved options reset on reload or sign-out.": ["Ungespeicherte Optionen werden beim Neuladen oder Abmelden zurückgesetzt.", "Les options non enregistrées sont réinitialisées au rechargement ou à la déconnexion.", "Le opzioni non salvate si azzerano ricaricando la pagina o uscendo.", "Las opciones sin guardar se restablecen al recargar o cerrar sesión."],
   "Followed searches could not be refreshed.": ["Suchen für gefolgte Unternehmen konnten nicht aktualisiert werden.", "Les recherches d’entreprises suivies n’ont pas pu être actualisées.", "Non è stato possibile aggiornare le ricerche delle aziende seguite.", "No se pudieron actualizar las búsquedas de empresas seguidas."],
   "Search option changes could not be confirmed. Review the saved choices before trying again.": ["Die Änderung der Suchoptionen konnte nicht bestätigt werden. Prüfe die gespeicherte Auswahl vor einem erneuten Versuch.", "La modification des options de recherche n’a pas pu être confirmée. Examine les choix enregistrés avant de réessayer.", "Non è stato possibile confermare le modifiche alle opzioni di ricerca. Rivedi le scelte salvate prima di riprovare.", "No se pudieron confirmar los cambios en las opciones de búsqueda. Revisa las opciones guardadas antes de reintentarlo."],
@@ -644,17 +644,17 @@ export const messages = {
     "Torna in alto",
     "Volver arriba"
   ],
-  "Be as specific as you need. We’ll show how your requirements are handled.": [
-    "Sei so genau wie nötig. Wir zeigen dir, wie deine Anforderungen berücksichtigt werden.",
-    "Soyez aussi précis que nécessaire. Nous indiquerons comment vos critères sont pris en compte.",
-    "Specifica tutti i dettagli che vuoi. Ti mostreremo come vengono considerati i tuoi requisiti.",
-    "Sé tan específico como necesites. Mostraremos cómo se tienen en cuenta tus requisitos."
+  "Be as specific as you need. Every nuance shapes your search.": [
+    "Sei so genau, wie du möchtest. Jede Nuance fließt in deine Suche ein.",
+    "Soyez aussi précis que nécessaire. Chaque nuance compte dans votre recherche.",
+    "Sii preciso quanto vuoi. Ogni sfumatura dà forma alla tua ricerca.",
+    "Sé tan específico como necesites. Cada detalle cuenta en tu búsqueda."
   ],
   "Beat the": [
     "Schluss mit",
-    "Fini",
+    "Fini le",
     "Basta",
-    "Adiós"
+    "Supera el"
   ],
   "Before signing in, read our": [
     "Lies vor der Anmeldung unsere",
@@ -662,11 +662,11 @@ export const messages = {
     "Prima di accedere, leggi",
     "Antes de iniciar sesión, lee nuestra"
   ],
-  "Browse included companies": [
-    "Enthaltene Unternehmen ansehen",
-    "Voir les entreprises incluses",
-    "Esplora le aziende incluse",
-    "Ver las empresas incluidas"
+  "See monitored companies": [
+    "Überwachte Unternehmen ansehen",
+    "Voir les entreprises suivies",
+    "Vedi le aziende monitorate",
+    "Ver empresas revisadas"
   ],
   "Cancel deleting search": [
     "Löschen der Suche abbrechen",
@@ -846,13 +846,13 @@ export const messages = {
     "Frische Jobs.",
     "Des offres récentes.",
     "Offerte recenti.",
-    "Ofertas recientes."
+    "Empleos recientes."
   ],
-  "Fresh listings from company career pages. See exactly which companies are included.": [
-    "Frische Stellenanzeigen von den Karriereseiten der Unternehmen. Sieh genau, welche Unternehmen dabei sind.",
-    "Des offres récentes issues des pages carrières des entreprises. Voyez exactement lesquelles sont incluses.",
-    "Offerte recenti dalle pagine carriere delle aziende. Scopri esattamente quali aziende sono incluse.",
-    "Ofertas recientes de las páginas de empleo de las empresas. Consulta exactamente cuáles están incluidas."
+  "Fresh listings, straight from company career pages. See every company we monitor.": [
+    "Aktuelle Stellen direkt von den Karriereseiten der Unternehmen. Alle überwachten Unternehmen sind einsehbar.",
+    "Des offres récentes provenant des sites carrière des entreprises. Découvrez toutes les entreprises suivies.",
+    "Offerte recenti, direttamente dalle pagine carriere delle aziende. Scopri tutte le aziende che monitoriamo.",
+    "Ofertas recientes de las páginas de empleo de las empresas. Consulta todas las empresas que revisamos."
   ],
   "Fresh work.": [
     "Frische Jobs.",
@@ -1035,8 +1035,8 @@ export const messages = {
     "No hay coincidencia confirmada."
   ],
   "No paid placement.": [
-    "Keine bezahlten Plätze.",
-    "Sans placement payant.",
+    "Keine bezahlte Platzierung.",
+    "Aucun placement payant.",
     "Nessuna posizione a pagamento.",
     "Sin posiciones de pago."
   ],
@@ -1245,10 +1245,10 @@ export const messages = {
     "Seguimos comprobando ofertas coincidentes…"
   ],
   "THE JUSTUP WAY": [
-    "SO GEHT JUSTUP",
+    "DER JUSTUP-WEG",
     "LA MÉTHODE JUSTUP",
     "IL METODO JUSTUP",
-    "EL MÉTODO JUSTUP"
+    "LA FORMA JUSTUP"
   ],
   "The service returned an unknown request state.": [
     "Der Dienst hat einen unbekannten Anfragestatus zurückgegeben.",
@@ -1332,11 +1332,23 @@ export const messages = {
     "Cosa includere",
     "Qué incluir"
   ],
-  "YOUR FIRST SEARCH": [
-    "DEINE ERSTE SUCHE",
-    "VOTRE PREMIÈRE RECHERCHE",
-    "LA TUA PRIMA RICERCA",
-    "TU PRIMERA BÚSQUEDA"
+  "DIRECT FROM COMPANY CAREER PAGES": [
+    "DIREKT VON DEN KARRIERESEITEN DER UNTERNEHMEN",
+    "DIRECTEMENT DEPUIS LES SITES CARRIÈRE DES ENTREPRISES",
+    "DIRETTAMENTE DALLE PAGINE CARRIERE DELLE AZIENDE",
+    "DIRECTAMENTE DE LAS PÁGINAS DE EMPLEO DE LAS EMPRESAS"
+  ],
+  "NEW SEARCH": [
+    "NEUE SUCHE",
+    "NOUVELLE RECHERCHE",
+    "NUOVA RICERCA",
+    "NUEVA BÚSQUEDA"
+  ],
+  "Tell us your role, location and anything that matters.": [
+    "Nenne Rolle, Ort und alles, was dir wichtig ist.",
+    "Indiquez le rôle, le lieu et ce qui compte pour vous.",
+    "Indica il ruolo, il luogo e tutto ciò che conta per te.",
+    "Indica el puesto, el lugar y lo que te importa."
   ],
   "YOUR SEARCHES": [
     "DEINE SUCHEN",
@@ -1399,10 +1411,10 @@ export const messages = {
     "en una empresa que aún"
   ],
   "endless scroll.": [
-    "dem endlosen Scrollen.",
-    "le défilement sans fin.",
+    "endlosem Scrollen.",
+    "défilement sans fin.",
     "scorrere senza fine.",
-    "al desplazamiento sin fin."
+    "scroll infinito."
   ],
   "for retention details.": [
     "für Einzelheiten zur Aufbewahrung.",
@@ -1562,13 +1574,13 @@ export const messages = {
   ],
   "Your search": [
     "Deine Suche",
-    "Ta recherche",
+    "Votre recherche",
     "La tua ricerca",
     "Tu búsqueda"
   ],
   "What work are you looking for?": [
     "Welche Arbeit suchst du?",
-    "Quel travail recherches-tu ?",
+    "Quel travail recherchez-vous ?",
     "Che lavoro stai cercando?",
     "¿Qué trabajo buscas?"
   ],
@@ -1949,39 +1961,39 @@ export const messages = {
   ],
   "No sponsored listings.": [
     "Keine gesponserten Stellen.",
-    "Aucune offre sponsorisée.",
+    "Aucune annonce sponsorisée.",
     "Nessuna offerta sponsorizzata.",
     "Sin ofertas patrocinadas."
   ],
   "Employers can’t pay to move a job up. Matching results are always ordered newest first.": [
-    "Arbeitgeber können nicht für eine höhere Platzierung zahlen. Passende Treffer sind immer nach Aktualität sortiert.",
-    "Les employeurs ne peuvent pas payer pour remonter une offre. Les résultats sont toujours classés du plus récent au plus ancien.",
+    "Arbeitgeber können keine bessere Platzierung kaufen. Passende Stellen stehen immer nach Aktualität sortiert.",
+    "Les employeurs ne peuvent pas payer pour remonter une offre. Les résultats correspondants sont toujours classés du plus récent au plus ancien.",
     "I datori di lavoro non possono pagare per salire in classifica. I risultati corrispondenti sono sempre ordinati dal più recente.",
-    "Las empresas no pueden pagar para subir una oferta. Los resultados coincidentes se ordenan siempre del más reciente al más antiguo."
+    "Las empresas no pueden pagar para subir una oferta. Los resultados siempre se ordenan del más reciente al más antiguo."
   ],
   "Last 14 days. Always.": [
-    "Die letzten 14 Tage. Immer.",
+    "Letzte 14 Tage. Immer.",
     "Les 14 derniers jours. Toujours.",
     "Ultimi 14 giorni. Sempre.",
     "Últimos 14 días. Siempre."
   ],
-  "Each job shows when we first found it. Only jobs first observed in the last 14 days appear.": [
-    "Jede Stelle zeigt, wann wir sie erstmals gefunden haben. Nur Stellen aus den letzten 14 Tagen erscheinen.",
-    "Chaque offre indique sa première détection. Seules celles repérées dans les 14 derniers jours apparaissent.",
-    "Ogni offerta mostra quando l’abbiamo trovata. Appaiono solo quelle rilevate negli ultimi 14 giorni.",
-    "Cada oferta muestra cuándo la encontramos. Solo aparecen las vistas por primera vez en los últimos 14 días."
+  "Each job shows when we first found it. After 14 days, it leaves the site. New matches arrive as we find them.": [
+    "Jede Stelle zeigt, wann wir sie zuerst gefunden haben. Nach 14 Tagen verschwindet sie von der Website. Neue Treffer erscheinen, sobald wir sie finden.",
+    "Chaque offre indique quand nous l’avons trouvée pour la première fois. Après 14 jours, elle quitte le site. Les nouvelles offres arrivent dès leur découverte.",
+    "Ogni offerta mostra quando l’abbiamo trovata per la prima volta. Dopo 14 giorni lascia il sito. I nuovi risultati arrivano appena li troviamo.",
+    "Cada oferta muestra cuándo la encontramos por primera vez. Tras 14 días sale de la web. Las nuevas coincidencias aparecen cuando las encontramos."
   ],
-  "See what’s included.": [
-    "Sieh, was enthalten ist.",
-    "Vois ce qui est inclus.",
-    "Scopri cosa è incluso.",
-    "Mira qué se incluye."
+  "See what we monitor.": [
+    "Sieh, was wir überwachen.",
+    "Découvrez les entreprises suivies.",
+    "Scopri cosa monitoriamo.",
+    "Consulta qué revisamos."
   ],
-  "Browse the included companies and their original career-page links. Send us a lead for a company that’s missing.": [
-    "Durchsuche die enthaltenen Firmen und ihre ursprünglichen Karriereseiten. Gib uns einen Hinweis, wenn eine Firma fehlt.",
-    "Parcours les entreprises incluses et leurs pages carrière d’origine. Envoie-nous une piste pour une entreprise manquante.",
-    "Esplora le aziende incluse e le loro pagine carriere originali. Segnalaci un’azienda che manca.",
-    "Explora las empresas incluidas y sus páginas de empleo originales. Danos una pista sobre una empresa que falte."
+  "See which companies we check, when we last checked them and the career pages we track. Request any company we’re missing.": [
+    "Sieh, welche Unternehmen wir prüfen, wann die letzte Prüfung war und welche Karriereseiten wir verfolgen. Schlage fehlende Unternehmen vor.",
+    "Consultez les entreprises vérifiées, la date du dernier contrôle et les pages carrière suivies. Proposez les entreprises manquantes.",
+    "Scopri quali aziende controlliamo, quando le abbiamo controllate l’ultima volta e quali pagine carriere seguiamo. Richiedi le aziende che mancano.",
+    "Consulta las empresas que revisamos, la última comprobación y las páginas de empleo seguidas. Solicita las que falten."
   ],
   "No agencies. No reposts.": [
     "Keine Personalvermittlungen. Keine Zweitveröffentlichungen.",

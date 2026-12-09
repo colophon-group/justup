@@ -44,12 +44,19 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
   // available for removal, without offering arbitrary new values.
   const options = [...(catalogue?.postingLanguages ?? []), ...selected.filter(id => !names.has(id)).map(id => ({ id, name: id }))];
   const visible = options.filter(item => `${item.name} ${item.id}`.toLocaleLowerCase(locale).includes(filter.toLocaleLowerCase(locale)));
+  const selectedNames = selected.map(id => displayName(id, locale) ?? names.get(id) ?? id);
+  const summary = selectedNames.length
+    ? selectedNames.slice(0, 2).join(", ") + (selectedNames.length > 2 ? ` +${selectedNames.length - 2}` : "")
+    : t("Any language");
   return <div className="posting-languages">
     <button ref={trigger} type="button" id="posting-languages" className="language-trigger"
       disabled={disabled || loading || !catalogue || !supported} aria-haspopup="dialog" aria-expanded={open}
+      aria-label={`${t("Posting languages")}: ${summary}`} title={selectedNames.join(", ") || t("Any language")}
       aria-describedby={!catalogue || !supported ? "posting-languages-unavailable" : undefined}
       onClick={() => { setDraft([...selected]); setBaseRevision(revision); setFilter(""); setFailed(false); setOpen(true); }}>
-      {t("Posting languages")}: {selected.length ? t("{count} selected", { count: selected.length }) : t("Any language")}
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 8 6 6m-7 0 6-6M2 5h12M7 2h1m14 20-5-11-5 11m2-4h6" /></svg>
+      <strong>{summary}</strong>
+      <span aria-hidden="true">⌄</span>
     </button>
     {!catalogue || !supported ? <span className="helper" id="posting-languages-unavailable" role="status">
       {loading ? t("Loading posting languages…") : t("Posting language options are unavailable.")}
@@ -86,4 +93,8 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
       </div>
     </Dialog>
   </div>;
+}
+/** The language's name in the interface language, when the browser knows the identifier. */
+function displayName(id: string, locale: string): string | undefined {
+  try { return new Intl.DisplayNames([locale], { type: "language", fallback: "none" }).of(id); } catch { return undefined; }
 }
