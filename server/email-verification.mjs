@@ -11,10 +11,13 @@ export const emailSessionHash=token=>hash(token);
 const validId=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join(',')===[...keys].sort().join(',');
 const validSecret=value=>typeof value==='string'&&value.length>=32&&value.length<=512&&!/[^\x20-\x7e]/.test(value);
-export function validateEmailVerificationConfig(value) {
+// The Resend key is required only when the runner builds its own Resend client.
+// A caller that injects a mail client (the local run) may omit it.
+export function validateEmailVerificationConfig(value,{clientInjected=false}={}) {
   if(value===undefined||exact(value,['enabled'])&&value.enabled===false)return value;
-  if(!exact(value,['enabled','apiKey','verificationKey','maxDaily','maxMonthly'])||value.enabled!==true
-      ||typeof value.apiKey!=='string'||value.apiKey.length<8||value.apiKey.length>512||/[^\x21-\x7e]/.test(value.apiKey)
+  const keyless=clientInjected&&!Object.hasOwn(value,'apiKey');
+  if(!exact(value,['enabled','verificationKey','maxDaily','maxMonthly',...(keyless?[]:['apiKey'])])||value.enabled!==true
+      ||!keyless&&(typeof value.apiKey!=='string'||value.apiKey.length<8||value.apiKey.length>512||/[^\x21-\x7e]/.test(value.apiKey))
       ||!validSecret(value.verificationKey)||!Number.isInteger(value.maxDaily)||value.maxDaily<1||value.maxDaily>10
       ||!Number.isInteger(value.maxMonthly)||value.maxMonthly<1||value.maxMonthly>100)throw problem('verification_unavailable',503);
   return value;
@@ -136,7 +139,7 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
 }
 
 export function createEmailVerificationRunner({db,tasks,config={},now=Date.now,client}={}) {
-  initialize(db);const provider=validateEmailVerificationConfig(config.emailVerification),enabled=provider?.enabled===true;
+  initialize(db);const provider=validateEmailVerificationConfig(config.emailVerification,{clientInjected:client!==undefined}),enabled=provider?.enabled===true;
   if(enabled){
     const fingerprint=hash(provider.verificationKey),prior=db.prepare('SELECT key_sha256 FROM justup_email_verifier_identity WHERE id=1').get();
     if(prior&&prior.key_sha256!==fingerprint)throw problem('verification_key_changed',503);

@@ -94,6 +94,10 @@ test('daily/monthly send reservations are bounded, and a changed identity key fa
   assert.equal((await f.deliver()).result.errorCode,'rate_limit');assert.equal(f.sent.length,1);
   assert.throws(()=>createEmailVerificationRunner({db:f.app.store.db,tasks:f.app.tasks,config:{...f.queueConfig,emailVerification:{...f.queueConfig.emailVerification,verificationKey:'different verification secret key here'}}}),{code:'verification_key_changed'});
   for(const invalid of [{enabled:true},{enabled:false,apiKey:'extra'},{...f.queueConfig.emailVerification,maxDaily:11},{...f.queueConfig.emailVerification,maxMonthly:101}])assert.throws(()=>validateEmailVerificationConfig(invalid),{code:'verification_unavailable'});
+  const {apiKey,...keyless}=f.queueConfig.emailVerification;assert.ok(apiKey);
+  assert.throws(()=>validateEmailVerificationConfig(keyless),{code:'verification_unavailable'},'a runner that builds its Resend client needs the key');
+  assert.equal(validateEmailVerificationConfig(keyless,{clientInjected:true}),keyless);
+  assert.throws(()=>validateEmailVerificationConfig({...keyless,apiKey:'short'},{clientInjected:true}),{code:'verification_unavailable'});
 });
 test('HTTP verification keeps ordinary Origin/CSRF/locale admission and never returns recipient or code',async t=>{
   const f=await fixture(t),owner=await f.account();

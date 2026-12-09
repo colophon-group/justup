@@ -12,7 +12,7 @@ const ingress = (ip = '192.0.2.10') => ({ 'X-Justup-Ingress': SECRET, 'X-Justup-
 async function setup(t, config = {}, services = []) {
   const calls = { sessions: 0, registrations: 0, webhooks: [] }, logs = [];
   const application = await createApplication({ config: { allowedOrigin: ORIGIN, sourceCommit: 'a'.repeat(40),
-    csrfSecret: 'x'.repeat(32), trustedIngressSecret: SECRET, trustedIngressRequired: true,
+    csrfSecret: 'x'.repeat(32), trustedIngressSecret: SECRET,
     requiresInvitation: false, policiesReviewed: true, privacyUrl: ORIGIN + '/privacy.html',
     usageUrl: ORIGIN + '/usage.html', policyVersion: 'fixture',
     policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit: 'a'.repeat(40), version: 'fixture' }), ...config },
@@ -125,14 +125,14 @@ test('authentication and webhook mutation caps use the same authenticated client
   assert.equal(s.calls.registrations, 0); assert.deepEqual(s.calls.webhooks, []);
 });
 
-test('supplying a secret enables ingress even when the generic required switch is false', async t => {
-  const s = await setup(t, { trustedIngressRequired: false });
+test('a configured secret makes every request prove the ingress', async t => {
+  const s = await setup(t);
   assert.equal((await s.get('/health', {})).status, 403);
   assert.equal((await s.get('/health')).status, 200);
 });
 
 test('explicit local mode ignores all claimed forwarding identities', async t => {
-  const s = await setup(t, { trustedIngressSecret: undefined, trustedIngressRequired: false, rateLimits: { read: 1 } });
+  const s = await setup(t, { trustedIngressSecret: undefined, rateLimits: { read: 1 } });
   assert.equal((await s.get('/session', ingress('192.0.2.1'))).status, 200);
   assert.equal((await s.get('/session', { ...ingress('192.0.2.2'), 'CF-Connecting-IP': '203.0.113.9' })).status, 429);
 });
@@ -178,14 +178,14 @@ test('protected streaming preserves reconnect metadata, first bytes and cancella
 });
 
 test('required ingress configuration fails before opening storage or composing services', async () => {
-  for (const config of [{ trustedIngressRequired: true }, { trustedIngressSecret: '' },
-    { trustedIngressSecret: 'x'.repeat(32) }, { trustedIngressSecret: 'a'.repeat(43) }, { trustedIngressRequired: 'false' }]) {
+  for (const config of [{ trustedIngressSecret: '' },
+    { trustedIngressSecret: 'x'.repeat(32) }, { trustedIngressSecret: 'a'.repeat(43) }]) {
     let composed = false;
     await assert.rejects(createApplication({ config, serviceFactories: [() => { composed = true; return {}; }] }), /ingress configuration/i);
     assert.equal(composed, false);
   }
-  const config = configFromEnv({ JUSTUP_TRUSTED_INGRESS_SECRET: SECRET, JUSTUP_TRUSTED_INGRESS_REQUIRED: 'true' });
-  assert.equal(config.trustedIngressSecret, SECRET); assert.equal(config.trustedIngressRequired, true);
-  assert.throws(() => configFromEnv({ JUSTUP_TRUSTED_INGRESS_REQUIRED: 'true' }), /ingress configuration/i);
-  assert.throws(() => configFromEnv({ JUSTUP_TRUSTED_INGRESS_REQUIRED: 'no' }), /TRUSTED_INGRESS_REQUIRED/);
+  assert.equal(configFromEnv({ JUSTUP_TRUSTED_INGRESS_SECRET: SECRET }).trustedIngressSecret, SECRET);
+  // The deployed entry fails closed: no secret, no API.
+  for (const env of [{}, { JUSTUP_TRUSTED_INGRESS_SECRET: '' }, { JUSTUP_TRUSTED_INGRESS_SECRET: 'x'.repeat(32) }])
+    assert.throws(() => configFromEnv(env), /ingress configuration/i);
 });

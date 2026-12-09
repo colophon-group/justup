@@ -62,7 +62,7 @@ test('saved account override or browser default ignores guest locale cookies whi
 });
 
 test('trusted environment JSON validates fixed locale URLs and fallback targets',()=>{
-  const env={JUSTUP_ORIGIN:origin,JUSTUP_POLICIES_REVIEWED:'false',JUSTUP_POLICY_LOCALES:JSON.stringify({de:entry('de')}),JUSTUP_POLICY_FALLBACKS:'{"it":"de"}'};
+  const env={JUSTUP_TRUSTED_INGRESS_SECRET:Buffer.alloc(32,7).toString('base64url'),JUSTUP_ORIGIN:origin,JUSTUP_POLICIES_REVIEWED:'false',JUSTUP_POLICY_LOCALES:JSON.stringify({de:entry('de')}),JUSTUP_POLICY_FALLBACKS:'{"it":"de"}'};
   const parsed=configFromEnv(env);assert.equal(parsed.policyLocales.de.reviewed,true);assert.equal(policyState(parsed,'de').reviewed,false);
   for(const patch of [{JUSTUP_POLICY_LOCALES:'[]'},{JUSTUP_POLICY_LOCALES:'bad'},{JUSTUP_POLICY_LOCALES:JSON.stringify({de:{...entry('de'),reviewed:'true'}})},{JUSTUP_POLICY_FALLBACKS:'{"it":"en"}'}])assert.throws(()=>configFromEnv({...env,...patch}),/policy/);
 });

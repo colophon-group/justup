@@ -14,5 +14,7 @@ export default defineConfig(({ isSsrBuild }) => ({
     target: "es2022",
   },
   ssr: { target: "webworker", noExternal: true, resolve: { conditions: ["workerd", "module", "production"] } },
-  server: { host: "127.0.0.1", port: 5173, strictPort: true },
+  // The dev server serves the API from the same origin, as the deployed Worker does. The
+  // local API runs without a trusted-ingress secret, so the proxy adds no ingress headers.
+  server: { host: "127.0.0.1", port: 5173, strictPort: true, proxy: { "/api/v1": { target: "http://127.0.0.1:8787" } } },
 }));

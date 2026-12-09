@@ -16,7 +16,7 @@ npm ci
 npm run dev
 ```
 
-Vite serves the development application on `http://127.0.0.1:5173`. Without a same-origin API, the application reports that the service is unavailable. Do not put credentials in frontend source, public files or Vite environment variables. The deployed edge boundary forwards API requests; local API routing must use the same session, Origin and CSRF contract.
+Vite serves the development application on `http://127.0.0.1:5173` and forwards `/api/v1` to the API on `http://127.0.0.1:8787`. `npm run local` starts that API with seeded data ([run it locally](../README.md#run-it-locally)). Without an API, the application reports that the service is unavailable. Do not put credentials in frontend source, public files or Vite environment variables. The deployed edge boundary forwards API requests; local API routing must use the same session, Origin and CSRF contract.
 
 Build and inspect the compiled application:
 
