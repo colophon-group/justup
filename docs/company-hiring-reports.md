@@ -36,7 +36,7 @@ private scope selectors return `400 invalid_query`. It creates no visitor sessio
 task or source read. The standard API no-store/noindex headers still apply.
 
 The report has `companyId`, `asOf`, `provenance`, `scope`, `freshness`,
-`monitoringSince`, `sourceChecks`, `hiringHistory`, `hiringRoles`, `reportedSalaries`, `hiringFootprint` and
+`monitoringSince`, `sourceChecks`, `hiringRoles`, `reportedSalaries`, `hiringFootprint` and
 `methodology`. The browser decoder also accepts the optional
 [report layout fields](#read-the-report-layout-fields). `asOf` is when the report was computed. Listing verification,
 historical observation, source generation and publication have their own explicit
@@ -108,7 +108,7 @@ retain their unit and sample count with no invented numeric range. Stale, empty
 or unsupported numerical sections are omitted while company identity and
 independent approved career-page links remain usable.
 
-## Read attributable historical activity
+## Read career-page tracking
 
 `server/company-reports.mjs` reads the latest **published** frozen
 `hiring_wire_editions` snapshot from the existing SQLite store. It accepts explicit
@@ -118,13 +118,6 @@ must precede publication and publication must not be in the future. Revalidation
 uses the frozen generation time: a valid historical edition does not disappear
 merely because its ingestion was more than 24 hours ago. The API receives no
 source directory, provider configuration, broker or queue constructor.
-
-`provenance.history` is null when evidence is missing, malformed, unsupported,
-unpublished, future, mismatched or tampered. Otherwise it contains
-`{source,sourceVersion,snapshotId,asOf,generatedAt,publishedAt,sha256}`.
-`freshness.history` is fresh before the next seven-day boundary and stale
-afterward; an old attributable period remains explicitly historical. No failed
-source refresh can replace it with a fabricated newer observation.
 
 `monitoringSince` is null without source coverage evidence. When supplied, it is
 the earliest `trackedSince` among the current recorded scopes for that canonical
@@ -140,26 +133,9 @@ null links. State describes link evidence only: `available` for all linked scope
 coverage-completeness claim. Missing verification remains null, unsafe metadata
 closes historical evidence, and no scope identity/revision is public.
 
-`hiringHistory` has `{state,scopeCount,points}`. Without usable historical evidence
-it is `{state:"unavailable",scopeCount:0,points:[]}`. A recorded snapshot covers
-the two half-open UTC weeks ending at its actual `asOf`; it does not establish
-any older history. Every point is:
-
-```text
-{start,end,state,newListings,observedListings,completeScopeCount,scopeCount,reasons}
-```
-
-`newListings` is a distinct source listing count only when every recorded scope
-was tracked before that week's start, verified through its end, and continuously
-complete during the week. Then `state:"complete"` can truthfully include zero.
-Otherwise `newListings:null` and the point is partial or unknown.
-`observedListings` retains the distinct observations actually in the source
-snapshot, with no assertion that the incomplete period contained only those
-observations. `reasons` uses `new_scope`, `unverified_scope`, `stale_scope`,
-`missing_history` and `interrupted_scope`. Duplicate observations on overlapping
-career pages count once. Closing a current listing cannot rewrite historical
-discovery activity. These measures describe listing activity, not hires or
-headcount. No raw source scope IDs/revisions or posting IDs/bodies are public.
+The server's response also carries `provenance.history`, `freshness.history` and a
+two-week `hiringHistory` from the same snapshot. The browser decoder drops them;
+the report reads its hiring history only from `listingActivity`.
 
 ## Read the report layout fields
 
@@ -167,35 +143,48 @@ The browser report decoder (`web/src/api/decode.ts`) accepts five optional field
 for the report layout. The API does not compute them, so its responses omit
 them, and a report without them decodes as before.
 
-- `reportState` is `current`, `pending` or `stale`. It is required whenever
-  `listingActivity`, `roleSalaries` or `skills` is present. A `pending` report
-  carries none of those three.
-- `fileNumber` is the company's catalogue number, an integer from 1 to 999999.
-- `listingActivity` is `{through,daily,ranges,lastSevenDays,previousSevenDays,percentageChange}`.
-  `through` is the UTC midnight that starts the report day. `daily` holds new
-  listings per UTC day, oldest first, ending the day before `through`: 7 to 371
-  entries, each a count or null for a day without coverage. The first entry is
-  covered, so the length is the history available. The last entry is null exactly
-  when `reportState` is `stale`. `ranges` lists, shortest first, every range of
-  `7D` (7 days), `4W` (28), `3M` (90) and `1Y` (365) the series is long enough
-  for; a longer range is absent, never padded. `lastSevenDays` and
-  `previousSevenDays` sum the last 7 and the 7 before them, and are null if any
-  of those days is uncovered or missing. `percentageChange` is
-  `round((last − previous) / previous × 1000) / 10`, null without a nonzero
-  previous week. The decoder recomputes `ranges` and the three comparisons and
-  rejects a mismatch. The field is absent before 7 days of history exist.
+- `reportState` is `current`, `pending` or `stale`, as the server decides. It is
+  required whenever any of the other four is present. A `pending` report carries
+  no numeric field: none of `hiringRoles`, `reportedSalaries`, `experienceMix`,
+  `workplaceMix`, `hiringFootprint`, `listingActivity`, `roleSalaries` or `skills`.
+- `fileNumber` ("Company file / 007") is assigned once when the company enters
+  the catalogue. It is stable, never reused and not a list position. The decoder
+  accepts an integer from 1 to 999999.
+- `listingActivity` is `{coveredFrom,through,daily}`, the only source of the
+  "Hiring over time." history. `coveredFrom` is the UTC midnight that starts the
+  first covered day of the company's history, and `through` the UTC midnight
+  that starts the report day. `daily` holds new listings per UTC day, oldest
+  first, ending the day before `through`: one entry for each of the last
+  min(371, days from `coveredFrom` to `through`) days, each a count or null for a
+  day without coverage. Any entry may be null, including the first.
 - `roleSalaries` is `{state:"unavailable"}` or
   `{state:"available",period:"year",currencies:[{currency,sampleSize,roles:[{id,sampleSize,min,max}]}]}`.
   It follows `hiringRoles.state` and needs `hiringRoles` and `reportedSalaries`.
   Amounts are annual listing ranges in their own ISO 4217 currency, never
-  converted; `min` and `max` are both present and ordered. A currency's
-  `sampleSize` is at most its `reportedSalaries` group for that currency and
-  `year`. Role ids are `hiringRoles` item ids; a role's samples across all
+  converted; `min` and `max` are both present and ordered. Each currency has a
+  `reportedSalaries` group for that currency and `year`. The currency's
+  `sampleSize` is at most the group's, and every role range lies within the
+  group's bounds. Role ids are `hiringRoles` item ids; a role's samples across all
   currencies stay within its role count, and a currency's role samples within
   the currency's `sampleSize`.
-- `skills` is `{state:"unavailable"}` or `{state:"available",sampleSize,items:[{name,count}]}`
-  with at most 20 items. It follows `hiringRoles.state`, and `sampleSize` equals
-  the role sample size. Each count is between 1 and the sample size.
+- `skills` is `{state:"unavailable"}` or
+  `{state:"available",sampleSize,items:[{id,name,count}]}` with at most 20 items,
+  keyed by `id` like `hiringRoles`. Ids and names are Jobseek's `technology_ids`
+  and `technology_names`, which the ingest does not import. It follows
+  `hiringRoles.state`, and `sampleSize` equals the role sample size. Each count is
+  between 1 and the sample size.
+
+`web/src/features/companies/listingActivity.ts` works out the rest from `daily`:
+
+- the chart ranges, `4W` from 28 days, `3M` from 90 and `1Y` from 365, with no
+  range below 28 days;
+- the new listings in the last 7 days and the 7 before them, each null if a day
+  is uncovered or missing;
+- the change between the two in whole percent, null without a nonzero
+  previous week;
+- whole weekly totals.
+
+The "Last 14 days" metric is the sum of the two 7-day totals.
 
 `tests/browser/company-report-fixture.mjs` has synthetic full, pending, stale
 and short-history reports; `web/src/api/companyReportElements.test.ts` decodes
@@ -205,10 +194,12 @@ them and rejects malformed values.
 
 Public company HTML and client navigation read the report’s `sourceChecks` through a bounded, validated projection. Only approved public HTTPS career links appear. Each link retains its supplied last-check date; an absent date produces no invented check status. A missing report leaves company identity readable, and a failed browser report read offers a separate retry. Legacy identity-source URLs never substitute for approved report links.
 
-The browser and public HTML render the tracking start and the two weeks from the
-same report. A fully covered week displays its verified listing count, including
-zero. Incomplete weeks say “Incomplete coverage” and omit their count and bar.
-Without a recorded snapshot the historical chart and tracking date are omitted.
+The browser and public HTML render the tracking start (`monitoringSince`) and
+the last two whole weeks of `listingActivity` from the same report. A fully
+covered week displays its listing count, including zero. A week with an
+uncovered day says “Incomplete coverage” and omits its count and bar. Without
+`listingActivity` the history section is omitted, and without `monitoringSince`
+the tracking date is.
 The globe uses the [country sample](#read-current-structured-samples).
 
 ## Source identity

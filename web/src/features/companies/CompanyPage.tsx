@@ -6,29 +6,32 @@ import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { useEffect, useState } from 'react';
 import { ApiError, type ApiClient, errorText, isAbortError } from '../../api/client';
 import type { PublicDocumentState } from '../../public/metadata.ts';
-import type { Company, CompanyHiringHistory, CompanyReport } from '../../api/types';
+import type { Company, CompanyListingActivity, CompanyReport } from '../../api/types';
+import { weeklyTotals } from './listingActivity.ts';
 import { CompanyMark } from '../../shared/CompanyMark';
 import { companyCoverageLabel, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
 import { CompanyReportSamples } from './CompanyReportSamples';
 import { CompanyGlobe } from './CompanyGlobe';
 import { CompanyPositions } from './CompanyPositions.tsx';
 
-function ListingHistory({ history }: { history: CompanyHiringHistory }) {
+// The last two whole weeks of the daily series; the full chart replaces this list.
+function ListingHistory({ activity }: { activity: CompanyListingActivity }) {
   const { t, locale } = useInterfaceLocale();
-  if (history.state === 'unavailable') return null;
-  const maximum = Math.max(1, ...history.points.map(point => point.newListings ?? 0));
+  const weeks = weeklyTotals(activity).slice(-2);
+  if (!weeks.length) return null;
+  const maximum = Math.max(1, ...weeks.map(week => week.newListings ?? 0));
   const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
   const day = 86_400_000;
   return <section aria-label={t("Historical hiring")}>
     <h2>{t("Hiring over time.")}</h2>
     <p className="small-print">{t("Newly observed listings on monitored career pages.")}</p>
-    <ol className="hiring-history">{history.points.map(point => {
-      const count = point.newListings;
-      const through = new Date(Date.parse(point.end) - day);
-      return <li key={point.start} data-coverage={point.state}>
+    <ol className="hiring-history">{weeks.map(week => {
+      const count = week.newListings;
+      const through = new Date(Date.parse(week.end) - day);
+      return <li key={week.start} data-coverage={count === null ? 'partial' : 'complete'}>
         {count ? <span className="history-bar" style={{ height: `${count / maximum * 100}%` }} aria-hidden="true" /> : null}
         <b>{count === null ? t("Incomplete coverage") : count.toLocaleString(locale)}</b>
-        <small><time dateTime={point.start}>{date.format(new Date(point.start))}</time>{" – "}<time dateTime={through.toISOString()}>{date.format(through)}</time></small>
+        <small><time dateTime={week.start}>{date.format(new Date(week.start))}</time>{" – "}<time dateTime={through.toISOString()}>{date.format(through)}</time></small>
       </li>;
     })}</ol>
   </section>;
@@ -74,7 +77,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
     <div className="report-facts">{monitoringSince ? <p>{t("Monitoring since")}{" "}<time dateTime={monitoringSince}>{reportDate(monitoringSince, locale)}</time></p> : null}<p>{companyCoverageLabel(company, locale, monitoringTime)}</p>
       {company.setup?.updatedAt ? <p>{monitoringLabel(company.setup, locale, monitoringTime)}</p> : null}</div>
     <CompanyGlobe key={id} footprint={companyReport?.hiringFootprint} />
-    {companyReport?.hiringHistory ? <ListingHistory history={companyReport.hiringHistory} /> : null}
+    {companyReport?.listingActivity ? <ListingHistory activity={companyReport.listingActivity} /> : null}
     {companyReport ? <CompanyReportSamples report={companyReport} /> : null}
     {positionsReady ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} /> : null}
     {companyReport?.sourceChecks.items.some(item => item.publicLink) ? <section className="tracked-sources"><h2>{t("At the source.")}</h2>

@@ -22,33 +22,23 @@ export const hiringFootprintSample = {
 };
 
 // Synthetic reports for every company report element: full, pending, stale and short history.
+const DAY = 86_400_000;
 const REPORT_AS_OF = '2026-11-01T12:00:00.000Z';
 const ACTIVITY_THROUGH = '2026-11-01T00:00:00.000Z';
-const RANGES = [['7D', 7], ['4W', 28], ['3M', 90], ['1Y', 365]];
-const week = days => days.length === 7 && days.every(day => day !== null) ? days.reduce((sum, day) => sum + day, 0) : null;
-function listingActivity(daily) {
-  const lastSevenDays = week(daily.slice(-7)), previousSevenDays = week(daily.slice(-14, -7));
-  return { through: ACTIVITY_THROUGH, daily, ranges: RANGES.filter(([, days]) => daily.length >= days).map(([range]) => range),
-    lastSevenDays, previousSevenDays,
-    percentageChange: lastSevenDays !== null && previousSevenDays ? Math.round((lastSevenDays - previousSevenDays) / previousSevenDays * 1000) / 10 : null };
+// Daily new listings in a pattern that shifts every week; no real company's numbers.
+function listingActivity(days, uncoveredLatest = 0) {
+  const daily = Array.from({ length: Math.min(371, days) }, (_, index) => (index * 5 + 3) % 7 + Math.floor(index / 7) % 4);
+  if (uncoveredLatest) daily.fill(null, -uncoveredLatest);
+  return { coveredFrom: new Date(Date.parse(ACTIVITY_THROUGH) - days * DAY).toISOString(), through: ACTIVITY_THROUGH, daily };
 }
-// A repeating pattern that shifts every week; no real company's numbers.
-const syntheticDays = length => Array.from({ length }, (_, index) => (index * 5 + 3) % 7 + Math.floor(index / 7) % 4);
 
 export function fullCompanyReport(companyId) {
   const base = companyReportSample(companyId);
   const trackedSince = '2025-10-01T00:00:00.000Z';
   return { ...base,
-    provenance: { ...base.provenance, history: { source: 'jobseek_public_coverage', sourceVersion: 'jobseek-coverage-v2',
-      snapshotId: 'synthetic-covered-cohort', asOf: '2026-10-26T00:00:00.000Z', generatedAt: '2026-10-26T01:00:00.000Z',
-      publishedAt: '2026-10-26T02:00:00.000Z', sha256: 'e'.repeat(64) } },
     sourceChecks: { state: 'available', items: [{ publicLink: { url: 'https://careers.example.com/jobs', status: 'approved',
       provenance: 'employer-careers', approvedAt: trackedSince }, trackedSince, lastVerifiedAt: '2026-11-01T06:00:00.000Z' }] },
     monitoringSince: trackedSince,
-    hiringHistory: { state: 'available', scopeCount: 1, points: [
-      { start: '2026-10-12T00:00:00.000Z', end: '2026-10-19T00:00:00.000Z', state: 'complete', newListings: 4, observedListings: 4, completeScopeCount: 1, scopeCount: 1 },
-      { start: '2026-10-19T00:00:00.000Z', end: '2026-10-26T00:00:00.000Z', state: 'complete', newListings: 6, observedListings: 6, completeScopeCount: 1, scopeCount: 1 },
-    ] },
     hiringRoles: { state: 'available', sampleSize: 6, labelledSampleSize: 5, unknownSampleSize: 1, items: [
       { id: 'developer', name: 'Software developers', count: 3 }, { id: 'archivist', name: 'Archivists & curators', count: 2 },
     ] },
@@ -65,25 +55,25 @@ export function fullCompanyReport(companyId) {
     hiringFootprint: hiringFootprintSample,
     reportState: 'current',
     fileNumber: 7,
-    listingActivity: listingActivity(syntheticDays(371)),
+    // 400 days of coverage: the series holds the last 371.
+    listingActivity: listingActivity(400),
     roleSalaries: { state: 'available', period: 'year', currencies: [
       { currency: 'USD', sampleSize: 3, roles: [{ id: 'developer', sampleSize: 2, min: 110000, max: 150000 }, { id: 'archivist', sampleSize: 1, min: 90000, max: 105000 }] },
       { currency: 'CHF', sampleSize: 2, roles: [{ id: 'developer', sampleSize: 1, min: 140000, max: 160000 }, { id: 'archivist', sampleSize: 1, min: 120000, max: 130000 }] },
     ] },
     skills: { state: 'available', sampleSize: 6, items: [
-      { name: 'TypeScript', count: 3 }, { name: 'Cataloguing', count: 2 }, { name: 'SQL', count: 2 }, { name: 'Archival research', count: 1 },
+      { id: 'typescript', name: 'TypeScript', count: 3 }, { id: 'cataloguing', name: 'Cataloguing', count: 2 },
+      { id: 'sql', name: 'SQL', count: 2 }, { id: 'archival-research', name: 'Archival research', count: 1 },
     ] } };
 }
 export function pendingCompanyReport(companyId) {
-  return { companyId, asOf: REPORT_AS_OF, sourceChecks: { state: 'unavailable', items: [] }, reportState: 'pending', fileNumber: 12 };
+  return { companyId, asOf: REPORT_AS_OF, sourceChecks: { state: 'unavailable', items: [] }, monitoringSince: null, reportState: 'pending', fileNumber: 12 };
 }
-// Coverage stopped three days ago: the latest days are uncovered and the comparison pauses.
+// Coverage stopped three days ago: the latest days are uncovered.
 export function staleCompanyReport(companyId) {
-  const daily = syntheticDays(371);
-  daily.fill(null, -3);
-  return { ...fullCompanyReport(companyId), reportState: 'stale', listingActivity: listingActivity(daily) };
+  return { ...fullCompanyReport(companyId), reportState: 'stale', listingActivity: listingActivity(400, 3) };
 }
-// Ten days of history: only the 7-day range and no previous-week baseline.
+// Ten days of history: no chart range and no previous-week baseline.
 export function shortHistoryCompanyReport(companyId) {
-  return { ...fullCompanyReport(companyId), listingActivity: listingActivity(syntheticDays(10)) };
+  return { ...fullCompanyReport(companyId), listingActivity: listingActivity(10) };
 }
