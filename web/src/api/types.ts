@@ -162,30 +162,43 @@ export interface CompanyHiringFootprint {
   unknownSampleSize: number;
   countries: { code: string; count: number }[];
 }
-export interface CompanyHiringHistory {
-  state: "available" | "partial" | "unavailable";
-  scopeCount: number;
-  points: {
-    start: string;
-    end: string;
-    state: "complete" | "partial" | "unknown";
-    newListings: number | null;
-    observedListings: number;
-    completeScopeCount: number;
-    scopeCount: number;
-  }[];
-}
 type CompanyListingMix<Item> =
   | { state: "unavailable" }
   | { state: "available"; sampleSize: number; labelledSampleSize: number; unknownSampleSize: number; items: Item[] };
 export type CompanyExperienceMix = CompanyListingMix<{ min: number | null; max: number | null; count: number }>;
 export type CompanyWorkplaceMix = CompanyListingMix<{ mode: "onsite" | "remote" | "hybrid"; count: number }>;
+/** The server's call: current, pending (no report yet, no numeric fields) or stale (updates delayed). */
+export type CompanyReportState = "current" | "pending" | "stale";
+export interface CompanyListingActivity {
+  /** UTC midnight that starts the first covered day of the company's history. */
+  coveredFrom: string;
+  /** Exclusive end of the last day: the UTC midnight that starts the report day. */
+  through: string;
+  /** New listings per UTC day, oldest first, ending the day before `through`; null is a day without coverage.
+   * Covers the last min(371, days from coveredFrom to through) days. */
+  daily: (number | null)[];
+}
+/** Annual base pay ranges per role, one block per currency, never converted. */
+export type CompanyRoleSalaries = { state: "unavailable" } | {
+  state: "available";
+  period: "year";
+  currencies: {
+    currency: string;
+    sampleSize: number;
+    roles: { id: string; sampleSize: number; min: number; max: number }[];
+  }[];
+};
+export type CompanySkills = { state: "unavailable" } | {
+  state: "available";
+  sampleSize: number;
+  /** Jobseek technology ids and names, keyed by id like hiringRoles. */
+  items: { id: string; name: string; count: number }[];
+};
 
 export interface CompanyReport {
   companyId: string;
   asOf: string;
   monitoringSince?: string | null;
-  hiringHistory?: CompanyHiringHistory;
   // Current-sample fields are projected atomically; source-only reports can omit them.
   provenance?: {
     source: "jobseek_public";
@@ -193,15 +206,6 @@ export interface CompanyReport {
     importGeneration: string | null;
     sampleObservedFrom: string | null;
     sampleObservedThrough: string | null;
-    history?: {
-      source: "jobseek_public_coverage";
-      sourceVersion: "jobseek-coverage-v1" | "jobseek-coverage-v2";
-      snapshotId: string;
-      asOf: string;
-      generatedAt: string;
-      publishedAt: string;
-      sha256: string;
-    };
   };
   scope?: {
     kind: "eligible_public_listing_sample";
@@ -215,6 +219,16 @@ export interface CompanyReport {
   experienceMix?: CompanyExperienceMix;
   workplaceMix?: CompanyWorkplaceMix;
   hiringFootprint?: CompanyHiringFootprint;
+  /** Required whenever fileNumber, listingActivity, roleSalaries or skills is present. */
+  reportState?: CompanyReportState;
+  /** "Company file / 007": assigned once when the company enters the catalogue, stable, never reused,
+   * not a list position. 1 to 999999. */
+  fileNumber?: number;
+  /** The source of the "Hiring over time." chart. Absent for a pending report and before the first covered day. */
+  listingActivity?: CompanyListingActivity;
+  /** Role ids refer to hiringRoles items. */
+  roleSalaries?: CompanyRoleSalaries;
+  skills?: CompanySkills;
   sourceChecks: {
     state: "available" | "partial" | "unavailable";
     items: {

@@ -8,8 +8,10 @@ import type {
   CompanyCataloguePage,
   CompanyExperienceMix,
   CompanyHiringFootprint,
-  CompanyHiringHistory,
+  CompanyListingActivity,
   CompanyReport,
+  CompanyRoleSalaries,
+  CompanySkills,
   CompanyRequest,
   CompanyPositionsPage,
   CompanySetup,
@@ -210,76 +212,122 @@ export function decodeCompanyReport(value: unknown, expectedCompanyId: string): 
   const state = linked === 0 ? "unavailable" : linked === items.length ? "available" : "partial";
   if (checks.state !== state) fail("source check state");
   const samples = decodeCompanySamples(o, asOf);
-  const history = decodeCompanyHistory(o, asOf, items);
-  const lastWeek = history.hiringHistory?.points.at(-1);
-  if (lastWeek && samples.provenance) {
-    const provenance = record(o.provenance, "company report provenance");
-    samples.provenance.history = decodeCompanyHistoryProvenance(provenance.history, lastWeek.end, asOf);
-  } else if (lastWeek) fail("company history provenance");
-  return { companyId, asOf, sourceChecks: { state, items }, ...samples, ...history,
+  return { companyId, asOf, sourceChecks: { state, items }, ...samples, ...decodeMonitoringSince(o, items),
     ...decodeCompanyListingMixes(o, samples.hiringRoles),
     ...(o.hiringFootprint === undefined ? {} : {
       hiringFootprint: decodeHiringFootprint(o.hiringFootprint, samples.hiringRoles),
     }),
+    ...decodeReportLayoutFields(o, asOf, samples),
   };
 }
-function decodeCompanyHistoryProvenance(
-  value: unknown, weekEnd: string, reportAt: string,
-): NonNullable<NonNullable<CompanyReport["provenance"]>["history"]> {
-  const evidence = record(value, "company history provenance");
-  const source = "jobseek_public_coverage";
-  const sourceVersion = evidence.sourceVersion;
-  const snapshotId = text(evidence.snapshotId, "historical snapshot identity");
-  const sha256 = text(evidence.sha256, "historical snapshot hash");
-  const asOf = date(evidence.asOf), generatedAt = date(evidence.generatedAt), publishedAt = date(evidence.publishedAt);
-  const periodEnd = Date.parse(asOf), generated = Date.parse(generatedAt), published = Date.parse(publishedAt);
-  if (evidence.source !== source || (sourceVersion !== "jobseek-coverage-v1" && sourceVersion !== "jobseek-coverage-v2")
-    || !/^[A-Za-z0-9_.:-]{1,128}$/u.test(snapshotId) || !/^[a-f0-9]{64}$/u.test(sha256)
-    || periodEnd !== Date.parse(weekEnd) || generated < periodEnd || generated - periodEnd > 86_400_000
-    || published < generated || published > Date.parse(reportAt)) return fail("company history provenance");
-  return { source, sourceVersion, snapshotId, sha256, asOf, generatedAt, publishedAt };
-}
-function decodeCompanyHistory(
-  report: Record<string, unknown>,
-  asOf: string,
-  sources: CompanyReport["sourceChecks"]["items"],
-): Pick<CompanyReport, "monitoringSince" | "hiringHistory"> {
-  if (report.hiringHistory === undefined && report.monitoringSince === undefined) return {};
-  const history = record(report.hiringHistory, "company listing history");
-  const scopeCount = count(history.scopeCount, "historical scope count");
-  const rawPoints: unknown[] = Array.isArray(history.points) ? history.points : fail("company listing history");
-  if (scopeCount !== sources.length) fail("company listing history");
-  if (scopeCount === 0) {
-    if (history.state !== "unavailable" || report.monitoringSince !== null || rawPoints.length !== 0)
-      fail("unavailable company listing history");
-    return { monitoringSince: null, hiringHistory: { state: "unavailable", scopeCount, points: [] } };
-  }
+// The earliest start among the recorded career-page scopes; null when none are recorded.
+function decodeMonitoringSince(
+  report: Record<string, unknown>, sources: CompanyReport["sourceChecks"]["items"],
+): Pick<CompanyReport, "monitoringSince"> {
+  if (report.monitoringSince === undefined) return {};
+  if (sources.length === 0) return report.monitoringSince === null ? { monitoringSince: null } : fail("company tracking evidence");
   const monitoringSince = date(report.monitoringSince);
-  const earliestStart = Math.min(...sources.map(source => Date.parse(source.trackedSince)));
-  if (Date.parse(monitoringSince) !== earliestStart || rawPoints.length !== 2) fail("company tracking evidence");
-  const DAY = 86_400_000;
-  const reportAt = Date.parse(asOf);
-  const points = list<CompanyHiringHistory["points"][number]>(rawPoints, input => {
-    const point = record(input, "company listing history week");
-    const start = date(point.start), end = date(point.end);
-    const from = Date.parse(start), until = Date.parse(end);
-    const observedListings = count(point.observedListings, "historically observed listings");
-    const completeScopeCount = count(point.completeScopeCount, "complete historical scopes");
-    const verifiedScopes = sources.filter(source => Date.parse(source.trackedSince) <= from
-      && source.lastVerifiedAt !== null && Date.parse(source.lastVerifiedAt) >= until).length;
-    if (until - from !== 7 * DAY || until % DAY !== 0 || new Date(until).getUTCDay() !== 1
-      || until > reportAt || observedListings > 100_000 || completeScopeCount > verifiedScopes || point.scopeCount !== scopeCount)
-      fail("company listing history week");
-    const state = completeScopeCount === scopeCount ? "complete" : observedListings > 0 || completeScopeCount > 0 ? "partial" : "unknown";
-    const newListings = state === "complete" ? observedListings : null;
-    if (point.state !== state || point.newListings !== newListings) fail("company listing history completeness");
-    return { start, end, observedListings, completeScopeCount, scopeCount, state, newListings };
-  }, "company listing history");
-  const [previous, current] = points;
-  const state = points.every(point => point.state === "complete") ? "available" : "partial";
-  if (!previous || !current || Date.parse(previous.end) !== Date.parse(current.start) || history.state !== state)
-    fail("company listing history periods");
-  return { monitoringSince, hiringHistory: { state, scopeCount, points } };
+  if (Date.parse(monitoringSince) !== Math.min(...sources.map(source => Date.parse(source.trackedSince)))) fail("company tracking evidence");
+  return { monitoringSince };
+}
+// The report layout's own elements: variant, file number, daily activity, pay per role and skills.
+// The server decides the variant; a pending report carries no numeric report field.
+const LAYOUT_FIELDS = ["fileNumber", "listingActivity", "roleSalaries", "skills"] as const;
+const NUMERIC_FIELDS = ["hiringRoles", "reportedSalaries", "experienceMix", "workplaceMix", "hiringFootprint",
+  "listingActivity", "roleSalaries", "skills"] as const;
+function decodeReportLayoutFields(
+  o: Record<string, unknown>, asOf: string,
+  samples: Pick<CompanyReport, "hiringRoles" | "reportedSalaries">,
+): Pick<CompanyReport, "reportState" | "fileNumber" | "listingActivity" | "roleSalaries" | "skills"> {
+  if (o.reportState === undefined) {
+    if (LAYOUT_FIELDS.some(key => o[key] !== undefined)) fail("company report state");
+    return {};
+  }
+  const reportState = o.reportState;
+  if (reportState !== "current" && reportState !== "pending" && reportState !== "stale") return fail("company report state");
+  if (reportState === "pending" && NUMERIC_FIELDS.some(key => o[key] !== undefined)) fail("pending company report");
+  const result: Pick<CompanyReport, "reportState" | "fileNumber" | "listingActivity" | "roleSalaries" | "skills"> = { reportState };
+  if (o.fileNumber !== undefined) {
+    const fileNumber = count(o.fileNumber, "company file number");
+    if (fileNumber < 1 || fileNumber > 999_999) fail("company file number");
+    result.fileNumber = fileNumber;
+  }
+  if (o.listingActivity !== undefined) result.listingActivity = decodeListingActivity(o.listingActivity, asOf);
+  if (o.roleSalaries !== undefined) result.roleSalaries = decodeRoleSalaries(o.roleSalaries, samples);
+  if (o.skills !== undefined) result.skills = decodeSkills(o.skills, samples.hiringRoles);
+  return result;
+}
+// One year plus the six days the first point of a 7-day line needs.
+const ACTIVITY_MAX_DAYS = 371;
+function decodeListingActivity(value: unknown, asOf: string): CompanyListingActivity {
+  const activity = record(value, "listing activity");
+  const DAY = 86_400_000, coveredFrom = date(activity.coveredFrom), through = date(activity.through);
+  const start = Date.parse(coveredFrom), end = Date.parse(through);
+  if (start % DAY !== 0 || end % DAY !== 0 || start >= end || end > Date.parse(asOf) || Date.parse(asOf) - end >= DAY)
+    fail("listing activity period");
+  const length = Math.min(ACTIVITY_MAX_DAYS, (end - start) / DAY);
+  const entries: unknown[] = Array.isArray(activity.daily) && activity.daily.length === length ? activity.daily : fail("daily listings");
+  const daily = entries.map(entry => {
+    if (entry === null) return null;
+    const result = count(entry, "daily listings");
+    return result <= 100_000 ? result : fail("daily listings");
+  });
+  return { coveredFrom, through, daily };
+}
+type AvailableSalaries = Extract<NonNullable<CompanyReport["reportedSalaries"]>, { state: "available" }>;
+function decodeRoleSalaries(
+  value: unknown, samples: Pick<CompanyReport, "hiringRoles" | "reportedSalaries">,
+): CompanyRoleSalaries {
+  const pay = record(value, "salaries by role"), roles = samples.hiringRoles;
+  if (!roles || !samples.reportedSalaries || pay.state !== roles.state) return fail("salaries by role sample");
+  if (roles.state === "unavailable") return { state: "unavailable" };
+  // decodeCompanySamples gives the role and salary samples the same state.
+  const salaries = samples.reportedSalaries as AvailableSalaries;
+  if (pay.period !== "year") fail("salaries by role period");
+  const roleLimits = new Map(roles.items.map(item => [item.id, item.count] as const));
+  const annual = new Map(salaries.groups.filter(group => group.period === "year").map(group => [group.currency, group] as const));
+  const perRole = new Map<string, number>(), seen = new Set<string>();
+  const entries: unknown[] = Array.isArray(pay.currencies) && pay.currencies.length <= annual.size ? pay.currencies : fail("salary currencies");
+  const currencies = entries.map(value => {
+    const block = record(value, "salary currency"), currency = text(block.currency, "salary currency");
+    const sampleSize = sampleCount(block.sampleSize, "salary currency sample"), group = annual.get(currency);
+    if (!/^[A-Z]{3}$/u.test(currency) || seen.has(currency) || !group || !sampleSize || sampleSize > group.sampleSize) fail("salary currency");
+    seen.add(currency);
+    const ids = new Set<string>();
+    const rows: unknown[] = Array.isArray(block.roles) && block.roles.length <= roleLimits.size ? block.roles : fail("salary roles");
+    const decoded = rows.map(value => {
+      const row = record(value, "salary role"), id = text(row.id, "salary role identity");
+      const rowSample = sampleCount(row.sampleSize, "salary role sample");
+      const min = reportAmount(row.min), max = reportAmount(row.max);
+      const used = (perRole.get(id) ?? 0) + rowSample;
+      // A listing with both bounds sets both group bounds, so the group always contains the role's range.
+      if (!roleLimits.has(id) || ids.has(id) || !rowSample || used > (roleLimits.get(id) ?? 0)
+          || min === null || max === null || min > max
+          || group?.min == null || group.max == null || min < group.min || max > group.max) return fail("salary role");
+      ids.add(id); perRole.set(id, used);
+      return { id, sampleSize: rowSample, min, max };
+    });
+    if (decoded.reduce((sum, row) => sum + row.sampleSize, 0) > sampleSize) fail("salary role denominator");
+    return { currency, sampleSize, roles: decoded };
+  });
+  return { state: "available", period: "year", currencies };
+}
+function decodeSkills(value: unknown, roles: CompanyReport["hiringRoles"]): CompanySkills {
+  const skills = record(value, "skills sample");
+  if (!roles || skills.state !== roles.state) return fail("skills sample");
+  if (roles.state === "unavailable") return { state: "unavailable" };
+  const sampleSize = sampleCount(skills.sampleSize, "skills sample size");
+  if (sampleSize !== roles.sampleSize) fail("skills sample size");
+  const entries: unknown[] = Array.isArray(skills.items) && skills.items.length <= 20 ? skills.items : fail("skills");
+  const seen = new Set<string>();
+  const items = entries.map(value => {
+    const item = record(value, "skill"), id = reportText(item.id, "skill identity", 100);
+    const name = reportText(item.name, "skill name", 100), count = sampleCount(item.count, "skill count");
+    if (seen.has(id) || !count || count > sampleSize) fail("skill");
+    seen.add(id);
+    return { id, name, count };
+  });
+  return { state: "available", sampleSize, items };
 }
 // A sweep holds at most 200,000 jobs (MAX_SWEEP_JOBS in server/store.mjs),
 // independently of the historical source-check contract's 2,000 scopes.
