@@ -54,8 +54,23 @@ test('API advertises queue availability and enqueues work without constructing i
   const task=queued.get(response.body.task.id);Object.assign(task,{status:'running',leaseToken:'lease',leaseUntil:AT+30000});assert.equal((await intent.runTask(task)).errorCode,'dependency_unavailable');
   f.write({ready:false});assert.equal(intent.capabilities().search,false);await assert.rejects(()=>intent.route({...ctx,body:{query:'different',requestKey:'two'}}),{code:'dependency_unavailable'});
 });
+test('AI matching follows the classifier version the runner publishes, which readiness does not expose',t=>{
+  const f=fixture(t),db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const tasks={enqueue:()=>{throw Error('not queued here');},get:()=>null,delete:()=>false,complete:()=>false,publicView:()=>null};
+  const feed={eligibleJobs:()=>[],publicJob:j=>j,companies:()=>({items:[]}),company:id=>({id}),generation:()=>null,coverage:()=>({stale:true})};
+  const config={...f.config,dbPath:':memory:',allowedOrigin:'https://preview.example',policiesReviewed:true,privacyUrl:'https://preview.example/privacy.html',usageUrl:'https://preview.example/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin:'https://preview.example',sourceCommit,version:'fixture'})};
+  const matching=createApiServices({db,feed,tasks,config,visitorAvailability:()=>true,accessForAccount:()=>({kind:'paid',fullAccess:true}),now:()=>AT,beforePrivateDelete:()=>{}})[2];
+  const options={config:f.config,now:()=>AT},on={search:true,companyRequests:true,aiMatching:true};
+  f.write({classifierVersion:'fake-jev/fixture',capabilities:on});
+  assert.equal(readRunnerStatus(options).classifierVersion,'fake-jev/fixture');assert.equal(matching.capabilities().aiMatching,true);
+  const readiness=createApiReadiness(options)();assert.equal(readiness.capabilities.aiMatching,true);assert.equal('classifierVersion' in readiness.runner,false);
+  f.write({capabilities:on});
+  assert.equal(readRunnerStatus(options).capabilities.aiMatching,false);assert.equal(matching.capabilities().aiMatching,false);
+  for(const classifierVersion of [7,'','x'.repeat(201)]){f.write({classifierVersion,capabilities:on});assert.equal(readRunnerObservation(options),null);assert.equal(matching.capabilities().aiMatching,false);}
+});
 test('queue status writes atomic non-secret metadata and shutdown removes availability',t=>{
   const f=fixture(t);writeRunnerStatus({path:f.path,identity:'queue-build',config:f.config,capabilities:{search:false,companyRequests:false,aiMatching:false},now:()=>AT});assert.equal(readRunnerStatus({config:f.config,now:()=>AT}).ready,true);
+  writeRunnerStatus({path:f.path,identity:'queue-build',config:f.config,classifierVersion:'fake-jev/fixture',capabilities:{search:false,companyRequests:false,aiMatching:true},now:()=>AT});assert.equal(readRunnerStatus({config:f.config,now:()=>AT}).classifierVersion,'fake-jev/fixture');
   writeRunnerStatus({path:f.path,identity:'queue-build',config:f.config,ready:false,capabilities:{search:false,companyRequests:false,aiMatching:false},now:()=>AT});assert.equal(readRunnerStatus({config:f.config,now:()=>AT}).ready,false);
 });
 test('queue configuration refuses an ordinary contributor-owned config',t=>{const f=fixture(t);f.write();assert.throws(()=>readRunnerConfig(f.path),/unavailable/);});

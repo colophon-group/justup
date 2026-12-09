@@ -1,7 +1,7 @@
 // Residual-only matching over an already authorized, primary-filtered candidate
 // list. Read when changing durable scans, chronological delivery or private cleanup.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { canonicalCondition, CLASSIFIER_VERSION, createJevClient, evidenceEligible, planJevBatch } from './jev.mjs';
+import { canonicalCondition, CLASSIFIER_VERSION, evidenceEligible, planJevBatch } from './jev.mjs';
 
 const DAY = 86_400_000, CURSOR_TTL = 600_000, RETENTION = 7 * DAY;
 const sha = (v) => createHash('sha256').update(typeof v === 'string' ? v : canonical(v)).digest('hex');
@@ -17,23 +17,42 @@ const fingerprint = (j) => sha({ title: j.title, companyName: j.companyName, bod
 // undecided one, so a large primary result is checked in order without being
 // stored at once. MAX_CANDIDATES bounds one request's input.
 export const MATCH_WINDOW = 1000;
-// A hidden-count scan advances only while someone reads its count: a read
-// within this long, and one batch per task.
-export const HIDDEN_READ_WINDOW_MS = 10_000;
+// A scan advances only while someone reads it: a page or count read within
+// this long. Live snapshots are not reads. Each task runs one batch.
+export const READ_WINDOW_MS = 10_000;
 const MAX_CANDIDATES = 200_000;
 export const order = (a, b) => Date.parse(b.firstObserved) - Date.parse(a.firstObserved) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const validVersion = (v) => typeof v === 'string' && v.length > 0 && v.length <= 200;
 const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].includes(t.status);
 
-export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider,
-  availability, readOnlyProvider = false, ownerAuthority, revisionIsCurrent, taskAdmission, readingPreferences } = {}) {
+// provider: the JEV client ({available, classify, classifierVersion, readiness}); the worker role
+// needs it, the API role never has one. runnerClassifier (API role): returns the
+// classifier version the same-build runner publishes in its heartbeat while it
+// can execute AI matching, otherwise null. ledger: the shared spend ledger, whose
+// owner rows go with the owner's other matching data.
+export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider = null, ledger = null,
+  runnerClassifier, readOnlyProvider = false, ownerAuthority, revisionIsCurrent, taskAdmission, readingPreferences } = {}) {
   if (!db || !feed?.eligibleJobs || !feed?.publicJob || !tasks?.enqueue || !tasks?.get || !tasks?.complete) throw new TypeError('Matching dependencies are required.');
-  if (typeof readOnlyProvider !== 'boolean' || (availability != null && typeof availability !== 'function')) throw new TypeError('Invalid matching role configuration.');
-  provider ??= createJevClient({ db, config: config.jev ?? {}, now });
-  const version = config.matching?.classifierVersion ?? CLASSIFIER_VERSION;
-  const batchSize = config.matching?.batchSize ?? 24, maxBatches = config.matching?.maxBatchesPerTask ?? 4;
-  const readyLimit = config.matching?.readyLimit ?? 48, workMs = config.matching?.workMs ?? 60_000;
-  if (typeof version !== 'string' || version.length > 200 || !version || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 24
-      || !Number.isInteger(maxBatches) || maxBatches < 1 || maxBatches > 4 || !Number.isInteger(readyLimit) || readyLimit < 12 || readyLimit > 96
+  if (typeof readOnlyProvider !== 'boolean' || (runnerClassifier != null && typeof runnerClassifier !== 'function')) throw new TypeError('Invalid matching role configuration.');
+  // Verdicts and scans are keyed by the classifier version. A worker uses its
+  // provider's version and executes only scans of it, so fake verdicts never reach
+  // a live scan. The API takes the version its runner publishes and keeps the last
+  // one seen while the runner is away, so a missed heartbeat replaces no scan.
+  if (provider && !validVersion(provider.classifierVersion)) throw new TypeError('Invalid matching role configuration.');
+  let lastRunnerVersion = CLASSIFIER_VERSION;
+  function runnerVersion() {
+    let value = null;
+    try { value = runnerClassifier?.() ?? null; } catch { return null; }
+    if (!validVersion(value)) return null;
+    lastRunnerVersion = value;
+    return value;
+  }
+  const currentVersion = () => readOnlyProvider ? runnerVersion() ?? lastRunnerVersion : provider?.classifierVersion ?? CLASSIFIER_VERSION;
+  const batchSize = config.matching?.batchSize ?? 24, workMs = config.matching?.workMs ?? 60_000;
+  // Accepted rows kept checked ahead of what the reader has fetched: one page by default.
+  const lookahead = config.matching?.lookahead ?? 12;
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 24
+      || !Number.isInteger(lookahead) || lookahead < 12 || lookahead > 48
       || !Number.isInteger(workMs) || workMs < 1 || workMs > 60_000) throw new TypeError('Invalid matching bounds.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_match_scans (
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, search_id TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -50,19 +69,18 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     CREATE TABLE IF NOT EXISTS justup_match_cursors (
     token_hash TEXT PRIMARY KEY, scan_id TEXT NOT NULL REFERENCES justup_match_scans(id) ON DELETE CASCADE,
     position INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_match_cache (
-    cache_key TEXT PRIMARY KEY, owner_id TEXT NOT NULL, condition_hash TEXT NOT NULL,
-    evidence_hash TEXT NOT NULL, classifier TEXT NOT NULL, decision TEXT NOT NULL,
+    CREATE TABLE IF NOT EXISTS justup_match_verdicts (
+    cache_key TEXT PRIMARY KEY, classifier TEXT NOT NULL, decision TEXT NOT NULL,
     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_match_cache_owner ON justup_match_cache(owner_id);
-    CREATE TABLE IF NOT EXISTS justup_match_cache_links (
+    CREATE TABLE IF NOT EXISTS justup_match_verdict_links (
     owner_id TEXT NOT NULL, search_id TEXT NOT NULL,
-    cache_key TEXT NOT NULL REFERENCES justup_match_cache(cache_key) ON DELETE CASCADE,
-    PRIMARY KEY(owner_id,search_id,cache_key)) STRICT;`);
+    cache_key TEXT NOT NULL REFERENCES justup_match_verdicts(cache_key) ON DELETE CASCADE,
+    PRIMARY KEY(owner_id,search_id,cache_key)) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_match_verdict_links_key ON justup_match_verdict_links(cache_key);`);
   if(!db.prepare('PRAGMA table_info(justup_match_scans)').all().some(c=>c.name==='cohort'))db.exec("ALTER TABLE justup_match_scans ADD COLUMN cohort TEXT NOT NULL DEFAULT 'visible'");
   if(!db.prepare('PRAGMA table_info(justup_match_scans)').all().some(c=>c.name==='membership_hash'))db.exec("ALTER TABLE justup_match_scans ADD COLUMN membership_hash TEXT NOT NULL DEFAULT ''");
   if(!db.prepare('PRAGMA table_info(justup_match_scans)').all().some(c=>c.name==='last_read_at'))db.exec('ALTER TABLE justup_match_scans ADD COLUMN last_read_at INTEGER');
-  const watched=scan=>scan.cohort!=='hidden'||scan.last_read_at!=null&&now()-scan.last_read_at<HIDDEN_READ_WINDOW_MS;
+  const watched=scan=>scan.last_read_at!=null&&now()-scan.last_read_at<READ_WINDOW_MS;
   const authority=(owner,locale)=>typeof ownerAuthority==='function'?ownerAuthority(owner,{locale}):null;
   const accessHashFor=(owner,viewer)=>sha({ownerId:owner,access:viewer.access??null});
   function searchLive(scan) {
@@ -76,12 +94,12 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function currentJobs(scan,viewer) { return scan.cohort==='hidden'?(viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.()??[]):feed.eligibleJobs({viewer}); }
   const scanById = (id) => db.prepare('SELECT * FROM justup_match_scans WHERE id=?').get(id);
   const rows = (id) => db.prepare('SELECT * FROM justup_match_jobs WHERE scan_id=? ORDER BY position').all(id);
-  const executionAvailable = () => !readOnlyProvider && provider.available?.() === true && typeof provider.classify === 'function';
+  const executionAvailable = () => !readOnlyProvider && provider?.available?.() === true && typeof provider.classify === 'function';
   function available() {
     // The API has no provider key. Its trusted same-build runner heartbeat can
     // authorize enqueueing, never execution; missing/stale/failed reads close it.
     if (!readOnlyProvider) return executionAvailable();
-    try { return availability?.() === true; } catch { return false; }
+    return runnerVersion() != null;
   }
   function deleteScan(scan) {
     if (scan.task_id) tasks.delete(scan.owner_id, scan.task_id);
@@ -90,48 +108,46 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function cleanup() {
     for (const s of db.prepare('SELECT * FROM justup_match_scans WHERE created_at<=?').all(now() - RETENTION)) deleteScan(s);
     db.prepare('DELETE FROM justup_match_cursors WHERE created_at<=?').run(now() - CURSOR_TTL);
-    db.prepare('DELETE FROM justup_match_cache WHERE expires_at<=?').run(now());
-    provider.cleanup?.();
+    db.prepare('DELETE FROM justup_match_verdicts WHERE expires_at<=?').run(now());
+    ledger?.cleanup();
   }
+  // Verdicts are shared by everyone whose search has the same condition, and
+  // kept while a search links to them. They hold no owner data.
+  const dropUnlinkedVerdicts = () => db.prepare('DELETE FROM justup_match_verdicts WHERE NOT EXISTS (SELECT 1 FROM justup_match_verdict_links l WHERE l.cache_key=justup_match_verdicts.cache_key)').run();
   function deleteSearchData(ownerId, searchId) {
     for (const s of db.prepare('SELECT * FROM justup_match_scans WHERE owner_id=? AND search_id=?').all(ownerId, searchId)) deleteScan(s);
-    db.prepare('DELETE FROM justup_match_cache WHERE owner_id=? AND cache_key IN (SELECT cache_key FROM justup_match_cache_links WHERE owner_id=? AND search_id=?)').run(ownerId, ownerId, searchId);
-    db.prepare('DELETE FROM justup_match_cache_links WHERE owner_id=? AND search_id=?').run(ownerId, searchId);
+    db.prepare('DELETE FROM justup_match_verdict_links WHERE owner_id=? AND search_id=?').run(ownerId, searchId);
+    dropUnlinkedVerdicts();
   }
   function deleteAccountData(ownerId) {
     for (const s of db.prepare('SELECT * FROM justup_match_scans WHERE owner_id=?').all(ownerId)) deleteScan(s);
-    db.prepare('DELETE FROM justup_match_cache WHERE owner_id=?').run(ownerId);
-    db.prepare('DELETE FROM justup_match_cache_links WHERE owner_id=?').run(ownerId);
-    provider.deleteAccountData?.(ownerId);
+    db.prepare('DELETE FROM justup_match_verdict_links WHERE owner_id=?').run(ownerId);
+    dropUnlinkedVerdicts();
+    ledger?.deleteOwner(ownerId);
   }
   function transferOwner(from,to) {
-    // Classification is reusable evidence, never an access grant. Re-key only
-    // this verified visitor's decisions for the destination account; scans and
-    // leases are revoked and every subsequent read still checks current access.
-    const moved=new Map();
-    for(const cached of db.prepare('SELECT * FROM justup_match_cache WHERE owner_id=? AND expires_at>?').all(from,now())) {
-      const key=sha({ownerId:to,conditionHash:cached.condition_hash,evidence:cached.evidence_hash,version:cached.classifier});moved.set(cached.cache_key,key);
-      db.prepare('INSERT INTO justup_match_cache VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET decision=CASE WHEN expires_at<=? THEN excluded.decision ELSE decision END,expires_at=max(expires_at,excluded.expires_at)').run(key,to,cached.condition_hash,cached.evidence_hash,cached.classifier,cached.decision,cached.created_at,cached.expires_at,now());
-    }
-    for(const link of db.prepare('SELECT * FROM justup_match_cache_links WHERE owner_id=?').all(from))if(moved.has(link.cache_key))db.prepare('INSERT OR IGNORE INTO justup_match_cache_links VALUES(?,?,?)').run(to,link.search_id,moved.get(link.cache_key));
+    // Classification is reusable evidence, never an access grant. The visitor's
+    // links move to the account; scans and leases are revoked and every
+    // subsequent read still checks current access.
+    db.prepare('INSERT OR IGNORE INTO justup_match_verdict_links SELECT ?,search_id,cache_key FROM justup_match_verdict_links WHERE owner_id=?').run(to,from);
     deleteAccountData(from);
   }
   function cacheDecision(scan, row, decision) {
-    db.prepare(`INSERT INTO justup_match_cache VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET
+    db.prepare(`INSERT INTO justup_match_verdicts VALUES(?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET
       decision=excluded.decision,created_at=excluded.created_at,expires_at=excluded.expires_at`)
-      .run(row.cache_key, scan.owner_id, scan.condition_hash, row.evidence_hash, scan.classifier, decision, now(), now() + RETENTION);
-    db.prepare('INSERT OR IGNORE INTO justup_match_cache_links VALUES(?,?,?)').run(scan.owner_id, scan.search_id, row.cache_key);
+      .run(row.cache_key, scan.classifier, decision, now(), now() + RETENTION);
+    db.prepare('INSERT OR IGNORE INTO justup_match_verdict_links VALUES(?,?,?)').run(scan.owner_id, scan.search_id, row.cache_key);
   }
   function cached(scan, row) {
-    const r = db.prepare('SELECT decision FROM justup_match_cache WHERE cache_key=? AND owner_id=? AND classifier=? AND expires_at>?').get(row.cache_key, scan.owner_id, scan.classifier, now());
-    if (r) db.prepare('INSERT OR IGNORE INTO justup_match_cache_links VALUES(?,?,?)').run(scan.owner_id, scan.search_id, row.cache_key);
+    const r = db.prepare('SELECT decision FROM justup_match_verdicts WHERE cache_key=? AND classifier=? AND expires_at>?').get(row.cache_key, scan.classifier, now());
+    if (r) db.prepare('INSERT OR IGNORE INTO justup_match_verdict_links VALUES(?,?,?)').run(scan.owner_id, scan.search_id, row.cache_key);
     return r?.decision ?? null;
   }
-  function addCandidates(scanId, ownerId, conditionHash, candidates, offset) {
+  function addCandidates(scan, candidates, offset) {
     const insert = db.prepare('INSERT INTO justup_match_jobs VALUES(?,?,?,?,?,NULL)');
     for (const [index, j] of candidates.entries()) {
-      const evidence = fingerprint(j), key = sha({ ownerId, conditionHash, evidence, version });
-      insert.run(scanId, offset + index, j.id, evidence, key);
+      const evidence = fingerprint(j), key = sha({ conditionHash: scan.condition_hash, evidence, version: scan.classifier });
+      insert.run(scan.id, offset + index, j.id, evidence, key);
     }
   }
   // Keep MATCH_WINDOW candidates ahead of the first undecided one. The
@@ -141,7 +157,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (inserted >= eligible.length) return;
     const frontier = db.prepare('SELECT min(position) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n ?? inserted;
     const target = Math.min(eligible.length, frontier + MATCH_WINDOW);
-    if (target > inserted) tx(db, () => addCandidates(scan.id, scan.owner_id, scan.condition_hash, eligible.slice(inserted, target), inserted));
+    if (target > inserted) tx(db, () => addCandidates(scan, eligible.slice(inserted, target), inserted));
   }
   function refresh(scan) {
     for (const row of rows(scan.id)) if (row.decision == null) {
@@ -157,7 +173,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function pendingCount(scan) { return db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n; }
   function schedule(scan,locale) {
     const current=authority(scan.owner_id,locale);if(!current)return;
-    if (!pendingCount(scan) || scan.cohort==='visible'&&readyCount(scan) >= readyLimit || !watched(scan) || !available()) return;
+    if (!pendingCount(scan) || scan.cohort==='visible'&&readyCount(scan) >= lookahead || !watched(scan) || !available()) return;
     // Count work cannot overtake unresolved visible work for this search.
     if(scan.cohort==='hidden'&&db.prepare("SELECT 1 FROM justup_match_jobs j JOIN justup_match_scans s ON s.id=j.scan_id WHERE s.owner_id=? AND s.search_id=? AND s.revision=? AND s.cohort='visible' AND j.decision IS NULL LIMIT 1").get(scan.owner_id,scan.search_id,scan.revision))return;
     const previous = scan.task_id ? tasks.get(scan.owner_id, scan.task_id) : null;
@@ -193,7 +209,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (!Number.isInteger(limit) || limit < 1 || limit > (snapshot?1000:50)) throw err('invalid_limit');
     let condition;
     try { condition = canonicalCondition(configuration?.residualAi?.condition); } catch { throw err('invalid_input'); }
-    const configHash = sha({configuration,cohort}), conditionHash = sha(condition), accessHash = accessHashFor(ownerId,viewer);
+    const configHash = sha({configuration,cohort}), conditionHash = sha(condition), accessHash = accessHashFor(ownerId,viewer), version = currentVersion();
     cleanup();
     const currentPool=new Map((hidden?(viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.()??[]):feed.eligibleJobs({viewer})).map(j=>[j.id,j]));
     const eligible=jobs.filter(j=>currentPool.has(j.id)&&fingerprint(currentPool.get(j.id))===fingerprint(j)).sort(order);
@@ -224,15 +240,16 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
         // Defend the module boundary again: supplied primary candidates may only
         // narrow the current eligible feed, never reintroduce hidden records.
         tx(db, () => {
-          db.prepare('INSERT INTO justup_match_scans(id,owner_id,search_id,revision,config_hash,condition_hash,condition,classifier,generation,access_hash,state,pause_code,retry_at,task_id,round,delivered,created_at,updated_at,cohort,membership_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-            .run(id, ownerId, searchId, revision, configHash, conditionHash, condition, version, generation, accessHash, 'pending', null, null, null, 0, 0, now(), now(),cohort,membershipHash);
-          addCandidates(id, ownerId, conditionHash, eligible.slice(0, MATCH_WINDOW), 0);
+          // Creating a scan counts as a read, so a scan a live snapshot creates gets its first task.
+          db.prepare('INSERT INTO justup_match_scans(id,owner_id,search_id,revision,config_hash,condition_hash,condition,classifier,generation,access_hash,state,pause_code,retry_at,task_id,round,delivered,created_at,updated_at,cohort,membership_hash,last_read_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+            .run(id, ownerId, searchId, revision, configHash, conditionHash, condition, version, generation, accessHash, 'pending', null, null, null, 0, 0, now(), now(),cohort,membershipHash,now());
+          addCandidates(scanById(id), eligible.slice(0, MATCH_WINDOW), 0);
         });
         scan = scanById(id);
       }
     }
     if(!searchLive(scan))throw err('revision_conflict',409);
-    if(hidden&&!snapshot){db.prepare('UPDATE justup_match_scans SET last_read_at=? WHERE id=?').run(now(),scan.id);scan=scanById(scan.id);}
+    if(!snapshot){db.prepare('UPDATE justup_match_scans SET last_read_at=? WHERE id=?').run(now(),scan.id);scan=scanById(scan.id);}
     extend(scan, eligible);
     refresh(scan);
     if(hidden) {
@@ -285,20 +302,22 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (task?.kind !== 'ai_match' || typeof task.payload?.scanId !== 'string') return { status: 'failed', errorCode: 'invalid_output', output: null };
     const scan = scanById(task.payload.scanId);
     if (!scan || scan.owner_id !== task.ownerId || scan.task_id !== task.id || !taskLive(task)) return { status: 'failed', errorCode: 'revision_conflict', output: null };
+    const version = currentVersion(), ownVersion = scan.classifier === version;
     let pause = null, batches = 0, evaluated = 0, cacheHits = 0, insufficient = 0;
     const started = now(), usage = { inputTokens: 0, outputTokens: 0, costNanodollars: 0, attempts: 0, ambiguousAttempts: 0 };
     const admitted=()=>{const viewer=authority(scan.owner_id,task.payload.presentationLocale);return viewer&&(!viewer.processingPolicy||viewer.processingPolicy.key===task.payload.policyKey);};
     const interrupted=()=>({status:'failed',errorCode:admitted()?'task_interrupted':'processing_unavailable',output:null});
     const alive = () => { const viewer=authority(scan.owner_id,task.payload.presentationLocale);return admitted()&& !signal?.aborted&&(feed.generation()??'unavailable')===scan.generation&&!feed.coverage().stale&&viewer&&accessHashFor(scan.owner_id,viewer)===scan.access_hash&&searchLive(scan)&&taskLive(task)&&scanById(scan.id)?.task_id===task.id; };
-    const batchLimit = scan.cohort === 'hidden' ? 1 : maxBatches;
-    while (alive() && now() - started < workMs && batches < batchLimit && watched(scanById(scan.id))) {
+    const viewer = authority(scan.owner_id, task.payload.presentationLocale);
+    const subject = viewer?.visitor ? { scope: 'visitor', id: scan.owner_id } : { scope: 'account', id: scan.owner_id };
+    while (alive() && now() - started < workMs && batches < 1 && watched(scanById(scan.id))) {
       if ((feed.generation() ?? 'unavailable') !== scan.generation || feed.coverage().stale) { pause = 'import_unavailable'; break; }
-      if (!executionAvailable()) {
-        const reason = readOnlyProvider ? null : provider.readiness?.().reason;
-        pause = ['budget_exhausted', 'budget_unavailable', 'budget_locked'].includes(reason) ? reason : 'dependency_unavailable'; break;
+      if (!ownVersion || !executionAvailable()) {
+        const reason = readOnlyProvider ? null : provider?.readiness?.().reason;
+        pause = ['budget_exhausted', 'budget_halted'].includes(reason) ? reason : 'dependency_unavailable'; break;
       }
       const pending = rows(scan.id).filter((r) => r.decision == null);
-      if (!pending.length || scan.cohort==='visible'&&readyCount(scanById(scan.id)) >= readyLimit) break;
+      if (!pending.length || scan.cohort==='visible'&&readyCount(scanById(scan.id)) >= lookahead) break;
       if(scan.cohort==='hidden'&&db.prepare("SELECT 1 FROM justup_match_jobs j JOIN justup_match_scans s ON s.id=j.scan_id WHERE s.owner_id=? AND s.search_id=? AND s.revision=? AND s.cohort='visible' AND j.decision IS NULL LIMIT 1").get(scan.owner_id,scan.search_id,scan.revision))break;
       const current = new Map(currentJobs(scan,authority(scan.owner_id,task.payload.presentationLocale)).map((j) => [j.id, j]));
       const candidates = [], candidateKeys = new Set();
@@ -334,7 +353,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
           const deadline = new Promise((_, reject) => { timer = setTimeout(() => {
             controller.abort(); reject(err('provider_timeout'));
           }, Math.max(1, workMs - (now() - started))); });
-          result = await Promise.race([provider.classify({ ownerId: scan.owner_id, condition: scan.condition,
+          result = await Promise.race([provider.classify({ subject, condition: scan.condition,
             jobs: plan.selected.map((j) => j.job), signal: controller.signal }), deadline]);
         } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
         const expected = new Set(plan.selected.map((j) => j.id));
@@ -342,7 +361,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
             || result.decisions.some((d) => !expected.delete(d.id) || !['accepted', 'rejected', 'insufficient_evidence'].includes(d.decision)) || expected.size) throw err('invalid_response');
       } catch (e) {
         usage.attempts += e.attempts ?? 0; usage.ambiguousAttempts += e.ambiguousAttempts ?? 0;
-        pause = ['budget_exhausted', 'budget_unavailable', 'budget_locked', 'usage_overrun', 'dependency_unavailable'].includes(e.code) ? e.code : 'provider_unavailable'; break;
+        pause = ['budget_exhausted', 'budget_halted', 'budget_unavailable', 'usage_overrun', 'dependency_unavailable'].includes(e.code) ? e.code : 'provider_unavailable'; break;
       }
       if (!alive()) return interrupted();
       tx(db, () => {
@@ -366,8 +385,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       db.prepare('UPDATE justup_match_scans SET state=?,pause_code=?,retry_at=?,updated_at=? WHERE id=?')
         .run(pause ? 'paused' : 'pending', pause, pause ? now() + (pause === 'budget_exhausted' ? 60_000 : 5000) : null, now(), scan.id);
       // Bound persistent decisions independently of queue and snapshot sizes.
-      db.prepare('DELETE FROM justup_match_cache WHERE owner_id=? AND cache_key NOT IN (SELECT cache_key FROM justup_match_cache WHERE owner_id=? ORDER BY created_at DESC,rowid DESC LIMIT 4096)').run(scan.owner_id, scan.owner_id);
-      db.prepare('DELETE FROM justup_match_cache WHERE cache_key NOT IN (SELECT cache_key FROM justup_match_cache ORDER BY created_at DESC,rowid DESC LIMIT 32768)').run();
+      db.prepare('DELETE FROM justup_match_verdicts WHERE cache_key NOT IN (SELECT cache_key FROM justup_match_verdicts ORDER BY created_at DESC,rowid DESC LIMIT 32768)').run();
       if (!tasks.complete(task.id, task.leaseToken, { status, output })) throw err('revision_conflict', 409);
       return { status, output, committed: true };
     });
@@ -377,7 +395,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   return { available, page, hiddenCount, snapshot:args=>pageInternal({...args,cursor:null,limit:96},false,true),snapshotHiddenCount:args=>pageInternal(args,true,true),runTask,transferOwner, deleteSearchData, deleteAccountData, cleanup,
     capabilities: () => ({ aiMatching: available() }), readiness: () => {
       const ready = available();
-      return { ...provider.readiness?.(), available: ready, reason: ready ? null : 'dependency_unavailable',
+      return { ...provider?.readiness?.(), available: ready, reason: ready ? null : 'dependency_unavailable',
         role: readOnlyProvider ? 'queue' : 'worker', executionAvailable: executionAvailable() };
     },
     taskResult: () => undefined };
