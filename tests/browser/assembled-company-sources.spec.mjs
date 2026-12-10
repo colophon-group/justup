@@ -77,24 +77,28 @@ async function verifyWireStrip(page, origin, edition, { reducedMotion }) {
     await expect(link.locator('.wire-company')).toHaveText(item.company.name);
     const noun = current === 1 ? 'listing' : 'listings';
     await expect(link.locator('.wire-headline')).toHaveText(`${currentText} newly observed ${noun}, compared with ${previousText} the previous week`);
-    const comparison = percentageChange === null
-      ? `${previousText} → ${currentText}` : `${percentageChange > 0 ? '+' : ''}${englishNumbers.format(percentageChange)}%`;
+    const whole = Math.round(Math.abs(current - previous) / previous * 100);
+    const comparison = percentageChange === null ? `${previousText} → ${currentText}`
+      : whole === 0 ? '→ 0%' : current > previous ? `↑ +${whole}%` : `↓ −${whole}%`;
     await expect(link.locator('.wire-change')).toHaveText(comparison);
   }
 
   const track = wire.locator('.wire-track');
   if (reducedMotion) {
     await expect(track).toHaveCSS('animation-name', 'none');
-    await expect(wire).toHaveCSS('overflow-x', 'auto');
+    const viewport = wire.locator('.wire-viewport');
+    await expect(viewport).toHaveCSS('overflow-x', 'auto');
     await wire.scrollIntoViewIfNeeded();
-    const overflow = await wire.evaluate(node => node.scrollWidth - node.clientWidth);
-    if (overflow > 1) await scrollWireOnTouch(page, wire, overflow);
+    const overflow = await viewport.evaluate(node => node.scrollWidth - node.clientWidth);
+    if (overflow > 1) await scrollWireOnTouch(page, viewport, overflow);
     await expect(links.last().locator('.wire-change')).toBeInViewport({ ratio: 0.9 });
     return;
   }
   await expect(track).toHaveCSS('animation-name', 'wire-ride');
   await expect(track).toHaveCSS('animation-play-state', 'running');
   await page.locator('.brand').focus();
+  await page.keyboard.press('Tab');
+  await expect(wire.getByRole('button', { name: 'About the hiring wire', exact: true })).toBeFocused();
   for (const link of await links.all()) {
     await page.keyboard.press('Tab');
     await expect(link).toBeFocused();
@@ -169,7 +173,7 @@ test('the deployed Wire assertions verify real current and retained HTTP reads a
     const mobilePage = await mobile.newPage();
     await mobilePage.clock.setFixedTime(verificationTime);
     await verifyWireStrip(mobilePage, runtime.origin, edition, { reducedMotion: true });
-    expect(await mobilePage.locator('#hiring-wire').evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
+    expect(await mobilePage.locator('#hiring-wire .wire-viewport').evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
   } finally { await mobile.close(); }
   expect(runtime.modelCalls()).toBe(0);
 });
