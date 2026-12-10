@@ -201,7 +201,7 @@ export const messages = {
   "Browse the companies included in Justup and see the career pages we track. Coverage is reported openly; request a missing company.": [
     "Durchsuche die Firmen auf Justup und sieh dir die erfassten Karriereseiten an. Die Abdeckung wird offen ausgewiesen; schlage eine fehlende Firma vor.",
     "Parcourez les entreprises incluses dans Justup et leurs pages carrière suivies. La couverture est indiquée ouvertement ; proposez une entreprise manquante.",
-    "Esplora le aziende incluse in Justup e le pagine carriere che seguiamo. La copertura è dichiarata apertamente; richiedi un’azienda mancante.",
+    "Esplora le aziende incluse in Justup e le pagine carriere che seguiamo. La copertura è dichiarata apertamente; proponi un’azienda mancante.",
     "Explora las empresas incluidas en Justup y las páginas de empleo que seguimos. La cobertura se indica abiertamente; solicita una empresa que falte."
   ],
 
@@ -664,7 +664,7 @@ export const messages = {
     "Lies vor der Anmeldung unsere",
     "Avant de vous connecter, lisez notre",
     "Prima di accedere, leggi",
-    "Antes de iniciar sesión, lee nuestra"
+    "Antes de iniciar sesión, lee nuestro"
   ],
   "See monitored companies": [
     "Überwachte Unternehmen ansehen",
@@ -1102,13 +1102,13 @@ export const messages = {
   "Request a company": [
     "Unternehmen vorschlagen",
     "Proposer une entreprise",
-    "Richiedi un’azienda",
+    "Proponi un’azienda",
     "Solicitar una empresa"
   ],
   "Request a company +": [
     "Unternehmen vorschlagen +",
     "Proposer une entreprise +",
-    "Richiedi un’azienda +",
+    "Proponi un’azienda +",
     "Solicitar una empresa +"
   ],
   "Request recorded": [
@@ -1120,7 +1120,7 @@ export const messages = {
   "Request this company ↗": [
     "Dieses Unternehmen vorschlagen ↗",
     "Proposer cette entreprise ↗",
-    "Richiedi questa azienda ↗",
+    "Proponi questa azienda ↗",
     "Solicitar esta empresa ↗"
   ],
   "Request unavailable.": [
@@ -1199,7 +1199,7 @@ export const messages = {
     "Damit beantragst du die Löschung deines Kontos und deiner gespeicherten Daten. Lies die",
     "Cela demande la suppression de votre compte et de vos données enregistrées. Consultez la",
     "Questa azione richiede l’eliminazione dell’account e dei dati salvati. Vedi",
-    "Esto solicita la eliminación de tu cuenta y tus datos guardados. Lee las"
+    "Esto solicita la eliminación de tu cuenta y tus datos guardados. Lee el"
   ],
   "This search needs your decision.": [
     "Diese Suche braucht deine Entscheidung.",
@@ -1526,7 +1526,7 @@ export const messages = {
   "Search paused. There may be more matches.": [
     "Suche pausiert. Es könnte weitere Treffer geben.",
     "Recherche en pause. D’autres résultats sont possibles.",
-    "Ricerca in pausa. Potrebbero esserci altri risultati.",
+    "Ricerca in pausa. Potrebbero esserci altre offerte.",
     "Búsqueda en pausa. Puede haber más resultados."
   ],
   "Some positions lacked enough evidence to confirm a match.": [
@@ -1544,7 +1544,7 @@ export const messages = {
   "No matches in the available listings.": [
     "Keine Treffer unter den verfügbaren Stellen.",
     "Aucun résultat parmi les offres disponibles.",
-    "Nessun risultato tra le offerte disponibili.",
+    "Nessuna offerta tra gli annunci disponibili.",
     "No hay coincidencias entre las ofertas disponibles."
   ],
   "More results are not available yet.": [
@@ -1646,7 +1646,7 @@ export const messages = {
   "No matches for this search.": [
     "Keine Treffer für diese Suche.",
     "Aucun résultat pour cette recherche.",
-    "Nessun risultato per questa ricerca.",
+    "Nessuna offerta per questa ricerca.",
     "No hay coincidencias para esta búsqueda."
   ],
   "Try changing your search, or ask us to add a company.": [
@@ -1787,7 +1787,7 @@ export const messages = {
   "Sign in to request a company. Your lead stays here.": [
     "Melde dich an, um eine Firma vorzuschlagen. Dein Hinweis bleibt hier.",
     "Connectez-vous pour proposer une entreprise. Votre piste reste ici.",
-    "Accedi per richiedere un’azienda. La tua segnalazione resta qui.",
+    "Accedi per proporre un’azienda. La tua segnalazione resta qui.",
     "Inicia sesión para solicitar una empresa. Tu pista se queda aquí."
   ],
   "Which company did you mean?": [
@@ -1966,7 +1966,7 @@ export const messages = {
   "Employers can’t pay to move a job up. Matching results are always ordered newest first.": [
     "Arbeitgeber können keine bessere Platzierung kaufen. Passende Stellen stehen immer nach Aktualität sortiert.",
     "Les employeurs ne peuvent pas payer pour remonter une offre. Les résultats correspondants sont toujours classés du plus récent au plus ancien.",
-    "I datori di lavoro non possono pagare per salire in classifica. I risultati corrispondenti sono sempre ordinati dal più recente.",
+    "I datori di lavoro non possono pagare per salire in classifica. Le offerte corrispondenti sono sempre ordinate dalla più recente.",
     "Las empresas no pueden pagar para subir una oferta. Los resultados siempre se ordenan del más reciente al más antiguo."
   ],
   "Last 14 days. Always.": [
@@ -1978,7 +1978,7 @@ export const messages = {
   "Each job shows when we first found it. After 14 days, it leaves the site. New matches arrive as we find them.": [
     "Jede Stelle zeigt, wann wir sie zuerst gefunden haben. Nach 14 Tagen verschwindet sie von der Website. Neue Treffer erscheinen, sobald wir sie finden.",
     "Chaque offre indique quand nous l’avons trouvée pour la première fois. Après 14 jours, elle quitte le site. Les nouvelles offres arrivent dès leur découverte.",
-    "Ogni offerta mostra quando l’abbiamo trovata per la prima volta. Dopo 14 giorni lascia il sito. I nuovi risultati arrivano appena li troviamo.",
+    "Ogni offerta mostra quando l’abbiamo trovata per la prima volta. Dopo 14 giorni lascia il sito. Le nuove offerte arrivano appena le troviamo.",
     "Cada oferta muestra cuándo la encontramos por primera vez. Tras 14 días sale de la web. Las nuevas coincidencias aparecen cuando las encontramos."
   ],
   "See what we monitor.": [
@@ -1990,7 +1990,7 @@ export const messages = {
   "See which companies we check, when we last checked them and the career pages we track. Request any company we’re missing.": [
     "Sieh, welche Unternehmen wir prüfen, wann die letzte Prüfung war und welche Karriereseiten wir verfolgen. Schlage fehlende Unternehmen vor.",
     "Consultez les entreprises vérifiées, la date du dernier contrôle et les pages carrière suivies. Proposez les entreprises manquantes.",
-    "Scopri quali aziende controlliamo, quando le abbiamo controllate l’ultima volta e quali pagine carriere seguiamo. Richiedi le aziende che mancano.",
+    "Scopri quali aziende controlliamo, quando le abbiamo controllate l’ultima volta e quali pagine carriere seguiamo. Proponi le aziende che mancano.",
     "Consulta las empresas que revisamos, la última comprobación y las páginas de empleo seguidas. Solicita las que falten."
   ],
   "No agencies. No reposts.": [
@@ -2091,10 +2091,10 @@ export const messages = {
   "No requested companies match.": ["Keine angefragten Unternehmen passen.", "Aucune entreprise demandée ne correspond.", "Nessuna azienda richiesta corrisponde.", "Ninguna empresa solicitada coincide."],
   "Try another name to find your request.": ["Versuche einen anderen Namen für deine Anfrage.", "Essayez un autre nom pour retrouver votre demande.", "Prova un altro nome per trovare la tua richiesta.", "Prueba otro nombre para encontrar tu solicitud."],
   "Every edition needs its sources.": ["Jede Ausgabe braucht ihre Quellen.", "Chaque édition a besoin de sources.", "Ogni edizione ha bisogno delle sue fonti.", "Cada edición necesita sus fuentes."],
-  "Request a company and track its progress here.": ["Schlage ein Unternehmen vor und verfolge hier den Fortschritt.", "Proposez une entreprise et suivez son ajout ici.", "Richiedi un’azienda e segui qui i suoi progressi.", "Solicita una empresa y sigue su progreso aquí."],
+  "Request a company and track its progress here.": ["Schlage ein Unternehmen vor und verfolge hier den Fortschritt.", "Proposez une entreprise et suivez son ajout ici.", "Proponi un’azienda e segui qui i suoi progressi.", "Solicita una empresa y sigue su progreso aquí."],
   "Not in our edition. Yet.": ["Noch nicht in unserer Ausgabe.", "Pas encore dans notre édition.", "Non ancora nella nostra edizione.", "Aún no está en nuestra edición."],
   "We don’t monitor a company matching “{query}”.": ["Wir prüfen kein Unternehmen, das zu „{query}“ passt.", "Nous ne suivons aucune entreprise correspondant à « {query} ».", "Non monitoriamo nessuna azienda corrispondente a “{query}”.", "No revisamos ninguna empresa que coincida con «{query}»."],
-  "Request this company +": ["Dieses Unternehmen vorschlagen +", "Proposer cette entreprise +", "Richiedi questa azienda +", "Solicitar esta empresa +"],
+  "Request this company +": ["Dieses Unternehmen vorschlagen +", "Proposer cette entreprise +", "Proponi questa azienda +", "Solicitar esta empresa +"],
   "Loading more companies…": ["Weitere Unternehmen werden geladen…", "Chargement d’autres entreprises…", "Caricamento di altre aziende…", "Cargando más empresas…"],
   "All companies in our catalogue.": ["Alle Unternehmen in unserem Katalog.", "Toutes les entreprises de notre catalogue.", "Tutte le aziende del nostro catalogo.", "Todas las empresas de nuestro catálogo."],
   "All matching companies.": ["Alle passenden Unternehmen.", "Toutes les entreprises correspondantes.", "Tutte le aziende corrispondenti.", "Todas las empresas coincidentes."],
@@ -2105,7 +2105,7 @@ export const messages = {
   "Make this edition yours.": ["Gestalte deine Ausgabe.", "Personnalisez votre édition.", "Rendi tua questa edizione.", "Haz tuya esta edición."],
   "Account": ["Konto", "Compte", "Account", "Cuenta"],
   "Your edition starts here.": ["Deine Ausgabe beginnt hier.", "Votre édition commence ici.", "La tua edizione inizia qui.", "Tu edición empieza aquí."],
-  "Keep your searches, follow companies and see the latest matches.": ["Speichere deine Suchen, folge Unternehmen und sieh die neuesten Treffer.", "Conservez vos recherches, suivez des entreprises et consultez les dernières offres.", "Salva le tue ricerche, segui le aziende e guarda i risultati più recenti.", "Guarda búsquedas, sigue empresas y consulta las últimas coincidencias."],
+  "Keep your searches, follow companies and see the latest matches.": ["Speichere deine Suchen, folge Unternehmen und sieh die neuesten Treffer.", "Conservez vos recherches, suivez des entreprises et consultez les dernières offres.", "Salva le tue ricerche, segui le aziende e guarda le offerte più recenti.", "Guarda búsquedas, sigue empresas y consulta las últimas coincidencias."],
   "Log out ↗": ["Abmelden ↗", "Se déconnecter ↗", "Esci ↗", "Salir ↗"],
   "Sign in ↗": ["Anmelden ↗", "Se connecter ↗", "Accedi ↗", "Entrar ↗"],
   "Your access": ["Dein Zugang", "Votre accès", "Il tuo accesso", "Tu acceso"],
@@ -2113,7 +2113,7 @@ export const messages = {
   "Justup Plus": ["Justup Plus", "Justup Plus", "Justup Plus", "Justup Plus"],
   "Free week": ["Kostenlose Woche", "Semaine gratuite", "Settimana gratuita", "Semana gratis"],
   "Welcome month": ["Willkommensmonat", "Mois de bienvenue", "Mese di benvenuto", "Mes de bienvenida"],
-  "Free period ended": ["Kostenloser Zeitraum beendet", "Période gratuite terminée", "Periodo gratuito terminato", "Periodo gratis terminado"],
+  "Free period ended": ["Kostenloser Zeitraum abgelaufen", "Période gratuite terminée", "Periodo gratuito terminato", "Periodo gratis terminado"],
   "Your first week of full access is free. No card required.": ["Deine erste Woche mit vollem Zugang ist kostenlos. Keine Karte nötig.", "Votre première semaine d’accès complet est gratuite. Aucune carte requise.", "La tua prima settimana di accesso completo è gratuita. Nessuna carta richiesta.", "Tu primera semana de acceso completo es gratis. No necesitas tarjeta."],
   "Renews on {date}.": ["Verlängerung am {date}.", "Renouvellement le {date}.", "Si rinnova il {date}.", "Se renueva el {date}."],
   "Access continues until {date}.": ["Zugang bleibt bis {date}.", "Accès maintenu jusqu’au {date}.", "Accesso fino al {date}.", "Acceso hasta el {date}."],

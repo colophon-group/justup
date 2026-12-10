@@ -69,9 +69,18 @@ Company requests use stable request keys and server task identities. A network i
 French, Italian and Spanish translations. German, Italian and Spanish address the reader informally; French
 uses "vous". Where the approved design has a string, German, French and Spanish use the design's translation.
 `src/i18n/mockup-translations.json` is the design's translation table, generated from its `i18n.js` by
-`node scripts/mockup-translations.mjs <i18n.js>`. `src/i18n/messages.test.ts` checks that every string has
-all four translations, that no French string uses "tu", and that every string the design covers matches it,
-apart from the departures listed in that test with their reasons.
+`node scripts/mockup-translations.mjs <i18n.js>`. `src/i18n/messages.test.ts` checks that:
+
+- every string has non-empty German, French, Italian and Spanish translations;
+- no French string contains the word tu, te, toi, ton, ta or tes, or t’ before a letter; has a word before a
+  hyphenated pronoun (-le, -la, -les, -moi, -toi, -nous, -en, -y) that does not end in -ez; or opens a sentence or
+  clause with one of the singular imperatives the catalogue used before it moved to "vous" (the list is in the
+  test, so a tu-imperative outside it and without a pronoun is not caught);
+- every German, French and Spanish translation the design covers equals the design's, apart from the departures
+  listed in the test with their reasons. The test's lookup is a subset of the design's translator: normalised
+  quotes and spaces, the later row for a repeated key, upper-casing for all-caps keys, and leading + ✓ ←,
+  trailing ↗ ↑ ↵ + and " · " joins. Strings that only the translator's other patterns (counts, dates, relative
+  times, "Follow <name>" and similar) translate are not checked.
 
 ## Verify behavior
 
