@@ -45,6 +45,20 @@ test("the welcome-month flag decodes as a boolean and defaults to the standard f
   assert.equal(decodeSession(session({})).access.legacy, false);
   for (const value of [null, "true", 1]) assert.throws(() => decodeSession(session({ legacy: value })), /welcome period/);
 });
+test("an expired account's ending decodes as free_period or paid, and anything else is rejected", () => {
+  const session = (access: Record<string, unknown>) => ({
+    user: { id: "a", username: "reader" },
+    csrfToken: "test-only",
+    access: { kind: "expired", fullAccess: false, billingEnabled: false, ...access },
+    capabilities: {},
+    authentication: { method: "username_password", loginEnabled: true, registrationEnabled: true, reason: null },
+    policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
+  });
+  assert.equal(decodeSession(session({ ended: "free_period" })).access.ended, "free_period");
+  assert.equal(decodeSession(session({ ended: "paid" })).access.ended, "paid");
+  assert.equal("ended" in decodeSession(session({})).access, false);
+  for (const value of [null, "trial", 1]) assert.throws(() => decodeSession(session({ ended: value })), /access ending/);
+});
 test("company-not-found hints survive search and proposal decoding with bounded plain strings", () => {
   const warnings = [
     warning({ input: "  New company  ", scope: " European division " }),

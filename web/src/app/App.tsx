@@ -5,7 +5,7 @@ import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
 import type { CompanyRequestPrefill, Session } from "../api/types.ts";
-import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
+import { AccountButton, AccountControls, DEFAULT_SIGN_IN_REASON } from "../features/account/AccountControls.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
@@ -59,7 +59,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
 
   const [dialog, setDialog] = useState<AccountDialog>(null),
-    [signInReason, setSignInReason] = useState("Sign in to save your edition.");
+    [signInReason, setSignInReason] = useState(DEFAULT_SIGN_IN_REASON);
   // Settings can add motion reduction to the system preference, never remove it.
   const [motionChoice, setMotionChoice] = useState(false),
     [systemReduced, setSystemReduced] = useState(false),
@@ -77,7 +77,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const topLink = useRef<HTMLAnchorElement>(null),
     mainRef = useRef<HTMLElement>(null);
   const focusMain = useCallback(() => mainRef.current?.focus({ preventScroll: true }), []);
-  const openSignIn = useCallback((reason = "Sign in to save your edition.") => {
+  const openSignIn = useCallback((reason = DEFAULT_SIGN_IN_REASON) => {
     setSignInReason(reason);
     setDialog("sign-in");
   }, []);
@@ -413,6 +413,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         interfaceLanguage={interfaceLanguage}
         dialog={dialog}
         onDialogChange={setDialog}
+        onSignIn={openSignIn}
         onSessionRefresh={refreshSession}
         onAuthenticationRecovery={recoverAuthentication}
         onSignedOut={signedOut}

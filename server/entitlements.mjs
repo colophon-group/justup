@@ -84,8 +84,13 @@ export function createAccessReader({ db, now = Date.now } = {}) {
       premium: false, billingEnabled: false, until: new Date(Math.min(trial.ends_at, ceiling)).toISOString(),
       canActivateFreePeriod: false, description: 'Free access is active.' };
     if (paymentRows.some((row) => row.reconcile_pending)) return limited('pending', 'Payment status is being checked.');
-    if (trial) return limited('expired', 'Your free period has ended.');
-    if (paymentRows.length) return limited('expired', 'Paid access has ended.');
+    if (trial || paymentRows.length) {
+      // `ended` names the grant that ended last. A subscription row without a paid-through time was ended by the
+      // provider, so it counts as the latest grant.
+      const paidEnd = paymentRows.reduce((latest, row) => Math.max(latest, row.paid_through_at ?? Infinity), -Infinity);
+      const ended = trial && trial.ends_at >= paidEnd ? 'free_period' : 'paid';
+      return { ...limited('expired', ended === 'paid' ? 'Paid access has ended.' : 'Your free period has ended.'), ended };
+    }
     if (identityRow) return limited('ready', 'Your free period is ready to start.', true);
     return limited('limited', 'Verify your account to start your free period.');
   };

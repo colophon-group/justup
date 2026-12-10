@@ -129,6 +129,40 @@ test('payment confirmation, cancellation and failure preserve only paid-through 
   assert.equal(renewed.access.fullAccess, true);
 });
 
+test('an expired account reports which grant ended last, and its description follows it', async (t) => {
+  const ended = (access) => [access.kind, access.ended, access.description];
+  const freeOnly = fixture(t);
+  const reader = await freeOnly.register();
+  await freeOnly.verify(reader.account.id);
+  freeOnly.auth.activateFreePeriod(reader.token);
+  freeOnly.advance(8 * DAY);
+  assert.deepEqual(ended(freeOnly.auth.accessForAccount(reader.account.id)), ['expired', 'free_period', 'Your free period has ended.']);
+
+  const paidOnly = fixture(t);
+  const buyer = await paidOnly.register();
+  await paidOnly.event(buyer.account.id);
+  paidOnly.advance(8 * DAY);
+  assert.deepEqual(ended(paidOnly.auth.accessForAccount(buyer.account.id)), ['expired', 'paid', 'Paid access has ended.']);
+
+  const both = fixture(t);
+  const member = await both.register();
+  await both.verify(member.account.id);
+  both.auth.activateFreePeriod(member.token);
+  both.advance(8 * DAY);
+  await both.event(member.account.id);
+  both.advance(8 * DAY);
+  assert.deepEqual(ended(both.auth.accessForAccount(member.account.id)), ['expired', 'paid', 'Paid access has ended.']);
+
+  const revoked = fixture(t);
+  const lapsed = await revoked.register();
+  await revoked.verify(lapsed.account.id);
+  revoked.auth.activateFreePeriod(lapsed.token);
+  await revoked.event(lapsed.account.id);
+  await revoked.event(lapsed.account.id, { eventId: 'event-ended', snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
+  revoked.advance(8 * DAY);
+  assert.deepEqual(ended(revoked.auth.accessForAccount(lapsed.account.id)), ['expired', 'paid', 'Paid access has ended.']);
+});
+
 test('a stale concurrent snapshot cannot overwrite a newer cancellation', async (t) => {
   const f = fixture(t);
   const { account, token } = await f.register();

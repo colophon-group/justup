@@ -372,7 +372,7 @@ test('sign-in restores transferred searches, latest draft and viewed state along
   expect(transferred).toBe(true);
   expect(calls.filter(call => call.key === 'POST /visitor/searches')).toHaveLength(1);
   expect(calls.some(call => call.key === 'POST /searches' || call.key.startsWith('PATCH /searches'))).toBe(false);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();
   await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#query')).toHaveValue('');
   await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
 });

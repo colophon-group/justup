@@ -1,0 +1,44 @@
+// What Settings says under YOUR ACCESS: the plan the session shows, with a date only when the server sent one.
+import type { Session } from '../../api/types.ts';
+import { accountPlan } from '../../shared/account.ts';
+import { formattingLocale, type InterfaceLocale } from '../../i18n/locales.ts';
+import { translate, translateNotice } from '../../i18n/messages.ts';
+
+export type AccessState =
+  | { kind: 'guest' }
+  | { kind: 'free-period'; legacy: boolean; until: string | null }
+  | { kind: 'plus'; renews: boolean; until: string | null }
+  | { kind: 'free-period-ended' }
+  | { kind: 'paid-ended' }
+  /** Any other account state (free period not started, payment being checked): only the server's description. */
+  | { kind: 'other'; description: string | null };
+
+export function accessState(session: Session | null): AccessState {
+  if (!session?.user) return { kind: 'guest' };
+  const access = session.access, until = access.until ?? null;
+  const plan = accountPlan(access);
+  if (plan === 'plus') return { kind: 'plus', renews: access.kind === 'paid', until };
+  if (plan === 'free-week' || plan === 'welcome-month') return { kind: 'free-period', legacy: plan === 'welcome-month', until };
+  if (access.kind === 'expired' && access.ended === 'free_period') return { kind: 'free-period-ended' };
+  if (access.kind === 'expired' && access.ended === 'paid') return { kind: 'paid-ended' };
+  return { kind: 'other', description: access.description ?? null };
+}
+
+/** A day as Settings and the results panel write it: "17 December 2026", "17. Dezember 2026". */
+export function accessDate(value: string, locale: InterfaceLocale): string {
+  return new Date(value).toLocaleDateString(formattingLocale(locale), { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+export function accessText(state: AccessState, locale: InterfaceLocale): { heading: string | null; body: string | null } {
+  const t = translate.bind(null, locale);
+  const dated = (key: 'Full access until {date}.' | 'Renews on {date}.' | 'Access continues until {date}.', until: string | null) =>
+    until ? t(key, { date: accessDate(until, locale) }) : null;
+  switch (state.kind) {
+    case 'guest': return { heading: t('Signed out'), body: t('Your first week of full access is free. No card required.') };
+    case 'free-period': return { heading: t(state.legacy ? 'Welcome month' : 'Free week'), body: dated('Full access until {date}.', state.until) };
+    case 'plus': return { heading: t('Justup Plus'), body: dated(state.renews ? 'Renews on {date}.' : 'Access continues until {date}.', state.until) };
+    case 'free-period-ended': return { heading: t('Free period ended'), body: t('Your searches and followed companies stay saved. Subscribe to see the latest matches.') };
+    case 'paid-ended': return { heading: null, body: t('Paid access has ended.') };
+    case 'other': return { heading: null, body: state.description ? translateNotice(locale, state.description) : null };
+  }
+}

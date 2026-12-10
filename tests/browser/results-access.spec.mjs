@@ -12,6 +12,7 @@ const row = index => ({
 const states = {
   visitor: { session: session({ user: null, access: access.visitor, capabilities: { search: true, visitorSearch: true, viewed: true } }), prefix: '/visitor' },
   freePeriodEnded: { session: session({ access: access.freePeriodEnded }), prefix: '' },
+  paidEnded: { session: session({ access: access.paidEnded }), prefix: '' },
   freeWeek: { session: session({ access: access.freeWeek }), prefix: '' },
   welcomeMonth: { session: session({ access: access.welcomeMonth }), prefix: '' },
   plus: { session: session({ access: access.plus }), prefix: '' },
@@ -96,6 +97,14 @@ for (const width of [1411, 390]) {
       await capture(page, `${width}-free-period-ended`);
       await page.getByRole('button', { name: 'See Plus plans ↗', exact: true }).click();
       await expect(page.locator('#settings-dialog')).toBeVisible();
+    });
+
+    test('a lapsed subscriber sees that paid access ended, with no free-period copy', async ({ page }) => {
+      await open(page, 'paidEnded', { hidden: { status: 'exact', count: 1 } });
+      await expect(page.locator('#hidden-matches-title')).toHaveText('1 recent match hidden');
+      await expect(page.locator('.access-copy > p').first()).toHaveText('Paid access has ended.');
+      await expect(page.locator('#access-notice')).not.toContainText(/free period|Subscribe/);
+      await expect(page.getByRole('button', { name: 'See Plus plans ↗', exact: true })).toBeVisible();
     });
 
     test('a signed-in account without hidden matches sees the plain notice', async ({ page }) => {

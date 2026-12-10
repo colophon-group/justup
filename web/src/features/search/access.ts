@@ -7,7 +7,8 @@ export type FeedAccess =
   | { kind: 'full' }
   | { kind: 'free-period'; legacy: boolean; until: string }
   | { kind: 'visitor' }
-  | { kind: 'member'; freePeriodEnded: boolean };
+  /** `ended` is set only for an expired account: the grant that ended last. */
+  | { kind: 'member'; ended: 'free_period' | 'paid' | null };
 
 export function feedAccess(session: Session | null): FeedAccess {
   const access = session?.access;
@@ -18,7 +19,7 @@ export function feedAccess(session: Session | null): FeedAccess {
       : { kind: 'full' };
   }
   if (!session?.user) return { kind: 'visitor' };
-  return { kind: 'member', freePeriodEnded: access?.kind === 'expired' };
+  return { kind: 'member', ended: access?.kind === 'expired' ? access.ended ?? null : null };
 }
 
 /** The number of decorative ghost rows behind the gate: one per hidden match, at most four. */

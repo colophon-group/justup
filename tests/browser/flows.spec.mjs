@@ -112,13 +112,13 @@ test('request clarification and acceptance bind the exact preview revision', asy
 test('password-confirmed deletion sends no request before confirmation and clears private state', async ({ page }) => {
   let deleted = false; const calls = await mockApi(page, { ...saved, 'GET /session': () => session({ user: deleted ? null : { id: 'reader', username: 'tester' } }), 'DELETE /account': call => { expect(call.body.password).toBe('test-only-password'); deleted = true; return {}; } }); await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click(); expect(calls.some(call => call.key === 'DELETE /account')).toBe(false);
-  await page.locator('#delete-password').fill('test-only-password'); await page.locator('#confirm-delete-account').click(); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#header-sign-in')).toBeVisible(); await expect(page.locator('#settings-content')).not.toContainText('Signed in as tester'); await expect(page.locator('#settings-dialog')).not.toBeVisible(); await expect(page.locator('#auth-username')).toHaveValue('');
+  await page.locator('#delete-password').fill('test-only-password'); await page.locator('#confirm-delete-account').click(); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#header-sign-in')).toBeVisible(); await expect(page.locator('#account-name')).toHaveCount(0); await expect(page.locator('#settings-dialog')).not.toBeVisible(); await expect(page.locator('#auth-username')).toHaveValue('');
 });
 
 test('401 expiry clears private state and rejects a late request preview from the prior session', async ({ page }) => {
   let release; const pending = new Promise(resolve => { release = resolve; });
   await mockApi(page, { ...saved, 'POST /company-requests': async () => { await pending; return { request: companyRequest({ id: 'old', candidate: { ...company, name: 'Private old preview' } }) }; }, 'POST /session/logout': { status: 401, body: { error: { code: 'session_expired', message: 'Your session expired.' } } } }); await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
-  await page.goto('/#request'); await page.locator('#request-query').fill('Old lead'); await page.getByRole('button', { name: 'Find company' }).click(); await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Sign out', exact: true }).click(); await expect(page.locator('#sign-in-dialog')).toBeVisible(); release(); await page.waitForTimeout(100); await expect(page.locator('body')).not.toContainText('Private old preview'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
+  await page.goto('/#request'); await page.locator('#request-query').fill('Old lead'); await page.getByRole('button', { name: 'Find company' }).click(); await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click(); await expect(page.locator('#sign-in-dialog')).toBeVisible(); release(); await page.waitForTimeout(100); await expect(page.locator('body')).not.toContainText('Private old preview'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
 });
 
 test('inactive deletion and tab changes preserve per-search drafts without reloading active results', async ({ page }) => {
@@ -207,7 +207,7 @@ test('logout and deletion mutations send the JSON object required by the HTTP bo
   await page.goto('/'); await expect(page.getByRole('tab', { name: 'Library desk' })).toBeVisible();
   await page.getByRole('button', { name: 'Delete Library desk' }).click(); await page.locator('#confirm-delete-search').click(); await expect(page.getByRole('tab', { name: 'Library desk' })).toHaveCount(0);
   await page.getByRole('link', { name: 'Companies', exact: true }).click(); await page.getByRole('link', { name: 'Request a company +' }).click(); await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click(); await page.getByRole('button', { name: 'Not this company' }).click(); await expect(page.locator('#request-query')).toBeVisible();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Sign out', exact: true }).click(); await expect(page.locator('#header-sign-in')).toBeVisible();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click(); await expect(page.locator('#header-sign-in')).toBeVisible();
   for (const key of ['DELETE /searches/search-1', 'DELETE /company-requests/request-1', 'POST /session/logout']) {
     const call = calls.find(item => item.key === key); expect(call, key).toBeTruthy(); expect(call.headers['content-type']).toBe('application/json'); expect(call.body).toEqual({}); expect(call.headers['x-csrf-token']).toBe('test-only-csrf');
   }
@@ -260,7 +260,7 @@ for (const registration of [false, true]) {
     const create = calls.find(call => call.key === 'POST /searches'); expect(create.headers['x-csrf-token']).toBe('fresh-account-csrf'); expect(create.body.query).toBe(draft);
     const credentials = calls.find(call => call.key === authPath).body;
     expect(credentials).toEqual({ username: 'tester', password: 'test-only-password', ...(registration ? { inviteCode: 'test-only-invite', acceptance: { usageVersion: 'test-v1', locale: 'en', adultAndCapable: true } } : {}) });
-    await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();
     await expect(page.locator('#header-sign-in')).toBeVisible(); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.getByRole('tab', { name: 'Library desk' })).toHaveCount(0); await expect(page.locator('#query')).toHaveValue(''); await expect(page.locator('#auth-username')).toHaveValue('');
   });
 }

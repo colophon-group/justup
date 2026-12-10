@@ -1,5 +1,5 @@
 import { policyDocument, reviewedPolicyLinks } from "../../i18n/policies.ts";
-import { localeName, parseInterfaceLocale } from "../../i18n/locales.ts";
+import { localeName, parseInterfaceLocale, resolveInterfaceLocale } from "../../i18n/locales.ts";
 import type { AccountLocaleControl } from "../../i18n/useAccountLocale.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 // Account dialogs use only authoritative session state and explicit server mutations.
@@ -9,6 +9,7 @@ import type { RegistrationAcceptance, Session } from '../../api/types';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog';
 import { accountInitials, accountPlan, type AccountPlan } from '../../shared/account.ts';
 import type { MessageKey } from '../../i18n/messages.ts';
+import { accessState, accessText } from './accessState.ts';
 
 const planBadge = { plus: 'PLUS', 'free-week': 'FREE WEEK', 'welcome-month': 'WELCOME MONTH', free: 'FREE' } as const satisfies Record<AccountPlan, MessageKey>;
 
@@ -26,6 +27,9 @@ export function AccountButton({ session, onOpen }: { session: Session | null; on
   </button>;
 }
 
+/** The sign-in dialog's line when no action asked for sign-in. */
+export const DEFAULT_SIGN_IN_REASON = 'Sign in for your first free week, saved searches and followed companies.';
+
 export type AccountDialog = 'settings' | 'sign-in' | 'delete-account' | null;
 export interface AccountControlsProps {
   client: ApiClient;
@@ -33,6 +37,8 @@ export interface AccountControlsProps {
   session: Session | null;
   dialog: AccountDialog;
   onDialogChange: (dialog: AccountDialog) => void;
+  /** Opens the sign-in dialog with its default reason. */
+  onSignIn: () => void;
   onSessionRefresh: () => Promise<void>;
   onAuthenticationRecovery: (username: string) => Promise<void>;
   onSignedOut: () => Promise<void>;
@@ -42,8 +48,10 @@ export interface AccountControlsProps {
   signInReason?: string;
   onBeforeAuthenticate?: (signal: AbortSignal) => Promise<void>;
 }
-export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
-  const { t, notice, override, locale } = useInterfaceLocale();
+export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
+  const { t, notice, override, locale, browserLanguages } = useInterfaceLocale();
+  const access = accessText(accessState(session), locale);
+  const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -165,34 +173,58 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
     <Dialog id="settings-dialog" open={dialog === 'settings'} onClose={() => onDialogChange(null)} labelledBy="settings-title">
       <div className="dialog-heading"><span className="eyebrow">{t("Your edition")}</span><button className="icon-close" aria-label={t("Close settings")} onClick={() => onDialogChange(null)}>×</button></div>
       <div id="settings-content">
-        <h2 id="settings-title">{t("Your edition.")}</h2>
-        <p>{session?.user ? t("Signed in as {username}.", { username: session.user.username }) : t("You are browsing as a visitor.")}</p>
-        <p id="account-access">{(session?.access.description ? notice(session.access.description) : "") || (session?.access.fullAccess ? t("Access to the newest matches is enabled.") : session?.user ? t("Access to the newest matches is limited for this account.") : t("Sign in to access the newest matches and save searches."))}</p>
-        <label className="settings-language" htmlFor="interface-language">{t("Interface language")}
-          <select id="interface-language" value={override ?? ''} disabled={interfaceLanguage.disabled} aria-disabled={interfaceLanguage.busy} aria-busy={interfaceLanguage.busy}
-            onChange={event => { if (!interfaceLanguage.busy) void interfaceLanguage.choose(parseInterfaceLocale(event.target.value)); }}>
-            <option value="">{t("Browser default")}</option>
-            {interfaceLanguage.supported.map(value => <option key={value} value={value}>{localeName[value]}</option>)}
-          </select>
-        </label>
-        {interfaceLanguage.error ? <p role="status">{notice(interfaceLanguage.error)} <button className="text-link" onClick={interfaceLanguage.retry}>{t("Retry")}</button></p> : null}
-        <label className="check-label settings-motion"><input id="settings-reduced" type="checkbox" checked={motionChoice} aria-describedby="settings-motion-hint" onChange={event => onMotionChoiceChange(event.target.checked)} />{" "}{t("Reduce motion")}</label>
-        <p id="settings-motion-hint" className="small-print">{t("Your system motion preference is also respected.")}</p>
-        {session && !session.access.billingEnabled ? <p className="small-print">{t("Payments are not enabled.")}</p> : null}
-        {session?.user ? <div className="account-actions"><button id="logout" className="button outline" disabled={busy} onClick={() => void logout()}>{t("Sign out")}</button><button id="delete-account" className="text-link" disabled={busy} onClick={() => onDialogChange('delete-account')}>{t("Delete account")}</button></div> : <button className="button dark" data-sign-in onClick={() => onDialogChange('sign-in')}>{t("Sign in")}</button>}
-        <p id="account-status" role="status">{notice(accountError)}</p>
+        <h1 id="settings-title">{t("Settings.")}</h1>
+        <p className="settings-intro">{t("Make this edition yours.")}</p>
+        <div className="settings-grid">
+          <div>
+            <section className="settings-section" id="settings-account" aria-labelledby="settings-account-title">
+              <span className="eyebrow" id="settings-account-title">{t("Account")}</span>
+              {session?.user ? <>
+                <h2 id="account-name">{session.user.username}</h2>
+                <div className="account-actions"><button id="logout" className="button outline" disabled={busy} onClick={() => void logout()}>{t("Log out ↗")}</button><button id="delete-account" className="text-link" disabled={busy} onClick={() => onDialogChange('delete-account')}>{t("Delete account")}</button></div>
+              </> : <>
+                <h2>{t("Your edition starts here.")}</h2>
+                <p>{t("Keep your searches, follow companies and see the latest matches.")}</p>
+                <button className="button dark" data-sign-in onClick={() => onSignIn()}>{t("Sign in ↗")}</button>
+              </>}
+              <p id="account-status" role="status" className={accountError ? undefined : "sr-only"}>{notice(accountError)}</p>
+            </section>
+            <section className="settings-section" id="settings-access" aria-labelledby="settings-access-title">
+              <span className="eyebrow" id="settings-access-title">{t("Your access")}</span>
+              {access.heading ? <h2 id="access-plan">{access.heading}</h2> : null}
+              {access.body ? <p id="account-access">{access.body}</p> : null}
+            </section>
+          </div>
+          <div>
+            <section className="settings-section" id="settings-display" aria-labelledby="settings-display-title">
+              <span className="eyebrow" id="settings-display-title">{t("Language & display")}</span>
+              <label className="settings-label" htmlFor="interface-language">{t("Interface language")}</label>
+              <select id="interface-language" value={override ?? ''} disabled={interfaceLanguage.disabled} aria-disabled={interfaceLanguage.busy} aria-busy={interfaceLanguage.busy}
+                onChange={event => { if (!interfaceLanguage.busy) void interfaceLanguage.choose(parseInterfaceLocale(event.target.value)); }}>
+                <option value="">{t("Browser preference")}</option>
+                {interfaceLanguage.supported.map(value => <option key={value} value={value}>{localeName[value]}</option>)}
+              </select>
+              {interfaceLanguage.error ? <p role="status">{notice(interfaceLanguage.error)} <button className="text-link" onClick={interfaceLanguage.retry}>{t("Retry")}</button></p> : null}
+              <p className="settings-hint">{t("Browser preference: {language}", { language: localeName[browserLocale] })}</p>
+              <p className="settings-hint">{t("Job titles and company descriptions stay in their original language.")}</p>
+              <label className="check-label settings-motion"><input id="settings-reduced" type="checkbox" checked={motionChoice} aria-describedby="settings-motion-hint" onChange={event => onMotionChoiceChange(event.target.checked)} />{" "}{t("Reduce motion")}</label>
+              <p id="settings-motion-hint" className="settings-hint">{t("Your system motion preference is also respected.")}</p>
+            </section>
+          </div>
+        </div>
+        <nav className="settings-legal small-print" aria-label={t("Legal")}><a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")}>{t("Privacy")}</a><a href={policyLinks?.usage ?? policyDocument(locale, "usage")}>{t("Terms")}</a></nav>
       </div>
     </Dialog>
     <Dialog id="sign-in-dialog" open={dialog === 'sign-in'} onClose={() => onDialogChange(null)} labelledBy="sign-in-title">
       <div className="dialog-heading"><span className="eyebrow">{t("Your Justup edition")}</span><button className="icon-close" aria-label={t("Close sign in")} onClick={() => onDialogChange(null)}>×</button></div>
       <h2 id="sign-in-title">{t("Your edition awaits.")}</h2>
-      <p id="sign-in-reason">{notice(signInReason || 'Sign in to save your edition.')}</p>
+      <p id="sign-in-reason">{notice(signInReason || DEFAULT_SIGN_IN_REASON)}</p>
       <form id="sign-in-form" hidden={!loginEnabled} onSubmit={event => void authenticate(event)}>
         <label htmlFor="auth-username">{t("Username")}</label><input id="auth-username" name="username" autoComplete="username" required disabled={busy} maxLength={32} value={username} onChange={event => setUsername(event.target.value)} />
         <label htmlFor="auth-password">{t("Password")}</label><input id="auth-password" name="password" type="password" autoComplete={registration ? 'new-password' : 'current-password'} required disabled={busy} value={password} onChange={event => setPassword(event.target.value)} />
         <label className="check-label" id="auth-register-choice" hidden={!registrationEnabled}><input id="auth-register" type="checkbox" disabled={!registrationEnabled || busy} checked={registration} onChange={event => setRegistration(event.target.checked)} />{" "}{t("Create an account")}</label>
         <div id="auth-invite-field" hidden={!registration || !requiresInvitation}><label htmlFor="auth-invite">{t("Invitation code")}</label><input id="auth-invite" type="password" autoComplete="off" required={registration && requiresInvitation} disabled={busy || !requiresInvitation} value={invitation} onChange={event => setInvitation(event.target.value)} /></div>
-        <p id="registration-age-notice" className="small-print" hidden={!registration || !registrationEnabled}>{t("By creating an account, you confirm you are at least 18 and legally able to agree to the Usage terms.")}</p>
+        <p id="registration-age-notice" className="small-print" hidden={!registration || !registrationEnabled}>{t("By creating an account, you confirm you are at least 18 and legally able to agree to the Terms.")}</p>
         <button id="auth-submit" className="button dark" disabled={busy}>{t("Continue ↗")}</button>
         <p id="auth-status" role="status">{notice(authError)}</p>
       </form>

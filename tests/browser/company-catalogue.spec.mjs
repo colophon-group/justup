@@ -253,6 +253,11 @@ for (const width of [1411, 390]) {
       await row(page, 'meridian').getByRole('button', { name: 'Request higher priority for Meridian' }).click();
       await expect(page.locator('#sign-in-reason')).toHaveText('Sign in to request priority for this company.');
       await page.keyboard.press('Escape');
+      // Sign-in from Settings carries the default reason, not the last action's.
+      await page.locator('#account-open').click();
+      await page.locator('#settings-dialog').getByRole('button', { name: 'Sign in ↗', exact: true }).click();
+      await expect(page.locator('#sign-in-reason')).toHaveText('Sign in for your first free week, saved searches and followed companies.');
+      await page.keyboard.press('Escape');
       await filters.getByRole('button', { name: 'Followed' }).click();
       await expect(page.locator('.empty-state h2')).toHaveText('Your companies start here.');
       await filters.getByRole('button', { name: 'Requested' }).click();

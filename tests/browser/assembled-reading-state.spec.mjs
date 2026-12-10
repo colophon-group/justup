@@ -15,7 +15,7 @@ async function login(page, username = 'assembled-reader') {
   await expect(page.locator('#header-sign-in')).toBeHidden();
 }
 async function logout(page) {
-  await page.locator('#account-open').click(); await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.locator('#account-open').click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();
   await expect(page.locator('#header-sign-in')).toBeVisible();
 }
 async function company(page) { await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Companies', exact: true }).click(); }
@@ -107,7 +107,7 @@ for(const order of [[0,1],[1,0]])test(`competing logout bootstraps in order ${or
     bootstraps.push(runtime.holdNext('GET','/session'),runtime.holdNext('GET','/session'));
     const responses=[page,other].map(tab=>tab.waitForResponse(response=>response.url()===runtime.origin+'/api/v1/session'));
     const before=runtime.calls.filter(call=>call.path==='/api/v1/session').length;
-    await other.locator('#account-open').click(); await other.getByRole('button',{name:'Sign out',exact:true}).click();
+    await other.locator('#account-open').click(); await other.getByRole('button',{name:'Log out ↗',exact:true}).click();
     await Promise.all(bootstraps.map(hold=>hold.arrived));
     await expect(page.locator('.follow-company')).toBeHidden();
     await expect(page.locator('#session-private-surfaces')).toHaveAttribute('aria-busy','true');
