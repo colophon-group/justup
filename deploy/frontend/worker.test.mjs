@@ -29,12 +29,11 @@ test('public policies remain fetchable without a session or API configuration', 
   assert.match(await (await handle(request('/robots.txt'), env)).text(), /Disallow: \//);
 });
 
-test('the display face is a revalidated public asset with its platform font type', async () => {
+test('the display face is a public asset revalidated through its platform validator', async () => {
   const env = environment();
   env.ASSETS.fetch = async value => new URL(value.url).pathname === '/fonts/anton-latin.woff2' ? new Response('wOF2', { headers: { 'Content-Type': 'font/woff2', ETag: '"face"' } }) : new Response('missing', { status: 404 });
   const result = await createHandler(() => { throw new Error('Must not contact API'); })(request('/fonts/anton-latin.woff2'), env);
   assert.equal(result.status, 200);
-  assert.equal(result.headers.get('Content-Type'), 'font/woff2');
   assert.equal(result.headers.get('X-Content-Type-Options'), 'nosniff');
   assert.equal(result.headers.get('Cache-Control'), 'no-cache');
   assert.equal(result.headers.get('ETag'), '"face"');

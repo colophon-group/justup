@@ -1,14 +1,20 @@
 /* The Justup edition: shared production tokens, surfaces and responsive components. */
-/* Display face: Anton (SIL OFL 1.1, public/fonts/OFL.txt), subset to Basic Latin, Latin-1 and Latin Extended-A.
-   The local Impact and Arial Black faces are rescaled to Anton's heading widths and vertical metrics,
-   so swapping in Anton keeps line breaks and baselines. public/policies.css declares the same faces. */
+/* Display face: Anton (SIL OFL 1.1, public/fonts/OFL.txt), subset to Basic Latin, Latin-1, Latin Extended-A and the
+   copy's punctuation and euro sign. Until it loads, the first local face present stands in: Impact or Arial Black on
+   desktop systems, Helvetica Neue Condensed Black or Bold or Arial Bold on iOS, Roboto on Android. Each is rescaled to
+   Anton's heading widths and vertical metrics so the swap keeps line breaks and baselines. Without any of them the
+   generic sans-serif paints unadjusted. public/policies.css declares the same faces. */
 @font-face { font-family: Anton; src: url("/fonts/anton-latin.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
-@font-face { font-family: "Anton Impact"; src: local("Impact"); font-weight: 400 900; size-adjust: 96%; ascent-override: 122.53%; descent-override: 34.28%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Impact"; src: local("Impact"); font-weight: 400 900; size-adjust: 93.5%; ascent-override: 125.80%; descent-override: 35.20%; line-gap-override: 0%; }
 @font-face { font-family: "Anton Arial Black"; src: local("Arial Black"), local("Arial-Black"); font-weight: 400 900; size-adjust: 62%; ascent-override: 189.72%; descent-override: 53.08%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Helvetica Neue Condensed Black"; src: local("HelveticaNeue-CondensedBlack"), local("Helvetica Neue Condensed Black"); font-weight: 400 900; size-adjust: 86%; ascent-override: 136.78%; descent-override: 38.27%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Helvetica Neue Condensed Bold"; src: local("HelveticaNeue-CondensedBold"), local("Helvetica Neue Condensed Bold"); font-weight: 400 900; size-adjust: 88%; ascent-override: 133.67%; descent-override: 37.40%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Arial Bold"; src: local("Arial-BoldMT"), local("Arial Bold"); font-weight: 400 900; size-adjust: 68%; ascent-override: 172.98%; descent-override: 48.40%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Roboto"; src: local("Roboto-Bold"), local("Roboto Bold"), local("Roboto"); font-weight: 400 900; size-adjust: 74%; ascent-override: 158.96%; descent-override: 44.47%; line-gap-override: 0%; }
 :root {
   --paper: #f28a60; --ink: #11100e; --cream: #f9e7d4; --muted: #784934; --logo-light: #fffaf4;
-  --rule: rgb(17 16 14 / .33); --display: Anton, "Anton Impact", "Anton Arial Black", Impact, "Arial Black", sans-serif;
-  /* Anton's accented capitals reach 1.1em above the baseline; wrapping capitals need this leading to clear the line above. */
+  --rule: rgb(17 16 14 / .33); --display: Anton, "Anton Impact", "Anton Arial Black", "Anton Helvetica Neue Condensed Black", "Anton Helvetica Neue Condensed Bold", "Anton Arial Bold", "Anton Roboto", Impact, "Arial Black", sans-serif;
+  /* Anton's accented capitals reach 1.1em above the baseline: at this leading their tops just reach the baseline of the line above. */
   --display-caps-leading: 1.1;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace; --row-inset: 16px;
   --text-control: 12px; --text-meta: 11px; --text-row: 22px; --text-subheading: 26px;
@@ -95,13 +101,14 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .add-search { border: 0; padding: 4px 0; font-size: 12px; font-weight: 600; }
 .search-main { min-width: 0; }
 .search-intro { margin-bottom: 26px; }
-.search-intro h1 { font: 900 clamp(44px, 5.4vw, 66px)/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.8px; margin: 13px 0 17px; max-width: 9.5em; text-wrap: balance; overflow-wrap: anywhere; }
+.search-intro h1 { font: 900 clamp(44px, 5.4vw, 66px)/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.8px; margin: calc(13px - .05em) 0 calc(17px - .05em); max-width: 9.5em; text-wrap: balance; overflow-wrap: anywhere; }
 .search-intro h1 span { display: block; font-size: .66em; line-height: var(--display-caps-leading); letter-spacing: -.8px; color: var(--cream); }
 .search-intro p { font-size: 15px; font-weight: 500; line-height: 1.6; margin: 0; }
 .is-first-search .search-workspace { grid-template-columns: 1fr; margin: 10px 0 0; padding: 23px 0 42px; }
 .is-first-search .search-main { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1fr); column-gap: 65px; row-gap: 0; align-items: center; }
 .is-first-search .search-intro { align-self: start; margin: 0; }
-.is-first-search .search-intro h1 { font-size: clamp(68px, 7.6vw, 96px); letter-spacing: -1.7px; margin: 16px 0 23px; max-width: none; }
+/* The top margins subtract the half-leading above the design's .94 (hero) or 1 (compose) line height. */
+.is-first-search .search-intro h1 { font-size: clamp(68px, 7.6vw, 96px); letter-spacing: -1.7px; margin: calc(16px - .08em) 0 23px; max-width: none; }
 .is-first-search .search-intro p { font-size: 17px; line-height: 1.55; letter-spacing: -.15px; max-width: 400px; }
 .is-first-search #job-search > label { font-size: 16px; font-weight: 700; letter-spacing: -.25px; margin-bottom: 12px; }
 .is-first-search .search-sidebar { display: none; }
@@ -399,7 +406,7 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
   .search-intro h1 { font-size: 45px; }
   .search-intro p { font-size: 13px; }
   .is-first-search .search-intro { margin-bottom: 29px; }
-  .is-first-search .search-intro h1 { font-size: 64px; letter-spacing: -1px; margin: 14px 0 18px; }
+  .is-first-search .search-intro h1 { font-size: 64px; letter-spacing: -1px; margin: calc(14px - .08em) 0 18px; }
   .is-first-search .search-intro p { font-size: 15px; max-width: 340px; }
   .is-first-search #job-search > label { font-size: 15px; }
   .query-field { padding: 10px; gap: 9px; }

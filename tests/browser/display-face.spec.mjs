@@ -49,11 +49,45 @@ for (const locale of ['en', 'de', 'fr', 'it', 'es']) for (const width of [375, 3
       expect(await brokenWords(page, selector)).toEqual([]);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    // The preload and the stylesheet share one request.
+    expect(await page.evaluate(() => performance.getEntriesByName(new URL('/fonts/anton-latin.woff2', location.href).href).length)).toBe(1);
     await context.close();
   });
 }
 
-for (const path of ['/privacy.fr.html', '/usage.de.html']) test(`policy notice ${path} loads the display face under its own content policy and keeps whole words at 375px`, async ({ page }) => {
+// Local faces rescaled to Anton in index.css; Chromium reports them by family name.
+const adjustedFallbacks = new Set(['Impact', 'Arial Black', 'Helvetica Neue', 'Arial', 'Roboto']);
+// The page's own stack first, then each phone face on its own; a machine without the face paints the generic sans.
+const stacks = [null, 'Anton Helvetica Neue Condensed Black', 'Anton Helvetica Neue Condensed Bold', 'Anton Arial Bold', 'Anton Roboto'];
+for (const face of stacks) for (const locale of ['en', 'de', 'fr', 'it', 'es']) test(`${locale} hero keeps its lines when Anton replaces ${face ?? 'the first local fallback'} at 390px`, async ({ browser }) => {
+  const context = await browser.newContext({ locale: `${locale}-CH`, viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+  const page = await context.newPage();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/fonts/anton-latin.woff2', async route => { await held; await route.continue(); });
+  await mockApi(page, { 'GET /session': session({ user: null }) });
+  // The held preload also holds the load event.
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  if (face) await page.addStyleTag({ content: `:root { --display: Anton, "${face}", sans-serif; }` });
+  const hero = page.locator('#search-intro-title');
+  await expect(hero).toBeVisible();
+  const fallback = await renderedFamilies(page, '#search-intro-title');
+  expect(fallback).not.toContain('Anton');
+  const before = await hero.evaluate(node => node.getBoundingClientRect().height);
+  release();
+  await page.evaluate(() => document.fonts.load('900 64px Anton'));
+  await expect.poll(() => renderedFamilies(page, '#search-intro-title')).toEqual(['Anton']);
+  const after = await hero.evaluate(node => node.getBoundingClientRect().height);
+  const adjusted = fallback.every(family => adjustedFallbacks.has(family.replace(' (system)', '')));
+  // A machine without any of the local faces paints the generic sans, which is not rescaled.
+  const note = `${locale} ${face ?? 'page stack'}: pre-font face ${fallback.join(', ')}: ${before}px, then Anton ${after}px`;
+  test.info().annotations.push({ type: 'pre-font face', description: note });
+  console.log(note);
+  if (adjusted) expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
+  await context.close();
+});
+
+for (const path of ['en', 'de', 'fr', 'it', 'es'].flatMap(locale => ['privacy', 'usage'].map(kind => `/${kind}${locale === 'en' ? '' : `.${locale}`}.html`))) test(`policy notice ${path} loads the display face under its own content policy and keeps whole words at 375px`, async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto(path);
   await page.evaluate(() => document.fonts.load('900 54px Anton'));
