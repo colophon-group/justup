@@ -139,6 +139,39 @@ test('the compiler catalogue canonicalises a stored row that still holds an olde
   assert.ok(seen.includes('he'));assert.ok(!seen.includes('iw'));
 });
 
+test('a selected language matches its regional and script variants, and offers stay separate per tag',async t=>{
+  const rows=[['a-de','alpha',['de']],['a-de-CH','alpha',['de-CH']],['a-de-AT','alpha',['de-AT']],['a-zh-TW','alpha',['zh-Hant-TW']],['a-sr','alpha',['sr']],['a-sr-RS','alpha',['sr-Latn-RS']]];
+  const f=fixture(t,{rows});
+  const offered=(await f.route('GET','/search-options')).body.postingLanguages.map(item=>item.id).sort();
+  assert.deepEqual(offered,['de','de-AT','de-CH','sr','sr-Latn-RS','zh-Hant-TW']);
+  const search=await f.create({followedOnly:false,postingLanguages:['de']});
+  const ids=async revision=>(await f.route('GET',`/searches/${search.id}/results?revision=${revision}`)).body.items.map(j=>j.id).sort();
+  assert.deepEqual(await ids(1),['a-de','a-de-AT','a-de-CH']);
+  let revision=1;
+  for(const [selection,expected] of [[['de-CH'],['a-de-CH']],[['zh'],['a-zh-TW']],[['sr-Latn'],['a-sr-RS']],[['sr'],['a-sr','a-sr-RS']]]){
+    await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:revision++,followedOnly:false,postingLanguages:selection});
+    assert.deepEqual(await ids(revision),expected,selection.join());
+  }
+});
+
+test('query and selected language ranges intersect by what they match, in either order',async t=>{
+  const jobs=[['de',['de']],['de-CH',['de-CH']],['de-AT',['de-AT']],['fr',['fr']]].map(([id,locales])=>({id,companyId:'alpha',locales}));
+  const effective=(query,selected)=>applySearchOptions({filters:{postingLanguages:query}},{followedOnly:false,postingLanguages:selected},[]);
+  const ids=(query,selected)=>jobs.filter(primaryFilter(effective(query,selected))).map(j=>j.id);
+  assert.deepEqual(effective(['de-CH'],['de']).filters.postingLanguages,['de-CH']);assert.deepEqual(ids(['de-CH'],['de']),['de-CH']);
+  assert.deepEqual(effective(['de'],['de-CH']).filters.postingLanguages,['de-CH']);assert.deepEqual(ids(['de'],['de-CH']),['de-CH']);
+  assert.deepEqual(ids(['de'],['de']),['de','de-CH','de-AT']);
+  assert.deepEqual(ids(['de-CH'],['de-AT']),[]);assert.deepEqual(ids(['de'],['fr']),[]);
+  assert.deepEqual(ids(undefined,['de']),['de','de-CH','de-AT']);assert.deepEqual(ids(['de'],[]),['de','de-CH','de-AT']);
+  const query=await (async()=>{
+    const f=fixture(t,{rows:[['a-de','alpha',['de']],['a-de-CH','alpha',['de-CH']],['a-fr','alpha',['fr']]],model:()=>modelOutput({filters:{postingLanguages:['de-CH']}})});
+    const search=await f.create({followedOnly:false,postingLanguages:['de']});
+    assert.deepEqual(search.configuration.filters.postingLanguages,['de-CH']);assert.deepEqual(search.options.postingLanguages,['de']);
+    return (await f.route('GET',`/searches/${search.id}/results?revision=1`)).body.items.map(j=>j.id);
+  })();
+  assert.deepEqual(query,['a-de-CH']);
+});
+
 test('a catalogue language no posting uses yet is accepted and matches nothing until one does',async t=>{
   const f=fixture(t);
   const search=await f.create({followedOnly:false,postingLanguages:['gsw']});assert.deepEqual(search.options.postingLanguages,['gsw']);

@@ -1,7 +1,7 @@
 // Account-owned company follows and interface preferences, plus search option
 // storage. Read when changing owner isolation, option revisions or language sets.
 import { problem } from './store.mjs';
-import { MAX_POSTING_LANGUAGES, canonicalLanguage, postingLanguageTag } from './language-tags.mjs';
+import { MAX_POSTING_LANGUAGES, canonicalLanguage, intersectLanguageRanges, postingLanguageTag } from './language-tags.mjs';
 
 export const SUPPORTED_INTERFACE_LOCALES = Object.freeze(['en','de','fr','it','es']);
 export const DEFAULT_SEARCH_OPTIONS = Object.freeze({followedOnly:false,postingLanguages:Object.freeze([])});
@@ -16,7 +16,8 @@ export function resolveInterfaceLocale(browserLanguages=[],override=null,support
 export function applySearchOptions(configuration,options=DEFAULT_SEARCH_OPTIONS,followedCompanyIds=[]) {
   const combined=structuredClone(configuration),filters=combined.filters;
   const intersect=(field,values)=>{filters[field]=filters[field]?filters[field].filter(v=>values.includes(v)):[...values];};
-  if(options.postingLanguages.length)intersect('postingLanguages',options.postingLanguages);
+  // Language ranges intersect by what they match: a query `de` and a selection `de-CH` keep `de-CH`, either way round.
+  if(options.postingLanguages.length)filters.postingLanguages=filters.postingLanguages?intersectLanguageRanges(filters.postingLanguages,options.postingLanguages):[...options.postingLanguages];
   if(options.followedOnly)intersect('companyInclude',followedCompanyIds);
   return combined;
 }
