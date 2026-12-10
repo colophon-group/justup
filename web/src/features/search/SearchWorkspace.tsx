@@ -168,13 +168,19 @@ export function SearchWorkspace({
           >{t("+ New search")}</button>
         </div>
         <div className="search-main">
-          {search ? null : (
+          {search ? null : state.searches.length ? (
             <div className="search-intro" id="search-intro">
-              <span className="eyebrow">{t("YOUR FIRST SEARCH")}</span>
+              <span className="eyebrow">{t("NEW SEARCH")}</span>
+              <h1 id="search-intro-title">{t("What work are you looking for?")}</h1>
+              <p>{t("Tell us your role, location and anything that matters.")}</p>
+            </div>
+          ) : (
+            <div className="search-intro" id="search-intro">
+              <span className="eyebrow">{t("DIRECT FROM COMPANY CAREER PAGES")}</span>
               <h1 id="search-intro-title">{t("Fresh jobs.")}<br />
                 <span>{t("No paid placement.")}</span>
               </h1>
-              <p>{t("Fresh listings from company career pages. See exactly which companies are included.")}</p>
+              <p>{t("Fresh listings, straight from company career pages. See every company we monitor.")}</p>
             </div>
           )}
           <div className="search-compose">
@@ -186,7 +192,7 @@ export function SearchWorkspace({
               }}
             >
               <label htmlFor="query" id="query-label">
-                {search ? t("Your search") : t("What work are you looking for?")}
+                {state.searches.length ? t("Your search") : t("What work are you looking for?")}
               </label>
               <div className="query-field">
                 <div className="query-editor">
@@ -234,22 +240,22 @@ export function SearchWorkspace({
                 </button>
               </div>
             </form>
+            <p className="search-guidance" id="search-guidance">{t("Be as specific as you need. Every nuance shapes your search.")}</p>
             <div className="search-options" role="group" aria-label={t("SEARCH OPTIONS")}>
               <PostingLanguages key={search?.id ?? "new"} client={client} scope={workspace.scope}
                 selected={workspace.postingLanguages} revision={search?.revision} supported={!search || !!search.options}
                 disabled={(!search && state.busy) || workspace.loading || workspace.recovering || !!workspace.conflict || search?.status === "unavailable"}
                 saving={workspace.optionsSaving} active={active} onSave={workspace.savePostingLanguages} />
-              {session?.user && session.capabilities.follows ? <div className="followed-search-option" aria-busy={workspace.optionsSaving}>
+              {session?.user && session.capabilities.follows ? <div className="followed-only" aria-busy={workspace.optionsSaving}>
                 <label><input id="followed-only" type="checkbox" checked={workspace.followedOnly}
                   disabled={workspace.loading || workspace.recovering || !!workspace.conflict || (!search && state.busy) || (!!search && !search.options) || search?.status === 'unavailable'}
                   aria-disabled={workspace.optionsSaving}
                   onClick={event => { if (workspace.optionsSaving) event.preventDefault(); }}
-                  onChange={event => { if (!workspace.optionsSaving) void workspace.saveFollowedOnly(event.target.checked, search?.revision); }} /> {t("Followed companies only")}</label>
+                  onChange={event => { if (!workspace.optionsSaving) void workspace.saveFollowedOnly(event.target.checked, search?.revision); }} /> {t("Followed only")}</label>
               </div> : null}
             </div>
             {session?.user && !search && (workspace.followedOnly || workspace.postingLanguages.length > 0) ? <p className="helper">{t("Unsaved options reset on reload or sign-out.")}</p> : null}
             {followError ? <p role="status">{t("Followed searches could not be refreshed.")} <button type="button" className="text-link" onClick={() => setFollowRefresh(value => value + 1)}>{t("Try again")}</button></p> : null}
-            <p className="search-guidance" id="search-guidance">{t("Be as specific as you need. We’ll show how your requirements are handled.")}</p>
           </div>
           <div id="search-status" className="helper" role="status">
             {notice(state.status) ||

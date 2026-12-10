@@ -1,5 +1,5 @@
 import type { Salary } from "../../api/types.ts";
-import { formattingLocale, type InterfaceLocale } from "../../i18n/locales.ts";
+import type { InterfaceLocale } from "../../i18n/locales.ts";
 import { translate } from "../../i18n/messages.ts";
 /**
  * The salary as "CHF 135,000–165,000 / year". `compact` is the result-row form: thousands as "135k" and no
@@ -7,7 +7,7 @@ import { translate } from "../../i18n/messages.ts";
  */
 export function salaryText(salary: Salary | null, locale: InterfaceLocale = 'en', { compact = false }: { compact?: boolean } = {}): string {
   if (!salary || (salary.min === null && salary.max === null)) return "";
-  const number = new Intl.NumberFormat(formattingLocale(locale), { maximumFractionDigits: compact ? 1 : 20 });
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: compact ? 1 : 20 });
   const format = (value: number) => compact && Math.abs(value) >= 1000 ? `${number.format(value / 1000)}k` : number.format(value);
   const amount = salary.min !== null && salary.max !== null
     ? salary.min === salary.max ? format(salary.min) : `${format(salary.min)}–${format(salary.max)}`

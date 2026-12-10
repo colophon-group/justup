@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { pageHref } from "../../app/useRoute.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
-import type { InterfaceLocale } from "../../i18n/locales.ts";
+import { formattingLocale, type InterfaceLocale } from "../../i18n/locales.ts";
 import type { CSSProperties, FocusEvent } from "react";
 import type { ApiClient } from "../../api/client.ts";
 import type { HiringWireEdition, HiringWireItem } from "../../api/types.ts";
@@ -89,7 +89,7 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
     }
   };
   const style = { "--wire-distance": `${measurements.width}px`, "--wire-duration": `${measurements.width / 27}s` } as CSSProperties;
-  const periodEnd = new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(edition.period.end));
+  const periodEnd = new Intl.DateTimeFormat(formattingLocale(locale), { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(edition.period.end));
   return <section id="hiring-wire" ref={viewport} className={`hiring-wire${staticReading ? " wire-reading" : ""}`}
     aria-label={t("Company listing activity, week ending {date}", { date: periodEnd })} data-paused={dialogOpen || away || !measurements.width}
     onFocusCapture={onFocus}

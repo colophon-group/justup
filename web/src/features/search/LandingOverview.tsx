@@ -7,11 +7,11 @@ const features = [
   ],
   [
     "Last 14 days. Always.",
-    "Each job shows when we first found it. Only jobs first observed in the last 14 days appear.",
+    "Each job shows when we first found it. After 14 days, it leaves the site. New matches arrive as we find them.",
   ],
   [
-    "See what’s included.",
-    "Browse the included companies and their original career-page links. Send us a lead for a company that’s missing.",
+    "See what we monitor.",
+    "See which companies we check, when we last checked them and the career pages we track. Request any company we’re missing.",
   ],
   [
     "No agencies. No reposts.",
@@ -42,7 +42,7 @@ export function LandingOverview() {
               <p>{t(description)}</p>
               {index === 2 ? (
                 <a className="coverage-proof" href={pageHref("companies", locale)}>
-                  <span className="coverage-label">{t("Browse included companies")}</span>
+                  <span className="coverage-label">{t("See monitored companies")}</span>
                   <span aria-hidden="true">↗</span>
                 </a>
               ) : null}

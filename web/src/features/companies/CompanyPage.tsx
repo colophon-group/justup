@@ -2,6 +2,7 @@ import { FollowButton, FollowNotice } from "./FollowButton.tsx";
 import type { FollowControl } from "./useFollows.ts";
 import { pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
+import { formattingLocale } from "../../i18n/locales.ts";
 // Reports render only supplied company facts and evidence, never fabricated analytics.
 import { useEffect, useState } from 'react';
 import { ApiError, type ApiClient, errorText, isAbortError } from '../../api/client';
@@ -20,7 +21,7 @@ function ListingHistory({ activity }: { activity: CompanyListingActivity }) {
   const weeks = weeklyTotals(activity).slice(-2);
   if (!weeks.length) return null;
   const maximum = Math.max(1, ...weeks.map(week => week.newListings ?? 0));
-  const date = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+  const date = new Intl.DateTimeFormat(formattingLocale(locale), { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
   const day = 86_400_000;
   return <section aria-label={t("Historical hiring")}>
     <h2>{t("Hiring over time.")}</h2>
