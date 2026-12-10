@@ -718,7 +718,7 @@ export const messages = {
     "Anmeldung schließen",
     "Fermer la connexion",
     "Chiudi l’accesso",
-    "Cerrar el inicio de sesión"
+    "Cerrar inicio de sesión"
   ],
   "Companies": [
     "Unternehmen",
@@ -1056,12 +1056,6 @@ export const messages = {
     "Password",
     "Contraseña"
   ],
-  "Payments are not enabled.": [
-    "Zahlungen sind nicht aktiviert.",
-    "Les paiements ne sont pas activés.",
-    "I pagamenti non sono attivi.",
-    "Los pagos no están habilitados."
-  ],
   "Position": [
     "Stelle",
     "Poste",
@@ -1094,10 +1088,10 @@ export const messages = {
   ],
   "Your system motion preference is also respected.": ["Die Bewegungseinstellung deines Systems wird ebenfalls berücksichtigt.", "La préférence d’animation du système est également respectée.", "Viene rispettata anche la preferenza di movimento del sistema.", "También se respeta la preferencia de movimiento del sistema."],
   "Reduce motion": [
-    "Bewegungen reduzieren",
+    "Bewegung reduzieren",
     "Réduire les animations",
     "Riduci le animazioni",
-    "Reducir el movimiento"
+    "Reducir movimiento"
   ],
   "Report unavailable.": [
     "Bericht nicht verfügbar.",
@@ -1170,12 +1164,6 @@ export const messages = {
     "Se connecter",
     "Accedi",
     "Entrar"
-  ],
-  "Sign out": [
-    "Abmelden",
-    "Se déconnecter",
-    "Esci",
-    "Cerrar sesión"
   ],
   "Skip to content": [
     "Zum Inhalt",
@@ -1337,12 +1325,6 @@ export const messages = {
     "La tua edizione ti aspetta.",
     "Tu edición te espera."
   ],
-  "Your edition.": [
-    "Deine Ausgabe.",
-    "Votre édition.",
-    "La tua edizione.",
-    "Tu edición."
-  ],
   "Your next role could be": [
     "Dein nächster Job könnte",
     "Votre prochain poste pourrait être",
@@ -1397,12 +1379,6 @@ export const messages = {
     "Lingua dell’interfaccia",
     "Idioma de la interfaz"
   ],
-  "Browser default": [
-    "Browsereinstellung",
-    "Langue du navigateur",
-    "Lingua del browser",
-    "Idioma del navegador"
-  ],
   "CONNECTING": [
     "VERBINDEN",
     "CONNEXION",
@@ -1432,42 +1408,6 @@ export const messages = {
     "Ta session a expiré. Reconnecte le service avant de te reconnecter à ton compte.",
     "La sessione è scaduta. Riconnettiti al servizio prima di accedere di nuovo.",
     "Tu sesión ha caducado. Reconecta el servicio antes de volver a iniciar sesión."
-  ],
-  "Sign in to save your edition.": [
-    "Melde dich an, um deine Ausgabe zu speichern.",
-    "Connecte-toi pour enregistrer ton édition.",
-    "Accedi per salvare la tua edizione.",
-    "Inicia sesión para guardar tu edición."
-  ],
-  "Signed in as {username}.": [
-    "Angemeldet als {username}.",
-    "Connecté·e en tant que {username}.",
-    "Accesso come {username}.",
-    "Sesión iniciada como {username}."
-  ],
-  "You are browsing as a visitor.": [
-    "Du bist als Gast unterwegs.",
-    "Tu navigues en tant que visiteur.",
-    "Stai navigando come ospite.",
-    "Estás navegando como visitante."
-  ],
-  "Access to the newest matches is enabled.": [
-    "Zugriff auf die neuesten Treffer ist aktiviert.",
-    "L’accès aux résultats les plus récents est activé.",
-    "L’accesso ai risultati più recenti è attivo.",
-    "El acceso a los resultados más recientes está activado."
-  ],
-  "Access to the newest matches is limited for this account.": [
-    "Der Zugriff auf die neuesten Treffer ist für dieses Konto eingeschränkt.",
-    "L’accès aux résultats les plus récents est limité pour ce compte.",
-    "L’accesso ai risultati più recenti è limitato per questo account.",
-    "El acceso a los resultados más recientes está limitado para esta cuenta."
-  ],
-  "Sign in to access the newest matches and save searches.": [
-    "Melde dich an, um die neuesten Treffer zu sehen und Suchen zu speichern.",
-    "Connecte-toi pour voir les derniers résultats et enregistrer tes recherches.",
-    "Accedi per vedere i risultati più recenti e salvare le ricerche.",
-    "Inicia sesión para ver los resultados más recientes y guardar búsquedas."
   ],
   "Checking account access…": [
     "Kontozugriff wird geprüft…",
@@ -1499,7 +1439,7 @@ export const messages = {
     "L’accesso all’account non è disponibile finché le informative pubblicate e le misure di protezione dei dati non sono verificate per questo servizio.",
     "El acceso a la cuenta no está disponible hasta que se verifiquen los avisos publicados y las medidas de protección de datos de este servicio."
   ],
-  "By creating an account, you confirm you are at least 18 and legally able to agree to the Usage terms.": [
+  "By creating an account, you confirm you are at least 18 and legally able to agree to the Terms.": [
     "Mit der Erstellung eines Kontos bestätigst du, dass du mindestens 18 Jahre alt bist und den Nutzungsbedingungen rechtswirksam zustimmen kannst.",
     "En créant un compte, tu confirmes avoir au moins 18 ans et pouvoir légalement accepter les conditions d’utilisation.",
     "Creando un account, confermi di avere almeno 18 anni e di poter accettare legalmente le condizioni d’uso.",
@@ -2160,6 +2100,28 @@ export const messages = {
   "All matching companies.": ["Alle passenden Unternehmen.", "Toutes les entreprises correspondantes.", "Tutte le aziende corrispondenti.", "Todas las empresas coincidentes."],
   "All your followed companies.": ["Alle deine gefolgten Unternehmen.", "Toutes vos entreprises suivies.", "Tutte le aziende che segui.", "Todas tus empresas seguidas."],
   "All your requested companies.": ["Alle deine angefragten Unternehmen.", "Toutes vos entreprises demandées.", "Tutte le aziende che hai richiesto.", "Todas tus empresas solicitadas."],
+  // Settings and sign-in.
+  "Settings.": ["Einstellungen.", "Réglages.", "Impostazioni.", "Ajustes."],
+  "Make this edition yours.": ["Gestalte deine Ausgabe.", "Personnalisez votre édition.", "Rendi tua questa edizione.", "Haz tuya esta edición."],
+  "Account": ["Konto", "Compte", "Account", "Cuenta"],
+  "Your edition starts here.": ["Deine Ausgabe beginnt hier.", "Votre édition commence ici.", "La tua edizione inizia qui.", "Tu edición empieza aquí."],
+  "Keep your searches, follow companies and see the latest matches.": ["Speichere deine Suchen, folge Unternehmen und sieh die neuesten Treffer.", "Conservez vos recherches, suivez des entreprises et consultez les dernières offres.", "Salva le tue ricerche, segui le aziende e guarda i risultati più recenti.", "Guarda búsquedas, sigue empresas y consulta las últimas coincidencias."],
+  "Log out ↗": ["Abmelden ↗", "Se déconnecter ↗", "Esci ↗", "Salir ↗"],
+  "Sign in ↗": ["Anmelden ↗", "Se connecter ↗", "Accedi ↗", "Entrar ↗"],
+  "Your access": ["Dein Zugang", "Votre accès", "Il tuo accesso", "Tu acceso"],
+  "Signed out": ["Abgemeldet", "Déconnecté", "Disconnesso", "Sin sesión"],
+  "Justup Plus": ["Justup Plus", "Justup Plus", "Justup Plus", "Justup Plus"],
+  "Free week": ["Kostenlose Woche", "Semaine gratuite", "Settimana gratis", "Semana gratis"],
+  "Welcome month": ["Willkommensmonat", "Mois de bienvenue", "Mese di benvenuto", "Mes de bienvenida"],
+  "Free period ended": ["Testzeitraum beendet", "Période gratuite terminée", "Periodo gratuito terminato", "Periodo gratis terminado"],
+  "Your first week of full access is free. No card required.": ["Deine erste Woche mit vollem Zugang ist kostenlos. Keine Karte nötig.", "Votre première semaine d’accès complet est gratuite. Aucune carte requise.", "La tua prima settimana di accesso completo è gratuita. Nessuna carta richiesta.", "Tu primera semana de acceso completo es gratis. No necesitas tarjeta."],
+  "Renews on {date}.": ["Verlängerung am {date}.", "Renouvellement le {date}.", "Si rinnova il {date}.", "Se renueva el {date}."],
+  "Access continues until {date}.": ["Zugang bleibt bis {date}.", "Accès maintenu jusqu’au {date}.", "Accesso fino al {date}.", "Acceso hasta el {date}."],
+  "Language & display": ["Sprache & Anzeige", "Langue et affichage", "Lingua e visualizzazione", "Idioma y pantalla"],
+  "Browser preference": ["Browsereinstellung", "Préférence du navigateur", "Preferenza del browser", "Preferencia del navegador"],
+  "Browser preference: {language}": ["Browsereinstellung: {language}", "Préférence du navigateur : {language}", "Preferenza del browser: {language}", "Preferencia del navegador: {language}"],
+  "Job titles and company descriptions stay in their original language.": ["Stellentitel und Unternehmensbeschreibungen bleiben in der Originalsprache.", "Les intitulés de poste et descriptions d’entreprise conservent leur langue d’origine.", "I titoli degli annunci e le descrizioni delle aziende restano nella lingua originale.", "Los títulos de empleo y descripciones de empresa conservan su idioma original."],
+  "Sign in for your first free week, saved searches and followed companies.": ["Melde dich an für die erste kostenlose Woche, gespeicherte Suchen und gefolgte Unternehmen.", "Connectez-vous pour votre première semaine gratuite, vos recherches enregistrées et vos entreprises suivies.", "Accedi per la tua prima settimana gratuita, le ricerche salvate e le aziende seguite.", "Entra para disfrutar de tu primera semana gratis, guardar búsquedas y seguir empresas."],
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 export type MessageKey = keyof typeof messages;
 const languageIndex = { de: 0, fr: 1, it: 2, es: 3 } as const;

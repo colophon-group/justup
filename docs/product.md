@@ -69,6 +69,11 @@ searches, drafts and viewed postings into the account.
 - Paid access uses Stripe Checkout in test mode only ([billing](account-billing.md)), with `weekly` and
   `monthly` plans whose prices come from configuration. Billing and email verification are off by default.
 - Deleting an account removes its searches, drafts, follows, requests and billing records.
+- **Settings** (the top bar's settings button) has three sections. Account: sign in, or the username with
+  Log out and Delete account. Your access: the plan the session carries, with a date only when the server
+  sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
+  period ended; otherwise the server's own access description). Language & display: interface language
+  (browser preference or one of the five), and Reduce motion. Links to the privacy notice and terms close it.
 
 ## Companies
 

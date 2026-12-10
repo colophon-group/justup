@@ -66,7 +66,7 @@ path. Future OAuth account creation must supply this acceptance through the same
 transaction without requiring a placeholder local password. Existing accounts
 with no historical record stay distinguishable; no backfill is performed.
 
-When registration is offered, the browser states beside account creation that the person must be at least 18 and legally able to agree to the Usage terms. The form does not collect a date of birth or independently verify age; the existing policy links remain available in the same dialog. This disclosure does not replace the server's policy and deletion admission checks.
+When registration is offered, the browser states beside account creation that the person must be at least 18 and legally able to agree to the Terms. The form does not collect a date of birth or independently verify age; the existing policy links remain available in the same dialog. This disclosure does not replace the server's policy and deletion admission checks.
 
 Only the HTTP server receives a raw 32-byte session token. It sets `__Host-justup_session` with `HttpOnly; Secure; SameSite=Lax; Path=/` and no Domain. The guest anti-forgery cookie is `__Host-justup_csrf`. Explicit localhost HTTP uses `justup_session` and `justup_csrf`; it cannot enable insecure cookies for a public origin. Tokens never enter response JSON, URLs, browser storage or logs. Every mutation checks the exact allowed Origin, a session-bound or guest-bound CSRF token, bounded JSON, admission rate limits and timeouts before feature code. Public registration retains all these checks.
 

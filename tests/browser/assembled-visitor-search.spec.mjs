@@ -186,7 +186,7 @@ test('real invalid refinement preserves accepted criteria, rows and raw text thr
   expect(response.headers()['x-robots-tag'].split(/,\s*/)).toContain('noindex'); expect(await response.text()).not.toContain('withheld-private');
   expect(runtime.modelCalls()).toBe(3);
   expect(runtime.calls.filter(call => call.method === 'POST' && call.path === '/api/v1/searches')).toHaveLength(0);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();
   await expect(page.locator('#query')).toHaveValue(''); await expect(page.getByRole('tab')).toHaveCount(0); await expect(page.locator('[data-job]')).toHaveCount(0);
 });
 for (const decision of ['accepted', 'insufficient_evidence']) test(`real hidden residual ${decision} progresses after visible exhaustion without replacing rows or interpreting again`, async ({ page }) => {

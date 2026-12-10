@@ -306,7 +306,7 @@ for (const kind of ['session', 'visitor', 'access']) {
     if (kind === 'access') {
       await reader.locator('#account-open').click();
       await expect(reader.locator('#account-access')).toHaveText('Your paid period has ended.');
-      await expect(reader.locator('#settings-content')).toContainText('Signed in as Alpha.');
+      await expect(reader.locator('#account-name')).toHaveText('Alpha');
       await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
     } else {
       await expect(reader.locator('#header-sign-in')).toBeVisible();

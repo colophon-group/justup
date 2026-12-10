@@ -1,7 +1,7 @@
 // The access notice between the column labels and the feed: the gate over the newest matches without full
 // access, the free-period notice during a free week or welcome month, and nothing with Plus.
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
-import { formattingLocale } from "../../i18n/locales.ts";
+import { accessDate } from "../account/accessState.ts";
 import type { HiddenMatches } from "../../api/types.ts";
 import { ghostRows, type FeedAccess } from "./access.ts";
 
@@ -15,7 +15,7 @@ export function AccessNotice({ access, hidden, onSignIn, onPlans }: Props) {
   const { t, locale } = useInterfaceLocale();
   if (access.kind === "full") return null;
   if (access.kind === "free-period") {
-    const until = new Date(access.until).toLocaleDateString(formattingLocale(locale), { day: "numeric", month: "long", year: "numeric" });
+    const until = accessDate(access.until, locale);
     return (
       <section id="access-notice" className="access-notice free-period-notice" aria-label={t(access.legacy ? "Your welcome month" : "Your free week")}>
         <span className="eyebrow">{t(access.legacy ? "Your welcome month" : "Your free week")}</span>

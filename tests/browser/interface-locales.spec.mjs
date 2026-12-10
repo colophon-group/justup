@@ -137,7 +137,7 @@ test('account changes discard prior account preferences and late writes', async 
   await page.locator('#logout').click();
   await expect(page.locator('html')).toHaveAttribute('lang','en');
   release();await page.locator('#account-open').click();
-  await expect(page.locator('#settings-dialog')).toContainText('Signed in as other.');
+  await expect(page.locator('#account-name')).toHaveText('other');
   await expect(page.locator('#interface-language')).toHaveValue('');
   await expect(page.locator('html')).toHaveAttribute('lang','en');
 });
