@@ -242,7 +242,7 @@ test('a mismatched company identity cannot publish wrong facts under the request
   await expect(page).toHaveTitle('Couverture temporairement indisponible — Justup');
   await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);
   await expect(page.locator('link[rel=canonical]')).toHaveAttribute('href', `${origin}/fr/companies/library`);
-  await expect(page.locator('#company-page [role=status]')).toHaveText('Le répertoire des entreprises n’a pas pu être vérifié. Réessaie dans un instant.');
+  await expect(page.locator('#company-page [role=status]')).toHaveText('Le répertoire des entreprises n’a pas pu être vérifié. Réessayez dans un instant.');
   expect(await page.content()).not.toContain('WRONG_COMPANY_CANARY');
   expect(await page.locator('head').innerHTML()).not.toContain('Wrong company facts.');
 });
