@@ -3,6 +3,7 @@ import { INTERFACE_LOCALES, parseInterfaceLocale, type InterfaceLocale } from ".
 import { isKnownCountryCode } from '../../../server/geonames-country-codes.mjs';
 // Validate public response shapes at the network boundary; ignore unrequested private fields.
 import type {
+  BillingOperation,
   AccountCatalogueView,
   AccountCompanyPage,
   FollowSnapshot,
@@ -652,6 +653,28 @@ export function decodePolicies(value: unknown): SessionPolicies {
   if (reviewed && (!version || !/^[A-Za-z0-9_.:-]{1,100}$/u.test(version) || !privacyUrl || !usageUrl)) fail('policy approval');
   return {reviewed, version, privacyUrl, usageUrl, locale: locale!, reviewedLocale, fallback};
 }
+/** Only an HTTPS URL without credentials is ever followed out of the app. */
+function hostedUrl(value: unknown): string | null {
+  if (value === null) return null;
+  try {
+    const url = new URL(text(value, "hosted page"));
+    if (url.protocol === "https:" && !url.username && !url.password) return url.href;
+  } catch { /* Reported below. */ }
+  return fail("hosted page");
+}
+export function decodeBillingOperation(value: unknown): BillingOperation {
+  const o = record(record(value, "billing operation").operation, "billing operation");
+  const kinds = ["checkout", "portal", "reconcile", "terminate"] as const, statuses = ["pending", "ready", "failed"] as const;
+  const kind = kinds.find(entry => entry === o.kind) ?? fail("billing operation kind");
+  const status = statuses.find(entry => entry === o.status) ?? fail("billing operation status");
+  const error = o.error == null ? null : record(o.error, "billing error");
+  return {
+    id: text(o.id, "billing operation identity"), kind, status,
+    url: hostedUrl(o.url ?? null),
+    retryAfterMs: o.retryAfterMs == null ? null : count(o.retryAfterMs, "retry delay"),
+    error: error === null ? null : { code: text(error.code, "billing error"), retryable: flag(error.retryable, "billing error") },
+  };
+}
 export function decodeSession(value: unknown): Session {
   const o = record(value, "session"),
     access = record(o.access, "access"),
@@ -681,6 +704,7 @@ export function decodeSession(value: unknown): Session {
       ...(access.until === undefined ? {} : { until: access.until === null ? null : date(access.until) }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),
+      ...(access.canActivateFreePeriod === undefined ? {} : { canActivateFreePeriod: flag(access.canActivateFreePeriod, "free period availability") }),
     },
     capabilities: Object.fromEntries(
       Object.entries(capabilities).map(([key, value]) => [

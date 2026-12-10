@@ -69,11 +69,20 @@ searches, drafts and viewed postings into the account.
 - Paid access uses Stripe Checkout in test mode only ([billing](account-billing.md)), with `weekly` and
   `monthly` plans whose prices come from configuration. Billing and email verification are off by default.
 - Deleting an account removes its searches, drafts, follows, requests and billing records.
+- **Membership** (`/#membership`): what Plus gives, and the plans at USD 3 a week and USD 10 a month.
+  Signed out, it offers the free week and both actions ask to sign in. An account whose session says it can
+  start its free week (`access.canActivateFreePeriod`) starts it there. During a free week, welcome month or
+  Plus it shows that access with its end or renewal date when the session carries one. Without Plus,
+  "Continue with Plus ↗" asks the server for a hosted Checkout for the chosen plan, waits for the operation to
+  be ready and follows its URL; access changes only when the server records the payment. With Plus the page
+  shows the current access only. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
+  and Settings link here.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the username with
   Log out and Delete account. Your access: the plan the session carries, with a date only when the server
   sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
   period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
-  server's own access description). Language & display: interface language (browser preference or one of the
+  server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus) to the membership
+  page. Language & display: interface language (browser preference or one of the
   five), and Reduce motion. Links to the privacy notice and terms sit at its foot.
 
 ## Companies
@@ -84,7 +93,8 @@ searches, drafts and viewed postings into the account.
   company leaves the Followed view at once. Signed out, both views are empty and Follow asks to sign in.
   The company count and the "monitoring" figure appear once the whole list is loaded; a partial list shows
   neither. A company that is being set up offers "Prioritize ↑": with full access it records a priority
-  request (which also follows the company), without it opens Settings, and signed out it asks to sign in.
+  request (which also follows the company), without it opens the membership page, and signed out it asks to
+  sign in.
 - **Company report** (`/companies/:id`): identity, approved career-page links with their last check
   ([source coverage](source-coverage.md)), current role, salary, experience and workplace samples from fresh
   postings, and historical activity where the source history supports it

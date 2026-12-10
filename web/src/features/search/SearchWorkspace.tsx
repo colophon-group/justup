@@ -21,7 +21,6 @@ interface Props {
   onSignIn: (reason?: string) => void;
   dialogOpen: boolean;
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
-  onAccount: () => void;
   onPersistenceReady: (bridge: { flush: (signal?: AbortSignal) => Promise<void> } | null) => void;
   onVisitorRebootstrap: () => Promise<void>;
   onLiveInvalidated: () => void;
@@ -35,7 +34,6 @@ export function SearchWorkspace({
   onSignIn,
   dialogOpen,
   onCompanyRequest,
-  onAccount,
   onPersistenceReady,
   onVisitorRebootstrap,
   onLiveInvalidated,
@@ -354,7 +352,6 @@ export function SearchWorkspace({
           reducedMotion={reducedMotion}
           session={session}
           onSignIn={onSignIn}
-          onAccount={onAccount}
           onLiveInvalidated={reason => {
             if (reason === 'search_changed') workspace.invalidateAcceptedSearch(search.id, search.revision);
             onLiveInvalidated();

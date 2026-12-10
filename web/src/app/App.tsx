@@ -10,6 +10,7 @@ import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
+import { MembershipPage } from "../features/account/MembershipPage.tsx";
 import { SearchWorkspace } from "../features/search/SearchWorkspace.tsx";
 import { useRoute, pageHref, navigate } from "./useRoute.ts";
 import { applyPublicMetadata, publicMetadata, type PublicDocumentState } from '../public/metadata.ts';
@@ -344,7 +345,6 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onSignIn={openSignIn}
             dialogOpen={dialog !== null}
             onCompanyRequest={requestCompany}
-            onAccount={() => setDialog("settings")}
             onPersistenceReady={persistenceReady}
             onVisitorRebootstrap={rebootstrapVisitor}
             onLiveInvalidated={() => { void refreshSession(); }}
@@ -355,7 +355,6 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             client={client}
             session={session}
             onSignIn={openSignIn}
-            onAccount={() => setDialog("settings")}
             onCompanyRequest={requestCompany}
             active={route.page === "companies" && publicPage?.outcome !== "unavailable"}
             initialCompanies={publicPage?.companies}
@@ -389,6 +388,14 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             accountEpoch={epoch}
             prefill={companyPrefill}
             onPrefillConsumed={consumePrefill}
+          /> : null}
+          {route.page === "membership" ? <MembershipPage
+            key={`membership-${epoch}`}
+            client={client}
+            session={session}
+            onSignIn={() => openSignIn()}
+            onSettings={() => setDialog("settings")}
+            onSessionRefresh={refreshSession}
           /> : null}
           {publicPage?.outcome === "unavailable" ? <section className="page empty-state"><h1>{t('Coverage temporarily unavailable')}</h1><p>{t('The company directory could not be verified. Please try again shortly.')}</p><a className="button outline" href={pageHref(route.page === "company" ? "company" : "companies", locale, route.page === "company" ? route.id : undefined)}>{t('Try again')}</a><a href={pageHref("jobs", locale)}>{t("← Back to search")}</a></section> : null}
           {route.page === "invalid" || publicPage?.outcome === "not-found" ? (

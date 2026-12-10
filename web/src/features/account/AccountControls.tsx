@@ -10,6 +10,7 @@ import { Dialog, useDialogSuspended } from '../../shared/Dialog';
 import { accountInitials, accountPlan, type AccountPlan } from '../../shared/account.ts';
 import type { MessageKey } from '../../i18n/messages.ts';
 import { accessState, accessText } from './accessState.ts';
+import { pageHref } from '../../app/useRoute.ts';
 
 const planBadge = { plus: 'PLUS', 'free-week': 'FREE WEEK', 'welcome-month': 'WELCOME MONTH', free: 'FREE' } as const satisfies Record<AccountPlan, MessageKey>;
 
@@ -50,7 +51,7 @@ export interface AccountControlsProps {
 }
 export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
   const { t, notice, override, locale, browserLanguages } = useInterfaceLocale();
-  const access = accessText(accessState(session), locale);
+  const state = accessState(session), access = accessText(state, locale);
   const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
   const [username, setUsername] = useState('');
@@ -193,6 +194,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
               <span className="eyebrow" id="settings-access-title">{t("Your access")}</span>
               {access.heading ? <h2 id="access-plan">{access.heading}</h2> : null}
               {access.body ? <p id="account-access">{access.body}</p> : null}
+              <a className="button dark" id="access-plans" href={pageHref('membership', locale)} onClick={() => onDialogChange(null)}>{t(state.kind === 'plus' ? 'Manage plan ↗' : 'Explore Plus ↗')}</a>
             </section>
           </div>
           <div>

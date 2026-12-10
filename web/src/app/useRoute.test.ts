@@ -6,9 +6,15 @@ test('public paths identify locale and company without reading browser or privat
   assert.deepEqual(readRoute('/de/companies'), { page: 'companies', locale: 'de' });
   assert.deepEqual(readRoute('/fr/companies/a%20b'), { page: 'company', id: 'a b', locale: 'fr' });
   assert.deepEqual(readRoute('/it/', '#request'), { page: 'request', locale: 'it' });
+  assert.deepEqual(readRoute('/', '#membership'), { page: 'membership', locale: 'en' });
+  assert.deepEqual(readRoute('/de/', '#membership'), { page: 'membership', locale: 'de' });
+  assert.deepEqual(readRoute('/', '#constructor'), { page: 'jobs', locale: 'en' });
   for (const pathname of ['/companies/a/b', '/companies/%ZZ', '/companies/a%2fb', '/companies/a%5cb', '/private/account', '/searches/private']) assert.equal(readRoute(pathname).page, 'invalid');
   assert.equal(pageHref('company', 'es', 'public/name'), '/es/companies/public%2Fname');
   assert.equal(pageHref('companies'), '/companies');
+  assert.equal(pageHref('membership'), '/#membership');
+  assert.equal(pageHref('membership', 'fr'), '/fr/#membership');
+  assert.equal(pageHref('request', 'it'), '/it/#request');
 });
 
 test('only explicit non-English route prefixes override account and browser preferences', () => {

@@ -18,13 +18,13 @@ export function publicMetadata(route: Route, state: PublicDocumentState, origin:
   const missing = route.page === 'invalid' || state.outcome === 'not-found';
   const unavailable = state.outcome === 'unavailable';
   const pending = state.outcome === 'pending';
-  const title = missing ? t('Page not found') : unavailable ? t('Coverage temporarily unavailable') : pending ? t('Opening the company report…') : route.page === 'company' && state.company ? `${state.company.name} — ${t('Hiring report')}` : route.page === 'companies' ? t('Company catalogue') : route.page === 'request' ? t('Request a company') : t('Fresh jobs. Clear sources.');
+  const title = missing ? t('Page not found') : unavailable ? t('Coverage temporarily unavailable') : pending ? t('Opening the company report…') : route.page === 'company' && state.company ? `${state.company.name} — ${t('Hiring report')}` : route.page === 'companies' ? t('Company catalogue') : route.page === 'request' ? t('Request a company') : route.page === 'membership' ? t('Your access') : t('Fresh jobs. Clear sources.');
   const description = missing || unavailable || pending ? title : route.page === 'company' && state.company ? `${state.company.name}: ${state.company.description || t('Hiring report')}. ${catalogue}`.slice(0, 300) : route.page === 'companies' ? catalogue : t('Find fresh jobs first observed in the last 14 days. Original employer sources, no paid placement, and transparent company coverage.');
   return {
     title: `${title} — Justup`, description,
     canonical: new URL(route.page === 'invalid' ? pathname : canonicalPath(route), origin).href,
-    alternates: route.page === 'invalid' || route.page === 'request' || missing || unavailable || pending ? [] : INTERFACE_LOCALES.map(locale => ({ locale, href: new URL(canonicalPath({ ...route, locale }), origin).href })),
-    noindex: privateSurface || route.page === 'request' || missing || unavailable || pending,
+    alternates: route.page === 'invalid' || route.page === 'request' || route.page === 'membership' || missing || unavailable || pending ? [] : INTERFACE_LOCALES.map(locale => ({ locale, href: new URL(canonicalPath({ ...route, locale }), origin).href })),
+    noindex: privateSurface || route.page === 'request' || route.page === 'membership' || missing || unavailable || pending,
   };
 }
 // DOM updates never weaken response-level preview/API/error indexing rules.

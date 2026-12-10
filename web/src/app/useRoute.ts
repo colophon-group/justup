@@ -6,8 +6,13 @@ export type Route =
   | { page: 'jobs'; locale: InterfaceLocale }
   | { page: 'companies'; locale: InterfaceLocale }
   | { page: 'request'; locale: InterfaceLocale }
+  | { page: 'membership'; locale: InterfaceLocale }
   | { page: 'company'; id: string; locale: InterfaceLocale }
   | { page: 'invalid'; locale: InterfaceLocale };
+
+/** Pages that live on the workspace root under a hash. */
+const hashPages = { '#request': 'request', '#membership': 'membership' } as const;
+const hashPage = (hash: string) => Object.hasOwn(hashPages, hash) ? hashPages[hash as keyof typeof hashPages] : null;
 
 // An unprefixed document has a render locale, but does not override a reader's preferences.
 export function explicitRouteLocale(pathname: string): InterfaceLocale | undefined {
@@ -19,7 +24,7 @@ export function readRoute(pathname: string, hash = ''): Route {
   const parsed = parseInterfaceLocale(parts[0]);
   const locale = parsed ?? 'en';
   if (parsed) parts.shift();
-  if (!parts.length) return { page: hash === '#request' ? 'request' : 'jobs', locale };
+  if (!parts.length) return { page: hashPage(hash) ?? 'jobs', locale };
   if (parts[0] === 'companies' && parts.length === 1) return { page: 'companies', locale };
   if (parts[0] === 'companies' && parts.length === 2) {
     try {
@@ -29,16 +34,21 @@ export function readRoute(pathname: string, hash = ''): Route {
   }
   return { page: 'invalid', locale };
 }
-export function pageHref(page: 'jobs' | 'companies' | 'request' | 'company', locale: InterfaceLocale = 'en', id?: string): string {
+export function pageHref(page: 'jobs' | 'companies' | 'request' | 'membership' | 'company', locale: InterfaceLocale = 'en', id?: string): string {
   const prefix = locale === 'en' ? '' : `/${locale}`;
   if (page === 'company') return `${prefix}/companies/${encodeURIComponent(id || '')}`;
   if (page === 'companies') return `${prefix}/companies`;
-  return `${prefix}/${page === 'request' ? '#request' : '#jobs'}`;
+  return `${prefix}/#${page}`;
 }
 export function navigate(href: string) {
   const url = new URL(href, location.href);
   history.pushState(null, '', url);
   window.dispatchEvent(new PopStateEvent('popstate'));
+}
+/** Navigates as a followed link does: a page other than the workspace opens at its top. */
+export function openPage(href: string) {
+  navigate(href);
+  if (readRoute(location.pathname, location.hash).page !== 'jobs') window.scrollTo({ top: 0, behavior: 'instant' });
 }
 export function useRoute(initialRoute?: Route): Route {
   const [route, setRoute] = useState(() => initialRoute ?? readRoute(location.pathname, location.hash));
@@ -58,13 +68,12 @@ export function useRoute(initialRoute?: Route): Route {
       const link = (event.target as Element | null)?.closest<HTMLAnchorElement>('a[href]');
       if (!link || link.target || link.hasAttribute('download')) return;
       const target = new URL(link.href, location.href);
-      if (target.origin !== location.origin || (target.pathname === location.pathname && !['#jobs', '#request'].includes(target.hash))) return;
+      if (target.origin !== location.origin || (target.pathname === location.pathname && target.hash !== '#jobs' && !hashPage(target.hash))) return;
       const next = readRoute(target.pathname, target.hash);
       if (next.page === 'invalid' || target.search) return;
       event.preventDefault();
-      navigate(target.href);
       // Keep the workspace mounted and its search/scroll state intact when returning.
-      if (next.page !== 'jobs') window.scrollTo({ top: 0, behavior: 'instant' });
+      openPage(target.href);
     };
     window.addEventListener('popstate', update);
     window.addEventListener('hashchange', update);

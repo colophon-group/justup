@@ -40,6 +40,8 @@ export interface Session {
     until?: string | null;
     /** On an `expired` account: the grant that ended last. */
     ended?: 'free_period' | 'paid';
+    /** True when this account can start its free week now (`POST /access/activate`). */
+    canActivateFreePeriod?: boolean;
     description?: string;
   };
   capabilities: Record<string, boolean>;
@@ -354,3 +356,14 @@ export interface HiringWireEdition {
 export type HiringWire =
   | { state: "unavailable"; edition: null }
   | { state: "published"; edition: HiringWireEdition };
+
+export type BillingPlan = "weekly" | "monthly";
+/** A hosted billing operation (`docs/account-billing.md`). A ready checkout carries its hosted Checkout URL. */
+export interface BillingOperation {
+  id: string;
+  kind: "checkout" | "portal" | "reconcile" | "terminate";
+  status: "pending" | "ready" | "failed";
+  url: string | null;
+  retryAfterMs: number | null;
+  error: { code: string; retryable: boolean } | null;
+}

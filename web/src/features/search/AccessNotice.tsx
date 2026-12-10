@@ -2,6 +2,7 @@
 // access, the free-period notice during a free week or welcome month, and nothing with Plus.
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { accessDate } from "../account/accessState.ts";
+import { pageHref } from "../../app/useRoute.ts";
 import type { HiddenMatches } from "../../api/types.ts";
 import { ghostRows, type FeedAccess } from "./access.ts";
 
@@ -9,9 +10,8 @@ interface Props {
   access: FeedAccess;
   hidden: HiddenMatches;
   onSignIn: () => void;
-  onPlans: () => void;
 }
-export function AccessNotice({ access, hidden, onSignIn, onPlans }: Props) {
+export function AccessNotice({ access, hidden, onSignIn }: Props) {
   const { t, locale } = useInterfaceLocale();
   if (access.kind === "full") return null;
   if (access.kind === "free-period") {
@@ -20,7 +20,7 @@ export function AccessNotice({ access, hidden, onSignIn, onPlans }: Props) {
       <section id="access-notice" className="access-notice free-period-notice" aria-label={t(access.legacy ? "Your welcome month" : "Your free week")}>
         <span className="eyebrow">{t(access.legacy ? "Your welcome month" : "Your free week")}</span>
         <p>{t("Full access until {date}.", { date: until })}</p>
-        <button type="button" className="text-link" onClick={onPlans}>{t("Explore Plus ↗")}</button>
+        <a className="text-link" href={pageHref("membership", locale)}>{t("Explore Plus ↗")}</a>
       </section>
     );
   }
@@ -47,7 +47,7 @@ export function AccessNotice({ access, hidden, onSignIn, onPlans }: Props) {
         {access.kind === "visitor" ? <>
           <button type="button" className="button dark" onClick={onSignIn}>{t("Start your free week ↗")}</button>
           <span className="small-print">{t("No card required.")}</span>
-        </> : <button type="button" className="button dark" onClick={onPlans}>{t("See Plus plans ↗")}</button>}
+        </> : <a className="button dark" href={pageHref("membership", locale)}>{t("See Plus plans ↗")}</a>}
       </div>
     </div>
   );
