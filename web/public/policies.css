@@ -1,8 +1,8 @@
 /* Public policy pages: local assets only, independent of signed-in application state. */
 /* Display face and its metric-matched local fallbacks, as declared in src/styles/index.css. */
 @font-face { font-family: Anton; src: url("/fonts/anton-latin.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
-@font-face { font-family: "Anton Impact"; src: local("Impact"); font-weight: 400 900; size-adjust: 94%; ascent-override: 125.14%; descent-override: 35.01%; line-gap-override: 0%; }
-@font-face { font-family: "Anton Arial Black"; src: local("Arial Black"), local("Arial-Black"); font-weight: 400 900; size-adjust: 61%; ascent-override: 192.83%; descent-override: 53.95%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Impact"; src: local("Impact"); font-weight: 400 900; size-adjust: 96%; ascent-override: 122.53%; descent-override: 34.28%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Arial Black"; src: local("Arial Black"), local("Arial-Black"); font-weight: 400 900; size-adjust: 62%; ascent-override: 189.72%; descent-override: 53.08%; line-gap-override: 0%; }
 :root {
   --paper: #f28a60;
   --cream: #f9e7d4;
@@ -10,6 +10,7 @@
   --muted: #784934;
   --rule: #11100e55;
   --display: Anton, "Anton Impact", "Anton Arial Black", Impact, "Arial Black", sans-serif;
+  --display-caps-leading: 1.1;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
   color-scheme: light;
   background: var(--paper);
@@ -32,7 +33,7 @@ nav [aria-current] { text-decoration-thickness: 2px; }
 .policy-languages { justify-content: flex-end; margin: 18px 0 0; gap: 12px 20px; }
 main { padding: 38px 0 50px; min-height: 62vh; }
 .eyebrow { margin: 0 0 10px; text-transform: uppercase; letter-spacing: .06em; font-size: 11px; font-weight: 700; }
-h1 { font: 900 clamp(54px, 9vw, 100px)/1 var(--display); margin: 0 0 32px; text-transform: uppercase; letter-spacing: -1px; overflow-wrap: anywhere; }
+h1 { font: 900 clamp(54px, 9vw, 100px)/var(--display-caps-leading) var(--display); margin: 0 0 32px; text-transform: uppercase; letter-spacing: -1px; overflow-wrap: anywhere; }
 .policy-reading-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); align-items: start; gap: 36px; }
 .policy-contents { position: sticky; top: 24px; padding-top: 6px; }
 .policy-contents h2 { margin-bottom: 16px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
@@ -67,6 +68,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 20
   .policy-paper { padding: 0 20px; }
   .policy-header { align-items: flex-start; gap: 20px; }
   .policy-brand { font-size: 32px; }
+  /* The longest title word, NUTZUNGSBEDINGUNGEN., is 8.9em wide in Anton: this keeps it whole down to 320px. */
+  h1 { font-size: min(54px, 10.4vw); }
   nav { justify-content: flex-end; gap: 10px 16px; font-size: 11px; }
   .policy-languages { justify-content: flex-start; }
   main { padding-top: 28px; }

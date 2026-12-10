@@ -53,9 +53,9 @@ for (const locale of ['en', 'de', 'fr', 'it', 'es']) for (const width of [375, 3
   });
 }
 
-test('static policy notices load the display face under their own content policy', async ({ page }) => {
+for (const path of ['/privacy.fr.html', '/usage.de.html']) test(`policy notice ${path} loads the display face under its own content policy and keeps whole words at 375px`, async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.goto('/privacy.fr.html');
+  await page.goto(path);
   await page.evaluate(() => document.fonts.load('900 54px Anton'));
   for (const selector of ['h1', '.policy-brand']) expect(await renderedFamilies(page, selector)).toEqual(['Anton']);
   expect(await brokenWords(page, 'h1')).toEqual([]);

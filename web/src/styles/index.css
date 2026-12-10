@@ -1,13 +1,15 @@
 /* The Justup edition: shared production tokens, surfaces and responsive components. */
 /* Display face: Anton (SIL OFL 1.1, public/fonts/OFL.txt), subset to Basic Latin, Latin-1 and Latin Extended-A.
-   The local Impact and Arial Black faces are rescaled to Anton's upper-case advance widths and vertical metrics,
+   The local Impact and Arial Black faces are rescaled to Anton's heading widths and vertical metrics,
    so swapping in Anton keeps line breaks and baselines. public/policies.css declares the same faces. */
 @font-face { font-family: Anton; src: url("/fonts/anton-latin.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
-@font-face { font-family: "Anton Impact"; src: local("Impact"); font-weight: 400 900; size-adjust: 94%; ascent-override: 125.14%; descent-override: 35.01%; line-gap-override: 0%; }
-@font-face { font-family: "Anton Arial Black"; src: local("Arial Black"), local("Arial-Black"); font-weight: 400 900; size-adjust: 61%; ascent-override: 192.83%; descent-override: 53.95%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Impact"; src: local("Impact"); font-weight: 400 900; size-adjust: 96%; ascent-override: 122.53%; descent-override: 34.28%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Arial Black"; src: local("Arial Black"), local("Arial-Black"); font-weight: 400 900; size-adjust: 62%; ascent-override: 189.72%; descent-override: 53.08%; line-gap-override: 0%; }
 :root {
   --paper: #f28a60; --ink: #11100e; --cream: #f9e7d4; --muted: #784934;
   --rule: rgb(17 16 14 / .33); --display: Anton, "Anton Impact", "Anton Arial Black", Impact, "Arial Black", sans-serif;
+  /* Anton's accented capitals reach 1.1em above the baseline; wrapping capitals need this leading to clear the line above. */
+  --display-caps-leading: 1.1;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace; --row-inset: 16px;
   --text-control: 12px; --text-meta: 11px; --text-row: 22px; --text-subheading: 26px;
   color-scheme: light; font-family: var(--mono); color: var(--ink); background: var(--paper); font-synthesis: none;
@@ -93,13 +95,13 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .add-search { border: 0; padding: 4px 0; font-size: 12px; font-weight: 600; }
 .search-main { min-width: 0; }
 .search-intro { margin-bottom: 26px; }
-.search-intro h1 { font: 900 clamp(44px, 5.4vw, 66px)/1 var(--display); text-transform: uppercase; letter-spacing: -.8px; margin: 13px 0 17px; max-width: 9.5em; text-wrap: balance; overflow-wrap: anywhere; hyphens: auto; }
-.search-intro h1 span { display: inline-block; font-size: .66em; line-height: 1.1; letter-spacing: -.8px; color: var(--cream); }
+.search-intro h1 { font: 900 clamp(44px, 5.4vw, 66px)/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.8px; margin: 13px 0 17px; max-width: 9.5em; text-wrap: balance; overflow-wrap: anywhere; hyphens: auto; }
+.search-intro h1 span { display: inline-block; font-size: .66em; line-height: var(--display-caps-leading); letter-spacing: -.8px; color: var(--cream); }
 .search-intro p { font-size: 15px; font-weight: 500; line-height: 1.6; margin: 0; }
 .is-first-search .search-workspace { grid-template-columns: 1fr; margin: 10px 0 0; padding: 23px 0 42px; }
 .is-first-search .search-main { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1fr); column-gap: 65px; row-gap: 0; align-items: center; }
 .is-first-search .search-intro { align-self: start; margin: 0; }
-.is-first-search .search-intro h1 { font-size: clamp(68px, 7.6vw, 96px); line-height: .94; letter-spacing: -1.7px; margin: 16px 0 23px; max-width: none; }
+.is-first-search .search-intro h1 { font-size: clamp(68px, 7.6vw, 96px); letter-spacing: -1.7px; margin: 16px 0 23px; max-width: none; }
 .is-first-search .search-intro p { font-size: 17px; line-height: 1.55; letter-spacing: -.15px; max-width: 400px; }
 .is-first-search #job-search > label { font-size: 16px; font-weight: 700; letter-spacing: -.25px; margin-bottom: 12px; }
 .is-first-search .search-sidebar { display: none; }
@@ -127,7 +129,7 @@ form label { display: block; font-size: var(--text-control); font-weight: 600; l
 .requirement-list { padding: 0; list-style: none; display: grid; gap: 8px; }
 .model-warning { font-weight: 700; }
 .landing-overview { display: grid; grid-template-columns: minmax(0, .65fr) minmax(0, 1.65fr); gap: 48px; padding: 28px 0 48px; border-top: 3px solid; }
-.landing-overview-lead h2 { font: 900 43px/1 var(--display); text-transform: uppercase; letter-spacing: -.4px; margin: 13px 0 0; }
+.landing-overview-lead h2 { font: 900 43px/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.4px; margin: 13px 0 0; }
 .landing-features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 34px; padding-top: 3px; }
 .landing-feature { display: flex; align-items: baseline; gap: 13px; min-width: 0; }
 .feature-number { flex: none; font-size: 10px; font-weight: 600; line-height: 1.5; border-bottom: 2px solid; padding-bottom: 3px; }
@@ -137,7 +139,7 @@ form label { display: block; font-size: var(--text-control); font-weight: 600; l
 .coverage-proof:hover { text-decoration: none; }
 .coverage-proof .coverage-label { text-decoration: underline; text-underline-offset: 4px; }
 .section-heading { display: flex; gap: 24px; align-items: center; justify-content: space-between; border-bottom: 3px solid; padding: 0 0 17px; margin: 9px 0 0; }
-.section-heading h1 { font: 900 47px/.98 var(--display); text-transform: uppercase; letter-spacing: -.6px; margin: 0; overflow-wrap: anywhere; }
+.section-heading h1 { font: 900 47px/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.6px; margin: 0; overflow-wrap: anywhere; }
 .feed-heading { justify-content: flex-start; }
 .feed-order { margin-left: auto; font-size: 11px; white-space: nowrap; }
 #search-results { border: 2px solid; background: var(--cream); padding: 0 7px 7px; }
