@@ -318,12 +318,15 @@ export interface RequestSubmission {
 
 export interface HiringWireItem {
   company: { id: string; name: string; url: string };
-  headline: string;
+  /** The edition's editorial phrase in every interface language. Absent until the edition carries one. */
+  headlines?: Readonly<Record<InterfaceLocale, string>>;
   activity: {
     current: number;
     previous: number;
     change: number;
     percentageChange: number | null;
+    /** New listings per UTC day of the current week, oldest first; seven entries summing to `current`. */
+    daily?: readonly number[];
   };
   scope: "Comparable career pages";
 }

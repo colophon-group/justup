@@ -102,7 +102,7 @@ export const messages = {
   "Checking the existing search…": ["Bestehende Suche wird geprüft…", "Vérification de la recherche existante…", "Verifica della ricerca esistente…", "Comprobando la búsqueda existente…"],
   "Reconnect before changing saved searches.": ["Verbinde dich erneut, bevor du gespeicherte Suchen änderst.", "Reconnecte-toi avant de modifier les recherches enregistrées.", "Riconnettiti prima di modificare le ricerche salvate.", "Vuelve a conectarte antes de modificar las búsquedas guardadas."],
   "Search storage is unavailable. Reconnect before signing in to keep this draft.": ["Der Suchspeicher ist nicht verfügbar. Verbinde dich vor der Anmeldung erneut, um diesen Entwurf zu behalten.", "Le stockage des recherches est indisponible. Reconnecte-toi avant de te connecter au compte pour conserver ce brouillon.", "L’archivio delle ricerche non è disponibile. Riconnettiti prima di accedere per conservare questa bozza.", "El almacenamiento de búsquedas no está disponible. Vuelve a conectarte antes de iniciar sesión para conservar este borrador."],
-  "Company listing activity, week ending {date}": ["Aktivität der Firmenstellenanzeigen, Woche bis {date}", "Activité des offres des entreprises, semaine se terminant le {date}", "Attività degli annunci aziendali, settimana conclusa il {date}", "Actividad de ofertas de empresas, semana que termina el {date}"],
+  "Company updates": ["Unternehmensmeldungen", "Actualités des entreprises", "Aggiornamenti dalle aziende", "Noticias de empresas"],
   "Newly observed listings: {previous} previous week, {current} current week": ["Neu erfasste Stellenanzeigen: {previous} in der Vorwoche, {current} in der aktuellen Woche", "Nouvelles offres repérées : {previous} la semaine précédente, {current} cette semaine", "Nuovi annunci rilevati: {previous} la settimana precedente, {current} questa settimana", "Nuevas ofertas detectadas: {previous} la semana anterior, {current} esta semana"],
   "Newly observed listings changed {change}; {previous} previous week, {current} current week": ["Änderung neu erfasster Stellenanzeigen: {change}; {previous} in der Vorwoche, {current} in der aktuellen Woche", "Évolution des nouvelles offres repérées : {change} ; {previous} la semaine précédente, {current} cette semaine", "Variazione dei nuovi annunci rilevati: {change}; {previous} la settimana precedente, {current} questa settimana", "Cambio en las nuevas ofertas detectadas: {change}; {previous} la semana anterior, {current} esta semana"],
   "Processing is unavailable until policies are approved for this language.": [
@@ -297,7 +297,6 @@ export const messages = {
     "Il limite di attività è stato raggiunto.",
     "Se ha alcanzado el límite de tareas."
   ],
-  // The Italian of the next two entries is drafted and not yet reviewed.
   "Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.": [
     "Die Suche ist pausiert: Justup hat sein Limit für das Lesen neuer Suchen erreicht. Deine gespeicherten Suchen und ihre Ergebnisse funktionieren weiterhin.",
     "La recherche est en pause : Justup a atteint sa limite de lecture de nouvelles recherches. Vos recherches enregistrées et leurs résultats restent disponibles.",
@@ -1094,6 +1093,7 @@ export const messages = {
     "Riconnetti",
     "Reconectar"
   ],
+  "Your system motion preference is also respected.": ["Die Bewegungseinstellung deines Systems wird ebenfalls berücksichtigt.", "La préférence d’animation du système est également respectée.", "Viene rispettata anche la preferenza di movimento del sistema.", "También se respeta la preferencia de movimiento del sistema."],
   "Reduce motion": [
     "Bewegungen reduzieren",
     "Réduire les animations",

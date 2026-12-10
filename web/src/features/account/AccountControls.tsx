@@ -36,12 +36,13 @@ export interface AccountControlsProps {
   onSessionRefresh: () => Promise<void>;
   onAuthenticationRecovery: (username: string) => Promise<void>;
   onSignedOut: () => Promise<void>;
-  reducedMotion: boolean;
-  onReducedMotionChange: (reduced: boolean) => void;
+  /** The user's own Reduce motion flag; the system preference applies regardless. */
+  motionChoice: boolean;
+  onMotionChoiceChange: (reduced: boolean) => void;
   signInReason?: string;
   onBeforeAuthenticate?: (signal: AbortSignal) => Promise<void>;
 }
-export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSessionRefresh, onAuthenticationRecovery, onSignedOut, reducedMotion, onReducedMotionChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
+export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
   const { t, notice, override, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
   const [username, setUsername] = useState('');
@@ -175,7 +176,8 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
           </select>
         </label>
         {interfaceLanguage.error ? <p role="status">{notice(interfaceLanguage.error)} <button className="text-link" onClick={interfaceLanguage.retry}>{t("Retry")}</button></p> : null}
-        <label className="check-label settings-motion"><input id="settings-reduced" type="checkbox" checked={reducedMotion} onChange={event => onReducedMotionChange(event.target.checked)} />{" "}{t("Reduce motion")}</label>
+        <label className="check-label settings-motion"><input id="settings-reduced" type="checkbox" checked={motionChoice} aria-describedby="settings-motion-hint" onChange={event => onMotionChoiceChange(event.target.checked)} />{" "}{t("Reduce motion")}</label>
+        <p id="settings-motion-hint" className="small-print">{t("Your system motion preference is also respected.")}</p>
         {session && !session.access.billingEnabled ? <p className="small-print">{t("Payments are not enabled.")}</p> : null}
         {session?.user ? <div className="account-actions"><button id="logout" className="button outline" disabled={busy} onClick={() => void logout()}>{t("Sign out")}</button><button id="delete-account" className="text-link" disabled={busy} onClick={() => onDialogChange('delete-account')}>{t("Delete account")}</button></div> : <button className="button dark" data-sign-in onClick={() => onDialogChange('sign-in')}>{t("Sign in")}</button>}
         <p id="account-status" role="status">{notice(accountError)}</p>

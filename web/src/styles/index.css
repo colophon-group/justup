@@ -1,7 +1,22 @@
 /* The Justup edition: shared production tokens, surfaces and responsive components. */
+/* Display face: Anton (SIL OFL 1.1, public/fonts/OFL.txt), subset to Basic Latin, Latin-1, Latin Extended-A and the
+   copy's punctuation and euro sign. Until it loads, the first local face present stands in: Impact or Arial Black on
+   desktop systems, Helvetica Neue Condensed Black or Bold or Arial Bold on iOS, Roboto on Android, and Liberation Sans
+   Bold, Arial Bold's metric twin, on Linux. Each is rescaled to Anton's heading widths and vertical metrics so the swap
+   keeps line breaks and baselines. Without any of them the generic sans-serif paints unadjusted.
+   public/policies.css declares the same faces. */
+@font-face { font-family: Anton; src: url("/fonts/anton-latin.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
+@font-face { font-family: "Anton Impact"; src: local("Impact"); font-weight: 400 900; size-adjust: 93.5%; ascent-override: 125.80%; descent-override: 35.20%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Arial Black"; src: local("Arial Black"), local("Arial-Black"); font-weight: 400 900; size-adjust: 62%; ascent-override: 189.72%; descent-override: 53.08%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Helvetica Neue Condensed Black"; src: local("HelveticaNeue-CondensedBlack"), local("Helvetica Neue Condensed Black"); font-weight: 400 900; size-adjust: 86%; ascent-override: 136.78%; descent-override: 38.27%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Helvetica Neue Condensed Bold"; src: local("HelveticaNeue-CondensedBold"), local("Helvetica Neue Condensed Bold"); font-weight: 400 900; size-adjust: 88%; ascent-override: 133.67%; descent-override: 37.40%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Arial Bold"; src: local("Arial-BoldMT"), local("Arial Bold"), local("LiberationSans-Bold"), local("Liberation Sans Bold"); font-weight: 400 900; size-adjust: 68%; ascent-override: 172.98%; descent-override: 48.40%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Roboto"; src: local("Roboto-Bold"), local("Roboto Bold"); font-weight: 700; size-adjust: 74%; ascent-override: 158.96%; descent-override: 44.47%; line-gap-override: 0%; }
 :root {
   --paper: #f28a60; --ink: #11100e; --cream: #f9e7d4; --muted: #784934; --logo-light: #fffaf4;
-  --rule: rgb(17 16 14 / .33); --display: Impact, "Arial Black", sans-serif;
+  --rule: rgb(17 16 14 / .33); --display: Anton, "Anton Impact", "Anton Arial Black", "Anton Helvetica Neue Condensed Black", "Anton Helvetica Neue Condensed Bold", "Anton Arial Bold", "Anton Roboto", Impact, "Arial Black", sans-serif;
+  /* Anton's accented capitals reach 1.1em above the baseline: at this leading their tops just reach the baseline of the line above. */
+  --display-caps-leading: 1.1;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace; --row-inset: 16px;
   --text-control: 12px; --text-meta: 11px; --text-row: 22px; --text-subheading: 26px;
   color-scheme: light; font-family: var(--mono); color: var(--ink); background: var(--paper); font-synthesis: none;
@@ -54,25 +69,32 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .live { margin-left: auto; display: flex; align-items: center; gap: 9px; background: var(--ink); color: var(--cream); padding: 9px 12px; font-size: 10px; letter-spacing: .7px; white-space: nowrap; }
 .live i { display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--paper); animation: live-pulse 2.8s ease-in-out infinite; }
 .wire-slot { height: 49px; }
-.hiring-wire { height: 100%; overflow: hidden; background: var(--cream); border-bottom: 1px solid var(--ink); }
-.wire-track { display: flex; width: max-content; height: 100%; animation: wire-ride var(--wire-duration) linear infinite; }
+.hiring-wire { display: flex; align-items: center; height: 100%; padding-inline: 12px; background: var(--cream); border-bottom: 1px solid var(--ink); }
+.wire-viewport { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; overflow: hidden; mask-image: linear-gradient(to right, transparent, #000 8px, #000 calc(100% - 18px), transparent); }
+.wire-track { display: flex; width: max-content; flex: none; animation: wire-ride var(--wire-duration) linear infinite; }
 .wire-group { display: flex; flex-shrink: 0; }
-.wire-items { display: flex; align-items: center; gap: 30px; flex-shrink: 0; list-style: none; padding: 0 30px 0 0; margin: 0; }
+.wire-items { display: flex; align-items: center; gap: 29px; flex-shrink: 0; list-style: none; padding: 0 29px 0 0; margin: 0; }
 .wire-items li { flex-shrink: 0; }
-.wire-item { display: flex; align-items: center; gap: 12px; padding: 7px 8px; white-space: nowrap; font-size: 11px; }
-.wire-item:hover { background: rgb(242 138 96 / .18); text-decoration: none; }
+.wire-item { display: flex; align-items: center; gap: 10px; padding: 7px 0; white-space: nowrap; font-size: 12px; font-weight: 500; line-height: 1.5; }
+.wire-item:hover { background: rgb(242 138 96 / .2); text-decoration: none; }
 .wire-item:focus-visible { outline-offset: -2px; }
-.wire-company { font-weight: 800; }
-.wire-headline { font-size: 10px; }
-.wire-change { background: var(--ink); color: var(--cream); padding: 4px 6px; font-weight: 700; }
-.wire-comparison { flex-shrink: 0; fill: var(--ink); }
-.wire-comparison path { fill: none; stroke: var(--ink); stroke-width: 1.8; }
+.wire-company { font-weight: 700; }
+.wire-headline { opacity: .85; }
+.wire-spark { width: 34px; height: 15px; flex: none; fill: none; stroke: var(--ink); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.wire-change { background: var(--ink); color: var(--cream); padding: 2px 5px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .hiring-wire[data-paused=true] .wire-track, body:has(dialog[open]) .wire-track { animation-play-state: paused; }
-.hiring-wire.wire-reading { overflow-x: auto; scrollbar-width: thin; }
+.wire-reading .wire-viewport { overflow-x: auto; scrollbar-width: thin; mask-image: none; }
 .wire-reading .wire-track { animation: none; transform: none; }
 .wire-reading :is(.wire-duplicate, .wire-visual-copy) { display: none; }
 @keyframes wire-ride { to { transform: translateX(calc(-1 * var(--wire-distance))); } }
-@media (prefers-reduced-motion: reduce) { .hiring-wire { overflow-x: auto; } .wire-track { transform: none; } .wire-duplicate, .wire-visual-copy { display: none; } }
+@media (prefers-reduced-motion: reduce) { .wire-viewport { overflow-x: auto; mask-image: none; } .wire-track { transform: none; } .wire-duplicate, .wire-visual-copy { display: none; } }
+@media (max-width: 720px) {
+  .wire-slot { height: 46px; }
+  .wire-item { font-size: 11px; gap: 8px; }
+  .wire-items { gap: 22px; padding-right: 22px; }
+  .wire-spark { width: 26px; }
+  .wire-headline { display: none; }
+}
 .page { padding-top: 29px; }
 .eyebrow { font-size: 10px; font-weight: 600; line-height: 1.6; letter-spacing: .8px; text-transform: uppercase; }
 .service-notice { padding: 18px; border: 1px solid; margin: 24px 0; background: var(--cream); font-size: 12px; line-height: 1.7; }
@@ -87,13 +109,14 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .add-search { border: 0; padding: 4px 0; font-size: 12px; font-weight: 600; }
 .search-main { min-width: 0; }
 .search-intro { margin-bottom: 26px; }
-.search-intro h1 { font: 900 clamp(44px, 5.4vw, 66px)/1 var(--display); text-transform: uppercase; letter-spacing: -.8px; margin: 13px 0 17px; max-width: 9.5em; text-wrap: balance; overflow-wrap: anywhere; hyphens: auto; }
-.search-intro h1 span { display: inline-block; font-size: .66em; line-height: 1.1; letter-spacing: -.8px; color: var(--cream); }
+.search-intro h1 { font: 900 clamp(44px, 5.4vw, 66px)/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.8px; margin: calc(13px - .05em) 0 calc(17px - .05em); max-width: 9.5em; text-wrap: balance; overflow-wrap: anywhere; }
+.search-intro h1 span { display: block; font-size: .66em; line-height: var(--display-caps-leading); letter-spacing: -.8px; color: var(--cream); }
 .search-intro p { font-size: 15px; font-weight: 500; line-height: 1.6; margin: 0; }
 .is-first-search .search-workspace { grid-template-columns: 1fr; margin: 10px 0 0; padding: 23px 0 42px; }
 .is-first-search .search-main { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1fr); column-gap: 65px; row-gap: 0; align-items: center; }
 .is-first-search .search-intro { align-self: start; margin: 0; }
-.is-first-search .search-intro h1 { font-size: clamp(68px, 7.6vw, 96px); line-height: .94; letter-spacing: -1.7px; margin: 16px 0 23px; max-width: none; }
+/* The top margins subtract the half-leading above the design's .94 (hero) or 1 (compose) line height. */
+.is-first-search .search-intro h1 { font-size: clamp(68px, 7.6vw, 96px); letter-spacing: -1.7px; margin: calc(16px - .08em) 0 23px; max-width: none; }
 .is-first-search .search-intro p { font-size: 17px; line-height: 1.55; letter-spacing: -.15px; max-width: 400px; }
 .is-first-search #job-search > label { font-size: 16px; font-weight: 700; letter-spacing: -.25px; margin-bottom: 12px; }
 .is-first-search .search-sidebar { display: none; }
@@ -121,7 +144,7 @@ form label { display: block; font-size: var(--text-control); font-weight: 600; l
 .requirement-list { padding: 0; list-style: none; display: grid; gap: 8px; }
 .model-warning { font-weight: 700; }
 .landing-overview { display: grid; grid-template-columns: minmax(0, .65fr) minmax(0, 1.65fr); gap: 48px; padding: 28px 0 48px; border-top: 3px solid; }
-.landing-overview-lead h2 { font: 900 43px/1 var(--display); text-transform: uppercase; letter-spacing: -.4px; margin: 13px 0 0; }
+.landing-overview-lead h2 { font: 900 43px/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.4px; margin: 13px 0 0; }
 .landing-features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 34px; padding-top: 3px; }
 .landing-feature { display: flex; align-items: baseline; gap: 13px; min-width: 0; }
 .feature-number { flex: none; font-size: 10px; font-weight: 600; line-height: 1.5; border-bottom: 2px solid; padding-bottom: 3px; }
@@ -131,7 +154,7 @@ form label { display: block; font-size: var(--text-control); font-weight: 600; l
 .coverage-proof:hover { text-decoration: none; }
 .coverage-proof .coverage-label { text-decoration: underline; text-underline-offset: 4px; }
 .section-heading { display: flex; gap: 24px; align-items: center; justify-content: space-between; border-bottom: 3px solid; padding: 0 0 17px; margin: 9px 0 0; }
-.section-heading h1 { font: 900 47px/.98 var(--display); text-transform: uppercase; letter-spacing: -.6px; margin: 0; overflow-wrap: anywhere; }
+.section-heading h1 { font: 900 47px/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.6px; margin: 0; overflow-wrap: anywhere; }
 .feed-heading { justify-content: flex-start; }
 .feed-order { margin-left: auto; font-size: 11px; white-space: nowrap; }
 #search-results { border: 2px solid; background: var(--cream); padding: 0 7px 7px; }
@@ -226,7 +249,8 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 /* The company report, set like the market pages of the edition: coral paper, cream stock and a strip of ink. */
 .report-masthead { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 30px; padding: 6px 0 29px; border-bottom: 3px solid var(--ink); }
 .report-identity > .eyebrow { font-size: 10px; letter-spacing: 1.2px; }
-.report-identity h1 { margin: 13px 0 14px; font: 900 clamp(58px, 7.1vw, 90px)/.92 var(--display); letter-spacing: -1.2px; text-transform: uppercase; overflow-wrap: anywhere; }
+/* The top margin subtracts the half-leading above the design's .92 line height. */
+.report-identity h1 { margin: calc(13px - .09em) 0 14px; font: 900 clamp(58px, 7.1vw, 90px)/var(--display-caps-leading) var(--display); letter-spacing: -1.2px; text-transform: uppercase; overflow-wrap: anywhere; }
 .company-subtitle { display: flex; align-items: center; gap: 10px; font-size: 12px; line-height: 1.5; }
 .company-subtitle .mark { width: 18px; height: 18px; font-size: 18px; }
 .report-description { max-width: 620px; font-size: 12px; line-height: 1.7; margin: 17px 0 0; }
@@ -399,7 +423,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 }
 @media (max-width: 720px) {
   .report-masthead { grid-template-columns: minmax(0, 1fr); gap: 19px; padding: 3px 0 22px; }
-  .report-identity h1 { margin: 12px 0; font-size: clamp(52px, 12vw, 74px); }
+  .report-identity h1 { margin: calc(12px - .09em) 0 12px; font-size: clamp(52px, 12vw, 74px); }
   .company-subtitle { font-size: 11px; }
   .report-description { max-width: 420px; margin-top: 13px; font-size: 11px; }
   .report-identity-aside { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; justify-content: initial; gap: 14px 10px; }
@@ -488,7 +512,8 @@ dialog input:not([type=checkbox]) { display: block; width: 100%; background: var
 .dialog-actions { display: flex; justify-content: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 25px; }
 #settings-dialog { width: min(940px, calc(100vw - 40px)); padding: 28px 32px; }
 #settings-content { max-width: 700px; }
-.settings-motion { margin: 24px 0; }
+.settings-motion { margin: 24px 0 6px; }
+#settings-motion-hint { margin: 0 0 24px; }
 .check-label { display: flex; align-items: center; gap: 9px; font-size: 12px; margin-bottom: 18px; }
 .account-actions { display: flex; align-items: center; gap: 24px; margin-top: 20px; }
 input[type=checkbox] { appearance: none; display: inline-grid; place-content: center; background: var(--cream); border: 1px solid; width: 16px; height: 16px; flex-shrink: 0; vertical-align: middle; }
@@ -580,7 +605,7 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
   .search-intro h1 { font-size: 45px; }
   .search-intro p { font-size: 13px; }
   .is-first-search .search-intro { margin-bottom: 29px; }
-  .is-first-search .search-intro h1 { font-size: 64px; letter-spacing: -1px; margin: 14px 0 18px; }
+  .is-first-search .search-intro h1 { font-size: 64px; letter-spacing: -1px; margin: calc(14px - .08em) 0 18px; }
   .is-first-search .search-intro p { font-size: 15px; max-width: 340px; }
   .is-first-search #job-search > label { font-size: 15px; }
   .query-field { padding: 10px; gap: 9px; }
