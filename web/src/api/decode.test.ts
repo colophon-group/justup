@@ -1,7 +1,7 @@
 // Compiler hints are optional; source verification remains authoritative on every page.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decodeTask, decodeResults, decodeSearch, decodeSession } from "./decode.ts";
+import { decodeBillingOperation, decodeTask, decodeResults, decodeSearch, decodeSession } from "./decode.ts";
 const warning = (prefill: unknown, code = "company_not_found") => ({
   code,
   message: "Company is outside our catalogue.",
@@ -58,6 +58,30 @@ test("an expired account's ending decodes as free_period or paid, and anything e
   assert.equal(decodeSession(session({ ended: "paid" })).access.ended, "paid");
   assert.equal("ended" in decodeSession(session({})).access, false);
   for (const value of [null, "trial", 1]) assert.throws(() => decodeSession(session({ ended: value })), /access ending/);
+});
+test("whether the free week can be started decodes as a boolean and is absent when the server omits it", () => {
+  const session = (access: Record<string, unknown>) => ({
+    user: { id: "a", username: "reader" },
+    csrfToken: "test-only",
+    access: { kind: "ready", fullAccess: false, billingEnabled: false, ...access },
+    capabilities: {},
+    authentication: { method: "username_password", loginEnabled: true, registrationEnabled: true, reason: null },
+    policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
+  });
+  assert.equal(decodeSession(session({ canActivateFreePeriod: true })).access.canActivateFreePeriod, true);
+  assert.equal(decodeSession(session({ canActivateFreePeriod: false })).access.canActivateFreePeriod, false);
+  assert.equal("canActivateFreePeriod" in decodeSession(session({})).access, false);
+  for (const value of [null, "true", 1]) assert.throws(() => decodeSession(session({ canActivateFreePeriod: value })), /free period availability/);
+});
+test("a billing operation decodes its status, and only an HTTPS hosted URL without credentials", () => {
+  const operation = (overrides: Record<string, unknown>) => ({ operation: { id: "op-1", kind: "checkout", status: "ready", url: "https://checkout.stripe.com/c/pay/cs_test_1", expiresAt: null, retryAfterMs: null, error: null, ...overrides } });
+  assert.deepEqual(decodeBillingOperation(operation({})), { id: "op-1", kind: "checkout", status: "ready", url: "https://checkout.stripe.com/c/pay/cs_test_1", retryAfterMs: null, error: null });
+  assert.deepEqual(decodeBillingOperation(operation({ status: "pending", url: null, retryAfterMs: 5000 })), { id: "op-1", kind: "checkout", status: "pending", url: null, retryAfterMs: 5000, error: null });
+  assert.deepEqual(decodeBillingOperation(operation({ status: "failed", url: null, error: { code: "processing_unavailable", retryable: true } })).error, { code: "processing_unavailable", retryable: true });
+  for (const url of ["http://checkout.stripe.com/x", "javascript:alert(1)", "https://user:pass@checkout.stripe.com/x", "/relative", 7])
+    assert.throws(() => decodeBillingOperation(operation({ url })), /hosted page/);
+  assert.throws(() => decodeBillingOperation(operation({ status: "done" })), /billing operation status/);
+  assert.throws(() => decodeBillingOperation(operation({ kind: "refund" })), /billing operation kind/);
 });
 test("company-not-found hints survive search and proposal decoding with bounded plain strings", () => {
   const warnings = [

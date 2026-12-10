@@ -132,8 +132,8 @@ for (const hidden of [{ count: 7, status: 'exact' }, { count: 3, status: 'lower_
     await expect(page.locator('#hidden-matches-title')).toHaveText(`${hidden.status === 'exact' ? '' : 'At least '}${hidden.count} recent matches hidden`);
     await expect(page.locator('.access-stack')).toHaveAttribute('aria-hidden', 'true');
     await expect(page.locator('.access-ghost')).toHaveCount(Math.min(4, hidden.count));
-    await page.getByRole('button', { name: 'See Plus plans ↗', exact: true }).click();
-    await expect(page.locator('#settings-dialog')).toBeVisible();
+    await page.getByRole('link', { name: 'See Plus plans ↗', exact: true }).click();
+    await expect(page.locator('#membership-page')).toBeVisible();
   });
 }
 

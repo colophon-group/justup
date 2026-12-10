@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { type ApiClient, errorText, isAbortError } from '../../api/client.ts';
 import type { Company, CompanyCataloguePage, CompanyRequestPrefill, Session } from '../../api/types.ts';
 import type { PublicBootstrap } from '../../public/bootstrap.ts';
-import { pageHref } from '../../app/useRoute.ts';
+import { openPage, pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { CompanyMark } from '../../shared/CompanyMark.tsx';
 import { useViewportReveal } from '../../shared/useViewportReveal.ts';
@@ -22,11 +22,9 @@ export interface CompaniesPageProps {
   initialCompanies?: Company[] | undefined;
   initialCatalogue?: PublicBootstrap['catalogue'];
   onSignIn?: ((reason?: string) => void) | undefined;
-  /** Opens Settings, where the Plus links lead. */
-  onAccount?: (() => void) | undefined;
   onCompanyRequest?: ((prefill: CompanyRequestPrefill) => void) | undefined;
 }
-export function CompaniesPage({ client, active, connected = true, session = null, initialCompanies, initialCatalogue, follows, monitoringClock = null, onSignIn, onAccount, onCompanyRequest }: CompaniesPageProps) {
+export function CompaniesPage({ client, active, connected = true, session = null, initialCompanies, initialCatalogue, follows, monitoringClock = null, onSignIn, onCompanyRequest }: CompaniesPageProps) {
   const { locale, t, notice } = useInterfaceLocale();
   const owner = session?.user?.id ?? null;
   // The server follows a company when it accepts a priority request for it.
@@ -140,7 +138,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
   const requestHref = pageHref('request', locale);
   // Priority is shown only where pressing it does something real.
   const priorityMode: PriorityMode | null = !owner ? (onSignIn ? 'sign-in' : null)
-    : session?.access.fullAccess ? (requests.canPrioritize ? 'request' : null) : onAccount ? 'settings' : null;
+    : session?.access.fullAccess ? (requests.canPrioritize ? 'request' : null) : 'plans';
   const next = new URLSearchParams(); if (search.query) next.set('q', search.query); if (nextCursor) next.set('cursor', nextCursor);
   return <section id="companies-page" className="page" hidden={!active}>
     <div className="intro-grid"><p>{t("Good coverage starts with being clear about it.")}<br />{t("Every company we monitor. On the record.")}</p>
@@ -173,7 +171,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
         <div className="company-industry">{company.industry || company.description || ''}</div>
         <div className="company-state"><span className={`status ${state.tone}`}>{state.label}</span>
           {notes.map(note => <p key={note} className="status-note">{note}</p>)}
-          {view !== 'requested' && priorityMode && canPrioritize(state) ? <PriorityControl company={company} requests={requests} mode={priorityMode} onSignIn={onSignIn} onAccount={onAccount} /> : null}</div>
+          {view !== 'requested' && priorityMode && canPrioritize(state) ? <PriorityControl company={company} requests={requests} mode={priorityMode} onSignIn={onSignIn} /> : null}</div>
         <div className="company-actions"><FollowButton companyId={company.id} name={company.name} follows={follows} onSignIn={followSignIn}
           onUnfollow={id => { if (view === 'followed') unfollowed.current = id; }} />
           <span className="company-open row-arrow" aria-hidden="true">↗</span></div>
@@ -189,17 +187,17 @@ export function CompaniesPage({ client, active, connected = true, session = null
     </div></div>
   </section>;
 }
-type PriorityMode = 'sign-in' | 'settings' | 'request';
+type PriorityMode = 'sign-in' | 'plans' | 'request';
 /**
  * "Prioritize ↑" for a company being set up. With full access it asks the server for priority, and shows
- * "Requested ✓" only once the server has recorded it. Without full access it opens Settings, where the Plus
- * links lead; signed out, it opens sign-in.
+ * "Requested ✓" only once the server has recorded it. Without full access it opens the membership page;
+ * signed out, it opens sign-in.
  */
-function PriorityControl({ company, requests, mode, onSignIn, onAccount }: {
+function PriorityControl({ company, requests, mode, onSignIn }: {
   company: Company; requests: RequestedCompanies; mode: PriorityMode;
-  onSignIn?: ((reason?: string) => void) | undefined; onAccount?: (() => void) | undefined;
+  onSignIn?: ((reason?: string) => void) | undefined;
 }) {
-  const { t } = useInterfaceLocale();
+  const { t, locale } = useInterfaceLocale();
   const requested = mode === 'request' && requests.items.get(company.id)?.priority === 'premium';
   const pending = requests.pending === company.id;
   return <button type="button" className="company-priority" aria-pressed={requested} aria-busy={pending || undefined}
@@ -207,7 +205,7 @@ function PriorityControl({ company, requests, mode, onSignIn, onAccount }: {
     aria-label={t(requested ? 'Priority already requested for {company}' : 'Request higher priority for {company}', { company: company.name })}
     onClick={() => {
       if (mode === 'sign-in') onSignIn?.('Sign in to request priority for this company.');
-      else if (mode === 'settings') onAccount?.();
+      else if (mode === 'plans') openPage(pageHref('membership', locale));
       else if (!requested && requests.pending === null) void requests.prioritize(company.id);
     }}>{requested ? <>{t('Requested')} <span aria-hidden="true">✓</span></> : <>{t('Prioritize')} <span aria-hidden="true">↑</span></>}</button>;
 }

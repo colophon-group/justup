@@ -20,7 +20,6 @@ interface Props {
   reducedMotion: boolean;
   session: Session | null;
   onSignIn: (reason?: string) => void;
-  onAccount: () => void;
   viewed: ReadonlySet<string>;
   onLiveInvalidated: (reason: LiveUnavailable) => void;
   onViewed?: ((jobId: string) => void) | undefined;
@@ -33,7 +32,6 @@ export function ResultFeed({
   reducedMotion,
   session,
   onSignIn,
-  onAccount,
   viewed,
   onViewed,
   onLiveInvalidated,
@@ -148,7 +146,7 @@ export function ResultFeed({
           <span>{t("Employer / source")}</span>
           <span>{t("Open")}</span>
         </div>
-        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} onSignIn={() => onSignIn()} onPlans={onAccount} /> : null}
+        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} onSignIn={() => onSignIn()} /> : null}
         <div id="feed">
           {visible.map((job, index) => (
             <JobRow

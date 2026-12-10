@@ -39,6 +39,9 @@ for (const width of [1411, 390]) {
         if (state.heading) await expect(dialog.locator('#access-plan')).toHaveText(state.heading);
         else await expect(dialog.locator('#access-plan')).toHaveCount(0);
         await expect(dialog.locator('#account-access')).toHaveText(state.body);
+        const plans = dialog.locator('#access-plans');
+        await expect(plans).toHaveText(name.startsWith('plus') ? 'Manage plan ↗' : 'Explore Plus ↗');
+        await expect(plans).toHaveAttribute('href', '/#membership');
         if (state.session.user) {
           await expect(dialog.locator('#account-name')).toHaveText('tester');
           await expect(dialog.getByRole('button', { name: 'Log out ↗', exact: true })).toBeVisible();

@@ -2,6 +2,7 @@ import { parseInterfaceLocale, type InterfaceLocale } from "../i18n/locales.ts";
 // Same-origin transport owns credentials, timeouts and response validation, not UI state.
 import {
   decodeAccountCompanyPage,
+  decodeBillingOperation,
   decodeFollows,
   decodeCompany,
   decodeCompanyReport,
@@ -21,7 +22,7 @@ import {
   decodeWorkspace,
   record,
 } from "./decode.ts";
-import type { AccountCatalogueView, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
+import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sessionOwner } from './sessionOwner.ts';
 export class ApiError extends Error {
@@ -496,6 +497,21 @@ export class ApiClient {
       signal,
     });
     this.onAuthenticationChanged?.();
+  }
+  /** Starts the free week for an account whose session says it can (`access.canActivateFreePeriod`). */
+  activateFreePeriod(signal?: AbortSignal) {
+    return this.request("/access/activate", decodeSession, { method: "POST", signal });
+  }
+  /** Asks for a hosted Stripe Checkout for one plan; the operation becomes ready with its URL. */
+  startCheckout(plan: BillingPlan, requestKey: string, signal?: AbortSignal) {
+    return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey }, signal });
+  }
+  /** Asks for the hosted Stripe billing portal, where a subscriber cancels renewal at the end of the period. */
+  openBillingPortal(requestKey: string, signal?: AbortSignal) {
+    return this.request("/account/billing/manage", decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
+  }
+  getBillingOperation(operationId: string, signal?: AbortSignal) {
+    return this.request(`/account/billing/operations/${id(operationId)}`, decodeBillingOperation, { signal });
   }
   async logout(signal?: AbortSignal) {
     await this.request("/session/logout", ignored, { method: "POST", signal });

@@ -20,11 +20,14 @@ test('private surfaces and unsuccessful company loads cannot inherit successful 
     assert.equal(metadata.noindex, true); assert.deepEqual(metadata.alternates, []);
     assert.doesNotMatch(metadata.title + metadata.description, /Public company/);
   }
-  for (const page of ['jobs', 'companies', 'company', 'request'] as const) {
+  for (const page of ['jobs', 'companies', 'company', 'request', 'membership'] as const) {
     const metadata = publicMetadata({ page, id: 'public', locale: 'en' }, ready, origin, '/', true);
     assert.equal(metadata.noindex, true); assert.ok(!metadata.canonical.includes('?') && !metadata.canonical.includes('#'));
   }
   assert.equal(publicMetadata({ page: 'invalid', locale: 'en' }, ready, origin, '/missing').noindex, true);
+  const membership = publicMetadata({ page: 'membership', locale: 'de' }, ready, origin, '/de/');
+  assert.equal(membership.noindex, true); assert.deepEqual(membership.alternates, []);
+  assert.equal(membership.title, 'Dein Zugang — Justup'); assert.equal(membership.canonical, origin + '/de/');
 });
 test('account/browser render language never rewrites an unprefixed canonical URL', () => {
   const metadata = publicMetadata({ page: 'companies', locale: 'en' }, ready, origin, '/companies', false, 'de');

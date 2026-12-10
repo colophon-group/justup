@@ -66,14 +66,27 @@ searches, drafts and viewed postings into the account.
 - A new account has the same limited access as a visitor. Verifying an email address
   ([account verification](account-verification.md)) makes a free period ready; the user then activates it
   deliberately. The free period is seven days, or one calendar month for a verified former Jobseek user.
-- Paid access uses Stripe Checkout in test mode only ([billing](account-billing.md)), with `weekly` and
-  `monthly` plans whose prices come from configuration. Billing and email verification are off by default.
+- Paid access uses Stripe's hosted Checkout ([billing](account-billing.md)), with `weekly` and `monthly`
+  plans. Billing and email verification are off by default.
 - Deleting an account removes its searches, drafts, follows, requests and billing records.
+- **Membership** (`/#membership`): what Plus gives, and the plans, "USD 3 /week" and "USD 10 /month"
+  (amounts in `web/src/features/account/membership.ts`). Signed out, it offers the free week, which asks to
+  sign in. An account whose session says it can start its free week (`access.canActivateFreePeriod`) starts
+  it there. During a free week, welcome month or Plus it shows that access with its end or renewal date when
+  the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
+  without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
+  plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
+  of the paid period. An account that is not yet verified (`limited`) or whose payment or deletion is being
+  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL; access
+  changes only when the server records the payment. While billing is off there is no button and no message
+  about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
+  and Settings link here.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the username with
   Log out and Delete account. Your access: the plan the session carries, with a date only when the server
   sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
   period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
-  server's own access description). Language & display: interface language (browser preference or one of the
+  server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus) to the membership
+  page. Language & display: interface language (browser preference or one of the
   five), and Reduce motion. Links to the privacy notice and terms sit at its foot.
 
 ## Companies
@@ -84,7 +97,8 @@ searches, drafts and viewed postings into the account.
   company leaves the Followed view at once. Signed out, both views are empty and Follow asks to sign in.
   The company count and the "monitoring" figure appear once the whole list is loaded; a partial list shows
   neither. A company that is being set up offers "Prioritize ↑": with full access it records a priority
-  request (which also follows the company), without it opens Settings, and signed out it asks to sign in.
+  request (which also follows the company), without it opens the membership page, and signed out it asks to
+  sign in.
 - **Company report** (`/companies/:id`): identity, approved career-page links with their last check
   ([source coverage](source-coverage.md)), current role, salary, experience and workplace samples from fresh
   postings, and historical activity where the source history supports it

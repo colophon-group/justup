@@ -225,12 +225,13 @@ for (const width of [1411, 390]) {
       await expect(page.locator('.empty-state h2')).toHaveText('No requested companies match.');
     });
 
-    test('without full access Prioritize opens Settings; without the capability the account views are hidden', async ({ page }) => {
+    test('without full access Prioritize opens the membership page; without the capability the account views are hidden', async ({ page }) => {
       let reading = reader({ access: access.freePeriodEnded });
       const calls = await readerApi(page, { 'GET /session': () => reading });
       await page.goto('/companies');
       await row(page, 'meridian').getByRole('button', { name: 'Request higher priority for Meridian' }).click();
-      await expect(page.locator('#settings-dialog')).toBeVisible();
+      await expect(page).toHaveURL(/\/#membership$/);
+      await expect(page.locator('#membership-page')).toBeVisible();
       expect(calls.some(call => call.key.startsWith('POST /account/companies'))).toBe(false);
 
       reading = reader({ capabilities: { ...capabilities, follows: false, companyRequests: false } });

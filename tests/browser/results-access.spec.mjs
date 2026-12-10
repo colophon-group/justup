@@ -95,8 +95,9 @@ for (const width of [1411, 390]) {
       await expect(page.locator('#access-notice .small-print')).toHaveCount(0);
       await expect(page.locator('.access-ghost')).toHaveCount(1);
       await capture(page, `${width}-free-period-ended`);
-      await page.getByRole('button', { name: 'See Plus plans ↗', exact: true }).click();
-      await expect(page.locator('#settings-dialog')).toBeVisible();
+      await page.getByRole('link', { name: 'See Plus plans ↗', exact: true }).click();
+      await expect(page).toHaveURL(/\/#membership$/);
+      await expect(page.locator('#membership-page')).toBeVisible();
     });
 
     test('a lapsed subscriber sees that paid access ended, with no free-period copy', async ({ page }) => {
@@ -104,7 +105,7 @@ for (const width of [1411, 390]) {
       await expect(page.locator('#hidden-matches-title')).toHaveText('1 recent match hidden');
       await expect(page.locator('.access-copy > p').first()).toHaveText('Paid access has ended.');
       await expect(page.locator('#access-notice')).not.toContainText(/free period|Subscribe/);
-      await expect(page.getByRole('button', { name: 'See Plus plans ↗', exact: true })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'See Plus plans ↗', exact: true })).toHaveAttribute('href', '/#membership');
     });
 
     test('a signed-in account without hidden matches sees the plain notice', async ({ page }) => {
@@ -122,8 +123,9 @@ for (const width of [1411, 390]) {
         await expect(page.locator('#hidden-matches-title')).toHaveCount(0);
         await expect(page.locator('#feed-status')).toContainText('You’ve reached the back page.');
         await capture(page, `${width}-${state}`);
-        await notice.getByRole('button', { name: 'Explore Plus ↗', exact: true }).click();
-        await expect(page.locator('#settings-dialog')).toBeVisible();
+        await notice.getByRole('link', { name: 'Explore Plus ↗', exact: true }).click();
+        await expect(page).toHaveURL(/\/#membership$/);
+        await expect(page.locator('#membership-page')).toBeVisible();
       });
     }
 
