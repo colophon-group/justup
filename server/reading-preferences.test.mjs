@@ -15,7 +15,8 @@ import { createMatchingService } from './matching.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
-import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions,MAX_POSTING_LANGUAGES } from './reading-preferences.mjs';
+import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
+import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),iso=n=>new Date(n).toISOString();

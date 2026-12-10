@@ -3,7 +3,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { validateModelData } from './model-output.mjs';
-import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES, postingLanguageTag } from './reading-preferences.mjs';
+import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
+import { postingLanguageTag } from './language-tags.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
 const schema = JSON.parse(schemaBytes);

@@ -368,6 +368,17 @@ test('documents outside the allowlist, window or eligibility are dropped and tex
   }
 });
 
+test('posting-language tags are stored canonical so canonical selections match them', () => {
+  const window = [AT - 14 * DAY_MS, AT];
+  const tags = locales => normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales }), iso(AT), ...window).locales;
+  assert.deepEqual(tags(['de_CH', 'en-us', 'iw', 'in', 'DE']), ['de-CH', 'en-US', 'he', 'id', 'de']);
+  assert.deepEqual(tags(['de', 'DE', 'de_de', 'de-DE']), ['de', 'de-DE']);
+  assert.deepEqual(tags(['_none', 'not a tag', 'en-x-private', 'qaa', 42, 'tl']), ['fil']);
+  // The description asset is still addressed with the source's own locale string.
+  assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none', 'de_CH', 'en'] }), iso(AT), ...window).assetLocale, 'de_CH');
+  assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none'] }), iso(AT), ...window).assetLocale, 'en');
+});
+
 test('description text keeps visible content only', () => {
   assert.equal(htmlText('<div>Hello &amp; <b>world</b>&#33;<script>if (a<b) "</div>"</script><style>p{}</style>'
     + '<p hidden>no</p><p style="display: none">no</p><p aria-hidden="true">no</p><ul><li>One</li><li>Two&nbsp;&#x2713;</li></ul>'

@@ -1,23 +1,13 @@
 // Account-owned company follows and interface preferences, plus search option
 // storage. Read when changing owner isolation, option revisions or language sets.
 import { problem } from './store.mjs';
+import { MAX_POSTING_LANGUAGES, canonicalLanguage, postingLanguageTag } from './language-tags.mjs';
 
 export const SUPPORTED_INTERFACE_LOCALES = Object.freeze(['en','de','fr','it','es']);
 export const DEFAULT_SEARCH_OPTIONS = Object.freeze({followedOnly:false,postingLanguages:Object.freeze([])});
 const exact = (body,keys) => { if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!keys.includes(k))||keys.some(k=>!Object.hasOwn(body,k)))throw problem('invalid_input'); };
 const revision = v => {if(!Number.isSafeInteger(v)||v<0)throw problem('invalid_input');return v;};
 const transaction = (db,work) => {db.exec('SAVEPOINT reading_write');try{const r=work();db.exec('RELEASE reading_write');return r;}catch(error){db.exec('ROLLBACK TO reading_write; RELEASE reading_write');throw error;}};
-export function canonicalLanguage(value) {
-  if(typeof value!=='string'||value.length>200)return null;
-  try{return Intl.getCanonicalLocales(value)[0]??null;}catch{return null;}
-}
-export const MAX_POSTING_LANGUAGES = 64;
-/** The canonical form of a selectable posting language, or null for extensions, private use and qaa-qtz. */
-export function postingLanguageTag(value) {
-  const tag=canonicalLanguage(value),parts=tag?.split('-');
-  if(!parts||parts.some(part=>part.length===1)||/^q[a-t][a-z]$/u.test(parts[0]))return null;
-  return tag;
-}
 export function resolveInterfaceLocale(browserLanguages=[],override=null,supported=SUPPORTED_INTERFACE_LOCALES) {
   if(override&&supported.includes(override))return override;
   for(const tag of browserLanguages){const locale=canonicalLanguage(tag)?.split('-')[0];if(supported.includes(locale))return locale;}

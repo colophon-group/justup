@@ -65,6 +65,17 @@ test('store isolates SQLite settings and strips unapproved imported fields', (t)
   assert.ok(!row.data_json.includes('privateBoardConfig'));
   assert.deepEqual(JSON.parse(row.data_json).experience, { min: null, max: null, openEnded: true });
 });
+test('a sweep stores canonical posting-language tags and rewrites older tags of the jobs it sees', (t) => {
+  const s = openStore(); t.after(() => s.close());
+  const locales = () => JSON.parse(s.db.prepare('SELECT data_json FROM justup_jobs').get().data_json).locales;
+  s.importSnapshot(snapshot([{ ...fixture(), locales: ['en-us', 'iw', '_none', 'EN-US'] }]));
+  assert.deepEqual(locales(), ['en-US', 'he']);
+  // A row written before tags were canonical is rewritten by the next sweep that sees the job.
+  s.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locales',json('[\"de_CH\"]'))").run();
+  s.importSnapshot(snapshot([{ ...fixture(), locales: ['de_CH'] }]));
+  assert.deepEqual(locales(), ['de-CH']);
+});
+
 test('a sweep records its counts and a run row; a changed source discovery is withheld, not rewritten', (t) => {
   const s = openStore(); t.after(() => s.close());
   assert.deepEqual(s.importSnapshot(snapshot([fixture('a'), fixture('b')], { found: 2 })), { generation: s.latestSweep().generation, seen: 2, new: 2, updated: 0, closed: 0, failed: 0 });

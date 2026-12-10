@@ -6,6 +6,7 @@ import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { openStore, admissibleJob, SOURCE_WINDOW_MS, MAX_BODY_BYTES, MAX_SWEEP_JOBS } from './store.mjs';
 import { validateCompanyIdentities } from './company-identities.mjs';
+import { postingLanguageTags } from './language-tags.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { createPacer, retryAfterMs, MAX_PAUSE_MS } from './source-rate.mjs';
 
@@ -40,8 +41,9 @@ const JSON_LIMIT = 8 * 1024 * 1024;
 const KEY_MAX_AGE_MS = 5 * 60_000;
 export const DEFAULT_BODY_BUDGET_BYTES = 64 * 1024 * 1024;
 const EMPLOYMENT = new Set(['full_time', 'part_time', 'contract', 'temporary', 'volunteer', 'full_or_part']);
-const IDENTIFIER = /^[A-Za-z0-9_-]{1,128}$/u;
+// The source's own locale string addresses a description asset; stored posting languages are canonical tags.
 const LOCALE = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/u;
+const IDENTIFIER = /^[A-Za-z0-9_-]{1,128}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/gu;
 const ATS_DOMAINS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayjobs.com', 'smartrecruiters.com', 'ashbyhq.com',
   'bamboohr.com', 'recruitee.com', 'personio.com', 'personio.de', 'teamtailor.com', 'icims.com', 'jobvite.com',
@@ -200,7 +202,8 @@ export function normalizeDocument(input, fetchedAt, windowStart, windowEnd) {
   if (typeof raw.id !== 'string' || !IDENTIFIER.test(raw.id) || typeof raw.company_id !== 'string' || !IDENTIFIER.test(raw.company_id)
       || first == null || first < windowStart || first > windowEnd || !title || !companyName || !sourceUrl
       || raw.is_active !== true || raw.has_content !== true || raw.tdm_reserved !== false) return null;
-  const locales = [...new Set(Array.isArray(raw.locales) ? raw.locales.filter((value) => typeof value === 'string' && LOCALE.test(value)) : [])].slice(0, 20);
+  const locales = postingLanguageTags(raw.locales, 20);
+  const assetLocale = Array.isArray(raw.locales) ? raw.locales.find((value) => typeof value === 'string' && LOCALE.test(value)) ?? 'en' : 'en';
   const arrays = Object.fromEntries(['location_direct_ids', 'location_names', 'location_types', 'location_geo_types']
     .map((name) => [name, Array.isArray(raw[name]) ? raw[name] : []]));
   const locations = [];
@@ -223,7 +226,7 @@ export function normalizeDocument(input, fetchedAt, windowStart, windowEnd) {
   return {
     id: raw.id, companyId: raw.company_id, companyName, companySlug: text(raw.company_slug, 200) || null, title, sourceUrl,
     active: true, reserved: false, hasContent: true, firstObserved: iso(first), lastObserved: last == null ? null : iso(last),
-    locales, locations, employmentTypes,
+    locales, assetLocale, locations, employmentTypes,
     seniority: seniorityId || seniorityName ? { id: seniorityId || null, name: seniorityName || null } : null,
     salary: salaryMin != null || salaryMax != null ? { min: salaryMin, max: salaryMax, currency: currency || null, period: period || null } : null,
     occupation,
@@ -354,8 +357,7 @@ async function eachLimited(items, limit, work) {
 // Fetch and reduce one description into the job's evidence. Returns the text
 // bytes stored, whether the read failed, or that the cutoff deferred it.
 async function describe(client, job, now, until) {
-  const locale = job.locales[0] ?? 'en';
-  const read = await client.body(job.id, locale, { until });
+  const read = await client.body(job.id, job.assetLocale, { until });
   if (read.deferred) return { deferred: true };
   const evidence = job.evidence;
   if (read.error) {

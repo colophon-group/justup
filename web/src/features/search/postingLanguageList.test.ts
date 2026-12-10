@@ -65,19 +65,33 @@ test('selection keeps the reader order, removes through a chip and clears for an
 });
 
 test('the shipped catalogue holds unique canonical codes with names and search-only aliases, and browser names fall back cleanly', () => {
-  assert.equal(languageCatalogue.length, 7972);
+  assert.equal(languageCatalogue.length, 7861);
   assert.equal(new Set(languageCatalogue.map(([code]) => code)).size, languageCatalogue.length);
   for (const [code, name, native = '', aliases = []] of languageCatalogue) {
     assert.equal(Intl.getCanonicalLocales(code)[0], code, code);
-    assert.ok(/^[a-z]{2,3}$/u.test(code) && !(code >= 'qaa' && code <= 'qtz'), code);
+    // Canonical, with no extension or private-use part, and outside qaa-qtz.
+    assert.ok(code.split('-').every(part => part.length > 1) && !/^q[a-t][a-z](-|$)/u.test(code), code);
     assert.ok(name.trim() && native === native.trim() && aliases.every(alias => alias.trim() && alias !== code), code);
   }
   const entry = (code: string) => languageCatalogue.find(record => record[0] === code);
   assert.deepEqual(entry('zh')?.[3], ['cmn', 'Mandarin Chinese', 'chi', 'zho']);
   assert.deepEqual(entry('nl')?.[3], ['dut', 'nld']);
   assert.equal(entry('cmn'), undefined);
+  // Language collections (ISO 639-5 families) are not rows.
+  assert.equal(entry('ine'), undefined); assert.equal(entry('sgn'), undefined);
   const names = browserLanguageNames('de');
   assert.equal(names.local('fr'), 'Französisch');
   assert.equal(names.native('de'), 'Deutsch');
   assert.equal(names.native('qaa'), undefined);
+});
+
+test('renamed subtags stay findable: as aliases of the language they became, or as rows under their canonical tag', () => {
+  const rows = languageRows([], [], languageCatalogue, browserLanguageNames('en'));
+  const find = (query: string) => codes(orderLanguageRows(rows, { query, first: 'en', locale: 'en' })).slice(0, 1);
+  assert.deepEqual(find('Tagalog'), ['fil']);
+  assert.deepEqual(find('tgl'), ['fil']);
+  assert.deepEqual(find('Montenegrin'), ['sr-ME']);
+  assert.deepEqual(find('cnr'), ['sr-ME']);
+  assert.deepEqual(find('Dari'), ['fa-AF']);
+  assert.deepEqual(find('bih'), ['bho']);
 });
