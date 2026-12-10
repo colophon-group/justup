@@ -202,9 +202,9 @@ export function normalizeDocument(input, fetchedAt, windowStart, windowEnd) {
   if (typeof raw.id !== 'string' || !IDENTIFIER.test(raw.id) || typeof raw.company_id !== 'string' || !IDENTIFIER.test(raw.company_id)
       || first == null || first < windowStart || first > windowEnd || !title || !companyName || !sourceUrl
       || raw.is_active !== true || raw.has_content !== true || raw.tdm_reserved !== false) return null;
-  // The store canonicalises the tags; ingest passes only well-shaped strings, so one odd value cannot fail the sweep.
-  const locales = Array.isArray(raw.locales) ? raw.locales.filter((value) => typeof value === 'string' && value.length <= 200).slice(0, MAX_POSTING_TAGS) : [];
-  const assetLocale = Array.isArray(raw.locales) ? raw.locales.find((value) => typeof value === 'string' && LOCALE.test(value)) ?? 'en' : 'en';
+  // The store canonicalises the tags; ingest passes only locale-shaped strings, so one odd value cannot drop the posting.
+  const locales = Array.isArray(raw.locales) ? raw.locales.filter((value) => typeof value === 'string' && value.length <= 200 && LOCALE.test(value)).slice(0, MAX_POSTING_TAGS) : [];
+  const assetLocale = locales[0] ?? 'en';
   const arrays = Object.fromEntries(['location_direct_ids', 'location_names', 'location_types', 'location_geo_types']
     .map((name) => [name, Array.isArray(raw[name]) ? raw[name] : []]));
   const locations = [];

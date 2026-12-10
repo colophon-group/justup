@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openStore, DAY_MS, MAX_SWEEP_JOBS } from './store.mjs';
+import { openStore, admissibleJob, DAY_MS, MAX_SWEEP_JOBS } from './store.mjs';
 import { createFeed } from './feed.mjs';
 import { runIngest, createSourceClient, htmlText, normalizeDocument, ingestConfigFromEnv, IngestFailure, SOURCE_FIELDS, PAGE_SIZE, DEFAULT_SOURCE, COMMIT_MARGIN_MS } from './ingest.mjs';
 import { advertisedLimit, retryAfterMs } from './source-rate.mjs';
@@ -372,7 +372,11 @@ test('posting-language tags pass to the store as strings, and the asset keeps th
   const window = [AT - 14 * DAY_MS, AT];
   const tags = locales => normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales }), iso(AT), ...window).locales;
   assert.deepEqual(tags(['de_CH', 42, null, 'x'.repeat(201), 'iw']), ['de_CH', 'iw']);
-  assert.equal(tags(Array.from({ length: 30 }, (_, i) => `l${i}`)).length, 20);
+  assert.equal(tags(Array.from({ length: 30 }, (_, i) => `en-r${i}`)).length, 20);
+  // Values the store would reject are dropped here, so the posting itself is kept.
+  const job = normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['de', '', ' ', 'a\u0001b'] }), iso(AT), ...window);
+  assert.deepEqual(job.locales, ['de']);
+  assert.equal(admissibleJob({ ...job, description: 'Text' }, AT, AT), true);
   // The description asset is still addressed with the source's own locale string.
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none', 'de_CH', 'en'] }), iso(AT), ...window).assetLocale, 'de_CH');
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none'] }), iso(AT), ...window).assetLocale, 'en');
