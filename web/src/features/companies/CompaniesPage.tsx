@@ -3,65 +3,94 @@ import type { FollowControl } from "./useFollows.ts";
 // Public catalogue pages share bounded continuation with non-JavaScript documents.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { type ApiClient, errorText, isAbortError } from '../../api/client.ts';
-import type { Company } from '../../api/types.ts';
+import type { Company, CompanyCataloguePage, CompanyRequestPrefill, Session } from '../../api/types.ts';
 import type { PublicBootstrap } from '../../public/bootstrap.ts';
 import { pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { CompanyMark } from '../../shared/CompanyMark.tsx';
 import { useViewportReveal } from '../../shared/useViewportReveal.ts';
-import { companyCoverageLabel, monitoringLabel, useMonitoringClock, type MonitoringClock } from './presentation.ts';
+import {
+  canPrioritize, catalogueCount, catalogueEmptyState, catalogueEndLine, catalogueStatus, companyCountText, monitoringCount,
+  requestNotes, useMonitoringClock, type CatalogueView, type MonitoringClock,
+} from './presentation.ts';
+import { useRequestedCompanies, type RequestedCompanies } from './useRequestedCompanies.ts';
 export interface CompaniesPageProps {
   follows?: FollowControl | undefined;
   monitoringClock?: MonitoringClock | null;
   client: ApiClient; active: boolean; connected?: boolean;
+  session?: Session | null;
   initialCompanies?: Company[] | undefined;
   initialCatalogue?: PublicBootstrap['catalogue'];
+  onSignIn?: ((reason?: string) => void) | undefined;
+  /** Opens Settings, where the Plus links lead. */
+  onAccount?: (() => void) | undefined;
+  onCompanyRequest?: ((prefill: CompanyRequestPrefill) => void) | undefined;
 }
-export function CompaniesPage({ client, active, connected = true, initialCompanies, initialCatalogue, follows, monitoringClock = null }: CompaniesPageProps) {
+export function CompaniesPage({ client, active, connected = true, session = null, initialCompanies, initialCatalogue, follows, monitoringClock = null, onSignIn, onAccount, onCompanyRequest }: CompaniesPageProps) {
   const { locale, t, notice } = useInterfaceLocale();
+  const owner = session?.user?.id ?? null;
+  const requests = useRequestedCompanies(client, session, active);
+  const views: CatalogueView[] = ['all', ...(follows?.available ? ['followed' as const] : []), ...(requests.available ? ['requested' as const] : [])];
+  const [chosenView, setView] = useState<CatalogueView>('all');
+  const view = views.includes(chosenView) ? chosenView : 'all';
   const [query, setQuery] = useState(initialCatalogue?.query ?? '');
   const [search, setSearch] = useState({ query: initialCatalogue?.query ?? '', revision: 0 });
   const [items, setItems] = useState<Company[]>(initialCompanies ?? []);
   const [nextCursor, setNextCursor] = useState(initialCatalogue?.nextCursor ?? null);
+  // A document opened at a continuation link starts mid-list, so its rows are not the whole list.
+  const [fromStart, setFromStart] = useState(!initialCatalogue?.cursor);
   const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'failed'>(initialCompanies ? 'ready' : 'idle');
   const [paging, setPaging] = useState(false);
   const [error, setError] = useState('');
-  const key = `${connected ? 'connected' : 'offline'}:${search.query}:${search.revision}`;
-  const loaded = useRef<string | null>(initialCompanies ? `connected:${initialCatalogue?.query ?? ''}:0` : null);
+  // The monitoring stat describes the whole unfiltered catalogue, so it keeps the last whole read of it across views and searches.
+  const [census, setCensus] = useState<Company[] | null>(null);
+  const key = `${connected ? 'connected' : 'offline'}:${view}:${view === 'all' ? '' : owner}:${search.query}:${search.revision}`;
+  const initialKey = initialCompanies ? `connected:all::${initialCatalogue?.query ?? ''}:0` : null;
+  const loaded = useRef<string | null>(initialKey);
+  // The key the rows in `items` were read for; until a new read lands they describe the previous view.
+  const [itemsKey, setItemsKey] = useState(initialKey);
   const currentKey = useRef(key); currentKey.current = key;
   const ids = useRef(new Set(initialCompanies?.map(company => company.id)));
   const pageRequest = useRef<AbortController | null>(null);
   const tail = useRef<HTMLDivElement>(null);
+  const queryInput = useRef<HTMLInputElement>(null);
+  const loadPage = useCallback((cursor: string | null, signal: AbortSignal): Promise<CompanyCataloguePage> => {
+    if (view === 'all') return client.getCompanyCataloguePage(search.query, cursor, signal);
+    return client.getAccountCompanyPage(view, search.query, cursor, signal).then(page => {
+      if (page.accountId !== owner) throw new Error('The company directory could not be verified. Please try again shortly.');
+      return page;
+    });
+  }, [client, owner, search.query, view]);
   useEffect(() => {
     pageRequest.current?.abort(); setPaging(false);
     if (!connected) { loaded.current = null; setItems([]); setNextCursor(null); setStatus('idle'); return; }
     if (!active || loaded.current === key) return;
     const controller = new AbortController();
-    setItems([]); setNextCursor(null); setStatus('loading'); setError('');
-    client.getCompanyCataloguePage(search.query, null, controller.signal).then(page => {
+    setItems([]); setNextCursor(null); setFromStart(true); setStatus('loading'); setError('');
+    loadPage(null, controller.signal).then(page => {
       if (controller.signal.aborted || currentKey.current !== key) return;
       loaded.current = key; ids.current = new Set(page.items.map(company => company.id));
-      setItems(page.items); setNextCursor(page.nextCursor); setStatus('ready');
+      setItems(page.items); setItemsKey(key); setNextCursor(page.nextCursor); setStatus('ready');
     }).catch(failure => {
       if (!isAbortError(failure) && !controller.signal.aborted) { setError(errorText(failure)); setStatus('failed'); }
     });
     return () => controller.abort();
-  }, [active, client, connected, key, search.query]);
+  }, [active, connected, key, loadPage]);
   useEffect(() => () => pageRequest.current?.abort(), []);
   const more = useCallback(() => {
     if (!nextCursor || paging || error || currentKey.current !== key) return;
     const controller = new AbortController(); pageRequest.current = controller; setPaging(true);
-    client.getCompanyCataloguePage(search.query, nextCursor, controller.signal).then(page => {
+    loadPage(nextCursor, controller.signal).then(page => {
       if (controller.signal.aborted || currentKey.current !== key) return;
       if (page.nextCursor === nextCursor || page.items.some(company => ids.current.has(company.id))) throw new Error(t('The company directory changed. Reload the directory to continue.'));
       page.items.forEach(company => ids.current.add(company.id));
       setItems(previous => [...previous, ...page.items]); setNextCursor(page.nextCursor);
     }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setError(errorText(failure)); })
       .finally(() => { if (!controller.signal.aborted && currentKey.current === key) setPaging(false); });
-  }, [client, error, key, nextCursor, paging, search.query, t]);
+  }, [error, key, loadPage, nextCursor, paging, t]);
   const { visible, revealing, initialCount } = useViewportReveal({ items, resetKey: key, tailRef: tail, active,
     loading: status === 'loading' || paging, hasMore: !!nextCursor && !error, onNeedMore: more, prerenderedCount: initialCompanies?.length ?? 0 });
-  const monitoringTime = useMonitoringClock(visible.map(company => company.setup), monitoringClock);
+  const monitoringTime = useMonitoringClock([...items, ...census ?? []].map(company => company.setup), monitoringClock);
   function reload(nextQuery = search.query) {
     const criteria = nextQuery.trim();
     const params = new URLSearchParams(); if (criteria) params.set('q', criteria);
@@ -70,31 +99,84 @@ export function CompaniesPage({ client, active, connected = true, initialCompani
     setSearch(previous => ({ query: criteria, revision: previous.revision + 1 }));
   }
   function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); reload(query); }
+  function browseAll() { setView('all'); setQuery(''); reload(''); queryInput.current?.focus({ preventScroll: true }); }
+  const whole = status === 'ready' && itemsKey === key && fromStart && !nextCursor && !error;
+  const count = catalogueCount(items, whole);
+  const isCensus = view === 'all' && !search.query && whole;
+  useEffect(() => { if (isCensus) setCensus(items); }, [isCensus, items]);
+  const monitoring = monitoringCount(isCensus ? items : census ?? [], isCensus || census !== null, monitoringTime);
+  const empty = whole && !items.length ? catalogueEmptyState(view, search.query, view === 'followed' ? !!follows?.items.size : requests.items.size > 0) : null;
+  const requestHref = pageHref('request', locale);
+  // Priority is shown only where pressing it does something real.
+  const priorityMode: PriorityMode | null = !owner ? (onSignIn ? 'sign-in' : null)
+    : session?.access.fullAccess ? (requests.canPrioritize ? 'request' : null) : onAccount ? 'settings' : null;
   const next = new URLSearchParams(); if (search.query) next.set('q', search.query); if (nextCursor) next.set('cursor', nextCursor);
   return <section id="companies-page" className="page" hidden={!active}>
-    <div className="intro-grid"><p>{t("Good coverage starts with being clear about it.")}<br />{t("Every company in our catalogue. On the record.")}</p></div>
+    <div className="intro-grid"><p>{t("Good coverage starts with being clear about it.")}<br />{t("Every company we monitor. On the record.")}</p>
+      {monitoring === null ? null : <div className="coverage-stats"><div className="stat"><b>{monitoring.toLocaleString(locale)}</b><span>{t('monitoring')}</span></div></div>}</div>
     <form id="company-search" className="catalogue-search" action={pageHref('companies', locale)} method="get" onSubmit={submit}>
       <label htmlFor="company-query">{t('Find a company')}</label>
-      <div className="query-field"><input id="company-query" name="q" maxLength={100} type="search" placeholder={t("Name, website or industry")} autoComplete="off" value={query} onChange={event => setQuery(event.target.value)} /><button className="search-submit" type="submit">{t("Search")} <span aria-hidden="true">↵</span></button></div>
+      <div className="query-field"><input ref={queryInput} id="company-query" name="q" maxLength={100} type="search" placeholder={t("Name, website or industry")} autoComplete="off" value={query} onChange={event => setQuery(event.target.value)} /><button className="search-submit" type="submit">{t("Search")} <span aria-hidden="true">↵</span></button></div>
     </form>
-    <div className="section-heading"><h1>{t('The sources.')}</h1><a className="button dark" href={pageHref('request', locale)}>{t('Request a company +')}</a></div>
-    <div className="catalogue-toolbar"><span className="eyebrow">{t('All companies')}</span></div>
+    <div className="section-heading"><h1>{t('The sources.')}</h1><a className="button dark" href={requestHref}>{t('Request a company +')}</a></div>
+    <div className="catalogue-toolbar">
+      <div className="status-filters" role="group" aria-label={t('Company filters')}>{views.map(option => <button key={option} type="button" data-status={option} aria-pressed={option === view} onClick={() => setView(option)}>
+        {t(option === 'all' ? 'All companies' : option === 'followed' ? 'Followed' : 'Requested')}{option === 'requested' && requests.items.size ? ` (${requests.items.size.toLocaleString(locale)})` : null}
+      </button>)}</div>
+      {count === null ? null : <span id="company-count" className="eyebrow">{companyCountText(count, locale)}</span>}
+    </div>
     <FollowNotice follows={follows} />
-    <div id="company-list">{visible.map((company, index) => <article key={company.id} className={`company-row list-row${index >= initialCount ? ' is-revealed' : ''}`} data-company={company.id}>
-      <div className="company-info"><a className="company-name row-link" href={pageHref('company', locale, company.id)}><CompanyMark company={company} /><span>{company.name}</span></a></div>
-      <div className="company-industry">{company.industry || company.description || ''}</div>
-      <div className="company-state"><span className="status">{companyCoverageLabel(company, locale, monitoringTime)}</span>
-        {company.setup?.updatedAt ? <span className="status">{monitoringLabel(company.setup, locale, monitoringTime)}</span> : null}</div>
-      <FollowButton companyId={company.id} name={company.name} follows={follows} />
-      <span className="company-open row-arrow" aria-hidden="true">↗</span>
-    </article>)}</div>
-    <div id="company-tail" ref={tail}><div id="company-scroll-status" role="status" aria-live="polite">
+    {requests.error ? <p role="status" className="follow-notice">{notice(requests.error)}</p> : null}
+    <div id="company-list">{empty ? <div className="empty-state">
+      <h2>{t(empty.heading)}</h2>
+      {empty.body ? <p>{t(empty.body, { query: search.query })}</p> : null}
+      {empty.action === 'browse-all' ? <button type="button" className="button dark" onClick={browseAll}>{t('Browse all companies ↗')}</button>
+        : empty.action === 'request' ? <a className="button dark" href={requestHref}>{t('Request a company +')}</a>
+          : <a className="button dark" href={requestHref} onClick={event => { if (!onCompanyRequest) return; event.preventDefault(); onCompanyRequest({ input: search.query, scope: null }); }}>{t('Request this company +')}</a>}
+    </div> : visible.map((company, index) => {
+      const state = catalogueStatus(company, locale, monitoringTime);
+      const request = view === 'requested' ? requests.items.get(company.id) : undefined;
+      const notes = view === 'requested' ? requestNotes(request ?? {}, locale) : state.note ? [state.note] : [];
+      return <article key={company.id} className={`company-row list-row${view === 'requested' ? ' request-row' : ''}${index >= initialCount ? ' is-revealed' : ''}`} data-company={company.id}>
+        <div className="company-info"><a className="company-name row-link" href={pageHref('company', locale, company.id)}><CompanyMark company={company} /><span>{company.name}</span></a></div>
+        <div className="company-industry">{company.industry || company.description || ''}</div>
+        <div className="company-state"><span className={`status ${state.tone}`}>{state.label}</span>
+          {notes.map(note => <p key={note} className="status-note">{note}</p>)}
+          {view !== 'requested' && priorityMode && canPrioritize(state) ? <PriorityControl company={company} requests={requests} mode={priorityMode} onSignIn={onSignIn} onAccount={onAccount} /> : null}</div>
+        <div className="company-actions"><FollowButton companyId={company.id} name={company.name} follows={follows} />
+          <span className="company-open row-arrow" aria-hidden="true">↗</span></div>
+      </article>;
+    })}</div>
+    <div id="company-tail" ref={tail} hidden={!!empty}><div id="company-scroll-status" role="status" aria-live="polite">
       {!connected ? <p>{t('The company catalogue is unavailable until the service reconnects.')}</p> : error ? <p>{notice(error)} <button className="text-link" onClick={() => reload()}>{t('Reload directory')}</button></p>
-        : status === 'loading' || paging ? <p>{t('Checking the directory…')}</p>
+        : status === 'loading' || paging ? <span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Loading more companies…')}</span>
           : status === 'idle' ? <p>{t('The company catalogue is unavailable until the service reconnects.')}</p>
-            : visible.length < items.length || revealing || nextCursor ? <p>{t('More from the directory…')}</p>
-              : <p>{items.length ? t('That’s the directory so far.') : t('No companies found.')} <a className="text-link" href={pageHref('request', locale)}>{t('Send us a lead ↗')}</a></p>}
+            : visible.length < items.length || revealing || nextCursor ? null
+              : items.length ? <><p><span className="end-mark" aria-hidden="true">—</span>{t(catalogueEndLine(view, search.query))}</p>
+                <a className="catalogue-request" href={requestHref}>{t('Missing a company?')} <b>{t('Send us a lead')} ↗</b></a></> : null}
       {nextCursor ? <a className="text-link" href={`${pageHref('companies', locale)}?${next}`} onClick={event => { event.preventDefault(); if (error) reload(); else more(); }}>{t(error ? 'Reload directory ↗' : 'More companies ↗')}</a> : null}
     </div></div>
   </section>;
+}
+type PriorityMode = 'sign-in' | 'settings' | 'request';
+/**
+ * "Prioritize ↑" for a company being set up. With full access it asks the server for priority, and shows
+ * "Requested ✓" only once the server has recorded it. Without full access it opens Settings, where the Plus
+ * links lead; signed out, it opens sign-in.
+ */
+function PriorityControl({ company, requests, mode, onSignIn, onAccount }: {
+  company: Company; requests: RequestedCompanies; mode: PriorityMode;
+  onSignIn?: ((reason?: string) => void) | undefined; onAccount?: (() => void) | undefined;
+}) {
+  const { t } = useInterfaceLocale();
+  const requested = mode === 'request' && requests.items.get(company.id)?.priority === 'premium';
+  const pending = requests.pending === company.id;
+  return <button type="button" className="company-priority" aria-pressed={requested} aria-busy={pending || undefined}
+    aria-disabled={requested || requests.pending !== null || undefined}
+    aria-label={t(requested ? 'Priority already requested for {company}' : 'Request higher priority for {company}', { company: company.name })}
+    onClick={() => {
+      if (mode === 'sign-in') onSignIn?.('Sign in to request priority for this company.');
+      else if (mode === 'settings') onAccount?.();
+      else if (!requested && requests.pending === null) void requests.prioritize(company.id);
+    }}>{requested ? <>{t('Requested')} <span aria-hidden="true">✓</span></> : <>{t('Prioritize')} <span aria-hidden="true">↑</span></>}</button>;
 }

@@ -69,7 +69,7 @@ test('catalogue continuation keeps buffered rows and reports stale cursors witho
   await expect(page.getByRole('button', { name: 'Reload directory' })).toBeVisible();
   await expect(rows).toHaveCount(20); expect(pages).toBe(1);
   await page.waitForTimeout(600); expect(pages).toBe(1);
-  await expect(page.locator('#company-scroll-status')).not.toContainText('That’s the directory so far.');
+  await expect(page.locator('#company-scroll-status')).not.toContainText('All companies in our catalogue.');
 });
 
 test('company report dates hydrate consistently across browser time zones', async ({ page }) => {

@@ -353,6 +353,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             key={`companies-${epoch}`}
             follows={follows}
             client={client}
+            session={session}
+            onSignIn={openSignIn}
+            onAccount={() => setDialog("settings")}
+            onCompanyRequest={requestCompany}
             active={route.page === "companies" && publicPage?.outcome !== "unavailable"}
             initialCompanies={publicPage?.companies}
             initialCatalogue={publicPage?.catalogue}

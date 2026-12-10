@@ -68,8 +68,11 @@ searches, drafts and viewed postings into the account.
 
 ## Companies
 
-- **Catalogue** (`/companies`): searchable list of companies with their coverage state. Public, server
-  rendered, and paged.
+- **Catalogue** (`/companies`): searchable list of companies, each with its status and a note under it.
+  Public, server rendered, and paged. Signed-in readers can switch from All companies to the companies they
+  follow or have requested. The company count and the "monitoring" figure appear once the whole list is
+  loaded; a partial list shows neither. A company that is being set up offers "Prioritize ↑": with full
+  access it records a priority request, without it opens Settings, and signed out it asks to sign in.
 - **Company report** (`/companies/:id`): identity, approved career-page links with their last check
   ([source coverage](source-coverage.md)), current role, salary, experience and workplace samples from fresh
   postings, and historical activity where the source history supports it

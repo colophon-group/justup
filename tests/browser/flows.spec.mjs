@@ -180,7 +180,7 @@ test('a short mobile company list stays empty below the fold until its real slot
   await mockApi(page, { ...saved, 'GET /companies': { items } });
   const rows = '#company-list [data-company]', tail = '#company-tail';
   await page.goto('/companies');
-  await expect(page.locator('#company-scroll-status')).toContainText('More from the directory');
+  await expect(page.locator('#company-scroll-status')).not.toContainText('All companies in our catalogue.');
   await expect.poll(() => page.locator(tail).evaluate(element => element.getBoundingClientRect().top)).toBeGreaterThan(420);
   await page.waitForTimeout(600); await expect(page.locator(rows)).toHaveCount(0);
   await page.locator(tail).scrollIntoViewIfNeeded(); await expect.poll(() => page.locator(rows).count()).toBeGreaterThan(0); await capture(page, 'mobile-companies');
@@ -230,9 +230,9 @@ test('reported salary ranges show their currency, bounds in thousands and any pe
   }
 });
 
-test('company-request submission capability does not advertise an unsupported requested catalogue filter', async ({ page }) => {
-  await mockApi(page); await page.goto('/companies'); await expect(page.locator('#companies-page')).toBeVisible(); await expect(page.locator('#company-list [data-company]')).toHaveCount(1); await expect(page.locator('#company-scroll-status')).toContainText('That’s the directory so far.');
-  await expect(page.locator('[data-status=requested]')).toBeHidden(); await expect(page.getByRole('link', { name: 'Request a company +' })).toBeVisible(); await capture(page, 'desktop-companies');
+test('a whole company list ends with the catalogue line and the request link', async ({ page }) => {
+  await mockApi(page); await page.goto('/companies'); await expect(page.locator('#companies-page')).toBeVisible(); await expect(page.locator('#company-list [data-company]')).toHaveCount(1); await expect(page.locator('#company-scroll-status')).toContainText('All companies in our catalogue.');
+  await expect(page.getByRole('link', { name: 'Missing a company? Send us a lead ↗' })).toBeVisible(); await expect(page.getByRole('link', { name: 'Request a company +' })).toBeVisible(); await capture(page, 'desktop-companies');
   await page.getByRole('link', { name: 'Request a company +' }).click(); await expect(page.getByRole('button', { name: 'Find company' })).toBeEnabled();
 });
 

@@ -241,6 +241,12 @@ export interface CompanyCataloguePage {
   items: Company[];
   nextCursor: string | null;
 }
+/** The signed-in account's own catalogue rows: companies it follows or has requested. */
+export type AccountCatalogueView = "followed" | "requested";
+export interface AccountCompanyPage extends CompanyCataloguePage {
+  accountId: string;
+  view: AccountCatalogueView;
+}
 export interface Job {
   id: string;
   title: string;
@@ -290,7 +296,10 @@ export interface CompanyRequest {
   taskId?: string | null;
   scope?: string;
   setup?: CompanySetup;
+  /** The grant recorded when an accepted request was confirmed: "premium" for a priority request. */
+  priority?: "premium" | "standard";
   monitoringStartedAt?: string;
+  createdAt?: string;
 }
 export interface CompanyPositionsPage {
   items: Job[];
