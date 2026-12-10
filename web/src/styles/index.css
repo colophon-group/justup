@@ -69,25 +69,32 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .live { margin-left: auto; display: flex; align-items: center; gap: 9px; background: var(--ink); color: var(--cream); padding: 9px 12px; font-size: 10px; letter-spacing: .7px; white-space: nowrap; }
 .live i { display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--paper); animation: live-pulse 2.8s ease-in-out infinite; }
 .wire-slot { height: 49px; }
-.hiring-wire { height: 100%; overflow: hidden; background: var(--cream); border-bottom: 1px solid var(--ink); }
-.wire-track { display: flex; width: max-content; height: 100%; animation: wire-ride var(--wire-duration) linear infinite; }
+.hiring-wire { display: flex; align-items: center; height: 100%; padding-inline: 12px; background: var(--cream); border-bottom: 1px solid var(--ink); }
+.wire-viewport { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; overflow: hidden; mask-image: linear-gradient(to right, transparent, #000 8px, #000 calc(100% - 18px), transparent); }
+.wire-track { display: flex; width: max-content; flex: none; animation: wire-ride var(--wire-duration) linear infinite; }
 .wire-group { display: flex; flex-shrink: 0; }
-.wire-items { display: flex; align-items: center; gap: 30px; flex-shrink: 0; list-style: none; padding: 0 30px 0 0; margin: 0; }
+.wire-items { display: flex; align-items: center; gap: 29px; flex-shrink: 0; list-style: none; padding: 0 29px 0 0; margin: 0; }
 .wire-items li { flex-shrink: 0; }
-.wire-item { display: flex; align-items: center; gap: 12px; padding: 7px 8px; white-space: nowrap; font-size: 11px; }
-.wire-item:hover { background: rgb(242 138 96 / .18); text-decoration: none; }
+.wire-item { display: flex; align-items: center; gap: 10px; padding: 7px 0; white-space: nowrap; font-size: 12px; font-weight: 500; line-height: 1.5; }
+.wire-item:hover { background: rgb(242 138 96 / .2); text-decoration: none; }
 .wire-item:focus-visible { outline-offset: -2px; }
-.wire-company { font-weight: 800; }
-.wire-headline { font-size: 10px; }
-.wire-change { background: var(--ink); color: var(--cream); padding: 4px 6px; font-weight: 700; }
-.wire-comparison { flex-shrink: 0; fill: var(--ink); }
-.wire-comparison path { fill: none; stroke: var(--ink); stroke-width: 1.8; }
+.wire-company { font-weight: 700; }
+.wire-headline { opacity: .85; }
+.wire-spark { width: 34px; height: 15px; flex: none; fill: none; stroke: var(--ink); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.wire-change { background: var(--ink); color: var(--cream); padding: 2px 5px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .hiring-wire[data-paused=true] .wire-track, body:has(dialog[open]) .wire-track { animation-play-state: paused; }
-.hiring-wire.wire-reading { overflow-x: auto; scrollbar-width: thin; }
+.wire-reading .wire-viewport { overflow-x: auto; scrollbar-width: thin; mask-image: none; }
 .wire-reading .wire-track { animation: none; transform: none; }
 .wire-reading :is(.wire-duplicate, .wire-visual-copy) { display: none; }
 @keyframes wire-ride { to { transform: translateX(calc(-1 * var(--wire-distance))); } }
-@media (prefers-reduced-motion: reduce) { .hiring-wire { overflow-x: auto; } .wire-track { transform: none; } .wire-duplicate, .wire-visual-copy { display: none; } }
+@media (prefers-reduced-motion: reduce) { .wire-viewport { overflow-x: auto; mask-image: none; } .wire-track { transform: none; } .wire-duplicate, .wire-visual-copy { display: none; } }
+@media (max-width: 720px) {
+  .wire-slot { height: 46px; }
+  .wire-item { font-size: 11px; gap: 8px; }
+  .wire-items { gap: 22px; padding-right: 22px; }
+  .wire-spark { width: 26px; }
+  .wire-headline { display: none; }
+}
 .page { padding-top: 29px; }
 .eyebrow { font-size: 10px; font-weight: 600; line-height: 1.6; letter-spacing: .8px; text-transform: uppercase; }
 .service-notice { padding: 18px; border: 1px solid; margin: 24px 0; background: var(--cream); font-size: 12px; line-height: 1.7; }
@@ -504,7 +511,8 @@ dialog input:not([type=checkbox]) { display: block; width: 100%; background: var
 .dialog-actions { display: flex; justify-content: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 25px; }
 #settings-dialog { width: min(940px, calc(100vw - 40px)); padding: 28px 32px; }
 #settings-content { max-width: 700px; }
-.settings-motion { margin: 24px 0; }
+.settings-motion { margin: 24px 0 6px; }
+#settings-motion-hint { margin: 0 0 24px; }
 .check-label { display: flex; align-items: center; gap: 9px; font-size: 12px; margin-bottom: 18px; }
 .account-actions { display: flex; align-items: center; gap: 24px; margin-top: 20px; }
 input[type=checkbox] { appearance: none; display: inline-grid; place-content: center; background: var(--cream); border: 1px solid; width: 16px; height: 16px; flex-shrink: 0; vertical-align: middle; }
