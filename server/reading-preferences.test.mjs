@@ -10,12 +10,13 @@ import { createHash } from 'node:crypto';
 import { openStore,DAY_MS } from './store.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
-import { createIntentService,intentModelInput,primaryMatches } from './intent.mjs';
+import { createIntentService,intentModelInput,primaryFilter } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
 import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
+import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),iso=n=>new Date(n).toISOString();
@@ -127,8 +128,41 @@ test('conflicting selected and query languages produce honest zero without dropp
   assert.equal(f.interpretations(),1);
 });
 
-test('many validated languages persist, empty selection includes unknown, and options preserve drafts with revision fences',async t=>{
-  const languages=['af','am','ar','az','be','bg','bn','bs','ca','cs','cy','da','de','el','en','es','et','eu','fa','fi','fr','ga','gl','gu','he','hi','hr','hu','hy','id','is','it','ja','ka','kk','km','kn','ko','lt','lv','mk','ml','mn','mr','ms','mt','nb','ne','nl','nn','pa','pl','pt','ro','ru','si','sk','sl','sq','sr','sv','sw','ta','te','th','tr','uk','ur','uz','vi','zh','zu'];
+test('the compiler catalogue canonicalises a stored row that still holds an older tag',async t=>{
+  let seen;
+  const f=fixture(t,{model:input=>{seen=input.capabilities.values.postingLanguages;return modelOutput();}});
+  // A row written before tags were canonical keeps them until the next sweep rewrites it.
+  f.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locales',json('[\"iw\"]')) WHERE id='a-fr'").run();
+  const options=(await f.route('GET','/search-options')).body.postingLanguages.map(item=>item.id);
+  assert.ok(options.includes('he'));assert.ok(!options.includes('iw'));
+  await f.create();
+  assert.ok(seen.includes('he'));assert.ok(!seen.includes('iw'));
+});
+
+test('a catalogue language no posting uses yet is accepted and matches nothing until one does',async t=>{
+  const f=fixture(t);
+  const search=await f.create({followedOnly:false,postingLanguages:['gsw']});assert.deepEqual(search.options.postingLanguages,['gsw']);
+  assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=1`)).body.items,[]);
+  const both=(await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:['fr','gsw']})).body.search;
+  assert.deepEqual(both.options.postingLanguages,['fr','gsw']);
+  assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=2`)).body.items.map(j=>j.id),['a-fr']);
+});
+
+test('selections are stored canonical, refuse extensions, private use and reserved codes, and are capped',async t=>{
+  const f=fixture(t,{rows:[['a-de','alpha',['de']],['a-de-CH','alpha',['de-CH']],['a-zh','alpha',['zh']]]});
+  const search=await f.create({followedOnly:false,postingLanguages:['DE','de-ch','cmn','de']});
+  assert.deepEqual(search.options.postingLanguages,['de','de-CH','zh']);
+  assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=1`)).body.items.map(j=>j.id).sort(),['a-de','a-de-CH','a-zh']);
+  for(const bad of ['en-x-foo','en-u-ca-gregory','en-t-de','x-foo','qaa','qtz'])
+    await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:[bad]}),{status:400},bad);
+  const many=Array.from({length:MAX_POSTING_LANGUAGES+1},(_,i)=>`x${String.fromCharCode(97+Math.floor(i/26))}${String.fromCharCode(97+i%26)}`);
+  await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:many}),{status:400});
+  const capped=(await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:many.slice(0,MAX_POSTING_LANGUAGES)})).body.search;
+  assert.equal(capped.options.postingLanguages.length,MAX_POSTING_LANGUAGES);
+});
+
+test('a full selection of 64 languages persists, empty selection includes unknown, and options preserve drafts with revision fences',async t=>{
+  const languages=['af','am','ar','az','be','bg','bn','bs','ca','cs','cy','da','de','el','en','es','et','eu','fa','fi','fr','ga','gl','gu','he','hi','hr','hu','hy','id','is','it','ja','ka','kk','km','kn','ko','lt','lv','mk','ml','mn','mr','ms','mt','nb','ne','nl','nn','pa','pl','pt','ro','ru','si','sk','sl','sq','sr','sv','sw','ta','te','th','tr','uk','ur','uz','vi','zh','zu'].slice(0,64);
   const f=fixture(t,{rows:languages.map((l,i)=>[`job-${i}`,'alpha',[l]]).concat([['unknown','alpha',[]]])});
   const search=await f.create({followedOnly:false,postingLanguages:languages});assert.equal(search.options.postingLanguages.length,languages.length);
   assert.equal((await f.route('GET',`/searches/${search.id}/results?revision=1&limit=50`)).body.items.length,50);
@@ -136,7 +170,8 @@ test('many validated languages persist, empty selection includes unknown, and op
   const updated=(await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:[]})).body.search;
   assert.equal(updated.query,'Engineer work');assert.equal(updated.draft.query,'Unsent replacement remains available');assert.equal(updated.draft.status,'interrupted');assert.equal(f.tasks.get('alice',edit.body.task.id).status,'cancelled');
   await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:['en']}),{status:409});
-  await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:['xx-invalid']}),{status:400});
+  await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:['de_CH']}),{status:400});
+  await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:[42]}),{status:400});
   const page=(await f.route('GET',`/searches/${search.id}/results?revision=2&limit=50`)).body;
   const last=(await f.route('GET',`/searches/${search.id}/results?revision=2&limit=50&cursor=${page.continuation.cursor}`)).body;
   assert(last.items.some(j=>j.id==='unknown'));
@@ -239,7 +274,7 @@ test('versioned multilingual qualification cases preserve source queries and int
     const input=intentModelInput({query:c.query,capabilities,explicitSearchOptions:c.options,presentationLocale:c.presentationLocale});
     assert.equal(input.query,c.query,c.id);assert.equal(input.presentationLocale,c.presentationLocale,c.id);
     const effective=applySearchOptions({filters:{postingLanguages:c.queryPostingLanguages}},c.options,[]);
-    assert.deepEqual(jobs.filter(j=>primaryMatches(j,effective)).map(j=>j.id),c.expectedPostingIds,c.id);
+    assert.deepEqual(jobs.filter(primaryFilter(effective)).map(j=>j.id),c.expectedPostingIds,c.id);
   }
 });
 

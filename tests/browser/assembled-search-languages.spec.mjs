@@ -81,7 +81,7 @@ async function exerciseReadingState(page, read, accepted, sourceUrl) {
   await page.locator(`#posting-language-dialog input[value=${JSON.stringify(language)}]`).check();
   const [response] = await Promise.all([
     reply(page, 'PATCH', `/api/v1/searches/${encodeURIComponent(accepted.id)}/options`),
-    page.locator('#apply-posting-languages').click(),
+    page.locator('#posting-language-done').click(),
   ]);
   expect(response.status()).toBe(200);
   const revised = (await response.json()).search;
@@ -145,8 +145,8 @@ function multilingual() {
 async function choose(page, ids) {
   await expect(page.locator('#posting-languages')).toBeEnabled(); await page.locator('#posting-languages').click();
   await page.getByRole('button', { name: 'Any language', exact: true }).click();
-  for (const id of ids) await page.locator(`.language-options input[value="${id}"]`).check();
-  await page.locator('#apply-posting-languages').click();
+  for (const id of ids) await page.locator(`#posting-language-choices input[value="${id}"]`).check();
+  await page.locator('#posting-language-done').click();
 }
 async function revealAll(page, count) {
   for (let attempt = 0; attempt < 8 && await page.locator('[data-job]').count() < count; attempt++) {
@@ -195,7 +195,7 @@ test('lost real option acknowledgement reads committed canonical revision withou
   await expect(page.locator('#posting-language-dialog')).toContainText('could not be confirmed');
   await expect(page.locator('#query')).toHaveValue('Newer unsent text  ');
   await page.keyboard.press('Escape'); await expect(page.locator('[data-job]')).toHaveCount(1);
-  await page.locator('#posting-languages').click(); await expect(page.locator('.language-options input[value="fr"]')).toBeChecked();
+  await page.locator('#posting-languages').click(); await expect(page.locator('#posting-language-choices input[value="fr"]')).toBeChecked();
   await page.keyboard.press('Escape'); expect(runtime.modelCalls()).toBe(1);
   const patches = runtime.calls.filter(call => call.method === 'PATCH' && call.path.endsWith('/options'));
   expect(patches).toHaveLength(1); expect(runtime.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(id).revision).toBe(2);

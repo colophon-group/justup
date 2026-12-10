@@ -37,7 +37,7 @@ Each run is one process:
    or host ([Sources](#sources)).
 5. **Descriptions.** Only postings without a stored description are fetched, from `JUSTUP_INGEST_ASSET_ORIGIN`
    (default `https://jobseek-assets.colophon-group.org`) at `/job/{id}/{locale}/latest.html`, using the first
-   valid posting locale or `en`. Four requests run at a time. A run makes at most 10,000 description requests
+   well-formed locale string the source gives for the posting, spelled as the source spells it, or `en`. Four requests run at a time. A run makes at most 10,000 description requests
    (`JUSTUP_INGEST_MAX_BODY_REQUESTS`) and stops once it has stored 64 MiB of description text
    (`JUSTUP_INGEST_BODY_BUDGET_BYTES`); the rest are fetched by later runs. Fetching also stops after 20
    consecutive failed descriptions and at the run cutoff (see [Deadline](#deadline)). An unavailable description

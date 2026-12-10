@@ -1,16 +1,13 @@
 // Account-owned company follows and interface preferences, plus search option
 // storage. Read when changing owner isolation, option revisions or language sets.
 import { problem } from './store.mjs';
+import { MAX_POSTING_LANGUAGES, canonicalLanguage, postingLanguageTag } from './language-tags.mjs';
 
 export const SUPPORTED_INTERFACE_LOCALES = Object.freeze(['en','de','fr','it','es']);
 export const DEFAULT_SEARCH_OPTIONS = Object.freeze({followedOnly:false,postingLanguages:Object.freeze([])});
 const exact = (body,keys) => { if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!keys.includes(k))||keys.some(k=>!Object.hasOwn(body,k)))throw problem('invalid_input'); };
 const revision = v => {if(!Number.isSafeInteger(v)||v<0)throw problem('invalid_input');return v;};
 const transaction = (db,work) => {db.exec('SAVEPOINT reading_write');try{const r=work();db.exec('RELEASE reading_write');return r;}catch(error){db.exec('ROLLBACK TO reading_write; RELEASE reading_write');throw error;}};
-export function canonicalLanguage(value) {
-  if(typeof value!=='string'||value.length>200)return null;
-  try{return Intl.getCanonicalLocales(value)[0]??null;}catch{return null;}
-}
 export function resolveInterfaceLocale(browserLanguages=[],override=null,supported=SUPPORTED_INTERFACE_LOCALES) {
   if(override&&supported.includes(override))return override;
   for(const tag of browserLanguages){const locale=canonicalLanguage(tag)?.split('-')[0];if(supported.includes(locale))return locale;}
@@ -80,12 +77,13 @@ export function createReadingPreferencesService({db,feed,ownerAuthority,now=Date
     if(raw.length>4000)throw problem('invalid_input');
     return raw.split(',').map(v=>{const tag=canonicalLanguage(v.trim());if(!tag)throw problem('invalid_input');return tag;});
   }
-  function validateOptions(value,availableLanguages,prior=DEFAULT_SEARCH_OPTIONS) {
+  // A selection holds up to MAX_POSTING_LANGUAGES BCP 47 tags, stored in canonical form, including languages no
+  // posting uses yet. Extensions, private use and the reserved qaa-qtz range are rejected.
+  function validateOptions(value) {
     exact(value,['followedOnly','postingLanguages']);
-    if(typeof value.followedOnly!=='boolean'||!Array.isArray(value.postingLanguages))throw problem('invalid_input');
-    const allowed=new Set([...availableLanguages,...prior.postingLanguages]);
-    for(const id of value.postingLanguages)if(!canonicalLanguage(id)||!allowed.has(id))throw problem('invalid_input');
-    return {followedOnly:value.followedOnly,postingLanguages:[...new Set(value.postingLanguages)].sort()};
+    if(typeof value.followedOnly!=='boolean'||!Array.isArray(value.postingLanguages)||value.postingLanguages.length>MAX_POSTING_LANGUAGES)throw problem('invalid_input');
+    const languages=value.postingLanguages.map(id=>{const tag=postingLanguageTag(id);if(!tag)throw problem('invalid_input');return tag;});
+    return {followedOnly:value.followedOnly,postingLanguages:[...new Set(languages)].sort()};
   }
   const saveOptions=(owner,id,value)=>db.prepare('INSERT INTO justup_search_options VALUES(?,?,?) ON CONFLICT(owner_id,search_id) DO UPDATE SET options_json=excluded.options_json').run(owner,id,JSON.stringify(value));
   function deleteAccountData(owner) {for(const table of ['justup_company_follows','justup_follow_revisions','justup_preferences','justup_search_options'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(owner);}

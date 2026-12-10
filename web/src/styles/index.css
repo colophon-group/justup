@@ -737,13 +737,43 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
   .language-trigger, .followed-only label { font-size: 10px; min-height: 36px; }
   .language-trigger { max-width: 100%; }
 }
-.language-options { max-height: min(38dvh, 330px); overflow: auto; border: 1px solid; padding: 8px; margin: 0; }
-.language-options label { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 7px; cursor: pointer; }
-.language-options input { width: 20px; height: 20px; flex-shrink: 0; }
-.language-options small { font-size: 11px; color: var(--muted); margin-inline-start: 6px; overflow-wrap: anywhere; }
-
+/* Posting languages: a column with a scrolling list capped near a third of the viewport height. */
+#posting-language-dialog { width: min(590px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 23px 25px; overflow: hidden; }
+#posting-language-dialog[open] { display: flex; flex-direction: column; }
+#posting-language-dialog > * { flex-shrink: 0; }
 #posting-language-dialog h2 { overflow-wrap: anywhere; font: 900 42px/1.05 var(--display); letter-spacing: -.4px; margin: 21px 0 12px; }
-@media (max-width: 720px) { #posting-language-dialog h2 { font-size: clamp(27px, 8vw, 37px); } }
+#posting-language-help { font-size: 11px; line-height: 1.7; margin: 0 0 18px; }
+.posting-language-note { font-size: 11px; margin: -8px 0 18px; }
+#posting-language-find { background: transparent; padding: 11px 12px; margin: 0; font-size: 13px; line-height: 1.5; }
+#posting-language-find:focus-visible { outline-offset: 2px; outline-width: 2px; }
+.posting-language-selection { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 14px 0 12px; font-size: 10px; }
+#posting-language-any { border: 1px solid var(--ink); padding: 6px 10px; font-size: 11px; }
+#posting-language-any[aria-pressed=true] { background: var(--ink); color: var(--cream); }
+#posting-language-chips { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 1; min-height: 28px; max-height: 88px; overflow: auto; padding: 3px; margin: 0 -3px 10px; overscroll-behavior: contain; }
+.posting-language-chip { display: inline-flex; align-items: center; gap: 10px; border: 1px solid var(--ink); background: var(--paper); padding: 4px 7px; font-size: 10px; line-height: 1.6; text-align: left; max-width: 100%; }
+.posting-language-chip > span:first-child { overflow-wrap: anywhere; }
+.posting-language-chip > span:last-child { font-size: 16px; line-height: 1; }
+#posting-language-list { flex: 0 1 275px; min-height: 85px; max-height: 31dvh; overflow: auto; overscroll-behavior: contain; border-block: 1px solid var(--rule); padding: 4px; }
+#posting-language-choices { border: 0; padding: 0; margin: 0; min-width: 0; }
+.posting-language-choice { display: flex; align-items: center; gap: 12px; min-height: 49px; margin: 0; padding: 8px 7px; cursor: pointer; font-size: 12px; font-weight: 500; }
+.posting-language-choice:hover, .posting-language-choice:has(:focus-visible) { background: var(--paper); }
+.posting-language-choice > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.posting-language-choice b { display: block; font-weight: 600; line-height: 1.5; }
+.posting-language-choice small { display: block; font-size: 10px; line-height: 1.6; margin-top: 2px; opacity: .7; }
+.posting-language-code { font-size: 9px; opacity: .65; flex-shrink: 0; }
+#posting-language-more { display: block; width: 100%; border: 0; border-top: 1px solid var(--rule); margin-top: 5px; padding: 13px 8px; text-align: left; font-size: 11px; font-weight: 600; }
+#posting-language-empty, .posting-language-load-state { font-size: 12px; line-height: 1.8; padding: 12px 7px; margin: 0; }
+.posting-language-actions { justify-content: flex-end; margin-top: 18px; }
+@media (max-width: 720px) {
+  #posting-language-dialog { padding: 19px 17px; }
+  #posting-language-dialog h2 { font-size: clamp(27px, 8vw, 37px); }
+  #posting-language-help { font-size: 10px; }
+  #posting-language-find { font-size: 16px; }
+  #posting-language-list { max-height: 30dvh; }
+  .posting-language-choice { font-size: 11px; gap: 10px; }
+  .posting-language-choice small { font-size: 9px; }
+}
+@media (max-height: 600px) { #posting-language-dialog { overflow: auto; } #posting-language-list { flex-basis: 145px; max-height: 28dvh; } #posting-language-chips { max-height: 52px; } }
 
 /* Follow keeps one footprint for both labels, so a change never moves the row. */
 .follow-company { position: relative; z-index: 2; display: inline-flex; align-items: center; justify-content: center; gap: 5px; width: 104px; min-height: 32px; padding: 6px 10px; border-width: 1px; font-size: 11px; font-weight: 600; white-space: nowrap; }
