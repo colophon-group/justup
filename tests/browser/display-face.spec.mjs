@@ -55,8 +55,8 @@ for (const locale of ['en', 'de', 'fr', 'it', 'es']) for (const width of [375, 3
   });
 }
 
-// Local faces rescaled to Anton in index.css; Chromium reports them by family name.
-const adjustedFallbacks = new Set(['Impact', 'Arial Black', 'Helvetica Neue', 'Arial', 'Liberation Sans', 'Roboto']);
+// The local faces index.css rescales to Anton, in stack order.
+const rescaled = ['Anton Impact', 'Anton Arial Black', 'Anton Helvetica Neue Condensed Black', 'Anton Helvetica Neue Condensed Bold', 'Anton Arial Bold', 'Anton Roboto'];
 // The page's own stack first, then each phone face on its own; a machine without the face paints the generic sans.
 const stacks = [null, 'Anton Helvetica Neue Condensed Black', 'Anton Helvetica Neue Condensed Bold', 'Anton Arial Bold', 'Anton Roboto'];
 for (const face of stacks) for (const locale of ['en', 'de', 'fr', 'it', 'es']) test(`${locale} hero keeps its lines when Anton replaces ${face ?? 'the first local fallback'} at 390px`, async ({ browser }) => {
@@ -71,6 +71,15 @@ for (const face of stacks) for (const locale of ['en', 'de', 'fr', 'it', 'es']) 
   if (face) await page.addStyleTag({ content: `:root { --display: Anton, "${face}", sans-serif; }` });
   const hero = page.locator('#search-intro-title');
   await expect(hero).toBeVisible();
+  // A rescaled face loads only if its local font exists on this machine.
+  const present = await page.evaluate(async families => {
+    const found = [];
+    for (const font of document.fonts) {
+      const family = font.family.replace(/"/g, '');
+      if (families.includes(family)) await font.load().then(() => found.push(family), () => {});
+    }
+    return found;
+  }, face ? [face] : rescaled);
   const fallback = await renderedFamilies(page, '#search-intro-title');
   expect(fallback).not.toContain('Anton');
   const before = await hero.evaluate(node => node.getBoundingClientRect().height);
@@ -78,12 +87,11 @@ for (const face of stacks) for (const locale of ['en', 'de', 'fr', 'it', 'es']) 
   await page.evaluate(() => document.fonts.load('900 64px Anton'));
   await expect.poll(() => renderedFamilies(page, '#search-intro-title')).toEqual(['Anton']);
   const after = await hero.evaluate(node => node.getBoundingClientRect().height);
-  const adjusted = fallback.every(family => adjustedFallbacks.has(family.replace(' (system)', '')));
-  // A machine without any of the local faces paints the generic sans, which is not rescaled.
-  const note = `${locale} ${face ?? 'page stack'}: pre-font face ${fallback.join(', ')}: ${before}px, then Anton ${after}px`;
+  // Without any of the local fonts the generic sans paints, which is not rescaled, so there is nothing to compare.
+  const note = `${locale} ${face ?? 'page stack'}: ${present[0] ?? 'no rescaled face'}, drawn as ${fallback.join(', ')}: ${before}px, then Anton ${after}px`;
   test.info().annotations.push({ type: 'pre-font face', description: note });
   console.log(note);
-  if (adjusted) expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
+  if (present.length) expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
   await context.close();
 });
 
