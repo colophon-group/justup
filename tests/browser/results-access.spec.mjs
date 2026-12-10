@@ -42,7 +42,11 @@ test('at 1280x720 a visitor gets the first page without scrolling, and focus sta
   expect(await page.evaluate(() => scrollY)).toBe(0);
   await expect(page.locator('#hidden-matches-status')).toHaveText('Checking recent hidden matches…');
   const start = page.getByRole('button', { name: 'Start your free week ↗', exact: true });
-  await start.focus(); await start.evaluate(button => { window.heldPrompt = button; });
+  await expect(page.locator('#access-notice')).not.toHaveClass(/access-gate/);
+  await expect(page.locator('.access-ghost')).toHaveCount(0);
+  await start.focus();
+  expect(await page.locator('#access-notice').evaluate(notice => notice.classList.contains('access-gate'))).toBe(false);
+  await start.evaluate(button => { window.heldPrompt = button; });
   await expect(page.locator('#hidden-matches-title')).toHaveText('2 recent matches hidden', { timeout: 10_000 });
   await expect(page.locator('#access-notice')).toHaveClass(/access-gate/);
   await expect(start).toBeFocused();

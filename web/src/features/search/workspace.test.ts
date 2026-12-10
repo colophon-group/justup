@@ -127,6 +127,7 @@ test("result rows show salaries in thousands without rounding and drop the yearl
   assert.equal(salaryText({ min: 40.5, max: 40.5, currency: "EUR", period: "hour" }, "en", { compact: true }), "EUR 40.5 / hour");
   assert.equal(salaryText({ min: 17.25, max: 999.99, currency: "EUR", period: "hour" }, "en", { compact: true }), "EUR 17.25–999.99 / hour");
   assert.equal(salaryText({ min: 1250, max: null, currency: "CHF", period: "month" }, "en", { compact: true }), "From CHF 1.25k / month");
+  assert.equal(salaryText({ min: 1234.56, max: null, currency: "CHF", period: "month" }, "en", { compact: true }), "From CHF 1,234.56 / month");
   assert.equal(salaryText({ min: 92550, max: null, currency: "EUR", period: "year" }, "de", { compact: true }), "Ab EUR 92,55k");
 });
 test("row age reads now under a minute, then minutes, hours and days", () => {
