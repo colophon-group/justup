@@ -17,7 +17,7 @@ permission to modify and redistribute it. The 67,125-byte TypeScript source is
 bundled locally; rendering makes no geography requests and uses no map package.
 
 These are coarse global coastlines, including both hemispheres and Antarctica.
-Uniform ink lines on cream show neutral geography.
+They outline the land in public HTML and until the country boundaries load.
 
 `country-boundaries.ts` holds 18,269 simplified vertices across 245 country
 codes, derived from [Natural Earth 1:50m map units](https://github.com/nvkelso/natural-earth-vector/blob/693f11422f4e08d2da4566b854dda53eb7c39fb3/geojson/ne_50m_admin_0_map_units.geojson)
@@ -26,10 +26,13 @@ at the same revision. The source SHA-256 is
 Features use `ISO_A2` where supplied. Uncoded units use the `ADM0_A3` to ISO
 crosswalk from GeoNames, with Natural Earth's `PSX` mapped to `PS`. Rings use
 Douglas–Peucker simplification at 0.24° and coordinates rounded to 0.01°.
-These boundaries are cartographic context. The browser loads this same-origin
-compiled asset when the report contains observed countries. The textual list
-keeps every evidenced code, including BV, GI, TV and UM, for which this asset
-supplies no shape.
+These boundaries are cartographic context: once loaded they fill all land in
+cream and the hiring countries in ink, and the coastlines are no longer drawn.
+The browser loads this same-origin compiled asset on every company report. The
+opening view is centred from these shapes (the mean of each hiring country's
+largest ring), so codes without a shape do not move it. The textual list keeps
+every evidenced code, including BV, GI, TV and UM, for which this asset supplies
+no shape.
 
 The [report contract](../../../../docs/company-hiring-reports.md#read-current-structured-samples)
 supplies country codes independently of map geometry. The server's ID-to-code

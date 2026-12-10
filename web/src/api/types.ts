@@ -178,7 +178,7 @@ export interface CompanyListingActivity {
    * Covers the last min(371, days from coveredFrom to through) days. */
   daily: (number | null)[];
 }
-/** Annual base pay ranges per role, one block per currency, never converted. */
+/** Annual pay ranges per role, one block per currency, never converted. */
 export type CompanyRoleSalaries = { state: "unavailable" } | {
   state: "available";
   period: "year";
@@ -198,7 +198,6 @@ export type CompanySkills = { state: "unavailable" } | {
 export interface CompanyReport {
   companyId: string;
   asOf: string;
-  monitoringSince?: string | null;
   // Current-sample fields are projected atomically; source-only reports can omit them.
   provenance?: {
     source: "jobseek_public";

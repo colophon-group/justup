@@ -230,61 +230,250 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 #request-content > p { font-size: 13px; line-height: 1.7; }
 #clarification-form .button { margin-top: 18px; }
 .small-print { font-size: var(--text-meta); line-height: 1.65; opacity: .85; }
-.detail-description { max-width: 760px; font-size: 15px; line-height: 1.75; }
-.report-subtitle { margin: 22px 0; display: flex; align-items: center; }
-.report-subtitle .mark { width: 24px; height: 24px; }
-.report-facts { font-size: 12px; line-height: 1.7; margin-block: 30px; }
-.company-footprint { display: grid; grid-template-columns: 1fr minmax(0, 390px); align-items: center; gap: 20px 36px; }
-.footprint-copy h2 { margin: 0 0 24px; font: 900 clamp(34px, 5vw, 56px)/1.05 var(--display); }
-.footprint-copy p { font-size: 12px; line-height: 1.7; }
-.globe-country-list { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 0; list-style: none; font-size: 12px; line-height: 1.7; }
-.footprint-copy .globe-hint { margin-top: 24px; font-size: 10px; }
-.globe-reset { margin-top: 8px; }
-.company-globe { width: 100%; aspect-ratio: 1; border-radius: 50%; cursor: grab; touch-action: pan-y pinch-zoom; user-select: none; outline: none; }
+/* The company report, set like the market pages of the edition: coral paper, cream stock and a strip of ink. */
+.report-masthead { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 30px; padding: 6px 0 29px; border-bottom: 3px solid var(--ink); }
+.report-identity > .eyebrow { font-size: 10px; letter-spacing: 1.2px; }
+.report-identity h1 { margin: 13px 0 14px; font: 900 clamp(58px, 7.1vw, 90px)/.92 var(--display); letter-spacing: -1.2px; text-transform: uppercase; overflow-wrap: anywhere; }
+.company-subtitle { display: flex; align-items: center; gap: 10px; font-size: 12px; line-height: 1.5; }
+.company-subtitle .mark { width: 18px; height: 18px; font-size: 18px; }
+.report-description { max-width: 620px; font-size: 12px; line-height: 1.7; margin: 17px 0 0; }
+.report-facts { font-size: 10px; line-height: 1.6; margin-top: 14px; }
+.report-facts p { margin: 0; }
+.report-identity-aside { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 20px; padding-top: 1px; }
+.report-edition { font-size: 10px; text-transform: uppercase; letter-spacing: .6px; }
+.report-header-actions { display: flex; gap: 10px; align-items: stretch; margin-top: 21px; }
+.report-header-actions .follow-company { width: auto; min-width: 100px; min-height: 44px; padding: 6px 18px; justify-content: center; }
+.report-header-actions .button { gap: 17px; }
+.report-since { font-size: 10px; line-height: 1.6; }
+#company-page .follow-notice { margin-top: 16px; }
+.report-market { display: grid; grid-template-columns: 245px minmax(0, 1fr); margin: 28px -22px 0; background: var(--cream); }
+.report-quote { display: flex; flex-direction: column; justify-content: space-between; gap: 29px; padding: 27px 24px 22px; background: var(--ink); color: var(--cream); }
+.report-quote-main > .eyebrow { display: block; max-width: 160px; font-size: 10px; line-height: 1.8; letter-spacing: .7px; }
+.report-quote-line { display: flex; flex-direction: column; align-items: flex-start; gap: 17px; margin-top: 26px; }
+.report-quote-line > strong { font: 900 124px/.9 var(--display); letter-spacing: -2px; color: var(--paper); }
+.report-none { font-family: var(--mono); font-weight: 400; letter-spacing: 0; }
+.report-delta { display: flex; flex-direction: column; gap: 9px; }
+.report-change { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; padding: 4px 8px; background: var(--paper); color: var(--ink); font-size: 17px; font-weight: 700; line-height: 1.4; }
+.report-change.is-down { background: transparent; color: var(--cream); border: 1px solid var(--cream); padding: 3px 7px; }
+.report-comparison { font-size: 10px; line-height: 1.5; opacity: .8; }
+.report-quote-main > p { margin: 23px 0 0; font-size: 10px; }
+.report-ranges { display: flex; gap: 5px; }
+.report-ranges button, .report-currencies button { min-height: 34px; min-width: 43px; border: 1px solid transparent; padding: 7px 10px; font-size: 11px; line-height: 1.4; font-weight: 600; }
+.report-ranges button { color: var(--cream); }
+.report-ranges button[aria-pressed="true"] { background: var(--cream); color: var(--ink); }
+.report-ranges button:hover { text-decoration: none; border-color: var(--cream); }
+.report-ranges button:focus-visible { outline-color: var(--cream); outline-offset: 2px; }
+.report-chart-paper { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 26px 24px 18px; }
+.report-chart-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.report-chart-heading h2 { margin: 0; font: 900 30px/1.1 var(--display); letter-spacing: -.2px; }
+.report-chart-readout { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 5px 9px; max-width: 200px; font-size: 10px; font-variant-numeric: tabular-nums; }
+.report-chart-readout strong { min-width: 28px; font-size: 15px; text-align: right; }
+.report-chart { min-width: 0; min-height: 100px; margin-top: 23px; }
+.report-chart > svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y pinch-zoom; }
+.report-chart > svg:focus:not(:focus-visible) { outline: none; }
+.report-chart > svg:focus-visible { outline: 2px solid var(--ink); outline-offset: 5px; }
+.report-fill-top { stop-color: var(--paper); stop-opacity: .7; }
+.report-fill-bottom { stop-color: var(--paper); stop-opacity: .02; }
+.report-chart-grid { stroke: var(--ink); stroke-opacity: .15; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.report-axis { fill: var(--ink); font: 10px var(--mono); opacity: .75; }
+.report-line { fill: none; stroke: var(--ink); stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.report-latest { fill: var(--paper); stroke: var(--ink); stroke-width: 2; }
+.report-volume-bar { fill: var(--paper); }
+.report-crosshair { pointer-events: none; }
+.report-crosshair line { stroke: var(--ink); stroke-opacity: .5; stroke-width: 1; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
+.report-crosshair circle { fill: var(--paper); stroke: var(--ink); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.report-gap-label { font: 11px var(--mono); fill: var(--muted); }
+.report-chart-caption { display: flex; justify-content: space-between; gap: 15px; margin-top: 6px; font-size: 10px; line-height: 1.6; opacity: .8; }
+.report-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 31px; padding: 23px 0 24px; border-block: 1px solid var(--ink); }
+.report-metric { display: flex; flex-direction: column; gap: 9px; padding-left: 26px; border-left: 1px solid var(--rule); }
+.report-metric:first-child { padding-left: 0; border-left: 0; }
+.report-metric > .eyebrow { font-size: 9px; letter-spacing: .6px; }
+.report-metric strong { font: 900 46px/.95 var(--display); letter-spacing: -.6px; font-variant-numeric: tabular-nums; }
+.report-metric strong small { margin-left: 2px; font-size: 25px; line-height: 1.4; vertical-align: top; }
+.report-metric > span:last-child { font-size: 10px; line-height: 1.7; }
+.report-analysis-grid, .report-bottom-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin-top: 39px; }
+.report-section { min-width: 0; }
+.report-section-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 11px; }
+.report-section-heading .eyebrow, .report-notebook > .eyebrow { font-size: 9px; }
+.report-period { font-size: 10px; white-space: nowrap; }
+.report-section h2 { margin: 0 0 23px; font: 900 35px/1.05 var(--display); letter-spacing: -.3px; }
+.report-roles, .report-footprint { padding-right: 22px; }
+.report-notebook { padding-left: 34px; border-left: 1px solid var(--rule); }
+.report-role-list, .report-pay-rows, .report-country-list ul, .report-levels ul, .report-workplace-key, .report-skills, .career-links { margin: 0; padding: 0; list-style: none; }
+.report-role-list { display: grid; gap: 16px; }
+.report-role-row { display: grid; grid-template-columns: 19px minmax(0, 1fr) auto; align-items: start; gap: 10px; font-size: 12px; line-height: 1.5; }
+.report-rank { padding-top: 2px; font-size: 9px; opacity: .6; }
+.report-role-row > div { display: grid; gap: 7px; min-width: 0; overflow-wrap: anywhere; }
+.report-role-row i { display: block; min-width: 2px; height: 5px; background: var(--ink); }
+.report-role-row > b { font-size: 11px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.report-coverage { margin: 14px 0 0; font-size: 10px; line-height: 1.6; color: var(--muted); }
+.report-levels { margin-top: 28px; }
+.report-levels > .eyebrow { font-size: 9px; }
+.report-levels ul { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 9px; font-size: 10px; line-height: 1.6; }
+.report-levels b { font-weight: 500; opacity: .75; }
+.report-pay { margin: -25px -22px 0 12px; padding: 25px 25px 23px; background: var(--cream); }
+.report-currencies { display: flex; flex-wrap: wrap; gap: 4px; margin: -3px 0 17px; }
+.report-currencies button { min-width: 39px; min-height: 30px; padding: 5px 8px; font-size: 10px; }
+.report-currencies button[aria-pressed="true"] { background: var(--ink); color: var(--cream); }
+.report-currencies button:hover { text-decoration: none; border-color: var(--ink); }
+.report-pay-sample { display: flex; align-items: baseline; gap: 9px; margin: 0 0 22px; font-size: 10px; }
+.report-pay-sample strong { font-size: 16px; }
+.report-pay-rows { display: grid; gap: 18px; }
+.report-pay-row > div:first-child { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 11px; line-height: 1.5; }
+.report-pay-row span { min-width: 0; overflow-wrap: anywhere; }
+.report-pay-row b { font-size: 11px; font-weight: 600; white-space: nowrap; }
+.report-pay-track { position: relative; height: 10px; margin-top: 8px; background: linear-gradient(var(--rule), var(--rule)) left 4px / 100% 1px no-repeat; }
+.report-pay-track > i { position: absolute; top: 1px; min-width: 3px; height: 7px; background: var(--paper); }
+.report-pay-track > i::before, .report-pay-track > i::after { content: ""; position: absolute; top: -2px; width: 1px; height: 11px; background: var(--ink); }
+.report-pay-track > i::before { left: 0; }
+.report-pay-track > i::after { right: 0; }
+.report-salary-note { margin: 22px 0 0; font-size: 10px; line-height: 1.6; opacity: .8; }
+.report-empty { min-height: 95px; margin: 0; font-size: 12px; line-height: 1.8; }
+.report-bottom-grid { margin-top: 35px; padding-top: 27px; border-top: 1px solid var(--ink); }
+.report-footprint h2 { margin-bottom: 9px; }
+.report-footprint-body { display: grid; grid-template-columns: 280px minmax(0, 1fr); align-items: center; gap: 20px; }
+.company-globe { width: 280px; max-width: 100%; aspect-ratio: 1; border-radius: 50%; cursor: grab; touch-action: pan-y pinch-zoom; user-select: none; outline: none; }
 .company-globe:active { cursor: grabbing; }
-.company-globe:focus-visible { outline: 3px solid var(--ink); outline-offset: 1px; }
-.company-globe svg { display: block; width: 100%; height: 100%; overflow: hidden; pointer-events: none; }
-.globe-ocean { fill: var(--cream); stroke: var(--ink); stroke-width: .8; }
-.globe-grid, .globe-land { fill: none; stroke: var(--ink); }
-.globe-grid { stroke-width: .35; opacity: .18; }
-.globe-country { fill: var(--paper); stroke: var(--ink); stroke-width: .3; }
-.globe-land { stroke-width: .65; stroke-linejoin: round; stroke-linecap: round; }
-@media (max-width: 620px) {
-  .company-footprint { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .company-globe { max-width: 350px; justify-self: center; }
-  .footprint-copy h2 { margin-bottom: 16px; }
+.company-globe:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.company-globe svg { display: block; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.globe-ocean { fill: var(--paper); }
+.globe-dot { fill: var(--ink); opacity: .18; }
+.globe-grid { fill: none; stroke: var(--ink); stroke-width: .38; opacity: .13; }
+.globe-land { fill: none; stroke: var(--ink); stroke-width: .5; stroke-linejoin: round; opacity: .55; }
+.globe-other-land { fill: var(--cream); fill-opacity: .7; stroke: var(--paper); stroke-width: .38; }
+.globe-country { fill: var(--ink); stroke: var(--paper); stroke-width: .38; }
+.globe-shade-clear { stop-color: var(--ink); stop-opacity: 0; }
+.globe-shade-edge { stop-color: var(--ink); stop-opacity: .18; }
+.globe-rim { fill: none; stroke: var(--ink); stroke-width: .55; opacity: .55; }
+.report-country-list { font-size: 10px; line-height: 1.5; }
+.report-country-list ul { display: grid; gap: 15px; }
+.report-country-list li:not(.sr-only) { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.report-country-list b { font-weight: 600; }
+.report-country-list p { margin: 15px 0 0; }
+.report-country-list .globe-hint { opacity: .75; }
+.globe-reset { margin-top: 8px; font-size: 10px; }
+.report-notebook h2 { margin: 12px 0 25px; }
+.report-notebook-row { margin-bottom: 24px; }
+.report-notebook-row > span { display: block; margin-bottom: 13px; font-size: 12px; font-weight: 600; }
+.report-notebook-row > p { margin: 0; font-size: 11px; }
+.report-workplace-bar { display: flex; gap: 3px; height: 12px; overflow: hidden; }
+.report-workplace-bar i { flex-basis: 0; min-width: 0; }
+.report-workplace-key { display: flex; flex-wrap: wrap; gap: 15px; margin-top: 12px; font-size: 9px; line-height: 1.6; }
+.report-workplace-key li { display: flex; align-items: center; gap: 5px; }
+.report-workplace-key i { display: block; width: 7px; height: 7px; }
+.report-workplace-key b { margin-left: 2px; font-weight: 500; }
+.report-notebook [data-workplace="remote"] { background: var(--ink); }
+.report-notebook [data-workplace="hybrid"] { background: var(--cream); }
+.report-notebook [data-workplace="onsite"] { background: repeating-linear-gradient(135deg, transparent 0 2px, var(--ink) 2px 3px); }
+.report-skills { display: flex; flex-wrap: wrap; gap: 9px 19px; font-size: 11px; line-height: 1.6; }
+.report-skills li { padding: 3px 7px; background: var(--cream); }
+.report-skills b { margin-left: 4px; font-size: 9px; font-weight: 500; opacity: .6; }
+.report-source-scope { margin: 26px 0 0; font-size: 10px; line-height: 1.6; opacity: .7; }
+#company-page #positions { margin-top: 35px; padding-top: 27px; border-top: 1px solid var(--ink); }
+#positions > h2 { margin: 0 0 18px; font: 900 35px/1.05 var(--display); letter-spacing: -.3px; }
+#positions li, #positions p { font-size: 12px; line-height: 1.7; }
+.report-record { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 34px; margin-top: 24px; padding: 27px 0 40px; border-top: 3px solid var(--ink); }
+.report-record .eyebrow { font-size: 9px; }
+.report-record h2 { margin: 11px 0 12px; font: 900 32px/1.05 var(--display); }
+.report-record p { max-width: 370px; margin: 0; font-size: 11px; line-height: 1.7; }
+.report-record-sources { display: flex; flex-direction: column; align-items: flex-start; gap: 13px; }
+.tracked-sources { display: grid; gap: 13px; }
+.career-links { display: grid; gap: 8px; }
+.career-links a { font-size: 11px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.report-record p.report-coverage-warning { padding: 10px 13px; background: var(--cream); }
+.report-request { display: block; margin-top: 9px; font-size: 11px; line-height: 1.7; }
+.report-request b { font-weight: 600; }
+.report-request:hover { text-decoration: none; }
+.report-request:hover b { text-decoration: underline; text-underline-offset: 4px; }
+.report-pending { display: grid; grid-template-columns: 140px minmax(0, 500px); align-items: center; gap: 35px; min-height: 330px; padding: 50px 0; }
+.report-pending-mark { font: 900 140px/1 var(--display); color: var(--cream); }
+.report-pending h2 { margin: 14px 0 17px; font: 900 55px/1 var(--display); }
+.report-pending p { margin: 0; font-size: 13px; line-height: 1.8; }
+@media (min-width: 721px) and (max-width: 1000px) {
+  .report-market { grid-template-columns: 210px minmax(0, 1fr); }
+  .report-quote { padding: 24px 20px; }
+  .report-quote-line > strong { font-size: 111px; }
+  .report-chart-paper { padding: 23px 19px 18px; }
+  .report-chart-heading { flex-wrap: wrap; gap: 12px; }
+  .report-chart-readout { justify-content: flex-start; max-width: none; }
+  .report-header-actions { flex-direction: column; align-items: flex-end; }
+  .report-header-actions .follow-company { min-height: 34px; }
+  .report-metric { padding-left: 17px; }
+  .report-pay { padding: 25px 20px 23px; margin-left: 9px; }
+  .report-notebook { padding-left: 24px; }
+  .report-roles, .report-footprint { padding-right: 24px; }
+  .report-footprint-body { grid-template-columns: minmax(0, 1fr); justify-items: center; }
 }
-#company-page section { margin-block: 30px; }
-#company-page section > h2 { font: 900 34px/1.05 var(--display); }
-.company-samples { margin-block: 32px; }
-.sample-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; margin-bottom: 18px; font-size: 12px; line-height: 1.6; }
-.sample-heading p { flex-basis: 100%; margin: 0; font-size: 11px; }
-.sample-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 18px; align-items: start; }
-#company-page .report-sample { min-width: 0; margin: 0; padding: 24px; border: 1px solid var(--ink); background: var(--cream); }
-#company-page .report-sample > h2 { margin: 0 0 16px; }
-.sample-coverage, .sample-excluded { margin: 0 0 16px; color: var(--muted); font-size: 11px; line-height: 1.7; }
-.sample-excluded { margin-top: -8px; }
-.sample-roles, .sample-salaries { list-style: none; margin: 0; padding: 0; }
-.sample-roles li + li { margin-top: 20px; }
-.sample-role-label { display: flex; justify-content: space-between; gap: 18px; font-size: 12px; line-height: 1.6; }
-.sample-role-label span { min-width: 0; overflow-wrap: anywhere; }
-.sample-role-label b { font-variant-numeric: tabular-nums; }
-.sample-role-track { display: block; height: 5px; margin-top: 8px; background: rgb(17 16 14 / .1); }
-.sample-role-track > span { display: block; height: 100%; background: var(--ink); }
-.sample-salaries li { padding-block: 15px; border-bottom: 1px solid var(--rule); }
-.sample-salaries li:first-child { padding-top: 0; }
-.sample-salaries li:last-child { border-bottom: 0; }
-.sample-salaries strong { display: block; font-size: clamp(15px, 2vw, 20px); line-height: 1.55; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.sample-salaries li > span { display: block; margin-top: 4px; font-size: 10px; line-height: 1.7; }
-.sample-method { margin: 10px 0 0; color: var(--muted); font-size: 10px; line-height: 1.8; }
-.hiring-history { display: flex; align-items: end; gap: 12px; height: 230px; padding: 20px 0 0; list-style: none; }
-.hiring-history li { display: flex; flex-direction: column; justify-content: end; align-items: center; flex: 1; height: 100%; gap: 8px; font-size: 12px; }
-.history-bar { display: block; min-height: 2px; width: 100%; background: var(--ink); }
-.hiring-history small { font-size: 9px; text-align: center; }
-.tracked-sources { margin-top: 35px; padding-top: 25px; border-top: 2px solid; }
-.tracked-sources p, .tracked-sources li { font-size: 12px; line-height: 1.7; }
-.tracked-sources li { margin: 12px 0; }
-.tracked-sources a { text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .report-masthead { grid-template-columns: minmax(0, 1fr); gap: 19px; padding: 3px 0 22px; }
+  .report-identity h1 { margin: 12px 0; font-size: clamp(52px, 12vw, 74px); }
+  .company-subtitle { font-size: 11px; }
+  .report-description { max-width: 420px; margin-top: 13px; font-size: 11px; }
+  .report-identity-aside { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; justify-content: initial; gap: 14px 10px; }
+  .report-edition { display: none; }
+  .report-header-actions { grid-column: 1 / -1; justify-content: flex-start; gap: 8px; margin: 0; }
+  .report-header-actions .button { min-height: 39px; padding: 10px 13px; font-size: 11px; }
+  .report-header-actions .follow-company { min-height: 39px; }
+  .report-since { grid-column: 1 / -1; font-size: 9px; }
+  .report-market { display: block; margin: 25px -13px 0; }
+  .report-quote { flex-direction: row; align-items: flex-end; gap: 14px; padding: 20px 18px; }
+  .report-quote-main > .eyebrow { max-width: none; font-size: 8px; }
+  .report-quote-line { flex-direction: row; align-items: center; gap: 15px; margin-top: 12px; }
+  .report-quote-line > strong { font-size: 89px; }
+  .report-change, .report-change.is-down { font-size: 14px; }
+  .report-delta { gap: 6px; }
+  .report-comparison { max-width: 90px; font-size: 8px; }
+  .report-quote-main > p { margin-top: 11px; font-size: 9px; }
+  .report-ranges { flex-direction: column; gap: 1px; }
+  .report-ranges button { min-width: 34px; min-height: 27px; padding: 4px 5px; font-size: 9px; }
+  .report-chart-paper { padding: 21px 13px 14px; }
+  .report-chart-heading { gap: 10px; }
+  .report-chart-heading h2 { max-width: 165px; font-size: 27px; }
+  .report-chart-readout { max-width: 165px; gap: 4px; font-size: 8px; }
+  .report-chart-readout strong { min-width: 18px; font-size: 12px; }
+  .report-chart { margin: 17px -1px 0; overflow: hidden; }
+  .report-chart > svg { width: calc(100% + 2px); }
+  .report-chart .report-axis { font-size: 15px; }
+  .report-chart .report-gap-label { font-size: 14px; }
+  .report-chart-caption { gap: 12px; margin-top: 2px; font-size: 8px; }
+  .report-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 24px; margin-top: 24px; padding: 22px 0; }
+  .report-metric { gap: 7px; padding-left: 19px; }
+  .report-metric:nth-child(3) { padding-left: 0; border-left: 0; }
+  .report-metric > .eyebrow { font-size: 8px; }
+  .report-metric strong { font-size: 40px; }
+  .report-metric > span:last-child { font-size: 9px; }
+  .report-analysis-grid, .report-bottom-grid { grid-template-columns: minmax(0, 1fr); gap: 29px; margin-top: 28px; }
+  .report-roles, .report-footprint { padding-right: 0; }
+  .report-pay { margin: 0 -13px; padding: 24px 13px 22px; }
+  .report-notebook { padding: 25px 0 0; border-left: 0; border-top: 1px solid var(--ink); }
+  .report-section h2 { margin-bottom: 23px; font-size: 32px; }
+  .report-section-heading { gap: 10px; }
+  .report-section-heading .eyebrow { font-size: 8px; }
+  .report-period { font-size: 9px; }
+  .report-role-list { gap: 15px; }
+  .report-role-row { font-size: 11px; }
+  .report-currencies { margin-top: -4px; }
+  .report-pay-row > div:first-child, .report-pay-row b { font-size: 10px; }
+  .report-footprint-body { grid-template-columns: 230px minmax(90px, 1fr); gap: 12px; }
+  .company-globe { width: 230px; }
+  .report-country-list { font-size: 9px; }
+  .report-notebook-row > span { font-size: 11px; }
+  .report-record { grid-template-columns: minmax(0, 1fr); gap: 23px; margin-top: 26px; padding-top: 23px; }
+  .report-record h2 { font-size: 31px; }
+  .report-record p, .career-links a, .report-request { font-size: 10px; }
+  .report-pending { grid-template-columns: 50px minmax(0, 1fr); gap: 15px; min-height: 320px; padding: 35px 0; }
+  .report-pending-mark { font-size: 70px; }
+  .report-pending h2 { font-size: 44px; }
+  .report-pending p { font-size: 11px; }
+}
+@media (max-width: 370px) {
+  .report-quote { gap: 7px; }
+  .report-quote-line > strong { font-size: 77px; }
+  .report-ranges button { min-width: 29px; padding: 6px 4px; }
+  .report-chart-heading h2 { font-size: 25px; }
+  .report-comparison { max-width: 84px; }
+  .report-footprint-body { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 9px; }
+}
 .policy-footer { padding: 32px 0 24px; display: flex; justify-content: flex-end; font-size: 10px; line-height: 1.7; }
 .policy-footer nav { display: flex; gap: 18px; }
 .policy-footer a, .small-print a { text-decoration: underline; text-underline-offset: 3px; }
@@ -467,7 +656,6 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
   .policy-footer { justify-content: flex-start; }
   .dialog-actions { justify-content: flex-start; }
   .back-to-top { width: 44px; height: 44px; right: max(18px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom)); }
-  .hiring-history { gap: 5px; }
 }
 @media (max-width: 370px) { .topbar nav { gap: 12px; } .account, .header-sign-in { padding: 7px; } .search-intro h1 { font-size: 39px; } .is-first-search .search-intro h1 { font-size: 56px; } .is-first-search .search-intro p { font-size: 14px; } .landing-overview-lead h2 { font-size: 29px; } .company-row { grid-template-columns: minmax(0, 1fr) 110px 28px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }

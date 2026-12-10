@@ -94,10 +94,9 @@ test('sample reports retain source occupation labels and stay readable in five l
     };
     const httpMetadata = await page.evaluate(readHead, source);
     await expect.poll(() => page.evaluate(readHead)).toEqual(httpMetadata);
-    await expect(page.locator('.sample-roles li').first()).toContainText('Software developers');
-    await expect(page.locator('.sample-roles li').last()).toContainText('Archivists & curators');
-    await expect(page.locator('.sample-salaries li')).toHaveCount(3);
-    await expect(page.locator('[data-currency="USD"][data-period="month"]')).toContainText('USD');
+    await expect(page.locator('.report-role-row').first()).toContainText('Software developers');
+    await expect(page.locator('.report-role-row').last()).toContainText('Archivists & curators');
+    await expect(page.locator('.report-metric').nth(1)).toContainText('5 / 6');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
   expect(errors).toEqual([]);

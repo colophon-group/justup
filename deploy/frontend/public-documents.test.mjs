@@ -152,14 +152,15 @@ test('public reports share bounded role and salary samples and omit unsupported 
     assert.equal(reportReads, 1); assert.match(html, /Public &amp; Co/);
     assert.doesNotMatch(html, /LEGACY_ROLE|LEGACY_PAY|Historical hiring data is not available/);
     if (state === 'fresh' || state === 'unknown-bounds') {
-      assert.match(html, /Sample size: 6/); assert.match(html, /3 labelled · 3 unlabelled/);
+      assert.match(html, /Where the demand is\./); assert.match(html, /3 labelled · 3 unlabelled/);
       assert.match(html, /Software developers/); assert.match(html, /Archivists &amp; curators/);
-      if (state === 'fresh') assert.match(html, /USD 90,000–150,000 \/ year/);
-      else { assert.match(html, /Range unavailable/); assert.match(html, /Group sample: 2/); assert.doesNotMatch(html, /USD 90,000/); }
-      assert.match(html, /From USD 7,000 \/ month/);
-      assert.match(html, /Up to EUR 45 \/ hour/); assert.match(html, /Incomplete values excluded: 1/);
+      assert.match(html, /5 \/ 6 listings report pay/);
       assert.match(html, /companyReport/); assert.doesNotMatch(html, /companySourceReport/);
-    } else assert.doesNotMatch(html, /class="company-samples"|Software developers|USD 90,000/);
+    } else assert.doesNotMatch(html, /Software developers|listings report pay/);
+    // Pay per role comes only from the report's annual ranges per role, which these reports do not carry.
+    assert.doesNotMatch(html, /The pay on paper\.|USD 90,000|USD 90k/);
+    if (state === 'empty') assert.match(html, /No recent sample/);
+    if (state === 'source-only') assert.doesNotMatch(html, /Where the demand is\.|No recent sample/);
   }
 });
 

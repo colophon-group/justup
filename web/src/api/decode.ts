@@ -231,23 +231,13 @@ export function decodeCompanyReport(value: unknown, expectedCompanyId: string): 
   const state = linked === 0 ? "unavailable" : linked === items.length ? "available" : "partial";
   if (checks.state !== state) fail("source check state");
   const samples = decodeCompanySamples(o, asOf);
-  return { companyId, asOf, sourceChecks: { state, items }, ...samples, ...decodeMonitoringSince(o, items),
+  return { companyId, asOf, sourceChecks: { state, items }, ...samples,
     ...decodeCompanyListingMixes(o, samples.hiringRoles),
     ...(o.hiringFootprint === undefined ? {} : {
       hiringFootprint: decodeHiringFootprint(o.hiringFootprint, samples.hiringRoles),
     }),
     ...decodeReportLayoutFields(o, asOf, samples),
   };
-}
-// The earliest start among the recorded career-page scopes; null when none are recorded.
-function decodeMonitoringSince(
-  report: Record<string, unknown>, sources: CompanyReport["sourceChecks"]["items"],
-): Pick<CompanyReport, "monitoringSince"> {
-  if (report.monitoringSince === undefined) return {};
-  if (sources.length === 0) return report.monitoringSince === null ? { monitoringSince: null } : fail("company tracking evidence");
-  const monitoringSince = date(report.monitoringSince);
-  if (Date.parse(monitoringSince) !== Math.min(...sources.map(source => Date.parse(source.trackedSince)))) fail("company tracking evidence");
-  return { monitoringSince };
 }
 // The report layout's own elements: variant, file number, daily activity, pay per role and skills.
 // The server decides the variant; a pending report carries no numeric report field.

@@ -197,12 +197,10 @@ test('real approved source evidence appears in public HTML and client company na
   runtime.db.prepare('DELETE FROM hiring_wire_editions').run();
   await page.reload(); await expect(page.getByRole('heading', { name: 'Assembled Company', exact: true })).toBeVisible();
   await expect(page.locator('.tracked-sources')).toHaveCount(0);
-  await expect(page.locator('.report-facts time')).toHaveCount(0);
 });
 
-test('the published tracking start appears through the public report in every locale', async ({ page }) => {
-  const period = await publishSources({ completeCompany: true });
-  const monitoring = new Date(Date.parse(period) - 21 * 86_400_000).toISOString();
+test('the public report hydrates in every locale without a tracking start in the masthead', async ({ page }) => {
+  await publishSources({ completeCompany: true });
   const hydrationErrors = [];
   const recordHydrationError = message => {
     if (/hydrat|Minified React error #(418|423|425)/iu.test(message)) hydrationErrors.push(message);
@@ -211,7 +209,9 @@ test('the published tracking start appears through the public report in every lo
   page.on('console', message => { if (message.type() === 'error') recordHydrationError(message.text()); });
   for (const prefix of ['', '/de', '/fr', '/it', '/es']) {
     await page.goto(runtime.origin + prefix + '/companies/assembled');
-    await expect(page.locator('.report-facts time')).toHaveAttribute('datetime', monitoring);
+    await expect(page.locator('.tracked-sources a').first()).toBeVisible();
+    // The server's monitoringSince is not shown; "On record since" comes only from listing activity.
+    await expect(page.locator('.report-masthead time')).toHaveCount(0);
     await page.locator('#header-sign-in').click();
     await expect(page.locator('#sign-in-dialog')).toBeVisible();
   }
