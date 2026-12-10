@@ -25,9 +25,30 @@ const open = async (page, state, { hidden = { status: 'exact', count: 2 }, items
     [`GET ${prefix}/searches/search-1/results`]: { ...completed(items), ...(current.access.fullAccess ? {} : { hiddenMatches: hidden }) },
   });
   await page.goto('/');
-  await page.locator('#feed-tail').scrollIntoViewIfNeeded();
   await expect(page.locator('[data-job]')).toHaveCount(items.length);
 };
+
+test('at 1280x720 a visitor gets the first page without scrolling, and focus stays on the prompt while the hidden count arrives', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.clock.setFixedTime(now);
+  let reads = 0;
+  await mockApi(page, {
+    'GET /session': states.visitor.session,
+    'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': () => ({ ...completed([row(0), row(1)]), hiddenMatches: ++reads === 1 ? { status: 'pending', count: null } : { status: 'exact', count: 2 } }),
+  });
+  await page.goto('/');
+  await expect(page.locator('[data-job]')).toHaveCount(2);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await expect(page.locator('#hidden-matches-status')).toHaveText('Checking recent hidden matches…');
+  const start = page.getByRole('button', { name: 'Start your free week ↗', exact: true });
+  await start.focus(); await start.evaluate(button => { window.heldPrompt = button; });
+  await expect(page.locator('#hidden-matches-title')).toHaveText('2 recent matches hidden', { timeout: 10_000 });
+  await expect(page.locator('#access-notice')).toHaveClass(/access-gate/);
+  await expect(start).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement === window.heldPrompt)).toBe(true);
+  await expect(page.getByRole('heading', { level: 2, name: '2 recent matches hidden' })).toBeVisible();
+});
 
 for (const width of [1411, 390]) {
   test.describe(`at ${width}px`, () => {
@@ -58,7 +79,8 @@ for (const width of [1411, 390]) {
       await open(page, 'visitor', { hidden: { status: 'exact', count: 0 } });
       await expect(page.locator('#access-notice')).not.toHaveClass(/access-gate/);
       await expect(page.locator('#hidden-matches-title')).toHaveText('See what just came in.');
-      await expect(page.locator('.access-stack')).toHaveCount(0);
+      await expect(page.locator('.access-stack')).toBeHidden();
+      await expect(page.locator('.access-ghost')).toHaveCount(0);
     });
 
     test('a signed-in account whose free period ended sees the gate and the Plus plans', async ({ page }) => {

@@ -167,6 +167,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .job:has(.job-company:hover) { background: var(--paper); }
 .mark { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex-shrink: 0; font: 900 13px/1 var(--display); }
 .mark.light { color: var(--logo-light); }
+.job-company:is(:hover, :focus-visible) .mark.light { color: var(--ink); }
 .company-logo { object-fit: contain; }
 .job-source { font-size: 10px; line-height: 1.6; margin: 7px 0 0 24px; opacity: .75; }
 .job.viewed { color: var(--muted); }
@@ -311,6 +312,7 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
 /* The access notice sits between the column labels and the feed. The gate's ghost rows are abstract paper,
    never undisclosed posting data; a short stack compresses toward the top while the prompt stays sharp. */
 #search-results > #access-notice:not(.access-gate) { margin: 12px 8px 4px; }
+#access-notice:not(.access-gate) > .access-stack { display: none; }
 .access-notice { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 23px 24px; background: var(--cream); border: 1px solid var(--ink); }
 .access-copy { min-width: 0; max-width: 650px; }
 .access-copy h2 { font: 900 var(--text-subheading)/1.2 var(--display); letter-spacing: -.5px; margin: 8px 0 10px; }

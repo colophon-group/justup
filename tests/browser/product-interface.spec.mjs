@@ -123,7 +123,8 @@ for (const hidden of [{ count: 7, status: 'exact' }, { count: 3, status: 'lower_
     await expect(page.locator('#refresh-results')).toBeVisible();
     if (!hidden?.count) {
       await expect(page.locator('#hidden-matches-title')).toHaveText('Keep your search fresh.');
-      await expect(page.locator('.access-stack')).toHaveCount(0);
+      await expect(page.locator('.access-stack')).toBeHidden();
+      await expect(page.locator('.access-ghost')).toHaveCount(0);
       if (hidden?.status === 'exact') await expect(page.locator('#hidden-matches-status')).toHaveCount(0);
       else await expect(page.locator('#hidden-matches-status')).toHaveText(hidden?.status === 'pending' ? 'Checking recent hidden matches…' : hidden?.status === 'lower_bound' ? 'No recent hidden matches confirmed yet.' : 'The recent hidden-match count is unavailable.');
       return;
@@ -178,10 +179,7 @@ test('a manual refresh does not reuse the previous reveal count for offscreen ne
     },
   });
   await page.goto('/');
-  await expect(page.locator('#feed-status')).toContainText('Looking for more matches');
-  await page.locator('#feed-tail').scrollIntoViewIfNeeded();
-  await page.clock.runFor(500);
-  await expect.poll(() => page.locator('[data-job]').count()).toBeGreaterThan(0);
+  await expect(page.locator('[data-job]')).toHaveCount(10);
   await page.locator('#refresh-results').click();
   await expect.poll(() => reads).toBe(2);
   // Pin the real slot outside the viewport before releasing refreshed network data.

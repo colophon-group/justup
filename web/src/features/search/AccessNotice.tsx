@@ -36,7 +36,7 @@ export function AccessNotice({ access, hidden, onSignIn, onPlans }: Props) {
     <div className="access-notice access-prompt">
       <div className="access-copy">
         <span className="eyebrow">{t("Latest matches")}</span>
-        <h2 id="hidden-matches-title" role="status" aria-live="polite">{heading}</h2>
+        <div role="status"><h2 id="hidden-matches-title">{heading}</h2></div>
         <p>{access.kind === "visitor" ? t("Sign in for a free week of full access. Older matches are available below.")
           : access.freePeriodEnded ? t("Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.")
           : t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}</p>
@@ -50,10 +50,10 @@ export function AccessNotice({ access, hidden, onSignIn, onPlans }: Props) {
       </div>
     </div>
   );
-  if (count === 0) return <section id="access-notice" aria-labelledby="hidden-matches-title">{prompt}</section>;
+  // One tree for every count, so focus and the live heading stay put when the count arrives or changes.
   const layers = ghostRows(count);
   return (
-    <section id="access-notice" className="access-gate" aria-labelledby="hidden-matches-title">
+    <section id="access-notice" className={layers ? "access-gate" : undefined} aria-labelledby="hidden-matches-title">
       <div className="access-stack" aria-hidden="true" inert>
         {Array.from({ length: layers }, (_, index) => {
           const depth = 4 - layers + index;
