@@ -34,6 +34,7 @@ The production build runs TypeScript checking, emits hashed client assets and te
 | Session bootstrap, application layout and routes | `src/app/` |
 | Validated public models, JSON/SSE transport and bounded task polling | `src/api/` |
 | Search text, saved tabs, proposals, results and typing hints | `src/features/search/` |
+| Posting-language dialog, its order and search, and the ISO 639 catalogue | `src/features/search/PostingLanguages.tsx`, `postingLanguageList.ts` and [catalogue provenance](src/features/search/languages.md) |
 | Settings, credentials, logout and password-confirmed deletion | `src/features/account/` |
 | Company catalogue, source reports and identity requests | `src/features/companies/` |
 | Hiring footprint globe controls, projection and local geography | `src/features/companies/CompanyGlobe.tsx`, `globe.ts` and [geography provenance](src/features/companies/geography.md) |

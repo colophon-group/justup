@@ -399,7 +399,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     }
     if(ctx.method==='PATCH'&&ctx.path===`/searches/${id}/options`&&readingPreferences) {
       bodyKeys(ctx.body,['expectedRevision','followedOnly','postingLanguages']);const expected=revision(ctx.body.expectedRevision);
-      const value=readingPreferences.validateOptions({followedOnly:ctx.body.followedOnly,postingLanguages:ctx.body.postingLanguages},catalogueCapabilities().values.postingLanguages,searchOptions(ownerOf(ctx),id));
+      const value=readingPreferences.validateOptions({followedOnly:ctx.body.followedOnly,postingLanguages:ctx.body.postingLanguages});
       if(ctx.viewer.visitor&&value.followedOnly)throw err('unauthenticated',401);
       return tx(db,()=>{
         const current=row(ownerOf(ctx),id);if(current?.revision!==expected)throw err('revision_conflict',409);
@@ -429,7 +429,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     if(creating||editing) {
       bodyKeys(ctx.body,creating?['query','requestKey','options','presentationLocale']:['query','requestKey','expectedRevision','presentationLocale']);
       const query=text(ctx.body.query),requestKey=key(ctx.body.requestKey),expected=creating?0:revision(ctx.body.expectedRevision);
-      const value=creating&&ctx.body.options!==undefined?readingPreferences?.validateOptions(ctx.body.options,catalogueCapabilities().values.postingLanguages):undefined;
+      const value=creating&&ctx.body.options!==undefined?readingPreferences?.validateOptions(ctx.body.options):undefined;
       if(creating&&ctx.body.options!==undefined&&!value)throw err('invalid_input');
       if(ctx.viewer.visitor&&value?.followedOnly)throw err('unauthenticated',401);
       const presentationLocale=ctx.body.presentationLocale??ctx.interfaceLocale;if(presentationLocale!==undefined&&(!SUPPORTED_INTERFACE_LOCALES.includes(presentationLocale)||ctx.interfaceLocale&&presentationLocale!==ctx.interfaceLocale))throw err('invalid_input');
@@ -493,7 +493,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   }
   function admitVisitorCreation(body){
     bodyKeys(body,['query','requestKey','options','presentationLocale']);text(body.query);key(body.requestKey);
-    if(body.options!==undefined){const value=readingPreferences?.validateOptions(body.options,catalogueCapabilities().values.postingLanguages);if(!value)throw err('invalid_input');if(value.followedOnly)throw err('unauthenticated',401);}
+    if(body.options!==undefined){const value=readingPreferences?.validateOptions(body.options);if(!value)throw err('invalid_input');if(value.followedOnly)throw err('unauthenticated',401);}
     if(body.presentationLocale!==undefined&&!SUPPORTED_INTERFACE_LOCALES.includes(body.presentationLocale))throw err('invalid_input');
     if(!available())throw err('dependency_unavailable',503);
     // No visitor exists yet: this checks the app's limits and the shared visitor pool.

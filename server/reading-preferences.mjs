@@ -80,11 +80,12 @@ export function createReadingPreferencesService({db,feed,ownerAuthority,now=Date
     if(raw.length>4000)throw problem('invalid_input');
     return raw.split(',').map(v=>{const tag=canonicalLanguage(v.trim());if(!tag)throw problem('invalid_input');return tag;});
   }
-  function validateOptions(value,availableLanguages,prior=DEFAULT_SEARCH_OPTIONS) {
+  // Any valid BCP 47 language tag may be chosen, including languages no posting uses yet; the request body
+  // limit bounds the list.
+  function validateOptions(value) {
     exact(value,['followedOnly','postingLanguages']);
     if(typeof value.followedOnly!=='boolean'||!Array.isArray(value.postingLanguages))throw problem('invalid_input');
-    const allowed=new Set([...availableLanguages,...prior.postingLanguages]);
-    for(const id of value.postingLanguages)if(!canonicalLanguage(id)||!allowed.has(id))throw problem('invalid_input');
+    for(const id of value.postingLanguages)if(!canonicalLanguage(id))throw problem('invalid_input');
     return {followedOnly:value.followedOnly,postingLanguages:[...new Set(value.postingLanguages)].sort()};
   }
   const saveOptions=(owner,id,value)=>db.prepare('INSERT INTO justup_search_options VALUES(?,?,?) ON CONFLICT(owner_id,search_id) DO UPDATE SET options_json=excluded.options_json').run(owner,id,JSON.stringify(value));

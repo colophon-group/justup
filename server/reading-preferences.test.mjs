@@ -127,6 +127,15 @@ test('conflicting selected and query languages produce honest zero without dropp
   assert.equal(f.interpretations(),1);
 });
 
+test('a catalogue language no posting uses yet is accepted and matches nothing until one does',async t=>{
+  const f=fixture(t);
+  const search=await f.create({followedOnly:false,postingLanguages:['gsw']});assert.deepEqual(search.options.postingLanguages,['gsw']);
+  assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=1`)).body.items,[]);
+  const both=(await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:['fr','gsw']})).body.search;
+  assert.deepEqual(both.options.postingLanguages,['fr','gsw']);
+  assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=2`)).body.items.map(j=>j.id),['a-fr']);
+});
+
 test('many validated languages persist, empty selection includes unknown, and options preserve drafts with revision fences',async t=>{
   const languages=['af','am','ar','az','be','bg','bn','bs','ca','cs','cy','da','de','el','en','es','et','eu','fa','fi','fr','ga','gl','gu','he','hi','hr','hu','hy','id','is','it','ja','ka','kk','km','kn','ko','lt','lv','mk','ml','mn','mr','ms','mt','nb','ne','nl','nn','pa','pl','pt','ro','ru','si','sk','sl','sq','sr','sv','sw','ta','te','th','tr','uk','ur','uz','vi','zh','zu'];
   const f=fixture(t,{rows:languages.map((l,i)=>[`job-${i}`,'alpha',[l]]).concat([['unknown','alpha',[]]])});
@@ -136,7 +145,8 @@ test('many validated languages persist, empty selection includes unknown, and op
   const updated=(await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:[]})).body.search;
   assert.equal(updated.query,'Engineer work');assert.equal(updated.draft.query,'Unsent replacement remains available');assert.equal(updated.draft.status,'interrupted');assert.equal(f.tasks.get('alice',edit.body.task.id).status,'cancelled');
   await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:['en']}),{status:409});
-  await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:['xx-invalid']}),{status:400});
+  await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:['de_CH']}),{status:400});
+  await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:[42]}),{status:400});
   const page=(await f.route('GET',`/searches/${search.id}/results?revision=2&limit=50`)).body;
   const last=(await f.route('GET',`/searches/${search.id}/results?revision=2&limit=50&cursor=${page.continuation.cursor}`)).body;
   assert(last.items.some(j=>j.id==='unknown'));
