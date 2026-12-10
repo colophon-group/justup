@@ -1,21 +1,13 @@
 import { expect, test } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { join, isAbsolute } from 'node:path';
-import { mockApi, search, job, session, company, completed, task, proposal, companyRequest } from './api-fixture.mjs';
+import { mockApi, search, job, session, company, completed, task, proposal, companyRequest, capture } from './api-fixture.mjs';
 const submit = async (page, query = 'Remote library jobs') => { await page.locator('#query').fill(query); await page.locator('#job-search button[type=submit]').click(); };
-const capture = async (page, name) => {
-  const directory = process.env.JUSTUP_CAPTURE_DIR;
-  if (!directory) return;
-  if (!isAbsolute(directory)) throw new Error('JUSTUP_CAPTURE_DIR must be an absolute review-artifact directory.');
-  await mkdir(directory, { recursive: true });
-  await page.screenshot({ path: join(directory, name + '.png'), fullPage: false });
-};
 const saved = { 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() };
 test.beforeEach(async ({ page }) => { await page.setViewportSize({ width: 1280, height: 1100 }); });
 
 test('accepted server searches show actual source links and warnings without a generated summary', async ({ page }) => {
   const calls = await mockApi(page, saved); await page.goto('/');
-  await expect(page.locator('#query')).toHaveValue('Remote library jobs'); await expect(page.locator('[data-job]')).toHaveCount(1); await expect(page.locator('#feed-status')).toContainText('available matches');
+  await expect(page.locator('#query')).toHaveValue('Remote library jobs'); await expect(page.locator('[data-job]')).toHaveCount(1); await expect(page.locator('#feed-status')).toContainText('You’ve reached the back page.');
   await expect(page.locator('#search-accounting')).toContainText('Salary evidence'); await expect(page.locator('body')).not.toContainText('Metadata only');
   await expect(page.locator('.posting-link')).toHaveAttribute('href', 'https://employer.test/careers/1'); await capture(page, 'desktop-results');
   await page.locator('.job-company').click(); await expect(page.getByRole('heading', { name: 'Test Library', exact: true })).toBeVisible();
@@ -63,14 +55,16 @@ test('unverified session policy keeps registration and login disabled without ca
 test('unfinished zero-yield pages continue, while failed matching never becomes a clean empty search', async ({ page }) => {
   let batches = 0;
   await mockApi(page, { ...saved, 'GET /searches/search-1/results': () => ++batches === 1 ? { searchId: 'search-1', revision: 1, items: [], continuation: { state: 'pending', cursor: 'next', retryAfterMs: 450 }, ai: { status: 'pending' } } : { searchId: 'search-1', revision: 1, items: [], continuation: { state: 'failed', cursor: 'resume', retryAfterMs: null }, ai: { status: 'failed' } } }); await page.goto('/');
-  await expect(page.locator('#feed-status')).toContainText('Still checking'); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
-  await expect(page.locator('#feed-status')).toContainText('Requirement checks failed'); await expect(page.locator('#feed-status')).not.toContainText('No matching positions');
+  await expect(page.locator('#feed-status')).toContainText('Looking for more matches'); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect(page.locator('#feed-status')).toContainText('Requirement checks failed'); await expect(page.locator('#feed-status')).not.toContainText('No matches for this search');
 });
 
-test('offscreen rows remain buffered until scrolling, then reveal individually at 450ms pacing', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 550 }); await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed(Array.from({ length: 16 }, (_, index) => job(index))) }); await page.goto('/');
-  await expect(page.locator('#search-results')).toBeVisible(); await page.waitForTimeout(800); expect(await page.locator('[data-job]').count()).toBe(0);
-  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect.poll(() => page.locator('[data-job]').count()).toBeGreaterThan(0);
+test('the first page appears at once; later rows wait offscreen until scrolling, then reveal individually at 450ms pacing', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 550 });
+  const first = { ...completed(Array.from({ length: 6 }, (_, index) => job(index))), continuation: { state: 'open', cursor: 'next', retryAfterMs: null } };
+  await mockApi(page, { ...saved, 'GET /searches/search-1/results': call => call.url.searchParams.get('cursor') ? completed(Array.from({ length: 10 }, (_, index) => job(index + 6))) : first }); await page.goto('/');
+  await expect(page.locator('[data-job]')).toHaveCount(6); await page.waitForTimeout(800); expect(await page.locator('[data-job]').count()).toBe(6);
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect.poll(() => page.locator('[data-job]').count()).toBeGreaterThan(6);
   await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(550); const stopped = await page.locator('[data-job]').count(); await page.waitForTimeout(700); expect(await page.locator('[data-job]').count()).toBe(stopped); expect(stopped).toBeLessThan(16);
 });
 
@@ -180,27 +174,26 @@ test('guest company submission prompts sign-in without a model POST or clearing 
   expect(calls.some(call => call.key === 'POST /company-requests')).toBe(false); await expect(page.locator('#service-notice')).toBeHidden(); await expect(page.locator('#search-status')).not.toContainText('expired');
 });
 
-for (const surface of ['positions', 'companies']) {
-  test(`short mobile ${surface} list stays empty below the fold until its real slot is visible`, async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 420 });
-    const items = Array.from({ length: 10 }, (_, index) => ({ ...company, id: `company-${index}`, name: `Library ${index}` }));
-    await mockApi(page, { ...saved, 'GET /companies': { items }, 'GET /searches/search-1/results': completed(Array.from({ length: 10 }, (_, index) => job(index))) });
-    const isJobs = surface === 'positions', rows = isJobs ? '#feed [data-job]' : '#company-list [data-company]', tail = isJobs ? '#feed-tail' : '#company-tail';
-    await page.goto(isJobs ? '/' : '/companies');
-    await expect(page.locator(isJobs ? '#feed-status' : '#company-scroll-status')).toContainText(isJobs ? 'Still checking' : 'More from the directory');
-    await expect.poll(() => page.locator(tail).evaluate(element => element.getBoundingClientRect().top)).toBeGreaterThan(420);
-    await page.waitForTimeout(600); await expect(page.locator(rows)).toHaveCount(0);
-    await page.locator(tail).scrollIntoViewIfNeeded(); await expect.poll(() => page.locator(rows).count()).toBeGreaterThan(0); await capture(page, 'mobile-' + surface);
-    await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(500); const stopped = await page.locator(rows).count();
-    await page.waitForTimeout(600); expect(await page.locator(rows).count()).toBe(stopped); expect(stopped).toBeLessThan(10);
-  });
-}
+test('a short mobile company list stays empty below the fold until its real slot is visible', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 420 });
+  const items = Array.from({ length: 10 }, (_, index) => ({ ...company, id: `company-${index}`, name: `Library ${index}` }));
+  await mockApi(page, { ...saved, 'GET /companies': { items } });
+  const rows = '#company-list [data-company]', tail = '#company-tail';
+  await page.goto('/companies');
+  await expect(page.locator('#company-scroll-status')).toContainText('More from the directory');
+  await expect.poll(() => page.locator(tail).evaluate(element => element.getBoundingClientRect().top)).toBeGreaterThan(420);
+  await page.waitForTimeout(600); await expect(page.locator(rows)).toHaveCount(0);
+  await page.locator(tail).scrollIntoViewIfNeeded(); await expect.poll(() => page.locator(rows).count()).toBeGreaterThan(0); await capture(page, 'mobile-companies');
+  await page.evaluate(() => scrollTo(0, 0)); await page.waitForTimeout(500); const stopped = await page.locator(rows).count();
+  await page.waitForTimeout(600); expect(await page.locator(rows).count()).toBe(stopped); expect(stopped).toBeLessThan(10);
+});
 
-test('initial fills measure wrapped row geometry instead of assuming a fixed row height', async ({ page }) => {
+test('the first job page appears whole; company initial fills measure wrapped row geometry instead of assuming a fixed row height', async ({ page }) => {
   const tallTitle = 'Long role title with detailed responsibilities '.repeat(18);
   const tallDescription = 'Imported company description with several lines of public evidence. '.repeat(25);
   await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed(Array.from({ length: 12 }, (_, index) => ({ ...job(index), title: tallTitle + index }))), 'GET /companies': { items: Array.from({ length: 12 }, (_, index) => ({ ...company, id: `company-${index}`, description: tallDescription })) } });
-  for (const [route, rows] of [['/', '#feed [data-job]'], ['/companies', '#company-list [data-company]']]) {
+  await page.goto('/'); await expect(page.locator('#feed [data-job]')).toHaveCount(12);
+  for (const [route, rows] of [['/companies', '#company-list [data-company]']]) {
     await page.goto(route); await expect.poll(() => page.locator(rows).count()).toBeGreaterThan(0); await page.waitForTimeout(550);
     const tops = await page.locator(rows).evaluateAll(elements => elements.map(element => element.getBoundingClientRect().top));
     expect(tops.every(top => top < 1100)).toBe(true); expect(tops.length).toBeLessThan(12);
@@ -219,12 +212,12 @@ test('logout and deletion mutations send the JSON object required by the HTTP bo
   }
 });
 
-test('reported salary ranges retain their currency, bounds and disclosed period while unknown pay is omitted', async ({ page }) => {
+test('reported salary ranges show their currency, bounds in thousands and any period other than a year, while unknown pay is omitted', async ({ page }) => {
   const cases = [
-    { salary: { min: 80000, max: 110000, currency: 'USD', period: 'year' }, expected: 'USD 80,000–110,000 / year' },
-    { salary: { min: 6000, max: null, currency: 'CHF', period: 'month' }, expected: 'From CHF 6,000 / month' },
+    { salary: { min: 80000, max: 110000, currency: 'USD', period: 'year' }, expected: 'USD 80k–110k' },
+    { salary: { min: 6000, max: null, currency: 'CHF', period: 'month' }, expected: 'From CHF 6k / month' },
     { salary: { min: null, max: 45.5, currency: 'EUR', period: 'hour' }, expected: 'Up to EUR 45.5 / hour' },
-    { salary: { min: 300000, max: null, currency: 'JPY', period: null }, expected: 'From JPY 300,000' },
+    { salary: { min: 300000, max: null, currency: 'JPY', period: null }, expected: 'From JPY 300k' },
     { salary: { min: 400, max: 500, currency: 'GBP', period: 'fortnight' }, expected: 'GBP 400–500 / fortnight' },
     { salary: null, expected: null },
     { salary: { min: null, max: null, currency: 'USD', period: 'year' }, expected: null },
@@ -232,7 +225,7 @@ test('reported salary ranges retain their currency, bounds and disclosed period 
   await page.setViewportSize({ width: 1280, height: 2400 }); await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed(cases.map((item, index) => ({ ...job(index), salary: item.salary }))) }); await page.goto('/');
   for (const [index, item] of cases.entries()) {
     const row = page.locator(`[data-job="job-${index}"]`); await expect(row).toBeVisible();
-    if (item.expected) await expect(row.locator('.job-salary')).toHaveText('¤ ' + item.expected);
+    if (item.expected) await expect(row.locator('.job-salary')).toHaveText(item.expected);
     else { await expect(row.locator('.job-salary')).toHaveCount(0); await expect(row).not.toContainText('Salary not listed'); }
   }
 });

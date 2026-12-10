@@ -337,7 +337,7 @@ test('real account streams remove closed rows, never expose withheld arrivals an
   await expect.poll(() => runtime.calls.filter(call => call.path === '/api/v1/workspace/events').length).toBeGreaterThan(streamsBeforeAging);
   await expect(page.locator('[data-job]')).toHaveCount(0);
   await expect(page.locator('#feed-status')).toContainText('verification');
-  await expect(page.locator('#feed-status')).not.toContainText('No matching positions');
+  await expect(page.locator('#feed-status')).not.toContainText('No matches for this search');
   await expect(page.locator('#header-sign-in')).toBeHidden();
   expect(runtime.modelCalls()).toBe(1);
 });

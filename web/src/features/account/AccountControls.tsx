@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { type ApiClient, ApiError, errorText, isAbortError } from '../../api/client';
 import type { RegistrationAcceptance, Session } from '../../api/types';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog';
-import { accountInitials, accountPlan, type AccountPlan } from '../../app/topbar.ts';
+import { accountInitials, accountPlan, type AccountPlan } from '../../shared/account.ts';
 import type { MessageKey } from '../../i18n/messages.ts';
 
 const planBadge = { plus: 'PLUS', 'free-week': 'FREE WEEK', 'welcome-month': 'WELCOME MONTH', free: 'FREE' } as const satisfies Record<AccountPlan, MessageKey>;

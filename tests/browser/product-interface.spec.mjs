@@ -115,22 +115,24 @@ test('checking new positions refreshes the accepted revision without interpretin
 for (const hidden of [{ count: 7, status: 'exact' }, { count: 3, status: 'lower_bound' }, { count: 0, status: 'lower_bound' }, { count: 0, status: 'exact' }, { count: null, status: 'pending' }, { count: null, status: 'unavailable' }, null]) {
   test(`hidden-match access notice uses only reported counts: ${JSON.stringify(hidden)}`, async ({ page }) => {
     await mockApi(page, {
-      'GET /session': session({ access: { kind: 'account', fullAccess: false, billingEnabled: false } }),
+      'GET /session': session({ access: { kind: 'expired', fullAccess: false, billingEnabled: false } }),
       'GET /searches': { items: [search()] },
       'GET /searches/search-1/results': { ...completed(), ...(hidden ? { hiddenMatches: hidden } : {}) },
     });
     await page.goto('/');
     await expect(page.locator('#refresh-results')).toBeVisible();
-    if (hidden?.status === 'exact' && hidden.count === 0) {
-      await expect(page.locator('#hidden-matches')).toHaveCount(0); return;
-    }
     if (!hidden?.count) {
-      await expect(page.locator('#hidden-matches-title')).toHaveText(hidden?.status === 'pending' ? 'Checking recent hidden matches…' : hidden?.status === 'lower_bound' ? 'No recent hidden matches confirmed yet.' : 'The recent hidden-match count is unavailable.');
-      await expect(page.locator('.compressed-matches')).toHaveCount(0); return;
+      await expect(page.locator('#hidden-matches-title')).toHaveText('Keep your search fresh.');
+      await expect(page.locator('.access-stack')).toBeHidden();
+      await expect(page.locator('.access-ghost')).toHaveCount(0);
+      if (hidden?.status === 'exact') await expect(page.locator('#hidden-matches-status')).toHaveCount(0);
+      else await expect(page.locator('#hidden-matches-status')).toHaveText(hidden?.status === 'pending' ? 'Checking recent hidden matches…' : hidden?.status === 'lower_bound' ? 'No recent hidden matches confirmed yet.' : 'The recent hidden-match count is unavailable.');
+      return;
     }
     await expect(page.locator('#hidden-matches-title')).toHaveText(`${hidden.status === 'exact' ? '' : 'At least '}${hidden.count} recent matches hidden`);
-    await expect(page.locator('.compressed-matches')).toHaveAttribute('aria-hidden', 'true');
-    await page.getByRole('button', { name: 'Account access ↗', exact: true }).click();
+    await expect(page.locator('.access-stack')).toHaveAttribute('aria-hidden', 'true');
+    await expect(page.locator('.access-ghost')).toHaveCount(Math.min(4, hidden.count));
+    await page.getByRole('button', { name: 'See Plus plans ↗', exact: true }).click();
     await expect(page.locator('#settings-dialog')).toBeVisible();
   });
 }
@@ -177,10 +179,7 @@ test('a manual refresh does not reuse the previous reveal count for offscreen ne
     },
   });
   await page.goto('/');
-  await expect(page.locator('#feed-status')).toContainText('Still checking');
-  await page.locator('#feed-tail').scrollIntoViewIfNeeded();
-  await page.clock.runFor(500);
-  await expect.poll(() => page.locator('[data-job]').count()).toBeGreaterThan(0);
+  await expect(page.locator('[data-job]')).toHaveCount(10);
   await page.locator('#refresh-results').click();
   await expect.poll(() => reads).toBe(2);
   // Pin the real slot outside the viewport before releasing refreshed network data.
