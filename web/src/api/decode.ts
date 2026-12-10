@@ -118,7 +118,7 @@ function wireHeadlines(value: unknown): Record<InterfaceLocale, string> {
   const phrase = (locale: InterfaceLocale) => {
     const result = text(headlines[locale], "news headline");
     return result.trim() === result && result.length >= 1 && result.length <= 80
-      && !/[\p{Cc}\p{N}<>]/u.test(result) ? result : fail("news headline");
+      && !/[\p{Cc}\p{Cf}\p{N}<>]/u.test(result) ? result : fail("news headline");
   };
   return { en: phrase("en"), de: phrase("de"), fr: phrase("fr"), it: phrase("it"), es: phrase("es") };
 }
@@ -184,7 +184,6 @@ export function decodeHiringWire(value: unknown): HiringWire {
     }
     return {
       company: { id, name: bounded(company.name, "news company name", 200), url: homepage(company.url) },
-      headline: bounded(item.headline, "news headline", 320),
       ...(item.headlines === undefined ? {} : { headlines: wireHeadlines(item.headlines) }),
       activity: { current, previous, change, percentageChange, ...(daily ? { daily } : {}) },
       scope: "Comparable career pages",

@@ -11,7 +11,7 @@ test('published facts move past hover and click while company links stay interna
   edition.edition.items[0].company.url = 'https://example.com/about/company/';
   const calls = await mockApi(page, { 'GET /hiring-wire': edition });
   await page.goto('/');
-  const wire = page.getByRole('region', { name: /Company listing activity/ });
+  const wire = page.getByRole('region', { name: 'Company updates', exact: true });
   await expect(wire).toBeVisible();
   await expect(wire.getByRole('link')).toHaveCount(2);
   const first = wire.getByRole('link').first();
@@ -20,7 +20,8 @@ test('published facts move past hover and click while company links stay interna
   await expect(first).toHaveAttribute('href', '/companies/library');
   await expect(first.locator('.wire-headline')).toHaveText('6 newly observed listings, compared with 4 the previous week');
   await expect(wire.locator('.wire-spark')).toHaveCount(0);
-  await expect(wire.getByRole('button')).toHaveCount(2);
+  await expect(wire).not.toContainText('WoW');
+  await expect(wire.getByRole('button')).toHaveCount(0);
   const before = await page.locator('.wire-track').evaluate(node => getComputedStyle(node).transform);
   await first.hover({ force: true });
   await expect.poll(() => motion(page)).toBe('running');
@@ -41,10 +42,7 @@ test('reduced motion freezes the tape and preserves keyboard access to every sto
   await expect(wire).toBeVisible();
   await expect.poll(() => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName)).toBe('none');
   await expect.poll(() => wire.locator('.wire-viewport').evaluate(node => getComputedStyle(node).overflowX)).toBe('auto');
-  await expect(wire.getByRole('button', { name: 'Pause the hiring wire' })).toHaveCount(0);
   await page.locator('.brand').focus();
-  await page.keyboard.press('Tab');
-  await expect(wire.getByRole('button', { name: 'About the hiring wire' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(wire.getByRole('link').first()).toBeFocused();
   await page.keyboard.press('Tab');
@@ -96,15 +94,13 @@ test('a late published response preserves the search position, focus and unsent 
 
 test('keyboard reading freezes the ordinary-motion tape and reveals the focused company', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 780 });
-  await mockApi(page, { 'GET /hiring-wire': published() });
+  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
-  await page.locator('.brand').focus(); await page.keyboard.press('Tab');
-  await expect(page.getByRole('button', { name: 'About the hiring wire' })).toBeFocused();
   await expect.poll(() => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName)).toBe('wire-ride');
-  await page.keyboard.press('Tab');
+  await page.locator('.brand').focus(); await page.keyboard.press('Tab');
   await expect(page.locator('#hiring-wire').getByRole('link').first()).toBeFocused();
   await expect.poll(() => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName)).toBe('none');
-  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
   await expect(page.locator('#hiring-wire').getByRole('link').last()).toBeFocused();
   await expect.poll(() => page.locator('.wire-viewport').evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
 });
@@ -142,7 +138,7 @@ test('expiry moves only a removed news focus to the main landmark without scroll
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => ++reads === 1 ? published() : { state: 'unavailable', edition: null } });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
-  await page.locator('.brand').focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
+  await page.locator('.brand').focus(); await page.keyboard.press('Tab');
   await expect(page.locator('#hiring-wire').getByRole('link').first()).toBeFocused();
   const before = await page.evaluate(() => ({ x: scrollX, y: scrollY }));
   await page.clock.runFor(1000);
@@ -156,7 +152,7 @@ test('render-driven deadline removal recovers news focus before its DOM is remov
   await mockApi(page, { 'GET /hiring-wire': published() });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
   await page.locator('#query').fill('Museum jobs');
-  await page.locator('.brand').focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
+  await page.locator('.brand').focus(); await page.keyboard.press('Tab');
   await expect(page.locator('#hiring-wire').getByRole('link').first()).toBeFocused();
   // Advance wall time without running the queued expiry timer. Scrolling then rerenders App.
   await page.clock.setSystemTime(new Date('2026-11-02T00:00:01.000Z'));
@@ -181,12 +177,12 @@ test('visibility return rechecks a suspended deadline and can show the next publ
   });
   let reads = 0;
   await mockApi(page, { 'GET /hiring-wire': () => ++reads === 1 ? published() : next });
-  await page.goto('/'); await expect(page.locator('#hiring-wire')).toHaveAttribute('aria-label', /26 October/);
+  await page.goto('/'); await expect(page.locator('#hiring-wire')).toHaveAttribute('data-edition', '2026-10-26');
   await page.locator('#query').fill('Museum jobs'); const before = await page.locator('#query').boundingBox();
   await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange')); });
   await page.clock.setSystemTime(new Date('2026-11-02T00:00:01.000Z'));
   await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: false }); document.dispatchEvent(new Event('visibilitychange')); });
-  await expect(page.locator('#hiring-wire')).toHaveAttribute('aria-label', /2 November/);
+  await expect(page.locator('#hiring-wire')).toHaveAttribute('data-edition', '2026-11-02');
   expect(reads).toBe(2); expect((await page.locator('#query').boundingBox()).y).toBe(before.y);
 });
 
@@ -236,44 +232,31 @@ test('the phrase follows the interface language and the headline column is hidde
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test('the label opens an explanation by keyboard and the tape holds while it is open', async ({ page }) => {
+test('Reduce motion in Settings survives a reload and keeps the tape static over the system preference', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
-  const label = page.getByRole('button', { name: 'About the hiring wire' });
-  await expect(label).toHaveText('HIRING WIRE ⓘ');
-  await expect(label).toHaveAttribute('aria-expanded', 'false');
-  await page.locator('.brand').focus(); await page.keyboard.press('Tab');
-  await expect(label).toBeFocused();
-  await page.keyboard.press('Enter');
-  const about = page.getByRole('dialog', { name: 'Reading the wire.' });
-  await expect(about).toBeVisible();
-  await expect(about).toContainText('WoW compares newly observed listings in the last seven days with the preceding seven days.');
-  await expect(label).toHaveAttribute('aria-expanded', 'true');
-  await expect.poll(() => motion(page)).toBe('paused');
+  const animation = () => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName);
+  await expect.poll(animation).toBe('wire-ride');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const setting = page.getByRole('checkbox', { name: 'Reduce motion' });
+  await expect(setting).not.toBeChecked();
+  await setting.check();
   await page.keyboard.press('Escape');
-  await expect(about).toBeHidden();
-  await expect(label).toBeFocused();
-  await expect.poll(() => motion(page)).toBe('running');
-  await label.click();
-  await about.getByRole('button', { name: 'Close hiring wire information' }).click();
-  await expect(about).toBeHidden();
-});
-
-test('a user can stop the tape and read it by scrolling, then start it again', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
-  await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
-  const pause = page.getByRole('button', { name: 'Pause the hiring wire' });
-  await expect(pause).toHaveAttribute('aria-pressed', 'false');
-  await pause.click();
-  await expect(pause).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(() => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName)).toBe('none');
+  await expect.poll(animation).toBe('none');
+  await page.reload(); await expect(page.locator('#hiring-wire')).toBeVisible();
+  await expect.poll(animation).toBe('none');
   await expect.poll(() => page.locator('.wire-viewport').evaluate(node => getComputedStyle(node).overflowX)).toBe('auto');
   await expect(page.locator('.wire-duplicate')).toBeHidden();
-  await pause.click();
-  await expect(pause).toHaveAttribute('aria-pressed', 'false');
-  await expect.poll(() => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName)).toBe('wire-ride');
-  await expect.poll(() => motion(page)).toBe('running');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect.poll(animation).toBe('none');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(setting).toBeChecked();
+  await setting.uncheck();
+  await page.keyboard.press('Escape');
+  await page.reload(); await expect(page.locator('#hiring-wire')).toBeVisible();
+  await expect.poll(animation).toBe('wire-ride');
 });
 
 test('the tape holds while the strip is scrolled off screen', async ({ page }) => {

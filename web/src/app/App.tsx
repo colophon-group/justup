@@ -17,6 +17,7 @@ import type { PublicBootstrap } from "../public/bootstrap.ts";
 import wordmarkUrl from "./justup-wordmark.svg?inline";
 import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
+import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { sessionOwner } from '../api/sessionOwner.ts';
 import { confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionDeadlineRemaining } from './sessionCoherence.ts';
@@ -227,7 +228,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   }, [refreshSession]);
   useEffect(() => {
     const media = matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => setReducedMotion(media.matches);
+    const update = () => setReducedMotion(resolveReducedMotion(savedReducedMotion(), media.matches));
     update();
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
@@ -408,7 +409,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         onAuthenticationRecovery={recoverAuthentication}
         onSignedOut={signedOut}
         reducedMotion={reducedMotion}
-        onReducedMotionChange={setReducedMotion}
+        onReducedMotionChange={reduced => { saveReducedMotion(reduced); setReducedMotion(reduced); }}
         signInReason={signInReason}
         onBeforeAuthenticate={beforeAuthenticate}
       /> : null}

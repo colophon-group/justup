@@ -99,13 +99,14 @@ independent of the other.
 
 - `headlines` is the item's editorial phrase in every interface language:
   `{en,de,fr,it,es}`, exactly those five keys. Each phrase is 1 to 80 characters with no leading or
-  trailing space, no control character, no `<` or `>`, and no digit or other number character, so every
-  figure on the strip comes from `activity`. The phrase does not repeat the company name. `headline`, the generated English sentence, stays
-  required and is not shown.
+  trailing space, no control or format character (`\p{Cc}`, `\p{Cf}`: bidi controls, zero-width
+  characters), no `<` or `>`, and no digit or other number character, so every figure on the strip comes
+  from `activity`.
 - `activity.daily` is seven non-negative integers: the distinct newly observed listings on each UTC day
   of `[period.start, period.end)`, oldest first. They add up to `activity.current`.
 
-An edition that carries the editorial fields therefore sends, per item:
+The decoder ignores `headline`, the service's generated English sentence. An edition with the editorial
+fields sends, per item:
 
 ```text
 {company:{id,name,url}, headline,

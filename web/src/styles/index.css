@@ -54,9 +54,7 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .live { margin-left: auto; display: flex; align-items: center; gap: 9px; background: var(--ink); color: var(--cream); padding: 9px 12px; font-size: 10px; letter-spacing: .7px; white-space: nowrap; }
 .live i { display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--paper); animation: live-pulse 2.8s ease-in-out infinite; }
 .wire-slot { height: 49px; }
-.hiring-wire { display: flex; align-items: center; gap: 12px; height: 100%; padding-inline: 12px; background: var(--cream); border-bottom: 1px solid var(--ink); }
-.wire-label { flex: none; border: 0; border-right: 1px solid var(--ink); padding: 3px 12px 3px 0; font-size: 11px; font-weight: 700; letter-spacing: .8px; white-space: nowrap; }
-.wire-label:focus-visible, .wire-pause:focus-visible { outline-offset: 2px; }
+.hiring-wire { display: flex; align-items: center; height: 100%; padding-inline: 12px; background: var(--cream); border-bottom: 1px solid var(--ink); }
 .wire-viewport { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; overflow: hidden; mask-image: linear-gradient(to right, transparent, #000 8px, #000 calc(100% - 18px), transparent); }
 .wire-track { display: flex; width: max-content; flex: none; animation: wire-ride var(--wire-duration) linear infinite; }
 .wire-group { display: flex; flex-shrink: 0; }
@@ -69,10 +67,6 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .wire-headline { opacity: .85; }
 .wire-spark { width: 34px; height: 15px; flex: none; fill: none; stroke: var(--ink); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .wire-change { background: var(--ink); color: var(--cream); padding: 2px 5px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.wire-pause { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 1px solid var(--ink); }
-.wire-pause svg { fill: var(--ink); }
-.wire-pause[aria-pressed=true] { background: var(--ink); }
-.wire-pause[aria-pressed=true] svg { fill: var(--cream); }
 .hiring-wire[data-paused=true] .wire-track, body:has(dialog[open]) .wire-track { animation-play-state: paused; }
 .wire-reading .wire-viewport { overflow-x: auto; scrollbar-width: thin; mask-image: none; }
 .wire-reading .wire-track { animation: none; transform: none; }
@@ -81,8 +75,6 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 @media (prefers-reduced-motion: reduce) { .wire-viewport { overflow-x: auto; mask-image: none; } .wire-track { transform: none; } .wire-duplicate, .wire-visual-copy { display: none; } }
 @media (max-width: 720px) {
   .wire-slot { height: 46px; }
-  .hiring-wire { gap: 10px; padding-inline: 10px; }
-  .wire-label { max-width: 13ch; padding-right: 10px; font-size: 10px; line-height: 1.3; letter-spacing: .5px; text-align: left; white-space: normal; text-wrap: balance; }
   .wire-item { font-size: 11px; gap: 8px; }
   .wire-items { gap: 22px; padding-right: 22px; }
   .wire-spark { width: 26px; }

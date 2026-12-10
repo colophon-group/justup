@@ -319,8 +319,6 @@ export interface RequestSubmission {
 
 export interface HiringWireItem {
   company: { id: string; name: string; url: string };
-  /** The service's generated English sentence. The strip does not show it. */
-  headline: string;
   /** The edition's editorial phrase in every interface language. Absent until the edition carries one. */
   headlines?: Readonly<Record<InterfaceLocale, string>>;
   activity: {

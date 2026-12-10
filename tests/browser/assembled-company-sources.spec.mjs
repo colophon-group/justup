@@ -13,11 +13,13 @@ function requireThat(condition, message) {
 
 async function verifyPublishedWire(expected, read, clock = Date.now) {
   const current = (await read('/api/v1/hiring-wire')).json;
-  const { edition, state } = decodeHiringWire(current);
-  requireThat(state === 'published' && edition.period.end === expected.periodEnd
-    && Date.parse(edition.publishedAt) <= Date.parse(edition.period.end) + 2 * DAY
-    && digest(edition) === expected.editionSha256 && digest(current) === digest({ state, edition }),
+  // The raw body must be the stored publication; the browser decoder only has to accept it.
+  const { edition } = current;
+  requireThat(current.state === 'published' && Object.keys(current).length === 2
+    && digest(edition) === expected.editionSha256 && edition.period.end === expected.periodEnd
+    && Date.parse(edition.publishedAt) <= Date.parse(edition.period.end) + 2 * DAY,
   'The current public Hiring Wire edition differs from the reviewed publication.');
+  requireThat(decodeHiringWire(current).state === 'published', 'The browser does not accept the current Hiring Wire edition.');
   const retained = (await read(`/api/v1/hiring-wire/editions/${edition.id}`)).json;
   requireThat(digest(retained) === digest(current), 'The period-addressed Hiring Wire edition differs from the current edition.');
   const at = clock();
@@ -27,9 +29,6 @@ async function verifyPublishedWire(expected, read, clock = Date.now) {
 }
 
 const englishNumbers = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
-const englishPeriod = new Intl.DateTimeFormat('en-GB', {
-  month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC',
-});
 
 async function scrollWireOnTouch(page, wire, overflow) {
   const box = await wire.boundingBox();
@@ -63,7 +62,7 @@ async function verifyWireStrip(page, origin, edition, { reducedMotion }) {
   expect(response.status()).toBe(200);
   expect(response.headers()['x-robots-tag']).toContain('noindex');
   const wire = page.getByRole('region', {
-    name: `Company listing activity, week ending ${englishPeriod.format(new Date(edition.period.end))}`, exact: true,
+    name: 'Company updates', exact: true,
   });
   await expect(wire).toBeVisible();
   // Accessible reads must expose each original story once, regardless of the visual repeats.
@@ -97,8 +96,6 @@ async function verifyWireStrip(page, origin, edition, { reducedMotion }) {
   await expect(track).toHaveCSS('animation-name', 'wire-ride');
   await expect(track).toHaveCSS('animation-play-state', 'running');
   await page.locator('.brand').focus();
-  await page.keyboard.press('Tab');
-  await expect(wire.getByRole('button', { name: 'About the hiring wire', exact: true })).toBeFocused();
   for (const link of await links.all()) {
     await page.keyboard.press('Tab');
     await expect(link).toBeFocused();

@@ -2,11 +2,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { pageHref } from "../../app/useRoute.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
-import { formattingLocale, type InterfaceLocale } from "../../i18n/locales.ts";
+import type { InterfaceLocale } from "../../i18n/locales.ts";
 import type { CSSProperties, FocusEvent } from "react";
 import type { ApiClient } from "../../api/client.ts";
 import type { HiringWireEdition, HiringWireItem } from "../../api/types.ts";
-import { Dialog } from "../../shared/Dialog.tsx";
 
 interface Props {
   client: ApiClient;
@@ -57,12 +56,10 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
 }) {
   const { t, locale } = useInterfaceLocale();
   const host = useRef<HTMLElement>(null), viewport = useRef<HTMLDivElement>(null), items = useRef<HTMLUListElement>(null);
-  const label = useRef<HTMLButtonElement>(null);
   const [measurements, setMeasurements] = useState({ width: 0, repeats: 1 }), [keyboardReading, setKeyboardReading] = useState(false);
-  const [userPaused, setUserPaused] = useState(false), [aboutOpen, setAboutOpen] = useState(false);
   const [away, setAway] = useState(() => typeof document !== "undefined" && document.hidden);
   const [offscreen, setOffscreen] = useState(false);
-  const staticReading = reducedMotion || keyboardReading || userPaused;
+  const staticReading = reducedMotion || keyboardReading;
   useLayoutEffect(() => () => {
     // Recover only a focus target that is about to disappear, before host-node removal.
     if (host.current?.contains(document.activeElement)) onFocusExit();
@@ -107,16 +104,12 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
     }
   };
   const style = { "--wire-distance": `${measurements.width}px`, "--wire-duration": `${Math.max(45, measurements.width / 27)}s` } as CSSProperties;
-  const periodEnd = new Intl.DateTimeFormat(formattingLocale(locale), { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(edition.period.end));
-  const closeAbout = () => { setAboutOpen(false); label.current?.focus(); };
   return <section id="hiring-wire" ref={host} className={`hiring-wire${staticReading ? " wire-reading" : ""}`}
-    aria-label={t("Company listing activity, week ending {date}", { date: periodEnd })}
-    data-paused={dialogOpen || aboutOpen || away || offscreen || !measurements.width}
+    aria-label={t("Company updates")} data-edition={edition.id}
+    data-paused={dialogOpen || away || offscreen || !measurements.width}
     onFocusCapture={onFocus}
     onBlurCapture={event => { if (!viewport.current?.contains(event.relatedTarget)) setKeyboardReading(false); }}
     onPointerDownCapture={() => setKeyboardReading(false)}>
-    <button ref={label} type="button" className="wire-label" aria-haspopup="dialog" aria-expanded={aboutOpen}
-      aria-label={t("About the hiring wire")} onClick={() => setAboutOpen(true)}>{t("HIRING WIRE ⓘ")}</button>
     <div ref={viewport} className="wire-viewport">
       <div className="wire-track" style={style}>
         <div className="wire-group">
@@ -126,19 +119,6 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
         <div className="wire-group wire-duplicate" aria-hidden="true">{Array.from({ length: measurements.repeats }, (_, index) => <ul key={index} className="wire-items">{edition.items.map(item => <Story key={item.company.id} item={item} duplicate />)}</ul>)}</div>
       </div>
     </div>
-    {reducedMotion ? null : <button type="button" className="wire-pause" aria-pressed={userPaused}
-      aria-label={t("Pause the hiring wire")} onClick={() => setUserPaused(value => !value)}>
-      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
-        {userPaused ? <path d="M3 1.5v9l7.5-4.5z" /> : <path d="M2.5 1.5h2.5v9H2.5zM7 1.5h2.5v9H7z" />}
-      </svg>
-    </button>}
-    <Dialog open={aboutOpen} onClose={closeAbout} labelledBy="wire-about-title" describedBy="wire-about-comparison" id="wire-about-dialog">
-      <div className="dialog-heading"><span className="eyebrow">{t("Behind the numbers")}</span>
-        <button type="button" className="icon-close" onClick={closeAbout} aria-label={t("Close hiring wire information")}>×</button></div>
-      <h2 id="wire-about-title">{t("Reading the wire.")}</h2>
-      <p id="wire-about-comparison">{t("WoW compares newly observed listings in the last seven days with the preceding seven days.")}</p>
-      <p>{t("Real signals need continuous coverage of the same career pages across both weeks. A new source or a collection interruption must not masquerade as a hiring trend.")}</p>
-    </Dialog>
   </section>;
 }
 export function HiringWire({ client, connected, generation, reducedMotion, dialogOpen, onFocusExit }: Props) {

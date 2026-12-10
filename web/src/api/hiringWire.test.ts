@@ -8,10 +8,12 @@ import { editorialWireEdition, serverWireEdition } from "../../../tests/browser/
 type Raw = { state: "published"; edition: Record<string, any> & { items: Record<string, any>[] } };
 const published = (): Raw => serverWireEdition();
 const editorial = (): Raw => editorialWireEdition();
+// The decoder ignores the service's generated English sentence.
+const withoutHeadline = (raw: Raw) => ({ ...raw, edition: { ...raw.edition, items: raw.edition.items.map(({ headline: _, ...item }) => item) } });
 test("public editions retain published comparison facts and honest unavailable state", () => {
   const raw = published(), value = decodeHiringWire(raw);
   assert.equal(value.state, "published");
-  assert.deepEqual(value, raw);
+  assert.deepEqual(value, withoutHeadline(raw));
   assert.equal(value.edition?.items[0]?.headlines, undefined);
   assert.equal(value.edition?.items[0]?.activity.daily, undefined);
   assert.deepEqual(decodeHiringWire({ state: "unavailable", edition: null }), { state: "unavailable", edition: null });
@@ -37,7 +39,6 @@ test("malformed news dates, identities, URLs and inconsistent numbers never rend
     (v: Raw) => { v.edition.items[0]!.activity.current = -1; },
     (v: Raw) => { v.edition.items[0]!.activity.change = 900; },
     (v: Raw) => { v.edition.items[0]!.activity.percentageChange = 500; },
-    (v: Raw) => { v.edition.items[0]!.headline = "<script>not a headline</script>"; },
     (v: Raw) => { v.edition.items.push(v.edition.items[0]!); },
     (v: Raw) => { v.edition.items = []; },
   ];
@@ -53,7 +54,7 @@ test("malformed news dates, identities, URLs and inconsistent numbers never rend
 
 test("an editorial edition keeps the phrase in every language and the seven daily counts", () => {
   const raw = editorial(), value = decodeHiringWire(raw);
-  assert.deepEqual(value, raw);
+  assert.deepEqual(value, withoutHeadline(raw));
   for (const [index, item] of raw.edition.items.entries()) {
     assert.deepEqual(value.edition?.items[index]?.headlines, item.headlines);
     assert.deepEqual(value.edition?.items[index]?.activity.daily, item.activity.daily);
@@ -86,6 +87,10 @@ test("editorial phrases carry no figures or markup and daily counts must add up 
     v => { v.edition.items[0]!.headlines.es = ""; },
     v => { v.edition.items[0]!.headlines.en = " Listing activity picks up"; },
     v => { v.edition.items[0]!.headlines.en = "Listing\nactivity"; },
+    v => { v.edition.items[0]!.headlines.en = "Listing \u202Eactivity"; },
+    v => { v.edition.items[0]!.headlines.de = "Stellen\u200Baktivität"; },
+    v => { v.edition.items[0]!.headlines.it = "\u2066Annunci\u2069"; },
+    v => { v.edition.items[0]!.headlines.es = "Ofer\uFEFFtas"; },
     v => { v.edition.items[0]!.headlines.en = "x".repeat(81); },
     v => { v.edition.items[0]!.headlines.en = 7; },
   ];

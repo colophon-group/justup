@@ -3,11 +3,11 @@ import { expect, test } from '@playwright/test';
 import { completed, job, mockApi, search, session } from './api-fixture.mjs';
 
 const cases = [
-  ['en', '1 saved draft', 'Use this draft', 'Viewed', 'Company listing activity', '6 newly observed listings, compared with 4 the previous week'],
-  ['de', '1 gespeicherter Entwurf', 'Diesen Entwurf verwenden', 'Angesehen', 'Aktivität der Firmenstellenanzeigen', '6 neu erfasste Stellenanzeigen, gegenüber 4 in der Vorwoche'],
-  ['fr', '1 brouillon enregistré', 'Utiliser ce brouillon', 'Consulté', 'Activité des offres des entreprises', '6 nouvelles offres repérées, contre 4 la semaine précédente'],
-  ['it', '1 bozza salvata', 'Usa questa bozza', 'Visualizzato', 'Attività degli annunci aziendali', '6 nuovi annunci rilevati, rispetto a 4 la settimana precedente'],
-  ['es', '1 borrador guardado', 'Usar este borrador', 'Visto', 'Actividad de ofertas de empresas', '6 nuevas ofertas detectadas, frente a 4 la semana anterior'],
+  ['en', '1 saved draft', 'Use this draft', 'Viewed', 'Company updates', '6 newly observed listings, compared with 4 the previous week'],
+  ['de', '1 gespeicherter Entwurf', 'Diesen Entwurf verwenden', 'Angesehen', 'Unternehmensmeldungen', '6 neu erfasste Stellenanzeigen, gegenüber 4 in der Vorwoche'],
+  ['fr', '1 brouillon enregistré', 'Utiliser ce brouillon', 'Consulté', 'Actualités des entreprises', '6 nouvelles offres repérées, contre 4 la semaine précédente'],
+  ['it', '1 bozza salvata', 'Usa questa bozza', 'Visualizzato', 'Aggiornamenti dalle aziende', '6 nuovi annunci rilevati, rispetto a 4 la settimana precedente'],
+  ['es', '1 borrador guardado', 'Usar este borrador', 'Visto', 'Noticias de empresas', '6 nuevas ofertas detectadas, frente a 4 la semana anterior'],
 ];
 for (const [locale, summary, useDraft, viewed, wireLabel, visibleHeadline] of cases) {
   test(`${locale} visitor recovery and Wire controls preserve original content and native company navigation`, async ({ browser }) => {
@@ -40,7 +40,7 @@ for (const [locale, summary, useDraft, viewed, wireLabel, visibleHeadline] of ca
     await page.locator('#feed-tail').scrollIntoViewIfNeeded();
     await expect(page.getByRole('img', { name: viewed, exact: true })).toBeVisible();
     await expect(page.locator('#search-accounting')).toContainText('Salary evidence is not available for every posting.');
-    const wire = page.getByRole('region', { name: new RegExp(wireLabel) });
+    const wire = page.getByRole('region', { name: wireLabel, exact: true });
     await expect(wire).toBeVisible();
     await expect(wire.locator('.wire-headline').first()).toHaveText(visibleHeadline);
     await expect(wire.locator('.wire-company').first()).toHaveText('Test Library');
