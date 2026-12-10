@@ -3,6 +3,8 @@ import { INTERFACE_LOCALES, parseInterfaceLocale, type InterfaceLocale } from ".
 import { isKnownCountryCode } from '../../../server/geonames-country-codes.mjs';
 // Validate public response shapes at the network boundary; ignore unrequested private fields.
 import type {
+  AccountCatalogueView,
+  AccountCompanyPage,
   FollowSnapshot,
   Company,
   CompanyCataloguePage,
@@ -800,6 +802,11 @@ export function decodeCompanyPositions(value: unknown, companyId: string): Compa
   if (items.length > 12 || items.some(item => item.company.id !== companyId)) return fail("company position scope");
   return {items, continuation:{state:continuation.state, cursor}};
 }
+function requestPriority(value: unknown): Pick<CompanyRequest, "priority"> {
+  if (value == null) return {};
+  if (value !== "premium" && value !== "standard") return fail("request priority");
+  return { priority: value };
+}
 export function decodeCompanyRequest(value: unknown): CompanyRequest {
   const o = record(value, "company request"),
     status = text(o.status, "request status");
@@ -830,9 +837,10 @@ export function decodeCompanyRequest(value: unknown): CompanyRequest {
     ...optionalText(o, "reason"),
     ...optionalText(o, "message"),
     ...optionalText(o, "scope"),
-    ...(o.setup == null || status !== "accepted" ? {} : {setup:decodeCompanySetup(o.setup)}),
+    ...(o.setup == null || status !== "accepted" ? {} : {setup:decodeCompanySetup(o.setup), ...requestPriority(record(o.setup, "company setup").priority)}),
     ...(o.monitoringStartedAt == null || status !== "accepted" ? {} : {monitoringStartedAt:date(o.monitoringStartedAt)}),
     ...(o.taskId == null ? {} : { taskId: text(o.taskId, "request task") }),
+    ...(o.createdAt == null ? {} : { createdAt: date(o.createdAt) }),
     ...(companyId === null ? {} : { companyId }),
     ...(o.company == null ? {} : { company: decodeCompany(o.company) }),
   };
@@ -914,6 +922,15 @@ export function decodeCompanyCataloguePage(value: unknown): CompanyCataloguePage
   const nextCursor = o.nextCursor === null ? null : text(o.nextCursor, 'company catalogue continuation');
   if (nextCursor && (nextCursor.length > 4096 || !items.length)) return fail('bounded company catalogue continuation');
   return { items, nextCursor };
+}
+
+// Account catalogue pages name their owner and view; the caller binds both to its own request.
+export function decodeAccountCompanyPage(value: unknown, view: AccountCatalogueView): AccountCompanyPage {
+  const o = record(value, 'account company catalogue');
+  if (o.view !== view) return fail('account company catalogue view');
+  const accountId = text(o.accountId, 'account company catalogue owner');
+  if (!accountId || accountId.length > 128) return fail('account company catalogue owner');
+  return { accountId, view, ...decodeCompanyCataloguePage(o) };
 }
 
 // Follow snapshots carry their owner and compare-and-set revision, never client identity.

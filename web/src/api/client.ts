@@ -1,6 +1,7 @@
 import { parseInterfaceLocale, type InterfaceLocale } from "../i18n/locales.ts";
 // Same-origin transport owns credentials, timeouts and response validation, not UI state.
 import {
+  decodeAccountCompanyPage,
   decodeFollows,
   decodeCompany,
   decodeCompanyReport,
@@ -20,7 +21,7 @@ import {
   decodeWorkspace,
   record,
 } from "./decode.ts";
-import type { RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
+import type { AccountCatalogueView, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sessionOwner } from './sessionOwner.ts';
 export class ApiError extends Error {
@@ -401,6 +402,16 @@ export class ApiClient {
     const params = new URLSearchParams({ q: query, limit: '20' });
     if (cursor) params.set('cursor', cursor);
     return this.request('/companies?' + params, decodeCompanyCataloguePage, { signal });
+  }
+  getAccountCompanyPage(view: AccountCatalogueView, query: string, cursor?: string | null, signal?: AbortSignal) {
+    const params = new URLSearchParams({ view, q: query, limit: '20' });
+    if (cursor) params.set('cursor', cursor);
+    return this.request('/account/companies?' + params, value => decodeAccountCompanyPage(value, view), { signal });
+  }
+  prioritizeCompany(companyId: string, requestKey: string, signal?: AbortSignal) {
+    return this.request(`/account/companies/${id(companyId)}/priority`, value => decodeCompanyRequest(record(value).request), {
+      method: 'POST', body: { requestKey }, signal,
+    });
   }
   getCompany(companyId: string, signal?: AbortSignal) {
     return this.request(

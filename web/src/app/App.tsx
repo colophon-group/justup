@@ -353,6 +353,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             key={`companies-${epoch}`}
             follows={follows}
             client={client}
+            session={session}
+            onSignIn={openSignIn}
+            onAccount={() => setDialog("settings")}
+            onCompanyRequest={requestCompany}
             active={route.page === "companies" && publicPage?.outcome !== "unavailable"}
             initialCompanies={publicPage?.companies}
             initialCatalogue={publicPage?.catalogue}
@@ -362,6 +366,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             <CompanyPage
               key={`${epoch}:${route.id}`}
               follows={follows}
+              signedIn={!!session?.user}
+              onSignIn={openSignIn}
               fullAccess={session?.access.fullAccess === true}
               positionsReady={positionsReady}
               monitoringClock={monitoringClock}
