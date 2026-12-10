@@ -6,10 +6,19 @@ import { type ApiClient, errorText, isAbortError } from '../../api/client.ts';
 import type { BillingOperation, BillingPlan, Session } from '../../api/types.ts';
 import { pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
+import { messages } from '../../i18n/messages.ts';
 import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './membership.ts';
 
 /** How long the page waits for the server to prepare a hosted page before reporting a timeout. */
 const HOSTED_WAIT_MS = 60_000;
+
+/**
+ * An error as this page shows it: the message when the catalogue can show it in every language (with its retry
+ * time and reference), otherwise the generic one. Billing problem messages are not in the catalogue.
+ */
+function pageError(error: unknown): string {
+  return error instanceof Error && Object.hasOwn(messages, error.message) ? errorText(error) : 'The service is unavailable. Please try again.';
+}
 
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -31,8 +40,9 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const [plan, setPlan] = useState<BillingPlan>(DEFAULT_PLAN);
   const [busy, setBusy] = useState<'checkout' | 'portal' | 'activate' | null>(null);
   const [status, setStatus] = useState('');
-  // Kept until the server returns an operation, so a request whose reply was lost is not started twice.
-  const requestKey = useRef(crypto.randomUUID());
+  // One key per plan and one for the portal, kept until their operation fails or expires: a retry, or a
+  // press after coming back from Stripe, gets the same operation (and its URL) instead of a second one.
+  const requestKeys = useRef<Record<BillingPlan | 'portal', string>>({ weekly: crypto.randomUUID(), monthly: crypto.randomUUID(), portal: crypto.randomUUID() });
   const controller = useRef<AbortController | null>(null);
   const owner = session?.user?.id ?? null;
   useEffect(() => {
@@ -55,23 +65,23 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   /** Starts a hosted Stripe page (Checkout or the billing portal), waits until it is ready and follows it. */
   async function openHosted(kind: 'checkout' | 'portal') {
     if (busy) return;
-    const signal = begin(), chosen = plan;
+    const signal = begin(), slot = kind === 'checkout' ? plan : 'portal';
     setBusy(kind); setStatus('');
     try {
       let operation: BillingOperation = kind === 'checkout'
-        ? await client.startCheckout(chosen, requestKey.current, signal) : await client.openBillingPortal(requestKey.current, signal);
-      // The server has the operation; a later press asks for a new one.
-      requestKey.current = crypto.randomUUID();
+        ? await client.startCheckout(plan, requestKeys.current[slot], signal) : await client.openBillingPortal(requestKeys.current[slot], signal);
       const deadline = Date.now() + HOSTED_WAIT_MS;
-      while (operation.status === 'pending') {
+      while (operation.status === 'pending' && operation.error?.retryable !== false && operation.retryAfterMs !== null) {
         if (Date.now() > deadline) throw new Error('The request timed out. Please try again.');
-        await pause(operation.retryAfterMs ?? 1000, signal);
+        await pause(operation.retryAfterMs, signal);
         operation = await client.getBillingOperation(operation.id, signal);
       }
       if (operation.kind === kind && operation.status === 'ready' && operation.url) { window.location.assign(operation.url); return; }
-      throw new Error('The service is unavailable. Please try again.');
+      // A failed or expired operation is spent; the next press asks for a new one.
+      if (operation.status === 'failed') requestKeys.current[slot] = crypto.randomUUID();
+      throw new Error(operation.error?.retryable === false ? 'The service could not complete this request.' : 'The service is unavailable. Please try again.');
     } catch (error) {
-      if (!signal.aborted && !isAbortError(error)) { setStatus(errorText(error)); setBusy(null); }
+      if (!signal.aborted && !isAbortError(error)) { setStatus(pageError(error)); setBusy(null); }
     }
   }
   async function activate() {
@@ -83,7 +93,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
       if (signal.aborted) return;
       await onSessionRefresh();
     } catch (error) {
-      if (!signal.aborted && !isAbortError(error)) setStatus(errorText(error));
+      if (!signal.aborted && !isAbortError(error)) setStatus(pageError(error));
     } finally { if (!signal.aborted) setBusy(null); }
   }
 
@@ -117,7 +127,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
         {view.plans ? <fieldset className="plan-options" disabled={busy !== null}>
             <legend>{t('Choose your rhythm')}</legend>
             {membershipPlans.map(option => <label className="plan-option" key={option.plan}>
-              <input type="radio" name="billing-period" value={option.plan} checked={plan === option.plan} onChange={() => { setPlan(option.plan); requestKey.current = crypto.randomUUID(); }} />
+              <input type="radio" name="billing-period" value={option.plan} checked={plan === option.plan} onChange={() => setPlan(option.plan)} />
               <span><b>{t(option.name)}</b><small>{t('Cancel renewal at any time')}</small></span>
               <strong>{planPrice(option, locale)}<span>{t(option.per)}</span></strong>
             </label>)}

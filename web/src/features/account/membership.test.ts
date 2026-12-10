@@ -4,7 +4,7 @@ import type { Session } from '../../api/types.ts';
 import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './membership.ts';
 
 const reader = { id: 'reader', username: 'reader' };
-// Billing is on unless a test says otherwise: accounts read it from access, visitors from capabilities.
+// Billing is on unless a test says otherwise; the page reads it from the session's capabilities.
 const session = (access: Partial<Session['access']>, user: Session['user'] = reader, billing = true) =>
   ({ user, access: { kind: 'free', fullAccess: false, legacy: false, billingEnabled: billing && !!user, ...access }, capabilities: { billing } }) as unknown as Session;
 const freeHint = 'No automatic charge at the end of your free period.';
@@ -48,10 +48,14 @@ test('Plus shows its renewal or access-until date and manages the plan in the bi
 });
 
 test('an account without full access buys Plus through Checkout, whatever ended', () => {
-  for (const access of [
-    { kind: 'expired', ended: 'free_period' as const }, { kind: 'expired', ended: 'paid' as const },
-    { kind: 'limited' }, { kind: 'pending' },
-  ]) assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, action: 'checkout', hint: freeHint });
+  for (const access of [{ kind: 'expired', ended: 'free_period' as const }, { kind: 'expired', ended: 'paid' as const }])
+    assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, action: 'checkout', hint: freeHint });
+});
+
+test('an unverified account or one whose payment or deletion is being settled sees the plans and no button', () => {
+  // The server refuses their checkout (identity_unverified, billing_conflict, billing_termination_pending).
+  for (const access of [{ kind: 'limited', canActivateFreePeriod: false }, { kind: 'pending' }])
+    assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, action: null, hint: freeHint });
 });
 
 test('while billing is off there is no button to buy or manage; the plans and the rest stay', () => {

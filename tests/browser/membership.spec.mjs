@@ -18,7 +18,9 @@ const plusHint = 'Cancelling renewal keeps access open through your paid period.
 const states = {
   visitor: { session: visitor, heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
   freeWeekAvailable: { session: account(ready), heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
-  unverified: { session: account(limited), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
+  // The server refuses checkout to these two, so they get no button.
+  unverified: { session: account(limited), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, button: false, hint: freeHint },
+  settling: { session: account({ kind: 'pending', fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Payment status is being checked.' }), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, button: false, hint: freeHint },
   freeWeek: { session: account(access.freeWeek), heading: 'Keep your edition coming.', freeWeek: false, status: ['Free week active', 'Full access until 17 December 2026.'], plus: false, hint: freeHint },
   welcomeMonth: { session: account(access.welcomeMonth), heading: 'Keep your edition coming.', freeWeek: false, status: ['Welcome month', 'Full access until 5 January 2027.'], plus: false, hint: freeHint },
   plus: { session: account(access.plus), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Renews on 10 January 2027.'], plus: true, hint: plusHint },
@@ -27,6 +29,7 @@ const states = {
   freePeriodEnded: { session: account(access.freePeriodEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
   paidEnded: { session: account(access.paidEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
 };
+const operation = (id, status, overrides = {}) => ({ operation: { id, kind: 'checkout', status, url: null, expiresAt: null, retryAfterMs: null, error: null, ...overrides } });
 // D38: the product never reads as unfinished, and prices are not illustrative.
 const unfinished = /illustrative|prototype|preview|beta|coming soon|not open yet|payments are not enabled|\btest\b|unavailable/i;
 const plans = ['WeeklyCancel renewal at any timeUSD 3/week', 'MonthlyCancel renewal at any timeUSD 10/month'];
@@ -67,12 +70,13 @@ for (const width of [1411, 390]) {
           // The price stays inside its card.
           expect(await membership.locator('.plan-option').evaluateAll(cards => cards.every(card => card.scrollWidth <= card.clientWidth
             && card.querySelector('strong').getBoundingClientRect().right <= card.getBoundingClientRect().right))).toBe(true);
-          await expect(membership.locator('#membership-submit')).toHaveText('Continue with Plus ↗');
+          if (state.button === false) await expect(membership.locator('#membership-submit')).toHaveCount(0);
+          else await expect(membership.locator('#membership-submit')).toHaveText('Continue with Plus ↗');
         } else {
           await expect(membership.getByRole('radio')).toHaveCount(0);
           await expect(membership.locator('#membership-submit')).toHaveText('Manage plan ↗');
         }
-        await expect(membership.locator('#membership-submit')).toBeEnabled();
+        if (state.button !== false) await expect(membership.locator('#membership-submit')).toBeEnabled();
         await expect(membership.locator('.membership-choice > .settings-hint')).toHaveText(state.hint);
         await expect(membership).not.toContainText(unfinished);
         // Two columns on desktop, one on a phone; nothing wider than the screen.
@@ -133,17 +137,86 @@ for (const width of [1411, 390]) {
       await expect(page.locator('#membership-page .membership-trial')).toHaveCount(0);
     });
 
-    test('a Checkout the server cannot open is reported, and buying can be tried again', async ({ page }) => {
-      let attempts = 0;
-      const { membership } = await openMembership(page, account(access.paidEnded), {
-        'POST /account/billing/checkout': () => { attempts++; return { status: 409, body: { error: { code: 'billing_pending', message: 'A billing operation is already in progress.' } } }; },
+    test('a refused Checkout shows the generic message, never the server\'s billing wording, and can be tried again with the same key', async ({ page }) => {
+      const { membership, calls } = await openMembership(page, account(access.paidEnded), {
+        'POST /account/billing/checkout': { status: 503, body: { error: { code: 'billing_unavailable', message: 'Test billing is temporarily unavailable.' } } },
       });
       const buy = membership.getByRole('button', { name: 'Continue with Plus ↗', exact: true });
       await buy.click();
-      await expect(membership.locator('#membership-status')).toHaveText('A billing operation is already in progress.');
+      await expect(membership.locator('#membership-status')).toHaveText('The service is unavailable. Please try again.');
       await expect(buy).toBeEnabled();
       await buy.click();
-      await expect.poll(() => attempts).toBe(2);
+      await expect.poll(() => calls.filter(call => call.key === 'POST /account/billing/checkout').length).toBe(2);
+      const [first, second] = calls.filter(call => call.key === 'POST /account/billing/checkout');
+      expect(second.body.requestKey).toBe(first.body.requestKey);
+    });
+
+    test('a failed operation shows the generic message and the next press asks for a new one', async ({ page }) => {
+      const id = '2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a';
+      const { membership, calls } = await openMembership(page, account(access.freePeriodEnded), {
+        'POST /account/billing/checkout': { status: 202, body: operation(id, 'pending', { retryAfterMs: 50 }) },
+        [`GET /account/billing/operations/${id}`]: operation(id, 'failed', { error: { code: 'processing_unavailable', retryable: true } }),
+      });
+      const buy = membership.getByRole('button', { name: 'Continue with Plus ↗', exact: true });
+      await buy.click();
+      await expect(membership.locator('#membership-status')).toHaveText('The service is unavailable. Please try again.');
+      await buy.click();
+      await expect.poll(() => calls.filter(call => call.key === 'POST /account/billing/checkout').length).toBe(2);
+      const [first, second] = calls.filter(call => call.key === 'POST /account/billing/checkout');
+      expect(second.body.requestKey).not.toBe(first.body.requestKey);
+    });
+
+    test('a pending operation the server says cannot be retried stops at once', async ({ page }) => {
+      const id = '3e4f5a6b-7c8d-4e9f-0a1b-2c3d4e5f6a7b';
+      const { membership, calls } = await openMembership(page, account(access.freePeriodEnded), {
+        'POST /account/billing/checkout': { status: 202, body: operation(id, 'pending', { retryAfterMs: null, error: { code: 'billing_operator_reconciliation_required', retryable: false } }) },
+      });
+      await membership.getByRole('button', { name: 'Continue with Plus ↗', exact: true }).click();
+      await expect(membership.locator('#membership-status')).toHaveText('The service could not complete this request.');
+      await expect(membership.getByRole('button', { name: 'Continue with Plus ↗', exact: true })).toBeEnabled();
+      expect(calls.some(call => call.key.startsWith('GET /account/billing/operations'))).toBe(false);
+    });
+
+    test('after the wait runs out, pressing again re-sends the same key', async ({ page }) => {
+      const id = '4f5a6b7c-8d9e-4f0a-1b2c-3d4e5f6a7b8c';
+      await page.clock.install({ time: now });
+      const calls = await mockApi(page, {
+        'GET /session': account(access.freePeriodEnded),
+        'POST /account/billing/checkout': { status: 202, body: operation(id, 'pending', { retryAfterMs: 5000 }) },
+        [`GET /account/billing/operations/${id}`]: operation(id, 'pending', { retryAfterMs: 5000 }),
+      });
+      await page.goto('/#membership');
+      const buy = page.locator('#membership-page').getByRole('button', { name: 'Continue with Plus ↗', exact: true });
+      await buy.click();
+      await expect.poll(() => calls.filter(call => call.key === 'POST /account/billing/checkout').length).toBe(1);
+      // Move time on in steps until the page gives up waiting, wherever its poll loop is.
+      await expect.poll(async () => { await page.clock.fastForward(10_000); return page.locator('#membership-status').textContent(); },
+        { timeout: 15_000 }).toBe('The request timed out. Please try again.');
+      await buy.click();
+      await expect.poll(() => calls.filter(call => call.key === 'POST /account/billing/checkout').length).toBe(2);
+      const [first, second] = calls.filter(call => call.key === 'POST /account/billing/checkout');
+      expect(second.body.requestKey).toBe(first.body.requestKey);
+    });
+
+    test('back from Stripe, pressing again re-sends the same key and follows the same ready URL', async ({ page }) => {
+      const id = '5a6b7c8d-9e0f-4a1b-2c3d-4e5f6a7b8c9d';
+      // The aborted navigation leaves the browser on this page; it then behaves as when the browser restores it
+      // from history (Playwright's Chromium has no back-forward cache).
+      const visits = [];
+      await page.route('https://checkout.stripe.com/**', route => { visits.push(route.request().url()); return route.abort('aborted'); });
+      const { membership, calls } = await openMembership(page, account(access.freePeriodEnded), {
+        'POST /account/billing/checkout': { status: 202, body: operation(id, 'ready', { url: checkoutUrl }) },
+      });
+      const buy = membership.getByRole('button', { name: 'Continue with Plus ↗', exact: true });
+      await buy.click();
+      await expect.poll(() => visits.length).toBe(1);
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await expect(buy).toBeEnabled();
+      await buy.click();
+      await expect.poll(() => visits.length).toBe(2);
+      expect(visits).toEqual([checkoutUrl, checkoutUrl]);
+      const [first, second] = calls.filter(call => call.key === 'POST /account/billing/checkout');
+      expect(second.body.requestKey).toBe(first.body.requestKey);
     });
 
     test('a visitor signs in to start the free week or to buy', async ({ page }) => {

@@ -22,10 +22,15 @@ email, return URL, account override or arbitrary Stripe fields.
 | `GET /api/v1/account/billing/operations/:id` | Only the current owner's operation. Unknown/other-owner IDs return 404. |
 
 The [membership page](product.md#accounts-and-access) starts a checkout (without Plus) or the portal (with
-Plus), reads the operation every `retryAfterMs` until it is ready and then follows its URL; it shows the error
-of a failed operation. It keeps a request key until the server returns an operation, and takes a new one for
-the next press or plan. It offers neither while `access.billingEnabled` is false. The browser app does not
-call `reconcile`.
+Plus), reads the operation every `retryAfterMs` until it is ready and then follows its URL. It stops reading
+after 60 seconds, when the operation fails, or when it is pending with `retryAfterMs: null` or
+`error.retryable: false`. It keeps one request key per plan and one for the portal, and replaces a key only
+after its operation comes back `failed` (which includes an expired hosted URL); a retry after a timeout or a
+press after returning from Stripe therefore gets the same operation and URL. Errors appear in the app's own
+words: a message the interface catalogue translates, otherwise "The service is unavailable. Please try
+again." ("The service could not complete this request." when the operation is not retryable). The billing
+problem messages are not in the catalogue. The page offers neither action while `capabilities.billing` is
+false, nor checkout to `limited` and `pending` accounts. The browser app does not call `reconcile`.
 
 An operation is `{id,kind,status,url,expiresAt,retryAfterMs,error}`. Kinds are
 `checkout`, `portal`, `reconcile` and `terminate`; status is `pending`, `ready` or

@@ -33,18 +33,19 @@ export interface MembershipView {
   plans: boolean;
   /**
    * The page's button, only while the server can bill: "Continue with Plus ↗" (sign-in for visitors, Stripe
-   * Checkout for accounts without Plus) or, with Plus, "Manage plan ↗" (the Stripe billing portal).
+   * Checkout for accounts without Plus) or, with Plus, "Manage plan ↗" (the Stripe billing portal). Accounts
+   * the server cannot sell to yet (`limited`: not verified; `pending`: payment or deletion being settled) get
+   * no button.
    */
   action: 'sign-in' | 'checkout' | 'manage' | null;
   hint: MessageKey;
 }
 
-/** Visitors read billing from the session's capabilities; accounts from their access. */
-const billingOn = (session: Session | null) =>
-  session?.user ? session.access.billingEnabled : session?.capabilities.billing === true;
+/** Accounts whose checkout the server refuses: not yet verified, or payment or deletion being settled. */
+const cannotBuy = new Set(['limited', 'pending']);
 
 export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView {
-  const state = accessState(session), billing = billingOn(session);
+  const state = accessState(session), billing = session?.capabilities.billing === true;
   const freeHint: MessageKey = 'No automatic charge at the end of your free period.';
   switch (state.kind) {
     case 'guest':
@@ -64,7 +65,7 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
       return {
         heading: 'Keep your edition coming.',
         box: session?.access.canActivateFreePeriod === true ? { kind: 'free-week', action: 'activate' } : null,
-        plans: true, action: billing ? 'checkout' : null, hint: freeHint,
+        plans: true, action: billing && !cannotBuy.has(session?.access.kind ?? '') ? 'checkout' : null, hint: freeHint,
       };
   }
 }
