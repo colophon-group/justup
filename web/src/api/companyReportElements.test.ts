@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeCompanyReport } from './decode.ts';
 // @ts-expect-error The browser fixtures are untyped JavaScript shared with Playwright.
-import { fullCompanyReport, pendingCompanyReport, staleCompanyReport, shortHistoryCompanyReport } from '../../../tests/browser/company-report-fixture.mjs';
+import { emptySampleCompanyReport, fullCompanyReport, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport, staleCompanyReport, shortHistoryCompanyReport, unavailableSampleCompanyReport } from '../../../tests/browser/company-report-fixture.mjs';
 
 type Raw = Record<string, any>;
 const full = (): Raw => fullCompanyReport('library');
@@ -49,6 +49,32 @@ test('a stale report keeps whatever days it has; the state is the server\'s call
   assert.equal(decode({ ...full(), reportState: 'stale' }).reportState, 'stale');
   const raw = full(); raw.listingActivity.daily[370] = null;
   assert.equal(decode(raw).reportState, 'current');
+});
+
+test('the stale report was last checked before its uncovered days', () => {
+  const value = decode(staleCompanyReport('library'));
+  const uncoveredFrom = Date.parse(value.listingActivity!.through) - 3 * 86_400_000;
+  assert.ok(Date.parse(value.sourceChecks.items[0]!.lastVerifiedAt!) < uncoveredFrom);
+});
+
+test('the sample-state fixtures decode as the states the report shows', () => {
+  const empty = decode(emptySampleCompanyReport('library'));
+  assert.deepEqual([empty.hiringRoles?.state, empty.hiringRoles?.state === 'available' && empty.hiringRoles.sampleSize], ['available', 0]);
+  assert.equal(empty.hiringFootprint?.state, 'unknown');
+  assert.deepEqual(empty.roleSalaries, { state: 'available', period: 'year', currencies: [] });
+  const unavailable = decode(unavailableSampleCompanyReport('library'));
+  assert.equal(unavailable.reportState, 'current');
+  assert.equal(unavailable.fileNumber, 7);
+  assert.equal(unavailable.listingActivity?.daily.length, 371);
+  for (const key of ['hiringRoles', 'reportedSalaries', 'experienceMix', 'workplaceMix', 'roleSalaries', 'skills'] as const)
+    assert.deepEqual(unavailable[key], { state: 'unavailable' }, key);
+  const unpaid = decode(noAnnualSalaryCompanyReport('library'));
+  assert.ok(unpaid.reportedSalaries?.state === 'available' && unpaid.reportedSalaries.groups.every(group => group.period !== 'year'));
+  assert.deepEqual(unpaid.roleSalaries, { state: 'available', period: 'year', currencies: [] });
+  const many = decode(manyRolesCompanyReport('library'));
+  assert.ok(many.roleSalaries?.state === 'available');
+  assert.equal(many.roleSalaries.currencies[0]!.roles.length, 9);
+  assert.equal(many.hiringFootprint?.countries.length, 7);
 });
 
 test('a short history holds only its covered days', () => {

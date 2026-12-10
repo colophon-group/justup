@@ -1,37 +1,56 @@
-// Render the public hiring-country sample on the fixed-scale company globe.
+// "Where the roles are.": the hiring countries on a fixed-scale globe beside the five with the most listings.
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import type { CompanyHiringFootprint } from '../../api/types';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider';
-import { countryPainter, globePaths, home, rotate, wheelRotation, type CountryBoundary } from './globe';
+import { countryPainter, globePaths, hiringCentre, home, rotate, wheelRotation, type CountryBoundary, type Orientation } from './globe';
+
+/** Countries named beside the globe; the rest of the list stays readable to screen readers. */
+const LISTED_COUNTRIES = 5;
+/** Degrees per arrow key press. */
+const KEY_STEP = 8;
 
 export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint | undefined }) {
   const { locale, t } = useInterfaceLocale();
   const id = useId();
   const sphere = useRef<HTMLDivElement>(null);
-  const orientation = useRef(home);
   const frame = useRef<number | null>(null);
+  const moved = useRef(false);
   const drag = useRef<{ id: number; x: number; y: number; touch: boolean; locked: boolean } | null>(null);
   const touchObserver = useRef<{ document: Document; listener: (event: globalThis.PointerEvent) => void } | null>(null);
-  const [view, setView] = useState(home);
-  const paths = useMemo(() => globePaths(view), [view]);
   const observed = footprint?.state === 'observed';
   const [boundaries, setBoundaries] = useState<Readonly<Record<string, CountryBoundary>> | null>(null);
   useEffect(() => {
-    if (import.meta.env.SSR || !observed || boundaries) return;
+    if (import.meta.env.SSR || boundaries) return;
     let current = true;
     void import('./country-boundaries').then(({ countryBoundaries }) => {
       if (current) setBoundaries(countryBoundaries);
-    }).catch(() => { /* The country list remains available if the map asset cannot load. */ });
+    }).catch(() => { /* The coastlines and the country list remain if the map asset cannot load. */ });
     return () => { current = false; };
-  }, [observed, boundaries]);
-  const paintCountries = useMemo(() => observed && boundaries
-    ? countryPainter(boundaries, footprint.countries.map(country => country.code)) : null, [observed, footprint, boundaries]);
-  const countryPaths = useMemo(() => paintCountries?.(view) ?? [], [paintCountries, view]);
+  }, [boundaries]);
+  const hiring = useMemo(() => observed ? footprint.countries : [], [observed, footprint]);
+  const initial = useMemo<Orientation>(() => boundaries && hiringCentre(boundaries, hiring) || home, [boundaries, hiring]);
+  const orientation = useRef(initial);
+  const [view, setView] = useState(initial);
+  useEffect(() => {
+    // The view centres on the hiring countries once their shapes arrive, unless the reader has already turned it.
+    if (moved.current) return;
+    orientation.current = initial; setView(initial);
+  }, [initial]);
+  const paths = useMemo(() => globePaths(view), [view]);
+  const painters = useMemo(() => {
+    if (!boundaries) return null;
+    const codes = new Set(hiring.map(country => country.code));
+    return { land: countryPainter(boundaries, Object.keys(boundaries).filter(code => !codes.has(code))), hiring: countryPainter(boundaries, [...codes]) };
+  }, [boundaries, hiring]);
+  const land = useMemo(() => painters?.land(view) ?? [], [painters, view]);
+  const countryPaths = useMemo(() => painters?.hiring(view) ?? [], [painters, view]);
   const names = useMemo(() => new Intl.DisplayNames(locale, { type: 'region' }), [locale]);
+  const ranked = useMemo(() => [...hiring].sort((a, b) => b.count - a.count), [hiring]);
   function update(longitude: number, latitude = 0, reset = false) {
     if (!reset && longitude === 0 && latitude === 0) return;
-    orientation.current = reset ? home : rotate(orientation.current, longitude, latitude);
+    moved.current = !reset;
+    orientation.current = reset ? initial : rotate(orientation.current, longitude, latitude);
     if (frame.current !== null) return;
     frame.current = requestAnimationFrame(() => { frame.current = null; setView(orientation.current); });
   }
@@ -83,37 +102,45 @@ export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint
   }
   function key(event: KeyboardEvent<HTMLDivElement>) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const directions: Record<string, readonly [number, number]> = { ArrowLeft: [-15, 0], ArrowRight: [15, 0], ArrowUp: [0, 15], ArrowDown: [0, -15], Home: [0, 0] };
+    const directions: Record<string, readonly [number, number]> = { ArrowLeft: [-KEY_STEP, 0], ArrowRight: [KEY_STEP, 0], ArrowUp: [0, KEY_STEP], ArrowDown: [0, -KEY_STEP], Home: [0, 0] };
     const direction = directions[event.key];
     if (!direction) return;
     event.preventDefault(); update(...direction, event.key === 'Home');
   }
-  return <section className="company-footprint" aria-labelledby={`${id}-title`}>
-    <div className="footprint-copy">
-      <h2 id={`${id}-title`}>{t('Worldwide footprint.')}</h2>
-      {observed ? <>
-        <p id={`${id}-evidence`}>{t('Country locations identified for {known} of {total} sampled listings.', {
+  return <section className="report-footprint report-section company-footprint" aria-labelledby={`${id}-title`}>
+    <div className="report-section-heading"><span className="eyebrow">{t('THE HIRING FOOTPRINT')}</span></div>
+    <h2 id={`${id}-title`}>{t('Where the roles are.')}</h2>
+    <div className="report-footprint-body">
+      <div ref={sphere} className="company-globe" role="group" tabIndex={0} aria-label={t(observed ? 'Hiring country globe' : 'Neutral world globe')} aria-describedby={`${id}-evidence ${id}-instructions`} aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home"
+        onPointerDown={start} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onKeyDown={key}>
+        <svg viewBox="-110 -110 220 220" aria-hidden="true" focusable="false">
+          <defs>
+            <pattern id={`${id}-dots`} width="3.5" height="3.5" patternUnits="userSpaceOnUse"><circle cx=".7" cy=".7" r=".32" className="globe-dot" /></pattern>
+            <radialGradient id={`${id}-shade`} cx="34%" cy="28%" r="74%"><stop offset="58%" className="globe-shade-clear" /><stop offset="100%" className="globe-shade-edge" /></radialGradient>
+          </defs>
+          <circle className="globe-ocean" r="100" />
+          <circle r="100" fill={`url(#${id}-dots)`} />
+          <path className="globe-grid" d={paths.grid} />
+          {boundaries ? land.map(({ code, path }) => path ? <path key={code} className="globe-other-land" fillRule="evenodd" d={path} /> : null)
+            : <path className="globe-land" d={paths.land} />}
+          {countryPaths.map(({ code, path }) => path ? <path key={code} className="globe-country" data-country={code} fillRule="evenodd" d={path} /> : null)}
+          <circle r="100" fill={`url(#${id}-shade)`} />
+          <circle className="globe-rim" r="100" />
+        </svg>
+      </div>
+      <div className="report-country-list">
+        {observed ? <ul aria-label={t('Countries listed in the sample')}>
+          {ranked.map(({ code, count }, index) => <li key={code} className={index < LISTED_COUNTRIES ? undefined : 'sr-only'}>
+            <span>{names.of(code) ?? code}</span> <b>{count.toLocaleString(locale)}</b>
+          </li>)}
+        </ul> : <span className="eyebrow">{t('UNKNOWN')}</span>}
+        <p id={`${id}-evidence`}>{observed ? t('Country locations identified for {known} of {total} sampled listings.', {
           known: footprint.knownSampleSize.toLocaleString(locale), total: footprint.sampleSize.toLocaleString(locale),
-        })}</p>
-        <ul className="globe-country-list" aria-label={t('Countries listed in the sample')}>
-          {footprint.countries.map(({ code, count }) => <li key={code}>{names.of(code) ?? code} ({count.toLocaleString(locale)})</li>)}
-        </ul>
-      </> : <>
-        <span className="eyebrow">{t('UNKNOWN')}</span>
-        <p id={`${id}-evidence`}>{t('Hiring countries are unknown.')}</p>
-      </>}
-      <p className="globe-hint">{t('Drag or scroll to rotate.')}</p>
-      <p className="sr-only" id={`${id}-instructions`}>{t('Use arrow keys to rotate and Home to reset. On touch screens, drag horizontally to rotate or vertically to scroll the page. Scrolling over the globe also scrolls the page. Browser zoom stays available.')}</p>
-      <button type="button" className="button outline globe-reset" onClick={() => update(0, 0, true)}>{t('Reset view')}</button>
-    </div>
-    <div ref={sphere} className="company-globe" role="group" tabIndex={0} aria-label={t(observed ? 'Hiring country globe' : 'Neutral world globe')} aria-describedby={`${id}-evidence ${id}-instructions`} aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home"
-      onPointerDown={start} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onKeyDown={key}>
-      <svg viewBox="-110 -110 220 220" aria-hidden="true" focusable="false">
-        <circle className="globe-ocean" r="100" />
-        <path className="globe-grid" d={paths.grid} />
-        {countryPaths.map(({ code, path }) => path ? <path key={code} className="globe-country" data-country={code} fillRule="evenodd" d={path} /> : null)}
-        <path className="globe-land" d={paths.land} />
-      </svg>
+        }) : t('Hiring countries are unknown.')}</p>
+        <p className="globe-hint">{t('Drag or scroll to rotate.')}</p>
+        <p className="sr-only" id={`${id}-instructions`}>{t('Use arrow keys to rotate and Home to reset. On touch screens, drag horizontally to rotate or vertically to scroll the page. Scrolling over the globe also scrolls the page. Browser zoom stays available.')}</p>
+        <button type="button" className="text-link globe-reset" onClick={() => update(0, 0, true)}>{t('Reset view')}</button>
+      </div>
     </div>
   </section>;
 }

@@ -2,7 +2,6 @@
 import type { InterfaceLocale } from './locales.ts';
 
 export const messages = {
-  "Worldwide footprint.": ["Weltweite Präsenz.", "Présence mondiale.", "Presenza mondiale.", "Presencia mundial."],
   "UNKNOWN": ["UNBEKANNT", "INCONNU", "SCONOSCIUTO", "DESCONOCIDO"],
   "Hiring countries are unknown.": ["Die Einstellungsländer sind unbekannt.", "Les pays de recrutement sont inconnus.", "I paesi di assunzione sono sconosciuti.", "Se desconocen los países de contratación."],
   "Drag or scroll to rotate.": ["Zum Drehen ziehen oder scrollen.", "Fais glisser ou défiler pour tourner.", "Trascina o scorri per ruotare.", "Arrastra o desplázate para girar."],
@@ -61,19 +60,8 @@ export const messages = {
     "{current} nuevas ofertas detectadas, frente a {previous} la semana anterior"
   ],
   "Last checked": ["Zuletzt geprüft", "Dernière vérification", "Ultima verifica", "Última comprobación"],
-  "Recent listing sample": ["Stichprobe neuer Stellen", "Échantillon d’offres récentes", "Campione di annunci recenti", "Muestra de ofertas recientes"],
-  "Experience in years.": ["Berufserfahrung in Jahren.", "Expérience en années.", "Esperienza in anni.", "Experiencia en años."],
-  "Workplace mix.": ["Arbeitsmodelle.", "Modes de travail.", "Modalità di lavoro.", "Modalidades de trabajo."],
   "A listing can report more than one workplace mode.": ["Eine Anzeige kann mehrere Arbeitsmodelle nennen.", "Une offre peut indiquer plusieurs modes de travail.", "Un annuncio può indicare più modalità di lavoro.", "Una oferta puede indicar varias modalidades de trabajo."],
-  "Sample size: {count}": ["Stichprobe: {count}", "Taille de l’échantillon : {count}", "Dimensione del campione: {count}", "Tamaño de la muestra: {count}"],
-  "First seen between {from} and {through}": ["Erstmals erfasst zwischen {from} und {through}", "Repérées entre le {from} et le {through}", "Rilevati per la prima volta tra {from} e {through}", "Detectadas por primera vez entre {from} y {through}"],
-  "A sample of listings, not all company openings.": ["Eine Stichprobe, nicht alle offenen Stellen des Unternehmens.", "Un échantillon d’offres, pas tous les postes de l’entreprise.", "Un campione di annunci, non tutte le posizioni aperte dell’azienda.", "Una muestra de ofertas, no todas las vacantes de la empresa."],
   "{labelled} labelled · {unknown} unlabelled": ["{labelled} zugeordnet · {unknown} ohne Zuordnung", "{labelled} catégorisées · {unknown} sans catégorie", "{labelled} con categoria · {unknown} senza categoria", "{labelled} con categoría · {unknown} sin categoría"],
-  "{reported} reported · {unknown} not reported": ["{reported} mit Gehaltsangabe · {unknown} ohne Gehaltsangabe", "{reported} indiqués · {unknown} non indiqués", "{reported} indicati · {unknown} non indicati", "{reported} indicados · {unknown} no indicados"],
-  "Incomplete values excluded: {count}": ["Unvollständige Angaben ausgeschlossen: {count}", "Valeurs incomplètes exclues : {count}", "Valori incompleti esclusi: {count}", "Valores incompletos excluidos: {count}"],
-  "Group sample: {count}": ["Stichprobe dieser Gruppe: {count}", "Échantillon du groupe : {count}", "Campione del gruppo: {count}", "Muestra del grupo: {count}"],
-  "Range unavailable": ["Spanne nicht verfügbar", "Fourchette indisponible", "Intervallo non disponibile", "Rango no disponible"],
-  "Lowest reported minimum to highest reported maximum. Currencies and pay periods stay separate.": ["Vom niedrigsten angegebenen Minimum bis zum höchsten Maximum. Währungen und Vergütungszeiträume bleiben getrennt.", "Du minimum déclaré le plus bas au maximum le plus haut. Les devises et périodes de rémunération restent séparées.", "Dal minimo dichiarato più basso al massimo più alto. Valute e periodi retributivi restano separati.", "Del mínimo declarado más bajo al máximo más alto. Las monedas y los períodos salariales se mantienen separados."],
   "Your visitor search session expired. Reconnect to start a new search.": ["Deine Besuchersitzung ist abgelaufen. Verbinde dich erneut, um eine neue Suche zu starten.", "Ta session de recherche visiteur a expiré. Reconnecte-toi pour lancer une nouvelle recherche.", "La sessione di ricerca visitatore è scaduta. Riconnettiti per iniziare una nuova ricerca.", "Tu sesión de búsqueda de visitante ha caducado. Vuelve a conectarte para iniciar una nueva búsqueda."],
   "Your earlier check was interrupted. Submit this text when you want to try again.": ["Deine vorige Prüfung wurde unterbrochen. Sende diesen Text, wenn du es erneut versuchen möchtest.", "La vérification précédente a été interrompue. Envoie ce texte quand tu souhaites réessayer.", "La verifica precedente è stata interrotta. Invia questo testo quando vuoi riprovare.", "La comprobación anterior se interrumpió. Envía este texto cuando quieras volver a intentarlo."],
   "Sign in to keep your searches and continue.": ["Melde dich an, um deine Suchen zu behalten und fortzufahren.", "Connecte-toi pour conserver tes recherches et continuer.", "Accedi per conservare le tue ricerche e continuare.", "Inicia sesión para conservar tus búsquedas y continuar."],
@@ -644,12 +632,6 @@ export const messages = {
     "Tutte le aziende",
     "Todas las empresas"
   ],
-  "At the source.": [
-    "Direkt an der Quelle.",
-    "À la source.",
-    "Alla fonte.",
-    "En la fuente."
-  ],
   "Back to search ↗": [
     "Zurück zur Suche ↗",
     "Retour à la recherche ↗",
@@ -908,29 +890,11 @@ export const messages = {
     "Rapporto sulle offerte",
     "Informe de empleo"
   ],
-  "Hiring roles.": [
-    "Gesuchte Berufe.",
-    "Postes recherchés.",
-    "Ruoli ricercati.",
-    "Puestos buscados."
-  ],
-  "Historical hiring": [
-    "Historische Stellenaktivität",
-    "Historique des offres",
-    "Storico delle offerte",
-    "Historial de ofertas"
-  ],
   "Incomplete coverage": [
     "Unvollständige Abdeckung",
     "Couverture incomplète",
     "Copertura incompleta",
     "Cobertura incompleta"
-  ],
-  "Newly observed listings on monitored career pages.": [
-    "Neu erfasste Stellenanzeigen auf überwachten Karriereseiten.",
-    "Nouvelles offres repérées sur les pages carrières suivies.",
-    "Nuovi annunci rilevati sulle pagine carriere monitorate.",
-    "Nuevas ofertas detectadas en las páginas de empleo que se supervisan."
   ],
   "Historical hiring data is not available for this company.": [
     "Für dieses Unternehmen liegen keine historischen Stellendaten vor.",
@@ -1147,12 +1111,6 @@ export const messages = {
     "Rapport indisponible.",
     "Rapporto non disponibile.",
     "Informe no disponible."
-  ],
-  "Reported salaries.": [
-    "Gemeldete Gehälter.",
-    "Salaires indiqués.",
-    "Retribuzioni indicate.",
-    "Salarios indicados."
   ],
   "Request a company": [
     "Unternehmen anfragen",
@@ -2131,7 +2089,66 @@ export const messages = {
     "Les offres proviennent des sites carrière des employeurs. Aucune agence de recrutement ni republication issue d’agrégateurs ou de réseaux sociaux.",
     "Le offerte provengono dalle pagine carriere dei datori di lavoro. Nessuna agenzia di reclutamento né ripubblicazione da aggregatori o social media.",
     "Las ofertas proceden de las páginas de empleo de las empresas. Sin agencias de selección ni republicaciones de agregadores o redes sociales."
-  ]
+  ],
+  "THE HIRING REPORT": ["DER STELLENREPORT", "LE RAPPORT EMPLOI", "IL RAPPORTO SULLE OFFERTE", "EL INFORME DE EMPLEO"],
+  "Company file": ["Unternehmensakte", "Dossier entreprise", "Scheda azienda", "Ficha de empresa"],
+  "On record since": ["Erfasst seit", "Suivi depuis le", "Seguita dal", "En seguimiento desde"],
+  "First report incoming": ["Erster Bericht folgt", "Premier rapport à venir", "Primo rapporto in arrivo", "Primer informe en camino"],
+  "First report incoming.": ["Erster Bericht folgt.", "Premier rapport à venir.", "Primo rapporto in arrivo.", "Primer informe en camino."],
+  "See positions": ["Stellen ansehen", "Voir les postes", "Vedi le posizioni", "Ver puestos"],
+  "NEW LISTINGS / LAST 7 DAYS": ["NEUE STELLEN / LETZTE 7 TAGE", "NOUVELLES OFFRES / 7 DERNIERS JOURS", "NUOVI ANNUNCI / ULTIMI 7 GIORNI", "NUEVAS OFERTAS / ÚLTIMOS 7 DÍAS"],
+  "vs previous 7 days": ["ggü. den 7 Tagen davor", "par rapport aux 7 jours précédents", "rispetto ai 7 giorni precedenti", "frente a los 7 días anteriores"],
+  "Comparison paused": ["Vergleich pausiert", "Comparaison suspendue", "Confronto sospeso", "Comparación en pausa"],
+  "No previous-week baseline": ["Noch keine Vorwochenbasis", "Pas encore de semaine de référence", "Nessuna settimana precedente di riferimento", "Sin semana anterior de referencia"],
+  "Updates delayed": ["Aktualisierung verzögert", "Mises à jour retardées", "Aggiornamenti in ritardo", "Actualizaciones retrasadas"],
+  "New at the source.": ["Neu an der Quelle.", "Du nouveau à la source.", "Novità alla fonte.", "Nuevas desde el origen."],
+  "History range": ["Zeitraum", "Période historique", "Periodo storico", "Periodo histórico"],
+  "new / 7 days": ["neu / 7 Tage", "nouvelles / 7 jours", "nuovi / 7 giorni", "nuevas / 7 días"],
+  "Line: 7-day listing volume": ["Linie: Stellen der letzten 7 Tage", "Courbe : volume sur 7 jours", "Linea: annunci degli ultimi 7 giorni", "Línea: volumen de ofertas en 7 días"],
+  "Bars: new listings per day": ["Balken: neue Stellen pro Tag", "Barres : nouvelles offres par jour", "Barre: nuovi annunci al giorno", "Barras: nuevas ofertas por día"],
+  "Before we started watching": ["Vor Beginn der Erfassung", "Avant le début du suivi", "Prima dell’inizio del monitoraggio", "Antes del seguimiento"],
+  "No coverage": ["Keine Erfassung", "Aucun suivi", "Nessuna copertura", "Sin seguimiento"],
+  "New listing history. Use arrow keys to inspect dates.": ["Verlauf neuer Stellen. Pfeiltasten zeigen einzelne Tage.", "Historique des offres. Utilisez les flèches pour consulter les dates.", "Storico dei nuovi annunci. Usa le frecce per esaminare le date.", "Historial de ofertas. Usa las flechas para explorar fechas."],
+  "New listings per week": ["Neue Stellen pro Woche", "Nouvelles offres par semaine", "Nuovi annunci per settimana", "Nuevas ofertas por semana"],
+  "Week": ["Woche", "Semaine", "Settimana", "Semana"],
+  "New listings": ["Neue Stellen", "Nouvelles offres", "Nuovi annunci", "Nuevas ofertas"],
+  "Listing snapshot": ["Stellenübersicht", "Aperçu des offres", "Panoramica degli annunci", "Resumen de ofertas"],
+  "LAST 14 DAYS": ["LETZTE 14 TAGE", "14 DERNIERS JOURS", "ULTIMI 14 GIORNI", "ÚLTIMOS 14 DÍAS"],
+  "new listings observed": ["neu beobachtete Stellen", "nouvelles offres détectées", "nuovi annunci rilevati", "nuevas ofertas detectadas"],
+  "SALARY DISCLOSURE": ["GEHALTSANGABEN", "SALAIRES PUBLIÉS", "STIPENDI PUBBLICATI", "SALARIOS PUBLICADOS"],
+  "listings report pay": ["Stellen mit Gehaltsangabe", "offres indiquent un salaire", "annunci indicano lo stipendio", "ofertas indican salario"],
+  "No recent sample": ["Keine aktuellen Daten", "Pas de données récentes", "Nessun dato recente", "Sin datos recientes"],
+  "REMOTE ROLES": ["REMOTE-STELLEN", "POSTES À DISTANCE", "POSIZIONI DA REMOTO", "PUESTOS EN REMOTO"],
+  "of recent listings": ["der aktuellen Stellen", "des offres récentes", "degli annunci recenti", "de las ofertas recientes"],
+  "HIRING IN": ["STELLEN IN", "POSTES DANS", "OFFERTE IN", "OFERTAS EN"],
+  "countries in job listings": ["Ländern in Stellenanzeigen", "pays dans les offres", "paesi negli annunci", "países en las ofertas"],
+  "THE ROLE MIX": ["DIE BERUFSFELDER", "LES MÉTIERS", "I PROFILI", "LOS PERFILES"],
+  "Where the demand is.": ["Wo gefragt wird.", "Où se trouve la demande.", "Dove c’è domanda.", "Dónde está la demanda."],
+  "EXPERIENCE MIX": ["ERFAHRUNGSSTUFEN", "NIVEAUX D’EXPÉRIENCE", "LIVELLI DI ESPERIENZA", "NIVELES DE EXPERIENCIA"],
+  "REPORTED SALARIES": ["VERÖFFENTLICHTE GEHÄLTER", "SALAIRES ANNONCÉS", "STIPENDI DICHIARATI", "SALARIOS DECLARADOS"],
+  "Annual base pay": ["Jährliches Grundgehalt", "Salaire annuel de base", "Retribuzione annua di base", "Salario base anual"],
+  "The pay on paper.": ["Gehälter auf dem Papier.", "Les salaires sur le papier.", "Gli stipendi sulla carta.", "El salario sobre el papel."],
+  "Salary currency": ["Gehaltswährung", "Devise salariale", "Valuta dello stipendio", "Moneda salarial"],
+  "salary disclosures": ["Gehaltsangaben", "salaires publiés", "stipendi pubblicati", "salarios publicados"],
+  "Published ranges only. No estimates.": ["Nur veröffentlichte Spannen. Keine Schätzungen.", "Fourchettes publiées uniquement. Aucune estimation.", "Solo fasce pubblicate. Nessuna stima.", "Solo rangos publicados. Sin estimaciones."],
+  "No reported salary ranges yet.": ["Noch keine Gehaltsspannen veröffentlicht.", "Aucune fourchette salariale publiée.", "Ancora nessuna fascia salariale pubblicata.", "Aún no hay rangos salariales publicados."],
+  "THE HIRING FOOTPRINT": ["WO STELLEN ENTSTEHEN", "LA GÉOGRAPHIE DES OFFRES", "LA GEOGRAFIA DELLE OFFERTE", "EL MAPA DE LAS OFERTAS"],
+  "Where the roles are.": ["Wo die Stellen sind.", "Où sont les postes.", "Dove sono le posizioni.", "Dónde están los puestos."],
+  "FROM THE LISTINGS": ["AUS DEN ANZEIGEN", "DANS LES ANNONCES", "DAGLI ANNUNCI", "DE LAS OFERTAS"],
+  "Worth a closer look.": ["Einen Blick wert.", "À regarder de plus près.", "Da guardare da vicino.", "Merece una mirada."],
+  "Workplace mix": ["Arbeitsmodelle", "Modes de travail", "Modalità di lavoro", "Modalidades de trabajo"],
+  "Skills in demand": ["Gefragte Fähigkeiten", "Compétences recherchées", "Competenze richieste", "Habilidades demandadas"],
+  "Based on observed job listings.": ["Auf Basis beobachteter Stellenanzeigen.", "D’après les offres observées.", "In base agli annunci osservati.", "Según las ofertas observadas."],
+  "ON THE RECORD": ["OFFEN DOKUMENTIERT", "EN TOUTE TRANSPARENCE", "NERO SU BIANCO", "A LA VISTA"],
+  "Check the sources.": ["Prüfe die Quellen.", "Vérifiez les sources.", "Verifica le fonti.", "Consulta las fuentes."],
+  "Every figure starts with a company career page.": ["Jede Zahl beginnt auf einer Unternehmens-Karriereseite.", "Chaque chiffre vient d’une page carrière d’entreprise.", "Ogni cifra nasce da una pagina carriere aziendale.", "Cada cifra nace en una página de empleo de la empresa."],
+  "We’re preparing the first company report.": ["Wir bereiten den ersten Unternehmensbericht vor.", "Nous préparons le premier rapport.", "Stiamo preparando il primo rapporto sull’azienda.", "Estamos preparando el primer informe."],
+  "Updates are delayed. Comparisons resume when coverage returns.": ["Aktualisierungen sind verzögert. Vergleiche folgen bei vollständiger Erfassung.", "Mises à jour retardées. Les comparaisons reprendront avec le suivi.", "Gli aggiornamenti sono in ritardo. I confronti riprendono quando torna la copertura.", "Actualizaciones retrasadas. Las comparaciones volverán con el seguimiento."],
+  "Missing a company?": ["Fehlt ein Unternehmen?", "Une entreprise manque ?", "Manca un’azienda?", "¿Falta una empresa?"],
+  "Career pages": ["Karriereseiten", "Pages carrière", "Pagine carriere", "Páginas de empleo"],
+  "Not checked yet": ["Noch nicht geprüft", "Pas encore vérifiée", "Non ancora verificata", "Aún sin comprobar"],
+  "ON OUR RADAR": ["AUF UNSEREM RADAR", "SUR NOTRE RADAR", "SUL NOSTRO RADAR", "EN NUESTRO RADAR"],
+  "The company is in the catalogue. Its hiring history starts when we begin checking the career pages.": ["Das Unternehmen ist im Katalog. Der Verlauf beginnt mit der Prüfung seiner Karriereseiten.", "L’entreprise est au catalogue. L’historique commence avec le suivi de ses pages carrière.", "L’azienda è nel catalogo. Il suo storico delle offerte inizia quando cominciamo a controllare le pagine carriere.", "La empresa está en el catálogo. El historial empieza al revisar sus páginas de empleo."]
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 export type MessageKey = keyof typeof messages;
 const languageIndex = { de: 0, fr: 1, it: 2, es: 3 } as const;
