@@ -4,9 +4,9 @@ import { mockApi, search, completed, session } from './api-fixture.mjs';
 const localized = [
   ['en', 'Positions', 'What work are you looking for?'],
   ['de', 'Stellen', 'Welche Arbeit suchst du?'],
-  ['fr', 'Offres', 'Quel travail recherchez-vous ?'],
+  ['fr', 'Postes', 'Quel travail recherchez-vous ?'],
   ['it', 'Posizioni', 'Che lavoro stai cercando?'],
-  ['es', 'Ofertas', '¿Qué trabajo buscas?'],
+  ['es', 'Empleos', '¿Qué trabajo buscas?'],
 ];
 for (const [locale, positions, prompt] of localized) {
   test(`${locale} browser language has readable navigation and forms at 375px`, async ({ browser }) => {

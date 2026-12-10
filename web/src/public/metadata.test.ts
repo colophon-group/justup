@@ -31,5 +31,5 @@ test('private surfaces and unsuccessful company loads cannot inherit successful 
 });
 test('account/browser render language never rewrites an unprefixed canonical URL', () => {
   const metadata = publicMetadata({ page: 'companies', locale: 'en' }, ready, origin, '/companies', false, 'de');
-  assert.match(metadata.title, /Firmenkatalog/); assert.equal(metadata.canonical, origin + '/companies');
+  assert.match(metadata.title, /Unternehmenskatalog/); assert.equal(metadata.canonical, origin + '/companies');
 });

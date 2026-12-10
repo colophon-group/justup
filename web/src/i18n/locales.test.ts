@@ -43,7 +43,7 @@ test('structured values format locally while unknown source and model text remai
   assert.equal(metadataText('source-defined value', 'es'), 'source-defined value');
   assert.equal(translateNotice('it', 'A freeform model message.'), 'A freeform model message.');
   assert.equal(translateNotice('de', 'Search saved. Your newer edits have not been applied.'), 'Suche gespeichert. Deine neueren Änderungen wurden nicht angewendet.');
-  assert.equal(translateNotice('fr', 'The request timed out. Please try again. Reference: abc.'), 'La requête a expiré. Réessaie. Référence : abc.');
+  assert.equal(translateNotice('fr', 'The request timed out. Please try again. Reference: abc.'), 'La requête a expiré. Réessayez. Référence : abc.');
 });
 
 

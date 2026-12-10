@@ -38,6 +38,7 @@ The production build runs TypeScript checking, emits hashed client assets and te
 | Settings, credentials, logout and password-confirmed deletion | `src/features/account/` |
 | Company catalogue, source reports and identity requests | `src/features/companies/` |
 | Hiring footprint globe controls, projection and local geography | `src/features/companies/CompanyGlobe.tsx`, `globe.ts` and [geography provenance](src/features/companies/geography.md) |
+| Interface copy in English, German, French, Italian and Spanish | `src/i18n/messages.ts`; see [interface copy](#interface-copy) |
 | Dialog, company mark and measured viewport reveal behavior | `src/shared/` |
 | Coral, cream and ink tokens and component styling | `src/styles/` |
 | Public documents readable without JavaScript | `src/public/` shared App rendering; `policies/` generated notices and `public/policies.css` |
@@ -61,6 +62,16 @@ The account form requires reviewed same-origin policy URLs/version and explicit 
 The result refresh action reads the accepted search revision without submitting the current text for interpretation. Unsent edits remain in the search bar. A same-owner session reconciliation resumes only the selected search’s already-recorded task through GET polling after workspace reconciliation; it does not resubmit or reinterpret the query. Search warnings can offer an editable company-request lead. Opening it sends no request; only form submission starts discovery. Unverified imported results are cleared and paused with the source reason and a manual retry, rather than reported as a completed empty search.
 
 Company requests use stable request keys and server task identities. A network interruption or polling timeout can resume the same pending work. Clarification and exact candidate confirmation remain explicit; a recorded identity never claims that career-page collection has started.
+
+## Interface copy
+
+`src/i18n/messages.ts` holds every interface string: the English text is the key, followed by its German,
+French, Italian and Spanish translations. German, Italian and Spanish address the reader informally; French
+uses "vous". Where the approved design has a string, German, French and Spanish use the design's translation.
+`src/i18n/mockup-translations.json` is the design's translation table, generated from its `i18n.js` by
+`node scripts/mockup-translations.mjs <i18n.js>`. `src/i18n/messages.test.ts` checks that every string has
+all four translations, that no French string uses "tu", and that every string the design covers matches it,
+apart from the departures listed in that test with their reasons.
 
 ## Verify behavior
 
