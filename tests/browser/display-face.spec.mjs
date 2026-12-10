@@ -91,6 +91,8 @@ for (const face of stacks) for (const locale of ['en', 'de', 'fr', 'it', 'es']) 
   const note = `${locale} ${face ?? 'page stack'}: ${present[0] ?? 'no rescaled face'}, drawn as ${fallback.join(', ')}: ${before}px, then Anton ${after}px`;
   test.info().annotations.push({ type: 'pre-font face', description: note });
   console.log(note);
+  // CI has Liberation Sans Bold, so its page-stack run must compare rather than only record.
+  if (process.env.CI && !face) expect(present.length).toBeGreaterThan(0);
   if (present.length) expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
   await context.close();
 });

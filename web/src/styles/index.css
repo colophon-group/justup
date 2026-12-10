@@ -11,7 +11,7 @@
 @font-face { font-family: "Anton Helvetica Neue Condensed Black"; src: local("HelveticaNeue-CondensedBlack"), local("Helvetica Neue Condensed Black"); font-weight: 400 900; size-adjust: 86%; ascent-override: 136.78%; descent-override: 38.27%; line-gap-override: 0%; }
 @font-face { font-family: "Anton Helvetica Neue Condensed Bold"; src: local("HelveticaNeue-CondensedBold"), local("Helvetica Neue Condensed Bold"); font-weight: 400 900; size-adjust: 88%; ascent-override: 133.67%; descent-override: 37.40%; line-gap-override: 0%; }
 @font-face { font-family: "Anton Arial Bold"; src: local("Arial-BoldMT"), local("Arial Bold"), local("LiberationSans-Bold"), local("Liberation Sans Bold"); font-weight: 400 900; size-adjust: 68%; ascent-override: 172.98%; descent-override: 48.40%; line-gap-override: 0%; }
-@font-face { font-family: "Anton Roboto"; src: local("Roboto-Bold"), local("Roboto Bold"), local("Roboto"); font-weight: 400 900; size-adjust: 74%; ascent-override: 158.96%; descent-override: 44.47%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Roboto"; src: local("Roboto-Bold"), local("Roboto Bold"); font-weight: 700; size-adjust: 74%; ascent-override: 158.96%; descent-override: 44.47%; line-gap-override: 0%; }
 :root {
   --paper: #f28a60; --ink: #11100e; --cream: #f9e7d4; --muted: #784934; --logo-light: #fffaf4;
   --rule: rgb(17 16 14 / .33); --display: Anton, "Anton Impact", "Anton Arial Black", "Anton Helvetica Neue Condensed Black", "Anton Helvetica Neue Condensed Bold", "Anton Arial Bold", "Anton Roboto", Impact, "Arial Black", sans-serif;
@@ -249,7 +249,8 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 /* The company report, set like the market pages of the edition: coral paper, cream stock and a strip of ink. */
 .report-masthead { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 30px; padding: 6px 0 29px; border-bottom: 3px solid var(--ink); }
 .report-identity > .eyebrow { font-size: 10px; letter-spacing: 1.2px; }
-.report-identity h1 { margin: 13px 0 14px; font: 900 clamp(58px, 7.1vw, 90px)/.92 var(--display); letter-spacing: -1.2px; text-transform: uppercase; overflow-wrap: anywhere; }
+/* The top margin subtracts the half-leading above the design's .92 line height. */
+.report-identity h1 { margin: calc(13px - .09em) 0 14px; font: 900 clamp(58px, 7.1vw, 90px)/var(--display-caps-leading) var(--display); letter-spacing: -1.2px; text-transform: uppercase; overflow-wrap: anywhere; }
 .company-subtitle { display: flex; align-items: center; gap: 10px; font-size: 12px; line-height: 1.5; }
 .company-subtitle .mark { width: 18px; height: 18px; font-size: 18px; }
 .report-description { max-width: 620px; font-size: 12px; line-height: 1.7; margin: 17px 0 0; }
@@ -422,7 +423,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 }
 @media (max-width: 720px) {
   .report-masthead { grid-template-columns: minmax(0, 1fr); gap: 19px; padding: 3px 0 22px; }
-  .report-identity h1 { margin: 12px 0; font-size: clamp(52px, 12vw, 74px); }
+  .report-identity h1 { margin: calc(12px - .09em) 0 12px; font-size: clamp(52px, 12vw, 74px); }
   .company-subtitle { font-size: 11px; }
   .report-description { max-width: 420px; margin-top: 13px; font-size: 11px; }
   .report-identity-aside { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; justify-content: initial; gap: 14px 10px; }
