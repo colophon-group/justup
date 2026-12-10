@@ -21,9 +21,11 @@ email, return URL, account override or arbitrary Stripe fields.
 | `POST /api/v1/account/billing/reconcile` | Exactly `{requestKey}`; returns `202 {operation}`. Use after returning from hosted payment/management or when payment status needs a fresh check. Then reread `/session`. A redirect alone grants no access. |
 | `GET /api/v1/account/billing/operations/:id` | Only the current owner's operation. Unknown/other-owner IDs return 404. |
 
-The [membership page](product.md#accounts-and-access) starts a checkout with a request key per plan,
-reads the operation every `retryAfterMs` until it is ready and then follows its URL; it shows the error of a
-failed operation. The browser app does not call `manage` or `reconcile`.
+The [membership page](product.md#accounts-and-access) starts a checkout (without Plus) or the portal (with
+Plus), reads the operation every `retryAfterMs` until it is ready and then follows its URL; it shows the error
+of a failed operation. It keeps a request key until the server returns an operation, and takes a new one for
+the next press or plan. It offers neither while `access.billingEnabled` is false. The browser app does not
+call `reconcile`.
 
 An operation is `{id,kind,status,url,expiresAt,retryAfterMs,error}`. Kinds are
 `checkout`, `portal`, `reconcile` and `terminate`; status is `pending`, `ready` or

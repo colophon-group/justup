@@ -1,15 +1,15 @@
 // The membership page: what Plus gives, the free week or the current access, and the plan choice. Buying
-// asks the server for a hosted Stripe Checkout and follows the URL it returns; access changes only when the
-// server confirms the payment.
+// asks the server for a hosted Stripe Checkout, and "Manage plan ↗" for the Stripe billing portal, and follows
+// the URL it returns; access changes only when the server confirms the payment.
 import { useEffect, useRef, useState } from 'react';
 import { type ApiClient, errorText, isAbortError } from '../../api/client.ts';
 import type { BillingOperation, BillingPlan, Session } from '../../api/types.ts';
 import { pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
-import { DEFAULT_PLAN, membershipPlans, membershipView } from './membership.ts';
+import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './membership.ts';
 
-/** How long the page waits for the server to prepare a Checkout before reporting a timeout. */
-const CHECKOUT_WAIT_MS = 60_000;
+/** How long the page waits for the server to prepare a hosted page before reporting a timeout. */
+const HOSTED_WAIT_MS = 60_000;
 
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -29,10 +29,10 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const { t, notice, locale } = useInterfaceLocale();
   const view = membershipView(session, locale);
   const [plan, setPlan] = useState<BillingPlan>(DEFAULT_PLAN);
-  const [busy, setBusy] = useState<'checkout' | 'activate' | null>(null);
+  const [busy, setBusy] = useState<'checkout' | 'portal' | 'activate' | null>(null);
   const [status, setStatus] = useState('');
-  // One request key per plan, so a retried request reuses its operation and a new plan starts a new one.
-  const requestKeys = useRef<Record<BillingPlan, string>>({ weekly: crypto.randomUUID(), monthly: crypto.randomUUID() });
+  // Kept until the server returns an operation, so a request whose reply was lost is not started twice.
+  const requestKey = useRef(crypto.randomUUID());
   const controller = useRef<AbortController | null>(null);
   const owner = session?.user?.id ?? null;
   useEffect(() => {
@@ -52,20 +52,23 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     controller.current = abort;
     return abort.signal;
   }
-  async function checkout() {
+  /** Starts a hosted Stripe page (Checkout or the billing portal), waits until it is ready and follows it. */
+  async function openHosted(kind: 'checkout' | 'portal') {
     if (busy) return;
     const signal = begin(), chosen = plan;
-    setBusy('checkout'); setStatus('');
+    setBusy(kind); setStatus('');
     try {
-      let operation: BillingOperation = await client.startCheckout(chosen, requestKeys.current[chosen], signal);
-      const deadline = Date.now() + CHECKOUT_WAIT_MS;
+      let operation: BillingOperation = kind === 'checkout'
+        ? await client.startCheckout(chosen, requestKey.current, signal) : await client.openBillingPortal(requestKey.current, signal);
+      // The server has the operation; a later press asks for a new one.
+      requestKey.current = crypto.randomUUID();
+      const deadline = Date.now() + HOSTED_WAIT_MS;
       while (operation.status === 'pending') {
         if (Date.now() > deadline) throw new Error('The request timed out. Please try again.');
         await pause(operation.retryAfterMs ?? 1000, signal);
         operation = await client.getBillingOperation(operation.id, signal);
       }
-      if (operation.kind === 'checkout' && operation.status === 'ready' && operation.url) { window.location.assign(operation.url); return; }
-      requestKeys.current[chosen] = crypto.randomUUID();
+      if (operation.kind === kind && operation.status === 'ready' && operation.url) { window.location.assign(operation.url); return; }
       throw new Error('The service is unavailable. Please try again.');
     } catch (error) {
       if (!signal.aborted && !isAbortError(error)) { setStatus(errorText(error)); setBusy(null); }
@@ -111,18 +114,18 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
           <span className="eyebrow">{t(box.eyebrow)}</span>
           {box.line ? <p>{box.line}</p> : null}
         </div> : null}
-        {view.purchase ? <>
-          <fieldset className="plan-options" disabled={busy !== null}>
+        {view.plans ? <fieldset className="plan-options" disabled={busy !== null}>
             <legend>{t('Choose your rhythm')}</legend>
             {membershipPlans.map(option => <label className="plan-option" key={option.plan}>
-              <input type="radio" name="billing-period" value={option.plan} checked={plan === option.plan} onChange={() => setPlan(option.plan)} />
+              <input type="radio" name="billing-period" value={option.plan} checked={plan === option.plan} onChange={() => { setPlan(option.plan); requestKey.current = crypto.randomUUID(); }} />
               <span><b>{t(option.name)}</b><small>{t('Cancel renewal at any time')}</small></span>
-              <strong>{option.price}<span>{t(option.per)}</span></strong>
+              <strong>{planPrice(option, locale)}<span>{t(option.per)}</span></strong>
             </label>)}
-          </fieldset>
-          <button type="button" className="button dark membership-submit" id="membership-submit" disabled={busy !== null} aria-busy={busy === 'checkout'}
-            onClick={() => { if (view.purchase === 'sign-in') onSignIn(); else void checkout(); }}>{t('Continue with Plus ↗')}</button>
-        </> : null}
+          </fieldset> : null}
+        {view.action ? <button type="button" className="button dark membership-submit" id="membership-submit" disabled={busy !== null}
+          aria-busy={busy === 'checkout' || busy === 'portal'}
+          onClick={() => { if (view.action === 'sign-in') onSignIn(); else void openHosted(view.action === 'manage' ? 'portal' : 'checkout'); }}>
+          {t(view.action === 'manage' ? 'Manage plan ↗' : 'Continue with Plus ↗')}</button> : null}
         <p className="settings-hint">{t(view.hint)}</p>
         <p id="membership-status" role="status" className={status ? undefined : 'sr-only'}>{notice(status)}</p>
       </div> : null}

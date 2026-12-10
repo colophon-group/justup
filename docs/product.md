@@ -69,13 +69,16 @@ searches, drafts and viewed postings into the account.
 - Paid access uses Stripe Checkout in test mode only ([billing](account-billing.md)), with `weekly` and
   `monthly` plans whose prices come from configuration. Billing and email verification are off by default.
 - Deleting an account removes its searches, drafts, follows, requests and billing records.
-- **Membership** (`/#membership`): what Plus gives, and the plans at USD 3 a week and USD 10 a month.
-  Signed out, it offers the free week and both actions ask to sign in. An account whose session says it can
-  start its free week (`access.canActivateFreePeriod`) starts it there. During a free week, welcome month or
-  Plus it shows that access with its end or renewal date when the session carries one. Without Plus,
-  "Continue with Plus ↗" asks the server for a hosted Checkout for the chosen plan, waits for the operation to
-  be ready and follows its URL; access changes only when the server records the payment. With Plus the page
-  shows the current access only. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
+- **Membership** (`/#membership`): what Plus gives, and the plans, "USD 3 /week" and "USD 10 /month"
+  (amounts in `web/src/features/account/membership.ts`). Signed out, it offers the free week, which asks to
+  sign in. An account whose session says it can start its free week (`access.canActivateFreePeriod`) starts
+  it there. During a free week, welcome month or Plus it shows that access with its end or renewal date when
+  the session carries one. While the server can bill (`access.billingEnabled`, or `capabilities.billing`
+  signed out) the page has one button: without Plus, "Continue with Plus ↗" (sign-in when signed out, else a
+  hosted Stripe Checkout for the chosen plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal,
+  where renewal is cancelled at the end of the paid period. The page waits for the server's operation and
+  follows its URL; access changes only when the server records the payment. While billing is off there is no
+  button and no message about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
   and Settings link here.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the username with
   Log out and Delete account. Your access: the plan the session carries, with a date only when the server

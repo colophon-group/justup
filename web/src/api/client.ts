@@ -506,6 +506,10 @@ export class ApiClient {
   startCheckout(plan: BillingPlan, requestKey: string, signal?: AbortSignal) {
     return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey }, signal });
   }
+  /** Asks for the hosted Stripe billing portal, where a subscriber cancels renewal at the end of the period. */
+  openBillingPortal(requestKey: string, signal?: AbortSignal) {
+    return this.request("/account/billing/manage", decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
+  }
   getBillingOperation(operationId: string, signal?: AbortSignal) {
     return this.request(`/account/billing/operations/${id(operationId)}`, decodeBillingOperation, { signal });
   }

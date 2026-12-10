@@ -1,34 +1,40 @@
 // The membership page in each access state at desktop and phone widths: its controls, buying through the
-// hosted Checkout URL the server returns, starting the free week, and the links that lead to it.
+// hosted Checkout URL the server returns, the billing portal for Plus, the page without billing, starting the
+// free week, and the links that lead to it.
 import { expect, test } from '@playwright/test';
 import { mockApi, session, access, capture } from './api-fixture.mjs';
 
 const now = new Date('2026-12-10T12:00:00.000Z');
 const checkoutUrl = 'https://checkout.stripe.com/c/pay/cs_test_fixture';
-const visitor = session({ user: null, access: access.visitor, capabilities: { search: true, visitorSearch: true } });
-const account = accessState => session({ access: accessState });
+const portalUrl = 'https://billing.stripe.com/p/session/test_fixture';
+// Billing is on: visitors read it from capabilities, accounts from access.
+const visitor = session({ user: null, access: access.visitor, capabilities: { search: true, visitorSearch: true, billing: true } });
+const account = accessState => session({ access: { ...accessState, billingEnabled: true }, capabilities: { search: true, billing: true } });
+const billingOff = current => ({ ...current, access: { ...current.access, billingEnabled: false }, capabilities: { ...current.capabilities, billing: false } });
 const ready = { kind: 'ready', fullAccess: false, legacy: false, billingEnabled: true, canActivateFreePeriod: true, description: 'Your free period is ready to start.' };
 const limited = { kind: 'limited', fullAccess: false, legacy: false, billingEnabled: true, canActivateFreePeriod: false, description: 'Verify your account to start your free period.' };
 const freeHint = 'No automatic charge at the end of your free period.';
 const plusHint = 'Cancelling renewal keeps access open through your paid period.';
 const states = {
-  visitor: { session: visitor, heading: 'Keep your edition coming.', freeWeek: true, status: null, purchase: true, hint: freeHint },
-  freeWeekAvailable: { session: account(ready), heading: 'Keep your edition coming.', freeWeek: true, status: null, purchase: true, hint: freeHint },
-  unverified: { session: account(limited), heading: 'Keep your edition coming.', freeWeek: false, status: null, purchase: true, hint: freeHint },
-  freeWeek: { session: account(access.freeWeek), heading: 'Keep your edition coming.', freeWeek: false, status: ['Free week active', 'Full access until 17 December 2026.'], purchase: true, hint: freeHint },
-  welcomeMonth: { session: account(access.welcomeMonth), heading: 'Keep your edition coming.', freeWeek: false, status: ['Welcome month', 'Full access until 5 January 2027.'], purchase: true, hint: freeHint },
-  plus: { session: account(access.plus), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Renews on 10 January 2027.'], purchase: false, hint: plusHint },
-  cancelled: { session: account({ ...access.plus, kind: 'cancelled' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], purchase: false, hint: plusHint },
-  pastDue: { session: account({ ...access.plus, kind: 'past_due' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], purchase: false, hint: plusHint },
-  freePeriodEnded: { session: account(access.freePeriodEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, purchase: true, hint: freeHint },
-  paidEnded: { session: account(access.paidEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, purchase: true, hint: freeHint },
+  visitor: { session: visitor, heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
+  freeWeekAvailable: { session: account(ready), heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
+  unverified: { session: account(limited), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
+  freeWeek: { session: account(access.freeWeek), heading: 'Keep your edition coming.', freeWeek: false, status: ['Free week active', 'Full access until 17 December 2026.'], plus: false, hint: freeHint },
+  welcomeMonth: { session: account(access.welcomeMonth), heading: 'Keep your edition coming.', freeWeek: false, status: ['Welcome month', 'Full access until 5 January 2027.'], plus: false, hint: freeHint },
+  plus: { session: account(access.plus), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Renews on 10 January 2027.'], plus: true, hint: plusHint },
+  cancelled: { session: account({ ...access.plus, kind: 'cancelled' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, hint: plusHint },
+  pastDue: { session: account({ ...access.plus, kind: 'past_due' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, hint: plusHint },
+  freePeriodEnded: { session: account(access.freePeriodEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
+  paidEnded: { session: account(access.paidEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
 };
 // D38: the product never reads as unfinished, and prices are not illustrative.
-const unfinished = /illustrative|prototype|preview|beta|coming soon|not open yet|payments are not enabled/i;
+const unfinished = /illustrative|prototype|preview|beta|coming soon|not open yet|payments are not enabled|\btest\b|unavailable/i;
+const plans = ['WeeklyCancel renewal at any timeUSD 3/week', 'MonthlyCancel renewal at any timeUSD 10/month'];
 
 const openMembership = async (page, current, handlers = {}) => {
   await page.clock.setFixedTime(now);
   const calls = await mockApi(page, { 'GET /session': current, ...handlers });
+  await page.goto('about:blank');
   await page.goto('/#membership');
   const membership = page.locator('#membership-page');
   await expect(membership).toBeVisible();
@@ -54,22 +60,32 @@ for (const width of [1411, 390]) {
         }
         if (state.status) await expect(membership.locator('.membership-status')).toHaveText(state.status.join(''));
         else await expect(membership.locator('.membership-status')).toHaveCount(0);
-        const radios = membership.getByRole('radio');
-        if (state.purchase) {
+        if (!state.plus) {
           await expect(membership.getByRole('group', { name: 'Choose your rhythm' })).toBeVisible();
-          await expect(membership.locator('.plan-option')).toHaveText(['WeeklyCancel renewal at any time$3/week', 'MonthlyCancel renewal at any time$10/month']);
+          await expect(membership.locator('.plan-option')).toHaveText(plans);
           await expect(membership.getByRole('radio', { name: /Monthly/ })).toBeChecked();
-          await expect(membership.getByRole('button', { name: 'Continue with Plus ↗', exact: true })).toBeEnabled();
+          // The price stays inside its card.
+          expect(await membership.locator('.plan-option').evaluateAll(cards => cards.every(card => card.scrollWidth <= card.clientWidth
+            && card.querySelector('strong').getBoundingClientRect().right <= card.getBoundingClientRect().right))).toBe(true);
+          await expect(membership.locator('#membership-submit')).toHaveText('Continue with Plus ↗');
         } else {
-          await expect(radios).toHaveCount(0);
-          await expect(membership.locator('#membership-submit')).toHaveCount(0);
+          await expect(membership.getByRole('radio')).toHaveCount(0);
+          await expect(membership.locator('#membership-submit')).toHaveText('Manage plan ↗');
         }
+        await expect(membership.locator('#membership-submit')).toBeEnabled();
         await expect(membership.locator('.membership-choice > .settings-hint')).toHaveText(state.hint);
         await expect(membership).not.toContainText(unfinished);
         // Two columns on desktop, one on a phone; nothing wider than the screen.
         const [pitch, choice] = await Promise.all([membership.locator('.membership-pitch').boundingBox(), membership.locator('.membership-choice').boundingBox()]);
-        if (width === 1411) expect(Math.abs(choice.y - pitch.y)).toBeLessThan(2);
-        else expect(choice.y).toBeGreaterThan(pitch.y + pitch.height);
+        const [heading, eyebrow] = await Promise.all([membership.locator('.section-heading h1').boundingBox(), membership.locator('.section-heading .eyebrow').boundingBox()]);
+        if (width === 1411) {
+          expect(Math.abs(choice.y - pitch.y)).toBeLessThan(2);
+          expect(eyebrow.y).toBeLessThan(heading.y + heading.height);
+        } else {
+          expect(choice.y).toBeGreaterThan(pitch.y + pitch.height);
+          // "JUSTUP PLUS" sits under the heading on a phone.
+          expect(eyebrow.y).toBeGreaterThanOrEqual(heading.y + heading.height);
+        }
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await capture(page, `${width === 390 ? 'm390' : 'desktop'}-membership-${name}`);
       });
@@ -90,6 +106,31 @@ for (const width of [1411, 390]) {
       expect(posts[0].body.plan).toBe('weekly');
       expect(posts[0].body.requestKey).toMatch(/^[A-Za-z0-9_.:-]{1,128}$/);
       expect(posts[0].headers['x-csrf-token']).toBe('test-only-csrf');
+    });
+
+    test('Plus opens the billing portal the server returns, where renewal is cancelled', async ({ page }) => {
+      await page.route('https://billing.stripe.com/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Billing</title><p>Hosted portal</p>' }));
+      const operation = { operation: { id: '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f', kind: 'portal', status: 'ready', url: portalUrl, expiresAt: null, retryAfterMs: null, error: null } };
+      const { membership, calls } = await openMembership(page, account({ ...access.plus, kind: 'cancelled' }), { 'POST /account/billing/manage': { status: 202, body: operation } });
+      await membership.getByRole('button', { name: 'Manage plan ↗', exact: true }).click();
+      await page.waitForURL(portalUrl);
+      const posts = calls.filter(call => call.key === 'POST /account/billing/manage');
+      expect(posts).toHaveLength(1);
+      expect(Object.keys(posts[0].body)).toEqual(['requestKey']);
+    });
+
+    test('while billing is off the page has no button to buy or manage, and says nothing about it', async ({ page }) => {
+      for (const current of [visitor, account(access.freePeriodEnded), account(access.freeWeek), account(access.plus)]) {
+        const { membership, calls } = await openMembership(page, billingOff(current));
+        await expect(membership.getByRole('heading', { level: 1 })).toHaveText(current.access.kind === 'paid' ? 'Your Plus edition.' : 'Keep your edition coming.');
+        await expect(membership.locator('#membership-submit')).toHaveCount(0);
+        await expect(membership.getByRole('button', { name: /Continue with Plus|Manage plan/ })).toHaveCount(0);
+        await expect(membership.locator('.membership-choice > .settings-hint')).toBeVisible();
+        if (current.access.kind !== 'paid') await expect(membership.locator('.plan-option')).toHaveText(plans);
+        await expect(membership).not.toContainText(unfinished);
+        expect(calls.some(call => call.key.includes('/account/billing'))).toBe(false);
+      }
+      await expect(page.locator('#membership-page .membership-trial')).toHaveCount(0);
     });
 
     test('a Checkout the server cannot open is reported, and buying can be tried again', async ({ page }) => {

@@ -730,6 +730,7 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
   .status, .status-note { font-size: 9px; }
   .company-priority { padding: 5px 8px; }
   .request-layout { grid-template-columns: 1fr; gap: 32px; padding-top: 26px; }
+  #membership-page .section-heading { flex-direction: column; align-items: flex-start; gap: 8px; }
   .membership-layout { grid-template-columns: minmax(0, 1fr); gap: 30px; padding-top: 26px; }
   .membership-pitch h2 { font-size: 49px; }
   .membership-pitch > p { font-size: 14px; }
