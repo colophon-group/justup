@@ -194,3 +194,8 @@ An empty-catalogue proof or a matching arbitrary global hash cannot approve the 
 two description cases expect an AI condition, never a filter. `company-cases-v1.json` holds 18 public
 company-identity requests. Name-only company cases must return the expected official domain or its bare-host or `www`
 variant, with verified evidence.
+
+`server/evals/live-eval-cli.mjs` runs the search and Wire evaluations live on the production code path and
+stops below a spend ceiling (default 1 USD). The company evaluation runs only as a dry run, on the local
+stand-in: company resolution runs only in the host's model broker, and the command refuses a live company run.
+The command is local and never runs in CI; CI runs the same evaluators on the fake client. See [evals](../server/evals/README.md#run-a-live-evaluation).

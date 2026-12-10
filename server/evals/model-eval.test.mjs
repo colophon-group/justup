@@ -19,6 +19,10 @@ test('description conditions are held-out AI conditions, not filters',()=>{
     const entry=cases.find(item=>item.id===id);
     assert.equal(entry.aiAvailable,true);assert.deepEqual(entry.expected.filters,{});assert.deepEqual(entry.expected.ai,[term]);
   }
+  assert.equal(cases.find(item=>item.id==='description-exclude-recruiter').expected.aiNegated,true);
+  assert.equal(cases.find(item=>item.id==='description-python').expected.aiNegated,undefined);
+  const negatedWithoutAi=structuredClone(readCases('intent'));negatedWithoutAi.cases.find(item=>item.id==='senior').expected.aiNegated=true;assert.throws(()=>validateIntentCases(negatedWithoutAi),/unavailable/);
+  const unknownTerm=structuredClone(readCases('intent'));unknownTerm.cases.find(item=>item.id==='unsupported-visa').expected.unsatisfied=['salary'];assert.throws(()=>validateIntentCases(unknownTerm),/unavailable/);
   const withoutAi=structuredClone(cases.find(item=>item.id==='description-python'));delete withoutAi.aiAvailable;
   assert.throws(()=>validateIntentCases({...readCases('intent'),cases:cases.map(item=>item.id===withoutAi.id?withoutAi:item)}),/unavailable/);
 });

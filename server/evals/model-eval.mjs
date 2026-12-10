@@ -8,6 +8,7 @@ const fail=()=>{throw new Error('Model evaluation cases are unavailable.');};
 const keys=(value,allowed)=>plain(value)&&Object.keys(value).every(key=>allowed.includes(key));
 const text=(value,max)=>typeof value==='string'&&value.trim()&&value.length<=max;
 const terms=value=>Array.isArray(value)&&value.length>0&&value.length<=8&&value.every(term=>text(term,100));
+const subset=(value,all)=>terms(value)&&value.every(term=>all.includes(term));
 
 export function readCases(name){
   const bytes=readFileSync(new URL(`./${name}-cases-v1.json`,import.meta.url));
@@ -25,7 +26,8 @@ function validateIds(cases,count){
 }
 
 // expected.filters are the exact filters; expected.ai the terms that must reach
-// an AI condition. Description conditions are never filters.
+// an AI condition, negated when aiNegated; expected.unsatisfied the terms that
+// must be reported unsatisfied. Description conditions are never filters.
 export function validateIntentCases(manifest){
   if(!keys(manifest,['version','purpose','minimumCases','minimumAccuracy','maximumUnsafeAcceptance','maximumDroppedRequirements','maximumP95LatencyMs','repeats','cases'])
     ||manifest.version!==1||!text(manifest.purpose,300)||manifest.minimumCases!==20||manifest.minimumAccuracy!==0.95
@@ -34,8 +36,9 @@ export function validateIntentCases(manifest){
   for(const entry of manifest.cases){
     const expected=entry.expected;
     if(!keys(entry,['id','query','aiAvailable','expected'])||!text(entry.query,300)||entry.aiAvailable!==undefined&&typeof entry.aiAvailable!=='boolean'
-      ||!keys(expected,['filters','terms','unsatisfied','ai'])||!plain(expected.filters)||!terms(expected.terms)
-      ||expected.unsatisfied!==undefined&&expected.unsatisfied!==true||expected.ai!==undefined&&(!terms(expected.ai)||entry.aiAvailable!==true))fail();
+      ||!keys(expected,['filters','terms','unsatisfied','ai','aiNegated'])||!plain(expected.filters)||!terms(expected.terms)
+      ||expected.unsatisfied!==undefined&&!subset(expected.unsatisfied,expected.terms)||expected.ai!==undefined&&(!terms(expected.ai)||entry.aiAvailable!==true)
+      ||expected.aiNegated!==undefined&&(expected.aiNegated!==true||expected.ai===undefined))fail();
     for(const [key,values] of Object.entries(expected.filters))if(!FILTERS.has(key)||!terms(values))fail();
   }
   validateRepeats(manifest);
