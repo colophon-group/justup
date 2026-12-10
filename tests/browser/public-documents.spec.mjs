@@ -69,7 +69,7 @@ test('catalogue continuation keeps buffered rows and reports stale cursors witho
   await expect(page.getByRole('button', { name: 'Reload directory' })).toBeVisible();
   await expect(rows).toHaveCount(20); expect(pages).toBe(1);
   await page.waitForTimeout(600); expect(pages).toBe(1);
-  await expect(page.locator('#company-scroll-status')).not.toContainText('That’s the directory so far.');
+  await expect(page.locator('#company-scroll-status')).not.toContainText('All companies in our catalogue.');
 });
 
 test('company report dates hydrate consistently across browser time zones', async ({ page }) => {
@@ -211,7 +211,10 @@ test('a pending company navigation clears previous company facts before the sour
   });
   await page.goto('/companies/library');
   await page.getByRole('link', { name: 'Companies', exact: true }).click();
-  await page.getByRole('link', { name: 'Public company 1', exact: true }).click();
+  // Rows are revealed only while the list tail is in view.
+  const target = page.getByRole('link', { name: 'Public company 1', exact: true });
+  await expect.poll(async () => { await page.locator('#company-tail').scrollIntoViewIfNeeded(); return target.count(); }).toBe(1);
+  await target.click();
   await expect(page).toHaveTitle('Opening the company report… — Justup');
   await expect(page.locator('meta[name=description]')).not.toHaveAttribute('content', /Test Library/);
   await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);

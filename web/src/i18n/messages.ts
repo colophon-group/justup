@@ -12,7 +12,6 @@ export const messages = {
   "Countries listed in the sample": ["Länder in der Stichprobe", "Pays mentionnés dans l’échantillon", "Paesi indicati nel campione", "Países indicados en la muestra"],
   "Country locations identified for {known} of {total} sampled listings.": ["Für {known} von {total} Anzeigen in der Stichprobe ist ein Land bekannt.", "Un pays a été identifié pour {known} des {total} offres de l’échantillon.", "È stato identificato un paese per {known} dei {total} annunci del campione.", "Se identificó un país para {known} de las {total} ofertas de la muestra."],
   "Follow": ["Folgen", "Suivre", "Segui", "Seguir"],
-  "Unfollow": ["Entfolgen", "Ne plus suivre", "Non seguire più", "Dejar de seguir"],
   "Follow {company}": ["{company} folgen", "Suivre {company}", "Segui {company}", "Seguir {company}"],
   "Unfollow {company}": ["{company} entfolgen", "Ne plus suivre {company}", "Non seguire più {company}", "Dejar de seguir {company}"],
   "Reload follows": ["Gefolgte Unternehmen neu laden", "Recharger les abonnements", "Ricarica le aziende seguite", "Recargar empresas seguidas"],
@@ -805,12 +804,6 @@ export const messages = {
     "Interfaccia in italiano",
     "Interfaz en español"
   ],
-  "Every company in our catalogue. On the record.": [
-    "Jedes Unternehmen in unserem Verzeichnis. Transparent aufgeführt.",
-    "Toutes les entreprises de notre catalogue. En toute transparence.",
-    "Tutte le aziende del nostro catalogo. In chiaro.",
-    "Todas las empresas de nuestro catálogo. Con transparencia."
-  ],
   "Find a company": [
     "Unternehmen finden",
     "Trouver une entreprise",
@@ -1159,12 +1152,6 @@ export const messages = {
     "Donnez-nous une piste",
     "Lasciaci una segnalazione",
     "Danos una pista"
-  ],
-  "Send us a lead ↗": [
-    "Gib uns einen Hinweis ↗",
-    "Donnez-nous une piste ↗",
-    "Lasciaci una segnalazione ↗",
-    "Danos una pista ↗"
   ],
   "Settings": [
     "Einstellungen",
@@ -1839,30 +1826,6 @@ export const messages = {
     "Il catalogo aziende non è disponibile finché il servizio non si riconnette.",
     "El catálogo de empresas no está disponible hasta que se reconecte el servicio."
   ],
-  "Checking the directory…": [
-    "Verzeichnis wird geprüft…",
-    "Consultation du répertoire…",
-    "Consultazione del catalogo…",
-    "Consultando el catálogo…"
-  ],
-  "More from the directory…": [
-    "Mehr aus dem Verzeichnis…",
-    "La suite du répertoire…",
-    "Altre aziende dal catalogo…",
-    "Más del catálogo…"
-  ],
-  "That’s the directory so far.": [
-    "Das ist das bisherige Verzeichnis.",
-    "Voilà le répertoire pour le moment.",
-    "Questo è il catalogo per ora.",
-    "Eso es todo el catálogo por ahora."
-  ],
-  "No companies found.": [
-    "Keine Firmen gefunden.",
-    "Aucune entreprise trouvée.",
-    "Nessuna azienda trovata.",
-    "No se encontraron empresas."
-  ],
   "No successful check reported.": [
     "Keine erfolgreiche Prüfung gemeldet.",
     "Aucune vérification réussie signalée.",
@@ -2154,7 +2117,43 @@ export const messages = {
   "Career pages": ["Karriereseiten", "Pages carrière", "Pagine carriere", "Páginas de empleo"],
   "Not checked yet": ["Noch nicht geprüft", "Pas encore vérifiée", "Non ancora verificata", "Aún sin comprobar"],
   "ON OUR RADAR": ["AUF UNSEREM RADAR", "SUR NOTRE RADAR", "SUL NOSTRO RADAR", "EN NUESTRO RADAR"],
-  "The company is in the catalogue. Its hiring history starts when we begin checking the career pages.": ["Das Unternehmen ist im Katalog. Der Verlauf beginnt mit der Prüfung seiner Karriereseiten.", "L’entreprise est au catalogue. L’historique commence avec le suivi de ses pages carrière.", "L’azienda è nel catalogo. Il suo storico delle offerte inizia quando cominciamo a controllare le pagine carriere.", "La empresa está en el catálogo. El historial empieza al revisar sus páginas de empleo."]
+  "The company is in the catalogue. Its hiring history starts when we begin checking the career pages.": ["Das Unternehmen ist im Katalog. Der Verlauf beginnt mit der Prüfung seiner Karriereseiten.", "L’entreprise est au catalogue. L’historique commence avec le suivi de ses pages carrière.", "L’azienda è nel catalogo. Il suo storico delle offerte inizia quando cominciamo a controllare le pagine carriere.", "La empresa está en el catálogo. El historial empieza al revisar sus páginas de empleo."],
+  "Every company we monitor. On the record.": ["Alle Unternehmen, die wir prüfen. Offen dokumentiert.", "Toutes les entreprises suivies. En toute transparence.", "Tutte le aziende che monitoriamo. In chiaro.", "Todas las empresas que revisamos. A la vista."],
+  "monitoring": ["Wird überwacht", "Suivi actif", "in monitoraggio", "En seguimiento"],
+  "Company filters": ["Unternehmensfilter", "Filtres des entreprises", "Filtri aziende", "Filtros de empresas"],
+  "Followed": ["Gefolgt", "Suivies", "Seguite", "Seguidas"],
+  "Requested": ["Angefragt", "Demandées", "Richieste", "Solicitadas"],
+  "{count} company": ["{count} Unternehmen", "{count} entreprise", "{count} azienda", "{count} empresa"],
+  "{count} companies": ["{count} Unternehmen", "{count} entreprises", "{count} aziende", "{count} empresas"],
+  "Company career pages": ["Karriereseiten der Unternehmen", "Sites carrière des entreprises", "Pagine carriera aziendali", "Páginas de empleo de empresas"],
+  "Jobs not available yet": ["Stellen noch nicht verfügbar", "Offres pas encore disponibles", "Offerte non ancora disponibili", "Ofertas aún no disponibles"],
+  "Updates paused": ["Aktualisierungen pausiert", "Mises à jour suspendues", "Aggiornamenti in pausa", "Actualizaciones pausadas"],
+  "Following": ["Gefolgt", "Suivie", "Seguita", "Siguiendo"],
+  "Prioritize": ["Priorisieren", "Prioriser", "Dai priorità", "Priorizar"],
+  "Request higher priority for {company}": ["Höhere Priorität für {company} anfragen", "Demander une priorité plus élevée pour {company}", "Chiedi una priorità più alta per {company}", "Solicitar más prioridad para {company}"],
+  "Priority already requested for {company}": ["Priorität für {company} bereits angefragt", "Priorité déjà demandée pour {company}", "Priorità già richiesta per {company}", "Prioridad ya solicitada para {company}"],
+  "Follow companies and keep them in your edition.": ["Folge Unternehmen und behalte sie in deiner Ausgabe.", "Suivez des entreprises et retrouvez-les dans votre édition.", "Segui le aziende e tienile nella tua edizione.", "Sigue empresas y consérvalas en tu edición."],
+  "Sign in to request priority for this company.": ["Melde dich an, um Priorität für dieses Unternehmen anzufragen.", "Connectez-vous pour demander la priorité pour cette entreprise.", "Accedi per chiedere la priorità per questa azienda.", "Entra para solicitar prioridad para esta empresa."],
+  "Plus priority": ["Plus-Priorität", "Priorité Plus", "Priorità Plus", "Prioridad Plus"],
+  "Standard request": ["Standardanfrage", "Demande standard", "Richiesta standard", "Solicitud estándar"],
+  "Requested {date}": ["Angefragt {date}", "Demandées {date}", "Richiesta il {date}", "Solicitadas {date}"],
+  "Your companies start here.": ["Deine Unternehmen beginnen hier.", "Vos entreprises commencent ici.", "Le tue aziende iniziano qui.", "Tus empresas empiezan aquí."],
+  "Follow companies to find them here.": ["Folge Unternehmen, um sie hier zu finden.", "Suivez des entreprises pour les retrouver ici.", "Segui le aziende per trovarle qui.", "Sigue empresas para encontrarlas aquí."],
+  "No followed companies match.": ["Keine gefolgten Unternehmen passen.", "Aucune entreprise suivie ne correspond.", "Nessuna azienda seguita corrisponde.", "Ninguna empresa seguida coincide."],
+  "Try another name, or browse all companies.": ["Versuche einen anderen Namen oder sieh alle Unternehmen an.", "Essayez un autre nom ou parcourez toutes les entreprises.", "Prova un altro nome o sfoglia tutte le aziende.", "Prueba otro nombre o explora todas las empresas."],
+  "Browse all companies ↗": ["Alle Unternehmen ansehen ↗", "Voir toutes les entreprises ↗", "Sfoglia tutte le aziende ↗", "Ver todas las empresas ↗"],
+  "No requested companies match.": ["Keine angefragten Unternehmen passen.", "Aucune entreprise demandée ne correspond.", "Nessuna azienda richiesta corrisponde.", "Ninguna empresa solicitada coincide."],
+  "Try another name to find your request.": ["Versuche einen anderen Namen für deine Anfrage.", "Essayez un autre nom pour retrouver votre demande.", "Prova un altro nome per trovare la tua richiesta.", "Prueba otro nombre para encontrar tu solicitud."],
+  "Every edition needs its sources.": ["Jede Ausgabe braucht ihre Quellen.", "Chaque édition a besoin de sources.", "Ogni edizione ha bisogno delle sue fonti.", "Cada edición necesita sus fuentes."],
+  "Request a company and track its progress here.": ["Schlage ein Unternehmen vor und verfolge hier den Fortschritt.", "Proposez une entreprise et suivez son ajout ici.", "Richiedi un’azienda e segui qui i suoi progressi.", "Solicita una empresa y sigue su progreso aquí."],
+  "Not in our edition. Yet.": ["Noch nicht in unserer Ausgabe.", "Pas encore dans notre édition.", "Non ancora nella nostra edizione.", "Aún no está en nuestra edición."],
+  "We don’t monitor a company matching “{query}”.": ["Wir prüfen kein Unternehmen, das zu „{query}“ passt.", "Nous ne suivons aucune entreprise correspondant à « {query} ».", "Non monitoriamo nessuna azienda corrispondente a “{query}”.", "No revisamos ninguna empresa que coincida con «{query}»."],
+  "Request this company +": ["Dieses Unternehmen vorschlagen +", "Proposer cette entreprise +", "Richiedi questa azienda +", "Solicitar esta empresa +"],
+  "Loading more companies…": ["Weitere Unternehmen werden geladen…", "Chargement d’autres entreprises…", "Caricamento di altre aziende…", "Cargando más empresas…"],
+  "All companies in our catalogue.": ["Alle Unternehmen in unserem Katalog.", "Toutes les entreprises de notre catalogue.", "Tutte le aziende del nostro catalogo.", "Todas las empresas de nuestro catálogo."],
+  "All matching companies.": ["Alle passenden Unternehmen.", "Toutes les entreprises correspondantes.", "Tutte le aziende corrispondenti.", "Todas las empresas coincidentes."],
+  "All your followed companies.": ["Alle deine gefolgten Unternehmen.", "Toutes vos entreprises suivies.", "Tutte le aziende che segui.", "Todas tus empresas seguidas."],
+  "All your requested companies.": ["Alle deine angefragten Unternehmen.", "Toutes vos entreprises demandées.", "Tutte le aziende che hai richiesto.", "Todas tus empresas solicitadas."],
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 export type MessageKey = keyof typeof messages;
 const languageIndex = { de: 0, fr: 1, it: 2, es: 3 } as const;
