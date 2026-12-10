@@ -62,7 +62,6 @@ test('real structured samples agree in public HTML, hydration and client company
   await expect.poll(() => runtime.calls.filter(call => call.path === '/api/v1/session').length).toBeGreaterThan(0);
   expect(reads() - beforeHydration).toBe(1);
   await page.goto(runtime.origin); await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
-  await page.locator('#feed-tail').scrollIntoViewIfNeeded();
   await expect(page.locator('[data-job="assembled-engineer"]')).toBeVisible();
   const beforeNavigation = reads(); await page.locator('[data-job="assembled-engineer"] .job-company').click(); await expectSamples(page);
   expect(reads() - beforeNavigation).toBe(1);

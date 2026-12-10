@@ -198,7 +198,6 @@ for (const decision of ['accepted', 'insufficient_evidence']) test(`real hidden 
   } });
   try {
     importCohorts(at); await page.goto(runtime.origin); await submit(page, 'Engineer four day working week');
-    await page.locator('#feed-tail').scrollIntoViewIfNeeded();
     await expect(page.locator('[data-job="assembled-engineer"]')).toBeVisible(); await arrived;
     await expect(page.locator('#hidden-matches-status')).toHaveText('Checking recent hidden matches…');
     await expect(page.locator('#feed-status')).toContainText('No more older matches.');

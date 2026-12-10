@@ -56,6 +56,7 @@ export function ResultFeed({
     !feed.error &&
     ["open", "pending"].includes(feed.continuation.state);
   const { visible, initialCount } = useViewportReveal({
+    admitFirstPage: true,
     items: feed.jobs,
     itemKey: job => job.id,
     immediateIds: feed.immediateIds,

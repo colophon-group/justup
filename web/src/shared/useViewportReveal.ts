@@ -1,4 +1,5 @@
-// Reveal from a ready buffer only when the real next slot is visible.
+// Reveal from a ready buffer only when the real next slot is visible. With `admitFirstPage`, the first rows that
+// arrive after a reset are shown at once, as a page, and only later rows wait for their slot.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { retainRevealedIds } from "./revealState.ts";
 import type { RefObject } from "react";
@@ -14,6 +15,7 @@ interface Options<T> {
   prerenderedCount?: number;
   itemKey?: (item: T) => string;
   immediateIds?: ReadonlySet<string>;
+  admitFirstPage?: boolean;
 }
 export function useViewportReveal<T>({
   items,
@@ -27,6 +29,7 @@ export function useViewportReveal<T>({
   prerenderedCount = 0,
   itemKey,
   immediateIds,
+  admitFirstPage = false,
 }: Options<T>): { visible: T[]; revealing: boolean; initialCount: number } {
   const [admitted, setAdmitted] = useState<ReadonlySet<string>>(new Set());
   const retainedAdmitted = itemKey ? retainRevealedIds(admitted, new Set(items.map(itemKey))) : admitted;
@@ -84,6 +87,13 @@ export function useViewportReveal<T>({
   }, [resetKey]);
   useLayoutEffect(() => {
     if (!active || loading || key.current !== resetKey) return;
+    if (admitFirstPage && initial.current && items.length) {
+      initial.current = false;
+      if (itemKey) setAdmitted(new Set(items.map(itemKey)));
+      else setCount(items.length);
+      setInitialCount(items.length);
+      return;
+    }
     if (initial.current && hasBuffered && isVisible()) {
       disclose();
       return;
