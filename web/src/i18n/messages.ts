@@ -1296,6 +1296,12 @@ export const messages = {
     "NUOVA RICERCA",
     "NUEVA BÚSQUEDA"
   ],
+  "New search": [
+    "Neue Suche",
+    "Nouvelle recherche",
+    "Nuova ricerca",
+    "Nueva búsqueda"
+  ],
   "Tell us your role, location and anything that matters.": [
     "Nenne Rolle, Ort und alles, was dir wichtig ist.",
     "Indiquez le rôle, le lieu et ce qui compte pour vous.",

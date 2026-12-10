@@ -37,7 +37,7 @@ export function useWorkspace(
   const [accountSuggested, setAccountSuggested] = useState(false);
   const [resumption, setResumption] = useState(0);
   const apply = useCallback((action: Action) => {
-    if (["editing", "query", "select", "new", "accepted", "submitted", "deleted"].includes(action.type)) serial.current++;
+    if (["editing", "query", "select", "new", "discardNew", "accepted", "submitted", "deleted"].includes(action.type)) serial.current++;
     current.current = workspaceReducer(current.current, action);
     dispatch(action);
   }, []);
@@ -85,6 +85,11 @@ export function useWorkspace(
   const newSearch = () => {
     cancel();
     apply({ type: "new" });
+  };
+  const discardNew = () => {
+    if (current.current.selectedId === null) cancel();
+    setNewOptions({ followedOnly: false, postingLanguages: [] });
+    apply({ type: "discardNew" });
   };
   const applyResult = useCallback((active: Operation, result: TaskResult, targetId: string, expectedRevision: number, submitted: string, previousId: string | null) => {
     if (active !== operation.current) return;
@@ -395,6 +400,7 @@ export function useWorkspace(
     confirm,
     select,
     newSearch,
+    discardNew,
     remove,
   };
 }
