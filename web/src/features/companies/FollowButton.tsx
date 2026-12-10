@@ -5,7 +5,7 @@ export function FollowButton({ companyId, name, follows, onSignIn, onUnfollow }:
   companyId: string; name: string; follows?: FollowControl | undefined;
   /** Signed out, the button is shown and asks the reader to sign in. */
   onSignIn?: (() => void) | undefined;
-  /** Called once an unfollow has been acknowledged. */
+  /** Called once the server has confirmed an unfollow. */
   onUnfollow?: ((companyId: string) => void) | undefined;
 }) {
   const { t } = useInterfaceLocale();
@@ -17,7 +17,7 @@ export function FollowButton({ companyId, name, follows, onSignIn, onUnfollow }:
     onClick={() => {
       if (!follows?.available) { onSignIn?.(); return; }
       if (follows.disabled) return;
-      void follows.change(companyId, !followed).then(() => { if (followed) onUnfollow?.(companyId); });
+      void follows.change(companyId, !followed).then(confirmed => { if (followed && confirmed) onUnfollow?.(companyId); });
     }}><span aria-hidden="true">{followed ? '✓' : '+'}</span> {t(followed ? 'Following' : 'Follow')}</button>;
 }
 export function FollowNotice({ follows }: { follows?: FollowControl | undefined }) {

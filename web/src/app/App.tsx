@@ -366,6 +366,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             <CompanyPage
               key={`${epoch}:${route.id}`}
               follows={follows}
+              signedIn={!!session?.user}
+              onSignIn={openSignIn}
               fullAccess={session?.access.fullAccess === true}
               positionsReady={positionsReady}
               monitoringClock={monitoringClock}

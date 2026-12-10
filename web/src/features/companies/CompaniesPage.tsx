@@ -127,13 +127,14 @@ export function CompaniesPage({ client, active, connected = true, session = null
   }
   function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); reload(query); }
   function browseAll() { setView('all'); setQuery(''); reload(''); queryInput.current?.focus({ preventScroll: true }); }
-  const whole = status === 'ready' && itemsKey === key && fromStart && !nextCursor && !error;
+  // A Requested list read before the request list is read again may be out of date, so it is not yet whole.
+  const whole = status === 'ready' && itemsKey === key && fromStart && !nextCursor && !error && !(view === 'requested' && requests.refreshing);
   const count = catalogueCount(rows, whole);
   const isCensus = view === 'all' && !search.query && whole;
   useEffect(() => { if (isCensus) setCensus(items); }, [isCensus, items]);
   const monitoring = monitoringCount(isCensus ? items : census ?? [], isCensus || census !== null, monitoringTime);
   // Without the request list, only a search can tell that the reader has requests the search did not match.
-  const hasRequests = requests.loaded ? requests.items.size > 0 : !!search.query;
+  const hasRequests = !owner ? false : (requests.loaded ? requests.items.size > 0 : !!search.query);
   const empty = whole && !rows.length ? catalogueEmptyState(view, search.query, view === 'followed' ? !!follows?.available && follows.items.size > 0 : hasRequests) : null;
   const followSignIn = !owner && onSignIn ? () => onSignIn('Follow companies and keep them in your edition.') : undefined;
   const requestHref = pageHref('request', locale);
@@ -151,7 +152,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
     <div className="section-heading"><h1>{t('The sources.')}</h1><a className="button dark" href={requestHref}>{t('Request a company +')}</a></div>
     <div className="catalogue-toolbar">
       <div className="status-filters" role="group" aria-label={t('Company filters')}>{views.map(option => <button key={option} ref={option === 'followed' ? followedFilter : undefined} type="button" data-status={option} aria-pressed={option === view} onClick={() => setView(option)}>
-        {t(option === 'all' ? 'All companies' : option === 'followed' ? 'Followed' : 'Requested')}{option === 'requested' && requests.loaded && requests.items.size ? ` (${requests.items.size.toLocaleString(locale)})` : null}
+        {t(option === 'all' ? 'All companies' : option === 'followed' ? 'Followed' : 'Requested')}{option === 'requested' && requests.loaded && !requests.refreshing && requests.items.size ? ` (${requests.items.size.toLocaleString(locale)})` : null}
       </button>)}</div>
       {count === null ? null : <span id="company-count" className="eyebrow">{companyCountText(count, locale)}</span>}
     </div>
@@ -183,7 +184,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
         : status === 'loading' || paging ? <span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Loading more companies…')}</span>
           : status === 'idle' ? <p>{t('The company catalogue is unavailable until the service reconnects.')}</p>
             : visible.length < rows.length || revealing || nextCursor ? null
-              : rows.length ? <p><span className="end-mark" aria-hidden="true">—</span>{t(catalogueEndLine(view, search.query))}</p> : null}
+              : rows.length && whole ? <p><span className="end-mark" aria-hidden="true">—</span>{t(catalogueEndLine(view, search.query))}</p> : null}
       {nextCursor ? <a className="text-link" href={`${pageHref('companies', locale)}?${next}`} onClick={event => { event.preventDefault(); if (error) reload(); else more(); }}>{t(error ? 'Reload directory ↗' : 'More companies ↗')}</a> : null}
     </div></div>
   </section>;

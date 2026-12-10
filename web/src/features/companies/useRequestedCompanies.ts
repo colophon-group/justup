@@ -14,6 +14,8 @@ export interface RequestedCompanies {
   loaded: boolean;
   /** Changes whenever the request list is read again or a priority request is confirmed. */
   generation: number;
+  /** A new read of the request list is in flight; until it lands, `items` may be out of date. */
+  refreshing: boolean;
   /** The company whose priority request is in flight. */
   pending: string | null;
   error: string;
@@ -40,17 +42,19 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
   const [state, setState] = useState<{ owner: string; items: Map<string, RequestedCompany>; listed: boolean; generation: number } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
   const currentOwner = useRef(owner); currentOwner.current = owner;
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => {
     inFlight.current?.abort(); setPending(null); setError('');
-    if (!available || !owner || !active) return;
+    if (!available || !owner || !active) { setRefreshing(false); return; }
     const controller = new AbortController();
+    setRefreshing(true);
     client.listCompanyRequests(controller.signal).then(items => {
       if (!controller.signal.aborted && currentOwner.current === owner) setState(previous => ({ owner, items: accepted(items), listed: true, generation: (previous?.generation ?? 0) + 1 }));
     }).catch(failure => {
       if (!controller.signal.aborted && !isAbortError(failure)) setError('Company requests are unavailable right now. Please try again later.');
-    });
+    }).finally(() => { if (!controller.signal.aborted) setRefreshing(false); });
     return () => controller.abort();
   }, [active, available, client, owner]);
   useEffect(() => () => inFlight.current?.abort(), []);
@@ -78,7 +82,7 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
   return {
     available,
     canPrioritize: available && session?.access.fullAccess === true,
-    items: mine?.items ?? new Map(), loaded: mine?.listed === true, generation: mine?.generation ?? 0,
+    items: mine?.items ?? new Map(), loaded: mine?.listed === true, generation: mine?.generation ?? 0, refreshing,
     pending, error, prioritize,
   };
 }

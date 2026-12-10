@@ -191,6 +191,29 @@ for (const width of [1411, 390]) {
       await expect(page.locator('#company-scroll-status')).toContainText('All your requested companies.');
     });
 
+    test('while the request list is read again, the Requested view shows no count and no end line', async ({ page }) => {
+      let hold = null;
+      await readerApi(page, { 'GET /company-requests': async () => { if (hold) await hold.promise; return { items: [accepted('meridian', 'standard')] }; } });
+      await page.goto('/companies');
+      const requested = page.getByRole('group', { name: 'Company filters' }).getByRole('button', { name: /^Requested/ });
+      await requested.click();
+      await revealAll(page, 1);
+      await expect(page.locator('#company-count')).toHaveText('1 company');
+      await page.evaluate(() => { history.pushState(null, '', '/companies/library'); dispatchEvent(new PopStateEvent('popstate')); });
+      await expect(page.locator('#company-page')).toBeVisible();
+      let release; hold = { promise: new Promise(resolve => { release = resolve; }) };
+      await page.getByRole('link', { name: 'Companies', exact: true }).click();
+      await expect(page.locator('#companies-page')).toBeVisible();
+      await page.waitForTimeout(300);
+      await expect(page.locator('#company-count')).toHaveCount(0);
+      await expect(page.locator('#company-scroll-status')).not.toContainText('All your requested companies.');
+      await expect(requested).toHaveText('Requested');
+      release();
+      await expect(page.locator('#company-count')).toHaveText('1 company');
+      await expect(requested).toHaveText('Requested (1)');
+      await expect(page.locator('#company-scroll-status')).toContainText('All your requested companies.');
+    });
+
     test('a failed request list shows a notice and does not claim the reader has no requests', async ({ page }) => {
       await readerApi(page, { 'GET /company-requests': { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } } });
       await page.goto('/companies');
@@ -235,6 +258,13 @@ for (const width of [1411, 390]) {
       await filters.getByRole('button', { name: 'Requested' }).click();
       await expect(page.locator('.empty-state h2')).toHaveText('Every edition needs its sources.');
       await expect(page.locator('.empty-state').getByRole('link', { name: 'Request a company +' })).toBeVisible();
+      // A guest has no requests, so a search does not change that.
+      await page.locator('#company-query').fill('zzzz'); await page.locator('#company-query').press('Enter');
+      await expect(page.locator('.empty-state h2')).toHaveText('Every edition needs its sources.');
+      // The report's Follow asks to sign in too.
+      await page.evaluate(() => { history.pushState(null, '', '/companies/library'); dispatchEvent(new PopStateEvent('popstate')); });
+      await page.locator('#company-page').getByRole('button', { name: 'Follow Test Library', exact: true }).click();
+      await expect(page.locator('#sign-in-reason')).toHaveText('Follow companies and keep them in your edition.');
       expect(calls.some(call => call.key === 'GET /account/companies' || call.key.startsWith('PATCH /follows'))).toBe(false);
     });
   });
