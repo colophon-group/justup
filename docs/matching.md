@@ -28,7 +28,7 @@ lease. Its 90-second task bound contains matching's 60-second work deadline.
 Matching performs decision writes and the final task completion with live lease
 checks; `committed:true` means the runner must not complete the task again.
 
-The API process must not receive a JEV key or provider broker access. Compose its
+The API process must not receive a JEV key or any other provider credential. Compose its
 instance with `readOnlyProvider:true` and a `runnerClassifier` callback returning
 the `classifierVersion` of a trusted fresh same-build heartbeat whose
 `aiMatching` capability is true, otherwise null. Only this queue/read role uses

@@ -31,7 +31,7 @@ The API has no outbound provider key or internet egress. `JUSTUP_EMAIL_VERIFICAT
 
 The existing protected queue JSON accepts an optional `emailVerification` object. It is absent, exactly `{enabled:false}`, or exactly `{enabled:true,apiKey,verificationKey,maxDaily,maxMonthly}`. The API reads only its boolean enable flag.
 
-The queue loads the domain-restricted Resend sending key into `apiKey` from its protected configuration. Provider keys never reach the API, browser, model broker or CI.
+The queue loads the domain-restricted Resend sending key into `apiKey` from its protected configuration. Provider keys never reach the API, browser, Claude Code process or CI.
 
 `verificationKey` is a separate stable, high-entropy, printable ASCII secret of 32–512 bytes delivered only to the queue. It derives codes and pseudonymous mailbox subjects with distinct HMAC purposes. Its nonsecret SHA-256 fingerprint is pinned in storage; changing the key refuses startup instead of silently creating another identity namespace. Key rotation or replacing this pin requires a separately reviewed identity migration. Preserve it through backup/restore; it is global configuration evidence, not a personal redemption tombstone.
 

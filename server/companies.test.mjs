@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { createCompanyService, validateCompanyUrl } from './companies.mjs';
-import { resolveCompanyIdentity } from './model-broker.mjs';
+import { resolveCompanyIdentity } from './company-resolution.mjs';
+// A harness that answers every stage with answer(stage).
+const harness=(answer)=>({run:async({stage})=>({...await answer(stage),webSearches:0,toolCalls:0,costNanodollars:0,model:'test-model',durationMs:1})});
 
 const AT = Date.parse('2026-10-31T16:00:00Z');
 const COMPANY = { id: 'source-company', name: 'Known Company', websiteUrl: null,
@@ -115,7 +117,7 @@ test('browser input/scope-only website submissions reach one grounded decision w
       assert.deepEqual(input,{input:raw,scope:'European roles',domain:null,careerUrl:null});
       return resolveCompanyIdentity(input,{
         fetchPage:async url=>{const text='<title>Cloud Collective</title><h1>Cloud Collective</h1>Official company website.';return {url,finalUrl:url,status:200,contentType:'text/html',text,bytes:Buffer.byteLength(text),sha256:createHash('sha256').update(text).digest('hex')};},
-        executeStage:async({stage})=>{inferences++;assert.equal(stage,'grounded_decision');const result=candidate();result.data.candidate.name='Cloud Collective';result.data.candidate.evidenceUrls=['https://newcompany.com/'];return {data:result.data,usage:{inputTokens:100,cachedInputTokens:0,outputTokens:50,reasoningOutputTokens:0},toolCalls:0};}
+        harness:harness(stage=>{inferences++;assert.equal(stage,'grounded_decision');const result=candidate();result.data.candidate.name='Cloud Collective';result.data.candidate.evidenceUrls=['https://newcompany.com/'];return {data:result.data,usage:{inputTokens:100,outputTokens:50,cacheReadTokens:0,cacheWriteTokens:0}};})
       }).then(({data,evidenceVerified,evidenceProvenance})=>({data,evidenceVerified,evidenceProvenance}));
     }}});
     const created=await f.create({input:raw,scope:'European roles',requestKey:'ui-shaped'}),task=f.claim(created.body.task.id),outcome=await f.service.runTask(task);
@@ -133,11 +135,11 @@ test('company requests retain protected provenance across the exact www alias',a
     const f=fixture(t,{model:{resolveCompany(input){
       return resolveCompanyIdentity(input,{
         fetchPage:async url=>{assert.equal(url,original);return {url,finalUrl:final,status:200,contentType:'text/html',text,bytes:Buffer.byteLength(text),sha256:hash};},
-        executeStage:async()=>{
+        harness:harness(()=>{
           const {data}=candidate();
           data.candidate={name:'New Company',domain:host,websiteUrl:final,evidenceUrls:[original,final]};
-          return {data,usage:{inputTokens:100,cachedInputTokens:0,outputTokens:50,reasoningOutputTokens:0},toolCalls:0};
-        }
+          return {data,usage:{inputTokens:100,outputTokens:50,cacheReadTokens:0,cacheWriteTokens:0}};
+        })
       }).then(({data,evidenceVerified,evidenceProvenance})=>({data,evidenceVerified,evidenceProvenance}));
     }}});
     const created=await f.create(body('alias',{domain:host})),task=f.claim(created.body.task.id);
@@ -226,6 +228,15 @@ test('provider failure is distinct from ambiguity and leaks no provider text', a
   const result = await f.service.route(f.ctx('GET'));
   assert.equal(result.body.items[0].status, 'unresolved');
   assert.equal(JSON.stringify(result).includes('secret'), false);
+});
+test('research spends against the requesting account, and a spend limit says when research resumes', async (t) => {
+  let options;
+  const f = fixture(t, { model: { async resolveCompany(_input, given) { options = given; throw Object.assign(new Error('limit'), { code: 'budget_exhausted' }); } } });
+  const created = await f.create(body()), outcome = await f.service.runTask(f.claim(created.body.task.id));
+  assert.deepEqual(options.subject, { scope: 'account', id: 'owner-a' });
+  assert.equal(outcome.status, 'failed'); assert.equal(outcome.errorCode, 'dependency_unavailable');
+  const [item] = (await f.service.route(f.ctx('GET'))).body.items;
+  assert.equal(item.status, 'unresolved'); assert.match(item.clarification, /today's limit/u);
 });
 test('new request key retries unresolved research and deletion purges every attempt',async t=>{
   let down=true;const f=fixture(t,{model:{resolveCompany:async()=>{if(down)throw Error('offline');return candidate();}}});

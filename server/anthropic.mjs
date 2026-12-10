@@ -1,8 +1,9 @@
 // Claude Messages API transport for plain model calls (search interpretation,
-// Hiring Wire), and the only module that names the provider: endpoint, models,
-// prices, key variable and spend limits. Every request reserves its upper bound
-// in the shared spend ledger first. Runs in the runner only; the API process
-// imports the limits and constants, never the key.
+// Hiring Wire), and the provider's prices, key variable and spend limits, which
+// the Claude Code harness adapter (harness-claude-code.mjs) prices its usage
+// with too. Every request reserves its upper bound in the shared spend ledger
+// first. Runs in the runner only; the API process imports the limits and
+// constants, never the key.
 import { integerEnv, runtimeEnv } from './config.mjs';
 import { canonicalEnums, decoderSchema, validateModelData } from './model-output.mjs';
 
@@ -16,6 +17,8 @@ export const MODELS = Object.freeze({
   'claude-haiku-5-5': Object.freeze({ input: 100, output: 500, cacheRead: 10, cacheWrite: 125, maxInputTokens: 100_000 }),
   'claude-sonnet-5-5': Object.freeze({ input: 2000, output: 10_000, cacheRead: 100, cacheWrite: 2500, maxInputTokens: 100_000 }),
 });
+// The web search server tool: 10 USD per 1,000 searches, on top of tokens.
+export const WEB_SEARCH_NANODOLLARS = 10_000_000;
 
 // One row per workload. The model is the cheapest current one; the evals pin it.
 // maxTurns counts requests, so a Wire edition may make twelve tool calls.
@@ -29,7 +32,7 @@ export const WORKLOADS = Object.freeze({
 export const MAX_MONTHLY_LIMIT_NANODOLLARS = 45_000_000_000;
 const DEFAULT_LIMITS = Object.freeze({ monthlyNanodollars: 40_000_000_000, dailyNanodollars: 1_300_000_000,
   visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000, visitorPoolDailyNanodollars: 500_000_000,
-  workloadDailyNanodollars: Object.freeze({ search_intent: 1_000_000_000, hiring_wire: 500_000_000 }) });
+  workloadDailyNanodollars: Object.freeze({ search_intent: 1_000_000_000, hiring_wire: 500_000_000, company_resolution: 300_000_000 }) });
 
 // Tokens never exceed the bytes they encode; this covers message framing.
 const FRAMING_TOKENS = 1024;
@@ -65,6 +68,7 @@ export function readModelLimits(env = process.env) {
     workloadDailyNanodollars: {
       search_intent: read('SEARCH_DAILY', DEFAULT_LIMITS.workloadDailyNanodollars.search_intent),
       hiring_wire: read('WIRE_DAILY', DEFAULT_LIMITS.workloadDailyNanodollars.hiring_wire),
+      company_resolution: read('COMPANY_DAILY', DEFAULT_LIMITS.workloadDailyNanodollars.company_resolution),
     },
   };
   if (limits.monthlyNanodollars > MAX_MONTHLY_LIMIT_NANODOLLARS) {

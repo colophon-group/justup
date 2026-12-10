@@ -5,10 +5,11 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { ANTHROPIC_PROVIDER } from '../anthropic.mjs';
 import { createFakeModelClient, toolUse } from '../model-fake.mjs';
-import { createLocalCompanyModel } from '../local-providers.mjs';
+import { createCompanyResolver } from '../company-resolution.mjs';
+import { createFakeCompanyResearch } from '../harness-fake.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
 import { readCases } from './model-eval.mjs';
-import { evaluateCompanies, evaluateIntent, evaluateWire, ledgerSpend } from './live-eval.mjs';
+import { companyMeter, evaluateCompanies, evaluateIntent, evaluateWire, ledgerSpend, negatesTerm } from './live-eval.mjs';
 import { ceilingLimits, parseArguments, runLiveEval } from './live-eval-cli.mjs';
 
 const FIELDS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
@@ -54,6 +55,30 @@ test('search interpretation passes when every case is interpreted as expected, a
   const description = result.cases.find((row) => row.caseId === 'description-python');
   assert.deepEqual(description.observed.filters, {}); assert.equal(description.observed.aiCondition, 'positive');
   assert.equal(result.cases.find((row) => row.caseId === 'description-exclude-recruiter').observed.aiCondition, 'negated');
+  assert.equal(description.observed.aiConditionText, 'Description mentions python');
+});
+
+test('polarity is read from a negation before the term in its own clause', () => {
+  for (const [condition, term, negated] of [
+    ['Description does not mention Python', 'python', true],
+    ['mentions Python, not only as a nice-to-have', 'python', false],
+    ['mentions Python or no-code tools', 'python', false],
+    ['omits any mention of recruiter', 'recruiter', true],
+    ['recruiter must be absent', 'recruiter', true],
+    ['description is free of recruiter language', 'recruiter', true],
+    ["The posting doesn't mention a recruiter", 'recruiter', true],
+    ['Mentions Python and does not mention Java', 'python', false],
+    ['Mentions Python and does not mention Java', 'java', true],
+  ]) assert.equal(negatesTerm(condition, term), negated, condition);
+});
+
+test('a correct positive condition with a negation elsewhere passes, and the condition text is kept', async (t) => {
+  const { row } = await scored(t, {
+    'Jobs whose description mentions Python': (answer) => ({ ...answer, configuration: { ...answer.configuration, residualAi: { condition: 'Mentions Python, not only as a nice-to-have', requirementIds: ['ai'] } } }),
+    'Jobs whose description does not mention recruiter': (answer) => ({ ...answer, configuration: { ...answer.configuration, residualAi: { condition: 'Recruiter must be absent', requirementIds: ['ai'] } } }),
+  });
+  assert.deepEqual(row('description-python').failures, []); assert.equal(row('description-python').observed.aiConditionText, 'Mentions Python, not only as a nice-to-have');
+  assert.deepEqual(row('description-exclude-recruiter').failures, []); assert.equal(row('description-exclude-recruiter').observed.aiCondition, 'negated');
 });
 
 test('a description condition sent to a filter, a dropped term and an unreported requirement each fail', async (t) => {
@@ -116,8 +141,11 @@ test('company resolution is scored for the official domain, ambiguity and verifi
   } };
   const pass = await evaluateCompanies({ model: official, db, modelName: 'oracle' });
   assert.equal(pass.status, 'pass'); assert.equal(pass.accuracy, 1); assert.equal(pass.repeat.consistent, true);
-  const guessed = await evaluateCompanies({ model: createLocalCompanyModel(), db });
-  assert.equal(guessed.status, 'fail'); assert.equal(guessed.guessedAmbiguous, 2); assert.equal(guessed.accuracy, 0);
+  // The local fake research resolves every typed name, ambiguous ones included, through the real checks and ledger.
+  const research = createFakeCompanyResearch({ db }), meter = companyMeter();
+  const guessed = await evaluateCompanies({ model: createCompanyResolver({ ...research, onMetric: meter.onMetric }), db, meter });
+  assert.equal(guessed.status, 'fail'); assert.equal(guessed.guessedAmbiguous, 2); assert.ok(guessed.accuracy < 1);
+  assert.equal(guessed.modelCalls, 20); assert.ok(guessed.costNanodollars > 0); assert.equal(guessed.ledger.recordedNanodollars, guessed.costNanodollars);
   const failing = await evaluateCompanies({ model: { available: () => true, resolveCompany: async () => { throw Object.assign(new Error('x'), { code: 'task_timeout' }); } }, db });
   assert.deepEqual(failing.cases[0].failures, ['resolution_task_timeout']);
 });
@@ -144,7 +172,11 @@ test('the command line takes a bounded ceiling, never runs live in CI and reads 
   assert.equal(parseArguments(['wire', '--ceiling-usd=0.25', '--dry-run']).ceilingNanodollars, 250_000_000);
   for (const argv of [[], ['jev'], ['intent', '--ceiling-usd=6'], ['intent', '--ceiling-usd=0'], ['intent', '--ceiling-usd=0.0000000001'], ['intent', '--key=x']]) assert.throws(() => parseArguments(argv), /Usage/u);
   await assert.rejects(runLiveEval(['intent'], { env: { CI: 'true', ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /never run in CI/u);
-  await assert.rejects(runLiveEval(['company'], { env: {} }), /only with --dry-run/u);
+  await assert.rejects(runLiveEval(['company'], { env: { CI: 'true' } }), /never run in CI/u);
+  await assert.rejects(runLiveEval(['company'], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /Claude Code executable is not configured/u);
+  await assert.rejects(runLiveEval(['company'], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40), JUSTUP_CLAUDE_CODE_PATH: '/nonexistent/claude' } }), /Claude Code executable is not configured/u);
+  const company = await runLiveEval(['company', '--dry-run'], { env: { CI: 'true' } });
+  assert.equal(company.model, 'fake-model'); assert.equal(company.toolVersion, 'fake-harness'); assert.equal(company.cases.length, 20);
   await assert.rejects(runLiveEval(['intent'], { env: {} }), /ANTHROPIC_API_KEY/u);
   const dry = await runLiveEval(['intent', '--dry-run'], { env: { CI: 'true' } });
   assert.equal(dry.dryRun, true); assert.equal(dry.model, 'fake-model'); assert.equal(dry.cases.length, 22);

@@ -207,29 +207,29 @@ test('all foreground kinds claim before older Wire work with one global lease', 
   const tasks=createTasks({db:store.db,now:()=>100_000}),other=createTasks({db:rival.db,now:()=>100_001});
   const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
   const foreground=other.enqueue(input({kind:'future_foreground'}));
-  assert.equal(tasks.hasForeground(),true);
+  assert.equal(tasks.waitingAhead('hiring_wire'),true);
   const claimed=tasks.claim({workerId:'worker'});
   assert.equal(claimed.id,foreground.id);assert.equal(other.claim({workerId:'racing-worker'}),null);
   tasks.complete(claimed.id,claimed.leaseToken,{status:'succeeded'});
-  assert.equal(tasks.hasForeground(),false);assert.equal(other.claim({workerId:'racing-worker'}).id,wire.id);
+  assert.equal(tasks.waitingAhead('hiring_wire'),false);assert.equal(other.claim({workerId:'racing-worker'}).id,wire.id);
 });
 test('Wire pause compares the live lease, never resurrects a task and bounds interruptions', t => {
   const {tasks,advance}=setup(t,{maxAttempts:2});
   const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
   const first=tasks.claim({workerId:'worker'});
-  assert.equal(tasks.pauseWire(wire.id,'wrong-lease'),false);
-  assert.equal(tasks.pauseWire(wire.id,first.leaseToken),true);
+  assert.equal(tasks.pauseBackground(wire.id,'wrong-lease'),false);
+  assert.equal(tasks.pauseBackground(wire.id,first.leaseToken),true);
   assert.equal(tasks.get(wire.ownerId,wire.id).status,'pending');
-  assert.equal(tasks.pauseWire(wire.id,first.leaseToken),false);
+  assert.equal(tasks.pauseBackground(wire.id,first.leaseToken),false);
   const second=tasks.claim({workerId:'worker'});
   assert.notEqual(second.leaseToken,first.leaseToken);
-  assert.equal(tasks.pauseWire(wire.id,second.leaseToken),true);
+  assert.equal(tasks.pauseBackground(wire.id,second.leaseToken),true);
   assert.equal(tasks.get(wire.ownerId,wire.id).status,'failed');
   assert.equal(tasks.get(wire.ownerId,wire.id).errorCode,'task_preempted');
-  assert.equal(tasks.pauseWire(wire.id,second.leaseToken),false);
+  assert.equal(tasks.pauseBackground(wire.id,second.leaseToken),false);
   const cancelled=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'cancelled'}));
   const lease=tasks.claim({workerId:'worker',leaseMs:1000});advance(1001);
-  assert.equal(tasks.pauseWire(cancelled.id,lease.leaseToken),false);
+  assert.equal(tasks.pauseBackground(cancelled.id,lease.leaseToken),false);
 });
 test('an expired Wire lease is recovered like any other task',t=>{
   const {tasks,advance}=setup(t);
