@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { emptyWorkspace, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
+import { emptyWorkspace, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
 import { ageText, metadataText, salaryText, workplaceKind } from "./format.ts";
 import type { Search } from "../../api/types.ts";
 const search = (id = "s", revision = 1, query = "Library jobs"): Search => ({
@@ -285,4 +285,61 @@ test('canonical options recovery installs a newly completed proposal only for th
   assert.equal(queryText(updated), 'My newer unsent text  ');
   assert.equal(workspaceReducer(state, { type: 'optionsSaved', search: { ...canonical, proposal: { ...proposal, expectedRevision: 2 } } }).proposal, null);
   assert.equal(workspaceReducer(state, { type: 'optionsSaved', search: { ...canonical, proposal: { ...proposal, searchId: 'other' } } }).proposal, null);
+});
+
+test("the unsaved search is one tab that survives switching, keeps its draft and becomes the saved search on submit", () => {
+  let state = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b")] });
+  assert.equal(hasUnsavedTab(state), false);
+  state = workspaceReducer(state, { type: "new" });
+  assert.equal(hasUnsavedTab(state), true);
+  assert.equal(state.selectedId, null);
+  state = workspaceReducer(state, { type: "query", value: "  Museum jobs  " });
+  state = workspaceReducer(state, { type: "select", id: "a" });
+  assert.equal(hasUnsavedTab(state), true);
+  assert.equal(queryText(state), "Library jobs");
+  state = workspaceReducer(state, { type: "new" });
+  assert.equal(state.selectedId, null);
+  assert.equal(queryText(state), "  Museum jobs  ");
+  assert.deepEqual(Object.keys(state.drafts), ["new"]);
+  state = workspaceReducer(state, { type: "submitted", search: { ...search("c", 0, "Museum jobs"), status: "pending" }, previousId: null });
+  assert.equal(hasUnsavedTab(state), false);
+  assert.equal(state.selectedId, "c");
+  assert.deepEqual(state.searches.map(item => item.id), ["a", "b", "c"]);
+  assert.equal(queryText(state), "  Museum jobs  ");
+});
+test("discarding the unsaved tab drops only its draft and selects the last saved search", () => {
+  let state = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b")] });
+  state = workspaceReducer(state, { type: "query", value: "Edited a" });
+  state = workspaceReducer(state, { type: "new" });
+  state = workspaceReducer(state, { type: "query", value: "Unsent" });
+  const discarded = workspaceReducer(state, { type: "discardNew" });
+  assert.equal(hasUnsavedTab(discarded), false);
+  assert.equal(discarded.selectedId, "b");
+  assert.deepEqual(discarded.drafts, { a: "Edited a" });
+  assert.deepEqual(savedWorkspace(discarded), { activeSearchId: "b", drafts: { a: "Edited a" } });
+  const away = workspaceReducer(workspaceReducer(state, { type: "select", id: "a" }), { type: "discardNew" });
+  assert.equal(away.selectedId, "a");
+  assert.equal(hasUnsavedTab(away), false);
+  assert.equal(queryText(away), "Edited a");
+  assert.equal(workspaceReducer(discarded, { type: "discardNew" }), discarded);
+});
+test("the first search has no tab list, so no unsaved tab", () => {
+  const state = workspaceReducer(emptyWorkspace(), { type: "query", value: "First search" });
+  assert.equal(hasUnsavedTab(state), false);
+  assert.equal(workspaceReducer(state, { type: "discardNew" }), state);
+});
+test("deleting the selected search selects the neighbouring tab", () => {
+  const loaded = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b"), search("c"), { ...search("d"), status: "pending" }] });
+  const at = (id: string) => workspaceReducer(loaded, { type: "select", id });
+  assert.equal(workspaceReducer(at("b"), { type: "deleted", id: "b" }).selectedId, "c");
+  assert.equal(workspaceReducer(at("c"), { type: "deleted", id: "c" }).selectedId, "d");
+  assert.equal(workspaceReducer(at("d"), { type: "deleted", id: "d" }).selectedId, "c");
+  assert.equal(workspaceReducer(at("b"), { type: "deleted", id: "c" }).selectedId, "b");
+  let unsaved = workspaceReducer(workspaceReducer(loaded, { type: "new" }), { type: "query", value: "Unsent" });
+  unsaved = workspaceReducer(unsaved, { type: "select", id: "d" });
+  const toUnsaved = workspaceReducer(unsaved, { type: "deleted", id: "d" });
+  assert.equal(toUnsaved.selectedId, null);
+  assert.equal(queryText(toUnsaved), "Unsent");
+  const only = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a")] });
+  assert.equal(workspaceReducer(only, { type: "deleted", id: "a" }).selectedId, null);
 });

@@ -11,6 +11,7 @@ import { TypingExample } from "./TypingExample.tsx";
 import { PostingLanguages } from "./PostingLanguages.tsx";
 import { SearchWarning } from "./SearchWarning.tsx";
 import { useWorkspace } from "./useWorkspace.ts";
+import { draftKey, hasUnsavedTab } from "./workspace.ts";
 interface Props {
   followInvalidation: FollowControl["invalidation"];
   client: ApiClient;
@@ -68,20 +69,31 @@ export function SearchWorkspace({
     }
   };
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
+  const tabs: { id: string | null; title: string; label: string }[] = [
+    ...state.searches.map((item) => ({ id: item.id, title: item.title || t("Saved search"), label: item.title || t("search") })),
+    ...(hasUnsavedTab(state) ? [{ id: null, title: t("New search"), label: t("New search") }] : []),
+  ];
+  const pendingTab = tabs.find((tab) => draftKey(tab.id) === pendingDelete);
+  const openTab = (id: string | null) => {
+    if (id === null) workspace.newSearch();
+    else workspace.select(id);
+  };
   const inputRef = useRef<HTMLTextAreaElement>(null),
     focusAfterDelete = useRef(false);
   useLayoutEffect(() => {
     if (!active) { setPendingDelete(null); setPendingDiscard(null); }
     if (active && pendingDelete === null && focusAfterDelete.current) {
       focusAfterDelete.current = false;
-      inputRef.current?.focus();
+      const selectedTab = tabs.length ? tabRefs.current.get(draftKey(state.selectedId)) : undefined;
+      (selectedTab ?? inputRef.current)?.focus();
     }
   }, [active, pendingDelete]);
   const deleteSearch = async () => {
     if (!pendingDelete) return;
     setDeleting(true);
     try {
-      await workspace.remove(pendingDelete);
+      if (pendingDelete === draftKey(null)) workspace.discardNew();
+      else await workspace.remove(pendingDelete);
       focusAfterDelete.current = true;
       setPendingDelete(null);
       setDeleteError("");
@@ -101,21 +113,16 @@ export function SearchWorkspace({
         <div className="search-sidebar">
           <span className="eyebrow">{t("YOUR SEARCHES")}</span>
           <div id="search-tabs" role="tablist" aria-label={t("Saved searches")}>
-            {state.searches.map((item, index) => (
-              <div className="search-tab" key={item.id}>
+            {tabs.map((tab, index) => (
+              <div className="search-tab" key={draftKey(tab.id)}>
                 <button
                   ref={(node) => {
-                    if (node) tabRefs.current.set(item.id, node);
-                    else tabRefs.current.delete(item.id);
+                    if (node) tabRefs.current.set(draftKey(tab.id), node);
+                    else tabRefs.current.delete(draftKey(tab.id));
                   }}
                   role="tab"
-                  tabIndex={
-                    state.selectedId === item.id ||
-                    (state.selectedId === null && index === 0)
-                      ? 0
-                      : -1
-                  }
-                  aria-selected={state.selectedId === item.id}
+                  tabIndex={state.selectedId === tab.id ? 0 : -1}
+                  aria-selected={state.selectedId === tab.id}
                   aria-controls="jobs-page"
                   onKeyDown={(event) => {
                     const offset =
@@ -126,31 +133,28 @@ export function SearchWorkspace({
                           : 0;
                     const target =
                       event.key === "Home"
-                        ? state.searches[0]
+                        ? tabs[0]
                         : event.key === "End"
-                          ? state.searches.at(-1)
+                          ? tabs.at(-1)
                           : offset
-                            ? state.searches[
-                                (index + offset + state.searches.length) %
-                                  state.searches.length
-                              ]
+                            ? tabs[(index + offset + tabs.length) % tabs.length]
                             : undefined;
                     if (target) {
                       event.preventDefault();
-                      workspace.select(target.id);
-                      tabRefs.current.get(target.id)?.focus();
+                      openTab(target.id);
+                      tabRefs.current.get(draftKey(target.id))?.focus();
                     }
                   }}
-                  onClick={() => workspace.select(item.id)}
+                  onClick={() => openTab(tab.id)}
                 >
-                  {item.title || t("Saved search")}
+                  {tab.title}
                 </button>
                 <button
                   className="tab-remove"
-                  aria-label={t("Delete {title}", { title: item.title || t("search") })}
+                  aria-label={t("Delete {title}", { title: tab.label })}
                   onClick={() => {
                     setDeleteError("");
-                    setPendingDelete(item.id);
+                    setPendingDelete(draftKey(tab.id));
                   }}
                 >
                   ×
@@ -387,7 +391,10 @@ export function SearchWorkspace({
         </div>
         <h2 id="delete-search-title">{t("Delete this search?")}</h2>
         <p id="delete-search-description">
-          {notice(deleteError) || t("This saved search will be deleted from your account.")}
+          {notice(deleteError) || <>
+            {t("“{title}” will be removed from your searches.", { title: pendingTab?.title ?? t("search") })}
+            {tabs.length === 1 ? <>{" "}{t("You can start a new search afterward.")}</> : null}
+          </>}
         </p>
         <div className="dialog-actions">
           <button
