@@ -95,8 +95,8 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .add-search { border: 0; padding: 4px 0; font-size: 12px; font-weight: 600; }
 .search-main { min-width: 0; }
 .search-intro { margin-bottom: 26px; }
-.search-intro h1 { font: 900 clamp(44px, 5.4vw, 66px)/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.8px; margin: 13px 0 17px; max-width: 9.5em; text-wrap: balance; overflow-wrap: anywhere; hyphens: auto; }
-.search-intro h1 span { display: inline-block; font-size: .66em; line-height: var(--display-caps-leading); letter-spacing: -.8px; color: var(--cream); }
+.search-intro h1 { font: 900 clamp(44px, 5.4vw, 66px)/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.8px; margin: 13px 0 17px; max-width: 9.5em; text-wrap: balance; overflow-wrap: anywhere; }
+.search-intro h1 span { display: block; font-size: .66em; line-height: var(--display-caps-leading); letter-spacing: -.8px; color: var(--cream); }
 .search-intro p { font-size: 15px; font-weight: 500; line-height: 1.6; margin: 0; }
 .is-first-search .search-workspace { grid-template-columns: 1fr; margin: 10px 0 0; padding: 23px 0 42px; }
 .is-first-search .search-main { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1fr); column-gap: 65px; row-gap: 0; align-items: center; }
