@@ -37,6 +37,8 @@ export interface AccountControlsProps {
   session: Session | null;
   dialog: AccountDialog;
   onDialogChange: (dialog: AccountDialog) => void;
+  /** Opens the sign-in dialog with its default reason. */
+  onSignIn: () => void;
   onSessionRefresh: () => Promise<void>;
   onAuthenticationRecovery: (username: string) => Promise<void>;
   onSignedOut: () => Promise<void>;
@@ -46,7 +48,7 @@ export interface AccountControlsProps {
   signInReason?: string;
   onBeforeAuthenticate?: (signal: AbortSignal) => Promise<void>;
 }
-export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
+export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
   const { t, notice, override, locale } = useInterfaceLocale();
   const access = accessText(accessState(session), locale);
   const [browserLocale] = useState(() => resolveInterfaceLocale({ browserLanguages: typeof navigator === 'undefined' ? [] : navigator.languages }));
@@ -183,7 +185,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
               </> : <>
                 <h2>{t("Your edition starts here.")}</h2>
                 <p>{t("Keep your searches, follow companies and see the latest matches.")}</p>
-                <button className="button dark" data-sign-in onClick={() => onDialogChange('sign-in')}>{t("Sign in ↗")}</button>
+                <button className="button dark" data-sign-in onClick={() => onSignIn()}>{t("Sign in ↗")}</button>
               </>}
               <p id="account-status" role="status">{notice(accountError)}</p>
             </section>

@@ -413,6 +413,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         interfaceLanguage={interfaceLanguage}
         dialog={dialog}
         onDialogChange={setDialog}
+        onSignIn={openSignIn}
         onSessionRefresh={refreshSession}
         onAuthenticationRecovery={recoverAuthentication}
         onSignedOut={signedOut}
