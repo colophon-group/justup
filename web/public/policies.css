@@ -1,10 +1,15 @@
 /* Public policy pages: local assets only, independent of signed-in application state. */
+/* Display face and its metric-matched local fallbacks, as declared in src/styles/index.css. */
+@font-face { font-family: Anton; src: url("/fonts/anton-latin.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
+@font-face { font-family: "Anton Impact"; src: local("Impact"); font-weight: 400 900; size-adjust: 94%; ascent-override: 125.14%; descent-override: 35.01%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Arial Black"; src: local("Arial Black"), local("Arial-Black"); font-weight: 400 900; size-adjust: 61%; ascent-override: 192.83%; descent-override: 53.95%; line-gap-override: 0%; }
 :root {
   --paper: #f28a60;
   --cream: #f9e7d4;
   --ink: #11100e;
   --muted: #784934;
   --rule: #11100e55;
+  --display: Anton, "Anton Impact", "Anton Arial Black", Impact, "Arial Black", sans-serif;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
   color-scheme: light;
   background: var(--paper);
@@ -20,14 +25,14 @@ a:focus-visible { outline: 3px solid var(--ink); outline-offset: 5px; }
 [hidden] { display: none !important; }
 .policy-paper { max-width: 1120px; margin: auto; padding: 0 40px; }
 .policy-header { display: flex; justify-content: space-between; align-items: center; gap: 30px; padding: 26px 0; border-bottom: 4px solid var(--ink); }
-.policy-brand { font: 900 42px/1 Impact, "Arial Black", sans-serif; letter-spacing: -2px; text-decoration: none; }
+.policy-brand { font: 900 42px/1 var(--display); letter-spacing: -2px; text-decoration: none; }
 .policy-brand span { color: var(--cream); }
 nav { display: flex; gap: 22px; flex-wrap: wrap; font-size: 12px; font-weight: 700; }
 nav [aria-current] { text-decoration-thickness: 2px; }
 .policy-languages { justify-content: flex-end; margin: 18px 0 0; gap: 12px 20px; }
 main { padding: 38px 0 50px; min-height: 62vh; }
 .eyebrow { margin: 0 0 10px; text-transform: uppercase; letter-spacing: .06em; font-size: 11px; font-weight: 700; }
-h1 { font: 900 clamp(54px, 9vw, 100px)/1 Impact, "Arial Black", sans-serif; margin: 0 0 32px; text-transform: uppercase; letter-spacing: -1px; overflow-wrap: anywhere; }
+h1 { font: 900 clamp(54px, 9vw, 100px)/1 var(--display); margin: 0 0 32px; text-transform: uppercase; letter-spacing: -1px; overflow-wrap: anywhere; }
 .policy-reading-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); align-items: start; gap: 36px; }
 .policy-contents { position: sticky; top: 24px; padding-top: 6px; }
 .policy-contents h2 { margin-bottom: 16px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }

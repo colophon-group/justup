@@ -1,7 +1,13 @@
 /* The Justup edition: shared production tokens, surfaces and responsive components. */
+/* Display face: Anton (SIL OFL 1.1, public/fonts/OFL.txt), subset to Basic Latin, Latin-1 and Latin Extended-A.
+   The local Impact and Arial Black faces are rescaled to Anton's upper-case advance widths and vertical metrics,
+   so swapping in Anton keeps line breaks and baselines. public/policies.css declares the same faces. */
+@font-face { font-family: Anton; src: url("/fonts/anton-latin.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
+@font-face { font-family: "Anton Impact"; src: local("Impact"); font-weight: 400 900; size-adjust: 94%; ascent-override: 125.14%; descent-override: 35.01%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Arial Black"; src: local("Arial Black"), local("Arial-Black"); font-weight: 400 900; size-adjust: 61%; ascent-override: 192.83%; descent-override: 53.95%; line-gap-override: 0%; }
 :root {
   --paper: #f28a60; --ink: #11100e; --cream: #f9e7d4; --muted: #784934;
-  --rule: rgb(17 16 14 / .33); --display: Impact, "Arial Black", sans-serif;
+  --rule: rgb(17 16 14 / .33); --display: Anton, "Anton Impact", "Anton Arial Black", Impact, "Arial Black", sans-serif;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace; --row-inset: 16px;
   --text-control: 12px; --text-meta: 11px; --text-row: 22px; --text-subheading: 26px;
   color-scheme: light; font-family: var(--mono); color: var(--ink); background: var(--paper); font-synthesis: none;

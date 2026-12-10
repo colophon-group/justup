@@ -5,7 +5,7 @@ read_when: Changing the interface, connecting the API or checking compiled front
 
 # Justup web application
 
-The browser application uses React and strict TypeScript, built by Vite. Its source lives in `src/`; `policies/` contains aligned approved Privacy and Terms notices and their static generator; `public/` contains local assets such as policy CSS. Generated `dist/` public assets and the private `worker-dist/` bundle are ignored by Git. The application calls the authoritative same-origin `/api/v1` service for account access, accepted searches, job evidence and company requests.
+The browser application uses React and strict TypeScript, built by Vite. Its source lives in `src/`; `policies/` contains aligned approved Privacy and Terms notices and their static generator; `public/` contains local assets such as policy CSS and the display face. Generated `dist/` public assets and the private `worker-dist/` bundle are ignored by Git. The application calls the authoritative same-origin `/api/v1` service for account access, accepted searches, job evidence and company requests.
 
 ## Develop and build
 
@@ -40,6 +40,8 @@ The production build runs TypeScript checking, emits hashed client assets and te
 | Dialog, company mark and measured viewport reveal behavior | `src/shared/` |
 | Coral, cream and ink tokens and component styling | `src/styles/` |
 | Public documents readable without JavaScript | `src/public/` shared App rendering; `policies/` generated notices and `public/policies.css` |
+
+Display headings use [Anton](public/fonts/anton-latin.woff2) (SIL Open Font License 1.1, [licence text](public/fonts/OFL.txt)), served from the application's own origin, preloaded by the HTML template and policy notices, and subset to Basic Latin, Latin-1 and Latin Extended-A. Glyphs outside that set, such as the `↗` company mark, come from the next face in `--display`. Before Anton loads, local Impact or Arial Black stand in, rescaled to Anton's upper-case widths and vertical metrics so the swap keeps line breaks.
 
 The shared masthead positions the [wordmark](src/app/justup-wordmark.svg) over a [continuous ray field](src/styles/masthead-rays.svg). The browser tab uses a square [sunrise icon](src/app/justup-icon.svg) linked by the shared HTML template.
 
