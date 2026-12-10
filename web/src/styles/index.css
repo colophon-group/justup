@@ -529,7 +529,7 @@ dialog h2 { margin: 22px 0 14px; }
 dialog p { font-size: 13px; line-height: 1.65; }
 dialog input:not([type=checkbox]) { display: block; width: 100%; background: var(--cream); border: 1.5px solid; padding: 12px; margin-bottom: 18px; font-size: 16px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 25px; }
-#sign-in-dialog, #delete-account-dialog { width: min(470px, calc(100vw - 30px)); padding: 26px; }
+#sign-in-dialog, #delete-account-dialog { width: min(470px, calc(100vw - 38px)); max-width: none; padding: 26px; }
 #sign-in-form { margin-top: 22px; }
 #sign-in-form input:not([type=checkbox]) { padding: 13px; margin: 10px 0 18px; }
 #sign-in-form + .small-print, #sign-in-dialog > .small-print { margin: 20px 0 0; line-height: 1.6; }
