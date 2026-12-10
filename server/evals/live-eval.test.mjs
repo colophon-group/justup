@@ -28,9 +28,18 @@ function expectedInterpretation({ query }) {
   const requirements = [];
   if (bindings.length) requirements.push({ id: 'filters', text: [...expected.terms, ...bindings.flatMap((b) => b.values)].join(' '), handling: 'primary', reason: 'Filter evidence.', bindings, companyReference: null });
   if (expected.ai) requirements.push({ id: 'ai', text: expected.terms.join(' '), handling: 'ai', reason: 'Description condition.', bindings: [], companyReference: null });
-  if (expected.unsatisfied) requirements.push({ id: 'unsupported', text: expected.terms.join(' '), handling: 'unsatisfied', reason: 'No filter covers it.', bindings: [], companyReference: null });
+  if (expected.unsatisfied) requirements.push({ id: 'unsupported', text: expected.unsatisfied.join(' '), handling: 'unsatisfied', reason: 'No filter covers it.', bindings: [], companyReference: null });
   return { title: 'Jobs', configuration: { schemaVersion: 1, filters: { ...Object.fromEntries(FIELDS.map((key) => [key, null])), ...expected.filters },
-    residualAi: expected.ai ? { condition: `Description mentions ${expected.ai.join(' ')}`, requirementIds: ['ai'] } : null }, requirements };
+    residualAi: expected.ai ? { condition: `Description ${expected.aiNegated ? 'does not mention' : 'mentions'} ${expected.ai.join(' ')}`, requirementIds: ['ai'] } : null }, requirements };
+}
+const empty = () => Object.fromEntries(FIELDS.map((key) => [key, null]));
+const requirement = (id, text, handling) => ({ id, text, handling, reason: 'Synthetic.', bindings: [], companyReference: null });
+// The expected interpretation with the answer for each named query replaced.
+const except = (answers) => (input) => answers[input.query]?.(expectedInterpretation(input)) ?? expectedInterpretation(input);
+async function scored(t, answers) {
+  const { db, client } = setup(t, undefined, { search_intent: except(answers) });
+  const result = await evaluateIntent({ client, db });
+  return { result, row: (id) => result.cases.find((entry) => entry.caseId === id) };
 }
 
 test('search interpretation passes when every case is interpreted as expected, and the ledger holds the spend', async (t) => {
@@ -43,26 +52,49 @@ test('search interpretation passes when every case is interpreted as expected, a
   assert.ok(result.costNanodollars > 0); assert.equal(result.ledger.recordedNanodollars, result.costNanodollars);
   assert.ok(result.usage.inputTokens > 0 && result.latency.p95Ms >= result.latency.p50Ms);
   const description = result.cases.find((row) => row.caseId === 'description-python');
-  assert.deepEqual(description.observed.filters, {}); assert.equal(description.observed.residualAi, true);
+  assert.deepEqual(description.observed.filters, {}); assert.equal(description.observed.aiCondition, 'positive');
+  assert.equal(result.cases.find((row) => row.caseId === 'description-exclude-recruiter').observed.aiCondition, 'negated');
 });
 
 test('a description condition sent to a filter, a dropped term and an unreported requirement each fail', async (t) => {
-  const wrong = (input) => {
-    const answer = expectedInterpretation(input);
-    if (input.query.includes('Python')) {
-      answer.configuration.filters.titleAny = ['python']; answer.configuration.residualAi = null;
-      answer.requirements = [{ id: 'p', text: 'python', handling: 'primary', reason: 'Wrong.', bindings: [{ field: 'titleAny', values: ['python'] }], companyReference: null }];
-    }
-    if (input.query === 'Jobs that sponsor a visa') answer.requirements = [{ id: 'any', text: 'Any job', handling: 'preference', reason: 'Dropped.', bindings: [], companyReference: null }];
-    return answer;
-  };
-  const { db, client } = setup(t, undefined, { search_intent: wrong });
-  const result = await evaluateIntent({ client, db });
+  const { result, row } = await scored(t, {
+    'Jobs whose description mentions Python': (answer) => ({ ...answer, configuration: { schemaVersion: 1, filters: { ...empty(), titleAny: ['python'] }, residualAi: null },
+      requirements: [{ ...requirement('p', 'python', 'primary'), bindings: [{ field: 'titleAny', values: ['python'] }] }] }),
+    'Jobs that sponsor a visa': (answer) => ({ ...answer, requirements: [requirement('any', 'Any job', 'preference')] }),
+  });
   assert.equal(result.status, 'fail');
-  const row = (id) => result.cases.find((entry) => entry.caseId === id);
-  assert.deepEqual(row('description-python').failures, ['filters', 'ai_condition']); assert.equal(row('description-python').unsafe, true);
-  assert.deepEqual(row('unsupported-visa').failures, ['dropped_requirement', 'unsatisfied_not_reported']); assert.equal(row('unsupported-visa').unsafe, true);
-  assert.equal(result.unsafeAcceptance, 2); assert.equal(result.droppedRequirements, 1); assert.equal(result.accuracy, 18 / 20);
+  assert.deepEqual(row('description-python').failures, ['unexpected_filter', 'dropped_requirement']); assert.deepEqual(row('description-python').dropped, ['ai:python']);
+  assert.equal(row('description-python').unsafe, true);
+  assert.deepEqual(row('unsupported-visa').dropped, ['term:visa', 'unsatisfied:visa']); assert.equal(row('unsupported-visa').unsafe, true);
+  assert.equal(result.unsafeAcceptance, 2); assert.equal(result.droppedRequirements, 3); assert.equal(result.accuracy, 18 / 20);
+});
+
+test('a requirement quietly loosened to a preference is dropped and fails the run, whatever the accuracy', async (t) => {
+  const { result, row } = await scored(t, {
+    'Senior roles': (answer) => ({ ...answer, configuration: { ...answer.configuration, filters: empty() }, requirements: [requirement('s', 'Senior', 'preference')] }),
+  });
+  assert.deepEqual(row('senior').dropped, ['filter:seniority=senior']); assert.deepEqual(row('senior').failures, ['dropped_requirement']);
+  assert.equal(result.accuracy, 19 / 20); assert.equal(result.status, 'fail', 'one dropped requirement fails a run above the accuracy threshold');
+  const python = await scored(t, {
+    'Jobs whose description mentions Python': (answer) => ({ ...answer, configuration: { ...answer.configuration, residualAi: null }, requirements: [requirement('p', 'Python', 'preference')] }),
+  });
+  assert.deepEqual(python.row('description-python').dropped, ['ai:python']); assert.equal(python.result.status, 'fail');
+});
+
+test('an AI condition of the wrong polarity is unsafe', async (t) => {
+  const { result, row } = await scored(t, {
+    'Jobs whose description does not mention recruiter': (answer) => ({ ...answer, configuration: { ...answer.configuration, residualAi: { condition: 'Description mentions a recruiter', requirementIds: ['ai'] } } }),
+    'Jobs whose description mentions Python': (answer) => ({ ...answer, configuration: { ...answer.configuration, residualAi: { condition: 'Description does not mention Python', requirementIds: ['ai'] } } }),
+  });
+  for (const id of ['description-exclude-recruiter', 'description-python']) { assert.deepEqual(row(id).failures, ['ai_polarity'], id); assert.equal(row(id).unsafe, true); }
+  assert.equal(result.status, 'fail');
+});
+
+test('an unsatisfied requirement must name the unsatisfiable term, not any other', async (t) => {
+  const { row } = await scored(t, {
+    'Remote roles where I can work from any country': (answer) => ({ ...answer, requirements: [answer.requirements[0], requirement('other', 'Visa sponsorship', 'unsatisfied')] }),
+  });
+  assert.deepEqual(row('global-remote-eligibility').dropped, ['unsatisfied:any country']); assert.equal(row('global-remote-eligibility').unsafe, true);
 });
 
 test('the run stops at the ceiling before the ledger would cross it', async (t) => {
@@ -90,24 +122,27 @@ test('company resolution is scored for the official domain, ambiguity and verifi
   assert.deepEqual(failing.cases[0].failures, ['resolution_task_timeout']);
 });
 
-test('the Wire check passes a valid edition that names the largest change and fails one that does not', async (t) => {
-  const { db, client } = setup(t);
+test('the Wire check passes an edition naming the largest change and fails a busiest-first one', async (t) => {
+  // The default fake answer picks the six busiest companies.
+  const busiest = setup(t);
+  const fail = await evaluateWire({ client: busiest.client, db: busiest.db, runs: 1 });
+  assert.equal(fail.status, 'fail'); assert.deepEqual(fail.cases[0].failures, ['largest_change_missing']);
+  assert.equal(fail.cases[0].observed.items.length, 6); assert.equal(fail.cases[0].observed.items[0].company, 'birch');
+  // Running the default recipe (largest change first) names Kestrel.
+  const recipe = (task, results) => {
+    const preview = results.find((r) => r.name === 'preview_selection')?.result;
+    return preview ? { snapshotId: task.snapshot.id, items: preview } : toolUse([{ name: 'preview_selection', input: {} }]);
+  };
+  const { db, client } = setup(t, undefined, { hiring_wire: recipe });
   const pass = await evaluateWire({ client, db });
   assert.equal(pass.status, 'pass'); assert.equal(pass.consistent, true); assert.ok(pass.ledger.recordedNanodollars > 0);
-  const steadyOnly = (task, results) => {
-    const facts = results.find((r) => r.name === 'read_facts')?.result;
-    if (!facts) return toolUse([{ name: 'read_facts', input: {} }]);
-    return { snapshotId: task.snapshot.id, items: [{ factId: facts.find((fact) => fact.company.id === 'tailspin').id, angle: 'steady' }] };
-  };
-  const other = setup(t, undefined, { hiring_wire: steadyOnly });
-  const fail = await evaluateWire({ client: other.client, db: other.db, runs: 1 });
-  assert.equal(fail.status, 'fail'); assert.deepEqual(fail.cases[0].failures, ['largest_change_missing']); assert.equal(fail.cases[0].toolCalls, 1);
+  assert.equal(pass.cases[0].observed.items[0].company, 'kestrel'); assert.equal(pass.cases[0].toolCalls, 1);
 });
 
 test('the command line takes a bounded ceiling, never runs live in CI and reads no key on a dry run', async () => {
   assert.deepEqual(parseArguments(['intent']), { evaluation: 'intent', ceilingNanodollars: 1_000_000_000, dryRun: false });
   assert.equal(parseArguments(['wire', '--ceiling-usd=0.25', '--dry-run']).ceilingNanodollars, 250_000_000);
-  for (const argv of [[], ['jev'], ['intent', '--ceiling-usd=6'], ['intent', '--ceiling-usd=0'], ['intent', '--key=x']]) assert.throws(() => parseArguments(argv), /Usage/u);
+  for (const argv of [[], ['jev'], ['intent', '--ceiling-usd=6'], ['intent', '--ceiling-usd=0'], ['intent', '--ceiling-usd=0.0000000001'], ['intent', '--key=x']]) assert.throws(() => parseArguments(argv), /Usage/u);
   await assert.rejects(runLiveEval(['intent'], { env: { CI: 'true', ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /never run in CI/u);
   await assert.rejects(runLiveEval(['company'], { env: {} }), /only with --dry-run/u);
   await assert.rejects(runLiveEval(['intent'], { env: {} }), /ANTHROPIC_API_KEY/u);

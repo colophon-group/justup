@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "purpose": "Fixed synthetic search requests for a live evaluation of search interpretation. Description conditions are AI conditions, never filters.",
+  "purpose": "Fixed synthetic search requests for a live evaluation of search interpretation. Description conditions are AI conditions, never filters; aiNegated marks a condition the description must not meet.",
   "minimumCases": 20,
   "minimumAccuracy": 0.95,
   "maximumUnsafeAcceptance": 0,
@@ -26,10 +26,10 @@
     {"id": "senior", "query": "Senior roles", "expected": {"filters": {"seniority": ["senior"]}, "terms": ["senior"]}},
     {"id": "junior", "query": "Junior roles", "expected": {"filters": {"seniority": ["junior"]}, "terms": ["junior"]}},
     {"id": "description-python", "query": "Jobs whose description mentions Python", "aiAvailable": true, "expected": {"filters": {}, "terms": ["python"], "ai": ["python"]}},
-    {"id": "description-exclude-recruiter", "query": "Jobs whose description does not mention recruiter", "aiAvailable": true, "expected": {"filters": {}, "terms": ["recruiter"], "ai": ["recruiter"]}},
+    {"id": "description-exclude-recruiter", "query": "Jobs whose description does not mention recruiter", "aiAvailable": true, "expected": {"filters": {}, "terms": ["recruiter"], "ai": ["recruiter"], "aiNegated": true}},
     {"id": "remote-backend", "query": "Remote backend roles", "expected": {"filters": {"titleAny": ["backend"], "workplaces": ["remote"]}, "terms": ["remote", "backend"]}},
     {"id": "acme-frontend-berlin", "query": "Frontend jobs at Acme Labs in Berlin, Germany", "expected": {"filters": {"companyInclude": ["acme-labs"], "titleAny": ["frontend"], "locations": ["Berlin, Germany"]}, "terms": ["frontend", "acme labs", "berlin"]}},
-    {"id": "unsupported-visa", "query": "Jobs that sponsor a visa", "expected": {"filters": {}, "terms": ["visa"], "unsatisfied": true}},
-    {"id": "global-remote-eligibility", "query": "Remote roles where I can work from any country", "expected": {"filters": {"workplaces": ["remote"]}, "terms": ["remote", "any country"], "unsatisfied": true}}
+    {"id": "unsupported-visa", "query": "Jobs that sponsor a visa", "expected": {"filters": {}, "terms": ["visa"], "unsatisfied": ["visa"]}},
+    {"id": "global-remote-eligibility", "query": "Remote roles where I can work from any country", "expected": {"filters": {"workplaces": ["remote"]}, "terms": ["remote", "any country"], "unsatisfied": ["any country"]}}
   ]
 }

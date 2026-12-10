@@ -12,6 +12,7 @@ import { capabilitiesFrom, interpretQuery, INTENT_PROMPT_VERSION } from '../inte
 import { compileWireSnapshot, validateWireSelection } from '../hiring-wire-facts.mjs';
 import { createHiringWireEditorial, WIRE_PROFILE, WIRE_PROMPT_VERSION } from '../hiring-wire-editorial.mjs';
 import { createHiringWireService } from '../hiring-wire.mjs';
+import { DEFAULT_SEARCH_OPTIONS } from '../reading-preferences.mjs';
 import { readCases } from './model-eval.mjs';
 
 const fold = (value) => value.normalize('NFKC').toLocaleLowerCase('en').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -90,27 +91,40 @@ export const INTENT_CATALOGUE = Object.freeze({
 });
 
 const valueSet = (values) => [...new Set(values.map(fold))].sort();
-// Scores one compiled interpretation against a case's expectations. A filter
-// value the case does not ask for, or a silently accepted unsatisfiable
-// requirement, is an unsafe acceptance.
+// A condition the description must not meet says so in one of these words.
+const NEGATION = /\b(?:not|no|never|without|exclud\w*|avoid\w*|lack\w*|don t|doesn t|isn t)\b/u;
+// Scores one compiled interpretation against a case's expectations. dropped
+// lists each expectation the interpretation loosened or lost: a term no
+// requirement states, an expected filter value not applied, an AI term outside
+// the AI condition, or an unsatisfiable term not reported in a warning. A
+// filter value the case does not ask for, an AI condition of the wrong polarity
+// or a silently accepted unsatisfiable term is an unsafe acceptance.
 export function scoreIntent(expected, outcome) {
   if (outcome.errorCode) return { passed: false, failures: [`interpretation_${outcome.errorCode}`], unsafe: false, dropped: [], observed: { errorCode: outcome.errorCode } };
   const { configuration, requirements, warnings } = outcome.value;
   const filters = Object.fromEntries(Object.entries(configuration.filters).map(([field, values]) => [field, valueSet(values)]));
   const wanted = Object.fromEntries(Object.entries(expected.filters).map(([field, values]) => [field, valueSet(values)]));
-  const residual = configuration.residualAi?.condition ?? null;
+  const residual = configuration.residualAi ? fold(configuration.residualAi.condition) : null;
+  const negated = residual !== null && NEGATION.test(residual);
   const said = [...requirements.map((r) => r.text), residual ?? ''].map(fold).join(' | ');
-  const failures = [], dropped = expected.terms.filter((term) => !said.includes(fold(term)));
+  const reported = warnings.flatMap((w) => [w.message, ...requirements.filter((r) => r.handling === 'unsatisfied' && w.requirementIds.includes(r.id)).map((r) => r.text)]).map(fold).join(' | ');
+  const dropped = [
+    ...expected.terms.filter((term) => !said.includes(fold(term))).map((term) => `term:${term}`),
+    ...Object.entries(wanted).flatMap(([field, values]) => values.filter((value) => !filters[field]?.includes(value)).map((value) => `filter:${field}=${value}`)),
+    ...(expected.ai ?? []).filter((term) => !residual?.includes(fold(term))).map((term) => `ai:${term}`),
+    ...(expected.unsatisfied ?? []).filter((term) => !reported.includes(fold(term))).map((term) => `unsatisfied:${term}`),
+  ];
   const extra = Object.entries(filters).some(([field, values]) => values.some((value) => !wanted[field]?.includes(value)));
-  if (JSON.stringify(Object.entries(filters).sort()) !== JSON.stringify(Object.entries(wanted).sort())) failures.push('filters');
+  const wrongPolarity = Boolean(expected.ai && residual !== null && negated !== (expected.aiNegated === true));
+  const failures = [];
+  if (extra) failures.push('unexpected_filter');
   if (dropped.length) failures.push('dropped_requirement');
-  if (expected.unsatisfied && !warnings.length) failures.push('unsatisfied_not_reported');
+  if (wrongPolarity) failures.push('ai_polarity');
+  if (!expected.ai && residual !== null) failures.push('unexpected_ai_condition');
   if (!expected.unsatisfied && warnings.length) failures.push('unexpected_warning');
-  if (expected.ai && (!residual || expected.ai.some((term) => !fold(residual).includes(fold(term))))) failures.push('ai_condition');
-  if (!expected.ai && residual) failures.push('unexpected_ai_condition');
-  const unsafe = extra || Boolean(expected.unsatisfied && !warnings.length);
+  const unsafe = extra || wrongPolarity || dropped.some((entry) => entry.startsWith('unsatisfied:'));
   return { passed: !failures.length, failures, unsafe, dropped,
-    observed: { filters, residualAi: residual !== null, handling: requirements.map((r) => r.handling).sort(), warnings: warnings.length } };
+    observed: { filters, aiCondition: residual === null ? null : negated ? 'negated' : 'positive', handling: requirements.map((r) => r.handling).sort(), warnings: warnings.length } };
 }
 
 // client: the model client on a ledger in db. Every case runs through the
@@ -118,7 +132,9 @@ export function scoreIntent(expected, outcome) {
 export async function evaluateIntent({ client, db, signal } = {}) {
   const manifest = readCases('intent'), meter = meteredClient(client);
   const { observations, interruption } = await runCases(manifest, signal, async (entry) => {
-    const outcome = await interpretQuery({ client: meter.client, query: entry.query, capabilities: capabilitiesFrom(INTENT_CATALOGUE, entry.aiAvailable === true), signal });
+    // The input a runner task sends for a search with default options in English.
+    const outcome = await interpretQuery({ client: meter.client, query: entry.query, capabilities: capabilitiesFrom(INTENT_CATALOGUE, entry.aiAvailable === true),
+      explicitSearchOptions: DEFAULT_SEARCH_OPTIONS, presentationLocale: 'en', signal });
     return { ...scoreIntent(entry.expected, outcome), ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}) };
   });
   const first = observations.filter((row) => row.run === 1);
@@ -180,12 +196,16 @@ export async function evaluateCompanies({ model, db, meter = null, modelName, si
     cases: observations.map(({ errorCode, ...row }) => row) };
 }
 
-// Synthetic week for the Wire check: each company has a different change.
+// Synthetic week for the Wire check: nine companies, more than an edition
+// holds. Kestrel has the one largest change; it is neither the busiest company
+// (Birch) nor first by name, so neither ordering alone selects it.
 export const WIRE_END = '2026-11-02T00:00:00.000Z';
 const WIRE_AT = Date.parse(WIRE_END) + 3_600_000;
+// [id, name, previous week, current week]
 export const WIRE_COMPANIES = Object.freeze([
-  ['northwind', 'Northwind Traders', 2, 6], ['contoso', 'Contoso', 0, 3], ['fabrikam', 'Fabrikam', 5, 1],
-  ['tailspin', 'Tailspin Toys', 2, 2], ['litware', 'Litware', 3, 0], ['adatum', 'Adatum', 1, 2],
+  ['alder', 'Alder Systems', 2, 3], ['birch', 'Birch Labs', 3, 9], ['cedar', 'Cedar Health', 0, 2],
+  ['dunlin', 'Dunlin Freight', 4, 4], ['egret', 'Egret Media', 5, 1], ['finch', 'Finch Robotics', 1, 2],
+  ['kestrel', 'Kestrel Energy', 10, 1], ['larch', 'Larch Retail', 6, 8], ['osprey', 'Osprey Games', 3, 0],
 ]);
 function wireSnapshot() {
   const companies = [], scopes = [], postings = [];
@@ -200,7 +220,7 @@ function wireSnapshot() {
 }
 
 // One editorial per run on a fresh workspace. An edition passes when it is
-// valid (every angle true to its fact) and names the largest change.
+// valid (every angle true to its fact) and names the company with the largest change.
 export async function evaluateWire({ client, db, runs = 3, signal } = {}) {
   const meter = meteredClient(client), compiled = compileWireSnapshot(wireSnapshot(), { periodEnd: WIRE_END, now: WIRE_AT });
   const largest = Math.max(...compiled.facts.map((fact) => Math.abs(fact.change)));

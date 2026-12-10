@@ -14,7 +14,7 @@ import { evaluateCompanies, evaluateIntent, evaluateWire } from './live-eval.mjs
 const NANODOLLARS_PER_USD = 1_000_000_000;
 export const DEFAULT_CEILING_USD = 1;
 export const MAX_CEILING_USD = 5;
-const USAGE = 'Usage: node server/evals/live-eval-cli.mjs <intent|company|wire> [--ceiling-usd=<0..5>] [--dry-run]';
+const USAGE = 'Usage: node server/evals/live-eval-cli.mjs <intent|company|wire> [--ceiling-usd=<USD above 0, at most 5>] [--dry-run]';
 
 export function parseArguments(argv) {
   const [evaluation, ...flags] = argv;
@@ -26,7 +26,9 @@ export function parseArguments(argv) {
     else if (ceiling && Number(ceiling[1]) > 0 && Number(ceiling[1]) <= MAX_CEILING_USD) ceilingUsd = Number(ceiling[1]);
     else throw new Error(USAGE);
   }
-  return { evaluation, ceilingNanodollars: Math.round(ceilingUsd * NANODOLLARS_PER_USD), dryRun };
+  const ceilingNanodollars = Math.round(ceilingUsd * NANODOLLARS_PER_USD);
+  if (ceilingNanodollars < 1) throw new Error('Usage: the ceiling must be at least one nanodollar (0.000000001 USD).');
+  return { evaluation, ceilingNanodollars, dryRun };
 }
 
 // Every limit is the ceiling: the ledger refuses the first reservation that would cross it.

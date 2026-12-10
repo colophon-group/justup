@@ -11,7 +11,7 @@ Read [the model guide](../../docs/models.md) before changing a prompt or a model
 | --- | --- |
 | `intent-heldout.json`, `company-heldout.json` | Provider-free contracts for search interpretation and company identity. |
 | `reviewed-cases.json`, `reading-preferences-v1.json` | Reviewed synthetic cases ([product records](../../docs/product-records.md)) and multilingual reading-state cases. |
-| `intent-cases-v1.json` | 20 synthetic search requests and two repeats for a live evaluation. Description conditions expect an AI condition, never a filter. |
+| `intent-cases-v1.json` | 20 synthetic search requests and two repeats for a live evaluation. Description conditions expect an AI condition, never a filter; `aiNegated` marks one the description must not meet. `unsatisfied` names the terms a warning must report. |
 | `company-cases-v1.json` | 18 public company-identity requests and two repeats for a live evaluation. |
 | `model-eval.mjs` | Validates both case files. |
 | `live-eval.mjs`, `live-eval-cli.mjs` | Live evaluation of search interpretation, company resolution and the Hiring Wire editorial on the production code path; each emits a verdict and redacted measurements. |
@@ -32,21 +32,26 @@ node server/evals/live-eval-cli.mjs company --dry-run
 
 | Evaluation | Runs | Passes when |
 | --- | --- | --- |
-| `intent` | The 20 cases of `intent-cases-v1.json` and the two repeats, each through `interpretQuery` (one call, the compiler, at most one repair) against a fixed catalogue | Accuracy, unsafe acceptance, dropped requirements and p95 latency meet the thresholds in the case file |
+| `intent` | The 20 cases of `intent-cases-v1.json` and the two repeats, each through `interpretQuery` (one call, the compiler, at most one repair) against a fixed catalogue, with default search options in English, as a runner task sends them | Accuracy, unsafe acceptance, dropped requirements and p95 latency meet the thresholds in the case file |
 | `company` | The 18 cases of `company-cases-v1.json` and the two repeats through the queue's company model | Accuracy, guessed ambiguous names, unverified candidates and p95 latency meet the thresholds in the case file |
-| `wire` | Three editorials over one synthetic week of six companies | Every edition is valid and names the company with the largest change |
+| `wire` | Three editorials over one synthetic week of nine companies, more than an edition holds; one company has the largest change and is neither the busiest nor first by name | Every edition is valid and names the company with the largest change |
 
-A case fails on a filter set that differs from the expected one, an expected term missing from every
-requirement, a description condition outside the AI condition, or an unsatisfiable requirement not reported.
-A filter the case does not ask for, or an unsatisfiable requirement accepted silently, also counts as an unsafe
-acceptance.
+A case fails on a filter value it does not ask for, a dropped requirement, an AI condition of the wrong
+polarity, an AI condition or a warning it does not expect. A dropped requirement is an expected term no
+requirement states, an expected filter value not applied (for example one turned into a preference), an AI
+term outside the AI condition, or an unsatisfiable term no warning reports. Any dropped requirement fails the
+run, whatever the accuracy. A filter value the case does not ask for, an AI condition of the wrong polarity or
+an unreported unsatisfiable term is also an unsafe acceptance. Polarity is read from negating words (`not`,
+`no`, `without`, `exclude`, …) in the AI condition.
 
 Each run spends through its own in-memory spend ledger whose every limit equals the ceiling (default 1 USD,
 at most 5 USD), so the adapter refuses the first request that would cross it and the run ends as
 `interrupted`. The output is JSON on stdout: the verdict, each case's outcome, repeat consistency, p50 and p95
-latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. It holds no key,
+latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. `modelCalls`
+counts calls to the model client: one per search interpretation attempt, and one per Wire editorial however
+many tool turns it takes; the tokens cover every request. It holds no key,
 request or header. The exit code is 0 only for `pass`.
 
-`--dry-run` uses the fake model client (`server/model-fake.mjs`) and reads no key. Company resolution runs in
-the model broker on the host, so locally `company` runs only as a dry run, on the local stand-in
-(`server/local-providers.mjs`).
+`--dry-run` uses the fake model client (`server/model-fake.mjs`) and reads no key. `company` runs only as a
+dry run, on the local stand-in (`server/local-providers.mjs`): company resolution runs only in the model broker
+on the host, and the command refuses a live `company` run.
