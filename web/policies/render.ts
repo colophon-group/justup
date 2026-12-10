@@ -49,9 +49,10 @@ ${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key])}</
   <meta name="justup-policy-status" content="${POLICY_STATUS}">
   <meta name="justup-policy-version" content="${POLICY_VERSION}">
   <meta name="justup-policy-reviewed" content="true">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <title>${text(`${kind}.title`)} — Justup</title>
   <meta name="description" content="${text(`${kind}.description`)}">
+  <link rel="preload" href="/fonts/anton-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/policies.css">
 </head>
 <body data-policy="${kind}" data-policy-status="${POLICY_STATUS}" data-policy-version="${POLICY_VERSION}" data-policy-reviewed="true">
