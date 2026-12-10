@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { company, mockApi, session } from './api-fixture.mjs';
 import { emptySampleCompanyReport, fullCompanyReport, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport,
-  shortHistoryCompanyReport, staleCompanyReport, unavailableSampleCompanyReport } from './company-report-fixture.mjs';
+  shortHistoryCompanyReport, staleCompanyReport, staleCoveredCompanyReport, unavailableSampleCompanyReport } from './company-report-fixture.mjs';
 
 const DESKTOP = { width: 1411, height: 900 }, PHONE = { width: 390, height: 844 };
 
@@ -48,10 +48,10 @@ for (const viewport of [DESKTOP, PHONE]) {
       await expect(header).toContainText('Lending, archives and reading rooms.');
       if (width === DESKTOP.width) await expect(header.locator('.report-edition')).toHaveText('Company file / 007');
       else await expect(header.locator('.report-edition')).toBeHidden();
-      // On record since the first covered day; monitoring since the first tracked career page.
+      // On record since the first covered day; the masthead carries no other start date.
       await expect(header.locator('.report-since time')).toHaveAttribute('datetime', '2025-09-27T00:00:00.000Z');
       await expect(header.locator('.report-since')).toHaveText('On record since 27 Sept 2025');
-      await expect(header.locator('.report-facts time')).toHaveAttribute('datetime', '2025-10-01T00:00:00.000Z');
+      await expect(header.locator('time')).toHaveCount(1);
       const sections = await page.locator('#company-page > section, #company-page > header, #company-page > div > section').evaluateAll(nodes =>
         nodes.map(node => node.id || node.className.split(' ')[0]));
       expect(sections).toEqual(['report-masthead', 'report-market', 'report-metrics', 'report-roles', 'report-pay', 'report-footprint', 'report-notebook', 'positions', 'report-record']);
@@ -100,7 +100,7 @@ for (const viewport of [DESKTOP, PHONE]) {
       await expect(roles.locator('.report-levels li')).toHaveText(['2–4 years 50%', 'From 5 years 17%']);
 
       const pay = page.getByRole('region', { name: 'The pay on paper.' });
-      await expect(pay).toContainText('Annual base pay');
+      await expect(pay).toContainText('Annual pay ranges');
       const currencies = pay.getByRole('group', { name: 'Salary currency' }).getByRole('button');
       await expect(currencies).toHaveText(['USD', 'CHF']);
       await expect(pay.locator('.report-pay-sample')).toHaveText('3 salary disclosures');
@@ -195,7 +195,7 @@ for (const viewport of [DESKTOP, PHONE]) {
       await expect(metric(page, 3)).toContainText('—');
       await expect(page.getByRole('region', { name: 'Where the demand is.' }).locator('.report-empty')).toHaveText('No recent sample');
       await expect(page.locator('.report-levels li')).toHaveText(['No recent sample']);
-      await expect(page.getByRole('region', { name: 'The pay on paper.' }).locator('.report-empty')).toHaveText('No reported salary ranges yet.');
+      await expect(page.getByRole('region', { name: 'The pay on paper.' }).locator('.report-empty')).toHaveText('No recent sample');
       await expect(page.getByRole('region', { name: 'Where the roles are.' })).toContainText('Hiring countries are unknown.');
       const notes = page.getByRole('region', { name: 'Worth a closer look.' });
       await expect(notes.locator('.report-notebook-row p')).toHaveText(['No recent sample', 'No recent sample']);
@@ -210,7 +210,7 @@ test('an available sample without listings reads "No recent sample"', async ({ p
   const errors = await openReport(page, emptySampleCompanyReport('library'));
   await expect(metric(page, 1)).toHaveText('SALARY DISCLOSURE—No recent sample');
   await expect(page.getByRole('region', { name: 'Where the demand is.' }).locator('.report-empty')).toHaveText('No recent sample');
-  await expect(page.getByRole('region', { name: 'The pay on paper.' }).locator('.report-empty')).toHaveText('No reported salary ranges yet.');
+  await expect(page.getByRole('region', { name: 'The pay on paper.' }).locator('.report-empty')).toHaveText('No recent sample');
   await expect(page.getByRole('region', { name: 'Worth a closer look.' }).locator('.report-notebook-row p')).toHaveText(['No recent sample', 'No recent sample']);
   expect(errors).toEqual([]);
 });
@@ -224,9 +224,18 @@ test('pay reported only by the hour or month has no annual range per role', asyn
   expect(errors).toEqual([]);
 });
 
-test('more roles than the salary rows: seven rows per currency, every role ranked, five countries named', async ({ page }) => {
+test('a stale report with every day covered still shows no last 14 days', async ({ page }) => {
+  const errors = await openReport(page, staleCoveredCompanyReport('library'));
+  await expect(market(page).locator('.report-change')).toHaveText('Comparison paused');
+  await expect(metric(page, 0)).toHaveText('LAST 14 DAYS—new listings observed');
+  expect(errors).toEqual([]);
+});
+
+test('more roles than the rows: seven role and pay rows shown, every role ranked for screen readers, five countries named', async ({ page }) => {
   const errors = await openReport(page, manyRolesCompanyReport('library'));
   await expect(page.locator('.report-role-row')).toHaveCount(9);
+  await expect(page.locator('.report-role-row:not(.sr-only)')).toHaveCount(7);
+  await expect(page.locator('.report-role-row.sr-only').last()).toHaveText('09Conservators1');
   await expect(page.locator('.report-role-row').first()).toHaveText('01Software developers4');
   const pay = page.getByRole('region', { name: 'The pay on paper.' });
   await expect(pay.locator('.report-pay-sample')).toHaveText('11 salary disclosures');

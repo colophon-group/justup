@@ -10,6 +10,8 @@ export interface ChartPoint {
   daily: number | null;
   /** New listings in the 7 days ending that day; null unless all 7 are covered. */
   weekly: number | null;
+  /** False for the days before the series starts, when nobody was watching yet. */
+  watched: boolean;
 }
 
 /** One point per day for the last `days` days before `through`, oldest first. */
@@ -20,7 +22,7 @@ export function chartPoints(activity: CompanyListingActivity, days: number): Cha
     const window = index >= 6 ? activity.daily.slice(index - 6, index + 1) : [];
     const weekly = window.length === 7 && window.every(value => value !== null)
       ? window.reduce<number>((sum, value) => sum + value!, 0) : null;
-    return { day: new Date(end - (days - offset) * DAY).toISOString(), daily: index >= 0 ? activity.daily[index] ?? null : null, weekly };
+    return { day: new Date(end - (days - offset) * DAY).toISOString(), daily: index >= 0 ? activity.daily[index] ?? null : null, weekly, watched: index >= 0 };
   });
 }
 
@@ -42,7 +44,7 @@ export interface ChartGeometry {
   ticks: number[];
   /** The last point on the line, circled. */
   latest: number | null;
-  /** Where "Before we started watching" sits, when the line starts well inside the range. */
+  /** Where "Before we started watching" sits: the middle of the days before the series starts, when there are more than four. */
   gap: number | null;
 }
 
@@ -71,14 +73,14 @@ export function chartGeometry(points: readonly ChartPoint[], layout: ChartLayout
     const height = fixed(Math.max(1, point.daily / highest * (barBottom - barTop)));
     return [{ x: fixed(x(index) - barWidth / 2), y: fixed(barBottom - height), width: barWidth, height }];
   });
-  const first = points.findIndex(point => point.weekly !== null);
+  const unwatched = points.filter(point => !point.watched).length;
   const last = points.reduce((found, point, index) => point.weekly === null ? found : index, -1);
   return {
     x, y, line, area, bars,
     grid: Array.from({ length: 5 }, (_, step) => ({ y: y(tick * step), value: tick * step })),
     ticks: [0, Math.round(span / 3), Math.round(span * 2 / 3), span],
     latest: last >= 0 ? last : null,
-    gap: first > 4 ? Math.floor(first / 2) : null,
+    gap: unwatched > 4 ? Math.floor(unwatched / 2) : null,
   };
 }
 

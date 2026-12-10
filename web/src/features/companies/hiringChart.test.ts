@@ -23,9 +23,22 @@ test('a range longer than the history starts with days before coverage', () => {
   assert.ok(points.slice(0, 18).every(point => point.daily === null && point.weekly === null));
   assert.deepEqual(points.slice(-4).map(point => point.weekly), [14, 14, 14, 14]);
   const geometry = chartGeometry(points, chartLayout(false));
-  // The line starts at the first full week, well inside the range, so the gap is labelled halfway to it.
-  assert.equal(geometry.gap, 12);
+  // Eighteen days precede the series, so the label sits in the middle of them, not of the days before the line.
+  assert.equal(geometry.gap, 9);
+  assert.ok(geometry.bars.every(bar => bar.x > geometry.x(17)));
   assert.equal(geometry.latest, 27);
+});
+
+test('only days before the series starts, more than four of them, are labelled as unwatched', () => {
+  const gap = (length: number, days: number) => chartGeometry(chartPoints(activity(Array(length).fill(3)), days), chartLayout(false)).gap;
+  // A history that fills the range has no unwatched days, even though its line starts on day 7.
+  assert.equal(gap(28, 28), null);
+  assert.equal(gap(90, 90), null);
+  assert.equal(gap(365, 365), null);
+  // Four unwatched days are too few to label; one is never labelled.
+  assert.equal(gap(24, 28), null);
+  assert.equal(gap(27, 28), null);
+  assert.equal(gap(23, 28), 2);
 });
 
 test('geometry scales the axis in steps of at least five and draws only covered days', () => {

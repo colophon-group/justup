@@ -83,7 +83,6 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   if (!company) return <section id="company-page" className="page empty-state"><p role="status">{t("Opening the company report…")}</p></section>;
   const companyReport = report?.companyId === id ? report : null;
   const pending = companyReport?.reportState === 'pending';
-  const monitoringSince = companyReport?.monitoringSince;
   const coveredFrom = companyReport?.listingActivity?.coveredFrom;
   return <section id="company-page" className="page">
     <a className="back" href={pageHref("jobs", locale)}>{t("← Back to search")}</a>
@@ -93,7 +92,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         <h1>{company.name}</h1>
         <div className="company-subtitle"><CompanyMark company={company} />{company.industry ? <span>{company.industry}</span> : null}</div>
         {company.description ? <p className="report-description">{company.description}</p> : null}
-        <div className="report-facts">{monitoringSince ? <p>{t("Monitoring since")}{" "}<time dateTime={monitoringSince}>{reportDate(monitoringSince, locale)}</time></p> : null}<p>{companyCoverageLabel(company, locale, monitoringTime)}</p>
+        <div className="report-facts"><p>{companyCoverageLabel(company, locale, monitoringTime)}</p>
           {company.setup?.updatedAt ? <p>{monitoringLabel(company.setup, locale, monitoringTime)}</p> : null}</div>
       </div>
       <div className="report-identity-aside">
@@ -114,10 +113,10 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         <RoleMix report={companyReport} />
         <ReportSalaries report={companyReport} />
       </div> : null}
-      <div className="report-bottom-grid">
-        <CompanyGlobe key={id} footprint={companyReport?.hiringFootprint} />
-        {companyReport && hasListingNotes(companyReport) ? <ListingNotes report={companyReport} /> : null}
-      </div>
+      {companyReport ? <div className="report-bottom-grid">
+        <CompanyGlobe key={id} footprint={companyReport.hiringFootprint} />
+        {hasListingNotes(companyReport) ? <ListingNotes report={companyReport} /> : null}
+      </div> : null}
     </>}
     {positionsReady ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} /> : null}
     <ReportRecord report={companyReport} pending={pending} failed={reportError} onRetry={() => setReportRetry(value => value + 1)} />

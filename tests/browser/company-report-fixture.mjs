@@ -76,6 +76,10 @@ export function staleCompanyReport(companyId) {
   report.sourceChecks.items[0].lastVerifiedAt = '2026-10-28T18:00:00.000Z';
   return { ...report, reportState: 'stale', listingActivity: listingActivity(400, 3) };
 }
+// The server has marked the report stale although every day so far is covered: the figures still pause.
+export function staleCoveredCompanyReport(companyId) {
+  return { ...fullCompanyReport(companyId), reportState: 'stale' };
+}
 // Ten days of history: no chart range and no previous-week baseline.
 export function shortHistoryCompanyReport(companyId) {
   return { ...fullCompanyReport(companyId), listingActivity: listingActivity(10) };

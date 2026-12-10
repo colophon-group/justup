@@ -968,12 +968,6 @@ export const messages = {
     "Navigazione principale",
     "Navegación principal"
   ],
-  "Monitoring since": [
-    "Erfasst seit",
-    "Suivi depuis",
-    "Monitorata dal",
-    "Seguimiento desde"
-  ],
   "More details": [
     "Weitere Angaben",
     "Plus de détails",
@@ -2126,7 +2120,7 @@ export const messages = {
   "Where the demand is.": ["Wo gefragt wird.", "Où se trouve la demande.", "Dove c’è domanda.", "Dónde está la demanda."],
   "EXPERIENCE MIX": ["ERFAHRUNGSSTUFEN", "NIVEAUX D’EXPÉRIENCE", "LIVELLI DI ESPERIENZA", "NIVELES DE EXPERIENCIA"],
   "REPORTED SALARIES": ["VERÖFFENTLICHTE GEHÄLTER", "SALAIRES ANNONCÉS", "STIPENDI DICHIARATI", "SALARIOS DECLARADOS"],
-  "Annual base pay": ["Jährliches Grundgehalt", "Salaire annuel de base", "Retribuzione annua di base", "Salario base anual"],
+  "Annual pay ranges": ["Jährliche Gehaltsspannen", "Fourchettes salariales annuelles", "Fasce retributive annue", "Rangos salariales anuales"],
   "The pay on paper.": ["Gehälter auf dem Papier.", "Les salaires sur le papier.", "Gli stipendi sulla carta.", "El salario sobre el papel."],
   "Salary currency": ["Gehaltswährung", "Devise salariale", "Valuta dello stipendio", "Moneda salarial"],
   "salary disclosures": ["Gehaltsangaben", "salaires publiés", "stipendi pubblicati", "salarios publicados"],

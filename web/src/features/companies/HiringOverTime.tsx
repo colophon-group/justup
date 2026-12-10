@@ -27,7 +27,8 @@ function Change({ stale, last, change }: { stale: boolean; last: number | null; 
   const { t, locale } = useInterfaceLocale();
   if (stale || last === null) return <span className="report-change">{t('Comparison paused')}</span>;
   if (change === null) return <span className="report-change">{t('No previous-week baseline')}</span>;
-  const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 }).format(Math.abs(change) / 100);
+  // The same form as the report's other shares in every language: a locale number and a closed-up "%".
+  const percent = `${Math.abs(change).toLocaleString(locale)}%`;
   return <>
     <span className={`report-change${change < 0 ? ' is-down' : ''}`}><span aria-hidden="true">{change > 0 ? '↗' : change < 0 ? '↘' : '→'}</span> {change > 0 ? '+' : change < 0 ? '−' : ''}{percent}</span>
     <span className="report-comparison">{t('vs previous 7 days')}</span>

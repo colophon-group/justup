@@ -9,6 +9,8 @@ import { sevenDayComparison } from './listingActivity.ts';
 
 /** Salary rows shown per currency, most-sampled roles first. */
 export const SALARY_ROWS = 7;
+/** Role rows shown; the rest stay in the list for screen readers. */
+export const ROLE_ROWS = 7;
 /** Skills shown in "From the listings". */
 const SKILL_CHIPS = 5;
 const WORKPLACES = ['remote', 'hybrid', 'onsite'] as const;
@@ -34,7 +36,8 @@ export function ReportMetrics({ report }: { report: CompanyReport }) {
   const number = (value: number) => value.toLocaleString(locale);
   const percent = (value: number) => <>{number(value)}<small>%</small></>;
   const comparison = report.listingActivity ? sevenDayComparison(report.listingActivity) : null;
-  const fortnight = comparison && comparison.lastSevenDays !== null && comparison.previousSevenDays !== null
+  // A stale report has stopped counting, so its last 14 days are not a current figure even when covered.
+  const fortnight = report.reportState !== 'stale' && comparison && comparison.lastSevenDays !== null && comparison.previousSevenDays !== null
     ? comparison.lastSevenDays + comparison.previousSevenDays : null;
   const salaries = available(report.reportedSalaries), workplace = available(report.workplaceMix);
   const remote = workplace?.items.find(item => item.mode === 'remote')?.count ?? 0;
@@ -65,7 +68,7 @@ export function RoleMix({ report }: { report: CompanyReport }) {
   return <section className="report-roles report-section" aria-labelledby="report-roles-title">
     <div className="report-section-heading"><span className="eyebrow">{t('THE ROLE MIX')}</span><span className="report-period">{t('Last 14 days')}</span></div>
     <h2 id="report-roles-title">{t('Where the demand is.')}</h2>
-    {ranked.length ? <ol className="report-role-list">{ranked.map((role, index) => <li key={role.id} className="report-role-row">
+    {ranked.length ? <ol className="report-role-list">{ranked.map((role, index) => <li key={role.id} className={index < ROLE_ROWS ? 'report-role-row' : 'report-role-row sr-only'}>
       <span className="report-rank" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
       <div><span>{role.name}</span><i style={{ width: `${role.count / highest * 100}%` }} aria-hidden="true" /></div>
       <b>{number(role.count)}</b>
@@ -86,13 +89,15 @@ export function ReportSalaries({ report }: { report: CompanyReport }) {
   const pay = report.roleSalaries;
   if (!pay) return null;
   const number = (value: number) => value.toLocaleString(locale);
+  // Pay per role follows the role sample: without listings in it there is no sample to report ranges from.
+  const sampled = pay.state === 'available' && available(report.hiringRoles) !== null;
   const currencies = pay.state === 'available' ? [...pay.currencies].sort((a, b) => b.sampleSize - a.sampleSize) : [];
   const active = currencies.find(block => block.currency === chosen) ?? currencies[0];
   const names = new Map(report.hiringRoles?.state === 'available' ? report.hiringRoles.items.map(role => [role.id, role.name] as const) : []);
   const rows = active ? [...active.roles].sort((a, b) => b.sampleSize - a.sampleSize).slice(0, SALARY_ROWS) : [];
   const lowest = Math.min(...rows.map(row => row.min)), span = Math.max(1, Math.max(...rows.map(row => row.max)) - lowest);
   return <section className="report-pay report-section" aria-labelledby="report-pay-title">
-    <div className="report-section-heading"><span className="eyebrow">{t('REPORTED SALARIES')}</span><span className="report-period">{t('Annual base pay')}</span></div>
+    <div className="report-section-heading"><span className="eyebrow">{t('REPORTED SALARIES')}</span><span className="report-period">{t('Annual pay ranges')}</span></div>
     <h2 id="report-pay-title">{t('The pay on paper.')}</h2>
     {active ? <>
       <div className="report-currencies" role="group" aria-label={t('Salary currency')}>
@@ -103,7 +108,7 @@ export function ReportSalaries({ report }: { report: CompanyReport }) {
         <div><span>{names.get(row.id) ?? row.id}</span><b>{salaryText({ min: row.min, max: row.max, currency: active.currency, period: 'year' }, locale, { compact: true })}</b></div>
         <div className="report-pay-track" aria-hidden="true"><i style={{ left: `${(row.min - lowest) / span * 100}%`, width: `${Math.max(2, (row.max - row.min) / span * 100)}%` }} /></div>
       </li>)}</ul>
-    </> : <p className="report-empty">{t('No reported salary ranges yet.')}</p>}
+    </> : <p className="report-empty">{t(sampled ? 'No reported salary ranges yet.' : 'No recent sample')}</p>}
     <p className="report-salary-note">{t('Published ranges only. No estimates.')}</p>
   </section>;
 }

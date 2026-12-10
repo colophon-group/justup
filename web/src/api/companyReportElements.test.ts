@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeCompanyReport } from './decode.ts';
 // @ts-expect-error The browser fixtures are untyped JavaScript shared with Playwright.
-import { emptySampleCompanyReport, fullCompanyReport, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport, staleCompanyReport, shortHistoryCompanyReport, unavailableSampleCompanyReport } from '../../../tests/browser/company-report-fixture.mjs';
+import { emptySampleCompanyReport, fullCompanyReport, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport, staleCompanyReport, staleCoveredCompanyReport, shortHistoryCompanyReport, unavailableSampleCompanyReport } from '../../../tests/browser/company-report-fixture.mjs';
 
 type Raw = Record<string, any>;
 const full = (): Raw => fullCompanyReport('library');
@@ -13,7 +13,8 @@ test('a full report carries every report element and survives hydration revalida
   const raw = full(), value = decode(raw);
   assert.equal(value.reportState, 'current');
   assert.equal(value.fileNumber, 7);
-  assert.equal(value.monitoringSince, raw.monitoringSince);
+  // The server's tracking start is not part of the browser report; "On record since" is the listing coverage start.
+  assert.equal(Object.hasOwn(value, 'monitoringSince'), false);
   assert.deepEqual(value.listingActivity, raw.listingActivity);
   assert.equal(value.listingActivity?.daily.length, 371);
   assert.equal(value.listingActivity?.coveredFrom, '2025-09-27T00:00:00.000Z');
@@ -34,7 +35,6 @@ test('a pending report has its variant and file number and no numeric field, old
   const value = decode(pendingCompanyReport('library'));
   assert.equal(value.reportState, 'pending');
   assert.equal(value.fileNumber, 12);
-  assert.equal(value.monitoringSince, null);
   for (const section of ['hiringRoles', 'reportedSalaries', 'experienceMix', 'workplaceMix', 'hiringFootprint', 'listingActivity', 'roleSalaries', 'skills'])
     assert.throws(() => decode({ ...pendingCompanyReport('library'), [section]: full()[section] }), section);
   const sampled: Raw = { ...full(), reportState: 'pending' };
@@ -49,6 +49,12 @@ test('a stale report keeps whatever days it has; the state is the server\'s call
   assert.equal(decode({ ...full(), reportState: 'stale' }).reportState, 'stale');
   const raw = full(); raw.listingActivity.daily[370] = null;
   assert.equal(decode(raw).reportState, 'current');
+});
+
+test('a stale report can have every day covered', () => {
+  const value = decode(staleCoveredCompanyReport('library'));
+  assert.equal(value.reportState, 'stale');
+  assert.ok(value.listingActivity!.daily.slice(-14).every(day => day !== null));
 });
 
 test('the stale report was last checked before its uncovered days', () => {
@@ -114,8 +120,6 @@ test('malformed or inconsistent report elements are rejected', () => {
     ['file number too large', v => { v.fileNumber = 1_000_000; }],
     ['fractional file number', v => { v.fileNumber = 1.5; }],
     ['string file number', v => { v.fileNumber = '007'; }],
-    ['monitoring start differs from the scopes', v => { v.monitoringSince = '2025-10-02T00:00:00.000Z'; }],
-    ['monitoring start without scopes', v => { v.sourceChecks = { state: 'unavailable', items: [] }; }],
     ['through not midnight', v => { v.listingActivity.through = '2026-11-01T01:00:00.000Z'; }],
     ['through a day early', v => { v.listingActivity.through = '2026-10-31T00:00:00.000Z'; }],
     ['through after the report', v => { v.listingActivity.through = '2026-11-02T00:00:00.000Z'; }],

@@ -141,7 +141,7 @@ async function capture(page, name) {
   await page.screenshot({ path: join(process.env.JUSTUP_GLOBE_QA_DIR, `${name}.png`), fullPage: true });
 }
 
-test('public HTML has a neutral textual alternative and no hiring-country inference, including a failed report', async ({ browser, page }) => {
+test('public HTML has a neutral textual alternative and no hiring-country inference; a failed report has no footprint', async ({ browser, page }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   const staticPage = await context.newPage(); await staticPage.goto(origin + '/companies/library');
   await expect(staticPage.locator('.company-footprint')).toContainText('UNKNOWN');
@@ -152,9 +152,8 @@ test('public HTML has a neutral textual alternative and no hiring-country infere
   // Client navigation starts from source-independent HTML and uses the failed API report.
   await page.goto('/'); await page.getByRole('link', { name: 'Companies', exact: true }).click();
   await page.getByRole('link', { name: 'Test Library', exact: true }).click();
-  await expect(page.locator('.company-footprint')).toContainText('Hiring countries are unknown.');
   await expect(page.locator('.report-record').getByRole('button', { name: 'Try again' })).toBeVisible();
-  await expect(page.locator('.company-footprint [data-country], .company-footprint [data-hiring]')).toHaveCount(0);
+  await expect(page.locator('.company-footprint')).toHaveCount(0);
 });
 
 test('known countries are listed in public HTML and fill only their visible globe areas after navigation', async ({ browser, page }) => {
@@ -180,8 +179,8 @@ test('known countries are listed in public HTML and fill only their visible glob
   await expect(target.locator('.globe-other-land').first()).toBeAttached();
   await expect(list(page)).toContainText('Tuvalu 1');
   await capture(page, 'desktop-evidenced-countries');
-  // Fifteen 8-degree steps south turn both away; Tuvalu has no shape to draw.
-  for (let i = 0; i < 15; i++) await target.press('ArrowDown');
+  // Fifteen 8-degree steps that lift the surface turn both away to the north; Tuvalu has no shape to draw.
+  for (let i = 0; i < 15; i++) await target.press('ArrowUp');
   await expect(swiss).toHaveCount(0);
   await expect(japan).toHaveCount(0);
   await expect(target.locator('[data-country="TV"]')).toHaveCount(0);

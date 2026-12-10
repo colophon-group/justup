@@ -102,7 +102,8 @@ export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint
   }
   function key(event: KeyboardEvent<HTMLDivElement>) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const directions: Record<string, readonly [number, number]> = { ArrowLeft: [-KEY_STEP, 0], ArrowRight: [KEY_STEP, 0], ArrowUp: [0, KEY_STEP], ArrowDown: [0, -KEY_STEP], Home: [0, 0] };
+    // Each arrow moves the surface its way, as a drag in that direction does.
+    const directions: Record<string, readonly [number, number]> = { ArrowLeft: [KEY_STEP, 0], ArrowRight: [-KEY_STEP, 0], ArrowUp: [0, -KEY_STEP], ArrowDown: [0, KEY_STEP], Home: [0, 0] };
     const direction = directions[event.key];
     if (!direction) return;
     event.preventDefault(); update(...direction, event.key === 'Home');
