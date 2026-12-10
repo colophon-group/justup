@@ -5,7 +5,7 @@
 @font-face { font-family: "Anton Arial Black"; src: local("Arial Black"), local("Arial-Black"); font-weight: 400 900; size-adjust: 62%; ascent-override: 189.72%; descent-override: 53.08%; line-gap-override: 0%; }
 @font-face { font-family: "Anton Helvetica Neue Condensed Black"; src: local("HelveticaNeue-CondensedBlack"), local("Helvetica Neue Condensed Black"); font-weight: 400 900; size-adjust: 86%; ascent-override: 136.78%; descent-override: 38.27%; line-gap-override: 0%; }
 @font-face { font-family: "Anton Helvetica Neue Condensed Bold"; src: local("HelveticaNeue-CondensedBold"), local("Helvetica Neue Condensed Bold"); font-weight: 400 900; size-adjust: 88%; ascent-override: 133.67%; descent-override: 37.40%; line-gap-override: 0%; }
-@font-face { font-family: "Anton Arial Bold"; src: local("Arial-BoldMT"), local("Arial Bold"); font-weight: 400 900; size-adjust: 68%; ascent-override: 172.98%; descent-override: 48.40%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Arial Bold"; src: local("Arial-BoldMT"), local("Arial Bold"), local("LiberationSans-Bold"), local("Liberation Sans Bold"); font-weight: 400 900; size-adjust: 68%; ascent-override: 172.98%; descent-override: 48.40%; line-gap-override: 0%; }
 @font-face { font-family: "Anton Roboto"; src: local("Roboto-Bold"), local("Roboto Bold"), local("Roboto"); font-weight: 400 900; size-adjust: 74%; ascent-override: 158.96%; descent-override: 44.47%; line-gap-override: 0%; }
 :root {
   --paper: #f28a60;

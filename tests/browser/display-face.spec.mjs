@@ -56,7 +56,7 @@ for (const locale of ['en', 'de', 'fr', 'it', 'es']) for (const width of [375, 3
 }
 
 // Local faces rescaled to Anton in index.css; Chromium reports them by family name.
-const adjustedFallbacks = new Set(['Impact', 'Arial Black', 'Helvetica Neue', 'Arial', 'Roboto']);
+const adjustedFallbacks = new Set(['Impact', 'Arial Black', 'Helvetica Neue', 'Arial', 'Liberation Sans', 'Roboto']);
 // The page's own stack first, then each phone face on its own; a machine without the face paints the generic sans.
 const stacks = [null, 'Anton Helvetica Neue Condensed Black', 'Anton Helvetica Neue Condensed Bold', 'Anton Arial Bold', 'Anton Roboto'];
 for (const face of stacks) for (const locale of ['en', 'de', 'fr', 'it', 'es']) test(`${locale} hero keeps its lines when Anton replaces ${face ?? 'the first local fallback'} at 390px`, async ({ browser }) => {
