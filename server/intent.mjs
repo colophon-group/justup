@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
-import { postingLanguageTag } from './language-tags.mjs';
+import { languageMatcher, postingLanguageTag } from './language-tags.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
 const schema = JSON.parse(schemaBytes);
@@ -145,7 +145,8 @@ export function compileIntent(raw, capabilities,{query}={}) {
 export function primaryFilter({filters:f}) {
   const set=list=>list?new Set(list):null, contains=(s,t)=>fold(s).includes(fold(t));
   const companyInclude=set(f.companyInclude), companyExclude=set(f.companyExclude), locations=set(f.locations), workplaces=set(f.workplaces);
-  const employmentTypes=set(f.employmentTypes), postingLanguages=set(f.postingLanguages), seniority=set(f.seniority), titleAny=f.titleAny;
+  const employmentTypes=set(f.employmentTypes), seniority=set(f.seniority), titleAny=f.titleAny;
+  const postingLanguages=f.postingLanguages?languageMatcher(f.postingLanguages):null;
   return job=>{
     if(companyInclude&&!companyInclude.has(job.companyId)) return false;
     if(companyExclude?.has(job.companyId)) return false;
@@ -153,7 +154,7 @@ export function primaryFilter({filters:f}) {
     if(locations&&!job.locations.some(l=>locations.has(l.name)||typeof l.name==='string'&&locations.has(l.name.split(',').at(-1).trim()))) return false;
     if(workplaces&&!job.locations.some(l=>workplaces.has(l.workplace))) return false;
     if(employmentTypes&&!job.employmentTypes.some(t=>employmentTypes.has(t))) return false;
-    if(postingLanguages&&!job.locales.some(t=>postingLanguages.has(t))) return false;
+    if(postingLanguages&&!job.locales.some(postingLanguages)) return false;
     if(seniority&&!seniority.has(job.seniority?.id)) return false;
     return true;
   };
