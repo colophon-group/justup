@@ -243,8 +243,6 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .company-priority:hover:not([aria-disabled="true"]) { background: var(--ink); color: var(--cream); }
 .company-priority[aria-pressed="true"] { background: var(--cream); color: var(--ink); cursor: default; }
 .company-priority[aria-busy="true"] { opacity: .55; cursor: wait; }
-.catalogue-request { display: block; margin-top: 14px; font-size: var(--text-control); }
-.catalogue-request b { text-decoration: underline; text-underline-offset: 4px; }
 .back { display: inline-block; margin: 0 0 25px; font-size: var(--text-control); font-weight: 600; line-height: 1.5; }
 .request-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 75px; padding: 36px 0 70px; min-height: 540px; }
 .request-layout > * { min-width: 0; }
@@ -750,4 +748,5 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
 /* Follow keeps one footprint for both labels, so a change never moves the row. */
 .follow-company { position: relative; z-index: 2; display: inline-flex; align-items: center; justify-content: center; gap: 5px; width: 104px; min-height: 32px; padding: 6px 10px; border-width: 1px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .follow-company[aria-disabled="true"] { opacity: .55; cursor: default; }
+.follow-company[aria-pressed="true"] { background: var(--cream); }
 @media (max-width: 720px) { .follow-company { width: 96px; } }

@@ -1,6 +1,6 @@
 // Company catalogue: views, count, status rows, follow, priority, empty states and tail at desktop and 390px.
 import { expect, test } from '@playwright/test';
-import { access, company, mockApi, session } from './api-fixture.mjs';
+import { access, company, companyRequest, mockApi, session } from './api-fixture.mjs';
 
 const now = new Date().toISOString();
 const monitored = { state: 'monitoring', updatedAt: now, verifiedAt: now, expiresAt: '2099-01-01T00:00:00.000Z' };
@@ -10,27 +10,38 @@ const library = { ...company, industry: 'Libraries', setup: { state: 'blocked', 
 const catalogue = [meridian, northline, library];
 const capabilities = { search: true, companyRequests: true, follows: true, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false };
 const reader = (overrides = {}) => session({ serverTime: now, capabilities, ...overrides });
-const follows = (ids, revision = 1) => ({ accountId: 'reader', revision, items: ids.map(companyId => ({ companyId, followedAt: now })), invalidatedSearchIds: [] });
-const accepted = priority => ({ id: 'request-meridian', input: 'Meridian', status: 'accepted', candidate: null, previewRevision: 1, companyId: 'meridian', createdAt: '2026-12-06T08:00:00.000Z',
-  setup: { companyId: 'meridian', revision: 1, state: 'queued', reason: 'operator_handoff_pending', nextAction: 'await_setup', updatedAt: now, priority } });
+const accepted = (companyId, priority, createdAt = '2026-12-06T08:00:00.000Z') => ({ id: `request-${companyId}`, input: companyId, status: 'accepted', candidate: null, previewRevision: 1, companyId, createdAt,
+  setup: { companyId, revision: 1, state: 'queued', reason: 'operator_handoff_pending', nextAction: 'await_setup', updatedAt: now, priority } });
 
-/** A signed-in reader who follows Northline and has a standard request for Meridian. */
+/**
+ * A signed-in reader who follows Northline and has a standard request for Meridian. The fake account keeps
+ * follows and requests the way the server does: a confirmed priority request or an accepted company
+ * request also follows the company.
+ */
 async function readerApi(page, { followed = ['northline'], ...overrides } = {}) {
-  let current = follows(followed);
-  return mockApi(page, {
+  const account = { follows: new Set(followed), revision: 1, requests: new Map([['meridian', 'standard']]) };
+  const snapshot = () => ({ accountId: 'reader', revision: account.revision, items: [...account.follows].map(companyId => ({ companyId, followedAt: now })), invalidatedSearchIds: [] });
+  const follow = id => { if (!account.follows.has(id)) { account.follows.add(id); account.revision++; } };
+  const handlers = {
     'GET /session': reader(),
-    'GET /follows': () => current,
-    'PATCH /follows/northline': call => (current = follows(call.body.followed ? [...new Set([...current.items.map(item => item.companyId), 'northline'])] : current.items.map(item => item.companyId).filter(id => id !== 'northline'), current.revision + 1)),
+    'GET /follows': snapshot,
     'GET /companies': call => ({ items: catalogue.filter(item => item.name.toLowerCase().includes((call.url.searchParams.get('q') || '').toLowerCase())), nextCursor: null }),
     'GET /account/companies': call => {
       const view = call.url.searchParams.get('view');
-      const ids = view === 'followed' ? current.items.map(item => item.companyId) : ['meridian'];
-      return { accountId: 'reader', view, items: catalogue.filter(item => ids.includes(item.id)), nextCursor: null };
+      const ids = view === 'followed' ? account.follows : account.requests;
+      const query = (call.url.searchParams.get('q') || '').toLowerCase();
+      return { accountId: 'reader', view, items: catalogue.filter(item => ids.has(item.id) && item.name.toLowerCase().includes(query)), nextCursor: null };
     },
-    'GET /company-requests': { items: [accepted('standard')] },
-    'POST /account/companies/meridian/priority': { request: accepted('premium') },
-    ...overrides,
-  });
+    'GET /company-requests': () => ({ items: [...account.requests].map(([id, priority]) => accepted(id, priority)) }),
+    'POST /account/companies/meridian/priority': () => { account.requests.set('meridian', 'premium'); follow('meridian'); return { request: accepted('meridian', 'premium') }; },
+    'POST /company-requests': { request: companyRequest() },
+    'POST /company-requests/request-1/accept': () => { account.requests.set('library', 'standard'); follow('library'); return { request: { ...companyRequest({ status: 'accepted', company }), companyId: 'library' } }; },
+  };
+  for (const { id } of catalogue) handlers[`PATCH /follows/${id}`] = call => {
+    if (call.body.followed) follow(id); else if (account.follows.delete(id)) account.revision++;
+    return snapshot();
+  };
+  return mockApi(page, { ...handlers, ...overrides });
 }
 const row = (page, id) => page.locator(`#company-list [data-company="${id}"]`);
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
@@ -78,20 +89,29 @@ for (const width of [1411, 390]) {
       const posts = calls.filter(call => call.key === 'POST /account/companies/meridian/priority');
       expect(posts).toHaveLength(1); expect(posts[0].body.requestKey).toMatch(/^priority-/);
       await expect(requested).toHaveAttribute('aria-disabled', 'true');
+      // The server follows a company it accepts a priority request for.
+      const following = row(page, 'meridian').getByRole('button', { name: 'Unfollow Meridian', exact: true });
+      await expect(following).toHaveText('✓ Following'); await expect(following).toHaveAttribute('aria-pressed', 'true');
 
-      await filters.getByRole('button', { name: 'Followed' }).click();
-      await expect(filters.getByRole('button', { name: 'Followed' })).toHaveAttribute('aria-pressed', 'true');
-      await expect(page.locator('#company-list [data-company]')).toHaveCount(1);
-      await expect(page.locator('#company-count')).toHaveText('1 company');
+      const followedFilter = filters.getByRole('button', { name: 'Followed' });
+      await followedFilter.click();
+      await expect(followedFilter).toHaveAttribute('aria-pressed', 'true');
+      await revealAll(page, 2);
+      await expect(page.locator('#company-count')).toHaveText('2 companies');
       await expect(page.locator('.coverage-stats')).toHaveText('1monitoring');
       await expect(page.locator('#company-scroll-status')).toContainText('All your followed companies.');
       expect(calls.some(call => call.key === 'GET /account/companies' && call.url.searchParams.get('view') === 'followed')).toBe(true);
+      // Unfollowing in the Followed view removes the row at once and returns focus to the filter.
+      await row(page, 'meridian').getByRole('button', { name: 'Unfollow Meridian', exact: true }).click();
+      await expect(row(page, 'meridian')).toHaveCount(0);
+      await expect(page.locator('#company-count')).toHaveText('1 company');
+      await expect(followedFilter).toBeFocused();
 
       await filters.getByRole('button', { name: /^Requested/ }).click();
       await expect(row(page, 'meridian').locator('.status-note')).toHaveText(['Plus priority', 'Requested 6 Dec']);
       await expect(row(page, 'meridian').locator('.company-priority')).toHaveCount(0);
       await expect(page.locator('#company-scroll-status')).toContainText('All your requested companies.');
-      await expect(page.getByRole('link', { name: 'Missing a company? Send us a lead ↗' })).toHaveAttribute('href', '/#request');
+      await expect(page.locator('#company-tail')).not.toContainText('Send us a lead');
       expect(await fits(page)).toBe(true);
     });
 
@@ -134,19 +154,88 @@ for (const width of [1411, 390]) {
       await expect(page.locator('#request-query')).toHaveValue('Acme');
     });
 
-    test('without full access Prioritize opens Settings; signed out it opens sign-in and the account views are hidden', async ({ page }) => {
-      let signedIn = true;
-      const calls = await readerApi(page, { 'GET /session': () => signedIn ? reader({ access: access.freePeriodEnded }) : session({ user: null, serverTime: now, capabilities }) });
+    test('an empty catalogue offers a request without a search sentence', async ({ page }) => {
+      await readerApi(page, { 'GET /companies': { items: [], nextCursor: null } });
+      await page.goto('/companies');
+      await expect(page.locator('.empty-state h2')).toHaveText('Not in our edition. Yet.');
+      await expect(page.locator('.empty-state p')).toHaveCount(0);
+      await expect(page.locator('.empty-state').getByRole('link', { name: 'Request a company +' })).toHaveAttribute('href', '/#request');
+    });
+
+    test('a follow from a report and an accepted request appear when the reader comes back', async ({ page }) => {
+      await readerApi(page);
+      await page.goto('/companies');
+      const filters = page.getByRole('group', { name: 'Company filters' });
+      await filters.getByRole('button', { name: 'Followed' }).click();
+      await revealAll(page, 1);
+      // In-app navigation keeps the catalogue mounted with its Followed view.
+      await page.evaluate(() => { history.pushState(null, '', '/companies/library'); dispatchEvent(new PopStateEvent('popstate')); });
+      await page.locator('#company-page').getByRole('button', { name: 'Follow Test Library', exact: true }).click();
+      await expect(page.locator('#company-page').getByRole('button', { name: 'Unfollow Test Library', exact: true })).toBeEnabled();
+      await page.getByRole('link', { name: 'Companies', exact: true }).click();
+      await filters.getByRole('button', { name: 'Followed' }).click();
+      await revealAll(page, 2);
+      await expect(page.locator('#company-count')).toHaveText('2 companies');
+      await expect(row(page, 'library')).toHaveCount(1);
+
+      await filters.getByRole('button', { name: /^Requested/ }).click();
+      await revealAll(page, 1);
+      await page.getByRole('link', { name: 'Request a company +' }).first().click();
+      await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
+      await page.locator('#accept-company').click();
+      await expect(page.locator('#accept-company')).toHaveCount(0);
+      await page.getByRole('link', { name: 'Companies', exact: true }).click();
+      await expect(filters.getByRole('button', { name: /^Requested/ })).toHaveText('Requested (2)');
+      await revealAll(page, 2);
+      await expect(page.locator('#company-count')).toHaveText('2 companies');
+      await expect(page.locator('#company-scroll-status')).toContainText('All your requested companies.');
+    });
+
+    test('a failed request list shows a notice and does not claim the reader has no requests', async ({ page }) => {
+      await readerApi(page, { 'GET /company-requests': { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } } });
+      await page.goto('/companies');
+      await page.locator('#company-query').fill('zzzz'); await page.locator('#company-query').press('Enter');
+      await expect(page.getByText('Company requests are unavailable right now. Please try again later.')).toBeVisible();
+      const requested = page.getByRole('group', { name: 'Company filters' }).getByRole('button', { name: 'Requested' });
+      await expect(requested).toHaveText('Requested');
+      await requested.click();
+      await expect(page.locator('.empty-state h2')).toHaveText('No requested companies match.');
+    });
+
+    test('without full access Prioritize opens Settings; without the capability the account views are hidden', async ({ page }) => {
+      let reading = reader({ access: access.freePeriodEnded });
+      const calls = await readerApi(page, { 'GET /session': () => reading });
       await page.goto('/companies');
       await row(page, 'meridian').getByRole('button', { name: 'Request higher priority for Meridian' }).click();
       await expect(page.locator('#settings-dialog')).toBeVisible();
       expect(calls.some(call => call.key.startsWith('POST /account/companies'))).toBe(false);
 
-      signedIn = false; await page.goto('/companies');
+      reading = reader({ capabilities: { ...capabilities, follows: false, companyRequests: false } });
+      await page.goto('/companies');
+      await expect(row(page, 'meridian')).toHaveCount(1);
       await expect(page.getByRole('group', { name: 'Company filters' }).getByRole('button')).toHaveText(['All companies']);
       await expect(page.locator('.follow-company')).toHaveCount(0);
+    });
+
+    test('signed out, every view and Follow are offered as in the mockup', async ({ page }) => {
+      const calls = await readerApi(page, { 'GET /session': session({ user: null, serverTime: now, capabilities }) });
+      await page.goto('/companies');
+      await revealAll(page, 3);
+      const filters = page.getByRole('group', { name: 'Company filters' });
+      await expect(filters.getByRole('button')).toHaveText(['All companies', 'Followed', 'Requested']);
+      await expect(page.locator('.follow-company')).toHaveText(['+ Follow', '+ Follow', '+ Follow']);
+      await row(page, 'northline').getByRole('button', { name: 'Follow Northline', exact: true }).click();
+      await expect(page.locator('#sign-in-reason')).toHaveText('Follow companies and keep them in your edition.');
+      await page.keyboard.press('Escape');
       await row(page, 'meridian').getByRole('button', { name: 'Request higher priority for Meridian' }).click();
       await expect(page.locator('#sign-in-reason')).toHaveText('Sign in to request priority for this company.');
+      await page.keyboard.press('Escape');
+      await filters.getByRole('button', { name: 'Followed' }).click();
+      await expect(page.locator('.empty-state h2')).toHaveText('Your companies start here.');
+      await filters.getByRole('button', { name: 'Requested' }).click();
+      await expect(page.locator('.empty-state h2')).toHaveText('Every edition needs its sources.');
+      await expect(page.locator('.empty-state').getByRole('link', { name: 'Request a company +' })).toBeVisible();
+      expect(calls.some(call => call.key === 'GET /account/companies' || call.key.startsWith('PATCH /follows'))).toBe(false);
     });
   });
 }

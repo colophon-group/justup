@@ -10,6 +10,10 @@ export interface RequestedCompanies {
   /** The server accepts a new priority request only with full access. */
   canPrioritize: boolean;
   items: ReadonlyMap<string, RequestedCompany>;
+  /** False until the account's request list has been read; then `items` is the whole list. */
+  loaded: boolean;
+  /** Changes whenever the request list is read again or a priority request is confirmed. */
+  generation: number;
   /** The company whose priority request is in flight. */
   pending: string | null;
   error: string;
@@ -29,10 +33,11 @@ function accepted(items: readonly CompanyRequest[]): Map<string, RequestedCompan
   return result;
 }
 
-export function useRequestedCompanies(client: ApiClient, session: Session | null, active: boolean): RequestedCompanies {
+/** `onAccepted` runs after a confirmed priority request: the server follows the company as it accepts it. */
+export function useRequestedCompanies(client: ApiClient, session: Session | null, active: boolean, onAccepted?: () => void): RequestedCompanies {
   const owner = session?.user?.id ?? null;
   const available = !!owner && session?.capabilities.companyRequests === true;
-  const [state, setState] = useState<{ owner: string; items: Map<string, RequestedCompany> } | null>(null);
+  const [state, setState] = useState<{ owner: string; items: Map<string, RequestedCompany>; listed: boolean; generation: number } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState('');
   const currentOwner = useRef(owner); currentOwner.current = owner;
@@ -42,8 +47,10 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
     if (!available || !owner || !active) return;
     const controller = new AbortController();
     client.listCompanyRequests(controller.signal).then(items => {
-      if (!controller.signal.aborted && currentOwner.current === owner) setState({ owner, items: accepted(items) });
-    }).catch(() => { /* The rows stay usable; Requested ✓ appears once a list or a priority reply confirms it. */ });
+      if (!controller.signal.aborted && currentOwner.current === owner) setState(previous => ({ owner, items: accepted(items), listed: true, generation: (previous?.generation ?? 0) + 1 }));
+    }).catch(failure => {
+      if (!controller.signal.aborted && !isAbortError(failure)) setError('Company requests are unavailable right now. Please try again later.');
+    });
     return () => controller.abort();
   }, [active, available, client, owner]);
   useEffect(() => () => inFlight.current?.abort(), []);
@@ -55,20 +62,23 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
       const request = await client.prioritizeCompany(companyId, `priority-${crypto.randomUUID()}`, controller.signal);
       if (controller.signal.aborted || currentOwner.current !== owner) return;
       setState(previous => {
-        const items = new Map(previous?.owner === owner ? previous.items : []);
+        const mine = previous?.owner === owner ? previous : null;
+        const items = new Map(mine?.items ?? []);
         items.set(request.companyId ?? companyId, { priority: request.priority ?? 'premium', ...(request.createdAt ? { createdAt: request.createdAt } : {}) });
-        return { owner, items };
+        return { owner, items, listed: mine?.listed ?? false, generation: (previous?.generation ?? 0) + 1 };
       });
+      onAccepted?.();
     } catch (failure) {
       if (!controller.signal.aborted && !isAbortError(failure)) setError(errorText(failure));
     } finally {
       if (inFlight.current === controller) { inFlight.current = null; setPending(null); }
     }
-  }, [available, client, owner]);
+  }, [available, client, onAccepted, owner]);
+  const mine = state?.owner === owner ? state : null;
   return {
     available,
     canPrioritize: available && session?.access.fullAccess === true,
-    items: state?.owner === owner ? state.items : new Map(),
+    items: mine?.items ?? new Map(), loaded: mine?.listed === true, generation: mine?.generation ?? 0,
     pending, error, prioritize,
   };
 }

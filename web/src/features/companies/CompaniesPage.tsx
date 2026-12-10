@@ -29,8 +29,12 @@ export interface CompaniesPageProps {
 export function CompaniesPage({ client, active, connected = true, session = null, initialCompanies, initialCatalogue, follows, monitoringClock = null, onSignIn, onAccount, onCompanyRequest }: CompaniesPageProps) {
   const { locale, t, notice } = useInterfaceLocale();
   const owner = session?.user?.id ?? null;
-  const requests = useRequestedCompanies(client, session, active);
-  const views: CatalogueView[] = ['all', ...(follows?.available ? ['followed' as const] : []), ...(requests.available ? ['requested' as const] : [])];
+  // The server follows a company when it accepts a priority request for it.
+  const refreshFollows = useCallback(() => follows?.retry(), [follows]);
+  const requests = useRequestedCompanies(client, session, active, refreshFollows);
+  // Signed out, every view is offered, as in the mockup: a guest follows and has requested nothing.
+  const views: CatalogueView[] = !owner ? ['all', 'followed', 'requested']
+    : ['all', ...(follows?.available ? ['followed' as const] : []), ...(requests.available ? ['requested' as const] : [])];
   const [chosenView, setView] = useState<CatalogueView>('all');
   const view = views.includes(chosenView) ? chosenView : 'all';
   const [query, setQuery] = useState(initialCatalogue?.query ?? '');
@@ -44,7 +48,18 @@ export function CompaniesPage({ client, active, connected = true, session = null
   const [error, setError] = useState('');
   // The monitoring stat describes the whole unfiltered catalogue, so it keeps the last whole read of it across views and searches.
   const [census, setCensus] = useState<Company[] | null>(null);
-  const key = `${connected ? 'connected' : 'offline'}:${view}:${view === 'all' ? '' : owner}:${search.query}:${search.revision}`;
+  // The Followed view reads again when a follow is added anywhere (a report, another tab, an accepted request);
+  // removals are applied to the shown rows at once. The Requested view reads again with every new request list.
+  const followIds = follows?.available ? [...follows.items].sort().join('\n') : '';
+  const [followGeneration, setFollowGeneration] = useState(0);
+  const seenFollows = useRef(new Set<string>());
+  useEffect(() => {
+    const ids = followIds ? followIds.split('\n') : [];
+    if (ids.some(id => !seenFollows.current.has(id))) setFollowGeneration(value => value + 1);
+    seenFollows.current = new Set(ids);
+  }, [followIds]);
+  const accountPart = view === 'all' ? '' : `${owner ?? 'guest'}/${view === 'followed' ? followGeneration : requests.generation}`;
+  const key = `${connected ? 'connected' : 'offline'}:${view}:${accountPart}:${search.query}:${search.revision}`;
   const initialKey = initialCompanies ? `connected:all::${initialCatalogue?.query ?? ''}:0` : null;
   const loaded = useRef<string | null>(initialKey);
   // The key the rows in `items` were read for; until a new read lands they describe the previous view.
@@ -54,8 +69,11 @@ export function CompaniesPage({ client, active, connected = true, session = null
   const pageRequest = useRef<AbortController | null>(null);
   const tail = useRef<HTMLDivElement>(null);
   const queryInput = useRef<HTMLInputElement>(null);
+  const followedFilter = useRef<HTMLButtonElement>(null);
+  const unfollowed = useRef<string | null>(null);
   const loadPage = useCallback((cursor: string | null, signal: AbortSignal): Promise<CompanyCataloguePage> => {
     if (view === 'all') return client.getCompanyCataloguePage(search.query, cursor, signal);
+    if (!owner) return Promise.resolve({ items: [], nextCursor: null });
     return client.getAccountCompanyPage(view, search.query, cursor, signal).then(page => {
       if (page.accountId !== owner) throw new Error('The company directory could not be verified. Please try again shortly.');
       return page;
@@ -88,7 +106,16 @@ export function CompaniesPage({ client, active, connected = true, session = null
     }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setError(errorText(failure)); })
       .finally(() => { if (!controller.signal.aborted && currentKey.current === key) setPaging(false); });
   }, [error, key, loadPage, nextCursor, paging, t]);
-  const { visible, revealing, initialCount } = useViewportReveal({ items, resetKey: key, tailRef: tail, active,
+  // In the Followed view a company leaves the list as soon as its unfollow is acknowledged.
+  const followsKnown = !!follows?.available && !follows.error && (follows.items.size > 0 || !follows.busy);
+  const rows = view === 'followed' && followsKnown ? items.filter(company => follows!.items.has(company.id)) : items;
+  useEffect(() => {
+    const id = unfollowed.current;
+    if (id === null || rows.some(company => company.id === id)) return;
+    unfollowed.current = null;
+    followedFilter.current?.focus({ preventScroll: true });
+  }, [rows]);
+  const { visible, revealing, initialCount } = useViewportReveal({ items: rows, resetKey: key, tailRef: tail, active,
     loading: status === 'loading' || paging, hasMore: !!nextCursor && !error, onNeedMore: more, prerenderedCount: initialCompanies?.length ?? 0 });
   const monitoringTime = useMonitoringClock([...items, ...census ?? []].map(company => company.setup), monitoringClock);
   function reload(nextQuery = search.query) {
@@ -101,11 +128,14 @@ export function CompaniesPage({ client, active, connected = true, session = null
   function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); reload(query); }
   function browseAll() { setView('all'); setQuery(''); reload(''); queryInput.current?.focus({ preventScroll: true }); }
   const whole = status === 'ready' && itemsKey === key && fromStart && !nextCursor && !error;
-  const count = catalogueCount(items, whole);
+  const count = catalogueCount(rows, whole);
   const isCensus = view === 'all' && !search.query && whole;
   useEffect(() => { if (isCensus) setCensus(items); }, [isCensus, items]);
   const monitoring = monitoringCount(isCensus ? items : census ?? [], isCensus || census !== null, monitoringTime);
-  const empty = whole && !items.length ? catalogueEmptyState(view, search.query, view === 'followed' ? !!follows?.items.size : requests.items.size > 0) : null;
+  // Without the request list, only a search can tell that the reader has requests the search did not match.
+  const hasRequests = requests.loaded ? requests.items.size > 0 : !!search.query;
+  const empty = whole && !rows.length ? catalogueEmptyState(view, search.query, view === 'followed' ? !!follows?.available && follows.items.size > 0 : hasRequests) : null;
+  const followSignIn = !owner && onSignIn ? () => onSignIn('Follow companies and keep them in your edition.') : undefined;
   const requestHref = pageHref('request', locale);
   // Priority is shown only where pressing it does something real.
   const priorityMode: PriorityMode | null = !owner ? (onSignIn ? 'sign-in' : null)
@@ -120,8 +150,8 @@ export function CompaniesPage({ client, active, connected = true, session = null
     </form>
     <div className="section-heading"><h1>{t('The sources.')}</h1><a className="button dark" href={requestHref}>{t('Request a company +')}</a></div>
     <div className="catalogue-toolbar">
-      <div className="status-filters" role="group" aria-label={t('Company filters')}>{views.map(option => <button key={option} type="button" data-status={option} aria-pressed={option === view} onClick={() => setView(option)}>
-        {t(option === 'all' ? 'All companies' : option === 'followed' ? 'Followed' : 'Requested')}{option === 'requested' && requests.items.size ? ` (${requests.items.size.toLocaleString(locale)})` : null}
+      <div className="status-filters" role="group" aria-label={t('Company filters')}>{views.map(option => <button key={option} ref={option === 'followed' ? followedFilter : undefined} type="button" data-status={option} aria-pressed={option === view} onClick={() => setView(option)}>
+        {t(option === 'all' ? 'All companies' : option === 'followed' ? 'Followed' : 'Requested')}{option === 'requested' && requests.loaded && requests.items.size ? ` (${requests.items.size.toLocaleString(locale)})` : null}
       </button>)}</div>
       {count === null ? null : <span id="company-count" className="eyebrow">{companyCountText(count, locale)}</span>}
     </div>
@@ -143,7 +173,8 @@ export function CompaniesPage({ client, active, connected = true, session = null
         <div className="company-state"><span className={`status ${state.tone}`}>{state.label}</span>
           {notes.map(note => <p key={note} className="status-note">{note}</p>)}
           {view !== 'requested' && priorityMode && canPrioritize(state) ? <PriorityControl company={company} requests={requests} mode={priorityMode} onSignIn={onSignIn} onAccount={onAccount} /> : null}</div>
-        <div className="company-actions"><FollowButton companyId={company.id} name={company.name} follows={follows} />
+        <div className="company-actions"><FollowButton companyId={company.id} name={company.name} follows={follows} onSignIn={followSignIn}
+          onUnfollow={id => { if (view === 'followed') unfollowed.current = id; }} />
           <span className="company-open row-arrow" aria-hidden="true">↗</span></div>
       </article>;
     })}</div>
@@ -151,9 +182,8 @@ export function CompaniesPage({ client, active, connected = true, session = null
       {!connected ? <p>{t('The company catalogue is unavailable until the service reconnects.')}</p> : error ? <p>{notice(error)} <button className="text-link" onClick={() => reload()}>{t('Reload directory')}</button></p>
         : status === 'loading' || paging ? <span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Loading more companies…')}</span>
           : status === 'idle' ? <p>{t('The company catalogue is unavailable until the service reconnects.')}</p>
-            : visible.length < items.length || revealing || nextCursor ? null
-              : items.length ? <><p><span className="end-mark" aria-hidden="true">—</span>{t(catalogueEndLine(view, search.query))}</p>
-                <a className="catalogue-request" href={requestHref}>{t('Missing a company?')} <b>{t('Send us a lead')} ↗</b></a></> : null}
+            : visible.length < rows.length || revealing || nextCursor ? null
+              : rows.length ? <p><span className="end-mark" aria-hidden="true">—</span>{t(catalogueEndLine(view, search.query))}</p> : null}
       {nextCursor ? <a className="text-link" href={`${pageHref('companies', locale)}?${next}`} onClick={event => { event.preventDefault(); if (error) reload(); else more(); }}>{t(error ? 'Reload directory ↗' : 'More companies ↗')}</a> : null}
     </div></div>
   </section>;

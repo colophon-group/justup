@@ -77,7 +77,8 @@ export function catalogueEmptyState(view: CatalogueView, query: string, hasMembe
   if (view === 'requested') return hasMembers
     ? { heading: 'No requested companies match.', body: 'Try another name to find your request.', action: 'request' }
     : { heading: 'Every edition needs its sources.', body: 'Request a company and track its progress here.', action: 'request' };
-  return { heading: 'Not in our edition. Yet.', body: query ? 'We don’t monitor a company matching “{query}”.' : null, action: 'request-query' };
+  return query ? { heading: 'Not in our edition. Yet.', body: 'We don’t monitor a company matching “{query}”.', action: 'request-query' }
+    : { heading: 'Not in our edition. Yet.', body: null, action: 'request' };
 }
 /** The line under the last row once the list is complete. */
 export function catalogueEndLine(view: CatalogueView, query: string): MessageKey {

@@ -60,7 +60,7 @@ test('count and monitoring figures appear only for a whole list', () => {
 
 test('each view has its own empty state and end line', () => {
   assert.deepEqual(catalogueEmptyState('all', 'zzzz', false), { heading: 'Not in our edition. Yet.', body: 'We don’t monitor a company matching “{query}”.', action: 'request-query' });
-  assert.equal(catalogueEmptyState('all', '', false).body, null);
+  assert.deepEqual(catalogueEmptyState('all', '', false), { heading: 'Not in our edition. Yet.', body: null, action: 'request' });
   assert.equal(catalogueEmptyState('followed', '', false).heading, 'Your companies start here.');
   assert.equal(catalogueEmptyState('followed', 'x', true).heading, 'No followed companies match.');
   assert.equal(catalogueEmptyState('followed', '', false).action, 'browse-all');
