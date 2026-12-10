@@ -15,13 +15,15 @@ async function openReport(page, companyId, origin) {
   return panel;
 }
 
-async function observedReport(page, { observedCompanyId, countryCode, listingCount }, origin) {
+async function observedReport(page, { observedCompanyId, countryCode, listingCount }, origin, { scripted = true } = {}) {
   const panel = await openReport(page, observedCompanyId, origin);
   const name = new Intl.DisplayNames('en', { type: 'region' }).of(countryCode);
   await expect(panel.getByRole('list', { name: 'Countries listed in the sample' }))
-    .toContainText(`${name} (${listingCount.toLocaleString('en')})`);
+    .toContainText(`${name} ${listingCount.toLocaleString('en')}`);
   const globe = panel.getByRole('group', { name: 'Hiring country globe' });
   await expect(globe).toHaveAccessibleDescription(/Country locations identified.*sampled listings/s);
+  // With scripts, the land shapes arrive and the view centres on the hiring countries before any reading.
+  if (scripted) await expect(globe.locator('.globe-other-land').first()).toBeAttached();
   return globe;
 }
 
@@ -44,7 +46,7 @@ async function verifyPublicFootprint(browser, page, config) {
   const sample = config.scenario.hiringFootprint;
   const origin = config.origin;
   const globe = await observedReport(page, sample, origin);
-  const coast = globe.locator('.globe-land');
+  const coast = globe.locator('.globe-grid');
   const initial = await coast.getAttribute('d');
   await globe.press('ArrowRight');
   await expect(coast).not.toHaveAttribute('d', initial);
@@ -86,7 +88,7 @@ async function verifyPublicFootprint(browser, page, config) {
   const noScript = await browser.newContext({ locale: 'en', javaScriptEnabled: false });
   try {
     const staticPage = await noScript.newPage();
-    await observedReport(staticPage, sample, origin);
+    await observedReport(staticPage, sample, origin, { scripted: false });
     await unknownReport(staticPage, sample.unknownCompanyId, origin);
   } finally { await noScript.close(); }
 
@@ -95,7 +97,7 @@ async function verifyPublicFootprint(browser, page, config) {
   try {
     const mobilePage = await mobile.newPage();
     const touchGlobe = await observedReport(mobilePage, sample, origin);
-    const outline = touchGlobe.locator('.globe-land');
+    const outline = touchGlobe.locator('.globe-grid');
     const before = await outline.getAttribute('d');
     await expect(touchGlobe).toHaveCSS('touch-action', 'pan-y pinch-zoom');
     const { x, y } = await globeCenter(touchGlobe);
@@ -111,7 +113,8 @@ async function verifyPublicFootprint(browser, page, config) {
 const origin = `http://127.0.0.1:${process.env.JUSTUP_PUBLIC_TEST_PORT || 4207}`;
 test.use({ baseURL: origin, viewport: { width: 1280, height: 900 } });
 const globe = page => page.getByRole('group', { name: 'Neutral world globe' });
-const coast = page => page.locator('.globe-land');
+// The graticule turns with every view, before and after the land shapes load.
+const coast = page => page.locator('.globe-grid');
 const footprintConfig = { origin, scenario: { hiringFootprint: {
   observedCompanyId: 'footprint', unknownCompanyId: 'library', countryCode: 'JP', listingCount: 1,
 } } };
@@ -138,7 +141,7 @@ async function capture(page, name) {
   await page.screenshot({ path: join(process.env.JUSTUP_GLOBE_QA_DIR, `${name}.png`), fullPage: true });
 }
 
-test('public HTML has a neutral textual alternative and no hiring-country inference, including a failed report', async ({ browser, page }) => {
+test('public HTML has a neutral textual alternative and no hiring-country inference; a failed report has no footprint', async ({ browser, page }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   const staticPage = await context.newPage(); await staticPage.goto(origin + '/companies/library');
   await expect(staticPage.locator('.company-footprint')).toContainText('UNKNOWN');
@@ -149,9 +152,8 @@ test('public HTML has a neutral textual alternative and no hiring-country infere
   // Client navigation starts from source-independent HTML and uses the failed API report.
   await page.goto('/'); await page.getByRole('link', { name: 'Companies', exact: true }).click();
   await page.getByRole('link', { name: 'Test Library', exact: true }).click();
-  await expect(page.locator('.company-footprint')).toContainText('Hiring countries are unknown.');
-  await expect(page.locator('.tracked-sources button')).toHaveText('Try again');
-  await expect(page.locator('.company-footprint [data-country], .company-footprint [data-hiring]')).toHaveCount(0);
+  await expect(page.locator('.report-record').getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(page.locator('.company-footprint')).toHaveCount(0);
 });
 
 test('known countries are listed in public HTML and fill only their visible globe areas after navigation', async ({ browser, page }) => {
@@ -159,7 +161,7 @@ test('known countries are listed in public HTML and fill only their visible glob
   const staticPage = await context.newPage();
   await staticPage.goto(origin + '/companies/footprint');
   const list = current => current.getByRole('list', { name: 'Countries listed in the sample' });
-  for (const label of ['Switzerland (3)', 'Japan (1)', 'Tuvalu (1)']) await expect(list(staticPage)).toContainText(label);
+  for (const label of ['Switzerland 3', 'Japan 1', 'Tuvalu 1']) await expect(list(staticPage)).toContainText(label);
   await expect(staticPage.getByRole('group', { name: 'Hiring country globe' }))
     .toHaveAccessibleDescription(/Country locations identified for 3 of 6 sampled listings/);
   await context.close();
@@ -171,17 +173,21 @@ test('known countries are listed in public HTML and fill only their visible glob
   await page.getByRole('link', { name: 'Test Library', exact: true }).click();
   const target = page.getByRole('group', { name: 'Hiring country globe' });
   const swiss = target.locator('[data-country="CH"]'), japan = target.locator('[data-country="JP"]');
+  // The view centres on Switzerland and Japan together, so both are in sight from the start.
   await expect(swiss).toHaveAttribute('d', /^M.+Z$/);
-  await expect(japan).toHaveCount(0);
-  await expect(list(page)).toContainText('Tuvalu (1)');
-  await capture(page, 'desktop-evidenced-countries');
-  for (let i = 0; i < 12; i++) await target.press('ArrowRight');
   await expect(japan).toHaveAttribute('d', /^M.+Z$/);
+  await expect(target.locator('.globe-other-land').first()).toBeAttached();
+  await expect(list(page)).toContainText('Tuvalu 1');
+  await capture(page, 'desktop-evidenced-countries');
+  // Fifteen 8-degree steps that lift the surface turn both away to the north; Tuvalu has no shape to draw.
+  for (let i = 0; i < 15; i++) await target.press('ArrowUp');
   await expect(swiss).toHaveCount(0);
+  await expect(japan).toHaveCount(0);
   await expect(target.locator('[data-country="TV"]')).toHaveCount(0);
   await capture(page, 'desktop-evidenced-opposite-hemisphere');
   await target.press('Home');
   await expect(swiss).toHaveCount(1);
+  await expect(japan).toHaveCount(1);
 });
 
 test('deployed footprint checks exercise the built public reports with static, desktop and touch views', async ({ browser, page }) => {
@@ -214,7 +220,9 @@ test('pointer drag, release, arrows and Home rotate a square globe with keyboard
   await target.press('Home'); await expect(land).toHaveAttribute('d', initial);
   await page.clock.install(); await page.clock.runFor(5000); await expect(land).toHaveAttribute('d', initial);
   await capture(page, 'desktop-keyboard-focus');
-  await page.mouse.click(at.x, at.y); await expect(target).toHaveCSS('outline-style', 'none');
+  // A pointer focus shows no ring. Clicking the globe while it keeps keyboard focus would leave the ring on.
+  await target.evaluate(element => element.blur());
+  await page.mouse.click(at.x, at.y); await expect(target).toBeFocused(); await expect(target).toHaveCSS('outline-style', 'none');
   await capture(page, 'desktop-neutral-globe');
   for (let i = 0; i < 12; i++) await target.press('ArrowRight');
   await page.mouse.click(at.x, at.y); await capture(page, 'desktop-opposite-hemisphere');

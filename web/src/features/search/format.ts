@@ -2,16 +2,19 @@ import type { Salary } from "../../api/types.ts";
 import type { InterfaceLocale } from "../../i18n/locales.ts";
 import { translate } from "../../i18n/messages.ts";
 /**
- * The salary as "CHF 135,000–165,000 / year". `compact` is the result-row form: whole amounts from 1,000 in
- * thousands ("135k", "92.55k") and no unit for a yearly salary, so "CHF 135k–165k"; other periods keep their unit.
- * Amounts with a fraction are shown in full. Amounts are never rounded.
+ * The salary as "CHF 135,000–165,000 / year". `compact` is the result-row and report form: whole amounts from
+ * 1,000 in thousands ("135k", "92.55k"), whole thousands from 1,000,000 in millions ("10m", "10.5m"), and no unit
+ * for a yearly salary, so "CHF 135k–165k"; other periods keep their unit. Amounts with a fraction are shown in full.
+ * Amounts are never rounded.
  */
 export function salaryText(salary: Salary | null, locale: InterfaceLocale = 'en', { compact = false }: { compact?: boolean } = {}): string {
   if (!salary || (salary.min === null && salary.max === null)) return "";
-  // Only whole amounts take the k form; with three fraction digits a whole amount stays exact (1,250 is "1.25k").
+  // Only whole amounts take the k form and only whole thousands the m form: with three fraction digits both stay
+  // exact (1,250 is "1.25k", 10,500,000 is "10.5m"; 1,234,567 is "1,234.567k").
   const exact = new Intl.NumberFormat(locale, { maximumFractionDigits: 20 }),
-    thousands = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
-  const format = (value: number) => compact && Number.isInteger(value) && Math.abs(value) >= 1000 ? `${thousands.format(value / 1000)}k` : exact.format(value);
+    scaled = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
+  const format = (value: number) => !compact || !Number.isInteger(value) || Math.abs(value) < 1000 ? exact.format(value)
+    : Math.abs(value) >= 1_000_000 && value % 1000 === 0 ? `${scaled.format(value / 1_000_000)}m` : `${scaled.format(value / 1000)}k`;
   const amount = salary.min !== null && salary.max !== null
     ? salary.min === salary.max ? format(salary.min) : `${format(salary.min)}–${format(salary.max)}`
     : format(salary.min ?? salary.max ?? 0);

@@ -3,6 +3,10 @@ import type { CompanyListingActivity } from '../../api/types.ts';
 const DAY = 86_400_000;
 export type ActivityRange = "4W" | "3M" | "1Y";
 const RANGE_DAYS: readonly (readonly [ActivityRange, number])[] = [["4W", 28], ["3M", 90], ["1Y", 365]];
+/** The number of days a range spans. */
+export function activityRangeDays(range: ActivityRange): number {
+  return RANGE_DAYS.find(([name]) => name === range)![1];
+}
 
 /** Ranges the history is long enough for, shortest first; none below 28 days. */
 export function activityRanges(activity: CompanyListingActivity): ActivityRange[] {
