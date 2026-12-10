@@ -51,4 +51,3 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
       };
   }
 }
-
