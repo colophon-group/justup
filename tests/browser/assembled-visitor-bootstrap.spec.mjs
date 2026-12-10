@@ -113,7 +113,9 @@ for (const recovered of [false, true]) for (const remaining of [false, true]) te
   else await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toHaveCount(remaining ? 2 : 1);
   const id = runtime.db.prepare('SELECT id FROM justup_searches').all().find(row => !before.has(row.id)).id;
   const callsBefore = runtime.calls.length;
-  await page.getByRole('button', { name: 'Delete Engineering', exact: true }).last().click(); await page.locator('#confirm-delete-search').click();
+  // The newest saved tab is the created search, whatever title it has while pending; the unsaved tab comes after it.
+  const savedRemove = page.locator('.search-tab .tab-remove:not([aria-label="Delete New search"])');
+  await expect(savedRemove).toHaveCount(remaining ? 2 : 1); await savedRemove.last().click(); await page.locator('#confirm-delete-search').click();
   await expect(page.locator('#delete-search-dialog')).not.toBeVisible();
   await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toHaveCount(remaining ? 1 : 0);
   // A lost create leaves its text on the unsaved tab, which stays listed beside the remaining search.
