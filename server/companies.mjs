@@ -382,10 +382,13 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     let resolution, failure = null;
     try {
       if (typeof model?.resolveCompany !== 'function' || (typeof model.available === 'function' && !model.available('company_resolution'))) throw problem('dependency_unavailable', 503);
-      resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) }, { signal }));
+      resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) },
+        { signal, subject: { scope: 'account', id: task.ownerId } }));
     } catch (error) {
-      failure = error.code === 'dependency_unavailable' ? 'dependency_unavailable' : error.code === 'invalid_input' || error.code === 'invalid_output' ? 'invalid_output' : 'provider_unavailable';
-      resolution = { status: 'unresolved', candidate: null, clarification: failure === 'invalid_output' ? 'The company evidence could not be verified.' : 'Company research is temporarily unavailable. Try again later.' };
+      const spendLimit = error.code === 'budget_exhausted';
+      failure = error.code === 'dependency_unavailable' || spendLimit ? 'dependency_unavailable' : error.code === 'invalid_input' || error.code === 'invalid_output' ? 'invalid_output' : 'provider_unavailable';
+      resolution = { status: 'unresolved', candidate: null, clarification: failure === 'invalid_output' ? 'The company evidence could not be verified.'
+        : spendLimit ? 'Company research has reached today\'s limit. Try again after 00:00 UTC.' : 'Company research is temporarily unavailable. Try again later.' };
     }
     try {
       return transaction(db, () => {

@@ -1,7 +1,8 @@
-// Deterministic stand-ins for search interpretation, company resolution and the
-// mail provider. The local run (scripts/local.mjs), its seed, the assembled
-// browser runtime and the fake model client (server/model-fake.mjs) use them;
-// the deployed runner composes the real providers.
+// Deterministic stand-ins for search interpretation and the mail provider. The
+// local run (scripts/local.mjs), its seed, the assembled browser runtime and the
+// fake model client (server/model-fake.mjs) use them; the deployed runner
+// composes the real providers. Company research has its own fake
+// (server/harness-fake.mjs).
 const FILTERS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
 const REASON = 'Synthetic title evidence.';
 // Recognized words in a query. Everything else falls back to the engineering interpretation.
@@ -52,24 +53,6 @@ export function localInterpretation({ query = '' } = {}) {
   if (mention) requirements.push({ id: 'mention', text: `Mentions ${mention}`, handling: 'ai', reason: 'Synthetic description condition.', bindings: [], companyReference: null });
   const title = [role.title, places.length ? `in ${places.join(', ')}` : null, remote ? '(remote)' : null].filter(Boolean).join(' ');
   return { title, configuration: { schemaVersion: 1, filters, residualAi }, requirements };
-}
-
-const slug = value => value.normalize('NFKD').replace(/[̀-ͯ]/gu, '').toLowerCase()
-  .replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 40).replace(/-+$/u, '') || 'company';
-
-// A canned company resolution: the typed name on an example.com host.
-export function localCompanyResolution({ input = '' } = {}) {
-  const host = `${slug(input)}.example.com`;
-  return { data: { status: 'candidate', clarification: null, candidate: { name: input.trim().slice(0, 200), domain: host,
-    websiteUrl: `https://${host}/`, evidenceUrls: [`https://${host}/careers`] } }, evidenceVerified: true };
-}
-
-// The queue's company resolution model. Search and Wire use the fake model client.
-export function createLocalCompanyModel() {
-  return {
-    available: kind => kind === 'company_resolution',
-    resolveCompany: async input => localCompanyResolution(input),
-  };
 }
 
 // The verification mail client: prints the message instead of sending it.

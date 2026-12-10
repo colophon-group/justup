@@ -74,3 +74,32 @@ test('preemption cannot resurrect Wire when cancellation invalidated its lease',
   }}});
   await runner.runOnce();assert.equal(tasks.get(wire.ownerId,wire.id).status,'cancelled');
 });
+test('a waiting search preempts company research, which returns to the queue and runs after it',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
+  const company=tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
+  let started,attempt=0;const active=new Promise(resolve=>started=resolve);
+  const runner=createRunner({tasks,pollMs:10,handlers:{
+    company_resolution:async(_,{signal})=>{
+      if(++attempt>1){order.push('company');return {status:'succeeded'};}
+      started();await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+      assert.equal(signal.reason.code,'task_preempted');return {status:'failed',errorCode:'preview_conflict'};
+    },search_intent:()=>{order.push('search');return {status:'succeeded'};},
+  }});
+  const running=runner.runOnce();await active;
+  const search=tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',payload:{}});
+  await running;
+  assert.equal(tasks.get('owner',company.id).status,'pending');assert.equal(tasks.get('owner',company.id).errorCode,null);
+  await runner.runOnce();await runner.runOnce();
+  assert.deepEqual(order,['search','company']);assert.equal(tasks.get('owner',search.id).status,'succeeded');
+  assert.equal(tasks.get('owner',company.id).status,'succeeded');
+});
+test('company research claims before Wire and after every foreground kind',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
+  tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
+  tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
+  tasks.enqueue({ownerId:'owner',kind:'ai_match',requestKey:'match',payload:{}});
+  const done=kind=>()=>{order.push(kind);return {status:'succeeded'};};
+  const runner=createRunner({tasks,handlers:{hiring_wire:done('wire'),company_resolution:done('company'),ai_match:done('match')}});
+  while(await runner.runOnce());
+  assert.deepEqual(order,['match','company','wire']);
+});

@@ -1,12 +1,14 @@
-// Fixed queue bootstrap. Only this role reads the JEV and Claude keys and can
-// reach the dedicated company-research broker; API composition receives
-// availability and spend limits only.
+// Fixed queue bootstrap. Only this role reads the JEV and Claude keys and runs
+// Claude Code for company research; API composition receives availability and
+// spend limits only.
 import { lstatSync,readFileSync,writeFileSync,renameSync,unlinkSync,chmodSync,realpathSync } from 'node:fs';
 import { dirname,isAbsolute,join,resolve } from 'node:path';
 import { createHash,randomUUID } from 'node:crypto';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
-import { createBrokerExecutor,createCompanyModel } from './model-broker.mjs';
+import { createCompanyResolver } from './company-resolution.mjs';
+import { createHarness } from './harness.mjs';
+import { createClaudeCodeAdapter } from './harness-claude-code.mjs';
 import { runtimeEnv } from './config.mjs';
 import { createVisitorIdentity } from './visitor.mjs';
 import { createReadingPreferencesService } from './reading-preferences.mjs';
@@ -39,19 +41,24 @@ function validModelClientConfiguration(value){
   return value===undefined||value!==null&&typeof value==='object'&&!Array.isArray(value)
     &&Object.keys(value).length===1&&value.client==='live';
 }
+// harness: absent leaves company research off; {client:'claude-code',executable}
+// runs the pinned claude binary at that absolute path with the runner's Claude key.
+function validHarnessConfiguration(value){
+  return value===undefined||value!==null&&typeof value==='object'&&!Array.isArray(value)
+    &&Object.keys(value).every(k=>['client','executable'].includes(k))&&value.client==='claude-code';
+}
 export function runnerIdentity(env=process.env){
-  const sourceCommit=runtimeEnv(env,'SOURCE_COMMIT'),buildIdentity=runtimeEnv(env,'BUILD_ID'),hostPlanSha256=runtimeEnv(env,'HOST_PLAN_SHA256');
-  if(!/^[a-f0-9]{40}$/.test(sourceCommit??'')||!/^[a-f0-9]{64}$/.test(buildIdentity??'')||!/^[a-f0-9]{64}$/.test(hostPlanSha256??''))throw new Error('Runner build identity is unavailable.');
-  return {sourceCommit,buildIdentity,hostPlanSha256};
+  const sourceCommit=runtimeEnv(env,'SOURCE_COMMIT'),buildIdentity=runtimeEnv(env,'BUILD_ID');
+  if(!/^[a-f0-9]{40}$/.test(sourceCommit??'')||!/^[a-f0-9]{64}$/.test(buildIdentity??''))throw new Error('Runner build identity is unavailable.');
+  return {sourceCommit,buildIdentity};
 }
 export function bindRunnerConfig(config,env=process.env){
   const identity=runnerIdentity(env);
-  if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!['dbPath','sharedState','runnerStatusPath','model','anthropic','jev','matching','sweepTtlMs','sourceTtlMs','hiringWire','sourceCoverage','emailVerification','stripeBilling'].includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||config.model!=null&&(typeof config.model!=='object'||Array.isArray(config.model)||Object.hasOwn(config.model,'sourceCommit')||Object.hasOwn(config.model,'buildIdentity')||Object.hasOwn(config.model,'hostPlanSha256'))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev)||!validModelClientConfiguration(config.anthropic))throw new Error('Runner configuration is unavailable.');
+  if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!['dbPath','sharedState','runnerStatusPath','anthropic','harness','jev','matching','sweepTtlMs','sourceTtlMs','hiringWire','sourceCoverage','emailVerification','stripeBilling'].includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev)||!validModelClientConfiguration(config.anthropic)||!validHarnessConfiguration(config.harness))throw new Error('Runner configuration is unavailable.');
   validateEmailVerificationConfig(config.emailVerification);
   validateStripeBillingConfig(config.stripeBilling);
-  // Only the trusted launcher derives these from the verified artifact and
-  // installed host plan. Operator JSON cannot substitute a different proof.
-  return {...config,...identity,model:{...(config.model??{}),buildIdentity:identity.buildIdentity,hostPlanSha256:identity.hostPlanSha256}};
+  // The launcher's environment, never operator JSON, names the build.
+  return {...config,...identity};
 }
 export function readRunnerConfig(path,env=process.env){
   path ??= runtimeEnv(env,'RUNNER_CONFIG');
@@ -87,7 +94,14 @@ export function createJevProvider({config,ledger,env=process.env}){
 }
 export function createModelProvider({config,ledger,env=process.env}){
   if(config===undefined)return null;
+  if(config.client!=='live')throw new Error('The Claude configuration is unavailable.');
   return createModelClient({ledger,apiKey:readAnthropicApiKey(env),models:readModelChoice(env)});
+}
+// Fails closed with a clear error when the configured binary is missing or too old.
+export function createHarnessProvider({config,ledger,env=process.env}){
+  if(config===undefined)return null;
+  if(config.client!=='claude-code')throw new Error('The harness configuration is unavailable.');
+  return createHarness({ledger,adapter:createClaudeCodeAdapter({executable:config.executable,apiKey:readAnthropicApiKey(env)})});
 }
 export async function createRunnerDependencies(){
   const config=readRunnerConfig();
@@ -100,12 +114,12 @@ export async function createRunnerDependencies(){
   return composeRunnerDependencies({config,jevLimits,modelLimits});
 }
 // Queue composition over bound configuration. The deployed runner passes only its
-// configuration and limits and gets the brokered company model, the live Claude
-// and JEV clients and the Resend client. The local launcher
-// (server/local-runtime.mjs) passes its deterministic company model, factories
-// for the fake model and JEV clients over the runner's ledger, and its console
+// configuration and limits and gets the live Claude, Claude Code harness and JEV
+// clients and the Resend client. The local launcher (server/local-runtime.mjs)
+// passes factories for the fake model client, fake company research (harness and
+// evidence fetcher) and fake JEV client over the runner's ledger, and its console
 // mail client.
-export async function composeRunnerDependencies({config,jevLimits,modelLimits,companyModel:injectedCompanyModel,modelClient,jevClient,emailClient}){
+export async function composeRunnerDependencies({config,jevLimits,modelLimits,modelClient,companyResearch,jevClient,emailClient}){
   const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs')]);
   const store=openStore(config.dbPath,{sharedState:config.sharedState===true});let heartbeatTimer,cleanupTimer;
   try{
@@ -114,11 +128,11 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,co
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
     const records=createProductRecords({db:store.db,tasks,ownerAuthority:identity.principal});
     const readingPreferences=createReadingPreferencesService({db:store.db,feed,ownerAuthority:identity.principal});
-    const modelConfig=config.model??{},executor=!injectedCompanyModel&&isAbsolute(modelConfig.socketPath??'')?createBrokerExecutor({socketPath:modelConfig.socketPath}):undefined;
-    const companyModel=injectedCompanyModel??createCompanyModel({config:modelConfig,onMetric:records.onModelMetric,...(executor?{execute:executor}:{})});
     const ledger=createSpendLedger({db:store.db,limits:{[JEV_PROVIDER]:jevLimits,[ANTHROPIC_PROVIDER]:modelLimits}});
     const jev=jevClient?jevClient({ledger}):createJevProvider({config:config.jev,ledger});
     const client=modelClient?modelClient({ledger}):createModelProvider({config:config.anthropic,ledger});
+    const research=companyResearch?companyResearch({ledger}):{harness:createHarnessProvider({config:config.harness,ledger})};
+    const companyModel=createCompanyResolver({harness:research.harness,...(research.fetchPage?{fetchPage:research.fetchPage}:{}),onMetric:records.onModelMetric});
     const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,config:{matching:config.matching}});
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});

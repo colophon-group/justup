@@ -41,4 +41,4 @@ Safe logout and deletion remain available during a policy pause, subject to thei
 
 ## Tests
 
-Run `node --test server/policies.test.mjs server/visitor.test.mjs server/model-broker.test.mjs` and the complete server suite with pinned Node 24.22.2. The primary regression uses real SQLite/HTTP and a persisted account session across policy-closed restart. Other contracts cover pending deletion, independent queue expiry/wrong build, exact locale key changes, post-provider account/visitor revocation, preserved cleanup/stored reads, enum/header precedence and zero unauthorized model/JEV/private decision writes. Providers are fake.
+Run `node --test server/policies.test.mjs server/visitor.test.mjs server/companies.test.mjs` and the complete server suite with pinned Node 24.22.2. The primary regression uses real SQLite/HTTP and a persisted account session across policy-closed restart. Other contracts cover pending deletion, independent queue expiry/wrong build, exact locale key changes, post-provider account/visitor revocation, preserved cleanup/stored reads, enum/header precedence and zero unauthorized model/JEV/private decision writes. Providers are fake.

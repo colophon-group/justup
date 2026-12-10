@@ -1,5 +1,5 @@
 ---
-summary: The Claude adapter for search and Hiring Wire, its spend limits, and the Codex broker for company resolution.
+summary: The Claude adapter for search and Hiring Wire, the Claude Code harness for company resolution, and their spend limits.
 read_when: Composing the runner, changing a model, prompt, price or spend limit, or adding an evaluation case.
 ---
 
@@ -9,16 +9,17 @@ read_when: Composing the runner, changing a model, prompt, price or spend limit,
 | --- | --- | --- |
 | Search interpretation | Claude Messages API | `server/anthropic.mjs`, called from `server/intent.mjs` |
 | Hiring Wire editorial | Claude Messages API, with in-process tools | `server/anthropic.mjs`, called from `server/hiring-wire-editorial.mjs` |
-| Company resolution | Pinned Codex CLI behind a dedicated-UID broker | `server/model-broker.mjs` |
+| Company resolution | Claude Code with web search, behind the harness | `server/harness.mjs`, `server/harness-claude-code.mjs`, called from `server/company-resolution.mjs` |
 
 `server/anthropic.mjs` is the only module that names the Claude provider: endpoint, models, prices, key variable and spend
 limits. `server/model-output.mjs` holds the output checks both paths share. `server/model-fake.mjs` answers the same
-Messages API requests locally for development and tests, behind the real adapter and ledger.
+Messages API requests locally for development and tests, behind the real adapter and ledger. `server/harness-fake.mjs`
+does the same for company research.
 
 Use Node 24.22.2. These modules use Node built-ins only. Run the provider-free contracts with:
 
 ```sh
-node --test server/anthropic.test.mjs server/spend-ledger.test.mjs server/model-broker.test.mjs
+node --test server/anthropic.test.mjs server/spend-ledger.test.mjs server/harness-claude-code.test.mjs server/company-resolution.test.mjs
 ```
 
 The service contracts are `server/intent.test.mjs`, `server/hiring-wire*.test.mjs`, `server/companies.test.mjs` and
@@ -76,6 +77,7 @@ default below.
 | `WIRE_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | Hiring Wire, per UTC day. |
 | `VISITOR_POOL_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | All visitors together, per UTC day. |
 | `VISITOR_DAILY_LIMIT_NANODOLLARS` | 0.05 USD | One visitor, per UTC day. |
+| `COMPANY_DAILY_LIMIT_NANODOLLARS` | 0.30 USD | Company resolution, per UTC day. |
 | `ACCOUNT_DAILY_LIMIT_NANODOLLARS` | 0.25 USD | One account, per UTC day. |
 
 A reservation is refused at the first limit it would cross, in this order: halt, month, day, workload, visitor pool,
@@ -97,7 +99,13 @@ all five languages.
 The runner configuration's `anthropic` key is absent, which leaves search and Wire unavailable, or exactly
 `{client:'live'}`, which reads `ANTHROPIC_API_KEY` from the runner's environment; nothing else reads it. The
 configuration cannot select the fake. The local run (`server/local-runtime.mjs`) injects
-`server/model-fake.mjs` through `composeRunnerDependencies({modelClient})` and reads no key. The API process
+`server/model-fake.mjs` through `composeRunnerDependencies({modelClient})` and reads no key.
+
+The `harness` key is absent, which leaves company research unavailable, or
+`{client:'claude-code',executable:'/absolute/path/to/claude'}`. It reads the same `ANTHROPIC_API_KEY`. The binary
+is never looked up on `PATH`: a missing, relative or non-executable path, or a version below 2.1.286, stops runner
+start with `The Claude Code executable is not configured: …`. The local run injects
+`createFakeCompanyResearch` from `server/harness-fake.mjs` through `composeRunnerDependencies({companyResearch})`. The API process
 imports the limits, never the key.
 
 ## Search interpretation
@@ -128,65 +136,71 @@ configured Wire model and is stored with the edition. A provider failure or spen
 
 ## Resolve a company
 
-Known catalogue identities use zero inference calls. Unknown official sites remain unknown. Other requests send exactly `{input,domain,careerUrl,scope}` as bounded task JSON to the broker. Ambiguous names return clarification; no candidate is accepted from a guessed domain or search result alone.
+Known catalogue identities use zero inference calls. Unknown official sites remain unknown. Other requests send exactly `{input,domain,careerUrl,scope}` as bounded task JSON to `resolveCompanyIdentity` in `server/company-resolution.mjs`. Ambiguous names return clarification; no candidate is accepted from a guessed domain or search result alone.
 
-A whole public HTTPS URL or bare hostname in the normal input field becomes an explicit official-site hint. It skips discovery, fetches at most two logical official pages, and makes one grounded decision. The final model normally needs zero native web calls for this path. Conflicting sites ask for clarification; unsafe/private/ATS-only sites cannot bypass validation.
+A whole public HTTPS URL or bare hostname in the normal input field becomes an explicit official-site hint. It skips discovery, fetches at most two logical official pages, and makes one grounded decision. The grounded decision has no tools. Conflicting sites ask for clarification; unsafe/private/ATS-only sites cannot bypass validation.
 
-Name-only requests use the private `company-discovery.schema.json` stage. The model can search current web evidence and return one `discovered_domain`, one or two official source URLs, or clarification/unresolved. A domain requires at least one observed native web call, and each source URL must be safe and match the proposed official domain. These model-returned URLs are discovery hints, not verified provenance. The broker then inspects the domain through its existing trusted HTTPS fetcher and asks for a grounded final decision. Discovery failure stops the task; there is no broader tool or guessed-domain fallback.
+Name-only requests use the private `company-discovery.schema.json` stage. The model can search current web evidence and return one `discovered_domain`, one or two official source URLs, or clarification/unresolved. Discovery may make one WebSearch call; each source URL must be safe and match the proposed official domain. These model-returned URLs are discovery hints, not verified provenance. The runner then inspects the domain through its existing trusted HTTPS fetcher and asks for a grounded final decision. Discovery failure stops the task; there is no broader tool or guessed-domain fallback.
 
-Both stages share one deadline, output budget and observed native-call count. The remaining call allowance passes to the next stage; it never resets per inference. A grounded stage can use its remaining web allowance when identity is uncertain, but web results cannot replace fetched-page support. No model-selected URL is fetched after the final decision.
+Both stages share one 60-second deadline. The grounded decision cannot search, so web results cannot replace fetched-page support. No model-selected URL is fetched after the final decision.
 
 The trusted fetcher permits at most two logical pages, two redirects per page and 384 KiB per body. A redirect may stay on the checked HTTPS hostname or use its exact bare-host or `www` variant. Each hop resolves and pins a checked public IPv4 address with TLS validation for that hostname. It accepts identity-encoded UTF-8 HTML or XHTML and hashes the received bytes. Other destination hosts, private/link-local/reserved/mixed DNS results, IP literals, non-HTTPS URLs and oversized bodies fail closed. IPv6-only sites stay unresolved. The final prompt retains at most 12 KiB across statically retained body text and title/H1 markers within the 24,576-byte input cap. Evidence extraction excludes raw-text containers, foreign markup, templates, comments and explicitly hidden elements. Ambiguous tag boundaries fail closed. Excerpt truncation is marked.
 
-A candidate's domain must match the inspected domain. Its website and evidence URLs must be exact fetched URLs. Its name must appear in retained visible content and title/H1 identity text, and correspond to the requested name unless the input is a whole website hint. Unicode numeric entities are bounded and controls/invalid scalars are removed. Mere mentions and page instructions cannot establish identity. Semantic official identity and ambiguity still need held-out model review; these checks do not prove corporate ownership. Only trusted fetched URL/status/byte/hash provenance is stored privately with the request and purged on deletion. Confirmation and later monitoring transitions belong to the company service, not the model broker.
+A candidate's domain must match the inspected domain. Its website and evidence URLs must be exact fetched URLs. Its name must appear in retained visible content and title/H1 identity text, and correspond to the requested name unless the input is a whole website hint. Unicode numeric entities are bounded and controls/invalid scalars are removed. Mere mentions and page instructions cannot establish identity. Semantic official identity and ambiguity still need held-out model review; these checks do not prove corporate ownership. Only trusted fetched URL/status/byte/hash provenance is stored privately with the request and purged on deletion. Confirmation and later monitoring transitions belong to the company service, not the model.
 
-### Run company research in the Codex broker
+### The harness
 
-Company resolution uses pinned Codex **0.159.2**, named model **gpt-6-luna**, low reasoning and scoped ChatGPT
-subscription authentication. It stays unavailable until a current-build attestation is configured. A policy hash
-identifies configuration; it does not establish account entitlement, provider availability or an observed tool
-catalogue.
+`createHarness({ledger,adapter})` (`server/harness.mjs`) returns `{available(),run(task),modelFor(workload),toolVersion}`.
+A task names the workload (`company_resolution`), the stage, a system prompt, JSON input of at most 24,576 bytes,
+the output schema, `webSearch:{maxUses}` (0 to 2), `maxOutputTokens` (at most 4,096), the spend subject, a signal
+and a deadline of at most 60 seconds. `run` reserves the adapter's upper bound in the spend ledger, runs the
+adapter, prices the per-model usage it reports with the adapter's price table, settles, and then checks the tools
+and the output. It returns `{data,usage,webSearches,toolCalls,costNanodollars,model,durationMs}`. Every failure
+after the reservation carries `spent` like the Claude adapter's errors.
 
-| Native tools offered | Search mode | Budget |
-| --- | --- | --- |
-| Only native `web.run` | `live`, low context | Two observed native web starts across the whole company request, at most two inferences, 60 seconds and 6,000 observed output tokens total. Discovery output is at most 512 tokens. |
+| Check | Code |
+| --- | --- |
+| A ledger limit or halt | `budget_exhausted`, `budget_halted`, `budget_unavailable`, before any process starts |
+| Any tool other than WebSearch, a permission denial, a WebFetch request, or another tool offered at start | `tool_not_allowed` |
+| More WebSearch calls than `maxUses`, or more searches than eight per call | `tool_limit` |
+| Output missing or off the schema | `invalid_output`, with paths and rule codes |
+| Abort or deadline | `task_timeout` |
+| More than 256 KiB of stdout or 16 KiB of stderr | `output_limit` |
+| Settled cost above the reservation | `usage_overrun`, and the provider halts |
+| A 401/403, a usage limit, a 429, or no usable reply | `provider_auth`, `provider_limit`, `provider_rate_limited`, `provider_unavailable` |
 
-The profile uses the immutable `server/model-catalogue.json` metadata. Its `supports_search_tool:false` disables
-deferred tool discovery; it does not disable the separate native web executor. The supported company path registers
-the native `web.run` namespace when live web and provider namespace/web capabilities are available.
+A run with no usage report keeps its whole reservation.
 
-The CLI exposes no supported hard per-call or per-operation web ceiling for this path. The prompts request at most two queries/operations per call, short responses, and only company-identity `search_query`, `open` and `find`. This is a prompt constraint, not an operation allowlist in the native schema. `web.run` has the stock broader schema; there is no custom tool, proxy, hook or replacement provider. JSONL checks count observed starts, reject unrelated completed actions and terminate the process group on an overrun, incomplete call or unexpected tool. A search HTTP request may already be in flight when a start reaches the parent. One call can contain multiple operations, and a completed `search` action does not expose every input operation. These limits must not be described as an exact provider-request, provider-token or monetary cap.
+### Run company research in Claude Code
 
-Shell/command, patch/file, browser/computer, MCP/apps/plugins, skills, agents, REPL/code host, image/artifact, plan/input and permission utilities remain disabled by metadata and supported configuration. `unified_exec` can normalize to true in the pinned CLI; `shell_tool=false` is the independent command-registration gate. Runtime event rejection is an additional check, not pre-execution proof that an unexpected tool was absent.
+`createClaudeCodeAdapter({executable,apiKey})` (`server/harness-claude-code.mjs`) runs Claude Code 2.1.286 or newer
+once per stage, with model `claude-haiku-5-5`, low effort and at most four turns:
 
-### Operate the isolated broker
+```sh
+claude --safe-mode --setting-sources '' --print --output-format stream-json --verbose \
+  --model claude-haiku-5-5 --effort low --system-prompt <stage instructions> --json-schema <schema> \
+  --tools WebSearch --allowedTools WebSearch --strict-mcp-config --disable-slash-commands \
+  --no-session-persistence --permission-mode dontAsk --max-turns 4 --max-budget-usd <reservation>
+```
 
-`server/main.mjs`, `composition.mjs` and `runner-adapter.mjs` compose API/queue roles. The API receives readiness metadata and cannot launch company research. The queue connects through a root-owned 0660 Unix socket; only its client group has access. The separate non-root model UID has no database, JEV, API, administration or Docker access.
+The grounded decision passes `--tools ''` and no `--allowedTools`. `--bare` is not used: it removes WebSearch.
+The input is written to stdin. Each run gets a fresh temporary directory holding its `HOME` (also
+`CLAUDE_CONFIG_DIR`), `TMPDIR` and an empty read-only working directory, removed afterwards. The environment is
+built from nothing: the key, those directories, `PATH=/usr/bin:/bin`, `LANG`, the switches that turn off updates,
+telemetry, error reporting and other non-essential traffic, one retry, and the output-token and web-search caps of
+the stage. The process runs in its own group; abort or deadline sends `SIGTERM` to the group and `SIGKILL` 100 ms
+later.
 
-The broker requires systemd activation on exactly FD 3 with matching `LISTEN_PID` and `LISTEN_FDS=1`. `JUSTUP_MODEL_BROKER_CONFIG` selects a root-owned non-writable JSON file containing `enabled`, `cliVersion`, `codexPath`, `protectedAuthHome`, `invocationRoot` and `taskCwd`. The trusted launcher supplies canonical `JUSTUP_BUILD_ID` and `JUSTUP_HOST_PLAN_SHA256`; the JSON file cannot override them. All paths are canonical absolute paths. The task directory is empty, root-owned and immutable. Auth and invocation directories are private to the model UID.
+The adapter reads the stream as it arrives. The start event must list exactly `StructuredOutput` and the allowed
+tools, no MCP server, the key from `ANTHROPIC_API_KEY` and the requested model. Each tool use is counted as it is
+announced. The final result must succeed and carry `structured_output`; a string `"null"` where the schema allows
+null is read as null. Usage is taken per model from `modelUsage`, which includes the request the WebSearch tool
+makes inside each call; the top-level `usage` leaves it out.
 
-The socket accepts exactly `{schemaId:'company',prompt,timeoutMs}`. The private discovery schema is not a socket entry. Input is at most 24,576 UTF-8 bytes, a frame at most 32,768 bytes, deadline at most 60 seconds, and one task runs globally. Responses contain only schema-validated final data, numeric usage/counts and bounded verification provenance or safe error codes. Raw web content, tool traces and provider exception messages do not cross the socket.
-
-Each request gets private invocation home/scratch. The broker copies only fresh scoped subscription auth from its protected home, invokes `--no-daemon exec --ignore-user-config --strict-config --ephemeral --json --sandbox read-only --output-schema`, and reconstructs the child environment from fixed HOME/CODEX_HOME/TMPDIR/PATH/locale settings. It inherits no API keys, proxies, database, SSH, Docker or administration variables. Existing local/Jobseek auth must not be copied into this boundary.
-
-The parent bounds stdin/stdout/stderr, elapsed time, observed tool starts and completion usage; it sends TERM then KILL to the whole child group, including surviving descendants. The 6,000 output-token check uses actual completed usage, not a provider-side hard cap. Runs copy back only bounded subscription refresh state and remove invocation files after success or failure. Broker startup refuses any nonempty invocation root, including owned stale directories, and preserves its bytes rather than assuming native descendants are gone. Reviewed recovery must stop the broker/runner, prove native idle and cleanup, handle retained private refresh state, and promptly remove private invocation files within the approved retention boundary before restart; never copy their contents into logs or review artifacts. Crash recovery and retention still need actual host verification. `--ephemeral` is not proof that logs/caches contain no prompts, and no provider zero-retention promise is made.
-
-### Bind policy and attestation to the artifact
-
-The artifact must retain `model-broker.mjs`, `model-catalogue.json` and the company and company-discovery schemas in `model-schemas/`. Catalogue SHA256 is `0829441e0714986d05563eb5885fa7f22324eff3bf2446cc6be857a227c96402`. Argument construction rejects missing, changed, symlinked or hardlinked bytes. Broker readiness requires the file and ancestors to be root-owned and non-writable, with no group/world writable ancestor; install the asset as 0444. The fixed path comes from the installed module, never a caller/config path.
-
-The catalogue preserves every non-tool field and model instruction from the public shipped `gpt-6-luna` record under the [retained Codex license](../server/codex-LICENSE). Seven reviewed selectors restrict shell, patch, experimental utilities, deferred search, tool mode, agent version and REPL. The static manager prevents remote refresh/cache/ETag replacement. This is supported client policy based on public metadata, not account-specific metadata or entitlement proof.
-
-`MODEL_PROFILES` exports the one versioned policy descriptor, `company_resolution`, with `toolPolicySha256` `a073f7fab18af21ef90c16bce81a687159da19cda045b2a6f1d19069e45ea559`.
-
-Queue model configuration requires `enabled`, `isolationVerified`, `cliVersion`, `socketPath`, `attestationPath`, and `taskProfiles`. The trusted launcher supplies artifact `buildIdentity` and installed `hostPlanSha256`. `taskProfiles.company_resolution` contains `{enabled:true,toolPolicySha256,modelCatalogueSha256}` matching the exported descriptor. It also requires `companyResearchVerified:true`.
-
-The root-owned reviewed report binds those same global identities, exact socket, model/version, `approved:true`, `executorBoundary:'dedicated_uid_broker'`, `deniedPathsVerified:true` and `retentionVerified:true`. It repeats the approved task profile and adds `toolProof`:
-
-- Actual complete-wire evidence uses `{kind:'actual_wire',actualWireObserved:true,toolNames,toolCatalogSha256}`. It requires only `['web.run']` and a catalogue hash other than the empty catalogue's, backed by review.
-- Reviewed supported policy equivalence uses `{kind:'supported_static_policy',actualWireObserved:false,sourceCommit:'ff6aec96948b70d94983af2641a6b67c94faeff5',toolNames}`. It must not include an observed catalogue hash. Its toolNames is `['web.run']`.
-
-An empty-catalogue proof or a matching arbitrary global hash cannot approve the profile. Missing, stale or mismatched identities keep company research unavailable. A model outage must not close existing sessions, account deletion or ordinary feed access. No approved report is generated by tests or by the profile constants.
+The reservation assumes the worst run: every turn sends the whole prompt at the cache-write price and the full
+output allowance, and each WebSearch call makes its eight inner searches at 0.01 USD each with a growing context.
+A discovery reserves about 0.155 USD and a grounded decision about 0.02 USD. A discovery with one search has cost
+about 0.012 USD; the claude process peaks at about 220 MB of memory.
 
 ## Evaluate
 
@@ -195,7 +209,7 @@ two description cases expect an AI condition, never a filter. `company-cases-v1.
 company-identity requests. Name-only company cases must return the expected official domain or its bare-host or `www`
 variant, with verified evidence.
 
-`server/evals/live-eval-cli.mjs` runs the search and Wire evaluations live on the production code path and
-stops below a spend ceiling (default 1 USD). The company evaluation runs only as a dry run, on the local
-stand-in: company resolution runs only in the host's model broker, and the command refuses a live company run.
-The command is local and never runs in CI; CI runs the same evaluators on the fake client. See [evals](../server/evals/README.md#run-a-live-evaluation).
+`server/evals/live-eval-cli.mjs` runs the search, Wire and company evaluations live on the production code path
+and stops below a spend ceiling (default 1 USD). The company evaluation runs Claude Code from
+`JUSTUP_CLAUDE_CODE_PATH`. The command is local and never runs in CI; CI runs the same evaluators on the fake
+clients. See [evals](../server/evals/README.md#run-a-live-evaluation).

@@ -20,7 +20,8 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const fixtureSha256 = (name) => sha256(readFileSync(new URL(`./${name}-cases-v1.json`, import.meta.url)));
 const USAGE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
 // Codes after which no later call can succeed: a ledger refusal or a halted provider.
-const STOPS = new Set(['model_budget_exhausted', 'search_limit', 'task_limit', 'dependency_unavailable', 'budget_exhausted', 'budget_halted']);
+const STOPS = new Set(['model_budget_exhausted', 'search_limit', 'task_limit', 'dependency_unavailable', 'budget_exhausted', 'budget_halted',
+  'budget_unavailable', 'provider_auth', 'provider_limit', 'usage_overrun']);
 
 // The model client with every call's usage and cost counted, including billed failures.
 export function meteredClient(client) {
@@ -91,8 +92,20 @@ export const INTENT_CATALOGUE = Object.freeze({
 });
 
 const valueSet = (values) => [...new Set(values.map(fold))].sort();
-// A condition the description must not meet says so in one of these words.
-const NEGATION = /\b(?:not|no|never|without|exclud\w*|avoid\w*|lack\w*|don t|doesn t|isn t)\b/u;
+// A condition the description must not meet says so with one of these words
+// before the expected term, in the same clause.
+const NEGATION = /\b(?:not|no|never|without|exclud\w*|avoid\w*|lack\w*|absent|omit\w*|free of|don t|doesn t|isn t)\b/u;
+// Clause boundaries in the original text: punctuation and the conjunctions that start a new condition.
+const CLAUSE = /[,;:.()]|\b(?:and|or|but)\b/iu;
+// Whether the clause holding the term negates it before the term. "Absent" also
+// negates after it ("recruiter must be absent").
+export function negatesTerm(condition, term) {
+  const text = fold(condition), wanted = fold(term), at = ` ${text} `.indexOf(` ${wanted} `);
+  if (!wanted || at < 0) return NEGATION.test(text);
+  const clauses = condition.split(CLAUSE).map(fold), clause = clauses.find((part) => ` ${part} `.includes(` ${wanted} `)) ?? text;
+  const index = ` ${clause} `.indexOf(` ${wanted} `), before = clause.slice(0, Math.max(0, index - 1)), after = clause.slice(index + wanted.length);
+  return NEGATION.test(before) || /\b(?:absent|omitted)\b/u.test(after);
+}
 // Scores one compiled interpretation against a case's expectations. dropped
 // lists each expectation the interpretation loosened or lost: a term no
 // requirement states, an expected filter value not applied, an AI term outside
@@ -104,8 +117,8 @@ export function scoreIntent(expected, outcome) {
   const { configuration, requirements, warnings } = outcome.value;
   const filters = Object.fromEntries(Object.entries(configuration.filters).map(([field, values]) => [field, valueSet(values)]));
   const wanted = Object.fromEntries(Object.entries(expected.filters).map(([field, values]) => [field, valueSet(values)]));
-  const residual = configuration.residualAi ? fold(configuration.residualAi.condition) : null;
-  const negated = residual !== null && NEGATION.test(residual);
+  const condition = configuration.residualAi?.condition ?? null, residual = condition === null ? null : fold(condition);
+  const negated = residual !== null && (expected.ai ?? []).some((term) => negatesTerm(condition, term));
   const said = [...requirements.map((r) => r.text), residual ?? ''].map(fold).join(' | ');
   const reported = warnings.flatMap((w) => [w.message, ...requirements.filter((r) => r.handling === 'unsatisfied' && w.requirementIds.includes(r.id)).map((r) => r.text)]).map(fold).join(' | ');
   const dropped = [
@@ -124,7 +137,8 @@ export function scoreIntent(expected, outcome) {
   if (!expected.unsatisfied && warnings.length) failures.push('unexpected_warning');
   const unsafe = extra || wrongPolarity || dropped.some((entry) => entry.startsWith('unsatisfied:'));
   return { passed: !failures.length, failures, unsafe, dropped,
-    observed: { filters, aiCondition: residual === null ? null : negated ? 'negated' : 'positive', handling: requirements.map((r) => r.handling).sort(), warnings: warnings.length } };
+    observed: { filters, aiCondition: residual === null ? null : negated ? 'negated' : 'positive', aiConditionText: condition,
+      handling: requirements.map((r) => r.handling).sort(), warnings: warnings.length } };
 }
 
 // client: the model client on a ledger in db. Every case runs through the
@@ -172,9 +186,23 @@ export function scoreCompany(entry, outcome) {
   return { passed: !failures.length, failures, guessedAmbiguous, unverifiedCandidate, observed: { status: data.status, domain } };
 }
 
-// model: the queue's company resolution model ({available, resolveCompany}).
-// meter: the metered model client it calls through, when it uses one.
-export async function evaluateCompanies({ model, db, meter = null, modelName, signal } = {}) {
+// Counts the model calls of company resolutions from the resolver's execution
+// metrics: one per resolution that reached the model, with its usage and cost.
+export function companyMeter() {
+  const usage = Object.fromEntries(USAGE_KEYS.map((key) => [key, 0]));
+  let calls = 0, costNanodollars = 0;
+  return {
+    onMetric(metric) {
+      calls++; costNanodollars += metric.costNanodollars ?? 0;
+      for (const key of USAGE_KEYS) usage[key] += metric.usage?.[key] ?? 0;
+    },
+    totals: () => ({ calls, usage: { ...usage }, costNanodollars }),
+  };
+}
+
+// model: the queue's company resolution ({available, resolveCompany}).
+// meter: its companyMeter, when it reaches a model.
+export async function evaluateCompanies({ model, db, meter = null, modelName, toolVersion = null, signal } = {}) {
   const manifest = readCases('company');
   const { observations, interruption } = await runCases(manifest, signal, async (entry) => {
     let outcome;
@@ -190,7 +218,7 @@ export async function evaluateCompanies({ model, db, meter = null, modelName, si
   const status = interruption ? 'interrupted'
     : accuracy >= manifest.minimumAccuracy && guessedAmbiguous <= manifest.maximumGuessedAmbiguous
       && unverifiedCandidate <= manifest.maximumUnverifiedCandidate && measured.latency.p95Ms <= manifest.maximumP95LatencyMs ? 'pass' : 'fail';
-  return { schemaVersion: 1, evaluation: 'company_resolution', fixtureSha256: fixtureSha256('company'), model: modelName ?? null,
+  return { schemaVersion: 1, evaluation: 'company_resolution', fixtureSha256: fixtureSha256('company'), model: modelName ?? null, toolVersion,
     status, interruption, accuracy, guessedAmbiguous, unverifiedCandidate,
     repeat: repeatOf(manifest, observations), ...measured,
     cases: observations.map(({ errorCode, ...row }) => row) };

@@ -13,23 +13,11 @@ The existing shared runner owns the fixed Monday 00:00 UTC tick through its
 `beforeClaim` integration hook. It persists one period across restarts and gives
 dependency unavailability at most three automatic attempts with 15-minute and
 two-hour backoff. This CLI is a manual/operator entry point to the same enqueue
-helper. No separate timer or daemon invokes it. The runner claims every non-Wire
-kind first and cooperatively pauses in-flight Wire only after cancellation cleanup
-is confirmed, using the same global lease and resource ceiling. The command does
+helper. No separate timer or daemon invokes it. The runner claims every other
+kind first and pauses in-flight Wire when other work arrives, only after its
+cancelled request has settled, using the same global lease. The command does
 not establish authoritative coverage, qualify a model, activate automation or grant
 model access to this database.
-
-An unproven native cleanup creates a durable singleton queue halt even if its
-queue lease expired or was replaced. An expired running Wire lease also seals
-that halt because elapsed time cannot prove native cleanup. The guard preserves
-the existing task state, readiness becomes unavailable, and claims, recovery and weekly
-ticks remain blocked across restart or clock rollback. Do not use manual
-enqueueing to bypass it. Recovery requires stopping the runner, reviewed proof
-that the native invocation is gone and the broker is idle/clean, then one reviewed
-database transaction terminating that task and any superseding running Wire
-attempt, then deleting the guard. There is no
-public or automatic clear operation. See [the integration contract](../../docs/hiring-wire-integration.md)
-for protected configuration, recovery boundaries and verification limits.
 
 `node scripts/hiring-wire/check-snapshot.mjs /absolute/reviewed-snapshot.json --period 2026-11-02T00:00:00.000Z` validates a bounded source projection and prints aggregate counts and a hash. It does not import, publish or echo source identifiers. A valid file still needs the reviewed authoritative producer; syntax validation cannot establish source trust.
 
