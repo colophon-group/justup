@@ -121,6 +121,7 @@ for (const recovered of [false, true]) for (const remaining of [false, true]) te
   await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toHaveCount(remaining ? 1 : 0);
   // A lost create leaves its text on the unsaved tab, which stays listed beside the remaining search.
   await expect(page.getByRole('tab', { name: 'New search', exact: true })).toHaveCount(remaining && recovered ? 1 : 0);
+  await expect(page.getByRole('tab')).toHaveCount(remaining ? (recovered ? 2 : 1) : 0);
   if (remaining) await page.locator('#add-search').click();
   const newer = '  A fresh genuine new draft\nno night shifts  '; await page.locator('#query').fill(newer);
   await page.clock.runFor(6500);

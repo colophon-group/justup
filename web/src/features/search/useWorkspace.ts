@@ -78,11 +78,14 @@ export function useWorkspace(
     return cancel;
   }, [userId, scope, cancel]);
   useEffect(() => () => { cancel(); optionsOperation.current?.abort(); }, [cancel]);
-  const select = (id: string | null) => {
+  // Opening the tab that is already selected keeps its running request.
+  const select = (id: string) => {
+    if (current.current.selectedId === id) return;
     cancel();
     apply({ type: "select", id });
   };
   const newSearch = () => {
+    if (current.current.selectedId === null && current.current.drafts.new !== undefined) return;
     cancel();
     apply({ type: "new" });
   };

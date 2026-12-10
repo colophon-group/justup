@@ -234,23 +234,22 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
       };
     }
     case "deleted": {
-      const searches = state.searches.filter(
-          (search) => search.id !== action.id,
-        ),
+      const index = state.searches.findIndex((search) => search.id === action.id),
+        searches = state.searches.filter((search) => search.id !== action.id),
         drafts = { ...state.drafts },
         deletedIds = new Set([...state.deletedIds, action.id]);
       delete drafts[action.id];
       if (state.selectedId !== action.id)
         return { ...state, searches, drafts, deletedIds };
+      // The neighbouring tab takes the selection: the next saved search, else
+      // the unsaved tab listed after the saved ones, else the previous search.
+      const next = searches[index] ?? (drafts.new !== undefined ? undefined : searches.at(-1));
       return {
         ...state,
         searches,
         drafts,
         deletedIds,
-        selectedId:
-          state.selectedId === action.id
-            ? (searches.find((search) => search.status === "ready")?.id ?? null)
-            : state.selectedId,
+        selectedId: next?.id ?? null,
         proposal: null,
         status: "",
         busy: false,

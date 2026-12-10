@@ -40,8 +40,9 @@ line (posting languages and "Followed only") and a list of results.
 - **Tabs.** Each tab keeps its text, unsent draft, title, configuration and position. Drafts are saved on the
   server with revision checks, so two browser tabs cannot overwrite each other silently. "+ New search" opens
   one unsaved tab titled "New search", listed after the saved searches; pressing it again returns to that tab.
-  The unsaved tab keeps its draft while other tabs are open, "×" discards it, and submitting turns it into the
-  saved search in the same place. The first search of an empty workspace has no tab list.
+  The unsaved tab keeps its draft while other tabs are open, and submitting turns it into the saved search in the
+  same place. "×" on any tab asks for confirmation, then removes it and selects and focuses the neighbouring tab.
+  The first search of an empty workspace has no tab list.
 - **Results.** Rows show structured facts (title, company, locations, workplace, employment type, posting
   language, seniority, salary when reported) and age. Rows do not expand; opening one goes to the employer
   and marks the posting as viewed, across searches and sessions.

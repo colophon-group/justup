@@ -1560,11 +1560,17 @@ export const messages = {
     "non supportato",
     "no compatible"
   ],
-  "This saved search will be deleted from your account.": [
-    "Diese gespeicherte Suche wird aus deinem Konto gelöscht.",
-    "Cette recherche enregistrée sera supprimée de ton compte.",
-    "Questa ricerca salvata verrà eliminata dal tuo account.",
-    "Esta búsqueda guardada se eliminará de tu cuenta."
+  "“{title}” will be removed from your searches.": [
+    "“{title}” wird aus deinen Suchen entfernt.",
+    "“{title}” sera supprimée de vos recherches.",
+    "“{title}” verrà rimossa dalle tue ricerche.",
+    "“{title}” se eliminará de tus búsquedas."
+  ],
+  "You can start a new search afterward.": [
+    "Danach kannst du eine neue Suche starten.",
+    "Vous pourrez ensuite lancer une nouvelle recherche.",
+    "Potrai poi avviare una nuova ricerca.",
+    "Después puedes empezar otra búsqueda."
   ],
   "Sign in to interpret and save your search. Your unsent text stays here.": [
     "Melde dich an, um deine Suche auszuwerten und zu speichern. Dein ungesendeter Text bleibt hier.",

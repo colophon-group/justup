@@ -73,6 +73,7 @@ export function SearchWorkspace({
     ...state.searches.map((item) => ({ id: item.id, title: item.title || t("Saved search"), label: item.title || t("search") })),
     ...(hasUnsavedTab(state) ? [{ id: null, title: t("New search"), label: t("New search") }] : []),
   ];
+  const pendingTab = tabs.find((tab) => draftKey(tab.id) === pendingDelete);
   const openTab = (id: string | null) => {
     if (id === null) workspace.newSearch();
     else workspace.select(id);
@@ -83,14 +84,16 @@ export function SearchWorkspace({
     if (!active) { setPendingDelete(null); setPendingDiscard(null); }
     if (active && pendingDelete === null && focusAfterDelete.current) {
       focusAfterDelete.current = false;
-      inputRef.current?.focus();
+      const selectedTab = tabs.length ? tabRefs.current.get(draftKey(state.selectedId)) : undefined;
+      (selectedTab ?? inputRef.current)?.focus();
     }
   }, [active, pendingDelete]);
   const deleteSearch = async () => {
     if (!pendingDelete) return;
     setDeleting(true);
     try {
-      await workspace.remove(pendingDelete);
+      if (pendingDelete === draftKey(null)) workspace.discardNew();
+      else await workspace.remove(pendingDelete);
       focusAfterDelete.current = true;
       setPendingDelete(null);
       setDeleteError("");
@@ -150,13 +153,8 @@ export function SearchWorkspace({
                   className="tab-remove"
                   aria-label={t("Delete {title}", { title: tab.label })}
                   onClick={() => {
-                    if (tab.id === null) {
-                      workspace.discardNew();
-                      inputRef.current?.focus();
-                      return;
-                    }
                     setDeleteError("");
-                    setPendingDelete(tab.id);
+                    setPendingDelete(draftKey(tab.id));
                   }}
                 >
                   ×
@@ -393,7 +391,10 @@ export function SearchWorkspace({
         </div>
         <h2 id="delete-search-title">{t("Delete this search?")}</h2>
         <p id="delete-search-description">
-          {notice(deleteError) || t("This saved search will be deleted from your account.")}
+          {notice(deleteError) || <>
+            {t("“{title}” will be removed from your searches.", { title: pendingTab?.title ?? t("search") })}
+            {tabs.length === 1 ? <>{" "}{t("You can start a new search afterward.")}</> : null}
+          </>}
         </p>
         <div className="dialog-actions">
           <button

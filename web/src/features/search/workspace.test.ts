@@ -328,3 +328,18 @@ test("the first search has no tab list, so no unsaved tab", () => {
   assert.equal(hasUnsavedTab(state), false);
   assert.equal(workspaceReducer(state, { type: "discardNew" }), state);
 });
+test("deleting the selected search selects the neighbouring tab", () => {
+  const loaded = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b"), search("c"), { ...search("d"), status: "pending" }] });
+  const at = (id: string) => workspaceReducer(loaded, { type: "select", id });
+  assert.equal(workspaceReducer(at("b"), { type: "deleted", id: "b" }).selectedId, "c");
+  assert.equal(workspaceReducer(at("c"), { type: "deleted", id: "c" }).selectedId, "d");
+  assert.equal(workspaceReducer(at("d"), { type: "deleted", id: "d" }).selectedId, "c");
+  assert.equal(workspaceReducer(at("b"), { type: "deleted", id: "c" }).selectedId, "b");
+  let unsaved = workspaceReducer(workspaceReducer(loaded, { type: "new" }), { type: "query", value: "Unsent" });
+  unsaved = workspaceReducer(unsaved, { type: "select", id: "d" });
+  const toUnsaved = workspaceReducer(unsaved, { type: "deleted", id: "d" });
+  assert.equal(toUnsaved.selectedId, null);
+  assert.equal(queryText(toUnsaved), "Unsent");
+  const only = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a")] });
+  assert.equal(workspaceReducer(only, { type: "deleted", id: "a" }).selectedId, null);
+});
