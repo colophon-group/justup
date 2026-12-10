@@ -211,7 +211,10 @@ test('a pending company navigation clears previous company facts before the sour
   });
   await page.goto('/companies/library');
   await page.getByRole('link', { name: 'Companies', exact: true }).click();
-  await page.getByRole('link', { name: 'Public company 1', exact: true }).click();
+  // Rows are revealed only while the list tail is in view.
+  const target = page.getByRole('link', { name: 'Public company 1', exact: true });
+  await expect.poll(async () => { await page.locator('#company-tail').scrollIntoViewIfNeeded(); return target.count(); }).toBe(1);
+  await target.click();
   await expect(page).toHaveTitle('Opening the company report… — Justup');
   await expect(page.locator('meta[name=description]')).not.toHaveAttribute('content', /Test Library/);
   await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);
