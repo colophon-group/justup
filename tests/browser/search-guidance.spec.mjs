@@ -140,13 +140,13 @@ test("unverified empty import is paused until manual retry returns a genuinely c
     "Imported listings need verification.",
   );
   await expect(page.locator("#feed-status")).not.toContainText(
-    "completed search",
+    "No matches for this search.",
   );
   await expect(page.locator("[data-job]")).toHaveCount(0);
   expect(calls.filter((call) => call.key.endsWith("/results"))).toHaveLength(1);
   await page.getByRole("button", { name: "Check again", exact: true }).click();
   await expect(page.locator("#feed-status")).toContainText(
-    "No matching positions found in the completed search.",
+    "No matches for this search.",
   );
   await expect(page.locator("#resume-results")).toHaveCount(0);
 });
@@ -173,10 +173,10 @@ test("limited fresh listings remain searchable and qualify an empty result", asy
   await expect(page.locator("[data-job]")).toHaveCount(0);
   await expect(status).toContainText("No matches in the available listings.");
   await expect(status).toContainText("Search coverage is limited.");
-  await expect(status).not.toContainText("completed search");
+  await expect(status).not.toContainText("No matches for this search.");
 
   await refresh.click();
-  await expect(status).toContainText("No matching positions found in the completed search.");
+  await expect(status).toContainText("No matches for this search.");
   await expect(status).not.toContainText("Search coverage is limited.");
 });
 test("a newly stale page clears visible jobs and discards unverified page items before cursor validation; retry can return the same ids", async ({
@@ -211,7 +211,7 @@ test("a newly stale page clears visible jobs and discards unverified page items 
     "Imported listings need verification.",
   );
   await expect(page.locator("[data-job]")).toHaveCount(0);
-  await expect(page.locator("#hidden-matches")).toHaveCount(0);
+  await expect(page.locator("#access-notice")).toHaveCount(0);
   await expect(page.locator("#feed-status")).not.toContainText("repeated");
   await page.getByRole("button", { name: "Check again", exact: true }).click();
   await expect(page.locator("[data-job]")).toHaveCount(1);

@@ -207,12 +207,12 @@ test('a failed hidden metadata read keeps rows, reports unavailable and waits fo
     'GET /visitor/searches/search-1/results': () => ++reads === 2 ? { abort: true } : { ...completed([visibleJob(1)]), hiddenMatches: reads === 1 ? { status: 'pending', count: null } : { status: 'exact', count: 0 } },
   });
   await page.goto('/'); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
-  await page.clock.runFor(2000); await expect(page.locator('#hidden-matches-title')).toHaveText('The recent hidden-match count is unavailable.');
+  await page.clock.runFor(2000); await expect(page.locator('#hidden-matches-status')).toHaveText('The recent hidden-match count is unavailable.');
   await expect(page.locator('[data-job="job-1"]')).toBeVisible();
   await page.clock.runFor(10_000); expect(reads).toBe(2);
   const recovered = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
   await page.locator('#retry-results').click(); await (await recovered).finished(); await page.evaluate(() => {});
-  await page.clock.runFor(120); await expect(page.locator('#hidden-matches')).toHaveCount(0);
+  await page.clock.runFor(120); await expect(page.locator('#hidden-matches-status')).toHaveCount(0);
   expect(reads).toBe(3); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
 });
 
@@ -235,11 +235,11 @@ test('a held hidden metadata reply waits for pointer release and settling withou
       document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
     });
     release(); await page.waitForLoadState('networkidle');
-    await expect(page.locator('#hidden-matches-title')).toHaveText('Checking recent hidden matches…');
-    await page.clock.runFor(2000); await expect(page.locator('#hidden-matches')).toBeVisible();
+    await expect(page.locator('#hidden-matches-status')).toHaveText('Checking recent hidden matches…');
+    await page.clock.runFor(2000); await expect(page.locator('#hidden-matches-status')).toBeVisible();
     await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })));
-    await expect(page.locator('#hidden-matches')).toBeVisible();
-    await page.clock.runFor(120); await expect(page.locator('#hidden-matches')).toHaveCount(0);
+    await expect(page.locator('#hidden-matches-status')).toBeVisible();
+    await page.clock.runFor(120); await expect(page.locator('#hidden-matches-status')).toHaveCount(0);
     const anchor = await page.evaluate(() => ({ same: window.hiddenAnchor.row === document.querySelector('[data-job="job-1"]'), focus: window.hiddenAnchor.link === document.activeElement,
       offset: Math.abs(window.hiddenAnchor.row.getBoundingClientRect().top - window.hiddenAnchor.top) }));
     expect(anchor.same).toBe(true); expect(anchor.focus).toBe(true);
@@ -264,9 +264,9 @@ test('keyboard opening the language picker stages an in-flight hidden reply unti
     await page.locator('#posting-languages').focus(); await page.locator('#posting-languages').press('Enter');
     await expect(page.locator('#posting-language-dialog')).toBeVisible();
     release(); await page.waitForLoadState('networkidle'); await page.clock.runFor(2000);
-    await expect(page.locator('#hidden-matches-title')).toHaveText('Checking recent hidden matches…');
+    await expect(page.locator('#hidden-matches-status')).toHaveText('Checking recent hidden matches…');
     await page.keyboard.press('Escape'); await page.clock.runFor(120);
-    await expect(page.locator('#hidden-matches')).toHaveCount(0);
+    await expect(page.locator('#hidden-matches-status')).toHaveCount(0);
     await expect(page.locator('[data-job="job-1"]')).toBeVisible(); expect(reads).toBe(2);
   } finally { release(); }
 });
@@ -303,7 +303,7 @@ test('same-owner resume keeps interrupted hidden reads metadata-only and within 
       expect(reads).toBe(count);
     }
     await page.clock.runFor(10_000); expect(reads).toBe(32);
-    await expect(page.locator('#feed-status')).toContainText('through the available matches');
+    await expect(page.locator('#feed-status')).toContainText('No more older matches.');
     await expect(page.locator('#feed-status')).not.toContainText('cursor'); await expect(page.locator('[data-job="job-999"]')).toHaveCount(0);
     expect(await page.evaluate(() => window.metadataRows.every(row => row === document.querySelector(`[data-job="${row.dataset.job}"]`)))).toBe(true);
     expect(calls.filter(call => /^(POST|PATCH) \/visitor\/searches/.test(call.key))).toHaveLength(0);

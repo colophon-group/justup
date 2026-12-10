@@ -4,7 +4,7 @@ import { formattingLocale } from "../../i18n/locales.ts";
 import { useEffect, useRef } from "react";
 import type { Job } from "../../api/types.ts";
 import { CompanyMark } from "../../shared/CompanyMark.tsx";
-import { ageText, salaryText, metadataText } from "./format.ts";
+import { ageText, salaryText, metadataText, workplaceKind } from "./format.ts";
 export function JobRow({
   job,
   animated,
@@ -42,13 +42,10 @@ export function JobRow({
     return () => motion?.cancel();
   }, []);
   const posting = useRef<HTMLAnchorElement>(null),
-    pay = salaryText(job.salary, locale);
+    pay = salaryText(job.salary, locale, { compact: true });
   const locations = job.locations.map((location) => location.name).join(", "),
-    workplace = [
-      ...new Set(
-        job.locations.map((location) => location.workplace ? metadataText(location.workplace, locale) : null).filter(Boolean),
-      ),
-    ].join(", ");
+    workplaces = [...new Map(job.locations.flatMap((location) => location.workplace
+      ? [[metadataText(location.workplace, locale), workplaceKind(location.workplace)] as const] : []))];
   return (
     <div className="job-slot">
       <article
@@ -67,7 +64,7 @@ export function JobRow({
       >
         {job.isNew && !viewed ? <span className="new-edge" aria-hidden="true" /> : null}
         <div className="job-age">
-          <span className="new-badge" aria-hidden={!job.isNew || viewed} style={{ visibility: job.isNew && !viewed ? "visible" : "hidden" }}>{t("New")}</span>
+          {job.isNew && !viewed ? <span className="new-badge">{t("New")}</span> : null}
           <time
             dateTime={job.firstObserved}
             title={t("First observed {date}", { date: new Date(job.firstObserved).toLocaleDateString(formattingLocale(locale)) })}
@@ -96,12 +93,17 @@ export function JobRow({
           </h2>
           <div className="job-facts">
             {locations ? (
-              <span>
-                <span aria-hidden="true">⌖ </span>
+              <span className="job-fact">
+                <ListingIcon kind="location" />
                 {locations}
               </span>
             ) : null}
-            {workplace ? <span>{workplace}</span> : null}
+            {workplaces.map(([label, kind]) => (
+              <span className="job-fact" key={label}>
+                {kind ? <ListingIcon kind={kind} /> : null}
+                {label}
+              </span>
+            ))}
             {job.employmentTypes.length ? (
               <span>
                 {job.employmentTypes
@@ -111,10 +113,12 @@ export function JobRow({
             ) : null}
           </div>
           {pay ? (
-            <span className="job-salary">
-              <span aria-hidden="true">¤ </span>
-              {pay}
-            </span>
+            <div className="job-salary">
+              <span className="job-pay">
+                <ListingIcon kind="salary" />
+                {pay}
+              </span>
+            </div>
           ) : null}
         </div>
         <div className="job-employer">
@@ -125,12 +129,36 @@ export function JobRow({
             <CompanyMark company={job.company} />
             <span>{job.company.name}</span>
           </a>
-          <p className="job-source">{t("Direct from employer")}</p>
+          <p className="job-source">{t("Company career page")}</p>
         </div>
-        <span className="open-posting" aria-hidden="true">
+        <a
+          className="open-posting row-arrow"
+          href={job.sourceUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={t("Open {title} at {company} in a new tab", { title: job.title, company: job.company.name })}
+          onClick={() => onViewed?.(job.id)}
+          onAuxClick={event => { if (event.button === 1) onViewed?.(job.id); }}
+        >
           ↗
-        </span>
+        </a>
       </article>
     </div>
+  );
+}
+const iconPaths = {
+  location: <><path d="M13.5 6.5c0 4-5.5 8-5.5 8s-5.5-4-5.5-8a5.5 5.5 0 0 1 11 0Z" /><circle cx="8" cy="6.5" r="1.7" /></>,
+  remote: <><rect x="2.5" y="2.5" width="11" height="8" rx="1" /><path d="M1 13.5h14M6 10.5v3m4-3v3" /></>,
+  hybrid: <path d="M1 7 5 3l4 4M2.5 6v7.5H8M5 13.5v-4m4-7H14v11h-4m1-8h1m-1 3h1m-1 3h1" />,
+  onsite: <path d="M3 14V2h10v12M1 14h14M6 5h.5M9.5 5h.5M6 8h.5M9.5 8h.5M7 14v-3h2v3" />,
+  salary: <><rect x="1.5" y="3.5" width="13" height="9" rx="1" /><circle cx="8" cy="8" r="2" /><path d="M4 8h.01M12 8h.01" /></>,
+};
+/** A decorative line icon in front of a listing fact; the fact's text stays the label. */
+function ListingIcon({ kind }: { kind: keyof typeof iconPaths }) {
+  return (
+    <svg className="listing-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      {iconPaths[kind]}
+    </svg>
   );
 }

@@ -367,7 +367,7 @@ test('sign-in restores transferred searches, latest draft and viewed state along
   await expect(page.locator('#query')).toHaveValue('Remote library jobs without night shifts');
   await expect(page.locator('[data-job="job-1"]')).toHaveClass(/viewed/);
   await expect(page.locator('[data-job="job-2"]')).toBeVisible();
-  await expect(page.locator('#hidden-matches')).toHaveCount(0);
+  await expect(page.locator('#access-notice')).toHaveCount(0);
   expect(member.read().state.drafts['member-search']).toBe('Existing private museum edit');
   expect(transferred).toBe(true);
   expect(calls.filter(call => call.key === 'POST /visitor/searches')).toHaveLength(1);
