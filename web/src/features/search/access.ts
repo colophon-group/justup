@@ -1,7 +1,7 @@
 // What the results panel shows about access: nothing with full access, the free-period notice during a
 // free week or welcome month, and the access gate for everyone without full access.
 import type { Session } from '../../api/types.ts';
-import { accountPlan } from '../../app/topbar.ts';
+import { accountPlan } from '../../shared/account.ts';
 
 export type FeedAccess =
   | { kind: 'full' }
