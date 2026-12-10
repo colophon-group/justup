@@ -1842,9 +1842,9 @@ export const messages = {
     "Almeno {count} offerte recenti nascoste",
     "Al menos {count} coincidencias recientes ocultas"
   ],
-  "Checking recent hidden matches…": ["Neue verborgene Treffer werden geprüft…", "Vérification des résultats récents masqués…", "Verifica dei risultati recenti nascosti…", "Comprobando resultados recientes ocultos…"],
-  "The recent hidden-match count is unavailable.": ["Die Anzahl neuer verborgener Treffer ist nicht verfügbar.", "Le nombre de résultats récents masqués est indisponible.", "Il numero di risultati recenti nascosti non è disponibile.", "El número de resultados recientes ocultos no está disponible."],
-  "No recent hidden matches confirmed yet.": ["Noch keine neuen verborgenen Treffer bestätigt.", "Aucun résultat récent masqué confirmé pour le moment.", "Nessun risultato recente nascosto ancora confermato.", "Aún no se han confirmado resultados recientes ocultos."],
+  "Checking recent hidden matches…": ["Neue verborgene Treffer werden geprüft…", "Vérification des offres récentes masquées…", "Verifica dei risultati recenti nascosti…", "Comprobando resultados recientes ocultos…"],
+  "The recent hidden-match count is unavailable.": ["Die Anzahl neuer verborgener Treffer ist nicht verfügbar.", "Le nombre d’offres récentes masquées est indisponible.", "Il numero di risultati recenti nascosti non è disponibile.", "El número de resultados recientes ocultos no está disponible."],
+  "No recent hidden matches confirmed yet.": ["Noch keine neuen verborgenen Treffer bestätigt.", "Aucune offre récente masquée confirmée pour le moment.", "Nessun risultato recente nascosto ancora confermato.", "Aún no se han confirmado resultados recientes ocultos."],
   "{count} positions still awaiting requirement checks.": [
     "{count} Stellen warten noch auf die Anforderungsprüfung.",
     "{count} postes attendent encore la vérification des critères.",
