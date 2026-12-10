@@ -11,6 +11,13 @@ export function canonicalLanguage(value) {
   if(typeof value!=='string'||value.length>200)return null;
   try{return Intl.getCanonicalLocales(value)[0]??null;}catch{return null;}
 }
+export const MAX_POSTING_LANGUAGES = 64;
+/** The canonical form of a selectable posting language, or null for extensions, private use and qaa-qtz. */
+export function postingLanguageTag(value) {
+  const tag=canonicalLanguage(value),parts=tag?.split('-');
+  if(!parts||parts.some(part=>part.length===1)||/^q[a-t][a-z]$/u.test(parts[0]))return null;
+  return tag;
+}
 export function resolveInterfaceLocale(browserLanguages=[],override=null,supported=SUPPORTED_INTERFACE_LOCALES) {
   if(override&&supported.includes(override))return override;
   for(const tag of browserLanguages){const locale=canonicalLanguage(tag)?.split('-')[0];if(supported.includes(locale))return locale;}
@@ -80,13 +87,13 @@ export function createReadingPreferencesService({db,feed,ownerAuthority,now=Date
     if(raw.length>4000)throw problem('invalid_input');
     return raw.split(',').map(v=>{const tag=canonicalLanguage(v.trim());if(!tag)throw problem('invalid_input');return tag;});
   }
-  // Any valid BCP 47 language tag may be chosen, including languages no posting uses yet; the request body
-  // limit bounds the list.
+  // A selection holds up to MAX_POSTING_LANGUAGES BCP 47 tags, stored in canonical form, including languages no
+  // posting uses yet. Extensions, private use and the reserved qaa-qtz range are rejected.
   function validateOptions(value) {
     exact(value,['followedOnly','postingLanguages']);
-    if(typeof value.followedOnly!=='boolean'||!Array.isArray(value.postingLanguages))throw problem('invalid_input');
-    for(const id of value.postingLanguages)if(!canonicalLanguage(id))throw problem('invalid_input');
-    return {followedOnly:value.followedOnly,postingLanguages:[...new Set(value.postingLanguages)].sort()};
+    if(typeof value.followedOnly!=='boolean'||!Array.isArray(value.postingLanguages)||value.postingLanguages.length>MAX_POSTING_LANGUAGES)throw problem('invalid_input');
+    const languages=value.postingLanguages.map(id=>{const tag=postingLanguageTag(id);if(!tag)throw problem('invalid_input');return tag;});
+    return {followedOnly:value.followedOnly,postingLanguages:[...new Set(languages)].sort()};
   }
   const saveOptions=(owner,id,value)=>db.prepare('INSERT INTO justup_search_options VALUES(?,?,?) ON CONFLICT(owner_id,search_id) DO UPDATE SET options_json=excluded.options_json').run(owner,id,JSON.stringify(value));
   function deleteAccountData(owner) {for(const table of ['justup_company_follows','justup_follow_revisions','justup_preferences','justup_search_options'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(owner);}

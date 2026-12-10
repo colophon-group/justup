@@ -7,11 +7,11 @@ import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { resolveInterfaceLocale } from "../../i18n/locales.ts";
 import { Dialog } from "../../shared/Dialog.tsx";
 import {
-  LANGUAGE_PAGE, browserLanguageNames, languageRows, localLanguageName, orderLanguageRows, otherLanguageNames, selectLanguage,
+  LANGUAGE_PAGE, MAX_POSTING_LANGUAGES, browserLanguageNames, languageRows, localLanguageName, orderLanguageRows, otherLanguageNames, selectLanguage,
   type LanguageRecord,
 } from "./postingLanguageList.ts";
 
-// The ISO 639 catalogue is a separate browser chunk, fetched once on the first "Show more" or search.
+// The language catalogue is a separate browser chunk, fetched once on the first "Show more" or search.
 // The server renderer never loads it, so the Worker bundle leaves it out.
 let catalogueLoad: Promise<readonly LanguageRecord[]> | null = null;
 function loadLanguageCatalogue(): Promise<readonly LanguageRecord[]> {
@@ -85,6 +85,7 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
     : t("Any language");
   const unavailable = !catalogue || !supported;
   const locked = saving || disabled || unavailable;
+  const full = draft.length >= MAX_POSTING_LANGUAGES;
   const showMore = languages ? ordered.length > limit : languagesState !== "failed";
   return <div className="posting-languages">
     <button ref={trigger} type="button" id="posting-languages" className="language-trigger"
@@ -125,7 +126,7 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
           {visible.map(row => {
             const other = otherLanguageNames(row), id = `posting-language-${row.code}`;
             return <label key={row.code} className="posting-language-choice">
-              <input type="checkbox" value={row.code} checked={draft.includes(row.code)} aria-labelledby={`${id}-name`} aria-describedby={`${other.native || other.english ? `${id}-other ` : ""}${id}-code`}
+              <input type="checkbox" value={row.code} checked={draft.includes(row.code)} disabled={full && !draft.includes(row.code)} aria-labelledby={`${id}-name`} aria-describedby={`${other.native || other.english ? `${id}-other ` : ""}${id}-code`}
                 onChange={event => setDraft(values => selectLanguage(values, row.code, event.target.checked))} />
               <span>
                 <b id={`${id}-name`}>{row.local}</b>

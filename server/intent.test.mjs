@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { createIntentService,compileIntent,intentCapabilities,primaryMatches,intentModelInput,INTENT_CACHE_TTL_MS } from './intent.mjs';
+import { createIntentService,compileIntent,intentCapabilities,primaryFilter,intentModelInput,INTENT_CACHE_TTL_MS } from './intent.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
 import { createFakeModelClient,FAKE_MODEL,providerError } from './model-fake.mjs';
@@ -60,7 +60,7 @@ test('large catalogue projection and bounded repair fit stdin while compiler see
   const query='Backend at Company 947 in Country 1',input=intentModelInput({query,capabilities:caps});assert.ok(Buffer.byteLength(JSON.stringify(input))<22000);assert.equal(input.query,query);assert.ok(input.capabilities.values.companies.some(c=>c.id==='company-947'));assert.equal(input.capabilities.catalogue.totals.companies,1000);
   const wrong=compileIntent(output({companyInclude:['Company 947'],locations:['City 9999']}),caps);assert.equal(wrong.ok,false);assert.ok(wrong.diagnostics.some(d=>d.path==='$.configuration.filters.locations[0]'&&d.alternatives.length<=6));
   const repair=intentModelInput({query,capabilities:caps,prior:{query,configuration:{schemaVersion:1,filters:{locations:jobs.map(j=>j.locations[0].name)},residualAi:null}},repair:{diagnostics:wrong.diagnostics,previous:output({companyInclude:['Company 947'],locations:['City 9999']})}});assert.ok(Buffer.byteLength(JSON.stringify(repair))+1600<24576);assert.equal(repair.prior.configurationContextPartial,true);
-  const compiled=compileIntent(output({locations:['Country 1']}),caps);assert.equal(compiled.ok,true);assert.deepEqual(compiled.value.configuration.filters.locations,['Country 1']);assert.equal(jobs.filter(j=>primaryMatches(j,compiled.value.configuration)).length,500);
+  const compiled=compileIntent(output({locations:['Country 1']}),caps);assert.equal(compiled.ok,true);assert.deepEqual(compiled.value.configuration.filters.locations,['Country 1']);assert.equal(jobs.filter(primaryFilter(compiled.value.configuration)).length,500);
   const ambiguous=compileIntent(output({locations:['Paris']}),intentCapabilities([job('a',{locations:[{name:'Paris, France',workplace:'onsite'}]}),job('b',{locations:[{name:'Paris, United States',workplace:'onsite'}]})]));assert.equal(ambiguous.ok,false);
 });
 test('company prefill is bounded positive unknown metadata, never a known, ambiguous, excluded or unrelated mention',()=>{
@@ -88,8 +88,8 @@ test('known imported company without eligible jobs compiles to a fresh zero resu
   const page=(await f.route('GET',`/searches/${created.body.search.id}/results?revision=1`)).body;assert.deepEqual(page.items,[]);assert.equal(page.continuation.state,'exhausted');assert.equal(page.coverage.stale,false);
 });
 test('missing location/seniority evidence cannot satisfy required terms',()=>{
-  for(const filters of [{locations:['Zurich, Switzerland']},{workplaces:['remote']},{seniority:['senior']}]) assert.equal(primaryMatches(job('a',{locations:[],seniority:null}),{filters}),false);
-  assert.equal(primaryMatches(job('a'),{filters:{titleAny:['BACKEND']}}),true);
+  for(const filters of [{locations:['Zurich, Switzerland']},{workplaces:['remote']},{seniority:['senior']}]) assert.equal(primaryFilter({filters})(job('a',{locations:[],seniority:null})),false);
+  assert.equal(primaryFilter({filters:{titleAny:['BACKEND']}})(job('a')),true);
 });
 test('description conditions are not filters: body filters fail the schema and phrases go to the AI filter',()=>{
   const caps=intentCapabilities([job('a')],true);

@@ -1,7 +1,7 @@
 // Browser-only interaction contracts complement the real HTTP/SQLite assembly journey.
 import { expect, test } from '@playwright/test';
 import { mockApi, search, completed, task, proposal } from './api-fixture.mjs';
-const catalogue = { postingLanguages: [{ id: 'de-CH', name: 'Swiss High German' }, { id: 'fr', name: 'French' }, ...Array.from({ length: 24 }, (_, i) => ({ id: `en-x-${String(i).padStart(5, '0')}`, name: `English variant ${i}` }))], emptySelection: 'any', selectionOperator: 'or', queryCombination: 'intersection' };
+const catalogue = { postingLanguages: [{ id: 'de-CH', name: 'Swiss High German' }, { id: 'fr', name: 'French' }, ...['AU', 'BE', 'BW', 'BZ', 'CA', 'DK', 'FI', 'GB', 'GH', 'GY', 'HK', 'IE', 'IL', 'IN', 'JM', 'KE', 'MT', 'MY', 'NG', 'NZ', 'PH', 'SG', 'ZA', 'ZW'].map((region, i) => ({ id: `en-${region}`, name: `English variant ${i}` }))], emptySelection: 'any', selectionOperator: 'or', queryCombination: 'intersection' };
 const initial = () => ({ ...search(), options: { followedOnly: true, postingLanguages: ['it'] } });
 for (const [locale, label, find] of [['en', 'Posting languages.', 'Find a language'], ['de', 'Sprachen der Stellenanzeigen.', 'Sprache finden'], ['fr', 'Langues des offres.', 'Trouver une langue'], ['it', 'Lingue degli annunci.', 'Cerca una lingua'], ['es', 'Idiomas de las ofertas.', 'Buscar un idioma']]) test(`searchable keyboard selection stays independent from ${locale} interface at mobile width`, async ({ browser }) => {
   const context = await browser.newContext({ locale: `${locale}-CH`, viewport: { width: 375, height: 812 } });
@@ -231,6 +231,7 @@ for (const [width, height] of [[1411, 900], [390, 844]]) test(`the dialog choose
   await expect(page.locator('#posting-language-count')).toHaveText('2 selected');
   await expect(page.locator('#posting-language-any')).toHaveAttribute('aria-pressed', 'false');
   await dialog.getByRole('button', { name: 'Remove language: French' }).click();
+  await expect(page.locator('#posting-language-find')).toBeFocused();
   await expect(dialog.getByRole('checkbox', { name: 'French', exact: true })).not.toBeChecked();
   await expect(page.locator('.posting-language-chip')).toHaveText(['Swiss High German×']);
   await expect(page.locator('#posting-language-count')).toHaveText('1 selected');
@@ -240,13 +241,17 @@ for (const [width, height] of [[1411, 900], [390, 844]]) test(`the dialog choose
   expect(chunks).toHaveLength(1);
   await page.locator('#posting-language-find').fill('schwiizertüütsch');
   await expect(boxes).toHaveCount(1);
+  // ISO 639-2 codes find a language but are never sent.
+  await page.locator('#posting-language-find').fill('dut');
+  await expect(boxes.first()).toHaveValue('nl');
   await page.locator('#posting-language-find').fill('Swiss German');
   await expect(boxes.first()).toHaveValue('gsw');
   await dialog.getByRole('checkbox', { name: 'Swiss German', exact: true }).check();
   await expect(page.locator('#posting-language-count')).toHaveText('2 selected');
   expect(await page.locator('#posting-language-dialog').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  const box = await page.locator('#posting-language-dialog').boundingBox();
-  if (width < 720) expect(Math.round(box.height)).toBe(height - 32); else expect(box.height).toBeLessThan(height - 32);
+  // As in the mockup, the list is capped near a third of the viewport height at every width.
+  const list = await page.locator('#posting-language-list').boundingBox();
+  expect(list.height).toBeLessThanOrEqual(height * (width <= 720 ? 0.3 : 0.31) + 1);
   await page.locator('#posting-language-done').click();
   await expect(dialog).not.toBeVisible(); await expect(opener).toBeFocused();
   const writes = () => calls.filter(call => call.key === 'PATCH /searches/search-1/options').map(call => call.body);

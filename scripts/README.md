@@ -37,3 +37,5 @@ See [deploy/frontend](../deploy/frontend/README.md).
 - `account-test-journey.mjs`: one disposable account through verification, activation and deletion over HTTP
   ([account verification](../docs/account-verification.md)).
 - `hiring-wire/`: [Hiring Wire tools](hiring-wire/README.md).
+- `language-catalogue.mjs`: regenerates the posting-language catalogue from the IANA Language Subtag Registry
+  and the Library of Congress ISO 639-2 table ([sources and licences](../web/src/features/search/languages.md)).

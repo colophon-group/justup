@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { validateModelData } from './model-output.mjs';
-import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES, canonicalLanguage } from './reading-preferences.mjs';
+import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES, postingLanguageTag } from './reading-preferences.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
 const schema = JSON.parse(schemaBytes);
@@ -140,17 +140,22 @@ export function compileIntent(raw, capabilities,{query}={}) {
   return {ok:true,value:{title:data.title,configuration:data.configuration,requirements:data.requirements.map(({bindings,companyReference,...r})=>r),warnings,description:parts.join(' ')||'All eligible imported jobs.'}};
 }
 
-export function primaryMatches(job, {filters:f}) {
-  const includes=(list,value)=>list?.includes(value), contains=(s,t)=>fold(s).includes(fold(t));
-  if(f.companyInclude&&!includes(f.companyInclude,job.companyId)) return false;
-  if(includes(f.companyExclude,job.companyId)) return false;
-  if(f.titleAny&&!f.titleAny.some(t=>contains(job.title,t))) return false;
-  if(f.locations&&!job.locations.some(l=>includes(f.locations,l.name)||typeof l.name==='string'&&includes(f.locations,l.name.split(',').at(-1).trim()))) return false;
-  if(f.workplaces&&!job.locations.some(l=>includes(f.workplaces,l.workplace))) return false;
-  if(f.employmentTypes&&!job.employmentTypes.some(t=>includes(f.employmentTypes,t))) return false;
-  if(f.postingLanguages&&!job.locales.some(t=>includes(f.postingLanguages,t))) return false;
-  if(f.seniority&&!includes(f.seniority,job.seniority?.id)) return false;
-  return true;
+// Builds each filter's value set once; the returned predicate runs per job.
+export function primaryFilter({filters:f}) {
+  const set=list=>list?new Set(list):null, contains=(s,t)=>fold(s).includes(fold(t));
+  const companyInclude=set(f.companyInclude), companyExclude=set(f.companyExclude), locations=set(f.locations), workplaces=set(f.workplaces);
+  const employmentTypes=set(f.employmentTypes), postingLanguages=set(f.postingLanguages), seniority=set(f.seniority), titleAny=f.titleAny;
+  return job=>{
+    if(companyInclude&&!companyInclude.has(job.companyId)) return false;
+    if(companyExclude?.has(job.companyId)) return false;
+    if(titleAny&&!titleAny.some(t=>contains(job.title,t))) return false;
+    if(locations&&!job.locations.some(l=>locations.has(l.name)||typeof l.name==='string'&&locations.has(l.name.split(',').at(-1).trim()))) return false;
+    if(workplaces&&!job.locations.some(l=>workplaces.has(l.workplace))) return false;
+    if(employmentTypes&&!job.employmentTypes.some(t=>employmentTypes.has(t))) return false;
+    if(postingLanguages&&!job.locales.some(t=>postingLanguages.has(t))) return false;
+    if(seniority&&!seniority.has(job.seniority?.id)) return false;
+    return true;
+  };
 }
 
 // client: the model client ({available, call, modelFor}); only the runner has one.
@@ -334,7 +339,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
       if(residual)delegateCursor=c.delegate_cursor;else position=c.position;
     }
     function continuationToken(value){if(snapshot)return null;const id=randomUUID();db.prepare(`INSERT INTO ${table} VALUES(?,?,?,?,?,?,?,?)`).run(id,ownerOf(ctx),r.id,r.revision,generation,accessHash,value,now());return id;}
-    const hiddenJobs=ctx.viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.().filter(j=>primaryMatches(j,configuration));
+    const hiddenJobs=ctx.viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.().filter(primaryFilter(configuration));
     const hiddenMatches=coverage.stale||!coverage.verifiedAt||!hiddenJobs?{status:'unavailable',count:null}:residual?null:{status:'exact',count:hiddenJobs.length};
     const base={searchId:r.id,revision:r.revision,asOf:new Date(now()).toISOString(),coverage,hiddenMatches:hiddenMatches??{status:'pending',count:null},...(snapshot?{reconciliation:{complete:false,retainedItemIds:[]}}:{})};
     if(coverage.stale||!coverage.verifiedAt){
@@ -342,7 +347,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
       const id=cursor??continuationToken(residual?delegateCursor:position);
       return {...base,items:[],continuation:{cursor:id,state:'paused',retryAfterMs:5000},ai:{status:residual?'dependency_unavailable':'not_required'},coverage:{...coverage,stale:true,state:'import_unavailable',description:'Imported listings need verification.'}};
     }
-    const jobs=feed.eligibleJobs({viewer:ctx.viewer}).filter(j=>primaryMatches(j,configuration));
+    const jobs=feed.eligibleJobs({viewer:ctx.viewer}).filter(primaryFilter(configuration));
     assertGeneration();
     const matchingPage=snapshot?matching?.snapshot:matching?.page;
     if(residual&&matchingPage){
@@ -386,7 +391,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   }
 
   async function route(ctx) {
-    if(ctx.path==='/search-options'&&ctx.method==='GET')return {status:200,body:{postingLanguages:catalogueCapabilities().values.postingLanguages.filter(id=>canonicalLanguage(id)).map(id=>({id,name:new Intl.DisplayNames(['en'],{type:'language'}).of(id)})),emptySelection:'any',selectionOperator:'or',queryCombination:'intersection'}};
+    if(ctx.path==='/search-options'&&ctx.method==='GET')return {status:200,body:{postingLanguages:catalogueCapabilities().values.postingLanguages.filter(id=>postingLanguageTag(id)===id).map(id=>({id,name:new Intl.DisplayNames(['en'],{type:'language'}).of(id)})),emptySelection:'any',selectionOperator:'or',queryCombination:'intersection'}};
     if(!/^\/searches(?:\/|$)/.test(ctx.path)) return null;
     if(!ownerOf(ctx)||!ctx.viewer||!authority(ownerOf(ctx),ctx.method==='DELETE'||ctx.method==='GET'&&!ctx.path.endsWith('/results'),ctx.interfaceLocale)) throw err('unauthenticated',401,'Sign in to continue.');
     const id=ctx.path.split('/')[2],r=id?row(ownerOf(ctx),id):null;
