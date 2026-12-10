@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { pageHref } from "../../app/useRoute.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
-import { formattingLocale, type InterfaceLocale } from "../../i18n/locales.ts";
+import type { InterfaceLocale } from "../../i18n/locales.ts";
 import type { CSSProperties, FocusEvent } from "react";
 import type { ApiClient } from "../../api/client.ts";
 import type { HiringWireEdition, HiringWireItem } from "../../api/types.ts";
@@ -15,34 +15,39 @@ interface Props {
   dialogOpen: boolean;
   onFocusExit: () => void;
 }
-function comparison(item: HiringWireItem, locale: InterfaceLocale): string {
-  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
-  const { previous, current, percentageChange } = item.activity;
-  return percentageChange === null
-    ? `${number.format(previous)} → ${number.format(current)}`
-    : `${percentageChange > 0 ? "+" : ""}${number.format(percentageChange)}%`;
+/** The chip: direction and whole percent, or the two counts when the previous week had none. */
+function comparison(item: HiringWireItem, locale: InterfaceLocale): { chip: string; change: string | null } {
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
+  const { previous, current, change } = item.activity;
+  if (previous === 0) return { chip: `${number.format(previous)} → ${number.format(current)}`, change: null };
+  const whole = Math.round(Math.abs(change) / previous * 100);
+  const sign = whole === 0 ? 0 : Math.sign(change);
+  const value = sign > 0 ? `+${number.format(whole)}%` : sign < 0 ? `−${number.format(whole)}%` : `${number.format(0)}%`;
+  return { chip: `${sign > 0 ? "↑" : sign < 0 ? "↓" : "→"} ${value}`, change: value };
+}
+function Sparkline({ daily }: { daily: readonly number[] }) {
+  const maximum = Math.max(...daily), minimum = Math.min(...daily);
+  const points = daily.map((value, index) =>
+    `${2 + index * 5},${maximum === minimum ? 8 : 13 - (value - minimum) / (maximum - minimum) * 11}`).join(" ");
+  return <svg className="wire-spark" viewBox="0 0 34 16" aria-hidden="true"><polyline points={points} /></svg>;
 }
 function Story({ item, duplicate }: { item: HiringWireItem; duplicate: boolean }) {
   const { t, locale } = useInterfaceLocale();
-  const { previous, current } = item.activity;
-  const maximum = Math.max(previous, current, 1);
-  const y = (count: number) => 18 - count / maximum * 14;
-  const headline = t(new Intl.PluralRules(locale).select(current) === "one"
+  const { previous, current, daily } = item.activity;
+  const counts = { current: current.toLocaleString(locale), previous: previous.toLocaleString(locale) };
+  const headline = item.headlines?.[locale] ?? t(new Intl.PluralRules(locale).select(current) === "one"
     ? "{current} newly observed listing, compared with {previous} the previous week"
-    : "{current} newly observed listings, compared with {previous} the previous week",
-  { current: current.toLocaleString(locale), previous: previous.toLocaleString(locale) });
+    : "{current} newly observed listings, compared with {previous} the previous week", counts);
+  const { chip, change } = comparison(item, locale);
   return <li>
     <a className="wire-item" href={pageHref("company", locale, item.company.id)} tabIndex={duplicate ? -1 : undefined}
       onMouseDown={event => { if (duplicate) event.preventDefault(); }}>
       <span className="wire-company">{item.company.name}</span>
       <span className="wire-headline">{headline}</span>
-      <svg className="wire-comparison" viewBox="0 0 36 22" width="36" height="22" aria-hidden="true">
-        <path d={`M3 ${y(previous)} L33 ${y(current)}`} />
-        <circle cx="3" cy={y(previous)} r="2" /><circle cx="33" cy={y(current)} r="2" />
-      </svg>
-      <span className="wire-change" aria-label={item.activity.percentageChange === null
-        ? t("Newly observed listings: {previous} previous week, {current} current week", { previous: previous.toLocaleString(locale), current: current.toLocaleString(locale) })
-        : t("Newly observed listings changed {change}; {previous} previous week, {current} current week", { change: comparison(item, locale), previous: previous.toLocaleString(locale), current: current.toLocaleString(locale) })}>{comparison(item, locale)}</span>
+      {daily ? <Sparkline daily={daily} /> : null}
+      <span className="wire-change" aria-label={change === null
+        ? t("Newly observed listings: {previous} previous week, {current} current week", counts)
+        : t("Newly observed listings changed {change}; {previous} previous week, {current} current week", { change, ...counts })}>{chip}</span>
     </a>
   </li>;
 }
@@ -50,13 +55,14 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
   edition: HiringWireEdition; reducedMotion: boolean; dialogOpen: boolean; onFocusExit: () => void;
 }) {
   const { t, locale } = useInterfaceLocale();
-  const viewport = useRef<HTMLElement>(null), items = useRef<HTMLUListElement>(null);
+  const host = useRef<HTMLElement>(null), viewport = useRef<HTMLDivElement>(null), items = useRef<HTMLUListElement>(null);
   const [measurements, setMeasurements] = useState({ width: 0, repeats: 1 }), [keyboardReading, setKeyboardReading] = useState(false);
   const [away, setAway] = useState(() => typeof document !== "undefined" && document.hidden);
+  const [offscreen, setOffscreen] = useState(false);
   const staticReading = reducedMotion || keyboardReading;
   useLayoutEffect(() => () => {
     // Recover only a focus target that is about to disappear, before host-node removal.
-    if (viewport.current?.contains(document.activeElement)) onFocusExit();
+    if (host.current?.contains(document.activeElement)) onFocusExit();
   }, [onFocusExit]);
   useLayoutEffect(() => {
     const node = items.current, frame = viewport.current;
@@ -70,11 +76,20 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
     const observer = new ResizeObserver(measure);
     observer.observe(node); observer.observe(frame); measure();
     return () => observer.disconnect();
-  }, [edition.id]);
+  }, [edition.id, locale]);
   useEffect(() => {
     const update = () => setAway(document.hidden);
     document.addEventListener("visibilitychange", update);
     return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  useEffect(() => {
+    const node = host.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) setOffscreen(!entry.isIntersecting);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
     if (!staticReading) { if (viewport.current) viewport.current.scrollLeft = 0; return; }
@@ -83,24 +98,26 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
       focused.scrollIntoView({ block: "nearest", inline: "start", behavior: "instant" });
   }, [staticReading]);
   const onFocus = (event: FocusEvent<HTMLElement>) => {
-    if (event.target instanceof HTMLElement && event.target.matches(":focus-visible")) {
+    if (event.target instanceof HTMLElement && viewport.current?.contains(event.target) && event.target.matches(":focus-visible")) {
       setKeyboardReading(true);
       event.target.scrollIntoView({ block: "nearest", inline: "start", behavior: "instant" });
     }
   };
-  const style = { "--wire-distance": `${measurements.width}px`, "--wire-duration": `${measurements.width / 27}s` } as CSSProperties;
-  const periodEnd = new Intl.DateTimeFormat(formattingLocale(locale), { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(edition.period.end));
-  return <section id="hiring-wire" ref={viewport} className={`hiring-wire${staticReading ? " wire-reading" : ""}`}
-    aria-label={t("Company listing activity, week ending {date}", { date: periodEnd })} data-paused={dialogOpen || away || !measurements.width}
+  const style = { "--wire-distance": `${measurements.width}px`, "--wire-duration": `${Math.max(45, measurements.width / 27)}s` } as CSSProperties;
+  return <section id="hiring-wire" ref={host} className={`hiring-wire${staticReading ? " wire-reading" : ""}`}
+    aria-label={t("Company updates")} data-edition={edition.id}
+    data-paused={dialogOpen || away || offscreen || !measurements.width}
     onFocusCapture={onFocus}
-    onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setKeyboardReading(false); }}
+    onBlurCapture={event => { if (!viewport.current?.contains(event.relatedTarget)) setKeyboardReading(false); }}
     onPointerDownCapture={() => setKeyboardReading(false)}>
-    <div className="wire-track" style={style}>
-      <div className="wire-group">
-        <ul ref={items} className="wire-items">{edition.items.map(item => <Story key={item.company.id} item={item} duplicate={false} />)}</ul>
-        {Array.from({ length: measurements.repeats - 1 }, (_, index) => <ul key={index} className="wire-items wire-visual-copy" aria-hidden="true">{edition.items.map(item => <Story key={item.company.id} item={item} duplicate />)}</ul>)}
+    <div ref={viewport} className="wire-viewport">
+      <div className="wire-track" style={style}>
+        <div className="wire-group">
+          <ul ref={items} className="wire-items">{edition.items.map(item => <Story key={item.company.id} item={item} duplicate={false} />)}</ul>
+          {Array.from({ length: measurements.repeats - 1 }, (_, index) => <ul key={index} className="wire-items wire-visual-copy" aria-hidden="true">{edition.items.map(item => <Story key={item.company.id} item={item} duplicate />)}</ul>)}
+        </div>
+        <div className="wire-group wire-duplicate" aria-hidden="true">{Array.from({ length: measurements.repeats }, (_, index) => <ul key={index} className="wire-items">{edition.items.map(item => <Story key={item.company.id} item={item} duplicate />)}</ul>)}</div>
       </div>
-      <div className="wire-group wire-duplicate" aria-hidden="true">{Array.from({ length: measurements.repeats }, (_, index) => <ul key={index} className="wire-items">{edition.items.map(item => <Story key={item.company.id} item={item} duplicate />)}</ul>)}</div>
     </div>
   </section>;
 }

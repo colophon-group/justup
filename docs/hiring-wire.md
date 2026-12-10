@@ -83,13 +83,47 @@ the shared slot. Tests run the editorial through the real client over `server/mo
 
 ## Public reads, persistence and retention
 
-`GET /api/v1/hiring-wire` returns `{state:"published"|"unavailable",edition:null|edition}`. A current edition expires exactly at `period.end + 7 days`, independently of its publication/retry time. At that instant the current read and capability become unavailable. `GET /api/v1/hiring-wire/editions/YYYY-MM-DD` uses the same envelope and returns an already published retained edition as historical content even after expiry. The public edition has `id`, `title`, `period:{start,end,previousStart}`, `snapshotAt`, `publishedAt`, `expiresAt`, `methodology`, and `items`. Each item is `{company:{id,name,url},headline,activity:{current,previous,change,percentageChange},scope:"Comparable career pages"}`. The frontend must hide a current edition at its declared expiry, including after a visibility resume, and refetch within a bounded interval. Company names are at most 200 characters, company URLs at most 2,048, deterministic headlines at most 320, and items at most six. There is no generation, draft, raw fact, workspace or execution HTTP endpoint. Internal task output contains only `{editionId}` and is not exposed through account task polling.
+`GET /api/v1/hiring-wire` returns `{state:"published"|"unavailable",edition:null|edition}`. A current edition expires exactly at `period.end + 7 days`, independently of its publication/retry time. At that instant the current read and capability become unavailable. `GET /api/v1/hiring-wire/editions/YYYY-MM-DD` uses the same envelope and returns an already published retained edition as historical content even after expiry. The public edition has `id`, `title`, `period:{start,end,previousStart}`, `snapshotAt`, `publishedAt`, `expiresAt`, `methodology`, and `items`. Each item is `{company:{id,name,url},headline,activity:{current,previous,change,percentageChange},scope:"Comparable career pages"}`. The browser decoder also accepts the optional [editorial fields](#read-the-editorial-fields). The frontend must hide a current edition at its declared expiry, including after a visibility resume, and refetch within a bounded interval. Company names are at most 200 characters, company URLs at most 2,048, deterministic headlines at most 320, and items at most six. There is no generation, draft, raw fact, workspace or execution HTTP endpoint. Internal task output contains only `{editionId}` and is not exposed through account task polling.
 
 The service creates three additive strict SQLite tables: `hiring_wire_editions`, `hiring_wire_executions` and `hiring_wire_tool_versions`. An edition stores its period, immutable as-of projection/hash, compiler version/facts/suppression evidence, prior-edition continuity, selections, recipe, execution receipt and publication outcome. Database triggers reject updates to a frozen snapshot and to a published edition. Publication and task completion share one transaction; an expired/cancelled lease cannot publish. A partial editorial or publication failure leaves the frozen evidence available for an explicit same-period retry.
 
 The newest 52 published editions and their immutable evidence remain by default. Older complete editions are removed only by retention after a new publication; the configured minimum is eight. Pending rows and execution attempts expire after 30 days, attempts are additionally capped at 256, and working recipes at 32 revisions. Each retained edition stores its exact used recipe independently of working-history cleanup. Public content is at most 16 KiB per edition. Wire stores no account-owned state, so account deletion neither deletes public news nor leaves private account references in it. Ordinary application backup/deletion barriers still govern the shared database.
 
 Rollback stops new enqueueing/dispatch while retaining already published reads. The additive tables require no existing row rewrite. Removing a provider or history binding closes generation without creating replacement facts. Operations must preserve the same database/artifact identity and the shared runner resource boundary.
+
+## Read the editorial fields
+
+The browser decoder (`web/src/api/decode.ts`) accepts two optional fields per item. The service does not
+produce them, so its editions omit them, and an item without them decodes as before. Each field is
+independent of the other.
+
+- `headlines` is the item's editorial phrase in every interface language:
+  `{en,de,fr,it,es}`, exactly those five keys. Each phrase is 1 to 80 characters with no leading or
+  trailing space, no control or format character (`\p{Cc}`, `\p{Cf}`: bidi controls, zero-width
+  characters), no `<` or `>`, and no digit or other number character, so every figure on the strip comes
+  from `activity`.
+- `activity.daily` is seven non-negative integers: the distinct newly observed listings on each UTC day
+  of `[period.start, period.end)`, oldest first. They add up to `activity.current`.
+
+The decoder ignores `headline`, the service's generated English sentence. An edition with the editorial
+fields sends, per item:
+
+```text
+{company:{id,name,url}, headline,
+ headlines:{en,de,fr,it,es},
+ activity:{current,previous,change,percentageChange,daily:[d1,d2,d3,d4,d5,d6,d7]},
+ scope:"Comparable career pages"}
+```
+
+`web/src/features/news/HiringWire.tsx` renders each item as the company name, the phrase in the
+interface language, a seven-point sparkline of `daily`, and a chip with the direction and the change in
+whole percent (`↑ +35%`, `↓ −25%`, `→ 0%`), worked out from `current` and `previous`. A zero previous week
+shows the two counts (`0 → 3`). Without `headlines` the item shows the generated sentence "{current} newly
+observed listings, compared with {previous} the previous week"; without `daily` it shows no sparkline.
+The strip appears only while a current edition decodes.
+
+`tests/browser/hiring-wire-fixture.mjs` has a server-shaped edition and an editorial one;
+`web/src/api/hiringWire.test.ts` decodes both and rejects malformed values.
 
 ## Verification
 
