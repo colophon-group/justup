@@ -25,29 +25,21 @@ function importSamples() {
   ] });
 }
 async function expectSamples(page) {
-  await expect(page.locator('.sample-heading')).toContainText('Sample size: 6');
-  await expect(page.locator('#company-roles-title')).toHaveText('Hiring roles.');
-  const roles = page.getByRole('region', { name: 'Hiring roles.' });
-  await expect(roles.getByRole('listitem')).toHaveCount(2);
-  await expect(roles.getByRole('listitem').first()).toContainText('Software developers');
-  await expect(roles.getByRole('listitem').last()).toContainText('Archivists & curators');
-  await expect(roles.locator('.sample-coverage')).toHaveText('3 labelled · 3 unlabelled');
-  await expect(page.getByRole('region', { name: 'Reported salaries.' }).locator('.sample-coverage')).toHaveText('5 reported · 1 not reported');
-  const experience = page.getByRole('region', { name: 'Experience in years.' });
-  await expect(experience.locator('.sample-coverage')).toHaveText('2 labelled · 4 unlabelled');
-  await expect(experience.locator('.sample-role-label span')).toHaveText(['2.5–4', 'From 5']);
-  await expect(experience.locator('.sample-role-label b')).toHaveText(['1', '1']);
-  const workplace = page.getByRole('region', { name: 'Workplace mix.' });
-  await expect(workplace.locator('.sample-coverage')).toHaveText('2 labelled · 4 unlabelled');
-  await expect(workplace.locator('.sample-role-label span')).toHaveText(['Hybrid', 'Remote']);
-  await expect(workplace.locator('.sample-role-label b')).toHaveText(['1', '2']);
-  await expect(workplace).toContainText('A listing can report more than one workplace mode.');
-  await expect(page.locator('.sample-excluded')).toHaveText('Incomplete values excluded: 1');
-  await expect(page.locator('.sample-salaries li')).toHaveCount(3);
-  await expect(page.locator('[data-currency="USD"][data-period="year"]')).toContainText('USD 90,000–150,000 / year');
-  await expect(page.locator('[data-currency="USD"][data-period="year"]')).toContainText('Group sample: 2');
-  await expect(page.locator('[data-currency="USD"][data-period="month"]')).toContainText('From USD 7,000 / month');
-  await expect(page.locator('[data-currency="EUR"][data-period="hour"]')).toContainText('Up to EUR 45 / hour');
+  const roles = page.getByRole('region', { name: 'Where the demand is.' });
+  await expect(roles.locator('.report-role-row')).toHaveCount(2);
+  await expect(roles.locator('.report-role-row').first()).toContainText('Software developers');
+  await expect(roles.locator('.report-role-row').last()).toContainText('Archivists & curators');
+  await expect(roles.locator('.report-coverage')).toHaveText('3 labelled · 3 unlabelled');
+  await expect(roles.locator('.report-levels li')).toHaveText(['2.5–4 years 17%', 'From 5 years 17%']);
+  const metrics = page.getByRole('region', { name: 'Listing snapshot' });
+  await expect(metrics.locator('.report-metric').nth(1)).toContainText('83%');
+  await expect(metrics.locator('.report-metric').nth(1)).toContainText('5 / 6 listings report pay');
+  await expect(metrics.locator('.report-metric').nth(2)).toContainText('33%');
+  const listings = page.getByRole('region', { name: 'Worth a closer look.' });
+  await expect(listings.locator('.report-workplace-key li')).toHaveText(['Remote 33%', 'Hybrid 17%', 'On-site 0%']);
+  await expect(listings).toContainText('A listing can report more than one workplace mode.');
+  // The API sends no annual ranges per role yet, so the pay panel is absent rather than empty.
+  await expect(page.getByRole('region', { name: 'The pay on paper.' })).toHaveCount(0);
   await expect(page.locator('#company-page')).not.toContainText(/PRIVATE_ROLE|PRIVATE 999|84,000|Historical hiring data is not available/);
 }
 
@@ -73,7 +65,7 @@ test('stale and absent real sample evidence omit numerical sections while retain
   const context = await browser.newContext({ javaScriptEnabled: false, ignoreHTTPSErrors: true }); const page = await context.newPage();
   await page.goto(runtime.origin + '/companies/assembled');
   await expect(page.getByRole('heading', { name: 'Assembled Company', exact: true })).toBeVisible();
-  await expect(page.locator('.company-samples')).toHaveCount(0);
-  await expect(page.locator('#company-page')).not.toContainText(/Software developers|USD 90,000|Historical hiring data is not available/);
+  await expect(page.getByRole('region', { name: 'Where the demand is.' })).toContainText('No recent sample');
+  await expect(page.locator('#company-page')).not.toContainText(/Software developers|USD 90,000|listings report pay|Historical hiring data is not available/);
   await context.close();
 });

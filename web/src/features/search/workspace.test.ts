@@ -130,6 +130,13 @@ test("result rows show salaries in thousands without rounding and drop the yearl
   assert.equal(salaryText({ min: 1234.56, max: null, currency: "CHF", period: "month" }, "en", { compact: true }), "From CHF 1,234.56 / month");
   assert.equal(salaryText({ min: 92550, max: null, currency: "EUR", period: "year" }, "de", { compact: true }), "Ab EUR 92,55k");
 });
+test("large compact salaries read in millions only when the amount stays exact", () => {
+  assert.equal(salaryText({ min: 10_000_000, max: 10_500_000, currency: "JPY", period: "year" }, "en", { compact: true }), "JPY 10m–10.5m");
+  assert.equal(salaryText({ min: 1_234_000, max: null, currency: "JPY", period: "year" }, "de", { compact: true }), "Ab JPY 1,234m");
+  assert.equal(salaryText({ min: 1_234_567, max: 2_000_000, currency: "KRW", period: "year" }, "en", { compact: true }), "KRW 1,234.567k–2m");
+  assert.equal(salaryText({ min: 999_000, max: 1_000_000, currency: "INR", period: "year" }, "en", { compact: true }), "INR 999k–1m");
+  assert.equal(salaryText({ min: 1_000_000.5, max: null, currency: "JPY", period: "year" }, "en", { compact: true }), "From JPY 1,000,000.5");
+});
 test("row age reads now under a minute, then minutes, hours and days", () => {
   const ago = (minutes: number) => new Date(Date.now() - minutes * 60000).toISOString();
   assert.deepEqual([ageText(ago(0)), ageText(ago(12)), ageText(ago(300)), ageText(ago(4320))], ["now", "12m", "5h", "3d"]);

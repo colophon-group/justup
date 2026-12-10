@@ -104,3 +104,31 @@ export function countryPainter(boundaries: Readonly<Record<string, CountryBounda
     return selected.map(({ code, rings }) => ({ code, path: rings.map(ring => clippedRing(ring.map(project))).join('') }));
   };
 }
+
+/** The centre of a country's largest ring: the mean of its vertices on the sphere. */
+function countryCentre(boundary: CountryBoundary): Vector | null {
+  const area = (ring: readonly (readonly [number, number])[]) =>
+    Math.abs(ring.reduce((sum, [x, y], index) => { const [nx, ny] = ring[(index + 1) % ring.length]!; return sum + x * ny - nx * y; }, 0));
+  let largest: readonly (readonly [number, number])[] | undefined;
+  for (const [ring] of boundary) if (ring && ring.length > 2 && (!largest || area(ring) > area(largest))) largest = ring;
+  if (!largest) return null;
+  const sum = largest.map(vector).reduce<Vector>((total, point) => [total[0] + point[0], total[1] + point[1], total[2] + point[2]], [0, 0, 0]);
+  return Math.hypot(...sum) ? sum : null;
+}
+
+/** The view centred on the hiring countries, weighted by listings. When the countries are spread so widely that
+ * their mean sits deep inside the globe, the view centres on the country with the most listings instead. */
+export function hiringCentre(boundaries: Readonly<Record<string, CountryBoundary>>, countries: readonly { code: string; count: number }[]): Orientation | null {
+  const located = countries.flatMap(({ code, count }) => {
+    const boundary = boundaries[code], centre = boundary && countryCentre(boundary);
+    if (!centre) return [];
+    const length = Math.hypot(...centre);
+    return [{ count, centre: [centre[0] / length, centre[1] / length, centre[2] / length] as Vector }];
+  });
+  if (!located.length) return null;
+  const total = located.reduce((sum, { count }) => sum + count, 0);
+  const mean = located.reduce<Vector>((sum, { count, centre }) => [sum[0] + centre[0] * count, sum[1] + centre[1] * count, sum[2] + centre[2] * count], [0, 0, 0]);
+  const dominant = located.reduce((best, entry) => entry.count > best.count ? entry : best).centre;
+  const [x, y, z] = Math.hypot(...mean) / total >= .5 ? mean : dominant;
+  return rotate(home, Math.atan2(x, z) / radians, Math.atan2(y, Math.hypot(x, z)) / radians);
+}

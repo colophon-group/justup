@@ -5,27 +5,78 @@ read_when: Changing company reports or the public reporting boundary.
 
 # Company hiring reports
 
+## Read the report page
+
+`web/src/features/companies/CompanyPage.tsx` lays the report out in this order:
+the masthead, the market block with the "Hiring over time." chart, four
+metrics, the role mix beside pay per role, the hiring footprint beside "From the
+listings", the company's Positions, and "On the record". A `pending` report
+replaces everything between the masthead and Positions with "First report
+incoming.". Each section renders only from fields the report carries; a
+section whose sample is unavailable or holds no listing reads "No recent
+sample", and a missing figure is a dash.
+
+- Masthead: the company's name, mark, and its `industry` and `description`
+  when the company record has them. "Company file / 007" comes from
+  `fileNumber` and "On record since" from `listingActivity.coveredFrom`.
+  "See positions ↗" opens the Positions section.
+- Market block (`HiringOverTime.tsx`, geometry in `hiringChart.ts`): new
+  listings in the last 7 days, the change against the 7 days before ("Comparison
+  paused" for a `stale` report or an uncovered day, "No previous-week baseline"
+  without a nonzero previous week), and the chart: a line of 7-day totals over
+  daily bars. Only the ranges the history is long enough for are offered, 3M by
+  default; a history under four weeks has no range and is drawn over four weeks,
+  with "Before we started watching" over the days before the series starts when
+  there are more than four of them. Arrow keys, Home and End
+  inspect days and announce them; a visually hidden table lists the weekly
+  totals of the range. Below 720px the chart is drawn 560 units wide.
+- Metrics: the last 14 days are the two 7-day totals added, and a dash on a
+  `stale` report; salary disclosure is
+  `reportedSalaries.reportedSampleSize` over the sample; remote roles are the
+  remote workplace count over the sample; hiring in counts the footprint's
+  countries.
+- Role mix: `hiringRoles` ranked by count, seven rows shown and the rest kept
+  for screen readers, with the unlabelled count, and the experience mix in years
+  as shares of the sample. Shares and the 7-day change read as a locale number
+  with a closed-up "%".
+- Pay per role: `roleSalaries`, one currency at a time, most-sampled currency
+  first, at most seven roles, each range with its currency. Whole amounts read in
+  thousands ("135k") and whole thousands from a million in millions ("10.5m"),
+  never rounded. With listings in the role sample but no annual range it reads
+  "No reported salary ranges yet."; with an unavailable or empty sample, "No
+  recent sample"; without `roleSalaries` the panel is absent.
+- From the listings: the workplace mix as shares of the sample (a listing can
+  report more than one mode) and the five most frequent `skills`.
+- On the record: the latest check, the approved career-page links, the delay
+  notice for a `stale` report and the request link.
+
 ## Read the globe
 
-Company pages highlight countries observed in current public listing samples.
-The country list and its sample count are also readable in public HTML with
-JavaScript disabled. An empty, stale or unmapped sample keeps the globe neutral
-and labels the hiring countries unknown. The report's scope and observation
-timestamps describe exactly which listings contributed.
+The footprint globe appears once a report has loaded, never while it loads or
+after a failed read. It sits beside the five countries with the most listings; the
+rest of the list stays readable to screen readers, and the list and its sample
+count are readable in public HTML with JavaScript disabled. An empty, stale or
+unmapped sample keeps the globe neutral and labels the hiring countries
+unknown.
 
-Pointer dragging, wheel input, arrow keys and Home rotate or reset a fixed-scale
-orthographic view. Horizontal touch dragging rotates; vertical touch gestures
-and wheel input preserve native page scrolling. Browser zoom remains available.
-There is no automatic movement, inertia, zoom or reduced-motion animation. See
+Countries with listings are ink, other land cream, on a coral dotted ocean.
+The view opens centred on the hiring countries, weighted by listings; when they
+are spread so widely that their mean lies deep inside the globe, it centres on
+the country with the most listings. Pointer dragging, wheel input and 8-degree
+arrow-key steps rotate the view, each arrow moving the surface its way; Home and "Reset view" return to the opening
+view. Horizontal touch dragging rotates; vertical touch gestures and wheel input
+preserve native page scrolling. Browser zoom remains available. There is no
+automatic movement, inertia, zoom or reduced-motion animation. See
 [motion controls](motion-design.md#company-globe) and the local
 [geography provenance](../web/src/features/companies/geography.md).
 
 The company interface owns `tests/browser/company-globe.spec.mjs` for native
 pointer/touch/wheel/keyboard controls, observed and unknown public HTML, reduced
-motion and page scroll/zoom preservation. It runs in the browser CI lane against compiled
-assets with local API fixtures and no provider calls (expected under 20 seconds).
-`globe.test.ts` owns pure projection, geography and input-bound contracts in the
-web lane. Existing web/browser impact rules select both for globe source changes.
+motion and page scroll/zoom preservation, and `tests/browser/company-report.spec.mjs`
+for the report layout in each state at 1411px and 390px. Both run in the browser
+CI lane against compiled assets with local API fixtures and no provider calls.
+`globe.test.ts` owns pure projection, centring, geography and input-bound
+contracts and `hiringChart.test.ts` the chart geometry, in the web lane.
 
 ## Read the public projection
 
@@ -98,15 +149,11 @@ presented as employee pay. A salary or role that belongs only to a withheld
 recent listing never enters these samples.
 
 The browser and public HTML share one validated report read for source links and
-structured samples. Fresh, nonempty role and salary sections show the public
-listing sample size and its first-observed window, never an overall openings
-total. Role counts use the whole sample as their denominator and retain
-unlabelled counts. Salary groups keep their exact currency, pay period and group
-sample size; reported, unreported and incomplete counts stay explicit. Ordered
-and one-sided bounds are displayed without conversion. Unknown aggregate bounds
-retain their unit and sample count with no invented numeric range. Stale, empty
-or unsupported numerical sections are omitted while company identity and
-independent approved career-page links remain usable.
+structured samples, laid out as in [the report page](#read-the-report-page).
+Shares use the whole sample as their denominator, so unlabelled listings are
+never dropped from it. Pay is shown only as annual ranges per role in their own
+currency, never converted. Unavailable or empty samples show no figure, while
+company identity and independent approved career-page links remain usable.
 
 ## Read career-page tracking
 
@@ -123,7 +170,8 @@ source directory, provider configuration, broker or queue constructor.
 the earliest `trackedSince` among the current recorded scopes for that canonical
 company. It does not mean all company career pages were tracked from that date,
 or that coverage was continuous. It is never derived from a current listing,
-account request, import timestamp or catalogue publication.
+account request, import timestamp or catalogue publication. The browser decoder
+does not read it.
 
 `sourceChecks` is `{state,items:[{publicLink,trackedSince,lastVerifiedAt}]}` from
 those same frozen scopes. The [v2 source contract](source-coverage.md) supplies
@@ -186,20 +234,20 @@ them, and a report without them decodes as before.
 
 The "Last 14 days" metric is the sum of the two 7-day totals.
 
-`tests/browser/company-report-fixture.mjs` has synthetic full, pending, stale
-and short-history reports; `web/src/api/companyReportElements.test.ts` decodes
-them and rejects malformed values.
+`tests/browser/company-report-fixture.mjs` has synthetic full, pending, stale and
+short-history reports, an available sample with no listing, unavailable samples,
+pay reported only by the hour and month, and nine roles across seven countries;
+`web/src/api/companyReportElements.test.ts` decodes them and rejects malformed
+values.
 
 ## Display approved career pages
 
-Public company HTML and client navigation read the report’s `sourceChecks` through a bounded, validated projection. Only approved public HTTPS career links appear. Each link retains its supplied last-check date; an absent date produces no invented check status. A missing report leaves company identity readable, and a failed browser report read offers a separate retry. Legacy identity-source URLs never substitute for approved report links.
+Public company HTML and client navigation read the report’s `sourceChecks` through a bounded, validated projection. Only approved public HTTPS career links appear. Above the links, "Last checked" shows one date: the latest `lastVerifiedAt` among the report's `sourceChecks`, with no per-link date. Without any `lastVerifiedAt` the line is absent; a pending report without links reads "Not checked yet". A missing report leaves company identity readable, and a failed browser report read offers a separate retry. Legacy identity-source URLs never substitute for approved report links.
 
-The browser and public HTML render the tracking start (`monitoringSince`) and
-the last two whole weeks of `listingActivity` from the same report. A fully
-covered week displays its listing count, including zero. A week with an
-uncovered day says “Incomplete coverage” and omits its count and bar. Without
-`listingActivity` the history section is omitted, and without `monitoringSince`
-the tracking date is.
+The browser and public HTML render "On record since" and the "Hiring over
+time." chart from the same report's `listingActivity`. In the chart's weekly
+table, a week with an uncovered day says “Incomplete coverage”. Without
+`listingActivity` both the market block and "On record since" are omitted.
 The globe uses the [country sample](#read-current-structured-samples).
 
 ## Source identity

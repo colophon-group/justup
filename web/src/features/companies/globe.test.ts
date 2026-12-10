@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { coastlines } from './coastlines.ts';
 import { countryBoundaries } from './country-boundaries.ts';
-import { countryPainter, globePaths, home, rotate, wheelRotation, type CountryBoundary } from './globe.ts';
+import { countryPainter, globePaths, hiringCentre, home, rotate, wheelRotation, type CountryBoundary } from './globe.ts';
 
 test('global coastlines include east/west, both hemispheres and Antarctica within a bounded asset', () => {
   const points = coastlines.flat();
@@ -60,4 +60,19 @@ test('mapped countries stay finite across the globe and the geometry stays bound
     assert.ok(shapes.some(({ path }) => path === ''));
     for (const { path } of shapes) assert.doesNotMatch(path, /NaN|Infinity/);
   }
+});
+
+test('the initial view centres on the hiring countries, or on the largest when they span the globe', () => {
+  const near = (actual: number, expected: number, tolerance: number) => assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} vs ${expected}`);
+  const swiss = hiringCentre(countryBoundaries, [{ code: 'CH', count: 3 }])!;
+  near(swiss.longitude, 8.2, 1); near(swiss.latitude, 46.8, 1);
+  const northAmerica = hiringCentre(countryBoundaries, [{ code: 'US', count: 40 }, { code: 'CA', count: 36 }])!;
+  near(northAmerica.longitude, -100, 12); near(northAmerica.latitude, 47, 10);
+  // Switzerland, Japan and Brazil leave a mean deep inside the sphere: the view follows the most listings.
+  const spread = hiringCentre(countryBoundaries, [{ code: 'JP', count: 2 }, { code: 'CH', count: 2 }, { code: 'BR', count: 3 }])!;
+  near(spread.longitude, -53, 6); near(spread.latitude, -11, 6);
+  // Latitude stays inside the globe's tilt limit, and countries without a shape are skipped.
+  assert.equal(hiringCentre(countryBoundaries, [{ code: 'GL', count: 1 }])!.latitude <= 60, true);
+  assert.equal(hiringCentre(countryBoundaries, [{ code: 'TV', count: 1 }]), null);
+  assert.equal(hiringCentre(countryBoundaries, []), null);
 });
