@@ -17,7 +17,8 @@ export const session = (overrides = {}) => {
 // Session access in the server's own kinds (server/entitlements.mjs), one per state the results panel shows.
 export const access = {
   visitor: { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false },
-  freePeriodEnded: { kind: 'expired', fullAccess: false, legacy: false, billingEnabled: false, description: 'Your free period has ended.' },
+  freePeriodEnded: { kind: 'expired', ended: 'free_period', fullAccess: false, legacy: false, billingEnabled: false, description: 'Your free period has ended.' },
+  paidEnded: { kind: 'expired', ended: 'paid', fullAccess: false, legacy: false, billingEnabled: false, description: 'Paid access has ended.' },
   freeWeek: { kind: 'free', fullAccess: true, legacy: false, billingEnabled: false, until: '2026-12-17T12:00:00.000Z' },
   welcomeMonth: { kind: 'free', fullAccess: true, legacy: true, billingEnabled: false, until: '2027-01-05T12:00:00.000Z' },
   plus: { kind: 'paid', fullAccess: true, legacy: false, billingEnabled: false, until: '2027-01-10T12:00:00.000Z' },

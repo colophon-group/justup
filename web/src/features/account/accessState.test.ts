@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Session } from '../../api/types.ts';
 import { accessDate, accessState, accessText } from './accessState.ts';
+import { translate } from '../../i18n/messages.ts';
 
 const session = (access: Partial<Session['access']>, user: Session['user'] = { id: 'reader', username: 'reader' }) =>
   ({ user, access: { kind: 'free', fullAccess: false, legacy: false, billingEnabled: false, ...access } }) as Session;
@@ -13,7 +14,9 @@ test('the access state follows the session and keeps only the dates the server s
   assert.deepEqual(accessState(session({ kind: 'free', fullAccess: true, legacy: true })), { kind: 'free-period', legacy: true, until: null });
   assert.deepEqual(accessState(session({ kind: 'paid', fullAccess: true, until: '2027-01-05T12:00:00.000Z' })), { kind: 'plus', renews: true, until: '2027-01-05T12:00:00.000Z' });
   for (const kind of ['cancelled', 'past_due']) assert.deepEqual(accessState(session({ kind, fullAccess: true, until: null })), { kind: 'plus', renews: false, until: null });
-  assert.deepEqual(accessState(session({ kind: 'expired', description: 'Your free period has ended.' })), { kind: 'free-period-ended' });
+  assert.deepEqual(accessState(session({ kind: 'expired', ended: 'free_period', description: 'Your free period has ended.' })), { kind: 'free-period-ended' });
+  assert.deepEqual(accessState(session({ kind: 'expired', ended: 'paid', description: 'Paid access has ended.' })), { kind: 'paid-ended' });
+  assert.deepEqual(accessState(session({ kind: 'expired', description: 'Your free period has ended.' })), { kind: 'other', description: 'Your free period has ended.' });
   assert.deepEqual(accessState(session({ kind: 'ready', description: 'Your free period is ready to start.' })), { kind: 'other', description: 'Your free period is ready to start.' });
   assert.deepEqual(accessState(session({ kind: 'pending' })), { kind: 'other', description: null });
 });
@@ -27,6 +30,8 @@ test('plan-state text in each state, with the date written in the interface lang
   assert.deepEqual(accessText({ kind: 'plus', renews: true, until: null }, 'en'), { heading: 'Justup Plus', body: null });
   assert.deepEqual(accessText({ kind: 'free-period', legacy: false, until: null }, 'es'), { heading: 'Semana gratis', body: null });
   assert.deepEqual(accessText({ kind: 'free-period-ended' }, 'en'), { heading: 'Free period ended', body: 'Your searches and followed companies stay saved. Subscribe to see the latest matches.' });
+  assert.deepEqual(accessText({ kind: 'paid-ended' }, 'en'), { heading: null, body: 'Paid access has ended.' });
+  assert.deepEqual(accessText({ kind: 'paid-ended' }, 'de'), { heading: null, body: translate('de', 'Paid access has ended.') });
   assert.deepEqual(accessText({ kind: 'other', description: 'Your free period is ready to start.' }, 'en'), { heading: null, body: 'Your free period is ready to start.' });
   assert.deepEqual(accessText({ kind: 'other', description: null }, 'en'), { heading: null, body: null });
 });

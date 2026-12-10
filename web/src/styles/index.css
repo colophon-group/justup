@@ -544,7 +544,6 @@ dialog input:not([type=checkbox]) { display: block; width: 100%; background: var
 #settings-dialog .settings-section h2 { font: 900 var(--text-subheading)/1.2 var(--display); letter-spacing: -.5px; margin: 13px 0; overflow-wrap: anywhere; }
 #settings-dialog .settings-section p { font-size: 13px; line-height: 1.7; max-width: 500px; margin: 12px 0 20px; }
 #settings-dialog .settings-section .settings-hint { font-size: var(--text-meta); line-height: 1.65; margin: 10px 0; max-width: 440px; }
-#account-status:empty { display: none; }
 .settings-label { display: block; font-size: 13px; font-weight: 700; margin: 17px 0 10px; }
 .settings-section select { display: block; width: 100%; max-width: 100%; min-height: 44px; background: var(--cream); color: var(--ink); border: 1.5px solid; padding: 12px 36px 12px 12px; font-size: 13px; font-weight: 600; line-height: 1.5; }
 .settings-motion { margin-top: 24px; margin-bottom: 0; }

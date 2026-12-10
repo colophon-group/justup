@@ -38,6 +38,8 @@ export interface Session {
     legacy: boolean;
     billingEnabled: boolean;
     until?: string | null;
+    /** On an `expired` account: the grant that ended last. */
+    ended?: 'free_period' | 'paid';
     description?: string;
   };
   capabilities: Record<string, boolean>;

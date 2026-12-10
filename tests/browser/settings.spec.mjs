@@ -11,6 +11,7 @@ const states = {
   plus: { session: session({ access: access.plus }), heading: 'Justup Plus', body: 'Renews on 10 January 2027.' },
   plusCancelled: { session: session({ access: { ...access.plus, kind: 'cancelled' } }), heading: 'Justup Plus', body: 'Access continues until 10 January 2027.' },
   freePeriodEnded: { session: session({ access: access.freePeriodEnded }), heading: 'Free period ended', body: 'Your searches and followed companies stay saved. Subscribe to see the latest matches.' },
+  paidEnded: { session: session({ access: access.paidEnded }), heading: null, body: 'Paid access has ended.' },
 };
 // D38: the product never reads as unfinished or gated.
 const unfinished = /payments are not enabled|preview|beta|coming soon|not open yet|invite|invitation/i;
@@ -35,7 +36,8 @@ for (const width of [1411, 390]) {
         await expect(dialog.getByRole('heading', { level: 1 })).toHaveText('Settings.');
         await expect(dialog.locator('.settings-intro')).toHaveText('Make this edition yours.');
         await expect(dialog.locator('.settings-section > .eyebrow')).toHaveText(['Account', 'Your access', 'Language & display']);
-        await expect(dialog.locator('#access-plan')).toHaveText(state.heading);
+        if (state.heading) await expect(dialog.locator('#access-plan')).toHaveText(state.heading);
+        else await expect(dialog.locator('#access-plan')).toHaveCount(0);
         await expect(dialog.locator('#account-access')).toHaveText(state.body);
         if (state.session.user) {
           await expect(dialog.locator('#account-name')).toHaveText('tester');

@@ -49,9 +49,9 @@ export interface AccountControlsProps {
   onBeforeAuthenticate?: (signal: AbortSignal) => Promise<void>;
 }
 export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
-  const { t, notice, override, locale } = useInterfaceLocale();
+  const { t, notice, override, locale, browserLanguages } = useInterfaceLocale();
   const access = accessText(accessState(session), locale);
-  const [browserLocale] = useState(() => resolveInterfaceLocale({ browserLanguages: typeof navigator === 'undefined' ? [] : navigator.languages }));
+  const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -187,7 +187,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
                 <p>{t("Keep your searches, follow companies and see the latest matches.")}</p>
                 <button className="button dark" data-sign-in onClick={() => onSignIn()}>{t("Sign in ↗")}</button>
               </>}
-              <p id="account-status" role="status">{notice(accountError)}</p>
+              <p id="account-status" role="status" className={accountError ? undefined : "sr-only"}>{notice(accountError)}</p>
             </section>
             <section className="settings-section" id="settings-access" aria-labelledby="settings-access-title">
               <span className="eyebrow" id="settings-access-title">{t("Your access")}</span>

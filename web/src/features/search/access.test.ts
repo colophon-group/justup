@@ -13,8 +13,10 @@ const session = (user: boolean, access: Partial<Session['access']>): Session => 
 test('the four access states follow the server access fields', () => {
   assert.deepEqual(feedAccess(null), { kind: 'visitor' });
   assert.deepEqual(feedAccess(session(false, {})), { kind: 'visitor' });
-  assert.deepEqual(feedAccess(session(true, { kind: 'expired' })), { kind: 'member', freePeriodEnded: true });
-  for (const kind of ['ready', 'limited', 'pending']) assert.deepEqual(feedAccess(session(true, { kind })), { kind: 'member', freePeriodEnded: false });
+  assert.deepEqual(feedAccess(session(true, { kind: 'expired', ended: 'free_period' })), { kind: 'member', ended: 'free_period' });
+  assert.deepEqual(feedAccess(session(true, { kind: 'expired', ended: 'paid' })), { kind: 'member', ended: 'paid' });
+  assert.deepEqual(feedAccess(session(true, { kind: 'expired' })), { kind: 'member', ended: null });
+  for (const kind of ['ready', 'limited', 'pending']) assert.deepEqual(feedAccess(session(true, { kind, ended: 'paid' })), { kind: 'member', ended: null });
   const until = '2026-12-17T09:00:00.000Z';
   assert.deepEqual(feedAccess(session(true, { kind: 'free', fullAccess: true, until })), { kind: 'free-period', legacy: false, until });
   assert.deepEqual(feedAccess(session(true, { kind: 'free', fullAccess: true, legacy: true, until })), { kind: 'free-period', legacy: true, until });
