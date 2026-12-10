@@ -1,6 +1,6 @@
 // Real public response contracts are fixtures here; no edition data ships in web assets.
 import { expect, test } from '@playwright/test';
-import { completed, mockApi, search } from './api-fixture.mjs';
+import { completed, job, mockApi, search } from './api-fixture.mjs';
 import { editorialWireEdition, serverWireEdition } from './hiring-wire-fixture.mjs';
 const published = serverWireEdition;
 const motion = page => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationPlayState);
@@ -257,6 +257,39 @@ test('Reduce motion in Settings survives a reload and keeps the tape static over
   await page.keyboard.press('Escape');
   await page.reload(); await expect(page.locator('#hiring-wire')).toBeVisible();
   await expect.poll(animation).toBe('wire-ride');
+});
+
+test('with the Settings flag off, the system reduced-motion preference still holds the tape and row entrances', async ({ page }) => {
+  // Count script-driven entrances on result rows; the CSS media query alone cannot stop them.
+  await page.addInitScript(() => {
+    window.rowAnimations = 0;
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) { if (this.closest?.('[data-job]')) window.rowAnimations++; return animate.apply(this, args); };
+  });
+  await page.setViewportSize({ width: 1280, height: 550 });
+  const first = { ...completed(Array.from({ length: 6 }, (_, index) => job(index))), continuation: { state: 'open', cursor: 'next', retryAfterMs: null } };
+  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition(), 'GET /searches': { items: [search()] },
+    'GET /searches/search-1/results': call => call.url.searchParams.get('cursor') ? completed(Array.from({ length: 4 }, (_, index) => job(index + 6))) : first });
+  const revealSecondPage = async () => {
+    await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
+    await expect(page.locator('[data-job]')).toHaveCount(6);
+    await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+    await expect.poll(() => page.locator('[data-job]').count()).toBeGreaterThan(6);
+    await page.evaluate(() => scrollTo(0, 0));
+    return page.evaluate(() => window.rowAnimations);
+  };
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  expect(await revealSecondPage()).toBeGreaterThan(0);
+  // A stored "false" is not a choice against the system preference.
+  await page.evaluate(() => localStorage.setItem('justup.reduce-motion', 'false'));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await revealSecondPage()).toBe(0);
+  await expect.poll(() => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName)).toBe('none');
+  await expect(page.locator('#hiring-wire')).toHaveClass(/wire-reading/);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const setting = page.getByRole('checkbox', { name: 'Reduce motion' });
+  await expect(setting).not.toBeChecked();
+  await expect(setting).toHaveAccessibleDescription('Your system motion preference is also respected.');
 });
 
 test('the tape holds while the strip is scrolled off screen', async ({ page }) => {

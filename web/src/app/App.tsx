@@ -60,10 +60,11 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
 
   const [dialog, setDialog] = useState<AccountDialog>(null),
     [signInReason, setSignInReason] = useState("Sign in to save your edition.");
-  const [reducedMotion, setReducedMotion] = useState(
-      () => false,
-    ),
+  // Settings can add motion reduction to the system preference, never remove it.
+  const [motionChoice, setMotionChoice] = useState(false),
+    [systemReduced, setSystemReduced] = useState(false),
     [backToTop, setBackToTop] = useState(false);
+  const reducedMotion = resolveReducedMotion(motionChoice, systemReduced);
   const sessionRef = useRef<Session | null>(null),
     sessionRequest = useRef<AbortController | null>(null),
     requestGeneration = useRef(0);
@@ -228,7 +229,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   }, [refreshSession]);
   useEffect(() => {
     const media = matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => setReducedMotion(resolveReducedMotion(savedReducedMotion(), media.matches));
+    const update = () => setSystemReduced(media.matches);
+    setMotionChoice(savedReducedMotion());
     update();
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
@@ -408,8 +410,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         onSessionRefresh={refreshSession}
         onAuthenticationRecovery={recoverAuthentication}
         onSignedOut={signedOut}
-        reducedMotion={reducedMotion}
-        onReducedMotionChange={reduced => { saveReducedMotion(reduced); setReducedMotion(reduced); }}
+        motionChoice={motionChoice}
+        onMotionChoiceChange={reduced => { saveReducedMotion(reduced); setMotionChoice(reduced); }}
         signInReason={signInReason}
         onBeforeAuthenticate={beforeAuthenticate}
       /> : null}

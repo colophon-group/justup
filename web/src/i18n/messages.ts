@@ -1135,6 +1135,7 @@ export const messages = {
     "Riconnetti",
     "Reconectar"
   ],
+  "Your system motion preference is also respected.": ["Die Bewegungseinstellung deines Systems wird ebenfalls berücksichtigt.", "La préférence d’animation du système est également respectée.", "Viene rispettata anche la preferenza di movimento del sistema.", "También se respeta la preferencia de movimiento del sistema."],
   "Reduce motion": [
     "Bewegungen reduzieren",
     "Réduire les animations",

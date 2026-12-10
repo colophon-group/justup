@@ -95,9 +95,9 @@ Announce incoming batches through one polite status region, such as “2 new mat
 - Viewed: opening a position preserves its row dimensions and link focus while the color changes.
 - Recovery: duplicate events, reconnects, tab returns, and stale search revisions do not duplicate positions or replay entrances.
 - Motion preference: reduced motion produces no translations or ambient animation and loses no information.
-  The Settings "Reduce motion" choice is saved in this browser (`web/src/app/motionPreference.ts`) and survives a
-  reload. Without a saved choice, the system `prefers-reduced-motion` setting decides; once saved, the
-  choice wins over later system changes.
+  The Settings "Reduce motion" flag is saved in this browser (`web/src/app/motionPreference.ts`) and survives a
+  reload. Settings adds to the system preference; it cannot override it: motion is reduced when the flag is on
+  or the system `prefers-reduced-motion` setting asks for it.
 - Accessibility and layout: verify keyboard operation, announcements, contrast, long titles, and small screens in the real application viewport.
 
 The company catalogue uses the same individual-row cadence and viewport gate as the job feed. Company rows open their profiles, with priority requests as an independent button. Clickable rows have a coral hover wash, a keyboard focus outline, and pressed feedback. Do not append footer panels at the end of either list. Reserve enough space for looking and end statuses to change without shifting the document. A fixed back-to-top button appears after scrolling and respects reduced motion; it restores focus to the top navigation. The Requested filter in Companies reuses the company-row component, including logos, source identity, details, status, single row separators and the shared arrow.

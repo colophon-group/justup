@@ -1,18 +1,18 @@
-// The Settings "Reduce motion" choice, kept in this browser. Without a saved choice the system preference applies.
+// The Settings "Reduce motion" flag, kept in this browser. It adds to the system preference and never turns it off.
 const KEY = "justup.reduce-motion";
-type Storage = Pick<globalThis.Storage, "getItem" | "setItem">;
+type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
 
 // Reading localStorage itself can throw where the browser blocks storage.
-export function savedReducedMotion(storage?: Storage): boolean | null {
-  try {
-    const value = (storage ?? globalThis.localStorage)?.getItem(KEY);
-    return value === "true" ? true : value === "false" ? false : null;
-  } catch { return null; }
+export function savedReducedMotion(storage?: Storage): boolean {
+  try { return (storage ?? globalThis.localStorage)?.getItem(KEY) === "true"; } catch { return false; }
 }
 export function saveReducedMotion(reduced: boolean, storage?: Storage): void {
-  try { (storage ?? globalThis.localStorage)?.setItem(KEY, String(reduced)); } catch { /* The choice then lasts for this page only. */ }
+  try {
+    const target = storage ?? globalThis.localStorage;
+    if (reduced) target?.setItem(KEY, "true"); else target?.removeItem(KEY);
+  } catch { /* The choice then lasts for this page only. */ }
 }
-/** A saved choice wins over the system preference. */
-export function resolveReducedMotion(saved: boolean | null, system: boolean): boolean {
-  return saved ?? system;
+/** Motion is reduced when the user asks for it or the system does. */
+export function resolveReducedMotion(choice: boolean, system: boolean): boolean {
+  return choice || system;
 }
