@@ -68,8 +68,10 @@ test('store isolates SQLite settings and strips unapproved imported fields', (t)
 test('a sweep stores canonical posting-language tags and rewrites older tags of the jobs it sees', (t) => {
   const s = openStore(); t.after(() => s.close());
   const locales = () => JSON.parse(s.db.prepare('SELECT data_json FROM justup_jobs').get().data_json).locales;
-  s.importSnapshot(snapshot([{ ...fixture(), locales: ['en-us', 'iw', '_none', 'EN-US'] }]));
-  assert.deepEqual(locales(), ['en-US', 'he']);
+  s.importSnapshot(snapshot([{ ...fixture(), locales: ['de_CH', 'en-us', 'iw', 'in', 'DE', 'EN-US', 'de'] }]));
+  assert.deepEqual(locales(), ['de-CH', 'en-US', 'he', 'id', 'de']);
+  s.importSnapshot(snapshot([{ ...fixture(), locales: ['_none', 'not a tag', 'en-x-private', 'qaa', 'tl'] }]));
+  assert.deepEqual(locales(), ['fil']);
   // A row written before tags were canonical is rewritten by the next sweep that sees the job.
   s.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locales',json('[\"de_CH\"]'))").run();
   s.importSnapshot(snapshot([{ ...fixture(), locales: ['de_CH'] }]));

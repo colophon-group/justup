@@ -128,6 +128,17 @@ test('conflicting selected and query languages produce honest zero without dropp
   assert.equal(f.interpretations(),1);
 });
 
+test('the compiler catalogue canonicalises a stored row that still holds an older tag',async t=>{
+  let seen;
+  const f=fixture(t,{model:input=>{seen=input.capabilities.values.postingLanguages;return modelOutput();}});
+  // A row written before tags were canonical keeps them until the next sweep rewrites it.
+  f.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locales',json('[\"iw\"]')) WHERE id='a-fr'").run();
+  const options=(await f.route('GET','/search-options')).body.postingLanguages.map(item=>item.id);
+  assert.ok(options.includes('he'));assert.ok(!options.includes('iw'));
+  await f.create();
+  assert.ok(seen.includes('he'));assert.ok(!seen.includes('iw'));
+});
+
 test('a catalogue language no posting uses yet is accepted and matches nothing until one does',async t=>{
   const f=fixture(t);
   const search=await f.create({followedOnly:false,postingLanguages:['gsw']});assert.deepEqual(search.options.postingLanguages,['gsw']);

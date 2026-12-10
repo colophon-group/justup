@@ -6,7 +6,7 @@ import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { openStore, admissibleJob, SOURCE_WINDOW_MS, MAX_BODY_BYTES, MAX_SWEEP_JOBS } from './store.mjs';
 import { validateCompanyIdentities } from './company-identities.mjs';
-import { postingLanguageTags } from './language-tags.mjs';
+import { MAX_POSTING_TAGS } from './language-tags.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { createPacer, retryAfterMs, MAX_PAUSE_MS } from './source-rate.mjs';
 
@@ -202,7 +202,8 @@ export function normalizeDocument(input, fetchedAt, windowStart, windowEnd) {
   if (typeof raw.id !== 'string' || !IDENTIFIER.test(raw.id) || typeof raw.company_id !== 'string' || !IDENTIFIER.test(raw.company_id)
       || first == null || first < windowStart || first > windowEnd || !title || !companyName || !sourceUrl
       || raw.is_active !== true || raw.has_content !== true || raw.tdm_reserved !== false) return null;
-  const locales = postingLanguageTags(raw.locales, 20);
+  // The store canonicalises the tags; ingest passes only well-shaped strings, so one odd value cannot fail the sweep.
+  const locales = Array.isArray(raw.locales) ? raw.locales.filter((value) => typeof value === 'string' && value.length <= 200).slice(0, MAX_POSTING_TAGS) : [];
   const assetLocale = Array.isArray(raw.locales) ? raw.locales.find((value) => typeof value === 'string' && LOCALE.test(value)) ?? 'en' : 'en';
   const arrays = Object.fromEntries(['location_direct_ids', 'location_names', 'location_types', 'location_geo_types']
     .map((name) => [name, Array.isArray(raw[name]) ? raw[name] : []]));

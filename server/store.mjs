@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
-import { postingLanguageTags } from './language-tags.mjs';
+import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
 import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
@@ -84,7 +84,7 @@ function normalizedJob(raw, snapshotAt, verifiedAt) {
       || (bodyFetchedAt != null && (bodyFetchedAt < snapshotAt || bodyFetchedAt > verifiedAt))) throw problem('invalid_import');
   if (evidence.bodySha256 != null && !/^[a-f0-9]{64}$/.test(evidence.bodySha256)) throw problem('invalid_import');
   // Stored tags are canonical, so they match canonical selections exactly.
-  const locales = postingLanguageTags(strings(raw.locales), 32);
+  const locales = postingLanguageTags(strings(raw.locales, MAX_POSTING_TAGS));
   const employmentTypes = strings(raw.employmentTypes).filter((t) => EMPLOYMENT.has(t));
   const job = {
     id: string(raw.id, 128), companyId: string(raw.companyId, 128), companyName: string(raw.companyName),

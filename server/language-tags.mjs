@@ -3,6 +3,8 @@
 
 /** The most posting languages one search may select. */
 export const MAX_POSTING_LANGUAGES = 64;
+/** The most language tags one posting may carry. */
+export const MAX_POSTING_TAGS = 20;
 
 export function canonicalLanguage(value) {
   if(typeof value!=='string'||value.length>200)return null;
@@ -15,12 +17,12 @@ export function postingLanguageTag(value) {
   return tag;
 }
 /** A posting's language tags from source metadata: `de_CH` reads as `de-CH`, invalid tags drop, the rest are canonical and unique. */
-export function postingLanguageTags(values,limit=20) {
+export function postingLanguageTags(values) {
   const tags=new Set();
   for(const value of Array.isArray(values)?values:[]) {
     const tag=typeof value==='string'?postingLanguageTag(value.replaceAll('_','-')):null;
     if(tag)tags.add(tag);
-    if(tags.size>=limit)break;
+    if(tags.size>=MAX_POSTING_TAGS)break;
   }
   return [...tags];
 }

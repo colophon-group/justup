@@ -207,7 +207,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
         FROM justup_jobs GROUP BY 1,2,3 ORDER BY max(first_seen_at) DESC,company_id`).all()
         .map(r=>({...r,companyId:feed.canonicalCompanyId?.(r.companyId)??r.companyId,sourceCompanyId:r.companyId})),
       locations:db.prepare(`SELECT DISTINCT json_extract(e.value,'$.name') AS name,json_extract(e.value,'$.workplace') AS workplace FROM justup_jobs j,json_each(j.data_json,'$.locations') e`).all(),
-      employmentTypes:distinct('$.employmentTypes'), postingLanguages:distinct('$.locales'),
+      employmentTypes:distinct('$.employmentTypes'), postingLanguages:[...new Set(distinct('$.locales').map(postingLanguageTag).filter(Boolean))],
       seniority:db.prepare(`SELECT DISTINCT json_extract(data_json,'$.seniority.id') AS id,json_extract(data_json,'$.seniority.name') AS name FROM justup_jobs WHERE json_extract(data_json,'$.seniority.id') IS NOT NULL`).all(),
     };
   }
