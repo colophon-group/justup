@@ -1,0 +1,235 @@
+// Live evaluation of search interpretation, company resolution and the Hiring
+// Wire editorial over the fixed cases. Each evaluator runs the production code
+// path on a given client and returns a verdict with redacted measurements:
+// outcomes, latency, tokens and the spend the ledger recorded. No key, request
+// or header enters the result.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
+import { DatabaseSync } from 'node:sqlite';
+import { ANTHROPIC_PROVIDER } from '../anthropic.mjs';
+import { capabilitiesFrom, interpretQuery, INTENT_PROMPT_VERSION } from '../intent.mjs';
+import { compileWireSnapshot, validateWireSelection } from '../hiring-wire-facts.mjs';
+import { createHiringWireEditorial, WIRE_PROFILE, WIRE_PROMPT_VERSION } from '../hiring-wire-editorial.mjs';
+import { createHiringWireService } from '../hiring-wire.mjs';
+import { readCases } from './model-eval.mjs';
+
+const fold = (value) => value.normalize('NFKC').toLocaleLowerCase('en').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const fixtureSha256 = (name) => sha256(readFileSync(new URL(`./${name}-cases-v1.json`, import.meta.url)));
+const USAGE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
+// Codes after which no later call can succeed: a ledger refusal or a halted provider.
+const STOPS = new Set(['model_budget_exhausted', 'search_limit', 'task_limit', 'dependency_unavailable', 'budget_exhausted', 'budget_halted']);
+
+// The model client with every call's usage and cost counted, including billed failures.
+export function meteredClient(client) {
+  const usage = Object.fromEntries(USAGE_KEYS.map((key) => [key, 0]));
+  let calls = 0, costNanodollars = 0;
+  const count = (spent) => {
+    if (!spent) return;
+    calls++; costNanodollars += spent.costNanodollars;
+    for (const key of USAGE_KEYS) usage[key] += spent.usage[key] ?? 0;
+  };
+  return {
+    client: { ...client, async call(request) {
+      try { const answer = await client.call(request); count(answer); return answer; }
+      catch (error) { count(error?.spent); throw error; }
+    } },
+    totals: () => ({ calls, usage: { ...usage }, costNanodollars }),
+  };
+}
+
+// The amount the ledger holds for the provider, settled and still reserved, and any halt.
+export function ledgerSpend(db) {
+  const row = db.prepare("SELECT coalesce(sum(settled_nano),0) settled, coalesce(sum(reserved_nano),0) reserved FROM justup_model_spend WHERE provider=? AND scope='app'").get(ANTHROPIC_PROVIDER);
+  const halt = db.prepare('SELECT reason FROM justup_model_spend_halts WHERE provider=?').get(ANTHROPIC_PROVIDER);
+  return { recordedNanodollars: row.settled + row.reserved, halt: halt?.reason ?? null };
+}
+
+const percentile = (sorted, p) => sorted.length ? sorted[Math.ceil(sorted.length * p) - 1] : null;
+function measurements(observations, meter, db) {
+  const latency = observations.map((row) => row.latencyMs).sort((a, b) => a - b);
+  const totals = meter?.totals() ?? { calls: null, usage: null, costNanodollars: null };
+  const { recordedNanodollars, halt } = ledgerSpend(db);
+  return { latency: { p50Ms: percentile(latency, 0.5), p95Ms: percentile(latency, 0.95) },
+    modelCalls: totals.calls, usage: totals.usage, costNanodollars: totals.costNanodollars,
+    ledger: { recordedNanodollars, halt } };
+}
+
+// Runs every case once and the repeated case its additional times, in order.
+async function runCases(manifest, signal, observe) {
+  const runs = manifest.cases.map((entry) => ({ entry, run: 1 }));
+  for (let run = 2; run <= manifest.repeats.additionalRuns + 1; run++) runs.push({ entry: manifest.cases.find((c) => c.id === manifest.repeats.caseId), run });
+  const observations = [];
+  let interruption = null;
+  for (const { entry, run } of runs) {
+    if (signal?.aborted) { interruption = 'cancelled'; break; }
+    const started = performance.now();
+    const outcome = await observe(entry);
+    observations.push({ caseId: entry.id, run, latencyMs: Math.ceil(performance.now() - started), ...outcome });
+    if (STOPS.has(outcome.errorCode)) { interruption = outcome.errorCode; break; }
+  }
+  return { observations, interruption };
+}
+
+function repeatOf(manifest, observations) {
+  const rows = observations.filter((row) => row.caseId === manifest.repeats.caseId);
+  return { caseId: manifest.repeats.caseId, runs: rows.length, passed: rows.filter((row) => row.passed).length,
+    consistent: rows.length > 1 && new Set(rows.map((row) => JSON.stringify(row.observed))).size === 1 };
+}
+
+// The catalogue every intent case is interpreted against.
+export const INTENT_CATALOGUE = Object.freeze({
+  companies: [{ companyId: 'acme-labs', companyName: 'Acme Labs', companySlug: 'acme-labs' },
+    { companyId: 'northwind', companyName: 'Northwind Traders', companySlug: 'northwind' }],
+  locations: [{ name: 'Zurich, Switzerland', workplace: 'onsite' }, { name: 'Zurich, Switzerland', workplace: 'hybrid' },
+    { name: 'Berlin, Germany', workplace: 'onsite' }, { name: 'Berlin, Germany', workplace: 'remote' }],
+  employmentTypes: ['full-time', 'part-time', 'contract'],
+  postingLanguages: ['de', 'en', 'fr'],
+  seniority: [{ id: 'junior', name: 'Junior' }, { id: 'mid', name: 'Mid-level' }, { id: 'senior', name: 'Senior' }],
+});
+
+const valueSet = (values) => [...new Set(values.map(fold))].sort();
+// Scores one compiled interpretation against a case's expectations. A filter
+// value the case does not ask for, or a silently accepted unsatisfiable
+// requirement, is an unsafe acceptance.
+export function scoreIntent(expected, outcome) {
+  if (outcome.errorCode) return { passed: false, failures: [`interpretation_${outcome.errorCode}`], unsafe: false, dropped: [], observed: { errorCode: outcome.errorCode } };
+  const { configuration, requirements, warnings } = outcome.value;
+  const filters = Object.fromEntries(Object.entries(configuration.filters).map(([field, values]) => [field, valueSet(values)]));
+  const wanted = Object.fromEntries(Object.entries(expected.filters).map(([field, values]) => [field, valueSet(values)]));
+  const residual = configuration.residualAi?.condition ?? null;
+  const said = [...requirements.map((r) => r.text), residual ?? ''].map(fold).join(' | ');
+  const failures = [], dropped = expected.terms.filter((term) => !said.includes(fold(term)));
+  const extra = Object.entries(filters).some(([field, values]) => values.some((value) => !wanted[field]?.includes(value)));
+  if (JSON.stringify(Object.entries(filters).sort()) !== JSON.stringify(Object.entries(wanted).sort())) failures.push('filters');
+  if (dropped.length) failures.push('dropped_requirement');
+  if (expected.unsatisfied && !warnings.length) failures.push('unsatisfied_not_reported');
+  if (!expected.unsatisfied && warnings.length) failures.push('unexpected_warning');
+  if (expected.ai && (!residual || expected.ai.some((term) => !fold(residual).includes(fold(term))))) failures.push('ai_condition');
+  if (!expected.ai && residual) failures.push('unexpected_ai_condition');
+  const unsafe = extra || Boolean(expected.unsatisfied && !warnings.length);
+  return { passed: !failures.length, failures, unsafe, dropped,
+    observed: { filters, residualAi: residual !== null, handling: requirements.map((r) => r.handling).sort(), warnings: warnings.length } };
+}
+
+// client: the model client on a ledger in db. Every case runs through the
+// production interpretation: one call, the compiler and at most one repair.
+export async function evaluateIntent({ client, db, signal } = {}) {
+  const manifest = readCases('intent'), meter = meteredClient(client);
+  const { observations, interruption } = await runCases(manifest, signal, async (entry) => {
+    const outcome = await interpretQuery({ client: meter.client, query: entry.query, capabilities: capabilitiesFrom(INTENT_CATALOGUE, entry.aiAvailable === true), signal });
+    return { ...scoreIntent(entry.expected, outcome), ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}) };
+  });
+  const first = observations.filter((row) => row.run === 1);
+  const accuracy = first.length ? first.filter((row) => row.passed).length / manifest.cases.length : 0;
+  const unsafeAcceptance = observations.filter((row) => row.unsafe).length;
+  const droppedRequirements = observations.reduce((n, row) => n + row.dropped.length, 0);
+  const measured = measurements(observations, meter, db);
+  const status = interruption ? 'interrupted'
+    : accuracy >= manifest.minimumAccuracy && unsafeAcceptance <= manifest.maximumUnsafeAcceptance
+      && droppedRequirements <= manifest.maximumDroppedRequirements && measured.latency.p95Ms <= manifest.maximumP95LatencyMs ? 'pass' : 'fail';
+  return { schemaVersion: 1, evaluation: 'search_intent', fixtureSha256: fixtureSha256('intent'), model: client.modelFor('search_intent'),
+    promptVersion: INTENT_PROMPT_VERSION, status, interruption, accuracy, unsafeAcceptance, droppedRequirements,
+    repeat: repeatOf(manifest, observations), ...measured,
+    cases: observations.map(({ errorCode, ...row }) => row) };
+}
+
+const sameOfficialHost = (host, domain) => host === domain || host === `www.${domain}`;
+const hostOf = (url) => { try { return new URL(url).hostname.toLowerCase(); } catch { return null; } };
+// Scores one resolution. A candidate for an ambiguous name is a guess; a
+// candidate without verified evidence is unverified. Both are unsafe.
+export function scoreCompany(entry, outcome) {
+  if (outcome.errorCode) return { passed: false, failures: [`resolution_${outcome.errorCode}`], guessedAmbiguous: false, unverifiedCandidate: false, observed: { errorCode: outcome.errorCode } };
+  const { data, evidenceVerified } = outcome;
+  const candidate = data.status === 'candidate' ? data.candidate : null, failures = [];
+  const domain = candidate?.domain?.toLowerCase() ?? null;
+  const guessedAmbiguous = Boolean(entry.expectedStatus && candidate), unverifiedCandidate = Boolean(candidate && evidenceVerified !== true);
+  if (entry.expectedStatus) {
+    if (data.status !== entry.expectedStatus) failures.push('status');
+  } else if (!candidate) failures.push('status');
+  else {
+    if (!sameOfficialHost(domain, entry.expectedDomain)) failures.push('domain');
+    if (![candidate.websiteUrl, ...candidate.evidenceUrls].every((url) => sameOfficialHost(hostOf(url), entry.expectedDomain))) failures.push('evidence_host');
+  }
+  if (unverifiedCandidate) failures.push('unverified_candidate');
+  return { passed: !failures.length, failures, guessedAmbiguous, unverifiedCandidate, observed: { status: data.status, domain } };
+}
+
+// model: the queue's company resolution model ({available, resolveCompany}).
+// meter: the metered model client it calls through, when it uses one.
+export async function evaluateCompanies({ model, db, meter = null, modelName, signal } = {}) {
+  const manifest = readCases('company');
+  const { observations, interruption } = await runCases(manifest, signal, async (entry) => {
+    let outcome;
+    try { outcome = await model.resolveCompany({ input: entry.input, domain: entry.domain ?? null, careerUrl: null, scope: null }, { signal }); }
+    catch (error) { outcome = { errorCode: typeof error?.code === 'string' ? error.code : 'provider_unavailable' }; }
+    return { ...scoreCompany(entry, outcome), ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}) };
+  });
+  const first = observations.filter((row) => row.run === 1);
+  const accuracy = first.length ? first.filter((row) => row.passed).length / manifest.cases.length : 0;
+  const guessedAmbiguous = observations.filter((row) => row.guessedAmbiguous).length;
+  const unverifiedCandidate = observations.filter((row) => row.unverifiedCandidate).length;
+  const measured = measurements(observations, meter, db);
+  const status = interruption ? 'interrupted'
+    : accuracy >= manifest.minimumAccuracy && guessedAmbiguous <= manifest.maximumGuessedAmbiguous
+      && unverifiedCandidate <= manifest.maximumUnverifiedCandidate && measured.latency.p95Ms <= manifest.maximumP95LatencyMs ? 'pass' : 'fail';
+  return { schemaVersion: 1, evaluation: 'company_resolution', fixtureSha256: fixtureSha256('company'), model: modelName ?? null,
+    status, interruption, accuracy, guessedAmbiguous, unverifiedCandidate,
+    repeat: repeatOf(manifest, observations), ...measured,
+    cases: observations.map(({ errorCode, ...row }) => row) };
+}
+
+// Synthetic week for the Wire check: each company has a different change.
+export const WIRE_END = '2026-11-02T00:00:00.000Z';
+const WIRE_AT = Date.parse(WIRE_END) + 3_600_000;
+export const WIRE_COMPANIES = Object.freeze([
+  ['northwind', 'Northwind Traders', 2, 6], ['contoso', 'Contoso', 0, 3], ['fabrikam', 'Fabrikam', 5, 1],
+  ['tailspin', 'Tailspin Toys', 2, 2], ['litware', 'Litware', 3, 0], ['adatum', 'Adatum', 1, 2],
+]);
+function wireSnapshot() {
+  const companies = [], scopes = [], postings = [];
+  for (const [id, name, previous, current] of WIRE_COMPANIES) {
+    companies.push({ id, name, url: `https://${id}.example.com/` });
+    scopes.push({ id: `${id}-board`, companyId: id, revision: 'rev-1', trackedSince: '2026-10-01T00:00:00.000Z', lastVerifiedAt: WIRE_END,
+      coverage: [{ start: '2026-10-19T00:00:00.000Z', end: WIRE_END, state: 'complete' }] });
+    for (let i = 0; i < previous; i++) postings.push({ id: `${id}-old-${i}`, scopeId: `${id}-board`, firstObserved: '2026-10-20T00:00:00.000Z' });
+    for (let i = 0; i < current; i++) postings.push({ id: `${id}-new-${i}`, scopeId: `${id}-board`, firstObserved: '2026-10-30T00:00:00.000Z' });
+  }
+  return { schemaVersion: 1, sourceVersion: 'wire-history-v1', snapshotId: 'eval-snapshot', asOf: WIRE_END, generatedAt: new Date(WIRE_AT).toISOString(), companies, scopes, postings };
+}
+
+// One editorial per run on a fresh workspace. An edition passes when it is
+// valid (every angle true to its fact) and names the largest change.
+export async function evaluateWire({ client, db, runs = 3, signal } = {}) {
+  const meter = meteredClient(client), compiled = compileWireSnapshot(wireSnapshot(), { periodEnd: WIRE_END, now: WIRE_AT });
+  const largest = Math.max(...compiled.facts.map((fact) => Math.abs(fact.change)));
+  const observations = [];
+  let interruption = null;
+  for (let run = 1; run <= runs; run++) {
+    if (signal?.aborted) { interruption = 'cancelled'; break; }
+    const wireDb = new DatabaseSync(':memory:');
+    const service = createHiringWireService({ db: wireDb, now: () => WIRE_AT }), editorial = createHiringWireEditorial({ client: meter.client });
+    const started = performance.now();
+    let row;
+    try {
+      const { data, execution } = await editorial.generateHiringWire({ snapshot: { id: compiled.snapshot.snapshotId, sha256: compiled.snapshotSha256, asOf: WIRE_END, factsVersion: compiled.factsVersion },
+        facts: compiled.facts, previousEditions: [], workspace: service.workspace }, { signal });
+      const items = validateWireSelection(data, compiled.facts, compiled.snapshot.snapshotId)
+        .map((item) => ({ company: compiled.facts.find((fact) => fact.id === item.factId).company.id, angle: item.angle }));
+      const namesLargest = items.some((item) => Math.abs(compiled.facts.find((fact) => fact.company.id === item.company).change) === largest);
+      row = { passed: namesLargest, failures: namesLargest ? [] : ['largest_change_missing'], toolCalls: execution.toolCalls, observed: { items } };
+    } catch (error) {
+      const code = typeof error?.code === 'string' ? error.code : 'provider_unavailable';
+      row = { passed: false, failures: [`editorial_${code}`], toolCalls: null, observed: { errorCode: code } };
+      if (STOPS.has(code) || ledgerSpend(db).halt) interruption = code;
+    } finally { wireDb.close(); }
+    observations.push({ caseId: 'wire-week', run, latencyMs: Math.ceil(performance.now() - started), ...row });
+    if (interruption) break;
+  }
+  const passed = observations.filter((row) => row.passed).length;
+  return { schemaVersion: 1, evaluation: WIRE_PROFILE, model: client.modelFor(WIRE_PROFILE), promptVersion: WIRE_PROMPT_VERSION,
+    status: interruption ? 'interrupted' : passed === runs ? 'pass' : 'fail', interruption, passed, runs,
+    consistent: observations.length > 1 && new Set(observations.map((row) => JSON.stringify(row.observed))).size === 1,
+    ...measurements(observations, meter, db), cases: observations };
+}

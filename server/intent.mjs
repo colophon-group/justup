@@ -160,6 +160,53 @@ export function primaryFilter({filters:f}) {
   };
 }
 
+// Ledger refusals keep their meaning on the task: the day's or month's search
+// budget, or this owner's own daily share.
+const budgetCode=refusal=>refusal.scope==='visitor'?'task_limit':refusal.scope==='account'?'search_limit':'model_budget_exhausted';
+
+// One interpretation of a query: the model call, the compiler and at most one
+// repair. cache: {get(input), set(input, output)} or null. proceed() returns a
+// failure code that ends the interpretation before a model call, or null.
+// records receives the runner's {onModelMetric, compilation} observations.
+// Returns the compiled {ok:true, value} or {errorCode}.
+export async function interpretQuery({client,query,prior=null,capabilities,explicitSearchOptions,presentationLocale,subject=null,signal,cache=null,records=null,proceed=()=>null}){
+  let result,previous;
+  for(let attempt=0;attempt<2;attempt++) {
+    if(signal?.aborted) return {errorCode:'task_timeout'};
+    const stop=proceed();if(stop) return {errorCode:stop};
+    const input=intentModelInput({query,prior,capabilities,explicitSearchOptions,presentationLocale,...(attempt?{repair:{diagnostics:result.diagnostics,previous}}:{})});
+    let raw=cache?.get(input)??null;
+    if(!raw){
+      try {
+        const answer=await client.call({workload:'search_intent',system:INTENT_INSTRUCTIONS,input,schema,subject,signal});
+        try{records?.onModelMetric({kind:'search_intent',model:answer.model,promptVersion:INTENT_PROMPT_VERSION,usage:answer.usage,costNanodollars:answer.costNanodollars});}catch{}
+        raw=answer.data;
+        cache?.set(input,raw);
+      }
+      catch(error) {
+        // A failed call that was billed still counts in the execution record.
+        if(error?.spent)try{records?.onModelMetric({kind:'search_intent',model:error.spent.model,promptVersion:INTENT_PROMPT_VERSION,usage:error.spent.usage,costNanodollars:error.spent.costNanodollars});}catch{}
+        if(signal?.aborted||error?.code==='task_timeout')return {errorCode:'task_timeout'};
+        if(error?.code==='budget_exhausted')return {errorCode:budgetCode(error)};
+        if(error?.code==='budget_halted')return {errorCode:'dependency_unavailable'};
+        // Output the schema rejects gets the one repair; anything else ends the task.
+        if(error?.code!=='invalid_output')return {errorCode:'provider_unavailable'};
+        result={ok:false,diagnostics:error.issues??[{path:'$',code:'invalid_output'}]};previous=null;
+        try{records?.compilation(false);}catch{}
+        continue;
+      }
+    }
+    result=compileIntent(raw,capabilities,{query});
+    try{records?.compilation(result.ok);}catch{}
+    if(result.ok) break;
+    // Valid bounded model data can accompany field diagnostics in the one new invocation.
+    previous=raw;
+  }
+  if(!result.ok) return {errorCode:'invalid_output'};
+  if(signal?.aborted) return {errorCode:'task_timeout'};
+  return result;
+}
+
 // client: the model client ({available, call, modelFor}); only the runner has one.
 // budget({subject}) -> null or the ledger's refusal ({code, scope}); the API asks
 // it before queueing, so a search the runner could not afford fails at once.
@@ -193,9 +240,6 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     cleanup();
     db.prepare('INSERT INTO justup_intent_cache VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET output_json=excluded.output_json,created_at=excluded.created_at').run(key,JSON.stringify(output),now(),owner);
   }
-  // Ledger refusals keep their meaning on the task: the day's or month's search
-  // budget, or this owner's own daily share.
-  const budgetCode=refusal=>refusal.scope==='visitor'?'task_limit':refusal.scope==='account'?'search_limit':'model_budget_exhausted';
   const available=()=>typeof availability==='function'?availability()===true:executionAvailable();
   // The imported metadata catalogue is independent of result eligibility and
   // has no row bound: aggregate SQL returns each distinct value once. No
@@ -268,42 +312,11 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     const accepted=r.accepted_json?JSON.parse(r.accepted_json):null;
     const caps=catalogueCapabilities();
     const subject=subjectOf(task.ownerId,taskAuthority(task));
-    let result,previous;
-    for(let attempt=0;attempt<2;attempt++) {
-      if(signal?.aborted) return {status:'failed',errorCode:'task_timeout'};
-      if(!taskAuthority(task))return {status:'failed',errorCode:'processing_unavailable'};
-      if(!live(task))return {status:'failed',errorCode:'revision_conflict'};
-      const input=intentModelInput({query:task.payload.query,prior:accepted,capabilities:caps,explicitSearchOptions:searchOptions(task.ownerId,r.id),presentationLocale:task.payload.presentationLocale??readingPreferences?.preferences(task.ownerId).resolvedInterfaceLocale,...(attempt?{repair:{diagnostics:result.diagnostics,previous}}:{})});
-      const key=cacheKey(input);
-      let raw=cached(key);
-      if(!raw){
-        try {
-          const answer=await client.call({workload:'search_intent',system:INTENT_INSTRUCTIONS,input,schema,subject,signal});
-          try{records?.onModelMetric({kind:'search_intent',model:answer.model,promptVersion:INTENT_PROMPT_VERSION,usage:answer.usage,costNanodollars:answer.costNanodollars});}catch{}
-          raw=answer.data;
-          remember(key,raw,task.ownerId);
-        }
-        catch(error) {
-          // A failed call that was billed still counts in the execution record.
-          if(error?.spent)try{records?.onModelMetric({kind:'search_intent',model:error.spent.model,promptVersion:INTENT_PROMPT_VERSION,usage:error.spent.usage,costNanodollars:error.spent.costNanodollars});}catch{}
-          if(signal?.aborted||error?.code==='task_timeout')return {status:'failed',errorCode:'task_timeout'};
-          if(error?.code==='budget_exhausted')return {status:'failed',errorCode:budgetCode(error)};
-          if(error?.code==='budget_halted')return {status:'failed',errorCode:'dependency_unavailable'};
-          // Output the schema rejects gets the one repair; anything else ends the task.
-          if(error?.code!=='invalid_output')return {status:'failed',errorCode:'provider_unavailable'};
-          result={ok:false,diagnostics:error.issues??[{path:'$',code:'invalid_output'}]};previous=null;
-          try{records?.compilation(false);}catch{}
-          continue;
-        }
-      }
-      result=compileIntent(raw,caps,{query:task.payload.query});
-      try{records?.compilation(result.ok);}catch{}
-      if(result.ok) break;
-      // Valid bounded model data can accompany field diagnostics in the one new invocation.
-      previous=raw;
-    }
-    if(!result.ok) return {status:'failed',errorCode:'invalid_output'};
-    if(signal?.aborted) return {status:'failed',errorCode:'task_timeout'};
+    const result=await interpretQuery({client,query:task.payload.query,prior:accepted,capabilities:caps,explicitSearchOptions:searchOptions(task.ownerId,r.id),
+      presentationLocale:task.payload.presentationLocale??readingPreferences?.preferences(task.ownerId).resolvedInterfaceLocale,subject,signal,records,
+      cache:{get:input=>cached(cacheKey(input)),set:(input,raw)=>remember(cacheKey(input),raw,task.ownerId)},
+      proceed:()=>!taskAuthority(task)?'processing_unavailable':!live(task)?'revision_conflict':null});
+    if(result.errorCode) return {status:'failed',errorCode:result.errorCode};
     return tx(db,()=>{
       const current=row(task.ownerId,r.id);
       if(!taskAuthority(task))return {status:'failed',errorCode:'processing_unavailable'};
