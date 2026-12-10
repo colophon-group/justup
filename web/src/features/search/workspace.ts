@@ -21,6 +21,10 @@ export const emptyWorkspace = (): Workspace => ({
 export const selectedSearch = (state: Workspace): Search | undefined =>
   state.searches.find((search) => search.id === state.selectedId);
 export const draftKey = (id: string | null): string => id ?? "new";
+// The unsaved search is listed as a tab beside saved searches while it is
+// selected or holds a draft. The first search has no tab list.
+export const hasUnsavedTab = (state: Workspace): boolean =>
+  state.searches.length > 0 && (state.selectedId === null || state.drafts.new !== undefined);
 export const queryText = (state: Workspace): string =>
   state.drafts[draftKey(state.selectedId)] ??
   selectedSearch(state)?.query ??
@@ -73,6 +77,7 @@ export type Action =
   | { type: "query"; value: string }
   | { type: "select"; id: string | null }
   | { type: "new" }
+  | { type: "discardNew" }
   | { type: "status"; text: string; busy?: boolean }
   | { type: "proposal"; proposal: SearchProposal }
   | {
@@ -180,6 +185,20 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
         status: "",
         busy: false,
       };
+    case "discardNew": {
+      if (!hasUnsavedTab(state)) return state;
+      const drafts = { ...state.drafts };
+      delete drafts.new;
+      if (state.selectedId !== null) return { ...state, drafts };
+      return {
+        ...state,
+        drafts,
+        selectedId: state.searches.at(-1)?.id ?? null,
+        proposal: null,
+        status: "",
+        busy: false,
+      };
+    }
     case "status":
       return {
         ...state,
@@ -215,23 +234,22 @@ export function workspaceReducer(state: Workspace, action: Action): Workspace {
       };
     }
     case "deleted": {
-      const searches = state.searches.filter(
-          (search) => search.id !== action.id,
-        ),
+      const index = state.searches.findIndex((search) => search.id === action.id),
+        searches = state.searches.filter((search) => search.id !== action.id),
         drafts = { ...state.drafts },
         deletedIds = new Set([...state.deletedIds, action.id]);
       delete drafts[action.id];
       if (state.selectedId !== action.id)
         return { ...state, searches, drafts, deletedIds };
+      // The neighbouring tab takes the selection: the next saved search, else
+      // the unsaved tab listed after the saved ones, else the previous search.
+      const next = searches[index] ?? (drafts.new !== undefined ? undefined : searches.at(-1));
       return {
         ...state,
         searches,
         drafts,
         deletedIds,
-        selectedId:
-          state.selectedId === action.id
-            ? (searches.find((search) => search.status === "ready")?.id ?? null)
-            : state.selectedId,
+        selectedId: next?.id ?? null,
         proposal: null,
         status: "",
         busy: false,
