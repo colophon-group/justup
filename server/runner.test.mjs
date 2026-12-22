@@ -1,6 +1,12 @@
 // Lease/deadline tests for the provider-free bounded worker.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createRunner } from './runner.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { createTasks } from './tasks.mjs';
@@ -103,4 +109,22 @@ test('company research claims before Wire and after every foreground kind',async
   const runner=createRunner({tasks,handlers:{hiring_wire:done('wire'),company_resolution:done('company'),ai_match:done('match')}});
   while(await runner.runOnce());
   assert.deepEqual(order,['match','company','wire']);
+});
+
+test('the entry point tells the operator why the AI filter keeps it from starting, and nothing about other errors',async t=>{
+  const root=realpathSync(await mkdtemp(join(tmpdir(),'justup-runner-')));t.after(()=>rm(root,{recursive:true,force:true}));
+  const path=join(root,'runner.json'),preload=join(root,'preload.mjs');
+  await writeFile(path,JSON.stringify({dbPath:join(root,'application.sqlite'),jev:{client:'live'}}),{mode:0o600});
+  // The configuration has to belong to root and the record is null or invalid here, whatever the repository holds.
+  await writeFile(preload,`import fs from 'node:fs';import { syncBuiltinESMExports } from 'node:module';
+    const {lstatSync,readFileSync}=fs;
+    fs.lstatSync=(file,...rest)=>{const meta=lstatSync(file,...rest);if(file===${JSON.stringify(path)})meta.uid=0;return meta;};
+    fs.readFileSync=(file,...rest)=>String(file).endsWith('/jev-qualification.json')?process.env.TEST_RECORD:readFileSync(file,...rest);
+    syncBuiltinESMExports();`);
+  const start=(record,env={})=>{const run=spawnSync(process.execPath,['--disable-warning=ExperimentalWarning','--import',preload,fileURLToPath(new URL('./runner.mjs',import.meta.url))],{encoding:'utf8',timeout:20_000,
+    env:{PATH:process.env.PATH,JUSTUP_RUNNER_CONFIG:path,JUSTUP_SOURCE_COMMIT:'a'.repeat(40),JUSTUP_BUILD_ID:'b'.repeat(64),TYPESAFE_API_KEY:'private-canary-key',TEST_RECORD:record,...env}});
+    assert.equal(run.status,1);assert.equal(run.stdout,'');return run.stderr;};
+  assert.equal(start('{"schemaVersion":1,"pass":null}'),'Runner could not start. The live AI filter has no recorded evaluation pass.\n');
+  assert.equal(start('{"schemaVersion":1,"pass":{"classifierVersion":"private-canary"}}'),'Runner could not start. The recorded evaluation pass of the AI filter is invalid or for another version.\n');
+  assert.equal(start('{"schemaVersion":1,"pass":null}',{JUSTUP_BUILD_ID:'private-canary'}),'Runner could not start.\n');
 });

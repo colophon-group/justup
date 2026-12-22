@@ -26,6 +26,12 @@ export function recordCompanyIdentities(db,values,verifiedAt) {
     db.prepare('INSERT INTO justup_company_aliases VALUES(?,?,?,?) ON CONFLICT(source_company_id) DO UPDATE SET verified_at=max(verified_at,excluded.verified_at)').run(value.companyId,canonical,value.officialDomain,verifiedAt);
   }
 }
+// Every source company whose public identity is one of `companyIds`.
+export function sourceCompanyIds(db,companyIds) {
+  const ids=JSON.stringify(companyIds);
+  return db.prepare(`SELECT value AS id FROM json_each(?) WHERE NOT EXISTS(SELECT 1 FROM justup_company_aliases a WHERE a.source_company_id=value AND a.company_id<>value)
+    UNION SELECT source_company_id FROM justup_company_aliases WHERE company_id IN (SELECT value FROM json_each(?)) ORDER BY id`).all(ids,ids).map(row=>row.id);
+}
 export function canonicalCompanyId(db,sourceId) {
   return db.prepare('SELECT company_id FROM justup_company_aliases WHERE source_company_id=?').get(sourceId)?.company_id??sourceId;
 }

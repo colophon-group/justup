@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { readAnthropicApiKey, readModelChoice, readModelLimits } from '../../server/anthropic.mjs';
 import { ingestConfigFromEnv } from '../../server/ingest.mjs';
+import { assertJevQualified, JEV_QUALIFICATION } from '../../server/jev-qualification.mjs';
 import { readJevApiKey, readJevLimits } from '../../server/jev.mjs';
 import { configFromEnv, createConfiguredApplication } from '../../server/main.mjs';
 import { POLICY_LOCALES, policyState } from '../../server/policies.mjs';
@@ -119,7 +120,10 @@ async function refusedFile(values, unit, release) {
       if (runner.ANTHROPIC_API_KEY !== undefined) readAnthropicApiKey(runner);
       if (runner.TYPESAFE_API_KEY !== undefined) readJevApiKey(runner);
     },
-    [RUNNER]: () => bindRunnerConfig(JSON.parse(files.get(RUNNER)), { JUSTUP_SOURCE_COMMIT: release.sourceSha, JUSTUP_BUILD_ID: release.buildId }),
+    [RUNNER]: () => {
+      const { jev } = bindRunnerConfig(JSON.parse(files.get(RUNNER)), { JUSTUP_SOURCE_COMMIT: release.sourceSha, JUSTUP_BUILD_ID: release.buildId });
+      if (jev) assertJevQualified(JEV_QUALIFICATION);
+    },
     'ingest.env': () => ingestConfigFromEnv(environment(files.get('ingest.env'))),
   };
   for (const [file, start] of Object.entries(starts)) try { await start(); } catch { return file; }
