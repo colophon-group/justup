@@ -1,5 +1,5 @@
-// Authenticate the private frontend before accepting its client address. This
-// request-local identity only supplies rate buckets, never application ownership.
+// Authenticate the private frontend before accepting its client address. The
+// client network it returns only supplies rate limits, never application ownership.
 import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import { problem } from './store.mjs';
@@ -24,7 +24,9 @@ function singleHeader(req, name) {
   return values?.length === 1 && typeof values[0] === 'string' ? values[0] : null;
 }
 
-function clientAddress(value) {
+// An IPv4 address, or the /64 of an IPv6 address: one subscriber usually holds a
+// whole /64, so single IPv6 addresses do not tell clients apart.
+function clientNetwork(value) {
   if (typeof value !== 'string' || value.length > 45 || !/^[0-9a-fA-F:.]+$/.test(value)) return null;
   const family = isIP(value);
   if (family === 4) return value;
@@ -32,20 +34,24 @@ function clientAddress(value) {
   // WHATWG serialization canonicalizes zero compression and hexadecimal case.
   const normalized = new URL(`http://[${value}]`).hostname.slice(1, -1);
   const mapped = /^::ffff:([a-f0-9]+):([a-f0-9]+)$/.exec(normalized);
-  if (!mapped) return normalized;
+  if (!mapped) {
+    const [head, tail] = normalized.split('::').map(part => part ? part.split(':') : []);
+    const groups = tail ? [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail] : head;
+    return `${groups.slice(0, 4).join(':')}::/64`;
+  }
   const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
   return [high >> 8, high & 255, low >> 8, low & 255].join('.');
 }
 
 export function createTrustedIngress(config) {
   validateTrustedIngressConfig(config);
-  if (config.trustedIngressSecret === undefined) return req => req.socket.remoteAddress ?? 'unknown';
+  if (config.trustedIngressSecret === undefined) return req => clientNetwork(req.socket.remoteAddress) ?? 'unknown';
   const expected = Buffer.from(config.trustedIngressSecret);
   return req => {
     const supplied = singleHeader(req, 'x-justup-ingress');
     if (!validSecret(supplied) || !timingSafeEqual(expected, Buffer.from(supplied))) throw problem('forbidden', 403);
-    const address = clientAddress(singleHeader(req, 'x-justup-client-ip'));
-    if (address === null) throw problem('forbidden', 403);
-    return address;
+    const network = clientNetwork(singleHeader(req, 'x-justup-client-ip'));
+    if (network === null) throw problem('forbidden', 403);
+    return network;
   };
 }
