@@ -55,20 +55,25 @@ const createTables = (db, set = '') => db.exec(`
     -- Every filter value that matches a set; observed is 0 for a value no posting of the set carries itself.
     CREATE TABLE IF NOT EXISTS justup_value_set_members${set} (
       kind TEXT NOT NULL, value TEXT NOT NULL, set_id INTEGER NOT NULL REFERENCES justup_value_sets${set}(id) ON DELETE CASCADE,
-      observed INTEGER NOT NULL CHECK (observed IN (0,1)), PRIMARY KEY (kind, value, set_id),
-      UNIQUE (set_id, value) -- not a named index: that keeps its name when the table is renamed
+      observed INTEGER NOT NULL CHECK (observed IN (0,1)), PRIMARY KEY (kind, value, set_id)
     ) STRICT, WITHOUT ROWID;
     CREATE VIRTUAL TABLE IF NOT EXISTS justup_job_titles${set} USING fts5(title, content='', contentless_delete=1, tokenize='trigram case_sensitive 1');`);
 
+// Every named index of these tables. An index keeps its name when its table is
+// renamed, so a swap drops the earlier ones and calls this for the new tables.
+const createIndexes = (db) => db.exec('CREATE INDEX IF NOT EXISTS justup_value_set_members_set ON justup_value_set_members(set_id)');
+
 export function initializeJobSearch(db) {
   createTables(db);
+  createIndexes(db);
   db.exec(`CREATE TABLE IF NOT EXISTS justup_search_rules (
       one INTEGER PRIMARY KEY CHECK (one = 1),
       version TEXT NOT NULL, -- the SEARCH_RULES that wrote the search tables
       building TEXT, -- the rebuild that owns the tables ending in _next
       merged_on INTEGER -- the UTC day the title index was last merged to the end
     ) STRICT`);
-  db.prepare('INSERT INTO justup_search_rules(one,version) VALUES(1,?) ON CONFLICT DO NOTHING').run(SEARCH_RULES);
+  // Rows without a recorded version count as rows of other rules.
+  db.prepare("INSERT INTO justup_search_rules(one,version) SELECT 1,iif(EXISTS(SELECT 1 FROM justup_job_feed),'',?) WHERE true ON CONFLICT DO NOTHING").run(SEARCH_RULES);
 }
 export const searchRules = (db) => db.prepare('SELECT version,building,merged_on FROM justup_search_rules').get();
 
@@ -140,7 +145,9 @@ export function stageSearchChanges(db) {
   const last = db.prepare('SELECT coalesce(max(seq),0) AS seq FROM justup_job_feed').get().seq;
   return () => {
     if (searchRules(db).version !== SEARCH_RULES) throw problem('stale_import', 409, 'The search rules changed.');
-    db.exec(`DELETE FROM justup_job_titles WHERE rowid IN (SELECT seq FROM search_gone);
+    // No build outlives the commit of another sweep: what an unfinished one left can go.
+    db.exec(`UPDATE justup_search_rules SET building=NULL WHERE building IS NOT NULL;
+      DELETE FROM justup_job_titles WHERE rowid IN (SELECT seq FROM search_gone);
       DELETE FROM justup_job_feed WHERE (first_seen_at,id) IN (SELECT first_seen_at,id FROM search_gone);`);
     insertRows(db, last);
     db.exec(`UPDATE justup_job_feed AS f SET evidence_key=(SELECT e.evidence_key FROM search_evidence e WHERE e.first_seen_at=f.first_seen_at AND e.id=f.id)
@@ -159,7 +166,7 @@ export function* buildSearchTables(db, { transact, stage, batch = 10_000 }) {
   const build = randomUUID();
   // A build that starts later owns the tables: an earlier one stops at its next batch.
   transact(() => db.prepare('UPDATE justup_search_rules SET building=?').run(build));
-  for (const table of leftovers(db)) transact(() => db.exec(`DROP TABLE IF EXISTS ${table}`));
+  for (const table of leftovers(db)) transact(() => { ownedBy(db, build); db.exec(`DROP TABLE IF EXISTS ${table}`); });
   transact(() => { ownedBy(db, build); createTables(db, '_next'); });
   const end = db.prepare('SELECT coalesce(max(position),0) AS position FROM swept_jobs').get().position;
   for (let from = 0, rows = 0; from < end; from += batch) {
@@ -182,6 +189,8 @@ export function swapSearchTables(db, build) {
   // Renaming a table renames it in the references of the others too.
   for (const table of TABLES) db.exec(`ALTER TABLE ${table} RENAME TO ${table}_old`);
   for (const table of TABLES) db.exec(`ALTER TABLE ${table}_next RENAME TO ${table}`);
+  for (const table of TABLES) for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL").all(`${table}_old`)) db.exec(`DROP INDEX ${name}`);
+  createIndexes(db);
   db.prepare('UPDATE justup_search_rules SET version=?,building=NULL,merged_on=NULL').run(SEARCH_RULES);
 }
 // Tables of an earlier set, or of a build that did not finish.

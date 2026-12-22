@@ -172,6 +172,9 @@ const recent = (count, seed, days = 12) => generatedJobs(count, 5, seededRandom(
 // The number of parts of the title index: FTS5 keeps the part in the high bits of a page's ID.
 const segments = (db) => db.prepare('SELECT count(DISTINCT id>>37) AS n FROM justup_job_titles_data WHERE id>10').get().n;
 const extraTables = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE '%\\_old%' ESCAPE '\\' OR name LIKE '%\\_next%' ESCAPE '\\')").all().map((row) => row.name);
+// Every table and index, as SQLite records it. A renamed table has a quoted name.
+const schema = (db) => db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').all()
+  .map((row) => ({ ...row, sql: row.sql?.replaceAll('"', '').replace(/CREATE (VIRTUAL )?TABLE '(\w+)'/u, 'CREATE $1TABLE $2').replaceAll(/\s+/gu, ' ') }));
 // Rows as another version of the rules could have left them.
 const writeOtherRows = (db, version = '0') => db.exec(`DELETE FROM justup_job_titles; INSERT INTO justup_job_titles(rowid,title) SELECT seq,'old '||title_fold FROM justup_job_feed;
   UPDATE justup_job_feed SET title_fold='old '||title_fold,evidence_key='old'; UPDATE justup_value_set_members SET value='old '||value; UPDATE justup_search_rules SET version='${version}'`);
@@ -225,6 +228,8 @@ test('a sweep that finds rows of other rules writes every row anew and swaps the
   sweepWindow(plain, jobs.map((job, index) => (index % 4 ? job : { ...job, bodyText: `${job.title} `.repeat(40) })), WINDOW_AT);
   assert.equal(sweepOf(plain, next, at).finish().rebuilt, false);
   writeOtherRows(store.db);
+  const objects = schema(store.db);
+  assert.ok(objects.some((row) => row.type === 'index' && row.sql && row.tbl_name === 'justup_value_set_members'));
   const other = reader.db.prepare('SELECT * FROM justup_job_feed ORDER BY id').all(), sweep = sweepOf(store, next, at);
   assert.equal(sweep.rebuildsSearch(), true);
   let batches = 0;
@@ -238,6 +243,7 @@ test('a sweep that finds rows of other rules writes every row anew and swaps the
   assert.equal(batches, Math.ceil(next.length / 100));
   assert.equal(sweep.finish().rebuilt, true);
   assert.deepEqual(searchState(reader.db), searchState(plain.db)); assert.deepEqual(extraTables(store.db), []);
+  assert.deepEqual(schema(store.db), objects, 'the swap keeps every table and index');
   assert.deepEqual({ ...searchRules(store.db) }, { version: SEARCH_RULES, building: null, merged_on: null });
   // The next sweep writes differences again, and both stores stay equal.
   for (const each of [store, plain]) { const again = sweepOf(each, jobs, at + HOUR); assert.equal(again.rebuildsSearch(), false); assert.deepEqual([...again.rebuildSearch()], []); again.finish(); }
@@ -255,6 +261,27 @@ test('a killed rebuild changes nothing, and the next sweep starts again', (t) =>
   assert.deepEqual(killed.db.prepare('SELECT * FROM justup_job_feed').all(), other);
   const store = open(); assert.equal(sweepOf(store, jobs, WINDOW_AT + 2 * HOUR).finish().rebuilt, true);
   assert.deepEqual(searchState(store.db), before); assert.deepEqual(extraTables(store.db), []);
+});
+
+test('after a killed rebuild an ordinary sweep of the earlier release drops the second set', (t) => {
+  const open = fileStore(t), jobs = recent(200, 9), store = open();
+  sweepWindow(store, jobs, WINDOW_AT);
+  const before = searchState(store.db), setVersion = (version) => store.db.prepare('UPDATE justup_search_rules SET version=?').run(version);
+  setVersion('0'); for (const _ of sweepOf(store, jobs, WINDOW_AT + HOUR).rebuildSearch({ batch: 50 })) break;
+  assert.ok(extraTables(store.db).length > 0); assert.notEqual(searchRules(store.db).building, null);
+  // For the earlier release its own rules wrote the stored rows.
+  setVersion(SEARCH_RULES);
+  const earlier = open(); assert.equal(sweepOf(earlier, jobs, WINDOW_AT + 2 * HOUR).finish().rebuilt, false);
+  assert.deepEqual(extraTables(earlier.db), []); assert.equal(searchRules(earlier.db).building, null); assert.deepEqual(searchState(earlier.db), before);
+});
+
+test('stored rows without a recorded version are written anew', (t) => {
+  const open = fileStore(t), jobs = recent(60, 9), store = open();
+  assert.equal(searchRules(store.db).version, SEARCH_RULES);
+  sweepWindow(store, jobs, WINDOW_AT); const before = searchState(store.db);
+  writeOtherRows(store.db); store.db.exec('DROP TABLE justup_search_rules');
+  const next = open(); assert.equal(searchRules(next.db).version, '');
+  assert.equal(sweepOf(next, jobs, WINDOW_AT + HOUR).finish().rebuilt, true); assert.deepEqual(searchState(next.db), before);
 });
 
 test('tables that a stopped process left are dropped by the next sweep', (t) => {
