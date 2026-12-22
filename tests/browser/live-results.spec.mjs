@@ -531,3 +531,14 @@ test('paging again from the first result passes rows already held in larger page
   const reads = fixture.calls.filter(call => call.path.endsWith('/results')).slice(before).map(call => [call.query.cursor ?? null, call.query.limit]);
   expect(reads.slice(0, 2)).toEqual([[null, '50'], ['50', '50']]);
 });
+test('a page without a free place keeps asking once a minute and turns live by itself', async ({ page }) => {
+  await page.clock.install(); fixture.rejectStreams(429, 10); await page.goto(fixture.origin);
+  await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1);
+  const attempts = () => fixture.calls.filter(call => call.path.endsWith('/workspace/events')).length;
+  await expect.poll(async () => { await page.clock.runFor(1000); return attempts(); }, { timeout: 30_000, intervals: [50] }).toBe(9);
+  await page.waitForTimeout(200); await page.clock.runFor(50_000); await page.waitForTimeout(200); expect(attempts()).toBe(9);
+  await expect.poll(async () => { await page.clock.runFor(10_000); return fixture.streams.length; }, { timeout: 30_000, intervals: [100] }).toBe(1);
+  fixture.snapshot({ reason: 'initial' }); await page.clock.runFor(1000);
+  await expect(page.locator('#live-status')).toContainText('Live results connected.');
+});
