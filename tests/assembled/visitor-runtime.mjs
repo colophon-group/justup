@@ -8,6 +8,8 @@ import { join, resolve, extname, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createPublicHandler } from '../../web/worker-dist/worker.mjs';
+/** Where the journeys of this Playwright worker serve the app. Each worker has its own port. */
+export const assembledOrigin = `https://127.0.0.1:${Number(process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204) + Number(process.env.TEST_PARALLEL_INDEX || 0)}`;
 export async function startVisitorRuntime({ now = Date.now, interpretIntent, classify, knownCompanyRequests = false } = {}) {
   const ingressSecret = 'A'.repeat(43);
   const dir = mkdtempSync(join(tmpdir(), 'justup-assembled-visitor-')), ref = process.env.JUSTUP_ASSEMBLED_API_REF;
@@ -62,7 +64,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   }
   const load = name => import(pathToFileURL(join(source, 'server', name)).href);
   const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { localInterpretation } = await load('local-providers.mjs');
-  const origin = `https://127.0.0.1:${process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204}`;
+  const origin = assembledOrigin;
   const status = join(dir, 'runner-status.json');
   let available = true, matchingAvailable = typeof classify === 'function', modelCalls = 0, busy = false, loss = null;
   const holds = [];
