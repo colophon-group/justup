@@ -11,6 +11,7 @@ import { createAuth } from './auth.mjs';
 import { POLICY_LOCALES, policyScopes } from './policies.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const ORIGIN = 'https://site.example.test';
 const VERSION = '2026-11-01.1';
@@ -140,7 +141,7 @@ test('an approved fallback stores both requested language and the actual reviewe
 test('acceptance survives reopen and failed deletion; final deletion erases it', async t => {
   const root = mkdtempSync(join(tmpdir(), 'justup-registration-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const f = await fixture(t, { config: { dbPath: join(root, 'accounts.sqlite') } });
+  const f = await fixture(t, { config: { dbPath: databaseFile(join(root, 'accounts.sqlite'), { now: () => START }) } });
   const older = f.app.auth.signIn({ email: 'older-account@example.test' });
   f.app.store.db.exec('DROP TABLE auth_registration_acceptance');
   // Existing storage acquires only the empty feature-owned table.

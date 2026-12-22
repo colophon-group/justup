@@ -7,8 +7,8 @@ import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIden
 import { compactTitles, dropSearchStages, initializeJobSearch, stageSearchChanges } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
-import { connectDatabase } from './database.mjs';
-import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
+import { SCHEMA_VERSION } from './schema.mjs';
+import { checkDatabase, connectDatabase, newDatabase, truncateLog } from './database.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
 export const SOURCE_WINDOW_MS = 14 * DAY_MS;
@@ -134,27 +134,34 @@ function applyStorageMode(path, mode, allowMissing = false) {
 const RUN_ERROR = /^[a-z][a-z0-9_]{0,63}$/u;
 // Whether `part` of `total` is too large to be ordinary change: at least 25 and more than a fifth.
 export const largeShare = (part, total) => part >= 25 && part > total * 0.2;
+// Whether a sweep would withdraw too many of the listed postings. An operator can accept a number of them for one run;
+// the rule then holds for the rest, as it would in the run after it.
+export const largeDrop = (withdrawn, listed, accepted) => largeShare(withdrawn - accepted, listed - accepted);
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
 const DROP_STAGES = ['swept_jobs', 'swept_descriptions', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn']
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join('');
 
-export function openStore(path = ':memory:', { sharedState = false } = {}) {
+// Opens the live database, or one in memory. The commands that work on a backup name another
+// `state` of checkDatabase, and createDatabase names 'new' for its empty file.
+export function openStore(path = ':memory:', { sharedState = false, state = 'live' } = {}) {
   const mode = sharedState ? 0o660 : 0o600;
   const sidecars = [`${path}-wal`, `${path}-shm`];
-  if (path !== ':memory:') {
+  const file = path !== ':memory:', existing = file && state !== 'new';
+  if (file) {
+    // First, so that a refused file keeps its mode and its folder.
+    if (existing) checkDatabase(path, { state });
     const directory = lstatSync(dirname(resolve(path)));
     if (!directory.isDirectory() || directory.isSymbolicLink()
         || (sharedState && ((directory.mode & 0o7777) !== 0o2770 || process.umask() !== 0o007))) throw new Error('Shared application storage requires a setgid 02770 directory and umask 0007.');
-    for (const file of [path, ...sidecars]) applyStorageMode(file, mode, true);
+    for (const name of [path, ...sidecars]) applyStorageMode(name, mode, true);
   }
-  const db = connectDatabase(path);
+  const db = existing ? connectDatabase(path, { state }) : newDatabase(path);
   try {
-    if (path !== ':memory:') applyStorageMode(path, mode);
+    if (file) applyStorageMode(path, mode);
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
-    if (path !== ':memory:') for (const file of sidecars) applyStorageMode(file, mode, true);
-    assertCurrentSchema(db, { allowEmpty: true });
+    if (file) for (const name of sidecars) applyStorageMode(name, mode, true);
   } catch (error) {
     db.close();
     throw error;
@@ -271,13 +278,13 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // Write only what differs from the stored window. The comparison runs
     // before the transaction, so the write lock is held for the changes alone.
     // A source that answers with a fraction of its postings must not hide the
-    // rest, so a large absence is refused unless `acceptDrop` is set.
-    function commit({ verifiedAt, found = null, companyIdentities: identities = [], acceptDrop = false }) {
+    // rest, so a large absence is refused beyond the `acceptedDrop` postings.
+    function commit({ verifiedAt, found = null, companyIdentities: identities = [], acceptedDrop = 0 }) {
       if (!Number.isSafeInteger(verifiedAt) || verifiedAt < observedThrough || verifiedAt > Date.now() + 60_000
           || (found != null && (!Number.isSafeInteger(found) || found < 0))) throw problem('invalid_import');
       const companyIdentities = validateCompanyIdentities(identities);
       const { listed, missing, redated } = absence(), withdrawn = missing + redated;
-      if (!acceptDrop && largeShare(withdrawn, listed)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
+      if (largeDrop(withdrawn, listed, acceptedDrop)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
       db.exec(`-- Source discovery time is immutable: a record that changes it is withheld.
         CREATE TEMP TABLE sweep_changes AS SELECT s.id AS id, j.id IS NULL AS added,
             j.id IS NOT NULL AND (j.active=0 OR j.reserved=1 OR json_remove(j.data_json,'$.evidence')<>s.data_json
@@ -357,15 +364,5 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error)
       VALUES ('failed',?,?,?,?)`).run(startedAt, finishedAt, found, error));
   }
-  // Writes the write-ahead log into the database file and empties it, so that no older copy of a deleted row stays
-  // there. It waits for no other process. Null when done, or what stopped it: `busy` for another
-  // reader or writer, otherwise SQLite's result code, for example `sqlite_13` for a full disk.
-  function truncateLog() {
-    const { timeout } = db.prepare('PRAGMA busy_timeout').get();
-    try {
-      db.exec('PRAGMA busy_timeout = 0');
-      return db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy === 0 ? null : 'busy';
-    } catch (error) { return `sqlite_${error.errcode ?? 'unknown'}`; } finally { db.exec(`PRAGMA busy_timeout = ${timeout}`); }
-  }
-  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog, close: () => db.close() };
+  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog: () => truncateLog(db), close: () => db.close() };
 }

@@ -7,15 +7,16 @@ import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {createApplication,prepareRestoredDatabase} from './main.mjs';
-import {deletionJournalPath} from './deletion-journal.mjs';
+import {deletionJournalPath} from './database.mjs';
 import {checkRestoredBilling,restoredBillingCommand,skipRestoredBilling} from './restored-billing.mjs';
 import {createAuth} from './auth.mjs';
 import {openStore} from './store.mjs';
 import {createRunner} from './runner.mjs';
-import {createBillingRunnerHooks} from './runner-adapter.mjs';
+import {composeRunnerDependencies,createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const ORIGIN='https://site.example.test';
 const offers={weekly:{priceId:'price_Weekly',currency:'usd',amount:100},monthly:{priceId:'price_Monthly',currency:'usd',amount:400}};
@@ -27,6 +28,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
     allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),
     stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
+  databaseFile(config.dbPath,{now});
   const events=[],report=event=>events.push(event);let app=await createApplication({config,now,report});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
   const state={customer:null,checkouts:[],subscription:null,invoice:null,intent:null,charge:null,calls:[],customerKeys:[],terminationKeys:[],unavailable:false};
   function called(name){state.calls.push(name);if(state.unavailable)throw Object.assign(new Error('synthetic private failure'),{code:'provider_unavailable'});}
@@ -244,6 +246,15 @@ test('deletion goes on to the subscription a reader started while the session wa
   let f;f=await fixture(t,{hooks:{expire:()=>f.paid()}});f.start();await f.work();
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});
   assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.subscription.status,'canceled');
+});
+
+test('a failing billing cleanup stops neither another account nor its deletion',async t=>{
+  const f=await fixture(t);f.start();await f.work();f.advance(2*86_400_000);
+  f.app.store.db.exec("CREATE TRIGGER keep_url BEFORE UPDATE OF url ON justup_billing_operations BEGIN SELECT raise(ABORT,'synthetic damage'); END");
+  assert.throws(()=>f.api.cleanup(),/synthetic damage/);
+  const other=f.app.auth.signIn({email:'unrelated@example.test'});
+  assert.equal(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET',other)).status,200);
+  assert.deepEqual(await f.app.auth.deleteAccount(other.token),{deleted:true});
 });
 
 test('account deletion keeps all data until termination, then erases every owned billing and redemption row',async t=>{
@@ -744,6 +755,7 @@ test('a customer who paid after the backup is linked again and gets paid access'
   f.start();f.app.store.db.prepare('VACUUM INTO ?').run(restored);await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();assert.equal(access(),'paid');
   await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});
   await assert.rejects(createApplication({config:{...f.config,dbPath:restored},now:f.now}),/Compare the restored database with Stripe/);
+  await assert.rejects(composeRunnerDependencies({config:{dbPath:restored}}),/Compare the restored database with Stripe/);
   const store=openStore(restored);let result;
   try{
     // A failed read changes nothing and the API stays closed.
@@ -848,6 +860,14 @@ test('the comparison command reads the runner configuration and names what is mi
   assert.deepEqual(await run(['--skip']),{restoredBilling:'skipped'});
 });
 
+test('a failed comparison has a code that tells a wrong key from an outage',async t=>{
+  const f=await fixture(t),db=f.app.store.db;
+  await assert.rejects(checkRestoredBilling({db,client:f.client,now:f.now}),{code:'not_restored'});
+  f.api.pauseRestoredSubscriptions();
+  for(const [error,code] of [[{refused:true},'stripe_refused'],[{refused:false},'stripe_unavailable'],[{code:'provider_account_mismatch'},'provider_account_mismatch']])
+    await assert.rejects(checkRestoredBilling({db,client:{...f.client,everyCustomer:async()=>{throw Object.assign(new Error('synthetic'),error);}},now:f.now}),{code});
+});
+
 test('of two customers with one reference the paying one is linked',async t=>{
   const f=await fixture(t),db=f.app.store.db;f.start();const metadata={justup_reference:db.prepare('SELECT billing_reference FROM justup_billing_accounts').get().billing_reference};
   f.api.pauseRestoredSubscriptions();f.state.customers=['cus_Idle','cus_Paying'].map(id=>({id,object:'customer',livemode:false,metadata}));
@@ -886,9 +906,11 @@ async function renewal(f,failed){f.advance(f.end()-f.now()+60_000);f.renew('draf
 for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['refunded','expired']])test(`a restored paid subscription waits for Stripe and follows it when ${outcome}`,async t=>{
   const f=await subscriber(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');
   f.app.store.db.prepare('VACUUM INTO ?').run(restored);if(outcome==='refunded')Object.assign(f.state.charge,{amount_refunded:100,refunded:true});else f.state.subscription.status=outcome;
-  assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).subscriptionsPaused,1);
+  const prepared=await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});assert.equal(prepared.subscriptionsPaused,1);
   settleRestored(restored);f.config.dbPath=restored;await f.reopen();assert.equal(f.access().kind,'pending');assert.equal(f.access().fullAccess,false);
-  assert.equal(await f.settle(),1);assert.equal(f.access().kind,expected);assert.deepEqual(f.events,[]);
+  assert.equal(await f.settle(),1);assert.equal(f.access().kind,expected);
+  // The restored database also keeps the paid model providers off, which the log says once each, and nothing else.
+  assert.deepEqual(f.events.map(({event,provider,reason})=>[event,provider,reason]).sort(),prepared.spendHalted.map(provider=>['provider_halted',provider,'restored_database']).sort());
 });
 
 test('an account whose check keeps failing is told to the operator once, and stays paused after a restore',async t=>{
@@ -953,7 +975,7 @@ test('a deletion the backup had begun is finished after the restore, and ends a 
   try{assert.deepEqual(await checkRestoredBilling({db:store.db,client:f.client,now:f.now}),{customersLinked:0,subscriptionsLinked:0,unmatchedSubscriptions:[],unmatchedCustomers:[]});}finally{store.close();}
   f.config.dbPath=restored;await f.reopen();f.state.calls.length=0;for(let minute=0;minute<5;minute++){await f.settle();f.api.cleanup();f.advance(60_000);}
   assert.equal(f.state.subscription.status,'canceled');assert.equal(f.state.calls.filter(call=>call==='subscription-cancel').length,1);
-  assert.deepEqual(f.events,[{event:'payment_during_deletion',accountId:f.owner.account.id,subscriptionId:'sub_Owner'}]);
+  assert.deepEqual(f.events.filter(({event})=>event!=='provider_halted'),[{event:'payment_during_deletion',accountId:f.owner.account.id,subscriptionId:'sub_Owner'}]);
   await f.reopen();assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM auth_accounts').get().n,0);
 });
 

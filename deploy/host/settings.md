@@ -24,8 +24,15 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_SIGN_IN_RESEND_API_KEY` | runner.json | Yes | Secret | The Resend sending key. |
 | `JUSTUP_MAIL_MAX_DAILY` | runner.json | Yes |  | The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number. |
 | `JUSTUP_MAIL_MAX_MONTHLY` | runner.json | Yes |  | The mails a month that the Resend plan allows. |
-| `JUSTUP_MAIL_ALERT_RESERVE_DAILY` | runner.json | Yes |  | How many mails of a day are kept for operator alerts. |
-| `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` | runner.json | Yes |  | How many mails of a month are kept for operator alerts. |
+| `JUSTUP_MAIL_ALERT_RESERVE_DAILY` | runner.json | Yes |  | How many mails of a day are kept for operator alerts: at least `JUSTUP_ALERT_MAX_DAILY`, the 3 of the check that runs outside the host and the 6 about deployments. |
+| `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` | runner.json | Yes |  | How many mails of a month are kept for operator alerts: at least 31 times what a day needs. |
+| `JUSTUP_ALERT_EMAIL` | alert.env | Yes |  | The address that gets the operator mail. |
+| `JUSTUP_ALERT_RESEND_API_KEY` | alert.env | Yes | Secret | The Resend sending key of the operator mail. |
+| `JUSTUP_ALERT_MAX_DAILY` | alert.env | No: 6 |  | The most mails a day about problems on the host, at least 2. |
+| `JUSTUP_BACKUP_RECIPIENT` | backup.env | Yes |  | The public half (`age1…`) of the [owner's key pair](README.md#set-up-the-keys-and-the-bucket). |
+| `JUSTUP_BACKUP_ENDPOINT` | backup.env | Yes |  | The R2 address of the account. |
+| `JUSTUP_BACKUP_ACCESS_KEY_ID` | backup.env | Yes | Secret | The ID of the R2 key, which is limited to the bucket. |
+| `JUSTUP_BACKUP_SECRET_ACCESS_KEY` | backup.env | Yes | Secret | The secret of the R2 key. |
 | `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | api.env, runner.json | Yes |  | Whether Stripe test billing is on. |
 | `JUSTUP_STRIPE_TEST_ACCOUNT_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The Stripe account (`acct_…`). |
 | `JUSTUP_STRIPE_TEST_OFFERS` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The two prices, each with `priceId`, `currency` in lower case and `amount` ([form](../../docs/account-billing.md)). |

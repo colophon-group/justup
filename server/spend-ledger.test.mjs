@@ -55,7 +55,10 @@ test('usage above the reservation is recorded and halts the provider until an op
   assert.throws(() => s.reserve(1), { code: 'budget_halted' });
   s.advance(40 * 86_400_000);
   assert.throws(() => s.reserve(1), { code: 'budget_halted' }, 'a new day or month does not clear a halt');
-  s.db.prepare("DELETE FROM justup_model_spend_halts WHERE provider='typesafe'").run();
+  assert.deepEqual([s.ledger.clearHalt('typesafe', 'provider_auth')].map(({ cleared, reason }) => ({ cleared, reason })), [{ cleared: false, reason: 'usage_overrun' }]);
+  assert.throws(() => s.reserve(1), { code: 'budget_halted' }, 'another reason clears nothing');
+  assert.equal(s.ledger.clearHalt('typesafe', 'usage_overrun').cleared, true);
+  assert.equal(s.ledger.clearHalt('typesafe', 'usage_overrun').reason, null);
   assert.equal(s.ledger.status('typesafe').available, true);
 });
 
@@ -267,6 +270,12 @@ test('settlement undoes only the pool charge its reservation made, whatever the 
   assert.deepEqual(pool(), { reserved: 0.02 * USD, settled: 0, n: 1 });
   s.ledger.settle(pooled.id, 0.015 * USD);
   assert.deepEqual(pool(), { reserved: 0, settled: 0.015 * USD, n: 1 });
+});
+
+test('halts are listed with their first reason and time, for providers without limits too', (t) => {
+  const s = setup(t); assert.deepEqual(s.ledger.halts(), []);
+  s.ledger.halt('typesafe', 'provider_auth'); s.advance(1000); s.ledger.halt('typesafe', 'usage_overrun'); s.ledger.halt('anthropic', 'provider_limit');
+  assert.deepEqual(s.ledger.halts(), [{ provider: 'anthropic', reason: 'provider_limit', since: '2026-03-10T12:00:01.000Z' }, { provider: 'typesafe', reason: 'provider_auth', since: '2026-03-10T12:00:00.000Z' }]);
 });
 
 test('a reservation table from before the pool gains the pooled column', (t) => {

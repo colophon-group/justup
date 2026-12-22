@@ -8,7 +8,7 @@ import { randomBytes,createHash } from 'node:crypto';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
 import { skipRestoredBilling } from './restored-billing.mjs';
 import { openStore } from './store.mjs';
-import { deletionJournalPath } from './deletion-journal.mjs';
+import { deletionJournalPath } from './database.mjs';
 import { createAuth } from './auth.mjs';
 import { createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
 import { createIntentService } from './intent.mjs';
@@ -23,6 +23,7 @@ import { createProductRecords } from './product-records.mjs';
 import { createAccessReader } from './entitlements.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { request as httpRequest } from 'node:http';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const START=Date.parse('2026-10-31T12:00:00Z'),DAY=86_400_000,ORIGIN='https://preview.example.org';
 const EMPTY_WORKSPACE={revision:0,state:{activeSearchId:null,drafts:{}},viewed:[],recoveredDrafts:[]};
@@ -40,6 +41,7 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
   const accounts=new Map(['one','two'].map(id=>[id,{id,email:`${id}@example.test`,access:{kind:'paid',fullAccess:true,legacy:false,premium:false,billingEnabled:false,until:null}}]));
   const sessions=new Map();let identity,intent,matching,visitor,companies,records;
   const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:ORIGIN,policiesReviewed,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policyVersion:'test-reviewed',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'}),visitor:visitorConfig,...SIGN_IN_CONFIG,...runtime,rateLimits:{auth:100,...runtime.rateLimits}};
+  databaseFile(config.dbPath,{now:()=>time});
   const app=await createApplication({now:()=>time,config,
     authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:()=>{},acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
       session:token=>{const id=sessions.get(token),a=accounts.get(id);return a?{account:{id:a.id,email:a.email},expiresAt:time+DAY,access:a.access}:null;},
@@ -416,6 +418,33 @@ test('a full recovery stash rejects the whole handoff and preserves both owners 
   for(let i=0;i<100;i++)s.app.store.db.prepare('INSERT INTO justup_recovered_drafts VALUES(?,?,?,?)').run(`recovered-${i}`,'one',`Retained ${i}`,START);
   const c=s.client();await c.session();await s.create(c);await c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:1,activeSearchId:null,drafts:{new:'Visitor draft'}}});const reply=await c.login('one');assert.equal(reply.status,429);assert.equal(reply.body.error.code,'task_limit');assert.equal(s.sessions.size,1);
   assert.equal((await c.request('/visitor/workspace')).body.state.drafts.new,'Visitor draft');const still=(await member.request('/workspace')).body;assert.equal(still.state.drafts.new,'Member draft');assert.equal(still.recoveredDrafts.length,100);
+});
+
+test('a full list of viewed positions gives up its oldest mark for a new one and at sign-in',async t=>{
+  const s=await setup(t),member=s.client(),db=s.app.store.db;await member.session();await member.login('one');
+  for(let i=0;i<1000;i++)db.prepare('INSERT INTO justup_viewed VALUES(?,?,?)').run('one',`old-${i}`,START-2000+i);
+  const marks=()=>db.prepare("SELECT job_id AS id FROM justup_viewed WHERE owner_id='one' ORDER BY first_viewed_at").all().map(row=>row.id);
+  const view=(c,path,jobId)=>c.request(path,{method:'POST',body:{jobId}});
+  assert.equal((await view(member,'/viewed','visible-accepted')).status,200);assert.equal(marks().length,1000);assert.equal(marks()[0],'old-1');assert.equal(marks().at(-1),'visible-accepted');
+  assert.equal((await view(member,'/viewed','visible-accepted')).status,200);assert.equal(marks()[0],'old-1','a known position removes nothing');
+  const c=s.client();await c.session();await s.create(c);s.advance(1);assert.equal((await view(c,'/visitor/viewed','visible-rejected')).status,200);
+  assert.equal((await c.login('one')).status,200);assert.equal(marks().length,1000);assert.equal(marks()[0],'old-2');assert.equal(marks().at(-1),'visible-rejected');
+});
+
+test('a failing visitor cleanup never fails a visitor request',async t=>{
+  const s=await setup(t),c=s.client();await c.session();await s.create(c);s.app.store.db.prepare("INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES('visitor:expired','expired',1,2)").run();
+  s.app.store.db.exec("CREATE TRIGGER keep_expired BEFORE DELETE ON justup_visitors BEGIN SELECT raise(ABORT,'synthetic damage'); END");
+  assert.throws(()=>s.visitor.cleanup(),/synthetic damage/);const read=await c.session();assert.equal(read.status,200);assert(read.body.visitor);
+  const other=s.client();await other.session();await s.create(other);
+});
+
+test('an expired visitor that cannot be deleted keeps neither the others nor a new visitor',async t=>{
+  const s=await setup(t,{visitor:{maxVisitors:3}}),db=s.app.store.db,add=(id,expires)=>db.prepare('INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES(?,?,1,?)').run(`visitor:${id}`,id,expires);
+  for(const [id,expires] of [['first',2],['stuck',3],['last',4]])add(id,expires);
+  db.exec("CREATE TRIGGER keep_stuck BEFORE DELETE ON justup_visitors WHEN OLD.id='visitor:stuck' BEGIN SELECT raise(ABORT,'synthetic damage'); END");
+  assert.throws(()=>s.visitor.cleanup(),/synthetic damage/);const left=()=>db.prepare('SELECT id FROM justup_visitors ORDER BY created_at,id').all().map(row=>row.id);assert.deepEqual(left(),['visitor:stuck']);
+  add('live',START+DAY);add('later',START+DAY);
+  const c=s.client();await c.session();await s.create(c);assert.equal(left().length,3);assert(left().includes('visitor:stuck'));
 });
 
 test('discarding more than the durable visitor cap worth of session cookies allocates nothing and a protected first search still works',async t=>{
