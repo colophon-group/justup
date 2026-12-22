@@ -65,30 +65,32 @@ searches, drafts and viewed postings into the account.
 
 - People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). The first sign-in
   creates the account. Sessions last seven days.
-- A new account sees the same postings as a visitor until the user starts the free week, once, on the
-  Membership page.
+- The session says whether Plus is on sale (`plusOnSale`). While it is, the interface shows prices, plans and the
+  way to them. While it is not, nobody without a subscription sees a price, a plan, the free week as an offer or
+  a link to the Membership page; free full access without an end is shown as "You have full access.", and an
+  account without full access reads that it sees matches 48 hours after they are first found.
 - Paid access uses Stripe's hosted Checkout ([billing](account-billing.md)), with `weekly` and `monthly`
   plans. Billing is off by default.
 - Deleting an account removes its searches, drafts, follows, requests and billing records.
 - **Membership** (`/#membership`): what Plus gives, and the plans, "USD 3 /week" and "USD 10 /month"
   (amounts in `web/src/features/account/membership.ts`). Signed out, it offers the free week, which asks to
-  sign in. An account whose session says it can start its free week (`access.canActivateFreePeriod`) starts
-  it there. During a free week, welcome month or Plus it shows that access with its end or renewal date when
+  sign in. During a free week, welcome month or Plus it shows that access with its end or renewal date when
   the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
   plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
   of the paid period. An account whose payment or deletion is being settled
   (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
-  when the server records the payment. While billing is off there is no button and no message
-  about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
+  when the server records the payment. While no Stripe action can run there is no button and no message
+  about it. While Plus is not on sale the page is for subscribers, without plans, and for a payment being
+  checked on return from Stripe; everyone else is taken to the search page with Settings open. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
   and Settings link here.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the account's name and
   email address with Log out and Delete account, which is confirmed with a code sent by email. Your access: the plan the session carries, with a date only when the server
-  sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
+  sends one (signed out; free full access without an end; free week or welcome month with its end; Justup Plus with its renewal or end; free
   period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
   server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus) to the membership
-  page. Language & display: interface language (browser preference or one of the
+  page; while Plus is not on sale only subscribers have the link. Language & display: interface language (browser preference or one of the
   five; on a language address such as `/de/` it shows that language), and Reduce motion. Links to the privacy notice and terms sit at its foot.
 
 ## Companies

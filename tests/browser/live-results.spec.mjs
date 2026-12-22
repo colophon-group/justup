@@ -228,6 +228,32 @@ test('a policy rejection revalidates authority and pauses until explicit recover
   fixture.snapshot({ reason: 'recovery' }); await expect(page.locator('.is-new')).toHaveCount(0);
   expect(fixture.calls.some(call => ['POST', 'PATCH'].includes(call.method) && /\/searches/.test(call.path))).toBe(false);
 });
+test('results that arrive again after a lost connection re-read the session, and the page follows a changed offer once', async ({ page }) => {
+  const freeWeek = { ...session().access, kind: 'free', subscribed: false, until: '9999-12-31T23:59:59.000Z' };
+  const reading = plusOnSale => session({ access: freeWeek, plusOnSale, capabilities: { ...session().capabilities, sse: true, viewed: true } });
+  const sessionReads = () => fixture.calls.filter(call => call.path === '/api/v1/session').length;
+  fixture.setSession(reading(true));
+  await page.goto(fixture.origin); await expect.poll(() => fixture.streams.length).toBe(1);
+  fixture.snapshot({ reason: 'initial' });
+  const plans = page.locator('#access-notice a');
+  await expect(plans).toHaveText('Explore Plus ↗');
+  // Nothing changed: the session is read beside the page, and the page and its stream stay.
+  let before = sessionReads();
+  fixture.disconnect(); await expect.poll(() => fixture.streams.length).toBe(2);
+  fixture.snapshot(); await expect.poll(sessionReads).toBe(before + 1);
+  await expect(plans).toBeVisible();
+  expect(fixture.streams).toHaveLength(2);
+  fixture.setSession(reading(false));
+  fixture.disconnect(); await expect.poll(() => fixture.streams.length).toBe(3);
+  fixture.snapshot();
+  await expect(page.locator('#access-notice')).toBeVisible();
+  await expect(plans).toHaveCount(0);
+  // The page takes the new session over and opens its stream again, without another round of reads.
+  await expect.poll(() => fixture.streams.length).toBe(4);
+  before = sessionReads(); fixture.snapshot();
+  await page.waitForTimeout(1500);
+  expect(sessionReads()).toBe(before);
+});
 test('consecutive unavailable reconnects stop after eight retries', async ({ page }) => {
   await page.clock.install(); await open(page);
   // Far enough ahead for a slow runner, and well before the stream's 45-second idle timeout.

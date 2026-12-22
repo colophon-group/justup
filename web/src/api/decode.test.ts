@@ -20,6 +20,7 @@ test("the session says whether a sign-in code can be requested", () => {
     user: null,
     csrfToken: "test-only",
     access: { kind: "guest", fullAccess: false, billingEnabled: false },
+    plusOnSale: false,
     capabilities: {},
     authentication: { method: "email_code", loginEnabled: true, reason: null, pendingCode: null, codesResumeAt: null, ...authentication },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
@@ -35,6 +36,7 @@ test("the welcome-month flag decodes as a boolean and defaults to the standard f
     user: { id: "a", email: "reader@example.test" },
     csrfToken: "test-only",
     access: { kind: "free", fullAccess: true, billingEnabled: false, ...access },
+    plusOnSale: false,
     capabilities: {},
     authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
@@ -49,6 +51,7 @@ test("an expired account's ending decodes as free_period or paid, and anything e
     user: { id: "a", email: "reader@example.test" },
     csrfToken: "test-only",
     access: { kind: "expired", fullAccess: false, billingEnabled: false, ...access },
+    plusOnSale: false,
     capabilities: {},
     authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
@@ -58,19 +61,21 @@ test("an expired account's ending decodes as free_period or paid, and anything e
   assert.equal("ended" in decodeSession(session({})).access, false);
   for (const value of [null, "trial", 1]) assert.throws(() => decodeSession(session({ ended: value })), /access ending/);
 });
-test("whether the free week can be started decodes as a boolean and is absent when the server omits it", () => {
-  const session = (access: Record<string, unknown>) => ({
+test("whether Plus is on sale is required and says nothing about whether a Stripe action can run", () => {
+  const session = (plusOnSale: unknown, billing = false) => ({
     user: { id: "a", email: "reader@example.test" },
     csrfToken: "test-only",
-    access: { kind: "ready", fullAccess: false, billingEnabled: false, ...access },
-    capabilities: {},
+    access: { kind: "free", fullAccess: true, billingEnabled: billing, until: null },
+    ...(plusOnSale === undefined ? {} : { plusOnSale }),
+    capabilities: { billing },
     authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
   });
-  assert.equal(decodeSession(session({ canActivateFreePeriod: true })).access.canActivateFreePeriod, true);
-  assert.equal(decodeSession(session({ canActivateFreePeriod: false })).access.canActivateFreePeriod, false);
-  assert.equal("canActivateFreePeriod" in decodeSession(session({})).access, false);
-  for (const value of [null, "true", 1]) assert.throws(() => decodeSession(session({ canActivateFreePeriod: value })), /free period availability/);
+  for (const [onSale, billing] of [[true, false], [false, true]] as const) {
+    const decoded = decodeSession(session(onSale, billing));
+    assert.equal(decoded.plusOnSale, onSale); assert.equal(decoded.capabilities.billing, billing); assert.equal(decoded.access.until, null);
+  }
+  for (const value of [undefined, null, "true", 1]) assert.throws(() => decodeSession(session(value)), /Plus availability/);
 });
 test("a billing operation decodes its status, and only an HTTPS hosted URL without credentials", () => {
   const operation = (overrides: Record<string, unknown>) => ({ operation: { id: "op-1", kind: "checkout", status: "ready", url: "https://checkout.stripe.com/c/pay/cs_test_1", expiresAt: null, retryAfterMs: null, error: null, ...overrides } });

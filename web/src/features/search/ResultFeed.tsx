@@ -1,4 +1,4 @@
-import { translateCount } from "../../i18n/messages.ts";
+import { translateCount, type MessageKey } from "../../i18n/messages.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
 import { useLiveResults } from "./useLiveResults.ts";

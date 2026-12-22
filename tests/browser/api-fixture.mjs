@@ -6,7 +6,7 @@ export const postingLanguageCatalogue = { postingLanguages: [{ id: 'en', name: '
 export const company = { id: 'library', name: 'Test Library', description: 'A test-only public library.', coverage: { state: 'imported_snapshot' }, sources: [{ url: 'https://employer.test/careers' }] };
 export const job = index => ({ id: `job-${index}`, title: `Librarian ${index}`, company, sourceUrl: `https://employer.test/careers/${index}`, firstObserved: '2026-10-31T08:00:00Z', locations: [{ name: 'London', workplace: 'remote' }], employmentTypes: ['full_time'], postingLanguages: ['en'], salary: null });
 export const session = (overrides = {}) => {
-  const result = { user: { id: 'reader', email: 'tester@example.test' }, visitor: null, csrfToken: 'test-only-csrf', access: overrides.user === null ? access.visitor : { ...access.plus, until: '9999-12-31T23:59:59.000Z' }, capabilities: { search: true, companyRequests: true, follows: false, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false }, authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null }, policies: { locale:'en', reviewedLocale:'en', fallback:false, reviewed: true, version: 'test-v1', privacyUrl: '/privacy.html', usageUrl: '/usage.html' }, ...overrides };
+  const result = { user: { id: 'reader', email: 'tester@example.test' }, visitor: null, csrfToken: 'test-only-csrf', access: overrides.user === null ? access.visitor : { ...access.plus, until: '9999-12-31T23:59:59.000Z' }, plusOnSale: true, capabilities: { search: true, companyRequests: true, follows: false, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false }, authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null }, policies: { locale:'en', reviewedLocale:'en', fallback:false, reviewed: true, version: 'test-v1', privacyUrl: '/privacy.html', usageUrl: '/usage.html' }, ...overrides };
   if (result.user === null && result.policies.reviewed) {
     // Most browser journeys use the real clock; deadline behavior has its own clock-controlled tests.
     if (!Object.hasOwn(overrides, 'visitor')) result.visitor = { id: 'visitor-1', expiresAt: '9999-12-31T23:59:59.000Z' };
@@ -19,6 +19,7 @@ export const access = {
   visitor: { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false },
   freePeriodEnded: { kind: 'expired', ended: 'free_period', fullAccess: false, legacy: false, billingEnabled: false, description: 'Your free period has ended.' },
   paidEnded: { kind: 'expired', ended: 'paid', fullAccess: false, legacy: false, billingEnabled: false, description: 'Paid access has ended.' },
+  openEnded: { kind: 'free', fullAccess: true, legacy: false, billingEnabled: false, until: null },
   freeWeek: { kind: 'free', fullAccess: true, legacy: false, billingEnabled: false, until: '2026-12-17T12:00:00.000Z' },
   welcomeMonth: { kind: 'free', fullAccess: true, legacy: true, billingEnabled: false, until: '2027-01-05T12:00:00.000Z' },
   plus: { kind: 'paid', subscribed: true, fullAccess: true, legacy: false, billingEnabled: false, until: '2027-01-10T12:00:00.000Z' },
