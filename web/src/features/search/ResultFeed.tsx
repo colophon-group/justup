@@ -8,6 +8,7 @@ import type { ApiClient } from "../../api/client.ts";
 import type { Search, Session } from "../../api/types.ts";
 import { useViewportReveal } from "../../shared/useViewportReveal.ts";
 import { JobRow } from "./JobRow.tsx";
+import { uncheckedStatus } from "./liveFeed.ts";
 import { useFeed } from "./useFeed.ts";
 import { AccessNotice } from "./AccessNotice.tsx";
 import { feedAccess } from "./access.ts";
@@ -71,6 +72,9 @@ export function ResultFeed({
       (feed.continuation.state === "pending" ? 2000 : 450),
   });
   const buffered = feed.jobs.length > visible.length;
+  // Why the AI filter stopped with postings left to check. The page asks again in the background, and the text stays the same meanwhile.
+  const pauseReason = ["pending", "paused"].includes(feed.continuation.state) ? uncheckedStatus(feed.ai.status) : null;
+  const checksPaused = pauseReason !== null && pauseReason !== "matching";
   const followedOnly = search.options?.followedOnly === true;
   // Without a stream the reader checks by hand, and a check replaces the list.
   const streams = session?.capabilities.sse === true && stream.status !== "full";
@@ -83,7 +87,7 @@ export function ResultFeed({
         <button className="text-link" id="retry-results" onClick={retry}>{t("Retry")}</button>
       </>
     );
-  else if (feed.loading || buffered || feed.continuation.state === "pending")
+  else if (buffered || !checksPaused && (feed.loading || feed.continuation.state === "pending"))
     status = (
       <span className="looking">
         <span className="looking-mark" aria-hidden="true">
@@ -93,6 +97,7 @@ export function ResultFeed({
         </span>{t("Looking for more matches…")}</span>
     );
   else if (
+    checksPaused ||
     feed.continuation.state === "paused" ||
     feed.continuation.state === "failed"
   )

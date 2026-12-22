@@ -311,6 +311,30 @@ test('known matches stay on the page while newer positions are unchecked, and th
   await expect(page.locator('[data-job]')).toHaveCount(2); await expect(page.locator('#newer-unchecked')).toHaveCount(0);
 });
 
+test('the footer keeps saying that the limit is used up while the page asks again', async ({ page }) => {
+  let reads = 0, release; const held = new Promise(resolve => { release = resolve; });
+  await mockApi(page, {
+    'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': async () => {
+      if (++reads === 3) await held;
+      return { ...completed([visibleJob(1)]), ai: { status: 'budget_exhausted', newerUnchecked: true }, hiddenMatches: { status: 'lower_bound', count: 3 },
+        continuation: { state: reads === 1 ? 'pending' : 'paused', cursor: 'page-2', retryAfterMs: reads === 1 ? 300 : 60_000 } };
+    },
+  });
+  await page.addInitScript(() => {
+    window.footerTexts = [];
+    new MutationObserver(() => { const text = document.querySelector('#feed-status')?.textContent; if (text && window.footerTexts.at(-1) !== text) window.footerTexts.push(text); })
+      .observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  const footer = page.locator('#feed-status'), said = 'Not every position is checked yet. Checking continues tomorrow.';
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect.poll(() => reads).toBe(2); await expect(footer).toContainText(said);
+  await page.locator('#resume-results').click(); await expect.poll(() => reads).toBe(3); await expect(footer).toContainText(said);
+  release(); await expect(footer).toContainText(said);
+  const texts = await page.evaluate(() => window.footerTexts), first = texts.findIndex(text => text.includes(said));
+  expect(first).toBeGreaterThanOrEqual(0); expect(texts.slice(first).filter(text => !text.includes(said))).toEqual([]);
+});
+
 test('same-owner resume keeps interrupted hidden reads metadata-only and within the original budget after multiple pages', async ({ page }) => {
   await freezeClock(page); let reads = 0, metadataStarted = false, releaseMetadata, releaseSession, reachedSession;
   const metadata = new Promise(resolve => { releaseMetadata = resolve; }), sessionHeld = new Promise(resolve => { releaseSession = resolve; });

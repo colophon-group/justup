@@ -170,9 +170,9 @@ the ledger.
 When the rolling month or the day is spent, or a halt is recorded, the runner's heartbeat
 reports `aiMatching:false` and searches pause with `ai.status:"dependency_unavailable"`.
 When one owner's cap is spent, that owner's search pauses with
-`ai.status:"budget_exhausted"` and retries after a minute. Both show the browser's
-existing paused state ("Search paused. There may be more matches." with "Check
-again"). Searches without an AI requirement are unaffected.
+`ai.status:"budget_exhausted"` and retries after a minute. The page then says "Not
+every position is checked yet. Checking continues tomorrow."; for the other reasons
+it says "Search paused. There may be more matches." Both come with "Check again". Searches without an AI requirement are unaffected.
 
 ## Provider data and request limits
 
