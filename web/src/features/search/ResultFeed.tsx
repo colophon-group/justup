@@ -74,7 +74,7 @@ export function ResultFeed({
   const buffered = feed.jobs.length > visible.length;
   // Why the AI filter stopped with postings left to check. The page asks again in the background, and the text stays the same meanwhile.
   const pauseReason = ["pending", "paused"].includes(feed.continuation.state) ? uncheckedStatus(feed.ai.status) : null;
-  const checksPaused = pauseReason !== null && pauseReason !== "matching";
+  const checksPaused = pauseReason !== null && pauseReason !== "matching" && pauseReason !== "waiting";
   const followedOnly = search.options?.followedOnly === true;
   // Without a stream the reader checks by hand, and a check replaces the list.
   const streams = session?.capabilities.sse === true && stream.status !== "full";

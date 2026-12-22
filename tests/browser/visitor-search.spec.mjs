@@ -303,6 +303,8 @@ test('known matches stay on the page while newer positions are unchecked, and th
   await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(2);
   await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are still being checked.');
   await expect(page.locator('#hidden-matches-title')).toHaveText('At least 3 recent matches hidden');
+  ai = { status: 'waiting', newerUnchecked: true }; await page.reload();
+  await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet.');
   ai = { status: 'budget_exhausted', newerUnchecked: true }; state = 'paused'; await page.reload();
   await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow.');
   await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('#feed-status')).toContainText('Not every position is checked yet. Checking continues tomorrow.');

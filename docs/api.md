@@ -145,7 +145,7 @@ With an AI condition, `ai` is `{status,newerUnchecked}`:
 - A page shows every posting already accepted after its cursor, also below unchecked ones. An unchecked posting is never shown.
 - `newerUnchecked:true` means that postings above the end of this page are not checked yet. Say that these are the matches so far. The number of rows is not a total while it is true.
 - The state is `open` when more accepted rows follow, `pending` or `paused` while anything is unchecked, and `exhausted` only when everything in the window was checked. Show "no matches" only then.
-- `status` is `matching` or the reason of a pause while anything is unchecked, then `complete`, or `insufficient_evidence` when some positions within the user's current results scope lacked enough evidence to confirm a match. That status can accompany confirmed results and supplies no count or identity of uncertain positions.
+- `status` is `matching` while checks go on, `waiting` while they rest until somebody reads on, or the reason of a pause while anything is unchecked, then `complete`, or `insufficient_evidence` when some positions within the user's current results scope lacked enough evidence to confirm a match. That status can accompany confirmed results and supplies no count or identity of uncertain positions.
 
 Hidden match evidence uses the separate `hiddenMatches` contract. The same rules hold for live snapshots. [Matching](matching.md#reading-checking-and-retention) describes which postings are checked and when.
 

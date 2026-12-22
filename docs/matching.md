@@ -169,6 +169,7 @@ the ledger.
 
 When the rolling month or the day is spent, or a halt is recorded, the runner's heartbeat
 reports `aiMatching:false` and searches pause with `ai.status:"dependency_unavailable"`.
+A search whose own check was stopped the same UTC day keeps that reason instead.
 When one owner's cap is spent, that owner's search pauses with
 `ai.status:"budget_exhausted"` and retries after a minute. The page then says "Not
 every position is checked yet. Checking continues tomorrow."; for the other reasons
@@ -224,7 +225,10 @@ day's limit is used up, that checking continues tomorrow. On a list longer than 
 snapshot the browser keeps this line until checking ends or a page reaches its last row. "No matches" appears only
 with `exhausted`, when everything in the window was checked.
 
-`ai.status` is `matching` or the reason of the pause while anything is undecided.
+While anything is undecided, `ai.status` is `matching` when a check is queued, running
+or due, `waiting` when enough rows are checked ahead or nobody has read the search for
+10 seconds, or the reason of a pause. The page says that newer positions are still being
+checked only with `matching`, and otherwise that they are not all checked yet.
 The reason stays until a check succeeds, also while the retry waits or runs: then the
 state is `pending` with that status, so the text does not change with every retry.
 With nothing left to check it is `insufficient_evidence` when any candidate lacks

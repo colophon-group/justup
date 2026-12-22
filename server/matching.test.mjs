@@ -395,6 +395,31 @@ test('a used-up daily limit pauses that reader each minute, keeps decided rows a
   assert.equal(s.service.available(), false); assert.equal(s.service.readiness().reason, 'dependency_unavailable');
 });
 
+test('the page says that checks go on only while one is queued, running or due', async (t) => {
+  const s = setup(t, { jobs: postings(60) }), live = () => s.page({ snapshot: true, limit: 96 });
+  assert.equal(s.page().ai.status, 'matching'); while (s.queued()) { await s.run(); s.page(); }
+  // Enough is checked ahead of a reader at the top, who is still there.
+  const rested = s.page(); assert.deepEqual([rested.ai.status, rested.items.length, s.queued()], ['waiting', 12, 0]);
+  // A sweep brings newer postings. An open tab gets some of them checked, then the checks rest.
+  s.advance(HOUR); s.sweep([...Array.from({ length: 200 }, (_, i) => posting(1000 + i, { id: `new-${i}`, firstObserved: new Date(START - 2 * DAY_MS - i * 1000).toISOString() })), ...s.jobs()]);
+  assert.deepEqual([live().ai, s.queued()], [{ status: 'matching', newerUnchecked: true }, 1]);
+  await s.run(); assert.equal(live().ai.status, 'matching'); assert.equal(s.queued(), 1);
+  const during = s.service.progress('one', 'search-1'); s.advance(READ_WINDOW_MS); assert.equal(live().ai.status, 'matching', 'a queued check');
+  assert.notDeepEqual(s.service.progress('one', 'search-1'), during, 'a live stream looks again when the reader has gone');
+  assert.equal((await s.run()).output.batches, 0);
+  for (const wait of [0, 20 * MINUTE]) { s.advance(wait); assert.deepEqual([live().ai, s.queued()], [{ status: 'waiting', newerUnchecked: true }, 0]); }
+  // Reading again goes on with the checks.
+  assert.equal(s.page().ai.status, 'matching'); assert.equal(s.queued(), 1);
+});
+
+test('a limit reached today stays the reason when the runner stops checking for everyone, until the day ends', async (t) => {
+  const s = setup(t, { matching: { batchSize: 5 }, jobs: postings(12) });
+  s.exhaust(); s.page(); await s.run();
+  s.db.prepare("INSERT INTO justup_model_spend_halts VALUES('typesafe','usage_overrun',0)").run(); assert.equal(s.service.available(), false);
+  const says = (status) => { const { continuation, ai } = s.page(); assert.deepEqual([continuation.state, ai.status], ['paused', status]); };
+  says('budget_exhausted'); s.advance(2 * MINUTE); says('budget_exhausted'); s.advance(DAY_MS); s.sweep(s.jobs()); says('dependency_unavailable');
+});
+
 test('the reason of a pause stays until a check succeeds, also while the retry waits or runs', async (t) => {
   const s = setup(t, { matching: { batchSize: 5 }, jobs: postings(12) }), both = () => [s.page(), s.page({ snapshot: true, limit: 96 })];
   const says = (state, status) => { for (const read of both()) assert.deepEqual([read.continuation.state, read.ai.status, read.items.length], [state, status, 0]); };

@@ -25,7 +25,7 @@ export const jobOrder = (a: Pick<Job, 'id' | 'firstObserved'>, b: Pick<Job, 'id'
 /** Whether a row came in while the reader was here: not one that was only checked, listed again or moved up. */
 export const isArrival = (job: Pick<Job, 'id' | 'firstObserved'>, { seen, newest }: LiveMemory): boolean =>
   !seen.has(job.id) && newest !== undefined && (newest === null || Date.parse(job.firstObserved) > Date.parse(newest));
-/** The status while the AI filter has postings left to check, whether it is at work or stopped; null once it has none. */
+/** The status while the AI filter has postings left to check: `matching` at work, `waiting` until somebody reads on, or why it stopped; null once it has none. */
 export const uncheckedStatus = (status: string) => ['not_required', 'complete', 'insufficient_evidence'].includes(status) ? null : status;
 /** Whether postings above the last held row are unchecked. A snapshot or page that ends above it says nothing about the rows between, so what was known of them stays. */
 export const newerUnchecked = (jobs: Job[], page: ResultPage, before: boolean): boolean => {
@@ -51,7 +51,7 @@ export function reconcileLive(held: Job[], event: LiveSnapshot, memory: LiveMemo
   // More access shows older postings. They were there before, so none of them is new.
   const newest = memory.newest === undefined || memory.access !== event.access ? event.newestVisible : memory.newest, arrivals: string[] = [], joined: string[] = [];
   // The snapshot shows rows accepted late only among the first ones. Deeper ones come by paging again once checking stops.
-  const unchecked = uncheckedStatus(event.page.ai.status), stopped = !changed && memory.unchecked !== null && memory.unchecked !== unchecked && unchecked !== 'matching';
+  const unchecked = uncheckedStatus(event.page.ai.status), stopped = !changed && memory.unchecked !== null && memory.unchecked !== unchecked && unchecked !== 'matching' && unchecked !== 'waiting';
   for (const item of items) {
     const previous = byId.get(item.id);
     const isNew = previous ? previous.isNew === true : isArrival(item, { ...memory, newest });

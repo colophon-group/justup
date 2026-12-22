@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { canonicalCondition, CLASSIFIER_VERSION, JEV_MAX_CANDIDATES, planJevBatch } from './jev.mjs';
 import { conditions } from './job-search.mjs';
 import { conditionHash, createVerdicts, DECISIONS, precedes, RETENTION_MS } from './match-verdicts.mjs';
+import { utcDay } from './spend-ledger.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, transaction } from './store.mjs';
 
 /**
@@ -21,6 +22,8 @@ export const UNREAD_RETRY_MS = 3_600_000;
 const DESCRIPTION_READS = 6, DESCRIPTION_READ_MS = 15_000;
 // A paused search is tried again after this long at the earliest.
 const PAUSE_MS = 5000;
+// After a used-up limit, and after a full task queue, only this long after.
+const LIMIT_PAUSE_MS = 60_000;
 // One full attempt of the provider client. A call that could not finish would be paid for nothing.
 const CLASSIFY_MS = 15_000;
 // The runner's reasons for stopping a task that has only lost its lease.
@@ -163,6 +166,10 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   }
   const wantsCheck = (search, work, viewer) => watched(work) && !(work.retry_at > now()) && available()
     && terminal(work.task_id ? tasks.get(work.owner_id, work.task_id) : null) && nextChecks(search, work, viewer, 1).length > 0;
+  // Whether a check is queued, running or due, so that more is decided without another visit.
+  const checking = (search, work, viewer) => !work || !terminal(work.task_id ? tasks.get(work.owner_id, work.task_id) : null) || wantsCheck(search, work, viewer);
+  // Whether the last check was stopped today (UTC), as the limits count days.
+  const pausedToday = (work) => work?.pause_code != null && work.retry_at != null && utcDay(work.retry_at - LIMIT_PAUSE_MS) === utcDay(now());
   function schedule(work, viewer) {
     const set = (taskId, pauseCode, retryAt) => db.prepare('UPDATE justup_match_work SET task_id=?,pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
       .run(taskId, pauseCode, retryAt, now(), work.owner_id, work.search_id, work.cohort);
@@ -174,7 +181,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       set(task.id, work.task_id && work.pause_code !== 'import_unavailable' ? work.pause_code : null, null);
     } catch (error) {
       if (error.code !== 'task_limit') throw error;
-      set(null, 'task_limit', now() + 60_000);
+      set(null, 'task_limit', now() + LIMIT_PAUSE_MS);
     }
   }
   // Record the read and queue the next check, when there is anything to write.
@@ -222,9 +229,9 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const last = rows[Math.min(limit, rows.length) - 1] ?? null, work = readWork(search, 'visible', viewer, { snapshot, last });
     // How the checks stand, whatever this page holds.
     const checks = !undecided ? { state: 'exhausted', status: lacking ? 'insufficient_evidence' : 'complete', retryAfterMs: null }
-      : !available() ? { state: 'paused', status: 'dependency_unavailable', retryAfterMs: 5000 }
       : work?.retry_at > now() ? { state: 'paused', status: work.pause_code, retryAfterMs: work.retry_at - now() }
-      : { state: 'pending', status: work?.pause_code ?? 'matching', retryAfterMs: 1000 };
+      : !available() ? { state: 'paused', status: pausedToday(work) ? work.pause_code : 'dependency_unavailable', retryAfterMs: 5000 }
+      : { state: 'pending', status: work?.pause_code ?? (reading(() => checking(search, work, viewer)) ? 'matching' : 'waiting'), retryAfterMs: 1000 };
     const { state, retryAfterMs } = rows.length > limit ? { state: 'open', retryAfterMs: null } : checks;
     return { ...envelope, items, ai: { status: checks.status, newerUnchecked },
       continuation: { position: state === 'exhausted' ? null : last ? { first: last.first, id: last.id } : position, state, retryAfterMs } };
@@ -246,7 +253,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   /** What a live snapshot of this search depends on here. It changes with every kept verdict of the condition, every pause and its end. */
   function progress(ownerId, searchId) {
     const search = acceptedSearch(ownerId, searchId);
-    return { available: available(), verdicts: search && verdicts.changes(search),
+    const work = workRow(ownerId, searchId, 'visible');
+    return { available: available(), verdicts: search && verdicts.changes(search), watched: work !== null && watched(work),
       work: db.prepare('SELECT cohort,revision,condition_id,pause_code,retry_at FROM justup_match_work WHERE owner_id=? AND search_id=? ORDER BY cohort').all(ownerId, searchId) };
   }
   /** Which of these postings are accepted under the condition for their current text. It starts no check. */
@@ -348,7 +356,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       const status = pause ? 'warning' : 'succeeded', at = now();
       const work = ownWork();
       if (work) db.prepare('UPDATE justup_match_work SET pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
-        .run(pause ?? (batches || insufficient ? null : work.pause_code), pause ? Math.max(resumeAt, at + (pause === 'budget_exhausted' ? 60_000 : PAUSE_MS)) : null, at, ownerId, searchId, cohort);
+        .run(pause ?? (batches || insufficient ? null : work.pause_code), pause ? Math.max(resumeAt, at + (pause === 'budget_exhausted' ? LIMIT_PAUSE_MS : PAUSE_MS)) : null, at, ownerId, searchId, cohort);
       if (!tasks.complete(task.id, task.leaseToken, { status, output })) throw err('revision_conflict', 409);
       return { status, output, committed: true };
     });
