@@ -273,15 +273,22 @@ test("prefill replaces only local discovery state and sends no rejection or new 
 test("session expiry clears a compiler-prefilled lead and scope without starting discovery", async ({
   page,
 }) => {
+  let expired = false;
   const calls = await mockApi(page, {
+    "GET /session": () => session(expired ? { user: null } : {}),
     "GET /searches": { items: [{ ...search(), warnings: [hint] }] },
-    "GET /searches/search-1/results": completed(),
-    "POST /session/logout": {
-      status: 401,
-      body: {
-        error: { code: "session_expired", message: "Your session expired." },
-      },
-    },
+    "GET /searches/search-1/results": () =>
+      expired
+        ? {
+            status: 401,
+            body: {
+              error: {
+                code: "session_expired",
+                message: "Your session expired.",
+              },
+            },
+          }
+        : completed(),
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Request this company" }).click();
@@ -289,8 +296,9 @@ test("session expiry clears a compiler-prefilled lead and scope without starting
   await expect(page.locator("#request-scope")).toHaveValue(
     "Public exhibitions",
   );
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Log out ↗", exact: true }).click();
+  await page.getByRole("link", { name: "Positions", exact: true }).click();
+  expired = true;
+  await page.locator("#refresh-results").click();
   await expect(page.locator("#sign-in-dialog")).toBeVisible();
   await page
     .getByRole("button", { name: "Close sign in", exact: true })
