@@ -249,8 +249,8 @@ test('deletion goes on to the subscription a reader started while the session wa
 
 test('an operator deletes an account without its session, and its subscription ends first',async t=>{
   const f=await durableFixture(t),accountId=f.owner.account.id,remove=()=>deleteAccount({db:f.app.store.db,auth:f.app.auth,input:`person@example.test\n${accountId}\n`});f.start();await f.work();f.paid();f.api.handleBilling(f.ctx({requestKey:'paid'},'/account/billing/reconcile'));await f.work();
-  assert.equal(findAccount({db:f.app.store.db,address:'person@example.test'}).subscriptions[0].status,'active');f.app.auth.logout(f.owner.token);
-  assert.deepEqual(await remove(),{accountId,deletion:'waiting_for_billing'});assert.ok(findAccount({db:f.app.store.db,address:'person@example.test'}));
+  assert.equal(findAccount({db:f.app.store.db,address:'person@example.test'}).subscriptions[0].status,'active');assert.equal(findAccount({db:f.app.store.db,address:'person@example.test'}).closing,false);f.app.auth.logout(f.owner.token);
+  assert.deepEqual(await remove(),{accountId,deletion:'waiting_for_billing'});assert.equal(findAccount({db:f.app.store.db,address:'person@example.test'}).closing,true);
   assert.deepEqual(readFileSync(deletionJournalPath(f.config.dbPath),'utf8').trimEnd().split('\n').slice(1).map(line=>JSON.parse(line).kind),['account_closing']);
   assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.subscription.status,'canceled');
   // Nobody has to ask again: the API's maintenance finishes it.

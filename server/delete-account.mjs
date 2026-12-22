@@ -13,6 +13,9 @@ const USAGE = `Usage: node server/delete-account.mjs --find     then paste the a
        node server/delete-account.mjs --delete   then paste the address, and the account ID on the next line
 End the input with Ctrl-D. Do not use "echo … |": the shell would keep the address.`;
 
+// Whether a confirmed deletion waits for the account's billing to end.
+const isClosing = (db, accountId) => Boolean(db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=? AND closing_revision>0').get(accountId));
+
 /** What the database holds about the account of an address, or null. Row counts are by table and hold no content. */
 export function findAccount({ db, address }) {
   let email;
@@ -27,7 +30,7 @@ export function findAccount({ db, address }) {
     const { count } = db.prepare(`SELECT count(*) count FROM "${name}" WHERE ${keys.map(([column]) => `${column}=?`).join(' OR ')}`).get(...keys.map(([, value]) => value));
     if (count) rows[name] = count;
   }
-  return { accountId: account.id, createdAt: new Date(account.created_at).toISOString(),
+  return { accountId: account.id, createdAt: new Date(account.created_at).toISOString(), closing: isClosing(db, account.id),
     subscriptions: db.prepare('SELECT status,paid_through_at FROM access_subscriptions WHERE account_id=?').all(account.id)
       .map(({ status, paid_through_at: until }) => ({ status, paidThrough: until === null ? null : new Date(until).toISOString() })), rows };
 }
@@ -44,7 +47,7 @@ export async function deleteAccount({ db, auth, input }) {
   if (found !== accountId) throw new Error('The address and the account ID do not belong together. Nothing was deleted.');
   try { return { accountId, deletion: await auth.deleteAccountById(accountId) ? 'done' : 'no_such_account' }; }
   catch (error) {
-    if (error.code !== 'billing_termination_pending' || !db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=? AND closing_revision>0').get(accountId)) throw error;
+    if (error.code !== 'billing_termination_pending' || !isClosing(db, accountId)) throw error;
     return { accountId, deletion: 'waiting_for_billing' };
   }
 }

@@ -106,13 +106,13 @@ Billing must stop first. While Stripe termination is pending the request answers
 
 The notices let a person ask for deletion by mail, for example after losing access to the app. `server/delete-account.mjs` takes the same path as `DELETE /account`: billing ends first, then the same transaction, hooks and journal entry. It needs no session and no code, so the operator has to know who is asking. The [host guide](../deploy/host/README.md#delete-an-account-by-mail) has the commands.
 
-1. Copy the address from the mail and run `--find` with it. It changes nothing and prints `{accountId,createdAt,subscriptions,rows}`, where `rows` counts the rows of each table that name the account. It prints no address and no content.
+1. Copy the address from the mail and run `--find` with it. It changes nothing and prints `{accountId,createdAt,closing,subscriptions,rows}`. `closing: true` means that a confirmed deletion already waits for the subscription to end: do not ask again, it finishes by itself. `rows` counts the rows of each table that name the account. It prints no address and no content.
 2. If `accountId` is null, ask which address the person signed in with, and start again with the answer. The question goes as a new message to the address you gave `--find`, never to another sender. Never say whether an address has an account.
 3. Do not trust the sender of the mail; it can be forged. Send the message below to the address you gave `--find`, as a new message and not as a reply. Make a new phrase for it with `openssl rand -hex 4`.
 4. Wait for an answer that asks for the deletion in the person's own words and contains the phrase. Count only what is written above the quoted message. An automatic reply is never an answer, also when it quotes the phrase: an absence note, a receipt, or a mail without a sentence of its own.
-5. Someone who no longer reads mail at that address cannot be identified this way. Do not delete on their word: whoever asks could be deleting someone else's account.
+5. Someone who no longer reads mail at that address cannot be identified this way. Do not delete on their word: whoever asks could be deleting someone else's account. See [the mailbox is lost](#the-mailbox-is-lost).
 6. Run `--delete`. Copy the address from the confirmed answer, never type it, and put the `accountId` of step 1 on the next line. The command refuses when they do not belong together.
-7. When it is `done`, answer the person that the account is deleted.
+7. When it is `done`, or `--find` no longer finds an account that was waiting, send the [last answer](#the-account-is-deleted). It does not say that everything is gone, because backups and Stripe still hold data.
 
 Keep the address out of tickets, chats, file names and command arguments.
 
@@ -158,7 +158,7 @@ Send the message in the language of the mail:
 >
 > Para confirmar, responde con una frase, con tus propias palabras, que diga que lo quieres, y añade este código: PHRASE
 
-`--delete` works while the API runs. It prints one of these as `deletion`:
+`--delete` works while the API runs. Its answer is the JSON object at the end, `{accountId,deletion}`. Lines before it are messages of the program and may concern other accounts: do not act on them for this person. `deletion` is one of these:
 
 | Value | Meaning |
 | --- | --- |
@@ -166,10 +166,78 @@ Send the message in the language of the mail:
 | `waiting_for_billing` | The account is closed. The queue ends its subscription, and the API then deletes the account by itself, normally within two minutes. Run `--find` again: `accountId` is null when it is done. |
 | `no_such_account` | Neither the address nor the ID has an account, for example because it is deleted already. |
 
+Without that object the command failed, and its last line says why:
+
+| Error | Meaning |
+| --- | --- |
+| `billing_termination_pending` | Nothing was deleted; run it again. |
+| `database is locked` | Nothing was deleted; run it again. |
+| `billing_termination_unavailable` | Billing is switched off or the queue is not running, and the account stays as it is. Have the subscription cancelled in Stripe, so that nothing more is charged, tell the person that the deletion takes longer, and run `--delete` again once billing works. |
+
 A subscription ends at once and nothing is refunded; a refund is made in Stripe.
 
-- `billing_termination_unavailable`: billing is switched off or the queue is not running, and the account stays as it is. Have the subscription cancelled in Stripe, so that nothing more is charged, tell the person that the deletion takes longer, and run `--delete` again once billing works.
-- Still `waiting_for_billing` after a day: the API writes `account_deletion_overdue` with the account ID to its log. The queue goes on trying at least once an hour. Cancel the customer's subscriptions in Stripe and look at the runner; the deletion finishes when Stripe confirms that nothing is left to charge.
+Still `waiting_for_billing` after a day: the API writes `account_deletion_overdue` with the account ID to its log. The queue goes on trying at least once an hour. Cancel the customer's subscriptions in Stripe and look at the runner; the deletion finishes when Stripe confirms that nothing is left to charge.
+
+#### The account is deleted
+
+> **Your Justup account is deleted**
+>
+> We have deleted the account, its searches and the companies you followed. Copies stay in our backups for up to 7 more days and are then deleted too. If you paid for Justup, Stripe, our payment provider, keeps the payment data.
+
+> **Dein Justup-Konto ist gelöscht**
+>
+> Wir haben das Konto, seine Suchen und die Unternehmen, denen du gefolgt bist, gelöscht. Kopien bleiben noch bis zu 7 Tage in unseren Sicherungen und werden dann ebenfalls gelöscht. Wenn du für Justup bezahlt hast, bewahrt unser Zahlungsanbieter Stripe die Zahlungsdaten auf.
+
+> **Votre compte Justup est supprimé**
+>
+> Nous avons supprimé le compte, ses recherches et les entreprises que vous suiviez. Des copies restent encore 7 jours au plus dans nos sauvegardes, puis sont supprimées elles aussi. Si vous avez payé Justup, Stripe, notre prestataire de paiement, conserve les données de paiement.
+
+> **Il tuo account Justup è stato eliminato**
+>
+> Abbiamo eliminato l’account, le sue ricerche e le aziende che seguivi. Alcune copie restano nei nostri backup ancora per un massimo di 7 giorni, poi vengono eliminate anch’esse. Se hai pagato Justup, Stripe, il nostro fornitore di pagamenti, conserva i dati di pagamento.
+
+> **Tu cuenta de Justup está eliminada**
+>
+> Hemos eliminado la cuenta, sus búsquedas y las empresas que seguías. Quedan copias en nuestras copias de seguridad durante 7 días más como máximo, y después también se eliminan. Si pagaste Justup, Stripe, nuestro proveedor de pagos, conserva los datos de pago.
+
+#### The mailbox is lost
+
+Somebody who cannot read mail at the address of the account cannot have it deleted, but can stop paying for it.
+
+1. Send the message below to the address the person writes from. It is the same whether or not there is an account, and nothing else in the answer may say so.
+2. Look for the payment in Stripe with the evidence the person sends. It counts only when Stripe shows the same payment. An address or a name alone is no evidence, because others know them too.
+3. Open the subscription of that payment and stop its renewal as [when billing is closed](account-billing.md#when-billing-is-closed), step 2. Do not run `--delete`, change nothing in the database, and refund nothing on this evidence.
+4. Answer that the renewal is stopped and on which day the subscription ends. Do not name the address of the account. If the payment is not found, say only that.
+
+> **Your Justup account**
+>
+> We delete an account only when the answer comes from its own address. Without that mailbox we cannot be sure whose account it is, so we cannot delete it.
+>
+> If you still pay for Justup, we can stop the renewal. Answer with evidence of a payment, but never send a full card number. If we find the payment, the subscription ends with the period that is already paid. The account stays.
+
+> **Dein Justup-Konto**
+>
+> Wir löschen ein Konto nur, wenn die Antwort von seiner eigenen Adresse kommt. Ohne dieses Postfach können wir nicht sicher sein, wem das Konto gehört, und es deshalb nicht löschen.
+>
+> Wenn du noch für Justup bezahlst, können wir die Verlängerung stoppen. Antworte mit einem Nachweis einer Zahlung, aber schicke nie eine vollständige Kartennummer. Wenn wir die Zahlung finden, endet das Abo mit dem bereits bezahlten Zeitraum. Das Konto bleibt bestehen.
+
+> **Votre compte Justup**
+>
+> Nous ne supprimons un compte que si la réponse vient de sa propre adresse. Sans cette boîte mail, nous ne pouvons pas être sûrs de savoir à qui est le compte, et nous ne pouvons donc pas le supprimer.
+>
+> Si vous payez encore Justup, nous pouvons arrêter le renouvellement. Répondez avec un justificatif de paiement, mais n’envoyez jamais un numéro de carte complet. Si nous trouvons le paiement, l’abonnement prend fin avec la période déjà payée. Le compte reste en place.
+
+> **Il tuo account Justup**
+>
+> Eliminiamo un account solo se la risposta arriva dal suo stesso indirizzo. Senza quella casella non possiamo essere sicuri di chi sia l’account, quindi non possiamo eliminarlo.
+>
+> Se paghi ancora Justup, possiamo fermare il rinnovo. Rispondi con una prova di un pagamento, ma non inviare mai un numero di carta completo. Se troviamo il pagamento, l’abbonamento termina con il periodo già pagato. L’account rimane.
+
+> **Tu cuenta de Justup**
+>
+> Solo eliminamos una cuenta si la respuesta llega desde su propia dirección. Sin ese buzón no podemos estar seguros de quién es la cuenta, así que no podemos eliminarla.
+>
+> Si todavía pagas Justup, podemos detener la renovación. Responde con un justificante de un pago, pero no envíes nunca un número de tarjeta completo. Si encontramos el pago, la suscripción termina con el periodo ya pagado. La cuenta se mantiene.
 
 ## Cleanup and restore
 

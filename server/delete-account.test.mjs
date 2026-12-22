@@ -25,7 +25,7 @@ async function start(t, now = () => AT) {
 
 test('the operator sees what an account holds, without its address or content', async t => {
   const f = await start(t), found = findAccount({ db: f.db, address: ' Person@Example.test\n' });
-  assert.equal(found.accountId, f.person.account.id); assert.equal(found.createdAt, new Date(AT).toISOString()); assert.deepEqual(found.subscriptions, []);
+  assert.equal(found.accountId, f.person.account.id); assert.equal(found.createdAt, new Date(AT).toISOString()); assert.deepEqual(found.subscriptions, []); assert.equal(found.closing, false);
   assert.equal(found.rows.auth_accounts, 1); assert.equal(found.rows.auth_sessions, 1); assert.equal(found.rows.justup_searches, 2);
   assert.doesNotMatch(JSON.stringify(found), /example\.test|Private/u);
   assert.equal(findAccount({ db: f.db, address: 'nobody@example.test' }), null);
