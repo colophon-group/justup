@@ -1,5 +1,6 @@
 // The check that a person asks for a sign-in code, as a reader meets it. Cloudflare's script is a stand-in.
 import { expect, test } from '@playwright/test';
+import { CONTACT } from '../../web/policies/content.ts';
 import { mockApi, session } from './api-fixture.mjs';
 import { answerPersonCheck, PERSON_TOKEN, requestSignInCode } from './sign-in.mjs';
 
@@ -7,6 +8,7 @@ const links = locale => { const suffix = locale === 'en' ? '' : `.${locale}`; re
 const visitor = (required, locale) => session({ user: null, policies: { ...session().policies, locale, reviewedLocale: locale, ...links(locale) }, authentication: { ...session().authentication, personCheck: { siteKey: '1x00000000000000000000AA', action: 'sign_in_code', required } } });
 const requests = calls => calls.filter(call => call.key === 'POST /auth/code').map(call => call.body.personCheck);
 const fresh = expect.stringMatching(new RegExp(`^${PERSON_TOKEN}`));
+const contact = `If it still doesn’t work, write to ${CONTACT}.`;
 const refusal = (code, message, httpStatus = 403) => ({ httpStatus, body: { error: { code, message } } });
 const open = async (page, { required = true, outcome = 'pass', locale = 'en', handlers = {} } = {}) => {
   const loaded = []; page.on('request', request => { if (new URL(request.url()).hostname === 'challenges.cloudflare.com') loaded.push(request.url()); });
@@ -64,7 +66,7 @@ test('a check that says nothing after the box was ticked ends with a message', a
   await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click(); await expect(page.locator('#person-box')).toBeVisible();
   // The reader may take as long as they like.
   await page.clock.runFor(120_000); await expect(page.locator('#auth-status')).toHaveText('Tick the box to get your code.');
-  await page.locator('#person-box').check(); await page.clock.runFor(20_000);
+  await page.locator('#person-box').check(); await page.clock.runFor(60_000);
   await expect(page.locator('#auth-status')).toContainText('isn’t working right now'); await expect(page.locator('#auth-submit')).toBeEnabled(); expect(requests(calls)).toEqual([]);
 });
 
@@ -100,9 +102,11 @@ test('closing the dialog ends an open question', async ({ page }) => {
 
 for (const outcome of ['blocked', 'error']) {
   test(`a check that does not work says so and can be tried again: ${outcome}`, async ({ page }) => {
+    const errors = []; page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     const { calls } = await open(page, { outcome });
     await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click();
-    await expect(page.locator('#auth-status')).toHaveText('The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser.');
+    await expect(page.locator('#auth-status')).toHaveText(`The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser. ${contact}`);
+    if (outcome === 'error') expect(errors).toContain('Person check failed 300030');
     await expect(page.locator('#sign-in-email')).toHaveValue('reader@example.test'); await expect(page.locator('#sign-in-email')).toBeFocused(); expect(requests(calls)).toEqual([]);
     if (outcome === 'blocked') { await answerPersonCheck(page); await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible(); expect(requests(calls)).toEqual([fresh]); }
   });
@@ -112,6 +116,6 @@ test('a refused token leaves the address and offers another try', async ({ page 
   let refuse = true;
   const { calls } = await open(page, { handlers: { 'POST /auth/code': () => refuse ? refusal('person_check_required', 'We couldn’t confirm that you’re a person. Try again.') : { requested: true } } });
   await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click();
-  await expect(page.locator('#auth-status')).toHaveText('We couldn’t confirm that you’re a person. Try again.'); expect(requests(calls)).toEqual([fresh]);
+  await expect(page.locator('#auth-status')).toHaveText(`We couldn’t confirm that you’re a person. Try again. ${contact}`); expect(requests(calls)).toEqual([fresh]);
   refuse = false; await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
 });

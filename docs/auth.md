@@ -51,12 +51,12 @@ Before a sign-in code goes to an address nobody has signed in with on this brows
 
 | Answer | Meaning |
 | --- | --- |
-| `person_check_required` (403) | No token, or one that Cloudflare, the host name or the action does not confirm. |
-| `person_check_unavailable` (503) | The Worker has no keys, or Cloudflare gave no usable answer. The page shows the same message when the script or the check fails in the browser. |
+| `person_check_required` (403) | No token, or one that Cloudflare or the action does not confirm. |
+| `person_check_unavailable` (503) | The Worker has no keys, Cloudflare gave no usable answer, or the token is for another host name. The page shows the same message when the script or the check fails in the browser. |
 
-Both are the same for every address. A request without a token does not count as one of a network's sign-in requests, because the page repeats it with one; it has its own limit of twelve a minute.
+Both are the same for every address. The page adds the contact address of the notices, `CONTACT` in [`web/policies/content.ts`](../web/policies/content.ts), because a network can block the check for good. After 60 seconds without an answer a check counts as failed; a reader who has a box to tick may take as long as they like. A request without a token does not count as one of a network's sign-in requests, because the page repeats it with one; it has its own limit of twelve a minute.
 
-The API logs `person_check_unavailable` with its reason at most once an hour for each reason: `not_configured`, `no_answer`, `other_host` or Cloudflare's own code, such as `invalid-input-secret`. `/health` reports `personCheck:{ok,reason}`. A fault shows there from the second in a row and until a check works again, at most an hour; the [operator mail](../deploy/host/README.md#operator-mail) tells it. Missing keys are a reason at all times, but `ok` is false only while sign-in is open. Without keys, `codesEnabled` is false for unknown browsers.
+The API logs `person_check_unavailable` with its reason at most once an hour for each reason: `not_configured`, `no_answer`, `other_host` or Cloudflare's own code, such as `invalid-input-secret`. `/health` reports `personCheck:{ok,reason}`. A fault shows there from the second in a row and until a check works again, at most an hour. Cloudflare's refusal of a token also ends it, except for `other_host`: anybody can cause a refusal. The [operator mail](../deploy/host/README.md#operator-mail) tells it. Missing keys are a reason at all times, but `ok` is false only while sign-in is open. Without keys, `codesEnabled` is false for unknown browsers.
 
 Every sign-in sets `__Host-justup_known` for 180 days. It holds its end and a hash of that end, the address and the account's `browser_secret`, keyed with the code key. The cookie itself is not stored on the server. It counts only for that address, so one sign-in does not open the way to others: a request for another address is refused with `person_check_required`, and the page then runs the check. Signing out keeps the cookie, deleting the account removes it from the browser that confirms the deletion, also while the deletion waits for Stripe; a sign-in to an account that is being deleted sets none.
 

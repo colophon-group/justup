@@ -31,7 +31,7 @@ function rules() {
 test('only a confirmed token for this site and this action passes, and the answer has to be about that token', () => {
   const s = rules(); s.admit('good');
   for (const token of [undefined, null, '', 7, {}, ['good'], 'x'.repeat(2049), 'to ken', 'token\n', 'tök']) assert.throws(() => s.admit(token), refused, JSON.stringify(token));
-  for (const change of [{ success: false }, { success: 'true' }, { action: 'other' }, { action: null }, { hostname: 'www.justup.example' }, { hostname: null }, { token: digest('another') }, { token: undefined }])
+  for (const change of [{ success: false }, { success: 'true' }, { action: 'other' }, { action: null }, { token: digest('another') }, { token: undefined }])
     assert.throws(() => s.admit('token', { token: digest('token'), ...good, ...change }), refused, JSON.stringify(change));
   assert.throws(() => s.admit('token', null), refused); s.admit('token');
 });
@@ -51,8 +51,14 @@ test('a fault is told apart from a refusal, reported once an hour and shown by h
     assert.throws(() => fault(reason), unavailable); assert.throws(() => fault(reason), unavailable);
     assert.deepEqual(s.events.splice(0), [{ event: 'person_check_unavailable', reason }]); assert.deepEqual(s.check.health(header, true), { ok: false, reason });
   }
-  assert.throws(() => s.admit('foreign', { token: digest('foreign'), ...good, hostname: 'other.example' }), refused); assert.equal(s.check.health(header, true).reason, 'other_host');
-  s.admit('works'); assert.deepEqual(s.check.health(header, true), { ok: true, reason: null });
+  s.admit('works'); s.events.splice(0);
+  // A wrong host name is our own fault. A made-up token ends another fault, but not this one, and neither does another fault.
+  const junk = () => assert.throws(() => s.admit('junk', { token: digest('junk'), success: false, fault: null }), refused);
+  assert.throws(() => fault('no_answer'), unavailable); junk(); assert.throws(() => fault('no_answer'), unavailable); assert.equal(s.check.health(header, true).ok, true); junk();
+  for (const hostname of ['www.justup.example', null]) { assert.throws(() => s.admit('foreign', { token: digest('foreign'), ...good, hostname }), unavailable); junk(); }
+  assert.deepEqual(s.check.health(header, true), { ok: false, reason: 'other_host' }); assert.equal(s.events.filter(({ reason }) => reason === 'other_host').length, 1);
+  assert.throws(() => fault('no_answer'), unavailable); junk(); assert.equal(s.check.health(header, true).reason, 'other_host');
+  s.admit('again'); assert.deepEqual(s.check.health(header, true), { ok: true, reason: null });
   s.advance(HOUR_MS); assert.throws(() => fault('no_answer'), unavailable); assert.equal(s.events.at(-1).reason, 'no_answer');
   s.advance(HOUR_MS); assert.equal(s.check.health(header, true).ok, true);
 });

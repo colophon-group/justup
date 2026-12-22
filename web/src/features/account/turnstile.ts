@@ -8,7 +8,7 @@ interface Turnstile {
   remove: (widget: string) => void;
 }
 const SCRIPT = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-const LOAD_LIMIT_MS = 15_000, ANSWER_LIMIT_MS = 20_000;
+const LOAD_LIMIT_MS = 15_000, ANSWER_LIMIT_MS = 60_000;
 const unavailable = () => new ApiError(0, 'person_check_unavailable', 'The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser.');
 
 let loading: Promise<Turnstile> | null = null;
@@ -51,7 +51,9 @@ export async function checkPerson({ siteKey, action, locale, container, signal, 
       settle();
     };
     const cancel = () => end(() => reject(signal.reason));
-    const fail = () => { end(() => reject(unavailable())); return true; };
+    const fail = () => { end(() => reject(unavailable())); };
+    // Only this browser knows the reason, such as a wrong site key: the server is never asked.
+    const failWith = (reason: unknown) => { console.error('Person check failed', reason); fail(); };
     let limit = setTimeout(fail, ANSWER_LIMIT_MS);
     signal.addEventListener('abort', cancel);
     try {
@@ -62,12 +64,12 @@ export async function checkPerson({ siteKey, action, locale, container, signal, 
         // Our own message says what to do after a failure. A reader who takes long to answer gets a new box.
         retry: 'never', 'refresh-timeout': 'auto',
         callback: (token: string) => end(() => resolve(token)),
-        'error-callback': fail, 'unsupported-callback': fail,
+        'error-callback': (code: unknown) => { failWith(code); return true; }, 'unsupported-callback': () => failWith('unsupported browser'),
         // From here on the reader decides how long it takes; closing the dialog ends it.
         'before-interactive-callback': () => { clearTimeout(limit); onQuestion(); },
         'after-interactive-callback': () => { clearTimeout(limit); if (!ended) limit = setTimeout(fail, ANSWER_LIMIT_MS); },
       });
-    } catch { fail(); return; }
+    } catch (error) { failWith(error); return; }
     if (widget === undefined) fail();
     else if (ended) turnstile.remove(widget);
   });

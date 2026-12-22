@@ -121,6 +121,8 @@ test('processing admission, free-period and edge notices are translated as owned
     "You have reached today's limit for new searches. Your saved searches and their results still work.",
   ] as const;
   assert.equal(translateNotice('de', 'Too many tries. Try again in 59 min.'), 'Zu viele Versuche. Versuche es in 59 Min. erneut.');
+  assert.equal(translateNotice('de', 'We couldn’t confirm that you’re a person. Try again. If it still doesn’t work, write to help@example.test.'),
+    'Wir konnten nicht feststellen, dass du ein Mensch bist. Versuche es erneut. Wenn es weiterhin nicht klappt, schreibe an help@example.test.');
   const at = '2026-12-23T00:00:00.000Z';
   for (const locale of INTERFACE_LOCALES) {
     const shown = translateNotice(locale, codesPausedText(at));

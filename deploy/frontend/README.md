@@ -73,6 +73,16 @@ also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has, and `TURNSTIL
 of the Turnstile widget. Deploy the site with both keys before sign-in opens. The token needs DNS and Workers Routes edit on
 `justup.work` and Workers Scripts edit on the account. Wrangler is pinned with its packages in `wrangler/`.
 
+## Person check
+
+After each deployment with a new key, and after each change of the public host name or of the widget, sign in once for real
+in a private browser window. Nothing else proves that Cloudflare's widget works on the site.
+
+| What fails | Where it shows |
+| --- | --- |
+| Secret key wrong, widget or `JUSTUP_ORIGIN` for another host name, Cloudflare gives the Worker no answer | `personCheck.reason` in `/api/v1/health`, from the second failure in a row, and `health` |
+| Site key wrong, host name missing from the widget, script or frame blocked by the content security policy | Only in the browser. `personCheck.reason` stays null, because no token reaches the server. The console has `Person check failed` with [Cloudflare's code](https://developers.cloudflare.com/turnstile/troubleshooting/client-side-errors/error-codes/), or the browser's own line about a blocked address |
+
 ## Smoke test
 
 After a deployment, run the file comparison and the browser checks:

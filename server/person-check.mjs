@@ -25,7 +25,8 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
   const reported = new Map(), spent = new Map();
   let fault = null;
   function tell(reason) {
-    fault = { reason, at: now(), count: fault && now() - fault.at < HOUR_MS ? fault.count + 1 : 1 };
+    const last = fault && now() - fault.at < HOUR_MS ? fault : null;
+    fault = { reason: last?.reason === 'other_host' ? last.reason : reason, at: now(), count: (last?.count ?? 0) + 1 };
     if (now() - (reported.get(reason) ?? -Infinity) < HOUR_MS) return;
     reported.set(reason, now());
     try { report({ event: 'person_check_unavailable', reason }); } catch { /* Reporting cannot stop a request. */ }
@@ -42,8 +43,11 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
     const hash = digest(token), result = standIn ? standIn.answer(token, hostname) : check.result;
     if (result?.token !== hash) throw problem('person_check_required', 403);
     if (typeof result.fault === 'string') { tell(result.fault); throw problem('person_check_unavailable', 503); }
-    if (result.success !== true) { fault = null; throw problem('person_check_required', 403); }
-    if (result.hostname !== hostname) { tell('other_host'); throw problem('person_check_required', 403); }
+    // A refusal shows that Cloudflare answers and knows our keys. Anybody can cause one with a made-up token, so it says
+    // nothing about the host name.
+    if (result.success !== true) { if (fault?.reason !== 'other_host') fault = null; throw problem('person_check_required', 403); }
+    // The widget or our origin is set up wrongly. The reader cannot help it.
+    if (result.hostname !== hostname) { tell('other_host'); throw problem('person_check_unavailable', 503); }
     fault = null;
     if (result.action !== ACTION) throw problem('person_check_required', 403);
     // Turnstile's test keys give the same token to everyone.

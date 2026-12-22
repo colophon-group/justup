@@ -2079,6 +2079,7 @@ export const messages = {
   "Sending the code…": ["Code wird gesendet…", "Envoi du code…", "Invio del codice…", "Enviando el código…"],
   "Tick the box to get your code.": ["Setze das Häkchen, um deinen Code zu erhalten.", "Cochez la case pour recevoir votre code.", "Spunta la casella per ricevere il codice.", "Marca la casilla para recibir tu código."],
   "We couldn’t confirm that you’re a person. Try again.": ["Wir konnten nicht feststellen, dass du ein Mensch bist. Versuche es erneut.", "Nous n’avons pas pu confirmer que vous êtes une personne. Réessayez.", "Non siamo riusciti a confermare che sei una persona. Riprova.", "No hemos podido confirmar que eres una persona. Vuelve a intentarlo."],
+  "If it still doesn’t work, write to {email}.": ["Wenn es weiterhin nicht klappt, schreibe an {email}.", "Si cela ne fonctionne toujours pas, écrivez à {email}.", "Se continua a non funzionare, scrivi a {email}.", "Si sigue sin funcionar, escribe a {email}."],
   "The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser.": ["Die Prüfung, ob du ein Mensch bist, funktioniert gerade nicht. Versuche es in ein paar Minuten erneut oder nutze einen anderen Browser.", "La vérification que vous êtes une personne ne fonctionne pas pour le moment. Réessayez dans quelques minutes ou utilisez un autre navigateur.", "Il controllo che sei una persona al momento non funziona. Riprova tra qualche minuto o usa un altro browser.", "La comprobación de que eres una persona no funciona en este momento. Vuelve a intentarlo dentro de unos minutos o usa otro navegador."],
   "To confirm, we’ll send a code to {email}.": ["Zur Bestätigung schicken wir einen Code an {email}.", "Pour confirmer, nous enverrons un code à {email}.", "Per confermare, invieremo un codice a {email}.", "Para confirmar, enviaremos un código a {email}."],
   "Send the code": ["Code senden", "Envoyer le code", "Invia il codice", "Enviar el código"],
@@ -2144,6 +2145,8 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
     return `${translateNotice(locale, text.slice(0, -suffix.length - 1))} ${translate(locale, suffix)}`;
   const reference = text.match(/^(.*) Reference: ([^\n]+)\.$/u);
   if (reference) return `${translateNotice(locale, reference[1] ?? '')} ${translate(locale, 'Reference: {reference}.', { reference: reference[2] ?? '' })}`;
+  const contact = text.match(/^(.*) If it still doesn’t work, write to (\S+@\S+)\.$/u);
+  if (contact) return `${translateNotice(locale, contact[1] ?? '')} ${translate(locale, 'If it still doesn’t work, write to {email}.', { email: contact[2] ?? '' })}`;
   const paused = text.match(/^We can’t send more codes right now\. Codes are sent again from (\S+Z)\.$/u);
   if (paused) return translate(locale, 'We can’t send more codes right now. Codes are sent again from {time}.', { time: new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeStyle: 'short' }).format(new Date(paused[1] ?? '')) });
   const wait = text.match(/^Too many tries\. Try again in (\d+) min\.$/u);
