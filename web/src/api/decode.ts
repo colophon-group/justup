@@ -1,7 +1,7 @@
 import { safePublicCompanyURL, safePublicCompanyDomain } from './publicCompanyUrls.ts';
 import { parseInterfaceLocale } from "../i18n/locales.ts";
-import { isKnownCountryCode } from '../../../server/geonames-country-codes.mjs';
-import { isWireHeadlines } from '../../../server/hiring-wire-phrase.mjs';
+import { isKnownCountryCode } from '../../../shared/geonames-country-codes.mjs';
+import { isWireHeadlines } from '../../../shared/hiring-wire-phrase.mjs';
 // Validate public response shapes at the network boundary; ignore unrequested private fields.
 import type {
   BillingOperation,

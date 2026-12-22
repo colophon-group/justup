@@ -59,7 +59,7 @@ The daily count of a network is stored in `justup_sign_in_network_usage` under a
 
 ## Configure mail
 
-The runner configuration takes `signInMail:{apiKey,codeKey,maxDaily,maxMonthly,alertReserveDaily,alertReserveMonthly}`; all are required.
+The runner configuration takes `signInMail:{apiKey,codeKey,maxDaily,maxMonthly,alertReserveDaily,alertReserveMonthly}`; all are required. On a host they come from the [host settings](../deploy/host/settings.md).
 
 | Setting | Meaning |
 | --- | --- |

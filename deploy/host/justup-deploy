@@ -36,7 +36,7 @@ CONFIG_LIMIT = 64 * 1024
 MANIFEST_LIMIT = 1024**2
 # This program runs outside the Justup slice, so it limits its own memory.
 MEMORY_LIMIT = 256 * 1024**2
-CONFIG = ("api.env", "runner.env", "runner.json", "tunnel.env", "ingest.env")
+CONFIG_FILES = 16
 SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
 MOUNT = "srv-justup_preview.mount"
@@ -59,6 +59,10 @@ INSTALLED = {
 # Claude Code for linux-arm64, which the runner starts for company research. It may not be redistributed, so it is
 # not part of a release. The checksum is the one in Anthropic's signed manifest of this version.
 CLAUDE = {"version": "2.1.352", "sha256": "c8cb45c2b0d99c8ff8c8d5c82bee3164a367da500de74635afb656278edf8588", "bytes": 343139912}
+# The hashes of the release's privacy and usage notices. The build makes them; the API stays closed without them.
+POLICY_PROOF = "policy-proof.json"
+# The names of the settings a release knows, and which of them it needs.
+SETTINGS = "settings.json"
 SAFE_NAME = re.compile(r"[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*")
 
 
@@ -177,6 +181,83 @@ def read_manifest(raw: bytes, expected: str) -> dict:
     if not valid:
         raise Refused("The release manifest does not match the requested build ID")
     return release
+
+
+def settings(content: bytes) -> dict:
+    lines = content.decode("utf-8", "replace").splitlines()
+    return {key: value.strip("\"'") for key, _, value in (line.partition("=") for line in lines if re.match(r"[A-Z]", line))}
+
+
+def check_config(shipped: dict, config: dict) -> None:
+    """Refuse a configuration that lacks a setting of this release or has one it does not know.
+
+    The values themselves are checked by config.mjs on the operator's machine. Messages hold names only.
+    """
+    known = [(entry, *place.partition(":")[::2]) for entry in shipped["settings"] for place in entry["in"]]
+    files = {file for _, file, _ in known}
+    problems = [f"{name} is missing" for name in sorted(files - set(config))] + [f"{name} is not a configuration file" for name in sorted(set(config) - files)]
+    if problems:
+        raise Refused(f"The configuration does not fit this release: {', '.join(problems)}")
+    environments = {name: settings(content) for name, content in config.items() if name.endswith(".env")}
+    try:
+        runner = json.loads(config["runner.json"])
+    except ValueError:
+        runner = None
+    if not isinstance(runner, dict):
+        raise Refused("config/runner.json is not a JSON object")
+
+    def value(name, file, path):
+        if not path:
+            return environments[file].get(name)
+        section, _, key = path.partition(".")
+        found = runner.get(section)
+        return found if not key else found.get(key) if isinstance(found, dict) else None
+
+    def is_on(name):
+        return any(value(name, file, path) not in (None, "", "false", False) for entry, file, path in known if entry["name"] == name)
+
+    for file, environment in environments.items():
+        names = {entry["name"] for entry, place, _ in known if place == file}
+        problems += [f"{name} is not a setting of {file}" for name in environment if name not in names]
+    paths = {path for _, file, path in known if file == "runner.json"}
+    for section, content in runner.items():
+        if section in shipped["runner"]:
+            if content != shipped["runner"][section]:
+                problems.append(f"{section} in runner.json is not the one of this host")
+        elif section not in paths:
+            keys = content if isinstance(content, dict) and any(path.startswith(f"{section}.") for path in paths) else [None]
+            problems += [f"{section if key is None else f'{section}.{key}'} is not a setting of runner.json" for key in keys if key is None or f"{section}.{key}" not in paths]
+    problems += [f"{name} is missing in runner.json" for name in shipped["runner"] if name not in runner]
+    switched = {path.partition(".")[0] for entry, _, path in known if entry["switch"]}
+    for entry, file, path in known:
+        name, section = entry["name"], path.partition(".")[0]
+        needed = entry["required"] and ("when" not in entry or any(is_on(other) for other in entry["when"]))
+        # In runner.json a switch that is off is absent, and so is the section it belongs to.
+        if path and (not is_on(name) if entry["switch"] else section in switched and section not in runner):
+            needed = False
+        if needed and value(name, file, path) in (None, ""):
+            problems.append(f"{name} is missing in {file}")
+    if problems:
+        raise Refused(f"The configuration does not fit this release: {', '.join(problems)}")
+
+
+def policy_proof(raw: bytes, release: dict, api: dict) -> str:
+    """The proof the API asks for, when these are the notices of this release and the operator approved their text."""
+    files = {file["path"]: file["sha256"] for file in release["files"]}
+    try:
+        proof = json.loads(raw)
+        pages = {f"web/assets/{kind}{'' if locale == 'en' else f'.{locale}'}.html": page[f"{kind}Sha256"]
+                 for locale, page in proof["locales"].items() for kind in ("privacy", "usage")}
+        own = proof["sourceCommit"] == release["sourceSha"] and pages and all(files.get(path) == digest for path, digest in pages.items())
+        value = {"origin": api.get("JUSTUP_ORIGIN", ""), **{key: proof[key] for key in ("sourceCommit", "assetsSha256", "locales")}}
+        notices = proof["noticesSha256"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        own = False
+    if not own:
+        raise Refused("The proof of the notices does not belong to this release")
+    if api.get("JUSTUP_NOTICES_SHA256") != notices:
+        raise Refused(f"The notices of this release are not the approved ones. After approving their text, set JUSTUP_NOTICES_SHA256 to {notices}")
+    return json.dumps(value, separators=(",", ":"))
 
 
 class Host:
@@ -303,7 +384,7 @@ class Host:
                 if name == "justup-release.tar.gz":
                     with gzip.GzipFile(fileobj=entry, mode="rb") as archive:
                         release = self.extract(archive, expected, slot)
-                elif name.startswith("config/") and name[7:] in CONFIG and name[7:] not in config:
+                elif name.startswith("config/") and SAFE_NAME.fullmatch(name[7:]) and name[7:] not in config and len(config) < CONFIG_FILES:
                     config[name[7:]] = entry.content(CONFIG_LIMIT)
                 else:
                     raise Refused(f"Unexpected entry in the request: {name}")
@@ -356,21 +437,25 @@ class Host:
             raise Refused(f"The release archive differs from its manifest: {file['path']}")
 
     def place_config(self, slot: Path, config: dict, release: dict) -> None:
-        missing = [name for name in CONFIG if name not in config]
-        if missing:
-            raise Refused(f"The request lacks configuration: {', '.join(missing)}")
+        for name, content in config.items():
+            for line in content.decode("utf-8", "replace").splitlines() if name.endswith(".env") else ():
+                if not re.match(r"(?:#|$|[A-Z][A-Z0-9_]*=)", line) or line.endswith("\\"):
+                    raise Refused(f"config/{name} has a line that is not a setting")
+        if not (slot / SETTINGS).is_file():
+            raise Refused("The release does not say which settings it needs")
+        check_config(json.loads((slot / SETTINGS).read_bytes()), config)
+        if not (slot / POLICY_PROOF).is_file():
+            raise Refused("The release has no proof of its privacy and usage notices")
+        proof = policy_proof((slot / POLICY_PROOF).read_bytes(), release, settings(config["api.env"]))
         directory = slot / "config"
         directory.mkdir()
         directory.chmod(0o711)
         for name, content in config.items():
-            if name.endswith(".env"):
-                for line in content.decode("utf-8", "replace").splitlines():
-                    if not re.match(r"(?:#|$|[A-Z][A-Z0-9_]*=)", line) or line.endswith("\\") or re.match(r"JUSTUP_(?:SOURCE_COMMIT|BUILD_ID|RUNNER_CONFIG)=", line):
-                        raise Refused(f"config/{name} has a line that is not a setting an operator may give")
             # The service manager reads the .env files as root; the runner itself reads runner.json.
             runner = name == "runner.json"
             self.write(directory / name, content, 0o640 if runner else 0o600, self.group("justup-preview-runner") if runner else 0)
         identity = {"JUSTUP_SOURCE_COMMIT": release["sourceSha"], "JUSTUP_BUILD_ID": release["buildId"],
+                    "JUSTUP_POLICY_ASSET_PROOF": proof,
                     # The runner accepts only a path without links.
                     "JUSTUP_RUNNER_CONFIG": f"{VOLUME}/releases/{slot.name}/config/runner.json"}
         self.write(slot / "identity.env", "".join(f"{key}={value}\n" for key, value in identity.items()).encode(), 0o644)
@@ -382,9 +467,9 @@ class Host:
     # Activation
 
     def request_version(self, slot: Path) -> dict:
-        settings = dict(line.split("=", 1) for line in (slot / "config/api.env").read_text().splitlines() if re.match(r"[A-Z]", line))
+        secret = settings((slot / "config/api.env").read_bytes()).get("JUSTUP_TRUSTED_INGRESS_SECRET", "")
         request = urllib.request.Request(f"{self.api}/api/v1/version", headers={
-            "X-Justup-Ingress": settings.get("JUSTUP_TRUSTED_INGRESS_SECRET", "").strip("\"'"), "X-Justup-Client-IP": "127.0.0.1"})
+            "X-Justup-Ingress": secret, "X-Justup-Client-IP": "127.0.0.1"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         def expire(number, frame):
             raise TimeoutError("The API did not answer in time")
