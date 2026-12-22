@@ -86,7 +86,9 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       const projected = storedView(local, recoveredCreate.current);
       const edited = preserveCurrent || started !== serial.current || fingerprint(local) !== fingerprint(base.current);
       const canonical = reconcileInvalidatedSearch(current.current, searches, invalidatedSearch.current);
-      const clashes = canonical.orphaned || (rebaseStored
+      // A question about two copies waits for the reader's answer while they still differ.
+      const unanswered = !!heldConflict.current && Object.entries(projected.drafts).some(([id, text]) => remote.state.drafts[id] !== undefined && remote.state.drafts[id] !== text);
+      const clashes = canonical.orphaned || unanswered || (rebaseStored
         ? [...new Set([...Object.keys(projected.drafts), ...Object.keys(remote.state.drafts), ...Object.keys(initialStored.drafts)])]
           .some(id => projected.drafts[id] !== initialStored.drafts[id] && remote.state.drafts[id] !== initialStored.drafts[id] && projected.drafts[id] !== remote.state.drafts[id])
           || projected.activeSearchId !== initialStored.activeSearchId && remote.state.activeSearchId !== initialStored.activeSearchId && projected.activeSearchId !== remote.state.activeSearchId
@@ -122,7 +124,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   useEffect(() => client.onSessionResumed(() => {
     if (!scope || guard.current.controller.signal.aborted || renewingVisitor.current) return;
     // Reconcile a possibly committed interrupted save, retaining newer local edits.
-    reading.current = read(undefined, true, base.current);
+    reading.current = read(undefined, true, heldConflict.current?.base ?? base.current);
   }), [client, scope, read]);
   const refreshOwnedDeletion = useCallback(async (): Promise<void> => {
     const transition = pendingDeletion.current;

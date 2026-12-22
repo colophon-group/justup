@@ -156,6 +156,29 @@ for (const divergence of ['draft', 'selection']) {
   });
 }
 
+test('a draft conflict waits for an answer however often the reader looks at the other tab', async ({ page }) => {
+  await page.clock.install();
+  const state = stored({ ...empty(), revision: 1, state: { activeSearchId: null, drafts: { new: 'Original stored draft' } } });
+  let changed = false;
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/workspace': state.read,
+    'PATCH /visitor/workspace': call => {
+      if (!changed) { changed = true; state.replace({ ...empty(), revision: 2, state: { activeSearchId: null, drafts: { new: 'Nurse in Bern' } } }); }
+      return state.save(call);
+    },
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Original stored draft');
+  await page.locator('#query').fill('Nurse in Basel'); await page.clock.runFor(6000); await expect(page.locator('#workspace-conflict')).toBeVisible();
+  const saves = () => calls.filter(call => call.key === 'PATCH /visitor/workspace').length, before = saves();
+  for (let visit = 0; visit < 3; visit++) {
+    const answered = page.waitForResponse(response => response.url().endsWith('/visitor/workspace') && response.request().method() === 'GET');
+    await page.evaluate(() => window.dispatchEvent(new Event('pageshow'))); await answered;
+    await expect(page.locator('#workspace-conflict')).toBeVisible(); await expect(page.locator('#query')).toHaveValue('Nurse in Basel');
+  }
+  await page.clock.runFor(6000); expect(saves()).toBe(before); expect(state.read().state.drafts.new).toBe('Nurse in Bern');
+  await page.locator('#keep-local-drafts').click(); await page.clock.runFor(6000); await expect.poll(() => state.read().state.drafts.new).toBe('Nurse in Basel');
+});
+
 test('search handoff preserves a visitor company lead without starting discovery', async ({ page }) => {
   let signedIn = false;
   const calls = await mockApi(page, {

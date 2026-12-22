@@ -117,6 +117,12 @@ Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUS
 
 `node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:3,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
+## Maintenance
+
+`maintenance.mjs` runs once a minute and at startup: the `cleanup()` of the accounts, then of each service, each on its own. A cleanup that fails stops nothing but itself, with one exception: while the accounts' cleanup fails, expired sessions and accounts stay stored, so sign-in and private processing answer 503 until it works again. Requests that tidy up on their way, such as a visitor's, go on when that fails.
+
+`GET /health` reports `maintenance: {ok, failing}`. `failing` holds service names, `unnamed` for a service without one, and `database` when another process has held the write lock for two minutes; a locked database is tried again every five seconds. It also reports `spend: {halted}` from the spend ledger: each model provider that stays off until an operator clears it, with the reason and the time. Neither changes `ready` or the status. The API writes `maintenance_failed` with the service, the error code and the source line to stderr when a cleanup starts to fail, and `maintenance_recovered` when it works again. The error's message is left out because it can quote private text.
+
 ## Storage compatibility
 
 Durable product tables use `justup_*`, `auth_*`, `access_*` and `hiring_wire_*` names ([schema](../docs/schema.md)). There is no API that invents account deadlines. Independent snapshot/search/heartbeat/source/ledger wire formats remain version 1.
