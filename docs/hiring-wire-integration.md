@@ -58,8 +58,8 @@ task left without a reference is still recovered by its idempotent period key.
 Polls do not create new
 tasks. Dependency-unavailable task failures retry after 15 minutes and then two hours,
 with at most three scheduled attempts in the week. Queue-capacity admission
-uses the same bounded backoff. Factual, quality, cancellation, timeout and exhausted
-preemption failures require a decision and receive no automatic lucky retry.
+uses the same bounded backoff. Factual, quality, cancellation and timeout
+failures require a decision and receive no automatic lucky retry.
 Missing input or qualification never produces a fabricated edition.
 
 The queue atomically claims every non-Wire kind before Wire, while preserving
@@ -67,8 +67,8 @@ its one global lease and existing task/account/resource ceilings. If foreground
 work arrives during Wire, the runner checks within at most 250 milliseconds,
 aborts the editorial signal and awaits the handler's cancellation cleanup before
 performing a lease-token compare-and-set pause. The same task and frozen period
-resume after foreground work. At most three claims are allowed before interruption
-becomes terminal. A completed, cancelled, deleted, expired or replaced lease
+resume after foreground work. A pause is not an attempt, so preemption never
+makes the task fail; only claims that end in a failure count toward its bound. A completed, cancelled, deleted, expired or replaced lease
 cannot be resurrected by a late pause. Publication checks the abort signal and
 live lease before committing, so a preempted attempt publishes nothing.
 

@@ -96,6 +96,6 @@ A single server file runs with `node --test server/auth.test.mjs`.
 ## Licence
 
 The code is MIT-licensed; see [LICENSE](LICENSE). Third-party components keep their own licences: npm
-dependencies carry theirs (the built site serves the notices of its bundled packages, data and font as `/licenses.txt`), and `server/model-catalogue.json` contains material from OpenAI Codex under the
-[Apache License 2.0](server/codex-LICENSE). The display face `web/public/fonts/anton-latin.woff2` is a subset of
+dependencies carry theirs, and the built site serves the notices of its bundled packages, data and font as
+`/licenses.txt`. The display face `web/public/fonts/anton-latin.woff2` is a subset of
 Anton by The Anton Project Authors under the [SIL Open Font License 1.1](web/public/fonts/OFL.txt).

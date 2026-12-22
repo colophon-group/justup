@@ -25,6 +25,13 @@ test('accepted requests keep their priority grant and request day', () => {
   assert.equal(decodeCompanyRequest({ ...request, status: 'candidate', setup: null }).priority, undefined);
 });
 
+test('an unresolved request carries a known reason code, and an unknown one reads as none', () => {
+  const request = { id: 'r', input: 'Meridian', status: 'unresolved', candidate: null, previewRevision: 1 };
+  for (const reason of ['research_limit_day', 'research_limit_month', 'research_unavailable'] as const) assert.equal(decodeCompanyRequest({ ...request, reason }).reason, reason);
+  assert.equal(decodeCompanyRequest({ ...request, reason: 'Some server text' }).reason, undefined);
+  assert.equal(decodeCompanyRequest(request).reason, undefined);
+});
+
 test('the client reads the account view with its criteria and posts priority with a request key', async () => {
   const sent: { url: string; init: RequestInit }[] = [];
   const client = new ApiClient({ fetch: async (url, init) => {
