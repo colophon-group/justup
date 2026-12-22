@@ -60,6 +60,24 @@ test('registration requires affirmative current-version adult/capacity acceptanc
   }
 });
 
+test('sign-up is limited per network by the hour; refused declarations do not count and sign-in stays open', async t => {
+  const f = await fixture(t, { config: { rateLimits: { auth: 100, signup: 2 } } });
+  const credentials = username => ({ username, password: PASSWORD });
+  for (let index = 0; index < 3; index++) assert.equal((await f.register(credentials('reader-one'))).status, 400);
+  for (const username of ['reader-one', 'reader-two']) {
+    assert.equal((await f.register({ ...credentials(username), acceptance: acceptance() })).status, 201);
+  }
+  const session = await f.guest();
+  const send = (path, body) => fetch(`${f.base}${path}`, { method: 'POST', headers: { Origin: ORIGIN, Cookie: session.cookie,
+    'X-CSRF-Token': session.body.csrfToken, 'X-Justup-Locale': 'en', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const refused = await send('/auth/register', { ...credentials('reader-three'), acceptance: acceptance() });
+  assert.equal(refused.status, 429);
+  assert.equal((await refused.json()).error.code, 'rate_limit');
+  assert.equal(refused.headers.get('retry-after'), '3600');
+  assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM auth_accounts').get().n, 2);
+  assert.equal((await send('/auth/login', credentials('reader-one'))).status, 200);
+});
+
 test('all five locales bind acceptance to exact admitted notice bytes and registration grants no free time', async t => {
   const f = await fixture(t);
   for (const locale of POLICY_LOCALES) {
