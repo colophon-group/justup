@@ -15,6 +15,7 @@ import { configFromEnv } from '../../server/main.mjs';
 import { describeNotices, noticePath } from '../../server/policy-proof.mjs';
 import { POLICY_LOCALES, policyState } from '../../server/policies.mjs';
 import { bindRunnerConfig, RUNNER_KEYS } from '../../server/runner-adapter.mjs';
+import { SITE } from '../frontend/site.mjs';
 import { describeRelease } from '../release/release.mjs';
 import { alertConfigFromEnv } from './alert.mjs';
 import { backupSettings } from './backup.mjs';
@@ -22,7 +23,7 @@ import { CHANGE_MAX_DAILY, checkConfig, exampleSettings, unitEnvironment, Unfit,
 import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } from './settings.mjs';
 
 process.umask(0o022);
-const COMMIT = 'a'.repeat(40), ORIGIN = 'https://site.example.test', VERSION = 'synthetic-1';
+const COMMIT = 'a'.repeat(40), ORIGIN = SITE.publicOrigin, VERSION = 'synthetic-1';
 const page = (path, version = VERSION) => `<title>${path}</title><meta name="justup-policy-version" content="${version}"><meta name="justup-policy-reviewed" content="true">`;
 const locales = version => FULL.JUSTUP_POLICY_LOCALES.replaceAll(VERSION, version);
 const notices = await describeNotices(path => page(path));
@@ -157,6 +158,7 @@ test('a contradictory, unknown or malformed setting is refused by name', async (
     [{ JUSTUP_CLAUDE_ENABLED: 'false' }, /^JUSTUP_HIRING_WIRE_ENABLED is on, but needs JUSTUP_CLAUDE_ENABLED/u],
     [{ JUSTUP_NOTICES_SHA256: 'd'.repeat(64) }, /^JUSTUP_NOTICES_SHA256 is not the text of this release/u],
     [{ JUSTUP_POLICY_LOCALES: locales('another-version') }, /^JUSTUP_POLICY_LOCALES does not approve .* en, de, fr, it, es$/u],
+    [{ JUSTUP_ORIGIN: 'https://other.example.test', JUSTUP_POLICY_LOCALES: FULL.JUSTUP_POLICY_LOCALES.replaceAll(ORIGIN, 'https://other.example.test') }, /^JUSTUP_ORIGIN is not the publicOrigin/u],
     [{ JUSTUP_POLICY_ASSET_PROOF: '{}' }, /^JUSTUP_POLICY_ASSET_PROOF is not a setting of a host/u],
     [{ JUSTUP_ALLOW_LOCAL_HTTP: 'true' }, /^JUSTUP_ALLOW_LOCAL_HTTP is not a setting of a host/u],
     [{ JUSTUP_ORIGN: ORIGIN }, /^JUSTUP_ORIGN is not a setting of a host/u],
@@ -205,9 +207,9 @@ test('the mail limits are judged together, so any plan fits', async () => {
 
 test('the reserve holds every mail that is not a sign-in code', async () => {
   const problems = async change => (await problemsOf(writeConfig(release, await place(), { env: { ...FULL, ...change }, ...options }))).map(problem => problem.split(',')[0]);
-  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '15', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '465' }), []);
-  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '14', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '464' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 15', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 465']);
-  assert.deepEqual(await problems({ JUSTUP_ALERT_MAX_DAILY: '7' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 16', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 496']);
+  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '12', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '372' }), []);
+  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '11', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '371' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 12', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 372']);
+  assert.deepEqual(await problems({ JUSTUP_ALERT_MAX_DAILY: '7' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 13', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 403']);
   assert.match(await readFile(new URL('./justup-deploy', import.meta.url), 'utf8'), new RegExp(`^CHANGE_MAX_DAILY, .* = ${CHANGE_MAX_DAILY}, `, 'mu'));
 });
 

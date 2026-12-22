@@ -39,7 +39,7 @@ test("ten approved notices carry one version, operator and complete local naviga
       assert.match(html, /data-policy-status="approved" data-policy-version="2026-12-22\.1" data-policy-reviewed="true"/);
       if (kind === "privacy") assert.match(html, /data-copy="privacy\.accounts\.acceptance"/);
       assert.match(html, /name="justup-policy-reviewed" content="true"/);
-      assert.match(html, /name="robots" content="index,follow"/);
+      assert.doesNotMatch(html, /name="robots"/, "The answer's header alone says whether a notice may be indexed");
       assert.match(html, /default-src 'none'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'/);
       assert.ok(html.includes(OPERATOR));
       assert.ok(html.includes("Route d&#39;Oron 5, 1010 Lausanne, Switzerland"));

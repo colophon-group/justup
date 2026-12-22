@@ -6,8 +6,8 @@ read_when: You want to understand the product before changing a feature.
 # Product
 
 Justup is a job search over postings collected from company career pages. Its promise is **fresh jobs, no
-paid placement, visible coverage**. The domain is `justup.work`. The interface is available in English,
-German, French, Italian and Spanish.
+paid placement, visible coverage**. The interface is available in English, German, French, Italian and
+Spanish. One file holds the [address of the site](../deploy/frontend/README.md#address).
 
 ## Rules every result follows
 

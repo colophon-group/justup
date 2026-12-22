@@ -74,7 +74,7 @@ export async function prepare(source, output, cwd = process.cwd()) {
   if (!workerEntry || !/^(100644|100755) blob /.test(workerEntry)) throw new Error('Worker must be a regular committed file');
   for (const entry of entries) {
     const split = entry.indexOf('\t'), name = entry.slice(split + 1);
-    if (!(name.startsWith('web/') || name === 'deploy/frontend/worker.mjs' || CONFIG.test(name) || SHARED_MODULE.test(name))) continue;
+    if (!(name.startsWith('web/') || ['deploy/frontend/worker.mjs', 'deploy/frontend/site.json'].includes(name) || CONFIG.test(name) || SHARED_MODULE.test(name))) continue;
     const match = /^(100644|100755) blob ([a-f0-9]+)$/.exec(entry.slice(0, split));
     if (!match) throw new Error('Build inputs must be regular committed files');
     if ((name.startsWith('web/dist/') || name.startsWith('web/worker-dist/')) || name.split('/').some(part => part.startsWith('.')) || /\.(?:env|pem|key)$/i.test(name)) throw new Error(`Refusing build input: ${name}`);

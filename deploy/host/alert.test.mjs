@@ -275,7 +275,7 @@ test('a deployment is told from the lines of the audit log, with one id in every
   const line = '2026-01-01T00:00:00Z deploy abc: done\n', mails = [], wait = async () => {};
   await tellChange(line, { wait, send: async mail => { mails.push(mail); if (mails.length < 3) throw new Error('refused'); } });
   assert.equal(mails.length, 3); assert.equal(new Set(mails.map(({ id }) => id)).size, 1);
-  assert.equal(mails[0].subject, 'Justup: a deployment or rollback'); assert.ok(mails[0].text.startsWith(line));
+  assert.equal(mails[0].subject, 'Justup: a deployment, rollback, opening or closing'); assert.ok(mails[0].text.startsWith(line));
   await assert.rejects(tellChange(line, { wait, send: async () => { throw new Error('refused'); } }), /refused/);
   for (const text of ['', '\n', 'a\tb', 'x'.repeat(7001)]) await assert.rejects(tellChange(text, { wait, send: async () => assert.fail() }), /audit log/);
 });

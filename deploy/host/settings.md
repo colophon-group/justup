@@ -12,7 +12,7 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | Setting | Files | Required | | Meaning |
 | --- | --- | --- | --- | --- |
 | `JUSTUP_ORIGIN` | api.env, runner.json | Yes |  | The public HTTPS origin of the site, without a slash at the end. The Worker has it as `PUBLIC_ORIGIN`. |
-| `JUSTUP_POLICIES_REVIEWED` | api.env | Yes |  | Whether the notices are approved. `false` closes sign-in and search. |
+| `JUSTUP_POLICIES_REVIEWED` | api.env | Yes |  | Whether the notices are approved. `false` keeps sign-in and search closed; with `true` the request `open` opens them. |
 | `JUSTUP_NOTICES_SHA256` | api.env | Yes |  | The approved text: `noticesSha256` of the release whose notices were read. It changes only when a notice does. `justup-deploy` compares it with the release. |
 | `JUSTUP_POLICY_LOCALES` | api.env | Yes |  | The approved notices per language ([form](../../docs/processing-admission.md#bind-approval-to-the-served-language)). |
 | `JUSTUP_POLICY_FALLBACKS` | api.env | No: none |  | Languages that use the notices of another language. |
@@ -24,7 +24,7 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_SIGN_IN_RESEND_API_KEY` | runner.json | Yes | Secret | The Resend sending key. |
 | `JUSTUP_MAIL_MAX_DAILY` | runner.json | Yes |  | The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number. |
 | `JUSTUP_MAIL_MAX_MONTHLY` | runner.json | Yes |  | The mails a month that the Resend plan allows. |
-| `JUSTUP_MAIL_ALERT_RESERVE_DAILY` | runner.json | Yes |  | How many mails of a day are kept for operator alerts: at least `JUSTUP_ALERT_MAX_DAILY`, the 3 of the check that runs outside the host and the 6 about deployments. |
+| `JUSTUP_MAIL_ALERT_RESERVE_DAILY` | runner.json | Yes |  | How many mails of a day are kept for operator alerts: at least `JUSTUP_ALERT_MAX_DAILY` and the 6 about changes by `justup-deploy`. |
 | `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` | runner.json | Yes |  | How many mails of a month are kept for operator alerts: at least 31 times what a day needs. |
 | `JUSTUP_ALERT_EMAIL` | alert.env | Yes |  | The address that gets the operator mail. |
 | `JUSTUP_ALERT_RESEND_API_KEY` | alert.env | Yes | Secret | The Resend sending key of the operator mail. |

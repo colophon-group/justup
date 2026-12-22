@@ -1,9 +1,12 @@
 // Reads the public health answer of the site and names what an operator has to act on. The API judges the age of the
 // listings; no limit is repeated here.
 
-// An API that is up but not ready answers 503 with the same body.
+const read = (url, request) => request(url, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
+
+// An API that is up but not ready answers 503 with the same body. The Worker answers only at its own address, and the API
+// names the one it was configured for.
 export async function readHealth(origin, request = fetch) {
-  const response = await request(`${origin}/api/v1/health`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
+  const response = await read(`${origin}/api/v1/health`, request);
   if (![200, 503].includes(response.status) || !/^application\/json\b/u.test(response.headers.get('Content-Type') ?? '')) throw new Error(`The health request was answered with ${response.status}`);
   const { ready, coverage, ingest, deletionJournal, maintenance, spend, storage } = await response.json() ?? {};
   // Without an accepted sweep there is no time; beside one, a missing or broken time must not pass as healthy.
@@ -12,23 +15,27 @@ export async function readHealth(origin, request = fetch) {
   const changedAt = coverage?.verifiedAt == null ? null : Date.parse(coverage.verifiedAt);
   if ([ready, coverage?.stale, deletionJournal?.ok, maintenance?.ok, spend?.ok, storage?.ok].some(value => typeof value !== 'boolean') || !ingest || Number.isNaN(changedAt) || Number.isNaN(acceptedAt)) throw Object.assign(new Error('The health answer is not from the Justup API'), { code: 'not_from_api' });
   const setAsideUntil = Date.parse(deletionJournal.setAsideUntil ?? '');
-  return { ready, paused: coverage.stale, outdated: coverage.current === false, lastRun: ingest.lastRun,
-    acceptedAt, changedAt, journalOk: deletionJournal.ok, journalSetAsideUntil: Number.isNaN(setAsideUntil) ? null : setAsideUntil, journalUnreadable: Number(deletionJournal.unreadableLines) || 0,
-    maintenanceOk: maintenance.ok, spendOk: spend.ok, storageOk: storage.ok };
+  const version = await read(`${origin}/api/v1/version`, request);
+  if (!version.ok) throw new Error(`The version request was answered with ${version.status}`);
+  return { site: origin, host: (await version.json()).origin, ready, paused: coverage.stale, outdated: coverage.current === false, lastRun: ingest.lastRun,
+    // When the listings last changed at the source, and when the last sweep was accepted.
+    changedAt, acceptedAt, journalOk: deletionJournal.ok, journalSetAsideUntil: Number.isNaN(setAsideUntil) ? null : setAsideUntil, journalUnreadable: Number(deletionJournal.unreadableLines) || 0, maintenanceOk: maintenance.ok, spendOk: spend.ok, storageOk: storage.ok };
 }
 
 // Whether people can request sign-in codes now, and when they can again if the API knows.
 export async function readSignInCodes(origin, request = fetch) {
-  const response = await request(`${origin}/api/v1/session`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
+  const response = await read(`${origin}/api/v1/session`, request);
   const authentication = response.ok ? (await response.json()).authentication : undefined;
   if (typeof authentication?.codesEnabled !== 'boolean') throw new Error('The session answer does not say whether codes can be sent');
   const resumesAt = Date.parse(authentication.codesResumeAt ?? '');
   return { enabled: authentication.codesEnabled, resumesAt: Number.isNaN(resumesAt) ? null : resumesAt };
 }
 
-export function describeHealth({ ready, paused, outdated, lastRun, changedAt, acceptedAt, journalOk, maintenanceOk, spendOk, storageOk }, now = Date.now()) {
+export function describeHealth({ site, host, ready, paused, outdated, lastRun, changedAt, acceptedAt, journalOk, maintenanceOk, spendOk, storageOk }, now = Date.now()) {
   const minutes = time => time === null ? null : Math.floor((now - time) / 60_000), problems = [];
   const lastSweepAgeMinutes = minutes(acceptedAt), listingsAgeMinutes = minutes(changedAt);
+  if (typeof host !== 'string') problems.push('The host does not name its address, so it was not compared with the site.');
+  else if (host !== site) problems.push(`The site is at ${site}, but the host has the address ${host} (JUSTUP_ORIGIN): every change a reader makes is refused.`);
   if (!ready) problems.push('The API or the runner is not ready.');
   if (lastRun?.status === 'failed') problems.push(`The last ingest run failed: ${lastRun.error}`);
   if (acceptedAt === null) problems.push('No sweep was accepted yet.');

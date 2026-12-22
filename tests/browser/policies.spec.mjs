@@ -19,7 +19,7 @@ for (const locale of locales) {
       await expect(page.locator('body')).toHaveAttribute('data-policy-version', '2026-12-22.1');
       await expect(page.locator('body')).toHaveAttribute('data-policy-reviewed', 'true');
       await expect(page.locator('meta[name="justup-policy-reviewed"]')).toHaveAttribute('content', 'true');
-      await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', 'index,follow');
+      await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
       await expect(page.locator('main')).toContainText('Viktor Shcherbakov');
       await expect(page.locator('main')).toContainText("Route d'Oron 5, 1010 Lausanne, Switzerland");
       await expect(page.getByRole('link', { name: 'business@colophon-group.org', exact: true }).first()).toHaveAttribute('href', 'mailto:business@colophon-group.org');
