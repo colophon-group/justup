@@ -1,4 +1,5 @@
 import { useFollows } from "../features/companies/useFollows.ts";
+import { useRequestedCompanies } from "../features/companies/useRequestedCompanies.ts";
 import { policyDocument } from "../i18n/policies.ts";
 import { useAccountLocale } from "../i18n/useAccountLocale.ts";
 import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
@@ -10,7 +11,7 @@ import { DEFAULT_SIGN_IN_REASON } from "../features/account/SignInDialog.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
-import type { CatalogueView } from "../features/companies/presentation.ts";
+import { canPrioritize, catalogueStatus, type CatalogueView } from "../features/companies/presentation.ts";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
 import { UnsentLead } from "../features/companies/unsentLead.ts";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
@@ -23,6 +24,7 @@ import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
+import { useSignedIn, type SignInAction } from './useSignedIn.ts';
 import { focusWhenLost, shown, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
 import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, retiredVisitor, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
@@ -109,7 +111,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     signInOpener = useRef<HTMLElement | null>(null),
     justSignedIn = useRef(false);
   const focusMain = useCallback(() => mainRef.current?.focus({ preventScroll: true }), []);
-  const openSignIn = useCallback((reason = DEFAULT_SIGN_IN_REASON) => {
+  // What the reader pressed that asked for the open sign-in. Kept in this page's memory only.
+  const askedAction = useRef<SignInAction | null>(null);
+  const openSignIn = useCallback((reason = DEFAULT_SIGN_IN_REASON, action?: SignInAction) => {
+    askedAction.current = action ?? null;
     const opener = document.activeElement;
     signInOpener.current = opener instanceof HTMLElement && opener !== document.body ? opener : null;
     setSignInReason(reason);
@@ -247,7 +252,6 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
   }, [client, mayHaveRetiredVisitor, openSignIn, unsentLead]);
-  const recoverAuthentication = useCallback(async (email: string) => { await refreshSession(false, email); }, [refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   // The next session read compares against these. Nothing on screen depends on them, so the page is not rendered again.
   guestTokenRenewed.current = renewed => { if (sessionRef.current) sessionRef.current = { ...sessionRef.current, ...renewed }; };
@@ -366,6 +370,22 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   }, [route, focusMain]);
   const interfaceLanguage = useAccountLocale(client, session);
   const follows = useFollows(client, session);
+  const place = route.page === 'company' ? `company/${route.id}` : route.page;
+  const reportCompany = route.page === 'company' && companyDocument?.id === route.id ? companyDocument.state.company : undefined;
+  // The catalogue and the report of a company being set up show priority requests.
+  const requestsView = route.page === 'companies' || reportCompany && canPrioritize(catalogueStatus(reportCompany, locale, null)) ? place : null;
+  // The server follows a company when it accepts a priority request for it.
+  const requests = useRequestedCompanies(client, session, requestsView, follows.retry);
+  const proveAddress = useSignedIn({ client, session, asked: askedAction, place, follows, requests });
+  const signedIn = useCallback(async (email: string) => {
+    proveAddress(email);
+    setDialog(null);
+    await refreshSession();
+  }, [proveAddress, refreshSession]);
+  const recoverAuthentication = useCallback(async (email: string) => {
+    proveAddress(email);
+    await refreshSession(false, email);
+  }, [proveAddress, refreshSession]);
   const previousLocale = useRef({ locale, explicitRequestLocale });
   useEffect(() => {
     if (previousLocale.current.locale === locale && previousLocale.current.explicitRequestLocale === explicitRequestLocale) return;
@@ -464,6 +484,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
           {interactive || route.page === "companies" ? <CompaniesPage
             key={`companies-${epoch}`}
             follows={follows}
+            requests={requests}
             client={client}
             session={session}
             onSignIn={openSignIn}
@@ -479,6 +500,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             <CompanyPage
               key={`${epoch}:${route.id}`}
               follows={follows}
+              requests={requests}
               signedIn={!!session?.user}
               onSignIn={openSignIn}
               fullAccess={session?.access.fullAccess === true}
@@ -538,6 +560,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         onDialogChange={setDialog}
         onSignIn={openSignIn}
         onSessionRefresh={refreshSession}
+        onSignedIn={signedIn}
         onAuthenticationRecovery={recoverAuthentication}
         onSignedOut={signedOut}
         motionChoice={motionChoice}

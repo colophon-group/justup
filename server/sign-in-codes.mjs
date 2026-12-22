@@ -158,7 +158,7 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
     if (!row || row.account_id !== accountId) return null;
     return { purpose: row.purpose, email: `${row.email[0]}…${row.email.slice(row.email.indexOf('@'))}`, expiresAt: new Date(row.expires_at).toISOString() };
   }
-  return { signInCodes: true, available, resumesAt: () => configured() ? paused('sign_in')?.at ?? null : null, request, confirm, pending,
+  return { name: 'sign_in_codes', signInCodes: true, available, resumesAt: () => configured() ? paused('sign_in')?.at ?? null : null, request, confirm, pending,
     cleanup() {
       db.prepare('DELETE FROM justup_sign_in_challenges WHERE expires_at<=?').run(now());
       db.prepare('DELETE FROM justup_sign_in_network_usage WHERE day<>?').run(periods(now()).day);
