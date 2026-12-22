@@ -10,6 +10,9 @@ compiled Worker renders the shared React public views, serves compiled Vite asse
 the configured HTTPS backend. It reads only the private ingress binding for API authentication; it has no
 provider credentials, application data, model calls or entitlement logic.
 
+It serves the public origin only. A `GET` or `HEAD` for the same host over `http://` gets a 308 to the same address
+over HTTPS; every other host, port or method outside that origin gets 403.
+
 - `worker.test.mjs` covers routing, privacy headers and streaming.
 - `artifact.test.mjs` covers builds from exact committed source, secret/symlink rejection, retained
   compiled-byte packaging and drift detection.
