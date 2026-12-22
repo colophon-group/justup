@@ -54,6 +54,7 @@ text in `observed.aiConditionText`.
 ### The AI filter
 
 `matching` sends the postings of each condition to the JEV client in the batches the queue plans, in three rounds.
+The largest batch has as many postings as a live request may hold (`JEV_MAX_CANDIDATES`).
 A posting counts as accepted only when the client accepts it, thresholds included. Each round has to meet every mark on
 its own (`PASS_MARK` in `server/jev-qualification.mjs`):
 
@@ -79,8 +80,8 @@ The ceiling is 0.30 USD, by default and at most.
 
 Each run spends through its own in-memory spend ledger whose every limit equals the ceiling (default 1 USD,
 at most 5 USD), so the adapter refuses the first request that would cross it and the run ends as
-`interrupted`. A live run needs `--save-to`, an absolute directory outside the
-repository. It writes a file there before its first request and replaces it with the output at the end, passed or
+`interrupted`. A live run needs `--save-to`, an absolute directory outside
+this checkout, checked with links followed. It writes a file there before its first request and replaces it with the output at the end, passed or
 failed, so every run leaves a trace. The output is JSON, also on stdout: the verdict, each case's outcome, repeat consistency, p50 and p95
 latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. `modelCalls`
 counts calls to the model client: one per search interpretation attempt, one per Wire editorial, and one per
