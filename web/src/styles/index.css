@@ -163,6 +163,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 @media (prefers-reduced-motion: reduce) { .list-row .row-arrow { transform: none !important; } }
 .reduce-motion .list-row .row-arrow { transform: none !important; }
 .job { border-top: 1px solid var(--rule); padding-block: 24px; min-height: 117px; align-items: center; }
+.job.on-company-page { grid-template-columns: 75px minmax(0, 1fr) 32px; }
 .job-age { align-self: start; font-size: 12px; line-height: 1.6; padding-top: 2px; font-variant-numeric: tabular-nums; }
 .job-title { overflow-wrap: anywhere; font-size: var(--text-row); line-height: 1.22; font-weight: 700; letter-spacing: -.55px; margin: 0 0 8px; }
 .job-title a { font: inherit; }
@@ -418,7 +419,8 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .report-source-scope { margin: 26px 0 0; font-size: 10px; line-height: 1.6; opacity: .7; }
 #company-page #positions { margin-top: 35px; padding-top: 27px; border-top: 1px solid var(--ink); }
 #positions > h2 { margin: -.025em 0 calc(18px - .025em); font: 900 35px/var(--display-caps-leading) var(--display); letter-spacing: -.3px; }
-#positions li, #positions p { font-size: 12px; line-height: 1.7; }
+#positions p { font-size: 12px; line-height: 1.7; }
+.position-rows { margin-bottom: 18px; border-bottom: 1px solid var(--rule); }
 .report-record { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 34px; margin-top: 24px; padding: 27px 0 40px; border-top: 3px solid var(--ink); }
 .report-record .eyebrow { font-size: 9px; }
 .report-record h2 { margin: calc(11px - .025em) 0 calc(12px - .025em); font: 900 32px/var(--display-caps-leading) var(--display); }
@@ -623,6 +625,7 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
   .landing-overview-lead h2 { font-size: 36px; }
   .landing-overview-lead h2 br { display: none; }
   .column-labels, .job { grid-template-columns: 56px minmax(0, 1fr) 165px 32px; }
+  .job.on-company-page { grid-template-columns: 56px minmax(0, 1fr) 32px; }
   .access-ghost { grid-template-columns: 56px minmax(0, 1fr) 165px 32px; }
   .access-gate > .access-prompt { width: min(650px, 100%); gap: 20px; padding: 22px; }
   .access-gate .access-copy h2 { font-size: 29px; }
@@ -680,6 +683,7 @@ input[type=checkbox]:checked::after { content: ''; width: 4px; height: 8px; bord
   .feed-order { font-size: 9px; }
   .column-labels { display: none; }
   .job { grid-template-columns: 32px minmax(0, 1fr) 32px; grid-template-areas: 'age story open' '. employer open'; gap: 10px 12px; padding-block: 22px; align-items: start; }
+  .job.on-company-page { grid-template-columns: 32px minmax(0, 1fr) 32px; grid-template-areas: 'age story open'; }
   .job-age { grid-area: age; font-size: 10px; padding-top: 3px; }
   .job-story { grid-area: story; }
   .job-employer { grid-area: employer; }

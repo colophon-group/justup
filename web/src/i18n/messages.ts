@@ -544,6 +544,12 @@ export const messages = {
     "Riprova tra {seconds} secondi.",
     "Inténtalo de nuevo dentro de {seconds} segundos."
   ],
+  "Try again after {hours} hours.": [
+    "Versuche es nach {hours} Stunden erneut.",
+    "Réessayez dans {hours} heures.",
+    "Riprova tra {hours} ore.",
+    "Inténtalo de nuevo dentro de {hours} horas."
+  ],
   "Reference: {reference}.": [
     "Referenz: {reference}.",
     "Référence : {reference}.",
@@ -2115,8 +2121,12 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
   if (reference) return `${translateNotice(locale, reference[1] ?? '')} ${translate(locale, 'Reference: {reference}.', { reference: reference[2] ?? '' })}`;
   const wait = text.match(/^Too many tries\. Try again in (\d+) min\.$/u);
   if (wait) return translate(locale, 'Too many tries. Try again in {minutes} min.', { minutes: Number(wait[1]).toLocaleString(locale) });
-  const retry = text.match(/^(.*) Try again after (\d+) seconds\.$/u);
-  if (retry) return `${translateNotice(locale, retry[1] ?? '')} ${translate(locale, 'Try again after {seconds} seconds.', { seconds: Number(retry[2]).toLocaleString(locale) })}`;
+  const retry = text.match(/^(.*) Try again after (\d+) (seconds|hours)\.$/u);
+  if (retry) {
+    const count = Number(retry[2]).toLocaleString(locale);
+    const wait = retry[3] === 'hours' ? translate(locale, 'Try again after {hours} hours.', { hours: count }) : translate(locale, 'Try again after {seconds} seconds.', { seconds: count });
+    return `${translateNotice(locale, retry[1] ?? '')} ${wait}`;
+  }
   return text;
 }
 

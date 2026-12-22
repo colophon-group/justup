@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ApiClient, ApiError } from "./client.ts";
+import { ApiClient, ApiError, errorText } from "./client.ts";
 import { decodeSession, decodeTask, decodeJob } from "./decode.ts";
 import { pollTask } from "./tasks.ts";
 const session = () =>
@@ -306,4 +306,12 @@ test('company identity reads reject mismatched successful responses before publi
     assert.equal((await client.getCompany('expected')).name, 'Reported company');
     await assert.rejects(client.getCompany('different'), { message: 'The company directory could not be verified. Please try again shortly.' });
   }
+});
+
+test("an error states a wait of up to an hour in seconds and a longer one in hours, rounded up", () => {
+  const wait = (retryAfter?: number) => errorText(new ApiError(429, "search_limit", "Limit reached.", undefined, retryAfter));
+  assert.equal(wait(), "Limit reached.");
+  assert.equal(wait(3600), "Limit reached. Try again after 3600 seconds.");
+  assert.equal(wait(3601), "Limit reached. Try again after 2 hours.");
+  assert.equal(wait(86_400), "Limit reached. Try again after 24 hours.");
 });
