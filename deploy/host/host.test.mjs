@@ -147,6 +147,7 @@ test('the API answers but opens no connection, and the tunnel reaches nothing on
   t.after(() => other.close());
   await once(other, 'listening');
   const env = { JUSTUP_DB_PATH: join(directory, 'preview.sqlite'), JUSTUP_ORIGIN: 'http://127.0.0.1:8787', JUSTUP_ALLOW_LOCAL_HTTP: 'true', JUSTUP_TRUSTED_INGRESS_SECRET: secret, JUSTUP_HOST: host, JUSTUP_PORT: '18787' };
+  execFileSync(process.execPath, [main, '--create-database'], { env: { JUSTUP_DB_PATH: env.JUSTUP_DB_PATH }, stdio: 'ignore' });
   await start(`${id}-api.service`, 'justup-preview-api.service', [...Object.entries(env).map(([key, value]) => `Environment=${key}=${value}`), `ExecStart=${process.execPath} ${main}`]);
   let answer;
   for (let tries = 0; !answer && tries < 60; tries++) {

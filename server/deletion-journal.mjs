@@ -215,7 +215,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
       transaction(db, () => {
         const state = current(), at = currentTime(), cutoff = now() - DELETION_RETENTION_MS;
         writeNote(db, { journal: state.journal, at, last: newest(state.entries) });
-        if (state.entries.some(entry => entry.at <= cutoff)) write(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
+        if (state.entries.some(entry => entry.at <= cutoff)) replace(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
           entries: state.entries.filter(entry => entry.at > cutoff && !entry.kept) });
         end = null;
       });
