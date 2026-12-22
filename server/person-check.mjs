@@ -40,9 +40,7 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
     if (!check) { tell('not_configured'); throw problem('person_check_unavailable', 503); }
     if (typeof token !== 'string' || !TOKEN.test(token)) throw problem('person_check_required', 403);
     const hash = digest(token), result = standIn ? standIn.answer(token, hostname) : check.result;
-    // A fault without a token means that the Worker could not read which one was sent.
-    const unread = result?.token === undefined && typeof result?.fault === 'string';
-    if (!unread && result?.token !== hash) throw problem('person_check_required', 403);
+    if (result?.token !== hash) throw problem('person_check_required', 403);
     if (typeof result.fault === 'string') { tell(result.fault); throw problem('person_check_unavailable', 503); }
     if (result.success !== true) { fault = null; throw problem('person_check_required', 403); }
     if (result.hostname !== hostname) { tell('other_host'); throw problem('person_check_required', 403); }

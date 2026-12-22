@@ -319,14 +319,28 @@ test('a refusal, a wrong key and no answer reach the API as different things', a
 
 test('Cloudflare is asked only about a well-formed token of a code request', async () => {
   const header = { siteKey: 'synthetic-site-key-value' };
-  for (const options of [{ body: { email: 'reader@example.test' } }, ...[7, '', 'to ken', 't\n', 't\u00f6k', 'x'.repeat(2049)].map(token => ({ body: { personCheck: token } })), { body: [] }, { body: null }, { path: '/api/v1/auth/session' }, { headers: { 'Content-Length': '16385' } }])
+  for (const options of [{ body: { email: 'reader@example.test' } }, ...[7, '', 'to ken', 't\n', 't\u00f6k', 'x'.repeat(2049)].map(token => ({ body: { personCheck: token } })), { body: [] }, { body: null }, { path: '/api/v1/auth/session' }])
     assert.deepEqual(await personCheck(options), { header, asked: [] }, JSON.stringify(options).slice(0, 80));
 });
 
-test('a code request without its length is passed on unread, and the API is told why', async () => {
-  const headers = { 'Content-Length': null };
-  assert.deepEqual(await personCheck({ headers }), { header: { siteKey: 'synthetic-site-key-value', result: { success: false, fault: 'no_length' } }, asked: [] });
-  assert.deepEqual(await personCheck({ headers, path: '/api/v1/auth/session' }), { header: { siteKey: 'synthetic-site-key-value' }, asked: [] });
+test('the Worker counts the bytes of a code request itself: a missing or wrong length changes nothing, and too many are refused', async () => {
+  for (const length of [null, '1', '99999999', 'many']) {
+    const { header, asked } = await personCheck({ headers: { 'Content-Length': length } });
+    assert.equal(header.result.success, true, String(length)); assert.equal(asked.length, 1);
+  }
+  const send = async (size, headers = {}) => {
+    let called = 0, cancelled = false, left = size;
+    const body = new ReadableStream({ pull(controller) { const part = Math.min(left, 4096); left -= part; if (part) controller.enqueue(new Uint8Array(part).fill(32)); else controller.close(); }, cancel() { cancelled = true; } }, { highWaterMark: 0 });
+    const result = await createHandler(async (url, options) => { called++; assert.equal(options.headers.get('Content-Length'), String(size)); assert.equal(options.body.byteLength, size); return Response.json({}); })(
+      request('/api/v1/auth/code', { method: 'POST', duplex: 'half', body, headers: { Origin: publicOrigin, 'Content-Type': 'application/json', ...headers } }), { ...environment(), ...turnstile });
+    return { status: result.status, code: (await result.json()).error?.code, called, cancelled, left };
+  };
+  assert.deepEqual(await send(16_384), { status: 200, code: undefined, called: 1, cancelled: false, left: 0 });
+  // Reading stops at the limit, also when the sender claims less.
+  for (const headers of [{}, { 'Content-Length': '10' }, { 'Content-Length': '1000000' }]) {
+    const { left, ...refusal } = await send(1_000_000, headers);
+    assert.deepEqual(refusal, { status: 400, code: 'invalid_json', called: 0, cancelled: true }); assert.ok(left > 900_000);
+  }
 });
 
 test('a browser cannot send the answer itself, and a site without both keys tells the API nothing', async () => {
