@@ -20,6 +20,8 @@ interface Mutation {
   submittedText?: string;
 }
 interface Operation { controller: AbortController; token: symbol }
+// A submission that failed: the text that was sent and what to say about it.
+interface Failure { submitted: string; text: string; suggestsAccount: boolean }
 const INTERRUPTED = "Your earlier check was interrupted. Submit this text when you want to try again.";
 // The record of the check is deleted, or another change of its search ended it.
 const checkGone = (error: unknown): boolean => error instanceof ApiError && (error.status === 404 || error.code === "task_superseded");
@@ -49,6 +51,8 @@ export function useWorkspace(
   const operation = useRef<Operation | null>(null);
   // Submissions without an answer, by the tab they were sent from.
   const sending = useRef(new Map<string, Operation>());
+  // Submissions that failed, by tab. A tab says so when it is opened again with the same text.
+  const failures = useRef(new Map<string, Failure>());
   const resumedTasks = useRef(new Set<string>());
   const mutations = useRef(new Map<string, Mutation>()),
     confirmationKeys = useRef(new Map<string, string>());
@@ -65,8 +69,15 @@ export function useWorkspace(
   const enterTab = useCallback(() => {
     const taskId = selectedSearch(current.current)?.draft?.taskId;
     if (taskId) resumedTasks.current.delete(taskId);
-    const active = sending.current.get(draftKey(current.current.selectedId));
-    if (!active || active.controller.signal.aborted) return;
+    const tab = draftKey(current.current.selectedId), active = sending.current.get(tab);
+    if (!active || active.controller.signal.aborted) {
+      const failure = failures.current.get(tab);
+      if (!failure || current.current.status) return;
+      if (queryText(current.current) !== failure.submitted) { failures.current.delete(tab); return; }
+      if (failure.suggestsAccount) setAccountSuggested(true);
+      apply({ type: "status", text: failure.text, busy: false });
+      return;
+    }
     operation.current = active;
     apply({ type: "status", text: "Checking every requirement…", busy: true });
   }, [apply]);
@@ -96,6 +107,7 @@ export function useWorkspace(
     mutations.current.clear();
     confirmationKeys.current.clear();
     resumedTasks.current.clear();
+    failures.current.clear();
     setAccountSuggested(false);
     return () => { cancel(); stopSending(); };
   }, [userId, scope, cancel, stopSending]);
@@ -116,6 +128,7 @@ export function useWorkspace(
   const discardNew = () => {
     const shown = current.current.selectedId === null;
     if (shown) cancel();
+    failures.current.delete(draftKey(null));
     setNewOptions({ followedOnly: false, postingLanguages: [] });
     apply({ type: "discardNew" });
     if (shown) enterTab();
@@ -138,7 +151,7 @@ export function useWorkspace(
     if (error instanceof ApiError && error.code === "task_pending") return "This check is taking longer than usual. Press Search to see whether it has finished.";
     const gone = checkGone(error);
     if (gone || error instanceof TaskFailure) apply({ type: "taskFailed", id: search.id });
-    if (!gone) return errorText(error);
+    if (!gone) return error instanceof ApiError && error.code === "task_interrupted" ? INTERRUPTED : errorText(error);
     await persistence.reload();
     if (active !== operation.current) return "";
     const stored = selectedSearch(current.current);
@@ -187,7 +200,8 @@ export function useWorkspace(
       token: Symbol("submission"),
     };
     const tab = draftKey(snapshot.selectedId), gone = () => active.controller.signal.aborted;
-    operation.current = active; sending.current.set(tab, active);
+    operation.current = active; sending.current.set(tab, active); failures.current.delete(tab);
+    let sent = false;
     const fingerprint = JSON.stringify([
       search?.id ?? null,
       search?.revision ?? null,
@@ -207,7 +221,7 @@ export function useWorkspace(
       if (search || !mutation.attempted) await persistence.flush(active.controller.signal);
       if (gone()) return;
       mutation.submittedText ??= submittedText;
-      mutation.attempted = true;
+      mutation.attempted = true; sent = true;
       mutation.submission ??= search
         ? await client.editSearch(
             search.id,
@@ -263,15 +277,23 @@ export function useWorkspace(
       if (!search && mutation.attempted && !mutation.submission && error instanceof ApiError && (error.status === 0 || error.status >= 500 || error.code === "invalid_response")) {
         await persistence.refreshAfterCreate(undefined, mutation.submittedText);
       }
-      if (active !== operation.current) return;
-      const text = mutation.submission?.task ? await checkFailed(active, mutation.submission.search, error) : errorText(error);
-      if (active !== operation.current) return;
-      if (scope === "visitor" && error instanceof ApiError && error.code === "task_limit") setAccountSuggested(true);
-      apply({
-        type: "status",
-        text: `${text}${search && text ? " The last accepted revision and its results are unchanged." : ""}`,
-        busy: false,
-      });
+      if (gone()) return;
+      const suggestsAccount = scope === "visitor" && error instanceof ApiError && error.code === "task_limit";
+      const explain = (text: string) => `${text}${search && text ? " The last accepted revision and its results are unchanged." : ""}`;
+      let text: string;
+      if (mutation.submission?.task) {
+        // Opening the tab again reads the recorded check.
+        if (active !== operation.current) return;
+        text = await checkFailed(active, mutation.submission.search, error);
+        if (active !== operation.current) return;
+      } else {
+        text = errorText(error);
+        // What kept a text from being sent may be over when its tab is opened again.
+        failures.current.set(tab, { submitted: submittedText, text: explain(sent ? text : INTERRUPTED), suggestsAccount });
+        if (active !== operation.current) return;
+      }
+      if (suggestsAccount) setAccountSuggested(true);
+      apply({ type: "status", text: explain(text), busy: false });
     } finally {
       if (sending.current.get(tab) === active) sending.current.delete(tab);
       if (active === operation.current) {
@@ -401,7 +423,7 @@ export function useWorkspace(
   const remove = async (id: string) => {
     await persistence.deleteOwnedSearch(id, () => {
       const shown = current.current.selectedId === id;
-      sending.current.get(id)?.controller.abort();
+      sending.current.get(id)?.controller.abort(); failures.current.delete(id);
       if (shown) cancel();
       apply({ type: "deleted", id });
       if (shown) enterTab();

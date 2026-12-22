@@ -146,6 +146,18 @@ export function CompaniesPage({ client, active, connected = true, session = null
   // Without the request list, only a search can tell that the reader has requests the search did not match.
   const hasRequests = !owner ? false : (requests.loaded ? requests.items.size > 0 : !!search.query);
   const empty = whole && !rows.length ? catalogueEmptyState(view, search.query, view === 'followed' ? !!follows?.available && follows.items.size > 0 : hasRequests) : null;
+  // Says once how a search or filter ended, not again for each further page or follow.
+  const asked = `${view}:${search.query}:${search.revision}`;
+  const answered = useRef(asked);
+  const [outcome, setOutcome] = useState<{ asked: string; rows: number; whole: boolean; heading: MessageKey | null } | null>(null);
+  const settled = status === 'ready' && itemsKey === key && !(view === 'requested' && requests.refreshing);
+  useEffect(() => {
+    if (!settled || answered.current === asked) return;
+    answered.current = asked;
+    setOutcome({ asked, rows: rows.length, whole, heading: empty?.heading ?? null });
+  }, [settled, asked, rows.length, whole, empty?.heading]);
+  const outcomeText = outcome?.asked !== asked ? '' : outcome.heading ? t(outcome.heading)
+    : outcome.whole ? companyCountText(outcome.rows, locale) : t('More than {count} companies', { count: outcome.rows.toLocaleString(locale) });
   const requestHref = pageHref('request', locale);
   const next = new URLSearchParams(); if (search.query) next.set('q', search.query); if (nextCursor) next.set('cursor', nextCursor);
   return <section id="companies-page" className="page" hidden={!active}>
@@ -162,6 +174,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
       </button>)}</div>
       {count === null ? null : <span id="company-count" className="eyebrow">{companyCountText(count, locale)}</span>}
     </div>
+    <p id="company-outcome" className="sr-only" role="status">{outcomeText}</p>
     <FollowNotice follows={follows} />
     {requests.error ? <p role="status" className="follow-notice">{notice(requests.error)}</p> : null}
     <div id="company-list">{empty ? <div className="empty-state">
