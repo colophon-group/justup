@@ -57,7 +57,7 @@ the public site. It mails the operator through Resend, from the same address as 
   and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them. `BILLING_EVENTS`
   in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
   go out today goes out later, also when the log line is deleted by then.
-- For what the API says about itself: a deletion journal that cannot be written, a damaged one that was set aside and when
+- For what the API says about itself: a deletion journal that cannot be written, a damaged one that lies aside and when
   it is deleted, failing maintenance, and a model provider that is off until an operator clears it. The log names the part.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB.
 - At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The second
@@ -326,7 +326,9 @@ order it, and the site stays closed until step 7. Work as root on the host:
 1. [Stop Justup](#stop-justup).
 2. Put the set into `/srv/justup_preview/restore/set` and check it. Put the present database aside. Then place the set's
    database and start a journal for it. A damaged journal stays where it is: the new one takes over every deletion that can
-   still be read in it, and the API deletes the damaged file a day later:
+   still be read in it. The API deletes the damaged file a day later. When the command prints `unreadableLines` above 0, it
+   waits up to three days and a mail reminds you daily: look at those lines in
+   `/srv/justup_preview/journal/deletion-journal.jsonl.*.old`, then delete that file:
 
    ```sh
    cd /srv/justup_preview/current/app

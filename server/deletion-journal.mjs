@@ -7,8 +7,9 @@ import { problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
 export const DELETION_RETENTION_MS = 7 * 86_400_000;
-// A journal that was set aside still names deleted records. What can be read of it is in the new one.
-export const SET_ASIDE_MS = 86_400_000;
+// A journal that was set aside still names deleted records. What can be read of it is in the new one, so it goes after a
+// day. With lines that could not be read it waits for the operator, who deletes it, but not longer than three days.
+export const SET_ASIDE_MS = 86_400_000, UNREADABLE_ASIDE_MS = 3 * 86_400_000;
 // The database notes every minute that it saw the journal, so an entry written much
 // later than that note was not made against this copy of the database.
 const SEEN_WINDOW_MS = 3 * 60_000;
@@ -35,11 +36,11 @@ const stored = (db, { kind, id }) => hasTable(db, TABLES[kind]) && Boolean(db.pr
 // The first line is {journal,since}: the journal's identity and the time from
 // which it is complete. Then {at,kind,id} per deletion, and {kept} for a
 // deletion whose transaction rolled back.
-function readText(path) {
+function readText(path, { anyLinks = false } = {}) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.nlink !== 1) throw new Error('The deletion journal is not a regular file.');
+    if (!info.isFile() || !anyLinks && info.nlink !== 1) throw new Error('The deletion journal is not a regular file.');
     return readFileSync(fd, 'utf8');
   } finally { closeSync(fd); }
 }
@@ -61,22 +62,31 @@ function read(path) {
   } catch { throw new Error('The deletion journal is damaged.'); }
 }
 
-// The deletions in a damaged journal, from every line that can still be read.
+// The deletions in a damaged journal, and how many of its lines cannot be read. A second name of the file, which a restore
+// that was cut off leaves, does not matter here. A file that cannot be read at all is an error, not an empty journal.
 function salvage(path) {
   const entries = [];
-  let text = '';
-  try { text = readText(path); } catch { /* Nothing can be read. */ }
+  let text, unreadable = 0;
+  try { text = readText(path, { anyLinks: true }); }
+  catch (error) { throw new Error(`The present deletion journal cannot be read (${error.code ?? 'not a regular file'}), so nothing was changed. Repair that first.`, { cause: error }); }
   for (const part of text.split('\n')) {
-    let line; try { line = JSON.parse(part); } catch { continue; }
-    if (exact(line, 'kept')) keep(entries, line.kept); else if (isEntry(line)) entries.push({ ...line, kept: false });
+    if (!part) continue;
+    let line; try { line = JSON.parse(part); } catch { line = null; }
+    if (exact(line, 'kept')) keep(entries, line.kept);
+    else if (isEntry(line)) entries.push({ ...line, kept: false });
+    else if (!exact(line, 'journal,since')) unreadable++;
   }
-  return entries.filter(entry => !entry.kept);
+  return { entries: entries.filter(entry => !entry.kept), unreadable };
 }
 
-// Journals set aside, with the time in their name, and what a write that was cut off left. Call it while writes are held off.
+// Journals set aside, with the time and the number of unreadable lines in their name, and what a write that was cut off
+// left. Call it while writes are held off.
 function asideFiles(path) {
   const name = `${basename(path)}.`;
-  return readdirSync(dirname(path)).filter(file => file.startsWith(name) && /\.(?:old|tmp)$/u.test(file)).map(file => ({ path: join(dirname(path), file), at: Number(/\.(\d+)\.old$/u.exec(file)?.[1]) || null }));
+  return readdirSync(dirname(path)).filter(file => file.startsWith(name) && /\.(?:old|tmp)$/u.test(file)).map(file => {
+    const [, at, unreadable] = /\.(\d+)\.(\d+)\.old$/u.exec(file)?.map(Number) ?? [];
+    return { path: join(dirname(path), file), at, unreadable, keptMs: unreadable ? UNREADABLE_ASIDE_MS : SET_ASIDE_MS };
+  });
 }
 
 function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
@@ -121,7 +131,7 @@ function mismatch(note, { journal, since, entries }) {
 export function openDeletionJournal({ db, path, now = Date.now, report = () => {} }) {
   if (path === null) return { state: () => ({ ok: true }), record() {}, settle() {}, maintain() {} };
   // The latest recorded deletion, until its transaction is known to have committed.
-  let unsettled = null, working = true, clockReported = false, setAsideUntil = null;
+  let unsettled = null, working = true, clockReported = false, aside = [];
   // The file and its length after the last append, which spare the next one a full read.
   let end = null;
   const tell = event => { try { report(event); } catch { /* Reporting cannot stop a deletion. */ } };
@@ -162,7 +172,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
   function settle() {
     if (!unsettled) return;
     if (stored(db, unsettled)) {
-      const keep = () => append({ kept: unsettled.id });
+      const keep = () => { append({ kept: unsettled.id }); tell({ event: 'deletion_kept', kind: unsettled.kind }); };
       if (db.isTransaction) keep(); else transaction(db, keep);
     }
     unsettled = null;
@@ -194,12 +204,11 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
         if (state.entries.some(entry => entry.at <= cutoff)) replace(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
           entries: state.entries.filter(entry => entry.at > cutoff && !entry.kept) });
         end = null;
-        const aside = asideFiles(path).filter(file => {
-          const stays = file.at !== null && Math.abs(now() - file.at) < SET_ASIDE_MS;
+        aside = asideFiles(path).filter(file => {
+          const stays = file.at !== undefined && Math.abs(now() - file.at) < file.keptMs;
           if (!stays) rmSync(file.path, { force: true, recursive: true });
           return stays;
         });
-        setAsideUntil = aside.length ? Math.max(...aside.map(file => file.at)) + SET_ASIDE_MS : null;
       });
       setWorking(true);
     } catch (error) { setWorking(false, error); }
@@ -219,28 +228,31 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     // after the database last saw the journal. Anything else is an older copy.
     if (kept.some(entry => entry !== last || !note || entry.at > note.seen_at + SEEN_WINDOW_MS)) throw new Error('The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.');
     if (!note) writeNote(db, { journal: state.journal, at: now(), last: null });
-    if (kept.length) { append({ kept: last.id }); last.kept = true; }
+    if (kept.length) { append({ kept: last.id }); last.kept = true; tell({ event: 'deletion_kept', kind: last.kind }); }
     writeNote(db, { journal: state.journal, at: currentTime(), last: newest(state.entries) });
   });
-  // Until when a damaged journal, which the operator has to know about, lies beside this one.
-  const state = () => ({ ok: working, ...setAsideUntil !== null && { setAsideUntil: new Date(setAsideUntil).toISOString() } });
+  // Until when a damaged journal, which the operator has to know about, lies beside this one, and how much of it is unreadable.
+  const state = () => ({ ok: working, ...aside.length && { setAsideUntil: new Date(Math.max(...aside.map(file => file.at + file.keptMs))).toISOString(),
+    unreadableLines: aside.reduce((sum, file) => sum + file.unreadable, 0) } });
   return { state, record, settle, maintain };
 }
 
-// Starts a journal for a live database whose own is lost or damaged, and returns how many deletions
-// it took over. The old file stays aside for a day. No earlier backup is covered by the new one.
+// Starts a journal for a live database whose own is lost or damaged. Returns how many deletions it took over, and how
+// many lines of the old file it could not read. The old file stays aside for a while. No earlier backup is covered by the new one.
 export function startNewDeletionJournal({ db, path, now = Date.now }) {
   return transaction(db, () => {
     createNote(db);
     const note = readNote(db);
-    let entries = [];
+    let entries = [], unreadable = 0;
     if (exists(path)) {
       let usable = false;
       try { usable = !note || mismatch(note, read(path)) === null; } catch { /* Damaged. */ }
       if (usable) throw new Error('The deletion journal is intact and stays in use.');
       // A record that was still stored when the database saw the journal later was not deleted after all.
-      entries = salvage(path).filter(entry => entry.at > now() - DELETION_RETENTION_MS && !(note && entry.at <= note.seen_at && stored(db, entry)));
-      renameSync(path, `${path}.${now()}.old`);
+      const old = salvage(path);
+      unreadable = old.unreadable;
+      entries = old.entries.filter(entry => entry.at > now() - DELETION_RETENTION_MS && !(note && entry.at <= note.seen_at && stored(db, entry)));
+      renameSync(path, `${path}.${now()}.${unreadable}.old`);
     }
     // Any other record that is still stored shows an older copy of the database. It keeps the time it last saw its journal, so
     // that the API refuses it until it was prepared.
@@ -248,7 +260,7 @@ export function startNewDeletionJournal({ db, path, now = Date.now }) {
     const journal = randomUUID(), at = older ? note?.seen_at ?? 0 : Math.max(now(), note?.seen_at ?? 0);
     replace(path, { journal, since: at, entries });
     writeNote(db, { journal, at, last: newest(entries) });
-    return entries.length;
+    return { deletionsKept: entries.length, unreadableLines: unreadable };
   });
 }
 

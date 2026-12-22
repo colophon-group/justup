@@ -233,10 +233,16 @@ test('what the API reports about itself is told by kind', async t => {
 test('a damaged journal that was set aside is told once, with the time it is deleted', async t => {
   const site = await host(t);
   site.health.journalSetAsideUntil = start + 24 * HOUR;
-  assert.match((await site.look())[0].text, /^damaged deletion journal was set aside\..* is deleted at 2026-01-02 00:00 UTC\./u);
+  assert.match((await site.look())[0].text, /^damaged deletion journal lies aside\..* is deleted at 2026-01-02 00:00 UTC\./u);
   assert.deepEqual(await site.look(), []);
   site.health.journalSetAsideUntil = null;
   assert.equal((await site.ends())[0].subject, 'Justup: a problem ended');
+  // What could not be read needs the operator, who is reminded every day.
+  Object.assign(site.health, { journalSetAsideUntil: site.now + 72 * HOUR, journalUnreadable: 2 });
+  assert.match((await site.look())[0].text, /but not 2 unreadable lines: look at them and delete the file/u);
+  assert.deepEqual(await site.look(), []);
+  site.health.changedAt = site.health.acceptedAt = site.now += 24 * HOUR;
+  assert.match((await site.look())[0].text, /damaged deletion journal still lies aside/u);
 });
 
 test('a deployment is told from the lines of the audit log, with one id in every try', async () => {

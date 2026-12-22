@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createConfiguredApplication, prepareRestoredDatabase } from './main.mjs';
-import { DELETION_RETENTION_MS, SET_ASIDE_MS, deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
+import { DELETION_RETENTION_MS, SET_ASIDE_MS, UNREADABLE_ASIDE_MS, deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createApiServices } from './composition.mjs';
 import { openStore } from './store.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
@@ -214,11 +214,11 @@ test('only an explicit command replaces a lost or damaged journal, and earlier b
   await assert.rejects(prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now: () => AT }), /does not cover this backup/);
 });
 
-test('a damaged journal hands its readable deletions to the new one with their dates, and is gone after a day', t => {
-  const files = storage(t); let clock = AT; const now = () => clock;
+test('a damaged journal hands its readable deletions to the new one with their dates, and is gone after three days', t => {
+  const files = storage(t); let clock = AT; const now = () => clock, events = [];
   const store = openStore(files.dbPath); t.after(() => store.close());
   store.db.exec("CREATE TABLE justup_searches(id TEXT PRIMARY KEY); INSERT INTO justup_searches VALUES('stays')");
-  const open = () => openDeletionJournal({ db: store.db, path: files.journalPath, now }), journal = open(), DAY = 86_400_000;
+  const open = () => openDeletionJournal({ db: store.db, path: files.journalPath, now, report: event => events.push(event) }), journal = open(), DAY = 86_400_000;
   store.transaction(() => journal.record('search', 'first')); clock += DAY;
   store.transaction(() => journal.record('search', 'stays')); journal.settle();
   store.transaction(() => journal.record('account', 'second')); journal.maintain();
@@ -226,17 +226,38 @@ test('a damaged journal hands its readable deletions to the new one with their d
   writeFileSync(files.journalPath, readFileSync(files.journalPath, 'utf8').replace(/^\{"journal.*$/mu, 'x').replace(/^\{"kept.*$/mu, '{"kept'));
   clock += DAY; journal.maintain();
   assert.deepEqual(journal.state(), { ok: false });
-  assert.equal(startNewDeletionJournal({ db: store.db, path: files.journalPath, now }), 2);
+  assert.deepEqual(events[0], { event: 'deletion_kept', kind: 'search' });
+  assert.deepEqual(startNewDeletionJournal({ db: store.db, path: files.journalPath, now }), { deletionsKept: 2, unreadableLines: 2 });
   assert.deepEqual(files.lines(), [{ at: AT, kind: 'search', id: 'first' }, { at: AT + DAY, kind: 'account', id: 'second' }]);
-  const aside = `${files.journalPath}.${clock}.old`, renewed = open();
+  const aside = `${files.journalPath}.${clock}.2.old`, renewed = open();
   writeFileSync(`${files.journalPath}.cut-off.tmp`, 'left by a write that was cut off');
-  clock += SET_ASIDE_MS - 1; renewed.maintain();
-  assert.deepEqual(renewed.state(), { ok: true, setAsideUntil: new Date(AT + 3 * DAY).toISOString() });
+  clock += UNREADABLE_ASIDE_MS - 1; renewed.maintain();
+  assert.deepEqual(renewed.state(), { ok: true, setAsideUntil: new Date(AT + 5 * DAY).toISOString(), unreadableLines: 2 });
   assert.deepEqual([existsSync(aside), existsSync(`${files.journalPath}.cut-off.tmp`)], [true, false]);
   clock += 1; renewed.maintain();
   assert.deepEqual([renewed.state(), existsSync(aside)], [{ ok: true }, false]);
   clock = AT + DELETION_RETENTION_MS; renewed.maintain();
   assert.deepEqual(files.lines().map(line => line.id), ['second'], 'Seven days count from the deletion');
+});
+
+test('a journal that may not be read is an error, and one with a second name is taken over whole', { skip: process.getuid?.() === 0 ? 'root reads every file' : false }, t => {
+  const files = storage(t); let clock = AT; const now = () => clock;
+  const store = openStore(files.dbPath); t.after(() => store.close());
+  const journal = openDeletionJournal({ db: store.db, path: files.journalPath, now }), renew = () => startNewDeletionJournal({ db: store.db, path: files.journalPath, now });
+  store.transaction(() => journal.record('search', 'first'));
+  const before = readFileSync(files.journalPath), names = () => fs.readdirSync(files.dir).sort(), all = names(), other = join(files.dir, 'other');
+  fs.chmodSync(files.journalPath, 0); assert.throws(renew, /cannot be read \(EACCES\), so nothing was changed/); fs.chmodSync(files.journalPath, 0o600);
+  assert.deepEqual([names(), readFileSync(files.journalPath)], [all, before]);
+  fs.renameSync(files.journalPath, other); fs.symlinkSync(other, files.journalPath);
+  assert.throws(renew, /cannot be read/); assert.ok(fs.lstatSync(files.journalPath).isSymbolicLink());
+  rmSync(files.journalPath); mkdirSync(files.journalPath); assert.throws(renew, /cannot be read/); fs.rmdirSync(files.journalPath);
+  // A restore that was cut off leaves the journal under two names.
+  fs.renameSync(other, files.journalPath); fs.linkSync(files.journalPath, other);
+  assert.deepEqual(renew(), { deletionsKept: 1, unreadableLines: 0 });
+  assert.deepEqual(files.lines().map(line => line.id), ['first']); assert.deepEqual(readFileSync(other), before);
+  const renewed = openDeletionJournal({ db: store.db, path: files.journalPath, now });
+  clock += SET_ASIDE_MS - 1; renewed.maintain(); assert.equal(renewed.state().unreadableLines, 0);
+  clock += 1; renewed.maintain(); assert.deepEqual(renewed.state(), { ok: true });
 });
 
 test('a backup put in place without its journal is prepared with what a damaged one still says', async t => {
@@ -247,7 +268,7 @@ test('a backup put in place without its journal is prepared with what a damaged 
   for (const suffix of ['', '-wal', '-shm']) rmSync(files.dbPath + suffix, { force: true });
   fs.copyFileSync(backup, files.dbPath);
   const store = openStore(files.dbPath);
-  try { assert.equal(startNewDeletionJournal({ db: store.db, path: files.journalPath, now }), 1); } finally { store.close(); }
+  try { assert.equal(startNewDeletionJournal({ db: store.db, path: files.journalPath, now }).deletionsKept, 1); } finally { store.close(); }
   await assert.rejects(start(t, files, { now }), /Prepare it with --prepare-restored-db/);
   fs.copyFileSync(files.dbPath, backup);
   assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now })).deletionsRepeated, 1);

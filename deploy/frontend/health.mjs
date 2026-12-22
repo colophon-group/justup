@@ -12,7 +12,7 @@ export async function readHealth(origin, request = fetch) {
   const setAsideUntil = Date.parse(deletionJournal.setAsideUntil ?? '');
   return { ready, paused: coverage.stale, outdated: coverage.current === false, lastRun: ingest.lastRun,
     // When the listings last changed at the source, and when the last sweep was accepted.
-    changedAt, acceptedAt, journalOk: deletionJournal.ok, journalSetAsideUntil: Number.isNaN(setAsideUntil) ? null : setAsideUntil, maintenanceOk: maintenance.ok, spendOk: spend.ok };
+    changedAt, acceptedAt, journalOk: deletionJournal.ok, journalSetAsideUntil: Number.isNaN(setAsideUntil) ? null : setAsideUntil, journalUnreadable: Number(deletionJournal.unreadableLines) || 0, maintenanceOk: maintenance.ok, spendOk: spend.ok };
 }
 
 // Whether people can request sign-in codes now, and when they can again if the API knows.

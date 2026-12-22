@@ -11,7 +11,7 @@ import { sendAlert, validAccount } from '../../server/alert-mail.mjs';
 import { readHealth, readSignInCodes } from '../frontend/health.mjs';
 
 const VOLUME = '/srv/justup_preview';
-const SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
+const ASIDE = 'damaged deletion journal', SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
 const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', API = 'justup-preview-api.service', RUNNER = 'justup-preview-runner.service', BILLING_LOG = 'the log of Stripe events';
 const BACKUP = 'justup-backup.service', BACKUP_TIMER = 'justup-backup.timer', ROOM = 'room for backups';
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
@@ -152,8 +152,7 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
 
   // Told by mail as soon as it exists, and as over when it is gone.
-  const ASIDE = 'damaged deletion journal';
-  if (!health) leave(ASIDE); else if (health.journalSetAsideUntil) found[ASIDE] = `was set aside. It names deleted records and is deleted at ${minutes(health.journalSetAsideUntil)}. The new one holds what could be read of it. The earlier backups cannot be restored with that: delete them and take a new one`;
+  if (!health) leave(ASIDE); else if (health.journalSetAsideUntil) found[ASIDE] = `lies aside. It names deleted records and is deleted at ${minutes(health.journalSetAsideUntil)}. The new one holds what could be read of it${health.journalUnreadable ? `, but not ${health.journalUnreadable} unreadable lines: look at them and delete the file as soon as you can` : ''}. The earlier backups cannot be restored with that: delete them and take a new one`;
 
   // Only a sweep accepted after the problem started or came back ends it: neither a run in progress nor a restarted host does.
   // The API judges the age of the listings, which also grows while the source stands still. A run in progress may be about to
@@ -196,7 +195,7 @@ function note(previous, seen, now, logLine) {
     if (ingest.told.length) ingest.reminder = `${INGEST} still has no accepted sweep, or the source stands still, after 12 hours.`;
   }
   if (problems[BACKUP] && seen.backup) problems[BACKUP].note = lastSet(seen.backup.lastSetExpiresAt);
-  for (const name of [BACKUP, BACKUP_TIMER]) {
+  for (const name of [BACKUP, BACKUP_TIMER, ASIDE]) {
     const problem = problems[name];
     if (problem?.told.length && problem.wellSince === undefined && now - problem.toldAt >= DAY_MS) problem.reminder = `${name} still ${problem.summary}.${problem.note ?? ''}`;
   }

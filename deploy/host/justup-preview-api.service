@@ -12,7 +12,8 @@ SupplementaryGroups=justup-preview-state
 Slice=justup-preview.slice
 WorkingDirectory=/srv/justup_preview/current/app
 Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
-# Outside state/, which the runner and the ingest can write: whoever takes over one of them must not remove a deletion.
+# Outside state/, which the runner and the ingest can write, so that neither can change or replace the file. The API still
+# trusts the database: an entry whose record is stored again right after it was deleted is cancelled, which it logs.
 Environment=JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl
 Environment=JUSTUP_SHARED_STATE=true
 Environment=JUSTUP_SERVICES_ENABLED=true

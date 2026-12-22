@@ -166,9 +166,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     process.umask(sharedState ? 0o007 : 0o077);
     if (!livePath || !lstatSync(livePath).isFile()) throw new Error('Set explicit JUSTUP_DB_PATH to the live application database file.');
     const journalPath = deletionJournalPath(livePath, { path, sharedState }), store = openStore(livePath, { sharedState });
-    let deletionsKept;
-    try { deletionsKept = startNewDeletionJournal({ db: store.db, path: journalPath }); } finally { store.close(); }
-    console.log(JSON.stringify({ deletionJournal: 'new', deletionsKept, earlierBackupsCovered: false }));
+    let result;
+    try { result = startNewDeletionJournal({ db: store.db, path: journalPath }); } finally { store.close(); }
+    console.log(JSON.stringify({ deletionJournal: 'new', ...result, earlierBackupsCovered: false }));
   } else if (args.length === 0) {
     const config = configFromEnv();
     process.umask(config.sharedState ? 0o007 : 0o077);
