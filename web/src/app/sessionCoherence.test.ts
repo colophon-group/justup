@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeSession } from '../api/decode.ts';
 import { sessionOwner } from '../api/sessionOwner.ts';
-import { confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, sessionDeadlineRemaining } from './sessionCoherence.ts';
+import { confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, sessionBarrier, sessionDeadlineRemaining } from './sessionCoherence.ts';
 
 const AT = Date.parse('2026-11-01T12:00:00Z');
 const iso = (offset: number) => new Date(AT + offset).toISOString();
@@ -65,4 +65,15 @@ test('only an owned visitor renewal keeps editing available, never an external i
   assert.equal(keepsOwnedVisitorEditor(visitor, true, true), false);
   assert.equal(keepsOwnedVisitorEditor(account, true, false), false);
   assert.equal(keepsOwnedVisitorEditor(null, true, false), false);
+});
+
+test('a session check keeps content visible but inert, and hides it once its owner or access is in doubt', () => {
+  const session = decodeSession(wire());
+  const settled = { keepEditor: false, ownerInDoubt: false, requestStarted: 10_000, now: 12_000 };
+  assert.equal(sessionBarrier(null, settled), 'open');
+  assert.equal(sessionBarrier(session, settled), 'inert');
+  assert.equal(sessionBarrier(session, { ...settled, ownerInDoubt: true }), 'hidden');
+  assert.equal(sessionBarrier(session, { ...settled, now: 39_999 }), 'inert');
+  assert.equal(sessionBarrier(session, { ...settled, now: 40_000 }), 'hidden');
+  assert.equal(sessionBarrier(session, { ...settled, keepEditor: true }), 'open');
 });

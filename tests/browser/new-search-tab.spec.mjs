@@ -109,6 +109,7 @@ for (const width of [1411, 390]) for (const signedIn of [true, false]) test(`an 
   await query.fill('Museum jobs');
   await page.locator('#job-search button[type=submit]').click();
   await expect(page.locator('#job-search button[type=submit]')).toBeDisabled();
+  await expect(page.locator('#job-search button[type=submit]')).toHaveText('Reading…');
   // Opening the tab that is already selected keeps the running create.
   await fresh.click();
   await page.locator('#add-search').click();
