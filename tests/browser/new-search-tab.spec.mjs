@@ -67,6 +67,7 @@ for (const width of [1411, 390]) for (const signedIn of [true, false]) test(`an 
   await page.getByRole('button', { name: 'Delete New search' }).click();
   await expect(dialog).toBeVisible();
   await expect(page.locator('#delete-search-description')).toHaveText('“New search” will be removed from your searches.');
+  await expect(page.getByRole('button', { name: 'Keep search' })).toBeFocused();
   await page.getByRole('button', { name: 'Keep search' }).click();
   await expect(tabs).toHaveText(['Library desk', 'New search']);
   await expect(query).toHaveValue('Museum jobs');
