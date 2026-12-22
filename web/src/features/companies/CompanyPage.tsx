@@ -57,10 +57,10 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
   </section>;
 }
 
-export interface CompanyPageProps { follows?: FollowControl | undefined; requests: RequestedCompanies; client: ApiClient; id: string; fullAccess?: boolean; positionsReady?: boolean; monitoringClock?: MonitoringClock | null; initialCompany?: Company | undefined; initialReport?: CompanyReport | undefined; onDocumentState?: ((id: string, state: PublicDocumentState) => void) | undefined;
+export interface CompanyPageProps { follows?: FollowControl | undefined; requests: RequestedCompanies; viewed: ReadonlySet<string>; onViewed?: ((jobId: string) => void) | undefined; client: ApiClient; id: string; fullAccess?: boolean; positionsReady?: boolean; monitoringClock?: MonitoringClock | null; initialCompany?: Company | undefined; initialReport?: CompanyReport | undefined; onDocumentState?: ((id: string, state: PublicDocumentState) => void) | undefined;
   /** Signed out, Follow is shown and opens sign-in. */
   onSignIn?: AskToSignIn | undefined; signedIn?: boolean }
-export function CompanyPage({ client, id, fullAccess = false, positionsReady = false, monitoringClock = null, initialCompany, initialReport, onDocumentState, follows, requests, onSignIn, signedIn = false }: CompanyPageProps) {
+export function CompanyPage({ client, id, fullAccess = false, positionsReady = false, monitoringClock = null, initialCompany, initialReport, onDocumentState, follows, requests, viewed, onViewed, onSignIn, signedIn = false }: CompanyPageProps) {
   const { t, locale, notice } = useInterfaceLocale();
   const [company, setCompany] = useState<Company | null>(initialCompany ?? null);
   const [report, setReport] = useState<CompanyReport | null>(initialReport ?? null);
@@ -140,7 +140,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         {hasListingNotes(companyReport) ? <ListingNotes report={companyReport} /> : null}
       </div> : null}
     </>}
-    {positionsReady && !beingAdded ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} /> : null}
+    {positionsReady && !beingAdded ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} viewed={viewed} onViewed={onViewed} /> : null}
     <ReportRecord report={companyReport} pending={pending} failed={reportRead === 'failed' && !beingAdded} onRetry={() => setReportRetry(value => value + 1)} />
   </section>;
 }

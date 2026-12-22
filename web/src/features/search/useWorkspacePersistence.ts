@@ -1,6 +1,6 @@
 // One owner-scoped CAS writer saves drafts without letting delayed replies replace current typing.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MutableRefObject } from "react";
+import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import type { SavedWorkspaceState, Search, SearchScope, WorkspaceSnapshot } from "../../api/types.ts";
@@ -17,6 +17,9 @@ interface Props {
   current: MutableRefObject<Workspace>;
   serial: MutableRefObject<number>;
   apply: (action: Action) => void;
+  /** The positions the reader has opened, kept by the app for every list that shows them. */
+  viewed: ReadonlySet<string>;
+  setViewed: Dispatch<SetStateAction<ReadonlySet<string>>>;
 }
 interface Conflict { remote: WorkspaceSnapshot; searches: Search[]; base: SavedWorkspaceState }
 interface RecoveredCreate { local: SavedWorkspaceState; remote: SavedWorkspaceState }
@@ -37,19 +40,23 @@ const fingerprint = (state: SavedWorkspaceState) => JSON.stringify({
   activeSearchId: state.activeSearchId,
   drafts: Object.fromEntries(Object.entries(state.drafts).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
 });
-export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, state, current, serial, apply }: Props) {
+export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, state, current, serial, apply, viewed, setViewed }: Props) {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [syncError, setSyncError] = useState("");
   const [viewError, setViewError] = useState("");
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [loading, setLoading] = useState(false), [recovering, setRecovering] = useState(false);
-  const [viewed, setViewed] = useState<ReadonlySet<string>>(() => new Set());
   const guard = useRef({ generation: 0, controller: new AbortController() });
   const stored = useRef<WorkspaceSnapshot | null>(null), base = useRef<SavedWorkspaceState>({ activeSearchId: null, drafts: {} });
   const invalidatedSearch = useRef<{ id: string; revision: number } | null>(null);
   const heldConflict = useRef<Conflict | null>(null), ready = useRef(false);
   const reading = useRef<Promise<void> | null>(null), saving = useRef<Promise<void> | null>(null);
   const pendingViewed = useRef(new Map<string, Promise<void> | null>());
+  // A signed-out reader has nothing on the server before the first draft or search. A position opened
+  // earlier, on a company's page, is marked here and sent once there is a workspace to hold it.
+  const owned = scope === "account" || scope === "visitor" && (hasVisitor || (snapshot?.revision ?? 0) > 0 || state.searches.length > 0);
+  const ownedNow = useRef(owned);
+  ownedNow.current = owned;
   const lastSaveAt = useRef(0);
   const reclaimed = useRef(false);
   const recoveredCreate = useRef<RecoveredCreate | null>(null);
@@ -72,7 +79,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   const noteSnapshot = useCallback((next: WorkspaceSnapshot) => {
     stored.current = next; setSnapshot(next);
     setViewed(previous => new Set([...previous, ...next.viewed.map(item => item.jobId)]));
-  }, []);
+  }, [setViewed]);
   const read = useCallback(async (creation?: { id: string; submitted: string }, preserveCurrent = false, rebaseStored?: SavedWorkspaceState) => {
     if (!scope) return;
     const generation = guard.current.generation, signal = guard.current.controller.signal;
@@ -150,7 +157,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     return running;
   }, [scope, renewVisitor, read]);
   const sendViewed = useCallback(async (jobId: string) => {
-    if (!scope) return;
+    if (!scope || !ownedNow.current) return;
     const running = pendingViewed.current.get(jobId);
     if (running) return running;
     const generation = guard.current.generation, signal = guard.current.controller.signal;
@@ -339,7 +346,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       return false;
     } finally { if (valid(generation)) setRecovering(false); }
   };
-  const markViewed = (jobId: string) => {
+  const markViewed = useCallback((jobId: string) => {
     if (viewed.has(jobId) && !pendingViewed.current.has(jobId)) return;
     const generation = guard.current.generation;
     setViewed(previous => new Set([...previous, jobId]));
@@ -348,7 +355,15 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     void sendViewed(jobId).catch(error => {
       if (valid(generation) && !isAbortError(error)) setViewError(`Viewed status is not synced yet. ${errorText(error)}`);
     });
-  };
+  }, [viewed, setViewed, sendViewed]);
+  useEffect(() => {
+    if (!owned) return;
+    const generation = guard.current.generation;
+    const work = async () => { for (const jobId of [...pendingViewed.current.keys()]) await sendViewed(jobId); };
+    void work().catch(error => {
+      if (valid(generation) && !isAbortError(error)) setViewError(`Viewed status is not synced yet. ${errorText(error)}`);
+    });
+  }, [owned, sendViewed]);
   const refreshAfterCreate = async (creation?: { id: string; submitted: string }, unresolvedSubmitted?: string) => {
     const generation = guard.current.generation;
     const local = savedWorkspace(current.current);
@@ -363,6 +378,6 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       recoveredCreate.current = { local: { ...local, drafts: { ...local.drafts, new: unresolvedSubmitted } }, remote: base.current };
     }
   };
-  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, deleteOwnedSearch, refreshAfterCreate, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
+  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, deleteOwnedSearch, refreshAfterCreate, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, markViewed,
     retry: () => { if (pendingDeletion.current) void flush().catch(() => {}); else if (!ready.current) reading.current = read(); else void flush().catch(() => {}); } };
 }

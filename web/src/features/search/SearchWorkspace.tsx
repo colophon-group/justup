@@ -1,6 +1,7 @@
 import type { FollowControl } from "../companies/useFollows.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import { errorText } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
@@ -13,6 +14,11 @@ import { PostingLanguages } from "./PostingLanguages.tsx";
 import { SearchWarning } from "./SearchWarning.tsx";
 import { useWorkspace } from "./useWorkspace.ts";
 import { draftKey, hasUnsavedTab } from "./workspace.ts";
+/** What the rest of the app asks of the saved workspace. */
+export interface WorkspaceBridge {
+  flush: (signal?: AbortSignal) => Promise<void>;
+  markViewed: (jobId: string) => void;
+}
 interface Props {
   followInvalidation: FollowControl["invalidation"];
   followsNothing: boolean;
@@ -23,7 +29,9 @@ interface Props {
   onSignIn: (reason?: string) => void;
   dialogOpen: boolean;
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
-  onPersistenceReady: (bridge: { flush: (signal?: AbortSignal) => Promise<void> } | null) => void;
+  viewed: ReadonlySet<string>;
+  onViewedChange: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  onPersistenceReady: (bridge: WorkspaceBridge | null) => void;
   onVisitorRebootstrap: () => Promise<void>;
   onLiveInvalidated: (reason: LiveUnavailable) => void;
 }
@@ -37,12 +45,14 @@ export function SearchWorkspace({
   onSignIn,
   dialogOpen,
   onCompanyRequest,
+  viewed,
+  onViewedChange,
   onPersistenceReady,
   onVisitorRebootstrap,
   onLiveInvalidated,
 }: Props) {
   const { t, notice, locale } = useInterfaceLocale();
-  const workspace = useWorkspace(client, session, onVisitorRebootstrap);
+  const workspace = useWorkspace(client, session, onVisitorRebootstrap, viewed, onViewedChange);
   const { state, search, query } = workspace;
   const [followRefresh, setFollowRefresh] = useState(0), [followError, setFollowError] = useState(false);
   useEffect(() => {
@@ -52,9 +62,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush });
+    onPersistenceReady({ flush: workspace.flush, markViewed: workspace.markViewed });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush]);
+  }, [onPersistenceReady, workspace.flush, workspace.markViewed]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),
@@ -360,7 +370,7 @@ export function SearchWorkspace({
             if (reason === 'search_changed') workspace.invalidateAcceptedSearch(search.id, search.revision);
             onLiveInvalidated(reason);
           }}
-          viewed={workspace.viewed}
+          viewed={viewed}
           onViewed={session?.capabilities.viewed ? workspace.markViewed : undefined}
         />
       ) : null}

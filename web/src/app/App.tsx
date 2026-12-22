@@ -14,7 +14,7 @@ import { CompanyPage } from "../features/companies/CompanyPage.tsx";
 import { canPrioritize, catalogueStatus, type CatalogueView } from "../features/companies/presentation.ts";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
-import { SearchWorkspace } from "../features/search/SearchWorkspace.tsx";
+import { SearchWorkspace, type WorkspaceBridge } from "../features/search/SearchWorkspace.tsx";
 import { useRoute, pageHref, navigate } from "./useRoute.ts";
 import { applyPublicMetadata, publicMetadata, type PublicDocumentState } from '../public/metadata.ts';
 import type { PublicBootstrap } from "../public/bootstrap.ts";
@@ -46,7 +46,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   useLayoutEffect(() => {
     client.setExplicitRequestLocale(explicitRequestLocale);
   }, [client, explicitRequestLocale]);
-  const workspaceBridge = useRef<{ flush: (signal?: AbortSignal) => Promise<void> } | null>(null);
+  const workspaceBridge = useRef<WorkspaceBridge | null>(null);
+  // One set of opened positions for the search results and the company page; the saved workspace fills and stores it.
+  const [viewed, setViewed] = useState<ReadonlySet<string>>(() => new Set());
+  const markViewed = useCallback((jobId: string) => workspaceBridge.current?.markViewed(jobId), []);
   const persistenceReady = useCallback((bridge: typeof workspaceBridge.current) => { workspaceBridge.current = bridge; }, []);
   const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { await workspaceBridge.current?.flush(signal); }, []);
   const [session, setSession] = useState<Session | null>(null),
@@ -429,6 +432,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onSignIn={openSignIn}
             dialogOpen={dialog !== null}
             onCompanyRequest={requestCompany}
+            viewed={viewed}
+            onViewedChange={setViewed}
             onPersistenceReady={persistenceReady}
             onVisitorRebootstrap={rebootstrapVisitor}
             onLiveInvalidated={reason => { if (reason === 'authority_lost') ownerInDoubt.current = true; void refreshSession(); }}
@@ -453,6 +458,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               key={`${epoch}:${route.id}`}
               follows={follows}
               requests={requests}
+              viewed={viewed}
+              onViewed={session?.capabilities.viewed ? markViewed : undefined}
               signedIn={!!session?.user}
               onSignIn={openSignIn}
               fullAccess={session?.access.fullAccess === true}

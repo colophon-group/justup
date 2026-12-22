@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import { pollTask, TaskFailure } from "../../api/tasks.ts";
@@ -22,6 +23,8 @@ export function useWorkspace(
   client: ApiClient,
   session: Session | null,
   onVisitorRebootstrap: () => Promise<void>,
+  viewed: ReadonlySet<string>,
+  setViewed: Dispatch<SetStateAction<ReadonlySet<string>>>,
 ) {
   const [state, dispatch] = useReducer(
     workspaceReducer,
@@ -51,7 +54,7 @@ export function useWorkspace(
   }, []);
   const userId = session?.user?.id;
   const scope: SearchScope | null = session?.user ? "account" : session?.capabilities.visitorSearch ? "visitor" : null;
-  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, state, current, serial, apply });
+  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, state, current, serial, apply, viewed, setViewed });
   useEffect(() => {
     const stop = client.onSessionSuspended(() => {
       // Cancel the poll's wait as well as any current GET. Its recorded task

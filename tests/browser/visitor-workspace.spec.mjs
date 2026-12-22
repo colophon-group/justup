@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { signInWithCode } from './sign-in.mjs';
 import { mockApi, session, search, job, completed } from './api-fixture.mjs';
+import { fullCompanyReport } from './company-report-fixture.mjs';
 const guest = () => session({ user: null, access: { kind: 'guest', fullAccess: false, billingEnabled: false }, capabilities: { search: true, visitorSearch: true, viewed: true } });
 const empty = () => ({ revision: 0, state: { activeSearchId: null, drafts: {} }, viewed: [], recoveredDrafts: [] });
 const copy = value => structuredClone(value);
@@ -372,4 +373,55 @@ test('sign-in restores transferred searches, latest draft and viewed state along
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();
   await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#query')).toHaveValue('');
   await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
+});
+
+test('a position opened on a company page is viewed in the search, and the other way round', async ({ page, context }) => {
+  await context.route('https://employer.test/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
+  const jobs = [visibleJob(1), visibleJob(2)];
+  const calls = await mockApi(page, {
+    'GET /session': session({ capabilities: { ...session().capabilities, viewed: true } }), 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed(jobs),
+    'GET /companies/library/report': fullCompanyReport('library'),
+    'GET /companies/library/positions': { items: jobs, continuation: { state: 'exhausted', cursor: null } },
+  });
+  const open = async row => { const popup = page.waitForEvent('popup'); await row.locator('.posting-link').click(); await (await popup).close(); await page.bringToFront(); };
+  const onCompany = id => page.locator(`#positions [data-job="${id}"]`), inSearch = id => page.locator(`#feed [data-job="${id}"]`);
+  await page.goto('/companies/library#positions');
+  await open(onCompany('job-1'));
+  await expect(onCompany('job-1')).toHaveClass(/viewed/); await expect(onCompany('job-2')).not.toHaveClass(/viewed/);
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Positions', exact: true }).click();
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect(inSearch('job-1')).toHaveClass(/viewed/); await expect(inSearch('job-2')).not.toHaveClass(/viewed/);
+  await open(inSearch('job-2'));
+  await inSearch('job-1').locator('.job-company').click();
+  await page.getByRole('button', { name: 'View positions', exact: true }).click();
+  await expect(onCompany('job-1')).toHaveClass(/viewed/); await expect(onCompany('job-2')).toHaveClass(/viewed/);
+  expect(calls.filter(call => call.key === 'POST /viewed').map(call => call.body.jobId)).toEqual(['job-1', 'job-2']);
+  // A later visit reads the marks back.
+  await page.reload();
+  await expect(onCompany('job-1')).toHaveClass(/viewed/); await expect(onCompany('job-2')).toHaveClass(/viewed/);
+});
+
+test('a signed-out reader without a workspace keeps marks on the page, and the first search stores them', async ({ page, context }) => {
+  await context.route('https://employer.test/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
+  const state = stored(); let created = false;
+  const calls = await mockApi(page, {
+    'GET /session': { ...guest(), visitor: null }, 'GET /companies/library/report': fullCompanyReport('library'),
+    'GET /companies/library/positions': { items: [visibleJob(1)], continuation: { state: 'exhausted', cursor: null } },
+    'GET /visitor/searches': () => ({ items: created ? [search()] : [] }),
+    'POST /visitor/searches': () => { created = true; return { search: search() }; },
+    'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
+    'GET /visitor/workspace': state.read, 'PATCH /visitor/workspace': state.save,
+    // What the server answers while this reader owns nothing there.
+    'POST /visitor/viewed': () => created || state.read().revision ? { viewed: true } : { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in.' } } },
+  });
+  const sent = () => calls.filter(call => call.key === 'POST /visitor/viewed').map(call => call.body.jobId);
+  await page.goto('/companies/library#positions');
+  const row = page.locator('#positions [data-job="job-1"]'), popup = page.waitForEvent('popup');
+  await row.locator('.posting-link').click(); await (await popup).close(); await page.bringToFront();
+  await expect(row).toHaveClass(/viewed/); expect(sent()).toEqual([]); await expect(page.getByText('Your visitor search session expired')).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Positions', exact: true }).click();
+  await page.locator('#query').fill('Library jobs'); await page.locator('#job-search button[type=submit]').click();
+  await expect.poll(sent).toEqual(['job-1']);
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect(page.locator('#feed [data-job="job-1"]')).toHaveClass(/viewed/);
 });
