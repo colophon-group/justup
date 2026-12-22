@@ -4,7 +4,6 @@
 Over SSH it is a forced command without arguments and reads its request from SSH_ORIGINAL_COMMAND:
   deploy <build-id>   read config/ and justup-release.tar.gz as a tar stream on standard input, then activate
   rollback            activate the previous release again
-  open <build-id>     open sign-in and search after the site was seen to serve the notices of this release
   status              print the current and previous release, unit states and free disk
 Only an operator who is root on the host can run:
   justup-deploy install <extracted-release> <build-id>
@@ -62,8 +61,6 @@ INSTALLED = {
 CLAUDE = {"version": "2.1.352", "sha256": "c8cb45c2b0d99c8ff8c8d5c82bee3164a367da500de74635afb656278edf8588", "bytes": 343139912}
 # The hashes of the release's privacy and usage notices. The build makes them; the API stays closed without them.
 POLICY_PROOF = "policy-proof.json"
-# The one mark that keeps sign-in and search closed. The API reads identity.env after api.env, so this line wins.
-CLOSED = "JUSTUP_POLICIES_REVIEWED=false\n"
 # The names of the settings a release knows, and which of them it needs.
 SETTINGS = "settings.json"
 SAFE_NAME = re.compile(r"[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*")
@@ -175,9 +172,6 @@ def build_id(release: dict) -> str:
 def read_manifest(raw: bytes, expected: str) -> dict:
     try:
         release = json.loads(raw)
-        # The release build marks what is not on main. The mark counts towards the build ID, so without it the ID differs.
-        if "unmerged" in release:
-            raise Refused("The release was built from a commit that is not on main")
         valid = release["platform"] == "linux-arm64" and re.fullmatch(r"[a-f0-9]{40}", release["sourceSha"]) and release["buildId"] == expected and build_id(release) == expected
         for file in release["files"]:
             parts = file["path"].split("/")
@@ -536,66 +530,18 @@ class Host:
         else:
             (self.volume / ".activating").unlink(missing_ok=True)
 
-    @staticmethod
-    def approved(slot: Path) -> bool:
-        return settings((slot / "config/api.env").read_bytes()).get("JUSTUP_POLICIES_REVIEWED") == "true"
-
-    def closed(self, slot: Path) -> bool:
-        """Whether sign-in and search are closed in this release, by its mark or by its configuration."""
-        return CLOSED in (slot / "identity.env").read_text() or not self.approved(slot)
-
-    def set_closed(self, slot: Path, value: bool) -> None:
-        identity = (slot / "identity.env").read_text().replace(CLOSED, "")
-        self.write(slot / "identity.env", (identity + (CLOSED if value else "")).encode(), 0o644)
-
-    @staticmethod
-    def same_notices(slot: Path, other: Path) -> bool:
-        first, second = (json.loads((path / POLICY_PROOF).read_bytes())["noticesSha256"] for path in (slot, other))
-        return first == second
-
-    def open(self, expected: str) -> dict:
-        """The only way from closed to open. An activation carries the state over or closes, and never opens."""
-        slot = self.link("current")
-        if self.activating():
-            raise Refused("The last activation was cut off, so this release has not proved healthy. Deploy again or roll back, then open")
-        if not slot or json.loads((slot / "release.json").read_text())["buildId"] != expected:
-            raise Refused("Only the release that runs can be opened")
-        if not self.approved(slot):
-            raise Refused("The configuration keeps the site closed: JUSTUP_POLICIES_REVIEWED is not true")
-        if self.closed(slot):
-            opened = False
-            try:
-                self.set_closed(slot, False)
-                self.systemctl("restart", SERVICES[0])
-                opened = self.healthy(slot)
-            finally:
-                if not opened:
-                    self.set_closed(slot, True)
-                    self.systemctl("restart", SERVICES[0])
-            if not opened:
-                raise Refused("The API did not become healthy; it is closed again")
-        return self.status()
-
     def activate(self, slot: Path) -> None:
         """Switch to a release. When it does not become healthy, the last good release runs again.
 
         At every step, also after a crash, `current` or `previous` names the last good release: `previous`
         while the activation mark exists, `current` otherwise.
         """
-        older, current = self.link("previous"), self.link("current")
-        good = older if self.activating() else current
-        # A cut-off activation was closed, and the site may serve its notices by now. So the last good release does not
-        # return open either.
-        if good not in (None, current) and self.closed(current):
-            self.set_closed(good, True)
+        older = self.link("previous")
+        good = older if self.activating() else self.link("current")
         try:
             if good not in (None, slot):
                 self.set_link("previous", good)
             self.set_activating(True)
-            # The site serves the notices of the last good release until an operator deploys it too. When this release
-            # fails, the last good one returns as it was.
-            if slot != good:
-                self.set_closed(slot, good is None or self.closed(good) or not self.same_notices(slot, good))
             started = self.start(slot)
         except BaseException:
             self.restore(slot, good, older)
@@ -659,8 +605,6 @@ class Host:
         return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
-                # Whether sign-in and search are open.
-                "open": bool(self.link("current")) and not self.closed(self.link("current")),
                 "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0])},
                 "rootFreeBytes": self.free(self.root), "volumeFreeBytes": self.free(self.volume)}
 
@@ -760,13 +704,11 @@ def handle(host: Host, arguments: list, request: str, stream) -> dict:
     words = request.split(" ")
     if len(words) == 2 and words[0] == "deploy" and re.fullmatch(r"[a-f0-9]{64}", words[1]):
         return host.deploy(words[1], stream)
-    if len(words) == 2 and words[0] == "open" and re.fullmatch(r"[a-f0-9]{64}", words[1]):
-        return host.open(words[1])
     if words == ["rollback"]:
         return host.rollback()
     if words == ["status"]:
         return host.status()
-    raise Refused("Send one of: deploy <build-id>, rollback, open <build-id>, status")
+    raise Refused("Send one of: deploy <build-id>, rollback, status")
 
 
 def main() -> int:
