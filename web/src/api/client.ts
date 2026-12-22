@@ -23,7 +23,7 @@ import {
   record,
 } from "./decode.ts";
 import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
-import { liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
+import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sameReader } from './sessionOwner.ts';
 export class ApiError extends Error {
   readonly status: number;
@@ -72,13 +72,14 @@ interface Options {
 interface ClientOptions {
   fetch?: typeof fetch;
   onSessionExpired?: () => void;
+  /** A visitor request was refused. The handler ends the session here with `setSession(null)`, or checks it with the server. */
   onVisitorExpired?: () => void;
   timeoutMs?: number;
   onAuthenticationChanged?: () => void;
   /** A signed-out reader's request token ran out and was replaced. The reader is the same. */
   onGuestTokenRenewed?: (renewed: Pick<Session, "csrfToken" | "visitor">) => void;
-  /** The browser now belongs to another account or visitor than this page. */
-  onReaderChanged?: () => void;
+  /** The session read for a new token names another account or visitor than this page, or no visitor any more. */
+  onReaderChanged?: (next: Session) => void;
 }
 const ignored = (value: unknown): void => {
   if (value !== undefined) record(value, "acknowledgement");
@@ -101,7 +102,7 @@ export class ApiClient {
   private readonly timeoutMs: number;
   private readonly onAuthenticationChanged: (() => void) | undefined;
   private readonly onGuestTokenRenewed: ClientOptions["onGuestTokenRenewed"];
-  private readonly onReaderChanged: (() => void) | undefined;
+  private readonly onReaderChanged: ClientOptions["onReaderChanged"];
   constructor(options: ClientOptions = {}) {
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.onSessionExpired = options.onSessionExpired;
@@ -170,7 +171,7 @@ export class ApiClient {
     const version = this.sessionVersion, next = await this.getSession(), current = this.session;
     if (version !== this.sessionVersion || current === null) throw new DOMException("Session is being checked", "AbortError");
     if (!sameReader(current, next)) {
-      this.onReaderChanged?.();
+      this.onReaderChanged?.(next);
       throw new DOMException("Session owner changed", "AbortError");
     }
     // A workspace that started in the meantime names the reader from here on.
@@ -309,9 +310,12 @@ export class ApiClient {
           !(options.expectedVisitorReclamation && path === "/visitor/workspace" && method === "PATCH") &&
           ["unauthenticated", "session_expired"].includes(code)
         ) {
-          this.setSession(null);
-          if (path.startsWith("/visitor/")) this.onVisitorExpired?.();
-          else this.onSessionExpired?.();
+          const visitor = path.startsWith("/visitor/");
+          if (visitor && this.onVisitorExpired) this.onVisitorExpired();
+          else {
+            this.setSession(null);
+            if (!visitor) this.onSessionExpired?.();
+          }
         }
         throw error;
       }
@@ -426,10 +430,11 @@ export class ApiClient {
     cursor?: string | null,
     signal?: AbortSignal,
     scope: SearchScope = "account",
+    limit = 12,
   ) {
     const query = new URLSearchParams({
       revision: String(revision),
-      limit: "12",
+      limit: String(limit),
     });
     if (cursor) query.set("cursor", cursor);
     return this.request(
@@ -437,6 +442,12 @@ export class ApiClient {
       decodeResults,
       { signal },
     );
+  }
+  /** Which of these shown rows are still results of the search. */
+  getMatchingRows(searchId: string, revision: number, ids: readonly string[], signal: AbortSignal, scope: SearchScope) {
+    return this.request(`${searchPath(scope)}/${id(searchId)}/results/shown`, value => decodeShownRows(value, searchId, revision, ids), {
+      method: "POST", body: { revision, ids }, signal,
+    });
   }
   getFollows(signal?: AbortSignal) {
     return this.request('/follows', decodeFollows, { signal });

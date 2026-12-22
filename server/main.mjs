@@ -34,7 +34,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const visitorAvailability=()=>available()&&Object.values(policyScopes(config)).some(p=>p.reviewed);
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
-  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,getAuth:()=>auth,
+  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
   if (services.some((s) => !s || typeof s.then === 'function')) throw new TypeError('Service factories must synchronously return services.');
@@ -61,7 +61,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   try {
     assertRestoredBillingSettled(store.db);
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, report });
-    let maintenanceReady=false;
+    let maintenanceReady=false, logKeptSince=null, logReported=false;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenanceReady, report });
     function maintainAuth() {
@@ -75,6 +75,19 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
       finally { for(const service of services)try{service.refreshAvailability?.();}catch{maintenanceReady=false;} }
       // An unusable journal is reported and shown by /health; it stops only deletions while the API runs.
       journal.maintain();
+      for (const service of services) try {
+        for (const id of service.terminatedAccounts?.() ?? []) try { auth.finishDeletion(id); } catch { /* This one is tried again; the others go on. */ }
+      } catch { /* The next maintenance tries again. */ }
+      // Last, so that a deletion finished just now leaves the log too.
+      cutLog();
+    }
+    // Another process in the way is normal for minutes. After an hour the operator is told, once until it works again.
+    function cutLog() {
+      const reason = store.truncateLog(), kept = reason !== null, at = now();
+      logKeptSince = kept ? logKeptSince ?? at : null;
+      if (kept ? logReported || at - logKeptSince < 3_600_000 : !logReported) return;
+      logReported = kept;
+      try { report?.(kept ? { event: 'database_log_not_cut', since: new Date(logKeptSince).toISOString(), reason } : { event: 'database_log_cut' }); } catch { /* Reporting cannot stop maintenance. */ }
     }
     maintainAuth();
     const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();

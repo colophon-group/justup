@@ -1,7 +1,7 @@
 // Owner-scoped snapshots are network fixtures, never a deployed substitute for persistence.
 import { expect, test } from '@playwright/test';
 import { signInWithCode } from './sign-in.mjs';
-import { mockApi, session, search, job, completed } from './api-fixture.mjs';
+import { mockApi, session, search, job, completed, task } from './api-fixture.mjs';
 const guest = () => session({ user: null, access: { kind: 'guest', fullAccess: false, billingEnabled: false }, capabilities: { search: true, visitorSearch: true, viewed: true } });
 const empty = () => ({ revision: 0, state: { activeSearchId: null, drafts: {} }, viewed: [], recoveredDrafts: [] });
 const copy = value => structuredClone(value);
@@ -153,6 +153,94 @@ for (const divergence of ['draft', 'selection']) {
   });
 }
 
+// Two saved searches, each with a stored draft. Only the first one is edited here.
+const garden = { ...search(1, 'Garden jobs'), id: 'search-2', title: 'Garden desk' };
+const twoDrafts = () => stored({ ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: { 'search-1': 'Library draft', 'search-2': 'Garden draft' } } });
+const elsewhere = (state, changes) => { const now = state.read(); state.replace({ ...now, revision: now.revision + 1, state: { ...now.state, drafts: { ...now.state.drafts, ...changes } } }); };
+const workspaceReads = calls => calls.filter(call => call.key === 'GET /visitor/workspace').length;
+const resumePage = page => page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+
+for (const order of ['check first', 'page first']) test(`keeping my edits leaves a draft I did not touch as the other tab saved it, ${order}`, async ({ page }) => {
+  await page.clock.install(); const state = twoDrafts(); let superseded = false;
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search(), garden] }, 'GET /visitor/searches/search-1/results': completed([]),
+    'GET /visitor/workspace': state.read, 'PATCH /visitor/workspace': state.save,
+    'PATCH /visitor/searches/search-1': { search: search(), task: task('check') },
+    'GET /visitor/tasks/check': () => superseded ? { ...task('check', 'succeeded'), result: null } : task('check'),
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Library draft');
+  await page.locator('#query').fill('Library check'); await page.locator('#job-search button[type=submit]').click();
+  await expect.poll(() => calls.some(call => call.key === 'GET /visitor/tasks/check')).toBe(true);
+  elsewhere(state, { 'search-1': 'Library elsewhere', 'search-2': 'Garden elsewhere' });
+  await page.locator('#query').fill('Library here'); await page.clock.runFor(6000);
+  const keep = page.locator('#keep-local-drafts'); await expect(keep).toBeEnabled();
+  const read = async cause => { const before = workspaceReads(calls); await cause(); await expect.poll(() => workspaceReads(calls)).toBe(before + 1); await expect(keep).toBeEnabled(); };
+  const causes = [() => { superseded = true; return page.clock.runFor(6000); }, () => resumePage(page)];
+  for (const cause of order === 'check first' ? causes : causes.reverse()) await read(cause);
+  await keep.click(); await expect.poll(() => state.read().state.drafts).toEqual({ 'search-1': 'Library here', 'search-2': 'Garden elsewhere' });
+});
+
+test('saving again after an outage keeps this edit and the other tab\'s draft without a question', async ({ page }) => {
+  await page.clock.install(); const state = twoDrafts(); let down = false;
+  await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search(), garden] }, 'GET /visitor/searches/search-1/results': completed([]),
+    'GET /visitor/workspace': () => { if (!down) return state.read(); down = false; return { status: 503, body: { error: { code: 'unavailable', message: 'The service could not complete this request.' } } }; },
+    'PATCH /visitor/workspace': state.save,
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Library draft');
+  await page.clock.pauseAt(Date.now() + 3_600_000);
+  elsewhere(state, { 'search-2': 'Garden elsewhere' }); down = true;
+  await page.locator('#query').fill('Library here'); await resumePage(page);
+  await expect(page.locator('#workspace-sync-status')).toContainText('Saved workspace unavailable');
+  await page.locator('#retry-workspace').click(); await expect(page.locator('#retry-workspace')).toHaveCount(0);
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0); await expect(page.locator('#query')).toHaveValue('Library here');
+  await page.clock.runFor(6000); await expect.poll(() => state.read().state.drafts).toEqual({ 'search-1': 'Library here', 'search-2': 'Garden elsewhere' });
+});
+
+for (const again of [false, true]) test(`text typed after a question that outlived a failed read ${again ? 'keeps a way to save it while reading fails' : 'is saved'}`, async ({ page }) => {
+  await page.clock.install(); const state = twoDrafts(); let down = false;
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search(), garden] }, 'GET /visitor/searches/search-1/results': completed([]),
+    'GET /visitor/workspace': () => down ? { status: 503, body: { error: { code: 'unavailable', message: 'The service could not complete this request.' } } } : state.read(),
+    'PATCH /visitor/workspace': state.save,
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Library draft');
+  elsewhere(state, { 'search-1': 'Library elsewhere' });
+  await page.locator('#query').fill('Library here'); await page.clock.runFor(6000); await expect(page.locator('#workspace-conflict')).toBeVisible();
+  down = true; await resumePage(page); await expect(page.locator('#workspace-sync-status')).toContainText('Saved workspace unavailable');
+  down = again; const before = workspaceReads(calls);
+  await page.locator('#use-saved-drafts').click(); await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+  await expect.poll(() => workspaceReads(calls)).toBe(before + 1); await expect(page.locator('#query')).toHaveValue('Library elsewhere');
+  await page.locator('#query').fill('Library afterwards'); await page.locator('#query').blur();
+  if (again) {
+    await expect(page.locator('#retry-workspace')).toBeVisible(); down = false; await page.locator('#retry-workspace').click();
+    await expect(page.locator('#retry-workspace')).toHaveCount(0);
+  }
+  await page.clock.runFor(6000); await expect.poll(() => state.read().state.drafts['search-1']).toBe('Library afterwards');
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+});
+
+for (const lost of [false, true]) test(`creating a search ${lost ? 'whose answer is lost ' : ''}leaves a draft changed elsewhere meanwhile`, async ({ page }) => {
+  const state = twoDrafts(), made = { ...search(1, 'Archive jobs'), id: 'search-3', title: 'Archive desk' }; let created = false;
+  let release; const held = new Promise(resolve => { release = resolve; });
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': () => ({ items: [search(), garden, ...(created ? [made] : [])] }),
+    'GET /visitor/searches/search-1/results': completed([]), 'GET /visitor/searches/search-3/results': completed([], 1, 'search-3'),
+    'GET /visitor/workspace': state.read, 'PATCH /visitor/workspace': state.save,
+    'POST /visitor/searches': async () => {
+      await held; created = true; const now = state.read(), { new: draft, ...drafts } = now.state.drafts;
+      state.replace({ ...now, revision: now.revision + 1, state: { activeSearchId: 'search-3', drafts: { ...drafts, 'search-3': draft } } });
+      return lost ? { abort: true } : { search: made };
+    },
+  });
+  await page.goto('/'); await page.getByRole('button', { name: '+ New search' }).click(); await page.locator('#query').fill('Archive jobs');
+  await page.locator('#job-search button[type=submit]').click(); await expect.poll(() => calls.some(call => call.key === 'POST /visitor/searches')).toBe(true);
+  elsewhere(state, { 'search-2': 'Garden elsewhere' }); release();
+  await expect(page.locator('#keep-local-drafts')).toBeEnabled(); await page.locator('#keep-local-drafts').click();
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0); await page.getByRole('tab', { name: 'Garden desk', exact: true }).click();
+  await expect(page.locator('#query')).toHaveValue('Garden elsewhere'); expect(state.read().state.drafts['search-1']).toBe('Library draft');
+});
+
 test('search handoff preserves a visitor company lead without starting discovery', async ({ page }) => {
   let signedIn = false;
   const calls = await mockApi(page, {
@@ -194,7 +282,7 @@ for (const choice of ['local', 'saved']) {
     await page.locator(choice === 'local' ? '#keep-local-drafts' : '#use-saved-drafts').click();
     await expect(page.locator('#workspace-conflict')).toHaveCount(0);
     const expected = choice === 'local' ? 'My latest unsent edit' : 'Changed in another tab';
-    await expect(page.locator('#query')).toHaveValue(expected);
+    await expect(page.locator('#query')).toHaveValue(expected); await expect(page.locator('#query')).toBeFocused();
     await expect.poll(() => state.read().state.drafts.new).toBe(expected);
     expect(state.read().state.drafts['other-search']).toBe('An unrelated saved edit');
   });
@@ -260,30 +348,32 @@ test('a lost committed sign-in reply restores both durable drafts and never repe
       return { abort: true };
     },
     'GET /workspace': member.read, 'PATCH /workspace': member.save,
-    'POST /workspace/recovered-drafts/recovery-1': call => {
-      const state = member.read(); expect(call.body.expectedRevision).toBe(state.revision);
-      if (call.body.action === 'use') {
-        const previous = state.state.drafts.new;
-        state.state.drafts.new = state.recoveredDrafts[0].text;
-        state.recoveredDrafts = [{ ...state.recoveredDrafts[0], text: previous }];
-      } else state.recoveredDrafts = [];
-      state.revision++; member.replace(state); return state;
-    },
+    'POST /workspace/recovered-drafts/recovery-1': call => recover(call), 'POST /workspace/recovered-drafts/recovery-2': call => recover(call),
   });
+  // As on the server, the text that a used draft replaces becomes another record.
+  function recover(call) {
+    const state = member.read(); expect(call.body.expectedRevision).toBe(state.revision);
+    if (call.body.action === 'use') {
+      const previous = state.state.drafts.new;
+      state.state.drafts.new = state.recoveredDrafts[0].text;
+      state.recoveredDrafts = [{ ...state.recoveredDrafts[0], id: 'recovery-2', text: previous }];
+    } else state.recoveredDrafts = [];
+    state.revision++; member.replace(state); return state;
+  }
   await page.goto('/'); await page.locator('#query').fill('Visitor draft before sign-in'); await page.locator('#header-sign-in').click(); await signInWithCode(page);
   await expect(page.locator('#header-sign-in')).toBeHidden();
   await expect(page.locator('#query')).toHaveValue('Existing member draft');
   await page.locator('#recovered-drafts summary').click();
   await expect(page.locator('#recovered-drafts')).toContainText('Visitor draft before sign-in');
   await page.getByRole('button', { name: 'Use this draft', exact: true }).click();
-  await expect(page.locator('#query')).toHaveValue('Visitor draft before sign-in');
+  await expect(page.locator('#query')).toHaveValue('Visitor draft before sign-in'); await expect(page.locator('#query')).toBeFocused();
   await expect(page.locator('#recovered-drafts')).toContainText('Existing member draft');
   await page.getByRole('button', { name: 'Discard this saved draft', exact: true }).click();
   expect(calls.filter(call => call.key === 'POST /workspace/recovered-drafts/recovery-1')).toHaveLength(1);
   await page.getByRole('button', { name: 'Keep draft', exact: true }).click();
   expect(member.read().recoveredDrafts).toHaveLength(1);
   await page.getByRole('button', { name: 'Discard this saved draft', exact: true }).click(); await page.locator('#confirm-discard-draft').click();
-  await expect(page.locator('#recovered-drafts')).toHaveCount(0);
+  await expect(page.locator('#recovered-drafts')).toHaveCount(0); await expect(page.locator('#query')).toBeFocused();
   expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(1);
   expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
 });

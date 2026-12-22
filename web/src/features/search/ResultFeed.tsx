@@ -3,9 +3,10 @@ import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
 import { useLiveResults } from "./useLiveResults.ts";
 import { useReadingAnchor } from "./useReadingAnchor.ts";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type SyntheticEvent } from "react";
 import type { ApiClient } from "../../api/client.ts";
 import type { Search, Session } from "../../api/types.ts";
+import { useFocusAfterRemoval } from "../../shared/useFocusAfterRemoval.ts";
 import { useViewportReveal } from "../../shared/useViewportReveal.ts";
 import { JobRow } from "./JobRow.tsx";
 import { useFeed } from "./useFeed.ts";
@@ -40,6 +41,10 @@ export function ResultFeed({
 }: Props) {
   const { t, locale, notice } = useInterfaceLocale();
   const capture = useReadingAnchor();
+  const keepFocus = useFocusAfterRemoval();
+  const statusRef = useRef<HTMLDivElement>(null);
+  // A new loading text or a new button appears in the same place.
+  const tryAgain = (event: SyntheticEvent) => { keepFocus(event, () => statusRef.current); retry(); };
   const scope = session?.user ? "account" : "visitor";
   const { feed, next, retry, refresh, receive, defer, flush, invalidate, setLiveConnected } = useFeed(client, search, active && !paused, scope, capture),
     tailRef = useRef<HTMLDivElement>(null);
@@ -72,13 +77,15 @@ export function ResultFeed({
   });
   const buffered = feed.jobs.length > visible.length;
   const followedOnly = search.options?.followedOnly === true;
+  // Without a stream the reader checks by hand, and a check replaces the list.
+  const streams = session?.capabilities.sse === true && stream.status !== "full";
   const limitedCoverage = feed.coverage?.state === "limited_coverage" && feed.coverage.stale === false;
   let status;
   if (feed.error)
     status = (
       <>
         {notice(feed.error)}{" "}
-        <button className="text-link" id="retry-results" onClick={retry}>{t("Retry")}</button>
+        <button className="text-link" id="retry-results" onClick={tryAgain}>{t("Retry")}</button>
       </>
     );
   else if (feed.loading || buffered || feed.continuation.state === "pending")
@@ -101,7 +108,7 @@ export function ResultFeed({
           : feed.continuation.state === "failed"
             ? t("Requirement checks failed. These positions are not included.")
             : t("Search paused. There may be more matches.")}{" "}
-        <button className="text-link" id="resume-results" onClick={retry}>{t("Check again")}</button>
+        <button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button>
       </>
     );
   else if (feed.continuation.state === "exhausted") {
@@ -127,16 +134,17 @@ export function ResultFeed({
     status = (
       <>
         {t("There may be more matches.")}{" "}
-        <button className="text-link" id="resume-results" onClick={retry}>{t("Check again")}</button>
+        <button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button>
       </>
     );
   return (
     <>
       <p id="live-status" className="small-print" role="status">
-        {session?.capabilities.sse ? t(stream.status === "live" ? "Live results connected." : stream.status === "connecting" ? "Connecting live results…" : "Live results paused. Check again to reconnect.") : t("Check the latest results without changing your search.")}{" "}
-        <button className="text-link" id="refresh-results" disabled={feed.loading || paused} onClick={() => { capture(); refresh(!session?.capabilities.sse); stream.reconnect(); }}>{t("Check for new positions")}</button>
+        {streams ? t(stream.status === "live" ? "Live results connected." : stream.status === "connecting" ? "Connecting live results…" : "Live results paused. Check again to reconnect.") : t("Check the latest results without changing your search.")}{" "}
+        <button className="text-link" id="refresh-results" disabled={feed.loading || paused} onClick={() => { capture(); refresh(!streams); stream.reconnect(); }}>{t("Check for new positions")}</button>
       </p>
-      <p id="live-arrivals" className="sr-only" role="status" aria-live="polite">{feed.arrivalBatch ? <span key={feed.arrivalBatch.sequence}>{translateCount(locale, feed.arrivalBatch.count, { one: "{count} new matching position added.", other: "{count} new matching positions added." })}</span> : ''}</p>
+      <p id="live-arrivals" className="sr-only" role="status" aria-live="polite">{feed.arrivalBatch ? <span key={feed.arrivalBatch.sequence}>{[feed.arrivalBatch.count ? translateCount(locale, feed.arrivalBatch.count, { one: "{count} new matching position added.", other: "{count} new matching positions added." }) : "",
+        feed.arrivalBatch.joined ? translateCount(locale, feed.arrivalBatch.joined, { one: "{count} more matching position added.", other: "{count} more matching positions added." }) : ""].filter(Boolean).join(" ")}</span> : ''}</p>
       <div className="new-results-slot">{newJobs.length ? <button id="new-results" className="text-link" onClick={() => {
         const row = document.querySelector<HTMLElement>(`#feed [data-job="${CSS.escape(newJobs[0]!.id)}"]`);
         row?.scrollIntoView({ behavior: reducedMotion ? 'instant' : 'smooth', block: 'start' });
@@ -169,7 +177,7 @@ export function ResultFeed({
           ))}
         </div>
         <div id="feed-tail" ref={tailRef}>
-          <div id="feed-status" role="status" aria-live="polite">
+          <div id="feed-status" ref={statusRef} tabIndex={-1} role="status" aria-live="polite">
             {status}
             {limitedCoverage ? <span className="end-note">{t("Search coverage is limited.")}</span> : null}
             {feed.ai.pending ? (

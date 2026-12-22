@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { emptyWorkspace, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
+import { currentProposal, emptyWorkspace, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
 import { ageText, metadataText, salaryText, workplaceKind } from "./format.ts";
 import type { Search } from "../../api/types.ts";
 const search = (id = "s", revision = 1, query = "Library jobs"): Search => ({
@@ -52,7 +52,7 @@ test("focusing the editor preserves its current query and warned proposal", () =
   const draft = workspaceReducer(loaded, { type: "query", value: proposal.query });
   const warned = workspaceReducer(draft, { type: "proposal", proposal });
   const focused = workspaceReducer(warned, { type: "editing" });
-  assert.equal(focused.proposal, proposal);
+  assert.equal(currentProposal(focused), proposal);
   assert.equal(focused.selectedId, "s");
   assert.equal(queryText(focused), proposal.query);
   assert.equal(workspaceReducer(focused, { type: "editing" }), focused);
@@ -224,7 +224,7 @@ test("pending creation preserves later typing and interrupted proposals restore 
   assert.equal(queryText(state), "Newer text");
   const proposal = { proposalId: "p", searchId: "s", expectedRevision: 1, query: "Visa support", title: "Library", requirements: [], warnings: [] };
   const restored = workspaceReducer(emptyWorkspace(), { type: "restored", searches: [{ ...search(), proposal }], saved: { activeSearchId: "s", drafts: { s: "Visa support" } }, preserveLocal: false });
-  assert.deepEqual(restored.proposal, proposal);
+  assert.deepEqual(currentProposal(restored), proposal);
 });
 test('a canonically invalidated search is removed while other in-flight searches and orphan edits stay recoverable', () => {
   const state = workspaceReducer(emptyWorkspace(), { type: 'loaded', searches: [search('deleted'), search('other')] });
@@ -250,7 +250,7 @@ test('option acknowledgements preserve newer text and invalidate only the target
   const updated = { ...initial, revision: 2, options: { followedOnly: true, postingLanguages: ['de-CH', 'fr'] }, draft: { query: 'Submitted work', taskId: null, status: 'interrupted' } };
   const accepted = workspaceReducer(state, { type: 'optionsSaved', search: updated });
   assert.equal(queryText(accepted), 'My unsent text stays exact  ');
-  assert.equal(accepted.proposal, null);
+  assert.equal(currentProposal(accepted), null);
   assert.deepEqual(accepted.searches.find(s => s.id === 's')?.options, updated.options);
   assert.equal(accepted.searches.find(s => s.id === 's')?.draft?.taskId, null);
   const switched = workspaceReducer(state, { type: 'select', id: 'other' });
@@ -266,7 +266,7 @@ test('unchanged canonical option reads preserve valid clarification and ignore d
   let state = workspaceReducer(emptyWorkspace(), { type: 'loaded', searches: [search()] });
   const proposal = { proposalId: 'p', searchId: 's', expectedRevision: 1, query: 'Library jobs', title: 'Library', requirements: [], warnings: [] };
   state = workspaceReducer(state, { type: 'proposal', proposal });
-  assert.equal(workspaceReducer(state, { type: 'optionsSaved', search: { ...search(), proposal } }).proposal, proposal);
+  assert.equal(currentProposal(workspaceReducer(state, { type: 'optionsSaved', search: { ...search(), proposal } })), proposal);
   const newer = workspaceReducer(state, { type: 'optionsSaved', search: search('s', 2) });
   assert.equal(workspaceReducer(newer, { type: 'optionsSaved', search: search() }), newer);
   const deleted = workspaceReducer(state, { type: 'deleted', id: 's' });
@@ -278,13 +278,13 @@ test('canonical options recovery installs a newly completed proposal only for th
   const proposal = { proposalId: 'p', searchId: 's', expectedRevision: 1, query: 'My submitted refinement', title: 'Library', requirements: [], warnings: [] };
   state = workspaceReducer(state, { type: 'query', value: proposal.query });
   const canonical = { ...search(), proposal };
-  assert.equal(workspaceReducer(state, { type: 'optionsSaved', search: canonical }).proposal, proposal);
+  assert.equal(currentProposal(workspaceReducer(state, { type: 'optionsSaved', search: canonical })), proposal);
   const newer = workspaceReducer(state, { type: 'query', value: 'My newer unsent text  ' });
   const updated = workspaceReducer(newer, { type: 'optionsSaved', search: canonical });
-  assert.equal(updated.proposal, null);
+  assert.equal(currentProposal(updated), null);
   assert.equal(queryText(updated), 'My newer unsent text  ');
-  assert.equal(workspaceReducer(state, { type: 'optionsSaved', search: { ...canonical, proposal: { ...proposal, expectedRevision: 2 } } }).proposal, null);
-  assert.equal(workspaceReducer(state, { type: 'optionsSaved', search: { ...canonical, proposal: { ...proposal, searchId: 'other' } } }).proposal, null);
+  assert.equal(currentProposal(workspaceReducer(state, { type: 'optionsSaved', search: { ...canonical, proposal: { ...proposal, expectedRevision: 2 } } })), null);
+  assert.equal(currentProposal(workspaceReducer(state, { type: 'optionsSaved', search: { ...canonical, proposal: { ...proposal, searchId: 'other' } } })), null);
 });
 
 test("the unsaved search is one tab that survives switching, keeps its draft and becomes the saved search on submit", () => {
@@ -342,4 +342,57 @@ test("deleting the selected search selects the neighbouring tab", () => {
   assert.equal(queryText(toUnsaved), "Unsent");
   const only = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a")] });
   assert.equal(workspaceReducer(only, { type: "deleted", id: "a" }).selectedId, null);
+});
+const question = (id: string, query = "Visa support", expectedRevision = 1) => ({ proposalId: `p-${id}`, searchId: id, expectedRevision, query, title: "Library", requirements: [], warnings: [] });
+test("a search that waits for a decision shows its question whenever its tab is opened", () => {
+  let state = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b")] });
+  state = workspaceReducer(state, { type: "query", value: " Visa support " });
+  state = workspaceReducer(state, { type: "proposal", proposal: question("a") });
+  const away = workspaceReducer(state, { type: "select", id: "b" });
+  assert.equal(currentProposal(away), null);
+  assert.equal(currentProposal(workspaceReducer(away, { type: "select", id: "a" }))?.proposalId, "p-a");
+  const removed = workspaceReducer(away, { type: "deleted", id: "b" });
+  assert.equal(removed.selectedId, "a"); assert.equal(currentProposal(removed)?.proposalId, "p-a");
+  // Changed text no longer has this question.
+  const edited = workspaceReducer(state, { type: "query", value: "Visa support in London" });
+  assert.equal(currentProposal(workspaceReducer(workspaceReducer(edited, { type: "select", id: "b" }), { type: "select", id: "a" })), null);
+  // One that the server stored is read in the same way, for the current revision only.
+  const stored = (expectedRevision: number) => workspaceReducer(emptyWorkspace(), { type: "restored", preserveLocal: false,
+    searches: [search("a"), { ...search("b"), proposal: question("b", "Visa support", expectedRevision) }], saved: { activeSearchId: "a", drafts: { b: "Visa support" } } });
+  assert.equal(currentProposal(workspaceReducer(stored(1), { type: "select", id: "b" }))?.proposalId, "p-b");
+  assert.equal(currentProposal(workspaceReducer(stored(0), { type: "select", id: "b" })), null);
+  const unsaved = workspaceReducer(stored(1), { type: "new" });
+  assert.equal(currentProposal(unsaved), null); assert.equal(currentProposal(workspaceReducer(unsaved, { type: "discardNew" }))?.proposalId, "p-b");
+});
+test("an edited search keeps its place among the tabs", () => {
+  const start = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b"), search("c")] });
+  const order = (state: typeof start) => state.searches.map(item => item.id);
+  const sent = workspaceReducer(start, { type: "submitted", search: { ...search("a"), draft: { query: "Archive jobs", taskId: "t" } }, previousId: "a" });
+  assert.deepEqual(order(sent), ["a", "b", "c"]);
+  assert.deepEqual(order(workspaceReducer(sent, { type: "accepted", search: search("a", 2, "Archive jobs"), previousId: "a", submitted: "Archive jobs" })), ["a", "b", "c"]);
+});
+test("a changed follow ends the running check of its search", () => {
+  let state = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b")] });
+  state = workspaceReducer(state, { type: "status", text: "Checking every requirement…", busy: true });
+  const changed = { ...search("a", 2), draft: { query: "Archive jobs", taskId: null, status: "interrupted" } } as Search;
+  const ended = workspaceReducer(state, { type: "followsChanged", search: changed });
+  assert.equal(ended.busy, false); assert.equal(ended.status, ""); assert.equal(ended.searches[0]?.draft?.status, "interrupted");
+  const elsewhere = workspaceReducer(state, { type: "followsChanged", search: search("b", 2) });
+  assert.equal(elsewhere.busy, true); assert.equal(elsewhere.status, state.status); assert.equal(elsewhere.searches[1]?.revision, 2);
+});
+test("a submission that is answered after its tab was left is recorded without opening it", () => {
+  let state = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b")] });
+  state = workspaceReducer(state, { type: "new" });
+  state = workspaceReducer(state, { type: "query", value: "Archive jobs" });
+  state = workspaceReducer(state, { type: "select", id: "b" });
+  state = workspaceReducer(state, { type: "status", text: "Checking the existing search…", busy: true });
+  const created = { ...search("c", 0, "Archive jobs"), status: "pending", draft: { query: "Archive jobs", taskId: "t" } };
+  const recorded = workspaceReducer(state, { type: "submitted", search: created, previousId: null });
+  assert.equal(recorded.selectedId, "b"); assert.equal(recorded.busy, true); assert.equal(recorded.drafts.new, undefined);
+  assert.equal(recorded.searches[2]?.draft?.taskId, "t"); assert.equal(recorded.drafts.c, "Archive jobs");
+  const finished = workspaceReducer(recorded, { type: "accepted", search: search("c", 1, "Archive jobs"), previousId: "c", submitted: "Archive jobs" });
+  assert.equal(finished.selectedId, "b"); assert.equal(finished.status, state.status); assert.equal(finished.busy, true);
+  assert.equal(finished.searches[2]?.revision, 1); assert.equal(finished.drafts.c, undefined);
+  const asked = workspaceReducer(recorded, { type: "proposal", proposal: question("a") });
+  assert.equal(asked.busy, true); assert.equal(currentProposal(asked), null);
 });

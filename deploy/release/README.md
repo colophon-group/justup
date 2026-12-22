@@ -10,7 +10,8 @@ workflow runs it on each push to `main` and keeps the archive for 30 days as the
 the one to [deploy](../host/README.md#get-the-release).
 
 ```sh
-node deploy/release/build.mjs [--unmerged] <40-character-commit> <new-output-directory>
+node scripts/frontend-prepare.mjs <40-character-commit> <new-web-directory>
+node deploy/release/build.mjs [--unmerged] <40-character-commit> <web-directory> <new-output-directory>
 ```
 
 The build rules come from the checkout, and everything else from the commit. The build therefore refuses unless
@@ -18,14 +19,15 @@ The build rules come from the checkout, and everything else from the commit. The
 `--unmerged` leaves out only the last check, for pull requests, and marks the release: the result has
 `"onMain": false` and `release.json` has `"unmerged": true`, which changes the build ID.
 
-The web build runs the code of npm packages, before anything else is put in the release. Run it
-only where no credential can be read, such as in CI: its filtered environment does not keep a package from reading
-the files of the user who starts it.
+The [web build](../frontend/README.md#web-build) runs the code of npm packages. The workflow makes it in a job of its own, on
+another machine than the archive. Run it only where no credential can be read: its filtered environment does not keep a package
+from reading the files of the user who starts it. `build.mjs` runs none of that code. It takes only the files that the
+web build's manifest names, and refuses changed bytes and a web build of another commit.
 
-It needs Node 24, `git`, `npm` and `tar`, reads no credential, and contacts only the npm registry and the
-download addresses in `runtimes.json`. It writes `justup-release.tar.gz` and prints the build ID, the
+`build.mjs` needs Node 24, `git` and `tar`, reads no credential, and contacts only the download addresses in
+`runtimes.json`. It writes `justup-release.tar.gz` and prints the build ID, the
 archive's SHA-256 and `noticesSha256`, which names the text of the privacy and usage notices. A failed build
-leaves no output directory. When npm or a compiler fails, its output goes to standard error.
+leaves no output directory. When npm or a compiler fails, `frontend-prepare.mjs` prints its output on standard error.
 
 | Path in the archive | Holds |
 | --- | --- |
