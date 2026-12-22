@@ -315,7 +315,7 @@ test('versioned multilingual qualification cases preserve source queries and int
   }
 });
 
-test('live snapshots share canonical filtering without cursors, scroll advancement or speculative refill and retain older accepted rows behind new pending work',async t=>{
+test('live snapshots share canonical filtering without cursors, scroll advancement or speculative refill and keep known matches above new unchecked work',async t=>{
   const f=fixture(t,{model:()=>modelOutput({ai:true})}),search=await f.create();
   const first=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});
   assert.equal(first.searches[0].continuation.cursor,null);assert.equal(first.searches[0].reconciliation.complete,true);
@@ -326,7 +326,7 @@ test('live snapshots share canonical filtering without cursors, scroll advanceme
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_search_cursors').get().n,0);
   const next=snapshot([['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]]),newJob=snapshot([['new','alpha',['en']]]).jobs[0];newJob.firstObserved=iso(AT-DAY_MS);next.jobs.push(newJob);f.store.importSnapshot(next);
   const updated=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer}),state=updated.searches[0];
-  assert.notEqual(updated.generation,accepted.generation);assert.equal(updated.revisionKey,JSON.stringify([[search.id,1]]));assert.deepEqual(state.items,[]);assert.equal(state.reconciliation.complete,true);assert.deepEqual(state.reconciliation.retainedItemIds,accepted.searches[0].items.map(j=>j.id));
+  assert.notEqual(updated.generation,accepted.generation);assert.equal(updated.revisionKey,JSON.stringify([[search.id,1]]));assert.deepEqual(state.items,accepted.searches[0].items);assert.equal(state.ai.newerUnchecked,true);assert.equal(state.reconciliation.complete,true);assert.deepEqual(state.reconciliation.retainedItemIds,accepted.searches[0].items.map(j=>j.id));
   const existingTasks=taskCount();await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(taskCount(),existingTasks);assert.equal(f.db.prepare('SELECT delivered_id FROM justup_match_work').get().delivered_id,null);
   f.store.importSnapshot({...next,jobs:next.jobs.filter(j=>j.id!=='a-fr')});const closed=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(closed.searches[0].reconciliation.retainedItemIds.includes('a-fr'),false);
 });

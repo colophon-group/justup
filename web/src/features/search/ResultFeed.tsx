@@ -101,6 +101,7 @@ export function ResultFeed({
           ? (feed.coverage.description ? notice(feed.coverage.description) : "") || t("Listings are out of date. Results return with the next update.")
           : feed.continuation.state === "failed"
             ? t("Requirement checks failed. These positions are not included.")
+            : feed.ai.status === "budget_exhausted" ? t("Not every position is checked yet. Checking continues tomorrow.")
             : t("Search paused. There may be more matches.")}{" "}
         <button className="text-link" id="resume-results" onClick={retry}>{t("Check again")}</button>
       </>
@@ -156,6 +157,11 @@ export function ResultFeed({
           <span>{t("Open")}</span>
         </div>
         {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} onSignIn={() => onSignIn()} /> : null}
+        {feed.ai.newerUnchecked ? <p id="newer-unchecked" className="small-print" role="status">
+          {t(feed.ai.status === "budget_exhausted" ? "These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow."
+            : feed.ai.status === "matching" ? "These are the matches so far. Newer positions are still being checked."
+            : "These are the matches so far. Newer positions are not all checked yet.")}
+        </p> : null}
         <div id="feed">
           {visible.map((job, index) => (
             <JobRow

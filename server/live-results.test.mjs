@@ -147,7 +147,7 @@ test('closure, fourteen-day expiry and paid downgrade remove now-ineligible iden
   s.advance(DAY); const unavailable = await stream.next('unavailable'); assert.equal(unavailable.data.reason, 'reconnect');
 });
 
-test('residual snapshots wait for newest resolution, retain older accepted matches and never move ordinary delivery', async t => {
+test('AI snapshots show every known match, say when newer postings are unchecked and never move ordinary delivery', async t => {
   const s = await setup(t, { classifyDecision: j => j.id === 'newest' ? 'insufficient_evidence' : 'accepted' });
   s.importJobs([job('first', AT - 3 * DAY), job('second', AT - 4 * DAY), job('excluded', AT - 5 * DAY, 'Designer')]); s.search('a', 'search-a', true);
   const stream = await s.connect(); const pending = await stream.next(); assert.deepEqual(ids(pending), []); assert.equal(pending.data.searches[0].continuation.state, 'pending');
@@ -155,19 +155,19 @@ test('residual snapshots wait for newest resolution, retain older accepted match
   // An older posting is decided first, for example by another search with this condition.
   s.app.store.db.prepare(`INSERT INTO justup_match_verdicts SELECT w.condition_id,f.first_seen_at,f.id,f.evidence_key,'accepted',?
     FROM justup_match_work w,justup_job_feed f WHERE w.cohort='visible' AND f.id='second'`).run(AT + DAY);
-  const late = await stream.next(); assert.deepEqual(ids(late), []); assert(late.data.searches[0].reconciliation.retainedItemIds.includes('second'));
+  const late = await stream.next(); assert.deepEqual(ids(late), ['second']); assert.deepEqual([late.data.searches[0].continuation.state, late.data.searches[0].ai], ['pending', { status: 'matching', newerUnchecked: true }]);
   assert.equal(delivered(), null);
   await s.work(); const resolved = await stream.next(); assert.deepEqual(ids(resolved), ['first','second']);
   assert(!JSON.stringify(resolved).includes('excluded')); assert.equal(delivered(), null);
   s.importJobs([job('newest', AT - 2 * DAY), job('first', AT - 3 * DAY), job('second', AT - 4 * DAY)]);
-  const refreshed = await stream.next(); assert.deepEqual(ids(refreshed), []);
+  const refreshed = await stream.next(); assert.deepEqual(ids(refreshed), ['first', 'second']); assert.equal(refreshed.data.searches[0].ai.newerUnchecked, true); assert.ok(!JSON.stringify(refreshed).includes('newest'));
   assert.equal(refreshed.data.searches[0].continuation.state, 'pending');
   assert.equal(refreshed.data.searches[0].reconciliation.complete, true);
   assert.deepEqual(new Set(refreshed.data.searches[0].reconciliation.retainedItemIds), new Set(['first','second']));
   await s.work();
   const uncertain = await stream.next();
   assert.equal(uncertain.data.searches[0].continuation.state, 'exhausted');
-  assert.deepEqual(uncertain.data.searches[0].ai, { status: 'insufficient_evidence' });
+  assert.deepEqual(uncertain.data.searches[0].ai, { status: 'insufficient_evidence', newerUnchecked: false });
   assert.deepEqual(ids(uncertain), ['first', 'second']);
   assert.ok(!JSON.stringify(uncertain).includes('newest'));
 });
@@ -189,10 +189,10 @@ test('a capped reconnect preserves settled uncertainty while leaving ordinary pa
     page = await s.results(page?.continuation.cursor);
     delivered.push(...page.items.map(item => item.id));
     if (page.continuation.state === 'exhausted') break;
-    assert.deepEqual(page.ai, { status: 'matching' });
+    assert.deepEqual(page.ai, { status: 'matching', newerUnchecked: false });
   }
   assert.equal(page.continuation.state, 'exhausted');
-  assert.deepEqual(page.ai, { status: 'insufficient_evidence' });
+  assert.deepEqual(page.ai, { status: 'insufficient_evidence', newerUnchecked: false });
   assert.deepEqual(delivered, confirmed.map(item => item.id));
 
   const resumed = await s.connect('a', { headers: { 'Last-Event-ID': initial.id } });

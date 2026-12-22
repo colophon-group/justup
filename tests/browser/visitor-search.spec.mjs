@@ -291,6 +291,24 @@ test('a page that pauses with its own cursor keeps the rows and resumes from the
   expect(cursors).toEqual([null, 'page-2', 'page-2']);
 });
 
+test('known matches stay on the page while newer positions are unchecked, and the line says how checking goes on', async ({ page }) => {
+  let ai = { status: 'matching', newerUnchecked: true }, state = 'pending';
+  await mockApi(page, {
+    'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': () => ({ ...completed([visibleJob(1), visibleJob(2)]), ai, hiddenMatches: { status: 'lower_bound', count: 3 },
+      continuation: { state, cursor: state === 'exhausted' ? null : 'page-2', retryAfterMs: state === 'exhausted' ? null : 60_000 } }),
+  });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(2);
+  await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are still being checked.');
+  await expect(page.locator('#hidden-matches-title')).toHaveText('At least 3 recent matches hidden');
+  ai = { status: 'budget_exhausted', newerUnchecked: true }; state = 'paused'; await page.reload();
+  await expect(page.locator('#newer-unchecked')).toHaveText('These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow.');
+  await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('#feed-status')).toContainText('Not every position is checked yet. Checking continues tomorrow.');
+  await expect(page.locator('#feed-status')).not.toContainText('No older matches');
+  ai = { status: 'complete', newerUnchecked: false }; state = 'exhausted'; await page.reload();
+  await expect(page.locator('[data-job]')).toHaveCount(2); await expect(page.locator('#newer-unchecked')).toHaveCount(0);
+});
+
 test('same-owner resume keeps interrupted hidden reads metadata-only and within the original budget after multiple pages', async ({ page }) => {
   await freezeClock(page); let reads = 0, metadataStarted = false, releaseMetadata, releaseSession, reachedSession;
   const metadata = new Promise(resolve => { releaseMetadata = resolve; }), sessionHeld = new Promise(resolve => { releaseSession = resolve; });
