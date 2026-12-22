@@ -999,6 +999,7 @@ The [login key](#the-login-key) of `justup-deploy` is in no configuration and ne
 | Sign-in codes | `JUSTUP_SIGN_IN_CODE_KEY` | A code that was sent before and not entered yet is called wrong; the reader has to ask for a new one. Nobody is signed out. The day's count of codes for each network starts again | A code arrives and signs in |
 | Form requests | `JUSTUP_CSRF_SECRET` | In a page that a signed-in reader had open, the next change is refused, such as saving a search, until the page is loaded again. Nobody is signed out | After a reload, a signed-in reader can change a setting |
 | List positions | `JUSTUP_CURSOR_SECRET` | In a list that was open, loading more positions fails until the page is loaded again | A new search loads more positions at its end |
+| Free-week key | `JUSTUP_FREE_WEEK_KEY`, `JUSTUP_FREE_WEEK_PREVIOUS_KEY` | No provider knows it, so nothing is revoked: see below | `logs api` has no line `free_week_key_unknown` since the deployment |
 
 **Claude and TypeSafe.** A refused key halts the provider until an operator clears it, also across deployments, and a mail says so.
 Clear it after the deployment; before it, the old key sets the halt again:
@@ -1065,6 +1066,10 @@ search and no sign-in until the first deployment has ended.
 
 **Sign-in codes, form requests and list positions.** These three are random values of Justup's own, which no provider knows. Make a new one
 [as described](#configuration) and send both twice. What the table says happens at the first deployment and passes by itself.
+
+**Free-week key.** It finds the addresses that have had a free week. Put the old value into
+`JUSTUP_FREE_WEEK_PREVIOUS_KEY` and a new random one into `JUSTUP_FREE_WEEK_KEY`, then send both files twice as above. Without the old value
+those addresses can have another week. Keep it for 372 days, and do not change the key again before that: only one previous key is known.
 
 ### The login key
 
