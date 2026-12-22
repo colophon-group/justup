@@ -1,6 +1,7 @@
 // One React tree serves public HTML and the interactive app. This module never reads a session.
 import { StrictMode } from 'react';
 import { INTERFACE_LOCALES, type InterfaceLocale } from '../i18n/locales.ts';
+import { translate } from '../i18n/messages.ts';
 import { canonicalPath, publicMetadata } from './metadata.ts';
 import { renderToString } from 'react-dom/server';
 import { App } from '../app/App.tsx';
@@ -84,7 +85,7 @@ export async function renderPublicDocument(request: Request, env: Record<string,
   const cursor = route.page === 'companies' ? url.searchParams.get('cursor') || null : null;
   const navigation = new URL(canonical);
   if (route.page === 'companies') {
-    if (catalogueQuery.length > 100 || (cursor && cursor.length > 4096) || url.searchParams.getAll('q').length > 1 || url.searchParams.getAll('cursor').length > 1) return new Response('Invalid company catalogue link.', { status: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    if (catalogueQuery.length > 100 || (cursor && cursor.length > 4096) || url.searchParams.getAll('q').length > 1 || url.searchParams.getAll('cursor').length > 1) return new Response(translate(route.locale, 'Invalid company catalogue link.'), { status: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     if (catalogueQuery) navigation.searchParams.set('q', catalogueQuery);
     if (cursor) navigation.searchParams.set('cursor', cursor);
   }

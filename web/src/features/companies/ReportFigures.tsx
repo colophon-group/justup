@@ -1,9 +1,10 @@
 // The report's figures from the current listing sample: metrics, role mix, pay per role, workplace and skills.
-// Each renders only from data the report carries; an unavailable or empty sample reads "No recent sample".
+// Each renders only from data the report carries; an unavailable or empty sample reads "No recent data".
 import { useState, type ReactNode } from 'react';
 import type { CompanyReport } from '../../api/types.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
+import { translateCount } from '../../i18n/messages.ts';
 import { metadataText, salaryText } from '../search/format.ts';
 import { sevenDayComparison } from './listingActivity.ts';
 import { occupationDomainLabel } from './occupationDomains.ts';
@@ -52,12 +53,14 @@ export function ReportMetrics({ report }: { report: CompanyReport }) {
   const remote = workplace?.items.find(item => item.mode === 'remote')?.count ?? 0;
   const footprint = report.hiringFootprint?.state === 'observed' ? report.hiringFootprint : null;
   return <section className="report-metrics" aria-label={t('Listing snapshot')}>
-    <Metric label={t('LAST 14 DAYS')} value={fortnight === null ? NO_FIGURE : number(fortnight)} note={t('new listings observed')} />
+    {report.listingActivity ? <Metric label={t('LAST 14 DAYS')} value={fortnight === null ? NO_FIGURE : number(fortnight)}
+      note={fortnight === null ? t('new listings observed') : translateCount(locale, fortnight, { one: 'new listing observed', other: 'new listings observed' })} /> : null}
     <Metric label={t('SALARY DISCLOSURE')} value={salaries ? percent(share(salaries.reportedSampleSize, salaries.sampleSize)) : NO_FIGURE}
-      note={salaries ? `${number(salaries.reportedSampleSize)} / ${number(salaries.sampleSize)} ${t('listings report pay')}` : t('No recent sample')} />
+      note={salaries ? `${number(salaries.reportedSampleSize)} / ${number(salaries.sampleSize)} ${translateCount(locale, salaries.sampleSize, { one: 'listing reports pay', other: 'listings report pay' })}` : t('No recent data')} />
     <Metric label={t('REMOTE ROLES')} value={workplace?.labelledSampleSize ? percent(share(remote, workplace.labelledSampleSize)) : NO_FIGURE}
       note={statedLine(workplace) ?? t('of recent listings')} />
-    <Metric label={t('HIRING IN')} value={footprint ? number(footprint.countries.length) : NO_FIGURE} note={t('countries in job listings')} />
+    <Metric label={t('HIRING IN')} value={footprint ? number(footprint.countries.length) : NO_FIGURE}
+      note={footprint ? translateCount(locale, footprint.countries.length, { one: 'country in job listings', other: 'countries in job listings' }) : t('countries in job listings')} />
   </section>;
 }
 
@@ -83,19 +86,19 @@ export function RoleMix({ report }: { report: CompanyReport }) {
   const highest = ranked[0]?.count ?? 1;
   const experienceLine = useStatedLine()(experience);
   return <section className="report-roles report-section" aria-labelledby="report-roles-title">
-    <div className="report-section-heading"><span className="eyebrow">{t('THE ROLE MIX')}</span><span className="report-period">{t('Last 14 days')}</span></div>
+    <div className="report-section-heading"><span className="eyebrow">{t('THE ROLE MIX')}</span><span className="report-period">{t('First seen 2–14 days ago')}</span></div>
     <h2 id="report-roles-title">{t('Where the demand is.')}</h2>
     {ranked.length ? <ol className="report-role-list">{ranked.map((role, index) => <li key={role.id} className={index < ROLE_ROWS ? 'report-role-row' : 'report-role-row sr-only'}>
       <span className="report-rank" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
       <div><span>{roleName(role, t)}</span><i style={{ width: `${role.count / highest * 100}%` }} aria-hidden="true" /></div>
       <b>{number(role.count)}</b>
-    </li>)}</ol> : <p className="report-empty">{t('No recent sample')}</p>}
+    </li>)}</ol> : <p className="report-empty">{t('No recent data')}</p>}
     {roles && roles.unknownSampleSize ? <p className="report-coverage">{t('{labelled} labelled · {unknown} unlabelled', { labelled: number(roles.labelledSampleSize), unknown: number(roles.unknownSampleSize) })}</p> : null}
     {report.experienceMix ? <div className="report-levels">
       <span className="eyebrow">{t('EXPERIENCE MIX')}</span>
       <ul>{experience?.items.length ? [...experience.items].sort((a, b) => b.count - a.count).map(item => <li key={JSON.stringify([item.min, item.max])}>
         <b>{experienceLabel(item.min, item.max, locale, t)}</b> {number(share(item.count, experience.labelledSampleSize))}%
-      </li>) : <li>{experience ? NO_FIGURE : t('No recent sample')}</li>}</ul>
+      </li>) : <li>{experience ? NO_FIGURE : t('No recent data')}</li>}</ul>
       {experienceLine ? <p className="report-coverage">{experienceLine}</p> : null}
     </div> : null}
   </section>;
@@ -121,12 +124,12 @@ export function ReportSalaries({ report }: { report: CompanyReport }) {
       <div className="report-currencies" role="group" aria-label={t('Salary currency')}>
         {currencies.map(block => <button key={block.currency} type="button" aria-pressed={block === active} onClick={() => setChosen(block.currency)}>{block.currency}</button>)}
       </div>
-      <p className="report-pay-sample"><strong>{number(active.sampleSize)}</strong> <span>{t('salary disclosures')}</span></p>
+      <p className="report-pay-sample"><strong>{number(active.sampleSize)}</strong> <span>{translateCount(locale, active.sampleSize, { one: 'salary disclosure', other: 'salary disclosures' })}</span></p>
       <ul className="report-pay-rows">{rows.map(row => <li key={row.id} className="report-pay-row">
         <div><span>{names.get(row.id) ?? row.id}</span><b>{salaryText({ min: row.min, max: row.max, currency: active.currency, period: 'year' }, locale, { compact: true })}</b></div>
         <div className="report-pay-track" aria-hidden="true"><i style={{ left: `${(row.min - lowest) / span * 100}%`, width: `${Math.max(2, (row.max - row.min) / span * 100)}%` }} /></div>
       </li>)}</ul>
-    </> : <p className="report-empty">{t(sampled ? 'No reported salary ranges yet.' : 'No recent sample')}</p>}
+    </> : <p className="report-empty">{t(sampled ? 'No reported salary ranges yet.' : 'No recent data')}</p>}
     <p className="report-salary-note">{t('Published ranges only. No estimates.')}</p>
   </section>;
 }
@@ -152,12 +155,12 @@ export function ListingNotes({ report }: { report: CompanyReport }) {
         <ul className="report-workplace-key">{WORKPLACES.map(mode => <li key={mode}><i data-workplace={mode} aria-hidden="true" />
           {metadataText(mode, locale)} <b>{number(share(counts.get(mode) ?? 0, workplace.labelledSampleSize))}%</b></li>)}</ul>
         <p className="report-coverage">{t('A listing can report more than one workplace mode.')}</p>
-      </> : <p>{workplace ? NO_FIGURE : t('No recent sample')}</p>}
+      </> : <p>{workplace ? NO_FIGURE : t('No recent data')}</p>}
       {workplaceLine ? <p className="report-coverage">{workplaceLine}</p> : null}
     </div> : null}
     {report.skills ? <div className="report-notebook-row">
       <span>{t('Skills in demand')}</span>
-      {topSkills.length ? <ul className="report-skills">{topSkills.map(skill => <li key={skill.id}>{skill.name} <b>{number(skill.count)}</b></li>)}</ul> : <p>{t('No recent sample')}</p>}
+      {topSkills.length ? <ul className="report-skills">{topSkills.map(skill => <li key={skill.id}>{skill.name} <b>{number(skill.count)}</b></li>)}</ul> : <p>{t('No recent data')}</p>}
     </div> : null}
     <p className="report-source-scope">{t('Based on observed job listings.')}</p>
   </section>;
