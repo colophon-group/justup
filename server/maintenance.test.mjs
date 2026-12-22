@@ -39,6 +39,14 @@ test('a failing availability proof, a service without a name and an asynchronous
   const late = setup({ auth: { cleanup: async () => {} } }); late.run(); assert.deepEqual(late.maintenance.state().failing, ['accounts']);
 });
 
+test('a waiting deletion that fails does not keep the others, and is shown and tried again', () => {
+  const waiting = ['one', 'two'], events = []; let broken = true;
+  const maintenance = createMaintenance({ now: () => AT, report: (event) => events.push(event), journal: { maintain() {} }, services: [{ name: 'billing', terminatedAccounts: () => [...waiting] }],
+    auth: { cleanup() {}, finishDeletion(id) { if (broken && id === 'one') throw new Error('damaged'); waiting.splice(waiting.indexOf(id), 1); } } });
+  maintenance.run(); assert.deepEqual(waiting, ['one']); assert.deepEqual(maintenance.state(), { ok: false, failing: ['account_deletions'] }); assert.equal(maintenance.accountsClean(), true);
+  broken = false; maintenance.run(); assert.deepEqual(waiting, []); assert.equal(maintenance.state().ok, true); assert.equal(events.length, 2);
+});
+
 test('a locked database ends the pass, is tried again soon and is shown only when it lasts', () => {
   const f = setup(); f.run(); f.broken.accounts = busy;
   assert.equal(f.run(), 5_000); assert.deepEqual(f.ran, ['accounts'], 'nothing else waits for the same lock');

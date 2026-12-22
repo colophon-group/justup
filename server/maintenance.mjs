@@ -54,6 +54,10 @@ export function createMaintenance({ auth, services, journal, db = null, halts = 
       attempt('spend_ledger', tellHalts);
       // An unusable journal is shown by /health on its own; it stops only deletions while the API runs.
       attempt('deletion_journal', () => journal.maintain());
+      // Deletions that waited for the end of a subscription, each on its own.
+      for (const service of services) attempt('account_deletions', () => {
+        for (const id of service.terminatedAccounts?.() ?? []) attempt('account_deletions', () => { auth.finishDeletion(id); });
+      });
     } catch (error) {
       // Everything else would wait for the same lock, and block the process meanwhile.
       lockedSince ??= now();

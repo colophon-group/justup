@@ -88,7 +88,7 @@ export function createRunnerStatusPublisher({path,identity,config,capabilities,c
 // receipt release.
 export function createBillingRunnerHooks({billing,onTaskFinished,beforeClaim}){
   return {onTaskFinished(task){try{onTaskFinished(task);}finally{billing.taskFinished(task);}},
-    async beforeClaim(){await beforeClaim();billing.reconcileCompletedTasks();}};
+    async beforeClaim(){await beforeClaim();billing.reconcileCompletedTasks();billing.scheduleChecks();}};
 }
 // The live client starts only when the recorded evaluation pass is of its own version.
 export function createJevProvider({config,ledger,env=process.env,qualification=JEV_QUALIFICATION}){
@@ -142,7 +142,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});
     const signInMail=createSignInMailer({db:store.db,config:config.signInMail,client:mailClient,logger:event=>console.warn(JSON.stringify(event))});
-    const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now});
+    const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now,report:event=>console.error(JSON.stringify(event))});
     const workerId=`runner-${config.sourceCommit.slice(0,12)}-${createHash('sha256').update(config.buildIdentity).digest('hex').slice(0,12)}`;
     const statusPath=runnerStatusPath(config),{heartbeat}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,classifierVersion:jev?.classifierVersion??null,
       paidProviders:[...(jev?[JEV_PROVIDER]:[]),...(client||research.harness?[ANTHROPIC_PROVIDER]:[])],
