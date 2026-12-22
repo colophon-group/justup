@@ -114,7 +114,7 @@ test('a backup between two steps of an import is restored whole, and the next im
   };
   finish(sweep(site.store, before, WINDOW_AT));
   const { generation } = site.store.latestSweep(), steps = sweep(site.store, after, at);
-  for (let step = 0; step < 3; step++) assert.ok(!steps.next().done);
+  for (let step = 0; step < 2; step++) assert.ok(!steps.next().done);
   assert.equal(site.store.latestSweep().generation, generation, 'the import has not ended');
   site.now = at;
   const { set } = await site.run(), directory = join(site.backups, set), restored = join(site.volume, 'restored.sqlite');

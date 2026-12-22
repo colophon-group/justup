@@ -488,6 +488,10 @@ never formats or resizes a file that is there. It is refused, before anything is
 
 - units of another Justup installation are there: [remove it](#remove-an-earlier-installation) first
 - something is mounted at `/srv/justup_preview`, or the image has another size
+- a user that Justup did not make is in `justup-preview-state` or `justup-backup`, whose members can open the database, the
+  deletion journal or its copies. The refusal names both. Find out what the user is for. Remove only one that belongs to
+  Justup alone; anything another service shares or nobody can explain stays, and the owner is asked. A deployment and
+  `check-network` refuse for the same reason
 - less than 5 GB of the root disk would stay free.
 
 Look at the host first, as root:
