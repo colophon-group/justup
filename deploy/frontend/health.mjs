@@ -5,11 +5,14 @@
 export async function readHealth(origin, request = fetch) {
   const response = await request(`${origin}/api/v1/health`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
   if (![200, 503].includes(response.status) || !/^application\/json\b/u.test(response.headers.get('Content-Type') ?? '')) throw new Error(`The health request was answered with ${response.status}`);
-  const { ready, coverage, ingest } = await response.json();
+  const { ready, coverage, ingest, deletionJournal, maintenance, spend, storage } = await response.json() ?? {};
   // Without an accepted sweep there is no time; beside one, a missing or broken time must not pass as healthy.
-  const verifiedAt = ingest?.lastSuccess ? Date.parse(coverage?.verifiedAt ?? '') : null;
-  if (typeof ready !== 'boolean' || typeof coverage?.stale !== 'boolean' || !ingest || Number.isNaN(verifiedAt)) throw new Error('The health answer is not from the Justup API');
-  return { ready, paused: coverage.stale, outdated: coverage.current === false, lastRun: ingest.lastRun, verifiedAt };
+  const acceptedAt = ingest?.lastSuccess ? Date.parse(ingest.lastSuccess.finishedAt ?? '') : null;
+  // The source's last change that sweep read. An empty sweep has none.
+  const changedAt = coverage?.verifiedAt == null ? null : Date.parse(coverage.verifiedAt);
+  if ([ready, coverage?.stale, deletionJournal?.ok, maintenance?.ok, spend?.ok, storage?.ok].some(value => typeof value !== 'boolean') || !ingest || Number.isNaN(changedAt) || Number.isNaN(acceptedAt)) throw Object.assign(new Error('The health answer is not from the Justup API'), { code: 'not_from_api' });
+  return { ready, paused: coverage.stale, outdated: coverage.current === false, lastRun: ingest.lastRun,
+    acceptedAt, changedAt, journalOk: deletionJournal.ok, maintenanceOk: maintenance.ok, spendOk: spend.ok, storageOk: storage.ok };
 }
 
 // Whether people can request sign-in codes now, and when they can again if the API knows.
@@ -21,12 +24,17 @@ export async function readSignInCodes(origin, request = fetch) {
   return { enabled: authentication.codesEnabled, resumesAt: Number.isNaN(resumesAt) ? null : resumesAt };
 }
 
-export function describeHealth({ ready, paused, outdated, lastRun, verifiedAt }, now = Date.now()) {
-  const age = verifiedAt === null ? null : now - verifiedAt, problems = [];
+export function describeHealth({ ready, paused, outdated, lastRun, changedAt, acceptedAt, journalOk, maintenanceOk, spendOk, storageOk }, now = Date.now()) {
+  const minutes = time => time === null ? null : Math.floor((now - time) / 60_000), problems = [];
+  const lastSweepAgeMinutes = minutes(acceptedAt), listingsAgeMinutes = minutes(changedAt);
   if (!ready) problems.push('The API or the runner is not ready.');
   if (lastRun?.status === 'failed') problems.push(`The last ingest run failed: ${lastRun.error}`);
-  if (age === null) problems.push('No sweep was accepted yet.');
+  if (acceptedAt === null) problems.push('No sweep was accepted yet.');
   if (paused) problems.push('Listings are paused.');
-  else if (outdated) problems.push('Listings are no longer current: no newer sweep was accepted in time.');
-  return { healthy: !problems.length, lastSweepAgeMinutes: age === null ? null : Math.floor(age / 60_000), problems };
+  else if (outdated) problems.push(`Listings are no longer current: the last change read from the source is ${listingsAgeMinutes} minutes old.`);
+  if (!journalOk) problems.push('The deletion journal cannot be written, so nobody can delete an account or a search.');
+  if (!maintenanceOk) problems.push('Maintenance fails, so expired data or deleted accounts can stay stored. The log of the API names the part.');
+  if (!spendOk) problems.push('A model provider is off until an operator clears it.');
+  if (!storageOk) problems.push('The database has used three quarters of its allowed size. When it is nearly full, the ingest adds no more postings.');
+  return { healthy: !problems.length, lastSweepAgeMinutes, listingsAgeMinutes, problems };
 }

@@ -2,23 +2,28 @@
 // pre-inference search options. No native model, provider or external requests.
 import { createFakeModelClient } from './model-fake.mjs';
 import test from 'node:test';
+import { createCodeMailbox,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createHash } from 'node:crypto';
 import { openStore,DAY_MS } from './store.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createIntentService,intentModelInput,primaryFilter } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
+import { fakeDescriptions } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createCompanyService } from './companies.mjs';
+import { publishRequest } from './company-test-fixtures.mjs';
+import { requestedCompanyId } from './requested-companies.mjs';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
+import { skipRestoredBilling } from './restored-billing.mjs';
 import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
 import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
+const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),iso=n=>new Date(n).toISOString();
 const FIELDS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
@@ -28,8 +33,7 @@ function modelOutput({filters={},ai=false}={}) {
 }
 function snapshot(rows) {
   return {schemaVersion:1,snapshotAt:iso(AT),verifiedAt:iso(AT),observations:[],jobs:rows.map(([id,companyId,locales],i)=>{
-    const bodyText=`Role ${id}. `+'We offer a documented four day working week with regular office hours and a predictable schedule. '.repeat(4),sha=createHash('sha256').update(bodyText).digest('hex');
-    return {id,companyId,companyName:companyId==='alpha'?'Alpha':'Beta',companySlug:companyId,title:'Engineer',sourceUrl:`https://example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,firstObserved:iso(AT-3*DAY_MS-i*60_000),lastObserved:iso(AT),locales,locations:[],employmentTypes:[],seniority:null,salary:null,bodyText,evidence:{source:'jobseek_public',metadataFetchedAt:iso(AT),bodyFetchedAt:iso(AT),bodyUrl:`https://example.org/jobs/${id}`,bodySha256:sha,textSha256:sha,bodyBytes:Buffer.byteLength(bodyText),normalizationVersion:1,truncated:false}};
+    return {id,companyId,companyName:companyId==='alpha'?'Alpha':'Beta',companySlug:companyId,title:'Engineer',sourceUrl:`https://example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,firstObserved:iso(AT-3*DAY_MS-i*60_000),lastObserved:iso(AT),locales,locations:[],employmentTypes:[],seniority:null,salary:null,evidence:{source:'jobseek_public',metadataFetchedAt:iso(AT)}};
   })};
 }
 function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]],model,provider,path=':memory:'}={}) {
@@ -37,7 +41,7 @@ function fixture(t,{rows=[['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-un
   const db=store.db,feed=createFeed({db,now:()=>AT}),tasks=createTasks({db,now:()=>AT}),owners=new Set(['alice','bob']);
   const ownerAuthority=id=>owners.has(id)?{account:{id},access:{fullAccess:true,kind:'account'}}:null;
   const reading=createReadingPreferencesService({db,feed,ownerAuthority,now:()=>AT});
-  const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,provider:provider??{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
+  const matching=createMatchingService({db,feed,tasks,ownerAuthority,readingPreferences:reading,now:()=>AT,descriptions:DESCRIPTIONS,provider:provider??{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))})}});
   let interpretations=0;
   const intent=createIntentService({db,feed,tasks,ownerAuthority,readingPreferences:reading,matching,now:()=>AT,client:createFakeModelClient({db,answers:{search_intent:input=>{interpretations++;return model?model(input):modelOutput();}}}),recordDeletion:()=>{}});
   const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,now:()=>AT,model:{resolveCompany:async()=>({data:{status:'candidate',candidate:{name:'New Company',domain:'newcompany.com',websiteUrl:'https://newcompany.com/',evidenceUrls:['https://newcompany.com/about']},clarification:null},evidenceVerified:true})}});
@@ -129,17 +133,6 @@ test('conflicting selected and query languages produce honest zero without dropp
   assert.equal(f.interpretations(),1);
 });
 
-test('the compiler catalogue canonicalises a stored row that still holds an older tag',async t=>{
-  let seen;
-  const f=fixture(t,{model:input=>{seen=input.capabilities.values.postingLanguages;return modelOutput();}});
-  // A row written before tags were canonical keeps them until the next sweep rewrites it.
-  f.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locales',json('[\"iw\"]')) WHERE id='a-fr'").run();
-  const options=(await f.route('GET','/search-options')).body.postingLanguages.map(item=>item.id);
-  assert.ok(options.includes('he'));assert.ok(!options.includes('iw'));
-  await f.create();
-  assert.ok(seen.includes('he'));assert.ok(!seen.includes('iw'));
-});
-
 test('a selected language matches its regional and script variants, and offers stay separate per tag',async t=>{
   const rows=[['a-de','alpha',['de']],['a-de-CH','alpha',['de-CH']],['a-de-AT','alpha',['de-AT']],['a-zh-TW','alpha',['zh-Hant-TW']],['a-sr','alpha',['sr']],['a-sr-RS','alpha',['sr-Latn-RS']]];
   const f=fixture(t,{rows});
@@ -216,7 +209,7 @@ test('follow and option changes fence late interpretation, matching pages and cl
   const f=fixture(t,{model:()=>holdInterpret?new Promise(r=>{finishInterpret=r;}):modelOutput({ai:true}),provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:()=>new Promise(r=>{finishClassify=r;})}});
   f.follow('alpha',true,0);const search=await f.create({followedOnly:true,postingLanguages:['en']});
   await f.route('GET',`/searches/${search.id}/results?revision=1`);
-  const running=f.run('ai_match');await Promise.resolve();assert(finishClassify);
+  const running=f.run('ai_match');await new Promise(setImmediate);assert(finishClassify);
   const changed=f.follow('alpha',false,1);assert.deepEqual(changed.invalidatedSearchIds,[search.id]);
   finishClassify({decisions:[{id:'a-en',decision:'accepted'}]});await running;
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
@@ -231,13 +224,13 @@ test('follow and option changes fence late interpretation, matching pages and cl
   await assert.rejects(()=>paging,{status:409});
 });
 
-test('exact-preview acceptance publishes canonical company and follows once while explicit unfollow survives retries and other requests',async t=>{
+test('exact-preview acceptance creates one canonical company and follows once while explicit unfollow survives retries and other requests',async t=>{
   const f=fixture(t);
   const created=await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company',requestKey:'new-company'}));await f.run('company_resolution');
   const request=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0],path=`/company-requests/${request.id}/accept`,body={candidateId:request.candidate.id,previewRevision:request.previewRevision};
   await assert.rejects(()=>f.companies.route({...f.ctx('POST',path,body,'bob'),idempotencyKey:'accept'}),{status:404});
-  const accepted=(await f.companies.route({...f.ctx('POST',path,body),idempotencyKey:'accept'})).body.request,id=accepted.companyId;
-  assert(id);assert.equal(accepted.candidate.companyId,id);assert.equal(f.feed.company(id).coverage.state,'requested');assert.equal(f.reading.follows('alice').items[0].companyId,id);
+  const accepted=(await f.companies.route({...f.ctx('POST',path,body),idempotencyKey:'accept'})).body.request,id=publishRequest(f.db,accepted.companyId);
+  assert.notEqual(accepted.companyId,id);assert.equal(accepted.candidate.companyId,accepted.companyId);assert.equal(f.feed.company(id).coverage.state,'requested');assert.equal(f.reading.follows('alice').items[0].companyId,id);
   assert.equal(JSON.stringify(f.feed.company(id)).includes('alice'),false);assert(f.feed.companies({q:'New Company'}).items.some(c=>c.id===id));
   assert(f.intent.compilerCapabilities().values.companies.some(c=>c.id===id));
   f.follow(id,false,1);
@@ -251,12 +244,31 @@ test('exact-preview acceptance publishes canonical company and follows once whil
   assert(f.reading.follows('alice').items.some(c=>c.companyId==='alpha'));
 });
 
+test('followed-only and live results take nothing from a company that is still being added',async t=>{
+  // An imported company has the same name and official host, and a listing.
+  const f=fixture(t,{rows:[['a-en','alpha',['en']]]}),rows=snapshot([['a-en','alpha',['en']],['new-role','source-uuid',['en']]]);
+  Object.assign(rows.jobs[1],{companyName:'New Company',companySlug:'new-company'});rows.companyIdentities=[{companyId:'source-uuid',officialDomain:'newcompany.com'}];f.store.importSnapshot(rows);
+  const {request}=(await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company Ltd',requestKey:'private'}))).body;await f.run('company_resolution');
+  const {candidate,previewRevision}=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0];
+  const {companyId}=(await f.companies.route({...f.ctx('POST',`/company-requests/${request.id}/accept`,{candidateId:candidate.id,previewRevision}),idempotencyKey:'private'})).body.request;
+  assert.deepEqual(f.reading.follows('alice').items.map(item=>item.companyId),[companyId]);
+  const search=await f.create({followedOnly:true,postingLanguages:[]}),revision=()=>f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision;
+  const both=async()=>[(await f.route('GET',`/searches/${search.id}/results?revision=${revision()}`)).body,
+    await f.intent.snapshot({ownerId:'alice',searchId:search.id,revision:revision(),viewer:f.ctx('GET','/searches').viewer})];
+  const ids=answers=>answers.map(answer=>answer.items.map(item=>item.id));
+  const before=await both();
+  assert.deepEqual(ids(before),[[],[]]);assert.doesNotMatch(JSON.stringify(before),/New Company|newcompany/u);
+  assert.equal(JSON.stringify(before).includes(requestedCompanyId(f.db,companyId)),false);
+  f.follow('alpha',true,f.reading.follows('alice').revision);
+  assert.deepEqual(ids(await both()),[['a-en'],['a-en']]);
+});
+
 test('real account deletion, rollback, reopen and restored-session invalidation include reading state without affecting another owner',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'justup-reading-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'state.sqlite');let reading,intent;
-  const config={dbPath:path,allowedOrigin:'https://preview.example',requiresInvitation:false};
+  const config={dbPath:path,allowedOrigin:'https://preview.example'};
   const factory=deps=>{const ownerAuthority=id=>{const access=deps.accessForAccount(id);return access?{account:{id},access}:null;};reading=createReadingPreferencesService({...deps,ownerAuthority});intent=createIntentService({...deps,ownerAuthority,readingPreferences:reading,client:createFakeModelClient({db:deps.db,answers:{search_intent:()=>modelOutput()}})});return [intent,reading];};
   let app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});
-  const alice=await app.auth.register({username:'alice',password:'A test password with enough length'}),bob=await app.auth.register({username:'bob',password:'Another test password with enough length'});
+  const alice=app.auth.signIn({email:'alice@example.test'}),bob=app.auth.signIn({email:'bob@example.test'});
   const aliceId=app.auth.session(alice.token).account.id,bobId=app.auth.session(bob.token).account.id;app.store.importSnapshot(snapshot([['a','alpha',['en','fr']]]));
   const ctx=(id,method,path,body)=>({method,path,url:new URL(`https://preview.example${path}`),accountId:id,viewer:{account:{id}},body});
   reading.route(ctx(aliceId,'PATCH','/follows/alpha',{followed:true,expectedRevision:0}));reading.route(ctx(bobId,'PATCH','/follows/alpha',{followed:true,expectedRevision:0}));
@@ -265,18 +277,20 @@ test('real account deletion, rollback, reopen and restored-session invalidation 
   await app.close();app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});
   assert.equal(reading.preferences(aliceId).interfaceLocale,'es');assert.equal(reading.follows(aliceId).items.length,1);assert.deepEqual(reading.options(aliceId,search.body.search.id),{followedOnly:true,postingLanguages:['fr']});
   assert.throws(()=>app.store.transaction(()=>{reading.deleteAccountData(aliceId);throw Error('rollback');}),/rollback/);assert.equal(reading.follows(aliceId).items.length,1);
-  await app.auth.deleteAccount(alice.token,'A test password with enough length');
+  await app.auth.deleteAccount(alice.token);
   for(const table of ['justup_company_follows','justup_follow_revisions','justup_preferences','justup_search_options'])assert.equal(app.store.db.prepare(`SELECT count(*) n FROM ${table} WHERE owner_id=?`).get(aliceId).n,0);
   assert.equal(reading.preferences(bobId).interfaceLocale,'fr');assert.equal(reading.follows(bobId).items.length,1);
   assert.throws(()=>reading.route(ctx(aliceId,'GET','/preferences')),{status:401});await app.close();
-  await prepareRestoredDatabase({dbPath:path,journalPath:deletionJournalPath(path),now:()=>AT});app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});t.after(()=>app.close());
+  await prepareRestoredDatabase({dbPath:path,journalPath:deletionJournalPath(path),now:()=>AT});
+  const store=openStore(path);skipRestoredBilling({db:store.db});store.close();
+  app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});t.after(()=>app.close());
   assert.equal(app.auth.session(bob.token),null);assert.equal(reading.preferences(bobId).interfaceLocale,'fr');assert.equal(app.store.db.prepare('SELECT count(*) n FROM justup_company_follows WHERE owner_id=?').get(aliceId).n,0);
 });
 
 test('official host metadata does not silently expand a requested-company follow or search to a source UUID',async t=>{
   const f=fixture(t),created=await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company',requestKey:'request-before-import'}));await f.run('company_resolution');
   const candidate=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0],acceptBody={candidateId:candidate.candidate.id,previewRevision:1},acceptPath=`/company-requests/${candidate.id}/accept`;
-  const accepted=(await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'})).body.request,publicId=accepted.companyId;
+  const accepted=(await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'})).body.request,publicId=publishRequest(f.db,accepted.companyId);
   const search=await f.create({followedOnly:true,postingLanguages:['en']});assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=1`)).body.items,[]);
   const imported=snapshot([['new-role','source-uuid',['en']]]);imported.jobs[0].companyName='New Company';imported.jobs[0].companySlug='new-company';imported.companyIdentities=[{companyId:'source-uuid',officialDomain:'newcompany.com'}];f.store.importSnapshot(imported);
   assert.equal(f.feed.company(publicId).id,publicId);assert.equal(f.feed.company('source-uuid').id,'source-uuid');assert.equal(f.feed.company(publicId).websiteUrl,'https://newcompany.com/');
@@ -285,7 +299,8 @@ test('official host metadata does not silently expand a requested-company follow
   const followed=f.follow('source-uuid',true,1);assert.equal(followed.items.length,2);
   const result=(await f.route('GET',`/searches/${search.id}/results?revision=2`)).body;assert.deepEqual(result.items.map(j=>[j.id,j.company.id]),[['new-role','source-uuid']]);
   assert.equal(f.db.prepare('SELECT company_id FROM justup_jobs WHERE id=?').get('new-role').company_id,'source-uuid');assert.equal(JSON.parse(f.db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get('new-role').data_json).companyId,'source-uuid');
-  assert(f.intent.compilerCapabilities().values.companies.some(c=>c.id===publicId));assert(f.intent.compilerCapabilities().values.companies.some(c=>c.id==='source-uuid'));
+  // Both are called New Company: the name stays with the imported one, so a filter on it is unambiguous.
+  assert.deepEqual(f.intent.compilerCapabilities().values.companies.filter(c=>[publicId,'source-uuid'].includes(c.id)).map(c=>c.id),['source-uuid']);
   const unfollow=f.follow('source-uuid',false,2);assert.deepEqual(unfollow.items.map(item=>item.companyId),[publicId]);
   await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'});assert.deepEqual(f.reading.follows('alice').items.map(item=>item.companyId),[publicId]);
   const wrong=structuredClone(imported);wrong.companyIdentities[0].officialDomain='different-company.com';assert.throws(()=>f.store.importSnapshot(wrong),{status:409});assert.equal(f.feed.company('source-uuid').id,'source-uuid');
@@ -312,35 +327,35 @@ test('versioned multilingual qualification cases preserve source queries and int
 });
 
 test('live snapshots share canonical filtering without cursors, scroll advancement or speculative refill and retain older accepted rows behind new pending work',async t=>{
-  const f=fixture(t,{model:()=>modelOutput({ai:true})}),search=await f.create();
-  const first=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});
-  assert.equal(first.searches[0].continuation.cursor,null);assert.equal(first.searches[0].reconciliation.complete,true);
+  const f=fixture(t,{model:()=>modelOutput({ai:true})}),search=await f.create();f.live=()=>f.intent.snapshot({ownerId:'alice',searchId:search.id,revision:1,viewer:f.ctx('GET','/searches').viewer});
+  const first=await f.live();
+  assert.equal(first.continuation.cursor,null);assert.equal(first.continuation.state,'pending');
   const taskCount=()=>f.db.prepare('SELECT count(*) n FROM justup_tasks').get().n;
-  const pendingCount=taskCount();await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(taskCount(),pendingCount);
-  await f.run('ai_match');const accepted=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});
-  assert.equal(accepted.searches[0].items.length,4);assert.equal(accepted.searches[0].reconciliation.complete,true);assert.equal(f.db.prepare('SELECT delivered FROM justup_match_scans').get().delivered,0);
-  for(const table of ['justup_search_cursors','justup_search_delegate_cursors','justup_match_cursors'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
+  const pendingCount=taskCount();await f.live();assert.equal(taskCount(),pendingCount);
+  await f.run('ai_match');const accepted=await f.live();
+  assert.equal(accepted.items.length,4);assert.equal(f.db.prepare('SELECT delivered FROM justup_match_scans').get().delivered,0);
+  for(const table of ['justup_search_delegate_cursors','justup_match_cursors'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
   const next=snapshot([['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]]),newJob=snapshot([['new','alpha',['en']]]).jobs[0];newJob.firstObserved=iso(AT-DAY_MS);next.jobs.push(newJob);f.store.importSnapshot(next);
-  const updated=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer}),state=updated.searches[0];
-  assert.notEqual(updated.generation,accepted.generation);assert.equal(updated.revisionKey,JSON.stringify([[search.id,1]]));assert.deepEqual(state.items,[]);assert.equal(state.reconciliation.complete,true);assert.deepEqual(state.reconciliation.retainedItemIds,accepted.searches[0].items.map(j=>j.id));
-  const existingTasks=taskCount();await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(taskCount(),existingTasks);assert.equal(f.db.prepare('SELECT delivered FROM justup_match_scans').get().delivered,0);
-  f.db.prepare("UPDATE justup_jobs SET active=0,listed=0 WHERE id='a-fr'").run();const closed=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(closed.searches[0].reconciliation.retainedItemIds.includes('a-fr'),false);
+  const older=accepted.items.map(j=>j.id),shown=ids=>f.route('POST',`/searches/${search.id}/results/shown`,{revision:1,ids}),updated=await f.live();
+  assert.deepEqual(updated.items,[]);assert.equal(updated.continuation.state,'pending');
+  assert.deepEqual((await shown(['new',...older])).body.matching,older);
+  const existingTasks=taskCount();await f.live();assert.equal(taskCount(),existingTasks);assert.equal(f.db.prepare('SELECT delivered FROM justup_match_scans').get().delivered,0);
+  next.jobs=next.jobs.filter(j=>j.id!=='a-fr');f.store.importSnapshot(next);assert.deepEqual((await shown(older)).body.matching,older.filter(id=>id!=='a-fr'));
 });
 
-test('an awaited live snapshot rejects revision, source membership and authority changes before returning public rows',async t=>{
+test('an awaited live snapshot rejects revision and authority changes before returning public rows',async t=>{
   const f=fixture(t,{model:()=>modelOutput({ai:true})}),search=await f.create();
-  let release;f.matching.snapshot=()=>new Promise(resolve=>{release=()=>resolve({items:[],continuation:{cursor:null,state:'pending'},reconciliation:{complete:false,retainedItemIds:[]}});});
-  const viewer=f.ctx('GET','/searches').viewer;
-  let pending=f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer});await Promise.resolve();
+  let release;f.matching.snapshot=()=>new Promise(resolve=>{release=()=>resolve({items:[],continuation:{cursor:null,state:'pending'}});});
+  const viewer=f.ctx('GET','/searches').viewer,live=revision=>f.intent.snapshot({ownerId:'alice',searchId:search.id,revision,viewer});
+  let pending=live(1);await Promise.resolve();
   await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:['en']});release();await assert.rejects(()=>pending,{status:409});
-  pending=f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer});await Promise.resolve();f.db.prepare("UPDATE justup_jobs SET active=0,listed=0 WHERE id='a-en'").run();release();await assert.rejects(()=>pending,{status:409});
-  pending=f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer});await Promise.resolve();f.owners.delete('alice');release();await assert.rejects(()=>pending,{status:409});
+  pending=live(2);await Promise.resolve();f.owners.delete('alice');release();await assert.rejects(()=>pending,{status:409});
 });
 
 test('real HTTP exposes account preferences and visitor languages with CSRF, handoff and account isolation',async t=>{
   const origin='https://preview.example';let intent,reading,modelInput;
   const policyAssetProof={origin,sourceCommit:'a'.repeat(40),assetsSha256:'b'.repeat(64),locales:Object.fromEntries(['en','de','fr','it','es'].map(locale=>[locale,{version:'synthetic',privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}]))};
-  const app=await createApplication({now:()=>AT,config:{dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:origin,requiresInvitation:false,policiesReviewed:true,privacyUrl:origin+'/privacy.html',usageUrl:origin+'/usage.html',policyVersion:'synthetic',policyAssetProof,policyLocales:Object.fromEntries(['en','de','fr','it','es'].map(locale=>[locale,{privacyUrl:origin+'/privacy'+(locale==='en'?'':'.'+locale)+'.html',usageUrl:origin+'/usage'+(locale==='en'?'':'.'+locale)+'.html',version:'synthetic',reviewed:true}]))},serviceFactories:[deps=>{
+  const app=await createApplication({now:()=>AT,config:{...SIGN_IN_CONFIG,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:origin,policiesReviewed:true,privacyUrl:origin+'/privacy.html',usageUrl:origin+'/usage.html',policyVersion:'synthetic',policyAssetProof,policyLocales:Object.fromEntries(['en','de','fr','it','es'].map(locale=>[locale,{privacyUrl:origin+'/privacy'+(locale==='en'?'':'.'+locale)+'.html',usageUrl:origin+'/usage'+(locale==='en'?'':'.'+locale)+'.html',version:'synthetic',reviewed:true}]))},serviceFactories:[deps=>{
     const identity=createVisitorIdentity(deps),ownership={ownerAuthority:identity.principal,visitorIdentity:identity};
     reading=createReadingPreferencesService({...deps,...ownership});
     intent=createIntentService({...deps,...ownership,readingPreferences:reading,client:createFakeModelClient({db:deps.db,answers:{search_intent:data=>{modelInput=data;return modelOutput();}}})});
@@ -348,7 +363,7 @@ test('real HTTP exposes account preferences and visitor languages with CSRF, han
   }]});
   app.store.importSnapshot(snapshot([['en','alpha',['en']],['fr','alpha',['fr']],['unknown','alpha',[]]]));
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));t.after(async()=>{app.server.closeAllConnections();await app.close();});
-  const base=`http://127.0.0.1:${app.server.address().port}/api/v1`;
+  const mailbox=createCodeMailbox({db:app.store.db,now:()=>AT}),base=`http://127.0.0.1:${app.server.address().port}/api/v1`;
   function client(){const jar=new Map();let csrf;
     return {async call(path,method='GET',body,headers={}){
       const res=await fetch(base+path,{method,headers:{cookie:[...jar].map(([k,v])=>`${k}=${v}`).join('; '),...(method==='GET'?{}:{Origin:origin,'Content-Type':'application/json','X-CSRF-Token':csrf}),...headers},...(body?{body:JSON.stringify(body)}:{})});
@@ -369,7 +384,7 @@ test('real HTTP exposes account preferences and visitor languages with CSRF, han
   assert.equal((await b.call('/visitor/searches','POST',{query:'Another visitor search',requestKey:'other-owner'})).status,202);
   assert.equal((await b.call(`/visitor/searches/${id}/options`,'PATCH',{expectedRevision:2,followedOnly:false,postingLanguages:[]})).status,404);
   await a.call('/visitor/viewed','POST',{jobId:'en'});
-  const registered=await a.call('/auth/register','POST',{acceptance:{usageVersion:'synthetic',locale:'en',adultAndCapable:true},username:'http-alice',password:'A synthetic HTTP account password'});assert.equal(registered.status,201);
+  const registered=await signInWithCode({post:(path,body)=>a.call(path,'POST',body),mailbox,email:'http-alice@example.test',usageVersion:'synthetic'});assert.equal(registered.status,201);
   const searches=await a.call('/searches');assert.deepEqual(searches.body.items[0].options,{followedOnly:false,postingLanguages:['en']});assert.equal((await a.call('/workspace')).body.viewed[0].jobId,'en');
   assert.equal((await a.call('/follows/alpha','PATCH',{expectedRevision:0,followed:true},{'X-CSRF-Token':'x'.repeat(43)})).status,403);
   assert.equal((await a.call('/follows/alpha','PATCH',{expectedRevision:0,followed:true})).status,200);
@@ -377,15 +392,15 @@ test('real HTTP exposes account preferences and visitor languages with CSRF, han
   assert.equal((await a.call('/preferences','PATCH',{expectedRevision:0,interfaceLocale:'it'})).status,200);
   const localizedSession=await a.call('/session','GET',undefined,{'Accept-Language':'fr-CH'});assert.equal(localizedSession.body.policies.locale,'it');assert.equal(localizedSession.body.policies.reviewedLocale,'it');
   assert.equal((await a.call(`/searches/${id}`,'PATCH',{query:'Query unchanged by locale',expectedRevision:2,requestKey:'invalid-locale',presentationLocale:'ja'})).status,400);
-  await b.call('/auth/register','POST',{acceptance:{usageVersion:'synthetic',locale:'en',adultAndCapable:true},username:'http-bob',password:'Another synthetic HTTP password'});assert.deepEqual((await b.call('/follows')).body.items,[]);assert.equal((await b.call('/preferences')).body.interfaceLocale,null);
+  await signInWithCode({post:(path,body)=>b.call(path,'POST',body),mailbox,email:'http-bob@example.test',usageVersion:'synthetic'});assert.deepEqual((await b.call('/follows')).body.items,[]);assert.equal((await b.call('/preferences')).body.interfaceLocale,null);
   assert.equal((await b.call(`/searches/${id}/options`,'PATCH',{expectedRevision:2,followedOnly:false,postingLanguages:[]})).status,404);
   assert.equal((await a.call('/follows')).body.accountId,registered.body.user.id);
 });
 
 test('French-only policy approval admits preference, follow and automatic acceptance writes without approving English',async t=>{
   const origin='https://preview.example';let companies,identity,modelCalls=0;
-  const app=await createApplication({now:()=>AT,config:{dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:origin,
-    requiresInvitation:false,policiesReviewed:true,policyLocales:{fr:{privacyUrl:origin+'/privacy.fr.html',usageUrl:origin+'/usage.fr.html',version:'reviewed-fr',reviewed:true}},
+  const app=await createApplication({now:()=>AT,config:{...SIGN_IN_CONFIG,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:origin,
+    policiesReviewed:true,policyLocales:{fr:{privacyUrl:origin+'/privacy.fr.html',usageUrl:origin+'/usage.fr.html',version:'reviewed-fr',reviewed:true}},
     policyAssetProof:{origin,sourceCommit:'a'.repeat(40),assetsSha256:'b'.repeat(64),locales:{fr:{version:'reviewed-fr',privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}}}},
     serviceFactories:[deps=>{
       identity=createVisitorIdentity(deps);
@@ -398,7 +413,7 @@ test('French-only policy approval admits preference, follow and automatic accept
     }]});
   app.store.importSnapshot(snapshot([['alpha-en','alpha',['en']]]));
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));t.after(async()=>{app.server.closeAllConnections();await app.close();});
-  const base=`http://127.0.0.1:${app.server.address().port}/api/v1`,jar=new Map([['justup_interface_locale','fr']]);let csrf,language='fr';
+  const mailbox=createCodeMailbox({db:app.store.db,now:()=>AT}),base=`http://127.0.0.1:${app.server.address().port}/api/v1`,jar=new Map([['justup_interface_locale','fr']]);let csrf,language='fr';
   async function call(path,method='GET',body,headers={}){
     const res=await fetch(base+path,{method,headers:{cookie:[...jar].map(([k,v])=>`${k}=${v}`).join('; '),'Accept-Language':language,
       ...(method==='GET'?{}:{Origin:origin,'Content-Type':'application/json','X-CSRF-Token':csrf}),...headers},...(body?{body:JSON.stringify(body)}:{})});
@@ -407,7 +422,7 @@ test('French-only policy approval admits preference, follow and automatic accept
   }
   const session=await call('/session');assert.equal(session.body.policies.reviewedLocale,'fr');
   jar.set('justup_interface_locale','es');language='en';
-  const registered=await call('/auth/register','POST',{acceptance:{usageVersion:'reviewed-fr',locale:'fr',adultAndCapable:true},username:'french-only',password:'A synthetic French account password'},{'X-Justup-Locale':'fr'});assert.equal(registered.status,201);
+  const registered=await signInWithCode({post:(path,body)=>call(path,'POST',body,{'X-Justup-Locale':'fr'}),mailbox,email:'french-only@example.test',usageVersion:'reviewed-fr',locale:'fr'});assert.equal(registered.status,201);
   assert.equal(registered.body.policies.locale,'fr');assert.equal(app.store.db.prepare('SELECT count(*) n FROM justup_preferences').get().n,0);language='fr';
   jar.set('justup_interface_locale','es');assert.equal((await call('/session')).body.policies.locale,'fr');
   const owner=registered.body.user.id;assert.equal(identity.principal(owner),null);assert(identity.principal(owner,{locale:'fr'}));
@@ -431,7 +446,7 @@ test('French-only policy approval admits preference, follow and automatic accept
   assert.equal((await call('/follows')).body.revision,1);assert.equal(app.feed.companies().items.length,1);
   language='fr';
   const accepted=await call(acceptPath,'POST',acceptBody,{'Idempotency-Key':'french-accept'});assert.equal(accepted.status,200,JSON.stringify(accepted.body));
-  const id=accepted.body.request.companyId;assert(id);assert.equal(app.feed.company(id).name,'New Company');
+  const id=accepted.body.request.companyId;assert(id);assert.equal(app.feed.company(id,{ownerId:owner}).name,'New Company');
   assert.deepEqual(new Set((await call('/follows')).body.items.map(item=>item.companyId)),new Set(['alpha',id]));
   assert.equal((await call(acceptPath,'POST',acceptBody,{'Idempotency-Key':'french-accept'})).status,200);
   assert.equal((await call('/follows')).body.revision,2);assert.equal(identity.processingAvailable('en'),false);

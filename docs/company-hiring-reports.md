@@ -35,11 +35,12 @@ sample", and a missing figure is a dash.
 - Metrics: the last 14 days are the two 7-day totals added, and a dash on a
   `stale` report; salary disclosure is
   `reportedSalaries.reportedSampleSize` over the sample; remote roles are the
-  remote workplace count over the sample; hiring in counts the footprint's
+  remote workplace count over the listings that state a workplace, with the count
+  of those that do not, and a dash when none does; hiring in counts the footprint's
   countries.
 - Role mix: the role families in `hiringRoles` ranked by count, seven rows shown
   and the rest kept for screen readers, with the unlabelled count, and the experience mix in years
-  as shares of the sample. Shares and the 7-day change read as a locale number
+  as shares of the listings that state it, with the count of those that do not. Shares and the 7-day change read as a locale number
   with a closed-up "%".
 - Pay per role: `roleSalaries`, one currency at a time, most-sampled currency
   first, at most seven roles, each range with its currency. Whole amounts read in
@@ -47,8 +48,8 @@ sample", and a missing figure is a dash.
   never rounded. With listings in the role sample but no annual range it reads
   "No reported salary ranges yet."; with an unavailable or empty sample, "No
   recent sample"; without `roleSalaries` the panel is absent.
-- From the listings: the workplace mix as shares of the sample (a listing can
-  report more than one mode) and the five most frequent `skills`.
+- From the listings: the workplace mix as shares of the listings that state one (a listing can
+  report more than one mode), with the count of those that do not, and the five most frequent `skills`.
 - On the record: the latest check, the approved career-page links, the delay
   notice for a `stale` report and the request link.
 
@@ -91,19 +92,25 @@ task or source read. The standard API no-store/noindex headers still apply.
 The report has `companyId`, `asOf`, `provenance`, `scope`, `freshness`,
 `monitoringSince`, `sourceChecks`, `hiringRoles`, `reportedSalaries`, `hiringFootprint` and
 `methodology`. The browser decoder also accepts the optional
-[report layout fields](#read-the-report-layout-fields). `asOf` is when the report was computed. Listing verification,
+[report layout fields](#read-the-report-layout-fields). `asOf` is when the report was computed: once per company after each ingest run or published Hiring Wire edition, and when that edition turns a week old, on the first request,
+and again only when that result was dropped from memory. The sample's window ends 48 hours before `asOf`, so a kept
+report never includes a listing that guests may not see. Missing or stale import evidence is judged on every request. Listing verification,
 historical observation, source generation and publication have their own explicit
 timestamps; none are replaced with the request time.
 
+`freshness.listings` is `fresh` until 24 hours after the source's last change that a successful ingest run read, and
+`unavailable` from then on or without such a run ([freshness](job-data.md#freshness)). `fresh` therefore means
+usable, not live.
+
 `provenance.importVerifiedAt` and `importGeneration` identify the last successful
-ingest run. `sampleObservedFrom`/`sampleObservedThrough` are the start and end of that
+ingest run. `importVerifiedAt` is the source's last change that it read. `sampleObservedFrom`/`sampleObservedThrough` are the start and end of that
 run, which observed every eligible sample row (null for an empty sample).
 
 ## Read current structured samples
 
 `scope.kind` is `eligible_public_listing_sample`. Its `firstObservedFrom` and
 `firstObservedThrough` describe the rolling 14-day to 48-hour source discovery
-window. This is the same fresh, active, unreserved public eligibility boundary
+window. This is the same active, unreserved public eligibility boundary
 used by the guest feed. It is independent of cookies, paid access, follows,
 private requests and saved search criteria. `completeCompanyCoverage:false`
 always applies: the source crawls the company's career pages, which need not list
@@ -155,8 +162,8 @@ recent listing never enters these samples.
 
 The browser and public HTML share one validated report read for source links and
 structured samples, laid out as in [the report page](#read-the-report-page).
-Shares use the whole sample as their denominator, so unlabelled listings are
-never dropped from it. Pay is shown only as annual ranges per role in their own
+Workplace and experience shares count the listings that state one, and the number
+of those that do not stands beside them. Pay disclosure is a share of the whole sample. Pay is shown only as annual ranges per role in their own
 currency, never converted. Unavailable or empty samples show no figure, while
 company identity and independent approved career-page links remain usable.
 
@@ -266,11 +273,11 @@ reader uses the same field. Successful lookups emit only
 `companyIdentities:[{companyId,officialDomain}]`, using the validated HTTPS website
 hostname. No name, applicant-tracking-system URL, parent-domain guess or `www`
 rewrite supplies identity proof. A shared host never merges distinct source IDs
-or binds an imported company to an accepted request. Until a separately reviewed
-identity link exists, requested and imported companies can remain separate on
-the same domain; their reports, follows and priority stay separate too. Missing,
-invalid or duplicate rows omit host metadata, and a failed lookup fails
-the run. A recorded host is not replaced. No new credential, network host,
+or binds an imported company to an accepted request. Only a monitoring approval
+that names the source company joins the two; until then requested and imported
+companies on one domain have separate reports, follows and priority. Missing,
+invalid or duplicate rows omit host metadata. A failed lookup leaves the
+remaining hosts unread, and the next run asks for them again. A recorded host is not replaced. No new credential, network host,
 source write or crawler setup is involved. Raw source posting IDs/company IDs
 remain unchanged. Existing stored aliases are preserved.
 

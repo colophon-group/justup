@@ -11,6 +11,7 @@ import { createHiringWireService } from './hiring-wire.mjs';
 import { fakeWireEditorial } from './hiring-wire-fixtures.mjs';
 import { createCompanyReports } from './company-reports.mjs';
 import { createHandler } from './http.mjs';
+import { listRequestedCompany } from './company-test-fixtures.mjs';
 import { digest } from './hiring-wire-facts.mjs';
 import { runIngest, createSourceClient } from './ingest.mjs';
 import { createFakeSource, sourceDocument, FAKE_SOURCE } from './fixtures/job-source.mjs';
@@ -46,20 +47,20 @@ function fixture(t, jobs = [job('visible')]) {
 }
 async function publish(f, value = snapshot()) {
   const now = () => Date.parse(END) + 2 * 3_600_000, tasks = createTasks({ db: f.db, now });
-  const editorial = await fakeWireEditorial(f.db, (context) => ({ snapshotId: context.snapshot.id, items: [{ factId: context.facts[0].id, angle: 'counts' }] }));
+  const editorial = await fakeWireEditorial(f.db);
   const wire = createHiringWireService({ db: f.db, tasks, now, source: { authoritative: true, version: value.sourceVersion, readSnapshot: async () => value }, editorial });
   wire.enqueuePeriod(END);
   const task = tasks.claim({ workerId: 'report-test', kinds: ['hiring_wire'] });
   assert.equal((await wire.runTask(task)).committed, true);
 }
 
-test('current snapshot supports sampled roles and separate salary units without inventing history or hidden jobs', t => {
+test('current snapshot supports sampled roles and separate salary units without inventing history or hidden jobs', async t => {
   const f = fixture(t, [job('visible-usd', 3, { occupation: { id: '1', name: 'Software Engineer' }, salary: { min: 100, max: 200, currency: 'USD', period: 'year' } }),
     job('visible-eur', 4, { salary: { min: 10, max: null, currency: 'EUR', period: 'hour' } }),
     job('visible-month', 5, { occupation: { id: '1', name: 'Software Engineer' }, salary: { min: 5, max: 8, currency: 'USD', period: 'month' } }),
     job('missing-unit', 6, { salary: { min: 30, max: 40, currency: null, period: 'year' } }),
     job('unlabelled', 7), job('hidden-latest', 1, { occupation: { id: 'secret-role', name: 'Restricted title' }, salary: { min: 999, max: 999, currency: 'PRIVATE', period: 'secret' } })]);
-  const report = f.reports.report('company-1');
+  const report = await f.reports.report('company-1');
   assert.equal(report.monitoringSince, null); assert.equal(report.hiringHistory.state, 'unavailable');
   assert.deepEqual(report.sourceChecks,{state:'unavailable',items:[]});
   assert.deepEqual(report.hiringRoles, { state: 'available', sampleSize: 5, labelledSampleSize: 2, unknownSampleSize: 3, items: [{ id: 'software-engineering', name: 'Software Engineering', count: 2 }] });
@@ -71,20 +72,20 @@ test('current snapshot supports sampled roles and separate salary units without 
   assert.equal(report.provenance.sampleObservedFrom, iso(AT));
   for (const forbidden of ['hidden-latest', 'Restricted title', 'secret-role', 'PRIVATE', 'bodyText', 'positionsTotal', 'headquarters']) assert.equal(JSON.stringify(report).includes(forbidden), false);
   f.setNow(AT + DAY_MS);
-  assert.equal(f.reports.report('company-1').hiringRoles.state, 'unavailable');
-  assert.equal(f.reports.report('company-1').provenance.sampleObservedThrough, null);
+  assert.equal((await f.reports.report('company-1')).hiringRoles.state, 'unavailable');
+  assert.equal((await f.reports.report('company-1')).provenance.sampleObservedThrough, null);
 });
 
-test('roles roll up to occupation domains and an unlisted occupation counts as unlabelled', t => {
+test('roles roll up to occupation domains and an unlisted occupation counts as unlabelled', async t => {
   const occupied = (id, occupationId, name) => job(id, 3, { occupation: { id: occupationId, name } });
   const f = fixture(t, [occupied('scientist', '8', 'Data Scientist'), occupied('engineer', '7', 'Data Engineer'), occupied('designer', '13', 'Designer'),
     occupied('unlisted', '999999', 'Data Whisperer'), job('unlabelled')]);
-  const { hiringRoles } = f.reports.report('company-1');
+  const { hiringRoles } = await f.reports.report('company-1');
   assert.deepEqual(hiringRoles, { state: 'available', sampleSize: 5, labelledSampleSize: 3, unknownSampleSize: 2,
     items: [{ id: 'data-ai', name: 'Data & AI', count: 2 }, { id: 'product-design', name: 'Product & Design', count: 1 }] });
 });
 
-test('experience and workplace summaries count only structured labels on eligible public company listings', t => {
+test('experience and workplace summaries count only structured labels on eligible public company listings', async t => {
   const location = workplace => ({ name: 'Office', workplace });
   const f = fixture(t, [
     job('range', 3, { experience: { min: 2.5, max: 4 }, locations: [location('remote'), location('remote'), location('hybrid')] }),
@@ -96,18 +97,20 @@ test('experience and workplace summaries count only structured labels on eligibl
     job('hidden-latest', 1, { experience: { min: 42 }, locations: [location('hybrid')] }),
     job('other-company', 3, { companyId: 'company-2', experience: { min: 2.5, max: 4 }, locations: [location('onsite')] }),
   ]);
-  const report = f.reports.report('company-1');
+  const report = await f.reports.report('company-1');
   assert.deepEqual(report.experienceMix, { state: 'available', sampleSize: 6, labelledSampleSize: 4, unknownSampleSize: 2,
     items: [{ min: 5, max: null, count: 2 }, { min: null, max: 2, count: 1 }, { min: 2.5, max: 4, count: 1 }] });
   assert.deepEqual(report.workplaceMix, { state: 'available', sampleSize: 6, labelledSampleSize: 3, unknownSampleSize: 3,
     items: [{ mode: 'hybrid', count: 1 }, { mode: 'onsite', count: 1 }, { mode: 'remote', count: 2 }] });
+  f.setNow(AT + DAY_MS - 1);
+  assert.equal((await f.reports.report('company-1')).experienceMix.state, 'available');
   f.setNow(AT + DAY_MS);
-  const stale = f.reports.report('company-1');
+  const stale = await f.reports.report('company-1');
   assert.deepEqual(stale.experienceMix, { state: 'unavailable' });
   assert.deepEqual(stale.workplaceMix, { state: 'unavailable' });
 });
 
-test('hiring footprint counts direct country IDs only in eligible public company listings', t => {
+test('hiring footprint counts direct country IDs only in eligible public company listings', async t => {
   const country = id => ({ id, name: null, workplace: 'remote', geoType: 'country' });
   const switzerland = country('2658434'), germany = country('2921044');
   const f = fixture(t, [
@@ -117,7 +120,7 @@ test('hiring footprint counts direct country IDs only in eligible public company
     job('recent', 1, { locations: [country('6252001')] }),
     job('other-company', 3, { companyId: 'company-2', locations: [country('1861060')] }),
   ]);
-  const before = f.reports.report('company-1');
+  const before = await f.reports.report('company-1');
   assert.deepEqual(before.hiringFootprint, {
     state: 'observed', source: 'jobseek_direct_country_locations_v1', sampleSize: 3,
     knownSampleSize: 2, unknownSampleSize: 1, countries: [{ code: 'CH', count: 2 }, { code: 'DE', count: 1 }],
@@ -127,14 +130,14 @@ test('hiring footprint counts direct country IDs only in eligible public company
 
   f.setNow(AT + 1);
   const remaining = ['unmapped', 'recent', 'other-company'].map(id => JSON.parse(f.db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get(id).data_json))
-    .map(row => ({ ...row, lastObserved: iso(AT + 1), active: true, reserved: false, hasContent: true, bodyText: null, evidence: { ...row.evidence, metadataFetchedAt: iso(AT + 1) } }));
+    .map(row => ({ ...row, lastObserved: iso(AT + 1), active: true, reserved: false, hasContent: true, evidence: { source: 'jobseek_public', metadataFetchedAt: iso(AT + 1) } }));
   f.load(remaining, { observations: ['multiple', 'swiss'].map(id => ({ id, active: false, observedAt: iso(AT + 1), reserved: false })) });
-  assert.deepEqual(f.reports.report('company-1').hiringFootprint, {
+  assert.deepEqual((await f.reports.report('company-1')).hiringFootprint, {
     state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 1,
     knownSampleSize: 0, unknownSampleSize: 1, countries: [],
   });
   f.setNow(AT + DAY_MS + 1);
-  assert.deepEqual(f.reports.report('company-1').hiringFootprint, {
+  assert.deepEqual((await f.reports.report('company-1')).hiringFootprint, {
     state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 0,
     knownSampleSize: 0, unknownSampleSize: 0, countries: [],
   });
@@ -146,7 +149,7 @@ test('crossed one-sided salary observations keep their counts without a reversed
     job('upper-only', 4, { salary: { min: null, max: 50, currency: 'USD', period: 'year' } }),
   ]);
   await publish(f, snapshotV2());
-  const report = f.reports.report('company-1');
+  const report = await f.reports.report('company-1');
   const salary = report.reportedSalaries;
   assert.equal(salary.groups.some(group => group.min !== null && group.max !== null && group.min > group.max), false);
   assert.deepEqual(salary, { state: 'available', sampleSize: 2, reportedSampleSize: 2, groupedSampleSize: 2,
@@ -160,7 +163,7 @@ test('crossed one-sided salary observations keep their counts without a reversed
   assert.deepEqual(report.hiringHistory.points.map(point => point.newListings), [1, 2]);
 });
 
-test('salary grouping retains ordered ranges, individual one-sided bounds and exact unit/missingness counts', t => {
+test('salary grouping retains ordered ranges, individual one-sided bounds and exact unit/missingness counts', async t => {
   const f = fixture(t, [
     job('range-one', 3, { salary: { min: 100, max: 200, currency: 'USD', period: 'year' } }),
     job('range-two', 3, { salary: { min: 90, max: 300, currency: 'USD', period: 'year' } }),
@@ -173,7 +176,7 @@ test('salary grouping retains ordered ranges, individual one-sided bounds and ex
     job('no-bounds', 3, { salary: { min: null, max: null, currency: 'USD', period: 'year' } }),
     job('no-salary'),
   ]);
-  assert.deepEqual(f.reports.report('company-1').reportedSalaries, {
+  assert.deepEqual((await f.reports.report('company-1')).reportedSalaries, {
     state: 'available', sampleSize: 10, reportedSampleSize: 8, groupedSampleSize: 5, incompleteSampleSize: 3, unknownSampleSize: 2,
     groups: [
       { currency: 'EUR', period: 'hour', sampleSize: 1, min: 10, max: null },
@@ -186,18 +189,18 @@ test('salary grouping retains ordered ranges, individual one-sided bounds and ex
 
 test('published frozen history stays attributable after 24 hours and closures do not rewrite historical activity', async t => {
   const f = fixture(t); await publish(f);
-  const report = f.reports.report('company-1');
+  const report = await f.reports.report('company-1');
   assert.equal(report.monitoringSince, '2026-09-01T00:00:00.000Z');
   assert.equal(report.hiringHistory.state, 'available');
   assert.deepEqual(report.hiringHistory.points.map(value => value.newListings), [1, 2]);
   assert.equal(report.provenance.history.asOf, END); assert.notEqual(report.asOf, END);
   assert.equal(report.freshness.history, 'fresh');
   f.load([], { observations: [{ id: 'visible', active: false, observedAt: iso(AT + 1), reserved: false }], verifiedAt: iso(AT + 1) });
-  assert.deepEqual(f.reports.report('company-1').hiringHistory.points.map(value => value.newListings), [1, 2]);
-  assert.equal(f.reports.report('company-1').hiringRoles.sampleSize, 0);
+  assert.deepEqual((await f.reports.report('company-1')).hiringHistory.points.map(value => value.newListings), [1, 2]);
+  assert.equal((await f.reports.report('company-1')).hiringRoles.sampleSize, 0);
   f.setNow(Date.parse(END) + 8 * DAY_MS);
-  assert.equal(f.reports.report('company-1').freshness.history, 'stale');
-  assert.deepEqual(f.reports.report('company-1').hiringHistory.points.map(value => value.newListings), [1, 2]);
+  assert.equal((await f.reports.report('company-1')).freshness.history, 'stale');
+  assert.deepEqual((await f.reports.report('company-1')).hiringHistory.points.map(value => value.newListings), [1, 2]);
   for (const forbidden of ['closed-historical-listing', 'historical-listing-two', 'private-source-scope', 'rev-1', 'snapshot_json']) assert.equal(JSON.stringify(report).includes(forbidden), false);
 });
 
@@ -206,7 +209,7 @@ test('published v1 and v2 retain the same activity and their original immutable 
   await publish(first,v1);await publish(second,v2);
   const before=first.db.prepare('SELECT snapshot_json,snapshot_sha256 FROM hiring_wire_editions').get();
   assert.equal(before.snapshot_sha256,digest(v1));assert.deepEqual(JSON.parse(before.snapshot_json),v1);
-  const older=first.reports.report('company-1'),newer=second.reports.report('company-1');
+  const older=await first.reports.report('company-1'),newer=await second.reports.report('company-1');
   assert.deepEqual(newer.hiringHistory,older.hiringHistory);assert.equal(newer.monitoringSince,older.monitoringSince);
   assert.deepEqual(older.sourceChecks,{state:'unavailable',items:[{publicLink:null,trackedSince:v1.scopes[0].trackedSince,lastVerifiedAt:END}]});
   assert.deepEqual(newer.sourceChecks,{state:'available',items:[{publicLink:v2.scopes[0].publicLink,trackedSince:v2.scopes[0].trackedSince,lastVerifiedAt:END}]});
@@ -227,7 +230,7 @@ test('malformed v2 approval metadata makes published history unavailable even wi
     const f=fixture(t),value=snapshotV2();await publish(f,value);change(value);
     f.db.exec('DROP TRIGGER hiring_wire_published_immutable; DROP TRIGGER hiring_wire_period_immutable; DROP TRIGGER hiring_wire_snapshot_immutable;');
     f.db.prepare('UPDATE hiring_wire_editions SET snapshot_json=?,snapshot_sha256=?').run(JSON.stringify(value),digest(value));
-    const report=f.reports.report('company-1');
+    const report=await f.reports.report('company-1');
     assert.equal(report.hiringHistory.state,'unavailable');assert.equal(report.provenance.history,null);
     assert.deepEqual(report.sourceChecks,{state:'unavailable',items:[]});
     assert.equal(report.monitoringSince,null);assert.equal(report.hiringRoles.sampleSize,1);
@@ -242,7 +245,7 @@ test('multi-board links retain a post-cutoff scope reset without losing attribut
     publicLink:null,trackedSince:resetAt,lastVerifiedAt:null,
     coverage:[{start:'2026-10-12T00:00:00.000Z',end:END,state:'unknown'}]});
   await publish(f,value);
-  const report=f.reports.report('company-1');
+  const report=await f.reports.report('company-1');
   assert.deepEqual(report.sourceChecks,{state:'partial',items:[
     {publicLink:value.scopes[0].publicLink,trackedSince:'2026-09-01T00:00:00.000Z',lastVerifiedAt:END},
     {publicLink:null,trackedSince:resetAt,lastVerifiedAt:null}
@@ -257,10 +260,10 @@ test('multi-board links retain a post-cutoff scope reset without losing attribut
   assert.equal(JSON.stringify(report).includes('new-private-revision'),false);
   // Later in-memory source edits cannot relabel or repair a published snapshot.
   value.scopes[0].publicLink.url='https://careers.example.com/reassigned/jobs';
-  assert.equal(f.reports.report('company-1').sourceChecks.items[0].publicLink.url,'https://careers.example.com/team/jobs');
+  assert.equal((await f.reports.report('company-1')).sourceChecks.items[0].publicLink.url,'https://careers.example.com/team/jobs');
   f.setNow(Date.parse(END)+8*DAY_MS);
-  assert.equal(f.reports.report('company-1').freshness.history,'stale');
-  assert.deepEqual(f.reports.report('company-1').sourceChecks,report.sourceChecks);
+  assert.equal((await f.reports.report('company-1')).freshness.history,'stale');
+  assert.deepEqual((await f.reports.report('company-1')).sourceChecks,report.sourceChecks);
 });
 
 test('available approved links do not assert a successful check or complete history',async t=>{
@@ -269,7 +272,7 @@ test('available approved links do not assert a successful check or complete hist
     publicLink:{...value.scopes[0].publicLink,url:'https://ats.example.org/openings',provenance:'ats-careers',approvedAt:value.generatedAt},
     coverage:[{start:'2026-10-12T00:00:00.000Z',end:END,state:'unknown'}]});
   await publish(f,value);
-  const report=f.reports.report('company-1');
+  const report=await f.reports.report('company-1');
   assert.equal(report.sourceChecks.state,'available');assert.equal(report.sourceChecks.items[1].lastVerifiedAt,null);
   assert.equal(report.sourceChecks.items[1].publicLink.approvedAt,value.generatedAt);
   assert.equal(report.hiringHistory.state,'partial');
@@ -277,14 +280,14 @@ test('available approved links do not assert a successful check or complete hist
 
 test('v2 with no approved links keeps attributable counts and explicit unavailable link evidence',async t=>{
   const f=fixture(t),value=snapshotV2();value.scopes[0].publicLink=null;await publish(f,value);
-  const report=f.reports.report('company-1');
+  const report=await f.reports.report('company-1');
   assert.equal(report.sourceChecks.state,'unavailable');assert.equal(report.sourceChecks.items[0].publicLink,null);
   assert.equal(report.hiringHistory.state,'available');assert.equal(report.provenance.history.sha256,digest(value));
 });
 
 test('zero newly observed listings is reported only for an explicitly complete historical period', async t => {
   const f = fixture(t), value = snapshot(); value.postings.shift(); await publish(f, value);
-  const points = f.reports.report('company-1').hiringHistory.points;
+  const points = (await f.reports.report('company-1')).hiringHistory.points;
   assert.deepEqual(points.map(value => value.newListings), [0, 2]);
   assert.equal(points[0].state, 'complete');
 });
@@ -293,11 +296,34 @@ test('interrupted and new scopes retain observed activity with unknown full coun
   const f = fixture(t), value = snapshot();
   value.scopes.push({ ...structuredClone(value.scopes[0]), id: 'new-scope', trackedSince: '2026-10-20T00:00:00.000Z', coverage: [{ start: '2026-10-20T00:00:00.000Z', end: END, state: 'interrupted' }] });
   await publish(f, value);
-  const report = f.reports.report('company-1');
+  const report = await f.reports.report('company-1');
   assert.equal(report.hiringHistory.state, 'partial');
   assert.deepEqual(report.hiringHistory.points.map(value => [value.newListings, value.observedListings, value.completeScopeCount, value.scopeCount]), [[null, 1, 1, 2], [null, 2, 1, 2]]);
   assert(report.hiringHistory.points[0].reasons.includes('new_scope'));
   assert(report.hiringHistory.points[1].reasons.includes('interrupted_scope'));
+});
+
+test('a kept report shows a published edition at once and drops a removed one', async t => {
+  const f = fixture(t), history = async () => (await f.reports.report('company-1')).provenance.history?.sha256 ?? null;
+  assert.equal(await history(), null); await publish(f); assert.equal(await history(), digest(snapshot()));
+  const kept = await f.reports.report('company-1'); assert.equal(await f.reports.report('company-1'), kept, 'served from memory meanwhile');
+  f.db.exec('DELETE FROM hiring_wire_editions'); assert.equal(await history(), null);
+  assert.equal((await f.reports.report('company-1')).sourceChecks.state, 'unavailable');
+});
+
+test('a kept report says when its edition turns a week old', async t => {
+  const f = fixture(t), end = Date.parse(END), freshness = async () => (await f.reports.report('company-1')).freshness; await publish(f);
+  const last = end + 7 * DAY_MS - 1, seen = job('visible'); f.setNow(last);
+  f.load([{ ...seen, lastObserved: iso(last), evidence: { ...seen.evidence, metadataFetchedAt: iso(last) } }]);
+  assert.deepEqual(await freshness(), { listings: 'fresh', history: 'fresh' });
+  f.setNow(end + 7 * DAY_MS); assert.deepEqual(await freshness(), { listings: 'fresh', history: 'stale' });
+});
+
+test('an edition that changes while a report is computed discards that report', async t => {
+  const f = fixture(t); await publish(f); let reads = 0;
+  const feed = { ...f.feed, companyJobs: (...args) => { if (++reads === 1) f.db.exec('DELETE FROM hiring_wire_editions'); return f.feed.companyJobs(...args); } };
+  const report = await createCompanyReports({ db: f.db, feed, now: f.now }).report('company-1');
+  assert.equal(reads, 2); assert.equal(report.provenance.history, null);
 });
 
 test('source hash, publication order, pending state and future observations fail closed without losing current facts', async t => {
@@ -309,7 +335,7 @@ test('source hash, publication order, pending state and future observations fail
     if (column === 'publication') f.db.prepare('UPDATE hiring_wire_editions SET published_at=?').run(Date.parse(END));
     if (column === 'pending') f.db.exec("UPDATE hiring_wire_editions SET status='pending'");
     if (column === 'future') f.setNow(Date.parse(END) + 30 * 60_000);
-    const report = f.reports.report('company-1');
+    const report = await f.reports.report('company-1');
     assert.equal(report.hiringHistory.state, 'unavailable'); assert.equal(report.monitoringSince, null);
     assert.equal(report.provenance.history, null);
     if (column !== 'future') assert.equal(report.hiringRoles.sampleSize, 1);
@@ -317,18 +343,18 @@ test('source hash, publication order, pending state and future observations fail
 });
 
 test('the scheduled ingest preserves source reports separately from a request sharing its official host', async t => {
-  const f = fixture(t, []), id = f.feed.publishCompany({ name: 'Example', domain: 'employer.example', websiteUrl: 'https://employer.example/', evidenceUrls: ['https://employer.example/about'] });
+  const f = fixture(t, []), id = listRequestedCompany(f, { name: 'Example', domain: 'employer.example', websiteUrl: 'https://employer.example/', evidenceUrls: ['https://employer.example/about'] });
   const reading = createReadingPreferencesService({ db: f.db, feed: f.feed, now: f.now, ownerAuthority: owner => ({ account: { id: owner }, access: { fullAccess: true } }) });
   reading.followAcceptedCompany('synthetic-owner', id);
-  const source = createFakeSource({ jobs: [sourceDocument('posting-1', AT - 3 * DAY_MS, { last_seen_at: AT / 1000 })],
+  const source = createFakeSource({ jobs: [sourceDocument('posting-1', AT - 3 * DAY_MS, { company_id: 'company-1', last_seen_at: AT / 1000 })],
     companies: [{ id: 'company-1', name: 'Example', slug: 'example', website: 'https://employer.example/' }] });
   await runIngest({ store: f.store, now: f.now, client: createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, now: f.now, sleep: async () => {} }) });
   assert.equal(f.feed.company('company-1').id, 'company-1'); assert.equal(f.feed.companies().items.length, 2);
   assert.equal(reading.follows('synthetic-owner').items[0].companyId, id);
   assert.equal(f.db.prepare('SELECT company_id FROM justup_jobs').get().company_id, 'company-1');
   await publish(f);
-  assert.equal(f.reports.report('company-1').companyId, 'company-1'); assert.equal(f.reports.report('company-1').hiringHistory.state, 'available');
-  assert.equal(f.reports.report(id).hiringHistory.state, 'unavailable');assert.equal(f.reports.report(id).hiringRoles.sampleSize,0);
+  assert.equal((await f.reports.report('company-1')).companyId, 'company-1'); assert.equal((await f.reports.report('company-1')).hiringHistory.state, 'available');
+  assert.equal((await f.reports.report(id)).hiringHistory.state, 'unavailable');assert.equal((await f.reports.report(id)).hiringRoles.sampleSize,0);
 });
 
 test('report HTTP reads are public and cookie-independent while private scopes and writes are denied', async t => {

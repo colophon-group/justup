@@ -18,8 +18,8 @@ German, French, Italian and Spanish.
   ([sources](job-data.md#sources)).
 - **Fourteen days.** Publication time is when the job data source first observed the posting. A posting is
   eligible for 14 days from then, while the hourly ingest still finds it open. Re-crawls, edits and URL changes
-  do not reset the clock. If the ingest has not succeeded for 3 hours, or the source has not changed for 12
-  hours, results pause instead of showing old data ([job data](job-data.md)).
+  do not reset the clock. When the last change that a successful ingest read is 3 hours old,
+  search shows when the listings were updated and calls nothing live or new. At 24 hours results pause ([freshness](job-data.md#freshness)).
 - **Newest first.** Results are always ordered by publication time, newest first, with the posting ID as
   tie-breaker. Relevance, preferences and model output never reorder them, and there is no other sort.
 - **Unknown stays unknown.** Missing salary, seniority or location is shown as missing, never guessed.
@@ -63,13 +63,12 @@ searches, drafts and viewed postings into the account.
 
 ## Accounts and access
 
-- Local username and password accounts ([accounts](auth.md)). Registration is invitation-only by default and
-  capped at 30 accounts by default; both are configuration. Sessions last seven days.
-- A new account has the same limited access as a visitor. Verifying an email address
-  ([account verification](account-verification.md)) makes a free period ready; the user then activates it
-  deliberately. The free period is seven days, or one calendar month for a verified former Jobseek user.
+- People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). The first sign-in
+  creates the account. Sessions last seven days. A short message confirms the sign-in.
+- A new account sees the same postings as a visitor until the user starts the free week, once, on the
+  Membership page.
 - Paid access uses Stripe's hosted Checkout ([billing](account-billing.md)), with `weekly` and `monthly`
-  plans. Billing and email verification are off by default.
+  plans. Billing is off by default.
 - Deleting an account removes its searches, drafts, follows, requests and billing records.
 - **Membership** (`/#membership`): what Plus gives, and the plans, "USD 3 /week" and "USD 10 /month"
   (amounts in `web/src/features/account/membership.ts`). Signed out, it offers the free week, which asks to
@@ -78,16 +77,20 @@ searches, drafts and viewed postings into the account.
   the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
   plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
-  of the paid period. An account that is not yet verified (`limited`) or whose payment or deletion is being
-  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL; access
-  changes only when the server records the payment. While billing is off there is no button and no message
-  about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
+  of the paid period. When a payment failed and no paid period runs (`past_due`, or `paymentDue` in a free
+  period), it says so and offers "Manage plan ↗", which then opens the unpaid invoice's own Stripe page, where
+  the reader pays with another card. An account whose payment or deletion is being
+  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
+  back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
+  when the server records the payment. While billing is off there is no button and no message
+  about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗", or
+  "Manage plan ↗" when a renewal payment failed)
   and Settings link here.
-- **Settings** (the top bar's settings button) has three sections. Account: sign in, or the username with
-  Log out and Delete account. Your access: the plan the session carries, with a date only when the server
+- **Settings** (the top bar's settings button) has three sections. Account: sign in, or the account's name and
+  email address with Log out and Delete account, which is confirmed with a code sent by email. Your access: the plan the session carries, with a date only when the server
   sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
-  period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
-  server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus) to the membership
+  period ended, or paid access ended when a subscription was the last grant to end; otherwise the
+  server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus or a failed renewal payment) to the membership
   page. Language & display: interface language (browser preference or one of the
   five; on a language address such as `/de/` it shows that language), and Reduce motion. Links to the privacy notice and terms sit at its foot.
 
@@ -97,6 +100,8 @@ searches, drafts and viewed postings into the account.
   Public, server rendered, and paged. Besides All companies, the reader can switch to the companies they
   follow or have requested; these views read again when a follow or request is added, and an unfollowed
   company leaves the Followed view at once. Signed out, both views are empty and Follow asks to sign in.
+  Follow and Prioritize pressed signed out are carried out once after that sign-in, for that company, and a
+  short message says so. Closing the dialog, leaving the page or signing in to another account drops them.
   The company count and the "monitoring" figure appear once the whole list is loaded; a partial list shows
   neither. A company that is being set up offers "Prioritize ↑": with full access it records a priority
   request (which also follows the company), without it opens the membership page, and signed out it asks to
@@ -104,13 +109,23 @@ searches, drafts and viewed postings into the account.
 - **Company report** (`/companies/:id`): identity, approved career-page links with their last check
   ([source coverage](source-coverage.md)), current role, salary, experience and workplace samples from fresh
   postings, and historical activity where the source history supports it
-  ([company reports](company-hiring-reports.md)). The report includes a globe of hiring locations.
+  ([company reports](company-hiring-reports.md)). The report includes a globe of hiring locations. While a
+  company has no report yet, its page offers priority as the catalogue does.
 - **Follow** a company from the catalogue or its report, and limit any search to followed companies
   ([reading preferences](reading-preferences.md)).
 - **Request a company.** The user names a company; known companies resolve immediately, unknown ones go
-  through a model-assisted identity lookup and the user confirms or rejects the candidate. An accepted
-  company joins the catalogue at once, marked as requested; monitoring its career pages is a separate setup
-  step tracked as queued, in progress, blocked or monitoring ([company requests](../scripts/company-requests/README.md)).
+  through a model-assisted identity lookup and the user confirms or rejects the candidate. A company the
+  catalogue already has is not requested: its page opens, or its priority is requested while it is being set up.
+  An accepted
+  company the catalogue does not have is "Being added": only the people who requested it see it, in their
+  Requested and Followed views, their requests and its page. It is in no public list, search, filter, report or
+  Hiring Wire edition, and for everyone else its address is "Page not found". Someone who requests the same
+  company joins the request and is not told of an earlier one. The company joins the catalogue for everyone
+  when monitoring of its career pages is first recorded, under the name and website the operator reviewed ([company requests](../scripts/company-requests/README.md)).
+  A confirmed request is deleted under "Your company requests" on the request page, after a question that says
+  what stays. Deleting a request or an account removes the request. While the company is being added, the
+  requester then no longer sees or follows it, and it goes with its last request. A company in the catalogue
+  stays, and so does the requester's follow of it.
 
 ## Hiring Wire
 
@@ -121,7 +136,7 @@ A strip under the masthead shows a weekly tape of company hiring changes when a 
 
 The landing page, catalogue and company reports are server rendered per language (`/`, `/de/`, `/fr/`,
 `/it/`, `/es/`). Privacy and Terms notices are static pages in all five languages
-([web app](../web/README.md)). Registration and private processing stay closed until the served notices
+([web app](../web/README.md)). Sign-in and private processing stay closed until the served notices
 are configured as reviewed ([processing admission](processing-admission.md)).
 
 ## Job data

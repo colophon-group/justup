@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { SCHEMA_VERSION } from './schema.mjs';
 import { mkdtempSync, rmSync, statSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -45,9 +46,25 @@ test('health/version expose fixed identity and explicitly unavailable runner', a
   await new Promise((r) => application.server.listen(0, '127.0.0.1', r));
   t.after(async () => { application.server.closeAllConnections(); await application.close(); });
   const base = `http://127.0.0.1:${application.server.address().port}/api/v1`;
-  const health = await (await fetch(base + '/health')).json(); assert.equal(health.ready, true); assert.deepEqual(health.deletionJournal, { ok: true }); assert.equal(health.runner.ready, false);
+  const health = await (await fetch(base + '/health')).json(); assert.equal(health.ready, true); assert.deepEqual([health.deletionJournal, health.storage], [{ ok: true }, { ok: true }]); assert.equal(health.runner.ready, false);
   const version = await (await fetch(base + '/version')).json(); assert.equal(version.sourceCommit, 'a'.repeat(40));
-  assert.equal(version.buildIdentity, 'build-a'); assert.equal(version.schemaVersion,3); assert.equal(version.importGeneration, null);
+  assert.equal(version.buildIdentity, 'build-a'); assert.equal(version.schemaVersion,SCHEMA_VERSION); assert.equal(version.importGeneration, null);
+});
+
+test('health shows and the log names a failing cleanup and a halted provider while the site stays open', async (t) => {
+  let used = null;
+  const events = [], application = await createApplication({ config: { allowedOrigin: 'https://preview.example', paidProviders: () => used }, authFactory: () => ({ session: () => null, cleanup() {} }),
+    serviceFactories: [() => ({ name: 'searches', cleanup() { throw new Error('private words'); } })], report: (event) => events.push(event), now: () => Date.parse('2026-12-22T12:00:00Z') });
+  await new Promise((r) => application.server.listen(0, '127.0.0.1', r));
+  t.after(async () => { application.server.closeAllConnections(); await application.close(); });
+  const health = async () => { const reply = await fetch(`http://127.0.0.1:${application.server.address().port}/api/v1/health`), text = await reply.text(); assert.doesNotMatch(text, /private words/); return { status: reply.status, ...JSON.parse(text) }; };
+  const before = await health(); assert.equal(before.status, 200); assert.equal(before.ready, true);
+  assert.deepEqual(before.maintenance, { ok: false }); assert.deepEqual(before.spend, { ok: true });
+  assert.deepEqual(events.map(({ event, service }) => [event, service]), [['maintenance_failed', 'searches']]);
+  createSpendLedger({ db: application.store.db, now: () => Date.parse('2026-12-22T11:00:00Z') }).halt('anthropic', 'provider_limit');
+  const after = await health(); assert.equal(after.status, 200); assert.equal(after.ready, true);
+  assert.deepEqual(after.spend, { ok: false });
+  used = ['typesafe']; assert.deepEqual((await health()).spend, { ok: true }, 'the runner does not use this provider'); used = ['typesafe', 'anthropic']; assert.deepEqual((await health()).spend, { ok: false });
 });
 
 test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects unsafe setup', async (t) => {
@@ -66,37 +83,37 @@ test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects u
   } finally { process.umask(oldMask); }
 });
 
-test('product runtime configuration distinguishes admission, account retention and sessions', () => {
+test('runtime configuration reads the session lifetime and the sign-in code key', () => {
   const defaults = configFromEnv(INGRESS);
-  assert.equal(defaults.requiresInvitation, true); assert.equal(defaults.accountTtlMs, undefined);
-  const config = configFromEnv({ ...INGRESS, JUSTUP_REQUIRES_INVITATION: 'false', JUSTUP_MAX_ACCOUNTS: 'none',
-    JUSTUP_ACCOUNT_TTL_MS: 'none', JUSTUP_SESSION_TTL_MS: '1000', JUSTUP_ACCOUNT_EXPIRES_AT: '1790000000000' });
-  assert.equal(config.requiresInvitation, false); assert.equal(config.maxAccounts, null);
-  assert.equal(config.accountTtlMs, null); assert.equal(config.sessionTtlMs, 1000); assert.equal(config.accountExpiresAt, 1790000000000);
-  for (const value of ['0','-1','1.5','Infinity','secret-value']) assert.throws(() => configFromEnv({...INGRESS,JUSTUP_MAX_ACCOUNTS:value}), /MAX_ACCOUNTS/);
+  assert.equal(defaults.sessionTtlMs, undefined); assert.equal(defaults.signInCodeKey, undefined);
+  const config = configFromEnv({ ...INGRESS, JUSTUP_SESSION_TTL_MS: '1000', JUSTUP_SIGN_IN_CODE_KEY: 'k'.repeat(32) });
+  assert.equal(config.sessionTtlMs, 1000); assert.equal(config.signInCodeKey, 'k'.repeat(32));
 });
 
 test('disk restore preparation invalidates sessions while preserving durable identities and private work', async (t) => {
   const dir=mkdtempSync(join(tmpdir(),'justup-durable-restore-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=join(dir,'live.sqlite'),restored=join(dir,'restored.sqlite');let clock=Date.UTC(2026,9,31);
-  const application=await createApplication({config:{dbPath:path,allowedOrigin:'https://preview.example',requiresInvitation:false},now:()=>clock});
-  const signedUp=await application.auth.register({username:'durable',password:'only-a-fixture-password'});
+  const application=await createApplication({config:{dbPath:path,allowedOrigin:'https://preview.example'},now:()=>clock});
+  const signedUp=application.auth.signIn({email:'durable@example.test'});
   const task=application.tasks.enqueue({ownerId:signedUp.account.id,kind:'search_intent',requestKey:'durable-task',payload:{query:'A synthetic query'}});
   application.store.db.prepare('VACUUM INTO ?').run(restored);await application.close();
-  assert.deepEqual(await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(path),now:()=>clock}),{schemaVersion:3,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe','anthropic']});
+  assert.deepEqual(await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(path),now:()=>clock}),{schemaVersion:SCHEMA_VERSION,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe','anthropic']});
   // The CLI prepares a restore with only the live path, without the serving configuration or its secrets.
   const cli=join(dir,'cli.sqlite');rmSync(cli,{force:true});
   const before=new DatabaseSync(restored);before.exec(`VACUUM INTO '${cli}'`);before.close();
   const entry=new URL('./main.mjs',import.meta.url).pathname,run=(env,file)=>spawnSync(process.execPath,[entry,'--prepare-restored-db',file],{env:{PATH:process.env.PATH,...env},encoding:'utf8',timeout:30_000});
   const prepared=run({JUSTUP_DB_PATH:path},cli);
-  assert.equal(prepared.status,0,prepared.stderr);assert.deepEqual(JSON.parse(prepared.stdout),{schemaVersion:3,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:0,spendHalted:['typesafe','anthropic']});
+  assert.equal(prepared.status,0,prepared.stderr);assert.deepEqual(JSON.parse(prepared.stdout),{schemaVersion:SCHEMA_VERSION,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:0,spendHalted:['typesafe','anthropic']});
   assert.match(run({},cli).stderr,/JUSTUP_DB_PATH/);
   assert.match(run({JUSTUP_DB_PATH:path},path).stderr,/separate restored/);
   clock+=365*86400000;
-  const reopened=await createApplication({config:{dbPath:restored,allowedOrigin:'https://preview.example',requiresInvitation:false,accountTtlMs:1000},now:()=>clock});t.after(()=>reopened.close());
+  await assert.rejects(createApplication({config:{dbPath:restored,allowedOrigin:'https://preview.example'},now:()=>clock}),/restored-billing\.mjs --check/);
+  const billing=file=>spawnSync(process.execPath,[new URL('./restored-billing.mjs',import.meta.url).pathname,'--skip'],{env:{PATH:process.env.PATH,JUSTUP_DB_PATH:file},encoding:'utf8',timeout:30_000});
+  assert.match(billing(path).stderr,/was not restored/);assert.deepEqual(JSON.parse(billing(restored).stdout),{restoredBilling:'skipped'});
+  const reopened=await createApplication({config:{dbPath:restored,allowedOrigin:'https://preview.example'},now:()=>clock});t.after(()=>reopened.close());
   assert.equal(reopened.auth.session(signedUp.token),null);
-  const signedIn=await reopened.auth.login({username:'durable',password:'only-a-fixture-password'});
-  assert.deepEqual(signedIn.account,signedUp.account);assert.equal(signedIn.account.expiresAt,null);
+  const signedIn=reopened.auth.signIn({email:'durable@example.test'});
+  assert.deepEqual(signedIn.account,signedUp.account);assert.equal(signedIn.created,false);
   assert.equal(reopened.tasks.get(signedUp.account.id,task.id).payload.query,'A synthetic query');
   assert.equal(reopened.store.db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
   // The restored spend ledger is as old as the backup: the AI filter stays off until an operator clears the halt.

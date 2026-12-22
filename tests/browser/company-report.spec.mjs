@@ -96,8 +96,8 @@ for (const viewport of [DESKTOP, PHONE]) {
 
       const roles = page.getByRole('region', { name: 'Where the demand is.' });
       await expect(roles.locator('.report-role-row')).toHaveText(['01Software Engineering3', '02Data & AI2']);
-      await expect(roles.locator('.report-coverage')).toHaveText('5 labelled · 1 unlabelled');
-      await expect(roles.locator('.report-levels li')).toHaveText(['2–4 years 50%', 'From 5 years 17%']);
+      await expect(roles.locator('.report-coverage')).toHaveText(['5 labelled · 1 unlabelled', '4 specified · 2 not specified']);
+      await expect(roles.locator('.report-levels li')).toHaveText(['2–4 years 75%', 'From 5 years 25%']);
 
       const pay = page.getByRole('region', { name: 'The pay on paper.' });
       await expect(pay).toContainText('Annual pay ranges');
@@ -166,6 +166,47 @@ for (const viewport of [DESKTOP, PHONE]) {
       await capture(page, `report-positions-${width}`);
       expect(errors).toEqual([]);
     });
+
+    test('positions already shown stay when the next page fails, and the list goes on where it stopped', async ({ page }) => {
+      const replies = [{ status: 503, body: { error: { code: 'dependency_unavailable', message: 'Unavailable.' } } },
+        { items: [], continuation: { state: 'paused', cursor: 'next' } }, { items: [job(3)], continuation: { state: 'open', cursor: 'last' } },
+        { status: 409, body: { error: { code: 'stale_cursor', message: 'Changed.' } } }], asked = [];
+      await mockApi(page, { 'GET /session': session({ user: null }), 'GET /companies/library/report': fullCompanyReport('library'),
+        'GET /companies/library/positions': call => { const cursor = call.url.searchParams.get('cursor'); asked.push(cursor);
+          return cursor ? replies.shift() : { items: [job(1), job(2)], continuation: { state: 'open', cursor: 'next' } }; } });
+      await page.goto('/companies/library#positions');
+      const section = page.locator('#positions'), titles = section.locator('[data-job]').getByRole('heading');
+      await section.getByRole('button', { name: 'More positions' }).click();
+      for (let failure = 0; failure < 2; failure++) {
+        await expect(section.getByRole('status')).toHaveText('Positions are temporarily unavailable.');
+        await expect(titles).toHaveText(['Librarian 1', 'Librarian 2']);
+        await expect(section.getByRole('button')).toHaveText(['Try again']);
+        await section.getByRole('button').click();
+        await expect.poll(() => replies.length).toBe(2 - failure);
+      }
+      await expect(titles).toHaveText(['Librarian 1', 'Librarian 2', 'Librarian 3']);
+      // A cursor that no longer fits starts the list again.
+      await section.getByRole('button', { name: 'More positions' }).click();
+      await expect(titles).toHaveText(['Librarian 1', 'Librarian 2']);
+      await expect(section.getByRole('status')).toHaveCount(0);
+      expect(asked.filter(Boolean)).toEqual(['next', 'next', 'next', 'last']);
+    });
+
+    for (const [code, status, kept] of [['invalid_cursor', 400, ['Librarian 1', 'Librarian 2']], ['stale_cursor', 409, []]]) {
+      test(`when the list cannot start again after ${code}, ${kept.length ? 'the shown positions stay' : 'no position of the earlier access stays'}`, async ({ page }) => {
+        const failed = { status: 503, body: { error: { code: 'dependency_unavailable', message: 'Unavailable.' } } };
+        const first = [{ items: [job(1), job(2)], continuation: { state: 'open', cursor: 'next' } }, failed, { items: [job(4)], continuation: { state: 'exhausted', cursor: null } }];
+        await mockApi(page, { 'GET /session': session({ user: null }), 'GET /companies/library/report': fullCompanyReport('library'),
+          'GET /companies/library/positions': call => call.url.searchParams.get('cursor') ? { status, body: { error: { code, message: 'Changed.' } } } : first.shift() });
+        await page.goto('/companies/library#positions');
+        const section = page.locator('#positions'), titles = section.locator('[data-job]').getByRole('heading');
+        await section.getByRole('button', { name: 'More positions' }).click();
+        await expect(section.getByRole('status')).toHaveText('Positions are temporarily unavailable.');
+        await expect(titles).toHaveText(kept);
+        await section.getByRole('button', { name: 'Try again' }).click();
+        await expect(titles).toHaveText(['Librarian 4']);
+      });
+    }
 
     test('a pending report shows the first-report block and no figures', async ({ page }) => {
       const errors = await openReport(page, pendingCompanyReport('library'));
@@ -239,6 +280,19 @@ for (const viewport of [DESKTOP, PHONE]) {
   });
 }
 
+test('listings that state no workplace or experience are counted apart, never as a share', async ({ page }) => {
+  const report = fullCompanyReport('library'), silent = { state: 'available', sampleSize: 6, labelledSampleSize: 0, unknownSampleSize: 6, items: [] };
+  const errors = await openReport(page, { ...report, workplaceMix: { ...silent, labelledSampleSize: 1, unknownSampleSize: 5, items: [{ mode: 'remote', count: 1 }] } });
+  const notes = page.getByRole('region', { name: 'Worth a closer look.' });
+  await expect(metric(page, 2)).toHaveText('REMOTE ROLES100%1 specified · 5 not specified');
+  await expect(notes.locator('.report-workplace-key li')).toHaveText(['Remote 100%', 'Hybrid 0%', 'On-site 0%']); await expect(notes).toContainText('1 specified · 5 not specified');
+  await openReport(page, { ...report, workplaceMix: silent, experienceMix: silent });
+  await expect(metric(page, 2)).toHaveText('REMOTE ROLES—0 specified · 6 not specified');
+  await expect(notes.locator('.report-workplace-key')).toHaveCount(0); await expect(notes.locator('.report-notebook-row').first()).toHaveText('Workplace mix—0 specified · 6 not specified');
+  await expect(page.locator('.report-levels')).toHaveText('EXPERIENCE MIX—0 specified · 6 not specified');
+  expect(errors).toEqual([]);
+});
+
 test('an available sample without listings reads "No recent sample"', async ({ page }) => {
   const errors = await openReport(page, emptySampleCompanyReport('library'));
   await expect(metric(page, 1)).toHaveText('SALARY DISCLOSURE—No recent sample');
@@ -308,6 +362,7 @@ test('the page says when the report is loading and when it failed, and a retry s
   await expect(loading).toHaveCount(0);
   await record.getByRole('button', { name: 'Try again' }).click();
   await expect(loading).toBeVisible();
+  await expect(record).toBeFocused();
   await expect.poll(() => reads.length).toBe(2);
   answer(fullCompanyReport('library'));
   await expect(page.getByRole('region', { name: 'Where the demand is.' })).toBeVisible();

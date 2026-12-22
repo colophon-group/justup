@@ -1,12 +1,17 @@
 // Deterministic public company reports from eligible structured listings and
 // published frozen source history. This reader never opens source files or queues work.
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { DAY_MS, problem } from './store.mjs';
 import { compileWireSnapshot, digest } from './hiring-wire-facts.mjs';
-import { postingCountryCode } from './geonames-country-codes.mjs';
+import { postingCountryCode } from '../shared/geonames-country-codes.mjs';
 import { occupationDomain } from './occupation-domains.mjs';
 
 const iso = value => new Date(value).toISOString();
 const WEEK = 7 * DAY_MS;
+// Postings read and counted per turn of the event loop.
+const CHUNK = 500;
+// Reports kept in memory, a few kilobytes each.
+const KEPT_REPORTS = 256;
 const METHODOLOGY = Object.freeze({
   version: 'company-hiring-report-v1',
   activity: 'Distinct newly observed listings on the recorded career-page scopes. Missing or interrupted coverage is unknown; listing activity does not measure hires or headcount.',
@@ -18,96 +23,114 @@ const METHODOLOGY = Object.freeze({
   footprint: 'Direct country locations among currently eligible public sample listings, identified by GeoNames country ID. A country is counted once per listing. Listings without a mapped country remain unknown.',
 });
 
-function footprint(jobs) {
+// Each section counts one posting at a time, so a large company is read in
+// chunks and no list of its postings is held.
+function footprint() {
   const counts = new Map();
-  let knownSampleSize = 0;
-  for (const job of jobs) {
-    const countries = new Set(job.locations.map(postingCountryCode));
-    countries.delete(null);
-    if (countries.size === 0) continue;
-    knownSampleSize++;
-    for (const countryCode of countries) counts.set(countryCode, (counts.get(countryCode) ?? 0) + 1);
-  }
+  let sampleSize = 0, knownSampleSize = 0;
   return {
-    state: knownSampleSize > 0 ? 'observed' : 'unknown',
-    source: 'jobseek_direct_country_locations_v1',
-    sampleSize: jobs.length,
-    knownSampleSize,
-    unknownSampleSize: jobs.length - knownSampleSize,
-    countries: [...counts.keys()].sort().map(code => ({ code, count: counts.get(code) })),
+    add(job) {
+      sampleSize++;
+      const countries = new Set(job.locations.map(postingCountryCode));
+      countries.delete(null);
+      if (countries.size === 0) return;
+      knownSampleSize++;
+      for (const countryCode of countries) counts.set(countryCode, (counts.get(countryCode) ?? 0) + 1);
+    },
+    result: () => ({
+      state: knownSampleSize > 0 ? 'observed' : 'unknown',
+      source: 'jobseek_direct_country_locations_v1',
+      sampleSize,
+      knownSampleSize,
+      unknownSampleSize: sampleSize - knownSampleSize,
+      countries: [...counts.keys()].sort().map(code => ({ code, count: counts.get(code) })),
+    }),
   };
 }
 
-function roles(jobs) {
+function roles() {
   const found = new Map();
-  let labelledSampleSize = 0;
-  for (const job of jobs) {
-    const domain = occupationDomain(job.occupation?.id);
-    if (!domain) continue;
-    labelledSampleSize++;
-    const previous = found.get(domain.id);
-    if (previous) previous.count++;
-    else found.set(domain.id, { ...domain, count: 1 });
-  }
-  return { sampleSize: jobs.length, labelledSampleSize, unknownSampleSize: jobs.length - labelledSampleSize,
-    items: [...found.values()].sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)) };
+  let sampleSize = 0, labelledSampleSize = 0;
+  return {
+    add(job) {
+      sampleSize++;
+      const domain = occupationDomain(job.occupation?.id);
+      if (!domain) return;
+      labelledSampleSize++;
+      const previous = found.get(domain.id);
+      if (previous) previous.count++;
+      else found.set(domain.id, { ...domain, count: 1 });
+    },
+    result: () => ({ sampleSize, labelledSampleSize, unknownSampleSize: sampleSize - labelledSampleSize,
+      items: [...found.values()].sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)) }),
+  };
 }
 
-function salaries(jobs) {
+function salaries() {
   const found = new Map();
-  let reportedSampleSize = 0, groupedSampleSize = 0;
-  for (const { salary } of jobs) {
-    if (!salary || salary.min == null && salary.max == null) continue;
-    reportedSampleSize++;
-    if (!salary.currency || !salary.period || salary.min != null && salary.max != null && salary.min > salary.max) continue;
-    groupedSampleSize++;
-    const key = JSON.stringify([salary.currency, salary.period]), previous = found.get(key);
-    if (!previous) found.set(key, { currency: salary.currency, period: salary.period, sampleSize: 1, min: salary.min, max: salary.max });
-    else {
-      previous.sampleSize++;
-      if (salary.min != null) previous.min = previous.min == null ? salary.min : Math.min(previous.min, salary.min);
-      if (salary.max != null) previous.max = previous.max == null ? salary.max : Math.max(previous.max, salary.max);
-    }
-  }
-  // Bounds from separate one-sided observations cannot always form a band.
-  // Keep their group/count evidence without inventing numeric endpoints.
-  for (const group of found.values()) {
-    if (group.min != null && group.max != null && group.min > group.max) group.min = group.max = null;
-  }
-  return { sampleSize: jobs.length, reportedSampleSize, groupedSampleSize,
-    incompleteSampleSize: reportedSampleSize - groupedSampleSize, unknownSampleSize: jobs.length - reportedSampleSize,
-    groups: [...found.values()].sort((a, b) => a.currency.localeCompare(b.currency) || a.period.localeCompare(b.period)) };
+  let sampleSize = 0, reportedSampleSize = 0, groupedSampleSize = 0;
+  return {
+    add({ salary }) {
+      sampleSize++;
+      if (!salary || salary.min == null && salary.max == null) return;
+      reportedSampleSize++;
+      if (!salary.currency || !salary.period || salary.min != null && salary.max != null && salary.min > salary.max) return;
+      groupedSampleSize++;
+      const key = JSON.stringify([salary.currency, salary.period]), previous = found.get(key);
+      if (!previous) found.set(key, { currency: salary.currency, period: salary.period, sampleSize: 1, min: salary.min, max: salary.max });
+      else {
+        previous.sampleSize++;
+        if (salary.min != null) previous.min = previous.min == null ? salary.min : Math.min(previous.min, salary.min);
+        if (salary.max != null) previous.max = previous.max == null ? salary.max : Math.max(previous.max, salary.max);
+      }
+    },
+    // Bounds from separate one-sided observations cannot always form a band.
+    // Keep their group/count evidence without inventing numeric endpoints.
+    result: () => ({ sampleSize, reportedSampleSize, groupedSampleSize,
+      incompleteSampleSize: reportedSampleSize - groupedSampleSize, unknownSampleSize: sampleSize - reportedSampleSize,
+      groups: [...found.values()].map(group => group.min != null && group.max != null && group.min > group.max ? { ...group, min: null, max: null } : group)
+        .sort((a, b) => a.currency.localeCompare(b.currency) || a.period.localeCompare(b.period)) }),
+  };
 }
 
-function listingLabels(jobs, stale) {
-  if (stale) return { experienceMix: { state: 'unavailable' }, workplaceMix: { state: 'unavailable' } };
-  const experienceGroups = new Map(), workplaceCounts = new Map();
-  let experienceLabelled = 0, workplaceLabelled = 0;
-  for (const job of jobs) {
-    const { min = null, max = null, openEnded = false } = job.experience ?? {};
-    if ((min !== null || max !== null) && (min === null || min <= 99) && (max === null || max < 99)
-        && (min === null || max === null || min <= max) && (!openEnded || min !== null && max === null)) {
-      experienceLabelled++;
-      const key = JSON.stringify([min, max]);
-      const group = experienceGroups.get(key);
+function experience() {
+  const groups = new Map();
+  let sampleSize = 0, labelledSampleSize = 0;
+  return {
+    add(job) {
+      sampleSize++;
+      const { min = null, max = null, openEnded = false } = job.experience ?? {};
+      if (min === null && max === null || min !== null && min > 99 || max !== null && max >= 99
+          || min !== null && max !== null && min > max || openEnded && (min === null || max !== null)) return;
+      labelledSampleSize++;
+      const key = JSON.stringify([min, max]), group = groups.get(key);
       if (group) group.count++;
-      else experienceGroups.set(key, { min, max, count: 1 });
-    }
-    const modes = new Set(job.locations.map(location => location.workplace)
-      .filter(mode => mode === 'onsite' || mode === 'remote' || mode === 'hybrid'));
-    if (!modes.size) continue;
-    workplaceLabelled++;
-    for (const mode of modes) workplaceCounts.set(mode, (workplaceCounts.get(mode) ?? 0) + 1);
-  }
-  return {
-    experienceMix: { state: 'available', sampleSize: jobs.length, labelledSampleSize: experienceLabelled,
-      unknownSampleSize: jobs.length - experienceLabelled, items: [...experienceGroups.values()].sort((a, b) =>
-        b.count - a.count || (a.min ?? -1) - (b.min ?? -1) || (a.max ?? -1) - (b.max ?? -1)) },
-    workplaceMix: { state: 'available', sampleSize: jobs.length, labelledSampleSize: workplaceLabelled,
-      unknownSampleSize: jobs.length - workplaceLabelled, items: [...workplaceCounts.keys()].sort()
-        .map(mode => ({ mode, count: workplaceCounts.get(mode) })) },
+      else groups.set(key, { min, max, count: 1 });
+    },
+    result: () => ({ sampleSize, labelledSampleSize, unknownSampleSize: sampleSize - labelledSampleSize,
+      items: [...groups.values()].sort((a, b) => b.count - a.count || (a.min ?? -1) - (b.min ?? -1) || (a.max ?? -1) - (b.max ?? -1)) }),
   };
 }
+
+function workplaces() {
+  const counts = new Map();
+  let sampleSize = 0, labelledSampleSize = 0;
+  return {
+    add(job) {
+      sampleSize++;
+      const modes = new Set(job.locations.map(location => location.workplace)
+        .filter(mode => mode === 'onsite' || mode === 'remote' || mode === 'hybrid'));
+      if (!modes.size) return;
+      labelledSampleSize++;
+      for (const mode of modes) counts.set(mode, (counts.get(mode) ?? 0) + 1);
+    },
+    result: () => ({ sampleSize, labelledSampleSize, unknownSampleSize: sampleSize - labelledSampleSize,
+      items: [...counts.keys()].sort().map(mode => ({ mode, count: counts.get(mode) })) }),
+  };
+}
+
+const emptySections = () => ({ hiringRoles: roles(), reportedSalaries: salaries(), experienceMix: experience(),
+  workplaceMix: workplaces(), hiringFootprint: footprint() });
 
 function point(snapshot, scopes, start, end) {
   const reasons = new Set();
@@ -142,12 +165,21 @@ function point(snapshot, scopes, start, end) {
 
 export function createCompanyReports({ db, feed, now = Date.now } = {}) {
   if (!db || !feed?.companyJobs || !feed?.company || typeof now !== 'function') throw new TypeError('Invalid company report configuration.');
+  const wireTable = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='hiring_wire_editions'").get());
+  const EDITION = "FROM hiring_wire_editions WHERE status='published' AND period_end<=? ORDER BY period_end DESC LIMIT 1";
+  const historyFreshness = (end, at) => at - end >= WEEK ? 'stale' : 'fresh';
+  // Names the edition that `history` reads and its freshness. A published edition never
+  // changes, so its hash, which lies behind the stored snapshot, is not read on every request.
+  function editionAt(at) {
+    const row = wireTable() ? db.prepare(`SELECT period_id,period_end,published_at ${EDITION}`).get(iso(at)) : null;
+    return row ? `${row.period_id} ${row.published_at} ${historyFreshness(Date.parse(row.period_end), at)}` : null;
+  }
   function history(companyId, at) {
     const unavailable = { monitoringSince: null, provenance: null, freshness: 'unavailable',
       sourceChecks: { state: 'unavailable', items: [] },
       hiringHistory: { state: 'unavailable', scopeCount: 0, points: [] } };
-    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='hiring_wire_editions'").get()) return unavailable;
-    const row = db.prepare("SELECT period_id,period_end,published_at,snapshot_json,snapshot_sha256 FROM hiring_wire_editions WHERE status='published' AND period_end<=? ORDER BY period_end DESC LIMIT 1").get(iso(at));
+    if (!wireTable()) return unavailable;
+    const row = db.prepare(`SELECT period_id,period_end,published_at,snapshot_json,snapshot_sha256 ${EDITION}`).get(iso(at));
     if (!row?.snapshot_json || Buffer.byteLength(row.snapshot_json) > 4 * 1024 * 1024) return unavailable;
     let snapshot;
     try {
@@ -169,34 +201,72 @@ export function createCompanyReports({ db, feed, now = Date.now } = {}) {
     return { monitoringSince: iso(Math.min(...scopes.map(scope => Date.parse(scope.trackedSince)))),
       provenance: { source: 'jobseek_public_coverage', sourceVersion: snapshot.sourceVersion, snapshotId: snapshot.snapshotId,
         asOf: snapshot.asOf, generatedAt: snapshot.generatedAt, publishedAt: iso(row.published_at), sha256: row.snapshot_sha256 },
-      freshness: at - end >= WEEK ? 'stale' : 'fresh',
+      freshness: historyFreshness(end, at),
       // Availability describes approved link evidence, independently of page
       // health, verification recency or complete historical coverage.
       sourceChecks: { state: linked === 0 ? 'unavailable' : linked === items.length ? 'available' : 'partial', items },
       hiringHistory: { state: points.every(value => value.state === 'complete') ? 'available' : 'partial', scopeCount: scopes.length, points } };
   }
-  function report(id) {
-    const company = feed.company(id), at = now();
-    const coverage = feed.coverage(), jobs = feed.companyJobs(company.id), recorded = history(company.id, at);
+  function compose(companyId, at, sections, stale) {
+    const recorded = history(companyId, at), state = stale ? 'unavailable' : 'available';
+    const { hiringRoles, reportedSalaries, experienceMix, workplaceMix, hiringFootprint } =
+      Object.fromEntries(Object.entries(sections).map(([name, section]) => [name, section.result()]));
     // Every eligible job was returned by the last successful sweep.
-    const sweep = jobs.length ? feed.ingestStatus().lastSuccess : null;
-    return { companyId: company.id, asOf: iso(at),
-      provenance: { source: 'jobseek_public', importVerifiedAt: coverage.verifiedAt, importGeneration: feed.generation(),
+    const sweep = hiringRoles.sampleSize ? feed.ingestStatus().lastSuccess : null;
+    return { companyId, asOf: iso(at),
+      provenance: { source: 'jobseek_public', importVerifiedAt: feed.coverage().verifiedAt, importGeneration: feed.generation(),
         sampleObservedFrom: sweep?.startedAt ?? null, sampleObservedThrough: sweep?.finishedAt ?? null, history: recorded.provenance },
       scope: { kind: 'eligible_public_listing_sample', firstObservedFrom: iso(at - 14 * DAY_MS), firstObservedThrough: iso(at - 2 * DAY_MS), completeCompanyCoverage: false },
-      freshness: { listings: coverage.stale ? 'unavailable' : 'fresh', history: recorded.freshness },
+      freshness: { listings: stale ? 'unavailable' : 'fresh', history: recorded.freshness },
       monitoringSince: recorded.monitoringSince, sourceChecks: recorded.sourceChecks, hiringHistory: recorded.hiringHistory,
-      hiringRoles: { state: coverage.stale ? 'unavailable' : 'available', ...roles(jobs) },
-      reportedSalaries: { state: coverage.stale ? 'unavailable' : 'available', ...salaries(jobs) },
-      ...listingLabels(jobs, coverage.stale),
-      hiringFootprint: footprint(jobs), methodology: METHODOLOGY };
+      hiringRoles: { state, ...hiringRoles }, reportedSalaries: { state, ...reportedSalaries },
+      experienceMix: stale ? { state } : { state, ...experienceMix }, workplaceMix: stale ? { state } : { state, ...workplaceMix },
+      hiringFootprint, methodology: METHODOLOGY };
   }
-  function publicRoute(ctx) {
+  // The last report computed for a company describes the moment in its `asOf` and
+  // is served until the next sweep or Hiring Wire edition, or until its edition is a week old. Least recently read first.
+  const kept = new Map(), computing = new Map();
+  let queue = Promise.resolve();
+  function keep(companyId, entry) {
+    kept.delete(companyId); kept.set(companyId, entry);
+    if (kept.size > KEPT_REPORTS) kept.delete(kept.keys().next().value);
+  }
+  async function computeNow(companyId) {
+    const generation = feed.generation(), at = now(), edition = editionAt(at), sections = emptySections();
+    let jobs = [];
+    do {
+      await nextTurn();
+      jobs = feed.companyJobs(companyId, { at, after: jobs.at(-1), limit: CHUNK });
+      for (const job of jobs) for (const section of Object.values(sections)) section.add(job);
+    } while (jobs.length === CHUNK);
+    const report = compose(companyId, at, sections, false);
+    // Postings of two sweeps never make one report: a sweep or an edition that landed meanwhile discards it.
+    if (feed.generation() === generation && editionAt(at) === edition && !feed.coverage().stale) keep(companyId, { generation, edition, report });
+  }
+  // One company at a time and one chunk per turn of the event loop: other
+  // requests wait for at most one chunk, however many reports are asked for.
+  function compute(companyId) {
+    const work = queue.then(() => computeNow(companyId)).finally(() => computing.delete(companyId));
+    queue = work.catch(() => {});
+    computing.set(companyId, work);
+    return work;
+  }
+  async function report(id) {
+    for (;;) {
+      // Asked on every request: a company that is not public has no report, kept or not.
+      const companyId = feed.company(id).id;
+      if (feed.coverage().stale) return compose(companyId, now(), emptySections(), true);
+      const entry = kept.get(companyId);
+      if (entry?.generation === feed.generation() && entry.edition === editionAt(now())) { keep(companyId, entry); return entry.report; }
+      await (computing.get(companyId) ?? compute(companyId));
+    }
+  }
+  async function publicRoute(ctx) {
     const match = /^\/companies\/([^/]+)\/report$/u.exec(ctx.path);
     if (ctx.method !== 'GET' || !match) return null;
     if ([...ctx.url.searchParams].length) throw problem('invalid_query');
     let id; try { id = decodeURIComponent(match[1]); } catch { throw problem('invalid_input'); }
-    return { status: 200, body: report(id) };
+    return { status: 200, body: await report(id) };
   }
   return Object.freeze({ report, publicRoute });
 }

@@ -1,12 +1,18 @@
 // Host contracts: unit confinement, systemd's own checks where available, and the deployment command.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { describeRelease, packRelease } from '../release/release.mjs';
+import { describeNotices } from '../../server/policy-proof.mjs';
+import { exampleSettings, render } from './config.mjs';
+import { shippedSettings } from './settings.mjs';
 
 process.umask(0o022);
 const here = fileURLToPath(new URL('./', import.meta.url)), ingest = join(here, '../ingest');
@@ -26,10 +32,11 @@ test('every service has its own user, a memory limit, the shared slice and the s
   const users = services.map(([, text]) => /^User=(.+)$/mu.exec(text)[1]);
   assert.equal(new Set(users).size, services.length);
   for (const [name, text] of services) {
-    for (const line of ['Slice=justup-preview.slice', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateDevices=yes',
+    for (const line of ['NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateDevices=yes',
       'LogNamespace=justup', 'ProtectProc=invisible', 'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes', 'SystemCallFilter=@system-service', 'LimitCORE=0']) {
       assert.ok(text.split('\n').includes(line), `${name}: ${line}`);
     }
+    assert.match(text, /^Slice=justup-preview(?:-background)?\.slice$/mu, name);
     assert.match(text, /^MemoryMax=\d+M$/mu, name);
     assert.match(text, /^TemporaryFileSystem=\/tmp:size=\d+M/mu, name);
     assert.match(text, /\/var\/tmp:size=\d+M|^BindPaths=\/srv\/justup_preview\/tmp\/[a-z]+:\/var\/tmp$/mu, name);
@@ -50,15 +57,50 @@ test('services wait for a release, and repeated failures are retried ever more r
     ['justup-ingest.service', 'justup-backup.service', 'justup-alert.service', 'justup-preview-runner.service']);
   for (const name of ['justup-preview-api.service', 'justup-preview-tunnel.service']) assert.equal(adjust(name), 0, name);
   assert.doesNotMatch(units.get('justup-preview.slice'), /^MemoryHigh=/mu);
-  // Units of one slice share its half core by weight; the default is 100.
-  const quota = text => Number(/^CPUQuota=(\d+)%$/mu.exec(text)[1]);
-  for (const name of ['justup-ingest.service', 'justup-backup.service']) {
-    assert.match(units.get(name), /^CPUWeight=10$/mu, name);
-    assert.ok(quota(units.get(name)) < quota(units.get('justup-preview.slice')), name);
-  }
+  // The ingest and the backup have a quota below that of the parent slice, so they cannot use all of it.
+  const quota = name => Number(/^CPUQuota=(\d+)%$/mu.exec(units.get(name))?.[1]), background = 'justup-preview-background.slice';
+  assert.deepEqual(services.filter(([, text]) => text.includes(`\nSlice=${background}\n`)).map(([name]) => name).sort(), ['justup-backup.service', 'justup-ingest.service']);
+  assert.ok(quota(background) < quota('justup-preview.slice'));
+  assert.match(units.get(background), /^CPUWeight=10$/mu);
+  for (const [name, text] of services) assert.doesNotMatch(text, /^CPU(?:Quota|Weight)=/mu, name);
   // A dash makes justup.slice the parent, and siblings compete by the parent's weight.
   assert.match(units.get('justup.slice'), /^CPUWeight=10$/mu);
   assert.match(units.get('justup.slice'), /^IOWeight=10$/mu);
+});
+
+// The unit's own words before its program, with another directory and wait.
+const turn = (name, directory, wait) => {
+  const [program, ...words] = /^ExecStart=(.+? )\/srv\/justup_preview\/current\//mu.exec(units.get(name))[1].trim().split(' ');
+  return [program, words.map(word => word === '/srv/justup_preview/state' ? directory : word.replace(/^--wait=\d+$/u, `--wait=${wait}`))];
+};
+
+test('the ingest and the backup take turns, and each waits longer than the other may run', () => {
+  const limits = name => {
+    const number = pattern => Number(pattern.exec(units.get(name))[1]), wait = number(/--wait=(\d+) /u) / 60;
+    return { wait, run: number(/^TimeoutStartSec=(\d+)min$/mu) - wait };
+  };
+  const ingest = limits('justup-ingest.service'), backup = limits('justup-backup.service');
+  assert.deepEqual([ingest.run, backup.run], [60, 40]);
+  assert.ok(ingest.wait > backup.run && backup.wait > ingest.run);
+  for (const name of ['justup-ingest.service', 'justup-backup.service']) assert.deepEqual(turn(name, 'here', 1), ['/usr/bin/flock', ['--no-fork', '--conflict-exit-code=75', '--wait=1', 'here']]);
+});
+
+test('the lock keeps the second run waiting until the first has ended', { skip: existsSync('/usr/bin/flock') ? false : 'flock is not available' }, async t => {
+  const directory = await temporary(t), run = (name, wait, script) => { const [program, words] = turn(name, directory, wait); return [program, [...words, process.execPath, '-e', script]]; };
+  const first = spawn(...run('justup-ingest.service', 60, "console.log('has it'); process.stdin.on('end', () => console.log(Date.now())).resume()"), { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => first.kill());
+  let ended = '', started = '';
+  first.stdout.on('data', chunk => { ended += chunk; });
+  await once(first.stdout, 'data');
+  assert.equal(spawnSync(...run('justup-backup.service', 0, '')).status, 75);
+  const second = spawn(...run('justup-backup.service', 60, 'console.log(Date.now())'), { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => second.kill());
+  second.stdout.on('data', chunk => { started += chunk; });
+  await sleep(500);
+  assert.equal(started, '');
+  first.stdin.end();
+  await Promise.all([once(first, 'close'), once(second, 'close')]);
+  assert.ok(Number(started) >= Number(ended.split('\n')[1]));
 });
 
 test('logs leave within seven days: one-day files, deleted at six days', async () => {
@@ -94,20 +136,30 @@ test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? 
 });
 
 test('justup-deploy installs, activates, rolls back and refuses against a temporary root', async t => {
-  const directory = await temporary(t), releases = [];
-  for (const [index, sha] of ['a', 'b'].entries()) {
-    const root = join(directory, sha);
+  const directory = await temporary(t), releases = {};
+  let config;
+  // Two good releases with the same notices, one with changed notices, and three with a proof that is not theirs.
+  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f' };
+  for (const [kind, sha] of Object.entries(kinds)) {
+    const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
+    const served = page(kind === 'changed' ? 'new text' : 'text');
+    await mkdir(join(root, 'web/assets'), { recursive: true });
+    await describeNotices(async path => { await writeFile(join(root, 'web/assets', path), served(path)); return served(path); });
+    const proof = { sourceCommit: (kind === 'stale' ? 'a' : sha).repeat(40), assetsSha256: '0'.repeat(64), ...await describeNotices(kind === 'foreign' ? page('of another build') : served) };
+    await writeFile(join(root, 'settings.json'), JSON.stringify(shippedSettings()));
+    config ??= Object.fromEntries(render(exampleSettings('https://site.example.test', proof)));
+    if (kind !== 'missing') await writeFile(join(root, 'policy-proof.json'), JSON.stringify(proof));
     await mkdir(join(root, 'units'), { recursive: true }); await mkdir(join(root, 'host')); await mkdir(join(root, 'app/server'), { recursive: true });
     for (const [name, text] of units) await writeFile(join(root, 'units', name), text);
     for (const name of await readdir(here)) if (name.startsWith('justup') && !isUnit(name)) await writeFile(join(root, 'host', name), await readFile(join(here, name)));
-    await writeFile(join(root, 'app/server/main.mjs'), `// release ${index}\n`);
+    await writeFile(join(root, 'app/server/main.mjs'), `// release ${sha}\n`);
     await mkdir(join(root, 'runtime/bin'), { recursive: true });
     await writeFile(join(root, 'runtime/bin/node'), 'x'.repeat(70_000)); await chmod(join(root, 'runtime/bin/node'), 0o755);
     const release = await describeRelease(root, { sourceSha: sha.repeat(40), treeSha: sha.repeat(40), runtimes: { node: '1.0.0' } });
     const archive = join(directory, `${sha}.tar.gz`);
     await packRelease(root, archive);
-    releases.push([archive, release.buildId]);
+    releases[kind] = [archive, release.buildId, proof.noticesSha256];
   }
   execFileSync('python3', ['-B', join(here, 'test_justup_deploy.py')], { stdio: ['ignore', 'inherit', 'inherit'],
-    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases) } });
+    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases), JUSTUP_TEST_CONFIG: JSON.stringify(config) } });
 });

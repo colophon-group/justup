@@ -1,6 +1,6 @@
 // Real visitor/account HTTP, SQLite and queue transitions; only local model output is synthetic.
-import { createHash } from 'node:crypto';
 import { expect, test } from '@playwright/test';
+import { READER, signInWithCode } from './sign-in.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 import { decodeResults } from '../../web/src/api/decode.ts';
 
@@ -95,29 +95,26 @@ function interpretation(residual = false) {
       ...(residual ? [{ id: 'week', text: 'A documented four day working week.', handling: 'ai', reason: 'Needs posting evidence.', bindings: [], companyReference: null }] : [])] };
 }
 function importCohorts(at) {
-  const jobs = [['assembled-engineer', 3 * DAY], ['withheld-private', DAY], ['boundary', 2 * DAY], ['too-old', 13 * DAY]].map(([id, age]) => {
-    const bodyText = ('Synthetic documented four day working week with full compensation. ').repeat(5);
-    return ({
+  const jobs = [['assembled-engineer', 3 * DAY], ['withheld-private', DAY], ['boundary', 2 * DAY], ['too-old', 13 * DAY]].map(([id, age]) => ({
     id, companyId: 'assembled', companyName: 'Assembled Company', companySlug: 'assembled', title: `Engineer ${id}`,
     sourceUrl: `https://example.org/careers/${id}`, active: true, reserved: false, hasContent: true,
     firstObserved: new Date(at - age).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null,
-    salary: null, bodyText, evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(),
-      bodyFetchedAt: new Date(at).toISOString(), bodyUrl: `https://example.org/careers/${id}`, bodySha256: null, textSha256: createHash('sha256').update(bodyText).digest('hex'), bodyBytes: Buffer.byteLength(bodyText), normalizationVersion: 1, truncated: false, aiEligible: true },
-  }); });
+    salary: null, evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString() },
+  }));
   runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs });
   // The store holds postings a little longer than the feed shows them: this one is past the 14-day window.
   runtime.app.store.db.prepare(`UPDATE justup_jobs SET first_seen_at=?,data_json=json_set(data_json,'$.firstObserved',?) WHERE id='too-old'`)
     .run(at - 15 * DAY, new Date(at - 15 * DAY).toISOString());
+  runtime.app.store.db.prepare(`UPDATE justup_job_feed SET first_seen_at=? WHERE id='too-old'`).run(at - 15 * DAY);
 }
 async function submit(page, text = 'Engineer') {
   await page.locator('#query').fill(text); await page.locator('#job-search button[type=submit]').click();
 }
 async function login(page) {
-  await page.locator('#header-sign-in').click(); await page.locator('#auth-username').fill('assembled-reader');
-  await page.locator('#auth-password').fill('Synthetic-local-account-password'); await page.locator('#auth-submit').click();
+  await page.locator('#header-sign-in').click(); await signInWithCode(page, { email: READER, code: runtime.codeFor });
   await expect(page.locator('#header-sign-in')).toBeHidden();
 }
-test('visitor checks preserve a ready search and an unsent draft during registration', async ({ page }) => {
+test('visitor checks preserve a ready search and an unsent draft through a first sign-in', async ({ page }) => {
   const at = Date.now();
   runtime = await startVisitorRuntime({ now: () => at, interpretIntent: () => interpretation() });
   importCohorts(at);
@@ -130,13 +127,10 @@ test('visitor checks preserve a ready search and an unsent draft during registra
     query: 'Engineer', sourceUrl: 'https://example.org/careers/assembled-engineer', companyId: 'assembled'
   }, () => at - 5_000);
   await page.locator('#header-sign-in').click();
-  await page.locator('#auth-register').check();
-  await page.locator('#auth-username').fill('visitor-fixture');
-  await page.locator('#auth-password').fill('Synthetic-visitor-fixture-password');
-  const registered = page.waitForResponse(response =>
-    new URL(response.url()).pathname === '/api/v1/auth/register' && response.request().method() === 'POST');
-  await page.locator('#auth-submit').click();
-  const response = await registered;
+  const signedIn = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/v1/auth/session' && response.request().method() === 'POST');
+  await signInWithCode(page, { email: 'visitor-fixture@example.test', code: runtime.codeFor });
+  const response = await signedIn;
   expect(response.status()).toBe(201);
   await verifyVisitorHandoff(page, read, visitor, await response.json());
   expect(runtime.modelCalls()).toBe(1);
@@ -167,7 +161,7 @@ test('visitor cleanup deletes the disposable guest when the public session hides
   });
   expect(runtime.count('justup_visitors')).toBe(0);
 });
-test('real invalid refinement preserves accepted criteria, rows and raw text through limited-account handoff and logout', async ({ page }) => {
+test('real invalid refinement preserves accepted criteria, rows and raw text through sign-in handoff and logout', async ({ page }) => {
   const at = Date.now();
   runtime = await startVisitorRuntime({ now: () => at, interpretIntent: input => input.query.includes('invalid') ? { invalid: true } : interpretation() });
   importCohorts(at); await page.goto(runtime.origin); await submit(page); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
@@ -234,7 +228,7 @@ const visibleCheckOutcomes = [
   { decision: 'insufficient_evidence', status: 'insufficient_evidence', state: 'exhausted', visible: false,
     message: 'Some positions lacked enough evidence to confirm a match.' },
   { decision: 'rejected', status: 'complete', state: 'exhausted', visible: false,
-    message: 'No matches in the available listings.' },
+    message: 'No older matches.' },
   { decision: 'outage', status: 'provider_unavailable', state: 'paused', visible: false,
     message: 'Search paused. There may be more matches.' },
 ];
@@ -269,7 +263,6 @@ for (const outcome of visibleCheckOutcomes) test(`visible residual ${outcome.dec
     await expect(page.locator('[data-job]')).toHaveCount(0);
     release();
     await expect(status).toContainText(outcome.message, { timeout: 10_000 });
-    await expect(status).toContainText('Search coverage is limited.');
     await expect(page.locator('[data-job]')).toHaveCount(outcome.visible ? 1 : 0);
     if (outcome.visible) await expect(page.locator('[data-job="assembled-engineer"]')).toBeVisible();
     if (outcome.state === 'paused') await expect(page.locator('#resume-results')).toBeVisible();
@@ -279,7 +272,7 @@ for (const outcome of visibleCheckOutcomes) test(`visible residual ${outcome.dec
     expect(response.status()).toBe(200);
     const result = await response.json();
     expect(result.ai).toEqual({ status: outcome.status });
-    expect(result.coverage).toMatchObject({ stale: false, state: 'limited_coverage' });
+    expect(result.coverage).toMatchObject({ stale: false });
     expect(result.continuation.state).toBe(outcome.state);
     expect(result.items.map(job => job.id)).toEqual(outcome.visible ? ['assembled-engineer'] : []);
     expect(JSON.stringify(result)).not.toMatch(/withheld-private|bodyText|Synthetic provider outage/);

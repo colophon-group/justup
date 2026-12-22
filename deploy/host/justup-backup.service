@@ -13,17 +13,17 @@ Type=oneshot
 User=justup-backup
 Group=justup-backup
 SupplementaryGroups=justup-preview-state
-Slice=justup-preview.slice
+Slice=justup-preview-background.slice
 WorkingDirectory=/srv/justup_preview/current/app
 EnvironmentFile=/srv/justup_preview/current/config/backup.env
 LoadCredential=signing-key:/etc/justup/backup-signing.pem
-ExecStart=/srv/justup_preview/current/runtime/bin/node deploy/host/backup.mjs
-TimeoutStartSec=40min
+# Never beside an ingest: with company research running too, both could need more than the slice has. Whoever comes second
+# waits for the lock on the state directory, and is the next to get it, because nothing else asks for it.
+ExecStart=/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=7200 /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node deploy/host/backup.mjs
+# Two hours to wait and 40 minutes to run.
+TimeoutStartSec=160min
 MemoryMax=192M
 OOMScoreAdjust=900
-# After the API and the runner. A backup holds no lock that they wait for, so it may take its time.
-CPUWeight=10
-CPUQuota=30%
 TasksMax=32
 LimitNOFILE=256
 # Reading a database in WAL mode writes its -shm file.

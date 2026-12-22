@@ -12,11 +12,13 @@ import { createHandler } from './http.mjs';
 import { validatePolicyConfig,policyJson,policyScopes } from './policies.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { validateTrustedIngressConfig } from './ingress.mjs';
+import { createMaintenance } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
 import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
+import { assertRestoredBillingSettled } from './restored-billing.mjs';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
-import { createEmailVerificationApi } from './email-verification.mjs';
+import { createSignInCodes } from './sign-in-codes.mjs';
 import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
 
@@ -26,15 +28,14 @@ const PAID_PROVIDERS = [JEV_PROVIDER, ANTHROPIC_PROVIDER];
 // Accounts and feature services over one open store. The API and restore
 // preparation share them, so both delete through the same hooks.
 async function composeServices({ store, config, now, serviceFactories, authFactory, recordDeletion, available, report, assertAccountDeletable = true }) {
-  const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, sweepTtlMs: config.sweepTtlMs, sourceTtlMs: config.sourceTtlMs });
+  const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, currentTtlMs: config.currentTtlMs, sweepTtlMs: config.sweepTtlMs });
   const tasks = createTasks({ db: store.db, now });
   let auth;
   const accessForAccount=id=>auth?.accessForAccount?.(id)??null;
   const visitorAvailability=()=>available()&&Object.values(policyScopes(config)).some(p=>p.reviewed);
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
-  services.push(createEmailVerificationApi({db:store.db,tasks,config,now,getAuth:()=>auth,
-    availability:()=>config.readiness?.().capabilities?.emailVerification===true,processingAvailability:visitorAvailability}));
-  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,getAuth:()=>auth,
+  services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
+  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
   if (services.some((s) => !s || typeof s.then === 'function')) throw new TypeError('Service factories must synchronously return services.');
@@ -47,7 +48,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
     tasks.deleteOwner(ownerId);
   };
   const createAuth = authFactory ?? (await import('./auth.mjs')).createAuth;
-  auth = createAuth({ db: store.db, config, now, deleteAccountData,recordDeletion,identityProofVerifier:services.find(s=>s.emailVerification===true).verifyIdentityProof,
+  auth = createAuth({ db: store.db, config, now, deleteAccountData,recordDeletion,
     beforeAccountDelete:billing.prepareDeletion,
     onAccessTransition:data=>{try{services.find(s=>typeof s.observe==='function'&&typeof s.onModelMetric==='function')?.observe(data);}catch{}} });
   return { feed, tasks, services, auth };
@@ -59,32 +60,26 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   if (path !== ':memory:' && !config.sharedState) mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
   const store = openStore(path, { sharedState: config.sharedState === true });
   try {
+    assertRestoredBillingSettled(store.db);
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, report });
-    let maintenanceReady=false;
+    let maintenance = null;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
-      recordDeletion: journal.record, available: () => maintenanceReady, report });
-    function maintainAuth() {
-      try {
-        if (typeof auth.cleanup !== 'function') return;
-        const result = auth.cleanup();
-        if (result && typeof result.then === 'function') throw new TypeError('Authentication cleanup must be synchronous.');
-        for(const service of services)service.cleanup?.();
-        maintenanceReady = true;
-      } catch { maintenanceReady = false; }
-      finally { for(const service of services)try{service.refreshAvailability?.();}catch{maintenanceReady=false;} }
-      // An unusable journal is reported and shown by /health; it stops only deletions while the API runs.
-      journal.maintain();
-    }
-    maintainAuth();
-    const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();
+      recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
+    const ledger = createSpendLedger({ db: store.db, now });
+    maintenance = createMaintenance({ auth, services, journal, db: store.db, halts: ledger.halts, truncateLog: store.truncateLog, now, report });
+    maintenance.start();
+    // A halt of a provider that the runner does not use stops nothing.
+    const spendOk = () => { const used = config.paidProviders?.() ?? null; return !ledger.halts().some((halt) => used === null || used.includes(halt.provider)); };
     const handler = createHandler({ auth, feed, tasks, db: store.db, services,
       policyConfig:config,
-      config: { ...config, authMaintenanceReady: () => maintenanceReady, deletionJournalOk: journal.ok }, now, logger });
+      config: { ...config, authMaintenanceReady: maintenance.accountsClean,
+        // Public, so it says only whether to look; the names are in the log.
+        operations: () => ({ deletionJournal: { ok: journal.ok() }, maintenance: { ok: maintenance.state().ok }, spend: { ok: spendOk() } }) }, now, logger });
     const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 16_384 }, handler);
     server.keepAliveTimeout = 5000;
     server.maxRequestsPerSocket = 100;
     return { server, store, feed, tasks, auth, services, close: async () => {
-      clearInterval(maintenanceTimer);
+      maintenance.stop();
       for (const service of services) await service.close?.();
       if (server.listening) await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
       try { journal.settle(); } catch { /* The next startup settles it. */ }
@@ -96,8 +91,9 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
 export async function createConfiguredApplication({ config = {}, ...options } = {}) {
   if (!config.servicesEnabled) return createApplication({ ...options, config });
   const configured = { ...config, runnerStatusPath: config.runnerStatusPath ?? resolve(dirname(config.dbPath), 'runner-status.json') };
-  const { createApiServices, createApiReadiness } = await import('./composition.mjs');
-  return createApplication({ ...options, config: { ...configured, readiness: createApiReadiness({ config: configured, now: options.now ?? Date.now }) },
+  const { createApiServices, createApiReadiness, readRunnerStatus } = await import('./composition.mjs');
+  return createApplication({ ...options, config: { ...configured, readiness: createApiReadiness({ config: configured, now: options.now ?? Date.now }),
+    paidProviders: () => readRunnerStatus({ config: configured, now: options.now ?? Date.now }).paidProviders },
     serviceFactories: [createApiServices] });
 }
 // Makes a restored backup safe to serve: repeats the deletions made since it was
@@ -118,11 +114,11 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     expireRestoredVisitors(store.db);
     const subscriptionsPaused = services.reduce((sum, service) => sum + (service.pauseRestoredSubscriptions?.() ?? 0), 0);
     store.transaction(() => { for (const { kind, id } of deletions) replay[kind](id); });
-    for (const service of services) service.cleanup?.();
     // The spend ledger is now as old as the backup. Paid providers stay off until an
     // operator has compared each provider's console with the ledger and cleared the halt.
     const ledger = createSpendLedger({ db: store.db });
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database');
+    for (const service of services) service.cleanup?.();
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
       spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }
@@ -132,19 +128,15 @@ export function configFromEnv(env = process.env) {
     servicesEnabled: booleanEnv(env, 'SERVICES_ENABLED'), runnerStatusPath: runtimeEnv(env, 'RUNNER_STATUS_PATH'),
     dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
     allowInsecureLocalhost: booleanEnv(env, 'ALLOW_LOCAL_HTTP'),
-    requiresInvitation: booleanEnv(env, 'REQUIRES_INVITATION', true), inviteCode: runtimeEnv(env, 'INVITE_CODE'),
-    maxAccounts: integerEnv(env, 'MAX_ACCOUNTS', { nullable: true }),
-    sessionTtlMs: integerEnv(env, 'SESSION_TTL_MS'), accountTtlMs: integerEnv(env, 'ACCOUNT_TTL_MS', { nullable: true }),
-    accountExpiresAt: integerEnv(env, 'ACCOUNT_EXPIRES_AT', { nullable: true }),
+    sessionTtlMs: integerEnv(env, 'SESSION_TTL_MS'), signInCodeKey: runtimeEnv(env, 'SIGN_IN_CODE_KEY'),
     privacyUrl: runtimeEnv(env, 'PRIVACY_URL'), usageUrl: runtimeEnv(env, 'USAGE_URL'), policyVersion: runtimeEnv(env, 'POLICY_VERSION'),
     policiesReviewed: booleanEnv(env, 'POLICIES_REVIEWED'),
     policyLocales: policyJson(runtimeEnv(env,'POLICY_LOCALES')), policyFallbacks: policyJson(runtimeEnv(env,'POLICY_FALLBACKS')),
     policyAssetProof: policyJson(runtimeEnv(env,'POLICY_ASSET_PROOF')),
     sourceCommit: runtimeEnv(env, 'SOURCE_COMMIT'), buildIdentity: runtimeEnv(env, 'BUILD_ID'),
-    sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
+    currentTtlMs: integerEnv(env, 'CURRENT_TTL_MS'), sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
-    emailVerificationEnabled:booleanEnv(env,'EMAIL_VERIFICATION_ENABLED'),
     stripeBilling:stripeBillingFromEnv(env),
     // The same limits the runner enforces, so a search it would refuse fails at submission.
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),

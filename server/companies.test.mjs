@@ -168,6 +168,37 @@ test('ambiguous research returns a warning and clarification without a guessed c
   assert.equal(projected.request.status, 'clarification');
   assert.equal(projected.request.candidate, null);
   assert.match(projected.request.clarification, /Which Acme/u);
+  assert.equal(projected.request.reason, undefined);
+});
+
+test('a request keeps the whole text and names the website its lookup starts from', async (t) => {
+  const f = fixture(t);
+  for (const [index, [input, inputWebsite]] of [['acme.com,', 'https://acme.com'], ['Acme — acmerobotics.com', 'https://acmerobotics.com'],
+    ['Acme — banking — https://wrong.example.com/jobs', 'https://wrong.example.com/jobs'], ['Acme — Acme Robotics', undefined], ['acme.com — banking', undefined], ['Acme — U.K.', undefined]].entries()) {
+    const { request } = (await f.create(body(`answer-${index}`, { input }))).body;
+    assert.equal(request.input, input); assert.equal(request.inputWebsite, inputWebsite);
+  }
+});
+
+test('an answer that completes the name finds a catalogue company without research; an industry named like one does not', async (t) => {
+  const f = fixture(t, { companies: [COMPANY, { ...COMPANY, id: 'retail', name: 'Retail' }, { ...COMPANY, id: 'booking', name: 'Booking.com' }, { ...COMPANY, id: 'eon', name: 'E.ON' }] });
+  const known = await f.create(body('full-name', { input: 'Known — known  company' }));
+  assert.equal(known.status, 201); assert.equal(known.body.request.candidate.name, COMPANY.name); assert.equal(f.records.size, 0);
+  for (const input of ['Booking — Booking.com', 'Eon — E.ON']) assert.equal((await f.create(body(input.slice(0, 3), { input }))).body.request.candidate.name, input.split(' — ')[1]);
+  assert.equal(f.records.size, 0);
+  const industry = await f.create(body('industry', { input: 'Known — Retail' }));
+  assert.equal(industry.status, 202); assert.equal(industry.body.request.candidate, null);
+});
+
+test('a question of the server\'s own reaches the request as a code, and no other text or code does', async (t) => {
+  for (const [extra, status, reason] of [[{ reason: 'official_website_needed' }, 'clarification', 'official_website_needed'], [{ reason: 'websites_conflict' }, 'clarification', 'websites_conflict'],
+    [{ reason: 'Some text' }, 'unresolved', undefined], [{ reason: 'websites_conflict', clarification: 'Which one?' }, 'unresolved', undefined]]) {
+    const f = fixture(t, { model: { async resolveCompany() { return { data: { status: 'clarification', candidate: null, clarification: null, ...extra }, evidenceVerified: false }; } } });
+    const created = await f.create(body()); await f.service.runTask(f.claim(created.body.task.id));
+    const [item] = (await f.service.route(f.ctx('GET'))).body.items;
+    assert.equal(item.status, status); assert.equal(item.reason, reason);
+    if (reason) assert.equal(item.clarification, null);
+  }
 });
 
 test('acceptance requires the exact candidate, revision and idempotency key and records one effect', async (t) => {

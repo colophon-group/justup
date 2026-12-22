@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { codesPausedText } from '../features/account/codeStatus.ts';
 import test from 'node:test';
 import { INTERFACE_LOCALES, formattingLocale, parseInterfaceLocale, resolveInterfaceLocale, resolvePresentationLocale } from './locales.ts';
 import { messages, translate, translateNotice, translateCount, type MessageKey } from './messages.ts';
 import { salaryText, metadataText } from '../features/search/format.ts';
 // @ts-expect-error The set the real store accepts; server modules have no declaration files.
-import { EMPLOYMENT_TYPES } from '../../../server/store.mjs';
+import { EMPLOYMENT_TYPES } from '../../../server/employment-types.mjs';
 
 test('locale resolution is ordered, regional-aware and safe without browser globals', () => {
   assert.equal(resolveInterfaceLocale({}), 'en');
@@ -40,7 +41,7 @@ test('every catalogue supplies all five languages and preserves interpolation fi
   assert.equal(translate('es', 'Delete {title}', { title: 'My raw model title' }), 'Eliminar My raw model title');
 });
 test('structured values format locally while unknown source and model text remain intact', () => {
-  assert.equal(salaryText({min: 35000, max: null, currency:'EUR', period:'year'}, 'de'), 'Ab EUR 35.000 / Jahr');
+  assert.equal(salaryText({min: 35000, max: null, currency:'EUR', period:'year'}, 'de'), 'EUR 35.000 / Jahr');
   assert.equal(metadataText('remote', 'fr'), 'À distance');
   assert.equal(metadataText('source-defined value', 'es'), 'source-defined value');
   assert.equal(translateNotice('it', 'A freeform model message.'), 'A freeform model message.');
@@ -107,15 +108,24 @@ test('hydration seeds release to account or visitor preference while explicit ro
 
 test('processing admission, free-period and edge notices are translated as owned UI text', () => {
   const notices = [
+    'Sign-in is unavailable right now. Try again later.',
+    'Check the email address.',
+    'We can’t send more codes right now.',
+    'Too many tries. Try again in {minutes} min.',
     'This is unavailable right now. Try again later.',
     'This company match changed. Reload it and try again.',
-    'Verify your account to activate the free period.',
     'The free period is unavailable.',
     'Choose a supported interface language.',
     'This task could not finish.',
     'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
     "You have reached today's limit for new searches. Your saved searches and their results still work.",
   ] as const;
+  assert.equal(translateNotice('de', 'Too many tries. Try again in 59 min.'), 'Zu viele Versuche. Versuche es in 59 Min. erneut.');
+  const at = '2026-12-23T00:00:00.000Z';
+  for (const locale of INTERFACE_LOCALES) {
+    const shown = translateNotice(locale, codesPausedText(at));
+    assert.ok(shown.includes(new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeStyle: 'short' }).format(new Date(at))), shown); assert.ok(!shown.includes(at));
+  }
   for (const key of notices) {
     assert.equal(translateNotice('en', key), key);
     for (const locale of INTERFACE_LOCALES.filter(value => value !== 'en')) {

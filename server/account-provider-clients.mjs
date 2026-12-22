@@ -3,18 +3,34 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export const STRIPE_API_VERSION='2026-10-28.endive';
+// A full or restricted key of a sandbox. Live keys never match.
+export const STRIPE_TEST_KEY=/^[rs]k_test_[A-Za-z0-9_]{1,256}$/;
 const MAX_RESPONSE=32_768, TIMEOUT_MS=5_000;
+// How a list is read: one customer's in pages of 10, up to 200 entries; the whole Stripe account's to its end.
+const CUSTOMER_LIST={size:10,pages:20,maxResponse:262_144}, WHOLE_LIST={size:100,pages:Infinity,maxResponse:1_048_576};
+// Stripe leaves cancelled subscriptions out of its lists, but not those that expired unpaid.
+const canCharge=subscription=>!['canceled','incomplete_expired'].includes(subscription.status);
 const failure=(code='provider_unavailable',status=503)=>Object.assign(new Error('Account provider is unavailable.'),{code,status});
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const identifier=(value,prefix)=>typeof value==='string'&&new RegExp(`^${prefix}_[A-Za-z0-9]{1,128}$`).test(value);
-const VERIFICATION_COPY={
-  en:{subject:'Your Justup verification code',text:code=>`Your Justup verification code is ${code}. It expires in 10 minutes. If you did not request this, you can ignore this email.`},
-  de:{subject:'Dein Code für Justup',text:code=>`Dein Code für Justup ist ${code}. Er ist 10 Minuten gültig. Wenn du ihn nicht angefordert hast, kannst du diese E-Mail ignorieren.`},
-  fr:{subject:'Votre code de vérification Justup',text:code=>`Votre code de vérification Justup est ${code}. Il expire dans 10 minutes. Si vous ne l’avez pas demandé, vous pouvez ignorer cet e-mail.`},
-  it:{subject:'Il tuo codice di verifica Justup',text:code=>`Il tuo codice di verifica Justup è ${code}. Scade tra 10 minuti. Se non lo hai richiesto, puoi ignorare questa email.`},
-  es:{subject:'Tu código de verificación de Justup',text:code=>`Tu código de verificación de Justup es ${code}. Caduca en 10 minutos. Si no lo has solicitado, puedes ignorar este correo.`},
+const MAIL_COPY={
+  sign_in:{
+    en:{subject:'Your Justup sign-in code',text:code=>`Your Justup sign-in code is ${code}. It expires in 10 minutes. If you did not request it, you can ignore this email.`},
+    de:{subject:'Dein Anmeldecode für Justup',text:code=>`Dein Anmeldecode für Justup ist ${code}. Er ist 10 Minuten gültig. Wenn du ihn nicht angefordert hast, kannst du diese E-Mail ignorieren.`},
+    fr:{subject:'Votre code de connexion Justup',text:code=>`Votre code de connexion Justup est ${code}. Il expire dans 10 minutes. Si vous ne l’avez pas demandé, vous pouvez ignorer cet e-mail.`},
+    it:{subject:'Il tuo codice di accesso a Justup',text:code=>`Il tuo codice di accesso a Justup è ${code}. Scade tra 10 minuti. Se non lo hai richiesto, puoi ignorare questa email.`},
+    es:{subject:'Tu código de acceso a Justup',text:code=>`Tu código de acceso a Justup es ${code}. Caduca en 10 minutos. Si no lo has solicitado, puedes ignorar este correo.`},
+  },
+  delete_account:{
+    en:{subject:'Confirm that you want to delete your Justup account',text:code=>`Your code to delete your Justup account is ${code}. It expires in 10 minutes. If you did not request it, do not share it: your account stays as it is.`},
+    de:{subject:'Bestätige die Löschung deines Justup-Kontos',text:code=>`Dein Code zum Löschen deines Justup-Kontos ist ${code}. Er ist 10 Minuten gültig. Wenn du ihn nicht angefordert hast, gib ihn nicht weiter: Dein Konto bleibt unverändert.`},
+    fr:{subject:'Confirmez la suppression de votre compte Justup',text:code=>`Votre code pour supprimer votre compte Justup est ${code}. Il expire dans 10 minutes. Si vous ne l’avez pas demandé, ne le communiquez à personne : votre compte reste inchangé.`},
+    it:{subject:'Conferma l’eliminazione del tuo account Justup',text:code=>`Il tuo codice per eliminare l’account Justup è ${code}. Scade tra 10 minuti. Se non lo hai richiesto, non condividerlo: il tuo account resta com’è.`},
+    es:{subject:'Confirma la eliminación de tu cuenta de Justup',text:code=>`Tu código para eliminar tu cuenta de Justup es ${code}. Caduca en 10 minutos. Si no lo has solicitado, no lo compartas: tu cuenta sigue igual.`},
+  },
 };
 
+// The one spelling of an address used for accounts, codes and limits.
 export function normalizedEmail(value) {
   if(typeof value!=='string'||value.length>254||value!==value.trim()||!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}$/.test(value))throw failure('invalid_input',400);
   const [local,domain]=value.split('@');
@@ -22,7 +38,12 @@ export function normalizedEmail(value) {
   // Do not collapse plus addressing, dots, aliases or provider-specific domains.
   return `${local.toLowerCase()}@${domain.toLowerCase()}`;
 }
-async function requestJson(fetchImpl,url,options,{signal}={}) {
+async function boundedText(response,maxResponse) {
+  const chunks=[];let bytes=0;
+  for await(const chunk of response.body){bytes+=chunk.byteLength;if(bytes>maxResponse)throw failure();chunks.push(Buffer.from(chunk));}
+  return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
+}
+async function requestJson(fetchImpl,url,options,{signal,maxResponse=MAX_RESPONSE}={}) {
   const controller=new AbortController(),abort=()=>controller.abort();
   const timer=setTimeout(abort,TIMEOUT_MS);timer.unref?.();
   signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
@@ -30,41 +51,37 @@ async function requestJson(fetchImpl,url,options,{signal}={}) {
     if(controller.signal.aborted)throw failure();
     const response=await fetchImpl(url,{...options,redirect:'error',signal:controller.signal});
     if(controller.signal.aborted)throw failure();
-    if(!response?.ok||!response.body)throw failure(response?.status===429?'provider_rate_limit':'provider_unavailable');
+    if(response?.status===429){
+      // Resend uses 429 both for its request rate and for a used-up quota.
+      const quota=/"(daily|monthly)_quota_exceeded"/.exec(await boundedText(response,MAX_RESPONSE).catch(()=>''))?.[1];
+      if(quota)throw Object.assign(failure('provider_quota'),{refused:false,period:quota==='daily'?'day':'month'});
+      const seconds=Number(response.headers.get('retry-after')??1);
+      throw Object.assign(failure('provider_rate_limit'),{refused:false,retryAfterMs:Number.isFinite(seconds)?Math.min(60,Math.max(1,seconds))*1000:1000});
+    }
+    // `refused`: the provider rejected the request itself, so nothing was created. Conflicts, rate limits,
+    // timeouts and server errors leave the outcome unknown.
+    if(!response?.ok||!response.body)throw Object.assign(failure(),{refused:response?.status>=400&&response.status<500&&![408,409].includes(response.status)});
     const length=response.headers.get('content-length');
-    if(length!==null&&(!/^\d+$/.test(length)||Number(length)>MAX_RESPONSE))throw failure();
-    const chunks=[];let bytes=0;
-    for await(const chunk of response.body){bytes+=chunk.byteLength;if(bytes>MAX_RESPONSE){controller.abort();throw failure();}chunks.push(Buffer.from(chunk));}
-    const result=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+    if(length!==null&&(!/^\d+$/.test(length)||Number(length)>maxResponse))throw failure();
+    const result=JSON.parse(await boundedText(response,maxResponse));
     if(!plain(result))throw failure();
     return result;
-  } catch(error) {throw failure(error?.code==='provider_rate_limit'?'provider_rate_limit':'provider_unavailable');}
+  } catch(error) {throw ['provider_rate_limit','provider_quota'].includes(error?.code)?error:Object.assign(failure(),{refused:error?.refused===true});}
   finally {clearTimeout(timer);controller.abort();signal?.removeEventListener('abort',abort);}
 }
 export function createResendClient({apiKey,fetchImpl=fetch}={}) {
   if(typeof apiKey!=='string'||apiKey.length<8||apiKey.length>512||/[\x00-\x20\x7f]/.test(apiKey)||typeof fetchImpl!=='function')throw failure();
   return {
-    async sendVerification({email,code,challengeId,locale='en',signal}={}) {
+    async sendCode({email,code,purpose,mailId,locale,signal}={}) {
       email=normalizedEmail(email);
-      if(typeof code!=='string'||!/^\d{8}$/.test(code)||typeof challengeId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(challengeId)||!Object.hasOwn(VERIFICATION_COPY,locale))throw failure('invalid_input',400);
-      const copy=VERIFICATION_COPY[locale];
+      if(typeof code!=='string'||!/^\d{8}$/.test(code)||typeof mailId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(mailId)||!Object.hasOwn(MAIL_COPY,purpose)||!Object.hasOwn(MAIL_COPY[purpose],locale))throw failure('invalid_input',400);
+      const copy=MAIL_COPY[purpose][locale];
       const value=await requestJson(fetchImpl,'https://api.resend.com/emails',{
-        method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-verification/${challengeId}`},
+        method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-code/${mailId}`},
         body:JSON.stringify({from:'Justup <accounts@notify.justup.work>',to:[email],subject:copy.subject,text:copy.text(code)}),
       },{signal});
       if(typeof value.id!=='string'||!value.id||value.id.length>128)throw failure();
       return {sent:true}; // Provider message IDs are unnecessary local identity data.
-    },
-    // Mail to the operator about the host (deploy/host/alert.mjs). The caller keeps personal data out of the text.
-    async sendAlert({email,subject,text,id}={}) {
-      email=normalizedEmail(email);
-      if(typeof subject!=='string'||!/^[\x20-\x7e]{1,100}$/.test(subject)||typeof text!=='string'||!text||text.length>8192||typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id))throw failure('invalid_input',400);
-      const value=await requestJson(fetchImpl,'https://api.resend.com/emails',{
-        method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-alert/${id}`},
-        body:JSON.stringify({from:'Justup <accounts@notify.justup.work>',to:[email],subject,text}),
-      });
-      if(typeof value.id!=='string'||!value.id||value.id.length>128)throw failure();
-      return {sent:true};
     },
   };
 }
@@ -91,10 +108,10 @@ export function verifyStripeWebhook({body,signature,secret,now=Date.now}={}) {
 }
 
 export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
-  if(typeof apiKey!=='string'||!/^rk_test_[A-Za-z0-9_]{1,256}$/.test(apiKey))throw failure('provider_mode_mismatch',503);
+  if(typeof apiKey!=='string'||!STRIPE_TEST_KEY.test(apiKey))throw failure('provider_mode_mismatch',503);
   if(!identifier(accountId,'acct')||typeof fetchImpl!=='function')throw failure();
   const headers={Authorization:`Bearer ${apiKey}`,'Stripe-Version':STRIPE_API_VERSION};
-  async function request(path,{method='GET',fields,idempotencyKey,signal}={}){
+  async function request(path,{method='GET',fields,idempotencyKey,signal,maxResponse,maxEntries=32}={}){
     const account=await requestJson(fetchImpl,'https://api.stripe.com/v1/account',{method:'GET',headers},{signal});
     if(account.object!=='account'||account.id!==accountId)throw failure('provider_account_mismatch');
     const supplied={...headers};let body;
@@ -103,11 +120,21 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
       supplied['Idempotency-Key']=idempotencyKey;supplied['Content-Type']='application/x-www-form-urlencoded';
       body=new URLSearchParams(fields??{}).toString();
     }
-    const result=await requestJson(fetchImpl,`https://api.stripe.com/v1/${path}`,{method,headers:supplied,...(body===undefined?{}:{body})},{signal});
+    const result=await requestJson(fetchImpl,`https://api.stripe.com/v1/${path}`,{method,headers:supplied,...(body===undefined?{}:{body})},{signal,maxResponse});
     if(result.object==='list'){
-      if(!Array.isArray(result.data)||result.data.length>32||typeof result.has_more!=='boolean'||result.data.some(value=>value?.livemode!==false))throw failure('provider_mode_mismatch');
+      if(!Array.isArray(result.data)||result.data.length>maxEntries||typeof result.has_more!=='boolean'||result.data.some(value=>value?.livemode!==false))throw failure('provider_mode_mismatch');
     }else if(result.livemode!==false)throw failure('provider_mode_mismatch');
     return result;
+  }
+  // `has_more` stays true when the bound was reached, so a caller never takes a partial list for a complete one.
+  async function listAll(path,{size,pages,maxResponse},options){
+    const data=[];
+    for(let page=0;page<pages;page++){
+      const last=data.at(-1)?.id,value=await request(`${path}${path.includes('?')?'&':'?'}limit=${size}${last?`&starting_after=${last}`:''}`,{...options,maxResponse,maxEntries:size});
+      if(value.object!=='list'||value.has_more&&(!value.data.length||value.data.at(-1).id===last)||value.data.some(item=>typeof item.id!=='string'||!/^[A-Za-z0-9_]{1,140}$/.test(item.id)))throw failure();
+      data.push(...value.data);if(!value.has_more)return {object:'list',has_more:false,data};
+    }
+    return {object:'list',has_more:true,data};
   }
   const optionsFor=(options,fields)=>({...options,fields});
   const owned=(result,object,id)=>{if(result.object!==object||result.id!==id)throw failure();return result;};
@@ -130,7 +157,25 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     async createPortal(fields,options){const result=await request('billing_portal/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='billing_portal.session'||!identifier(result.id,'bps'))throw failure();return result;},
     async expireCheckout(id,options){requireId(id,'cs_test');return owned(await request(`checkout/sessions/${id}/expire`,{...options,method:'POST'}),'checkout.session',id);},
     async cancelSubscription(id,options){requireId(id,'sub');return owned(await request(`subscriptions/${id}`,{...options,method:'DELETE',fields:{invoice_now:'false',prorate:'false'}}),'subscription',id);},
-    async listSubscriptions(customerId,options){requireId(customerId,'cus');return request(`subscriptions?customer=${customerId}&status=all&limit=32`,options);},
-    async listCheckouts(customerId,options){requireId(customerId,'cus');return request(`checkout/sessions?customer=${customerId}&limit=32`,options);},
+    /** Makes sure that an unpaid invoice of an ended subscription is never collected. Stripe would still take a payment
+        on the page of an open one, and leaves a draft in place, which it does not let anyone delete. */
+    async stopInvoice({id,status},options){requireId(id,'in');
+      if(status==='open')owned(await request(`invoices/${id}/void`,{...options,method:'POST'}),'invoice',id);
+      if(status==='draft')owned(await request(`invoices/${id}`,{...optionsFor(options,{auto_advance:'false'}),method:'POST'}),'invoice',id);},
+    /** What could still be collected for a subscription: open invoices, and drafts Stripe would finalise by itself. */
+    async listUnpaidInvoices(subscriptionId,options){requireId(subscriptionId,'sub');
+      const lists=[];for(const status of ['open','draft'])lists.push(await listAll(`invoices?subscription=${subscriptionId}&status=${status}`,CUSTOMER_LIST,options));
+      return {object:'list',has_more:lists.some(value=>value.has_more),data:lists.flatMap(value=>value.data).filter(invoice=>invoice.status==='open'||invoice.auto_advance!==false)};},
+    /** Lets the paid period run out without another charge, or (`renews`) takes that back. */
+    async setRenewal(id,renews,options){requireId(id,'sub');const result=owned(await request(`subscriptions/${id}`,{...optionsFor(options,{cancel_at_period_end:String(!renews)}),method:'POST'}),'subscription',id);
+      if(result.cancel_at_period_end!==!renews)throw failure();return result;},
+    /** One customer's subscriptions that can still charge. */
+    async listLiveSubscriptions(customerId,options){requireId(customerId,'cus');const value=await listAll(`subscriptions?customer=${customerId}`,CUSTOMER_LIST,options);return {...value,data:value.data.filter(canCharge)};},
+    /** One customer's checkout sessions that can still be paid. */
+    async listOpenCheckouts(customerId,options){requireId(customerId,'cus');return listAll(`checkout/sessions?customer=${customerId}&status=open`,CUSTOMER_LIST,options);},
+    /** The same for the whole Stripe account, however long the list is. */
+    async everyCustomer(options){return (await listAll('customers',WHOLE_LIST,options)).data;},
+    async everyLiveSubscription(options){return (await listAll('subscriptions',WHOLE_LIST,options)).data.filter(canCharge);},
+    async everyOpenCheckout(options){return (await listAll('checkout/sessions?status=open',WHOLE_LIST,options)).data;},
   };
 }

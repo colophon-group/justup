@@ -1,5 +1,6 @@
 // Retained browser/Worker → real HTTP SSE and SQLite imports. No API interception.
 import { expect, test } from '@playwright/test';
+import { READER, signInWithCode } from './sign-in.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 import { createHash } from 'node:crypto';
 import { liveResultsPath, validEventId } from '../../web/src/api/liveResults.ts';
@@ -242,9 +243,7 @@ async function startSearch(page, account = false) {
   await page.goto(runtime.origin);
   if (account) {
     await page.locator('#header-sign-in').click();
-    await page.locator('#auth-username').fill('assembled-reader');
-    await page.locator('#auth-password').fill('Synthetic-local-account-password');
-    await page.locator('#auth-submit').click();
+    await signInWithCode(page, { email: READER, code: runtime.codeFor });
     await expect(page.locator('#header-sign-in')).toBeHidden();
   }
   await page.locator('#query').fill('Engineer');
@@ -343,7 +342,7 @@ test('real account streams remove closed rows, never expose withheld arrivals an
 });
 
 test('the arrival observer preserves the reader through an advancing HTTP import generation', async ({ page }) => {
-  const owner = runtime.db.prepare("SELECT id FROM auth_accounts WHERE username='assembled-reader'").get().id;
+  const owner = runtime.db.prepare("SELECT id FROM auth_accounts WHERE email=?").get(READER).id;
   runtime.db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'active','monthly',?,0)").run('synthetic-arrival', owner, clock + DAY);
   const rows = baseline(); importJobs(rows);
   const opening = await startSearch(page, true);

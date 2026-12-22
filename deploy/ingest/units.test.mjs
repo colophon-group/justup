@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { DEFAULT_RUN_DEADLINE_MS } from '../../server/ingest.mjs';
+import { COMMIT_MARGIN_MS, DEFAULT_RUN_DEADLINE_MS } from '../../server/ingest.mjs';
 
 const read = name => {
   const values = new Map();
@@ -16,14 +16,18 @@ const read = name => {
 test('the timer starts the one-shot service that runs the ingest module', () => {
   const service = read('justup-ingest.service'), timer = read('justup-ingest.timer');
   assert.deepEqual(timer.get('Unit'), ['justup-ingest.service']);
-  // Any delay counted from another moment would start a run whenever the timer itself is started.
+  // By the clock alone: a start during a run is skipped, and no delay counted from another moment queues one behind it.
   assert.deepEqual(timer.get('OnCalendar'), ['*:30']);
   assert.deepEqual([...timer.keys()].filter(name => /^On[A-Z]\w+Sec$/u.test(name)), []);
   assert.deepEqual(timer.get('Persistent'), ['false']);
   assert.deepEqual(service.get('Type'), ['oneshot']);
   const [command] = service.get('ExecStart'), [directory] = service.get('WorkingDirectory');
   assert.equal(directory, '/srv/justup_preview/current/app');
-  assert.match(command, / server\/ingest\.mjs$/u);
+  assert.match(command, / --max-semi-space-size=4 server\/ingest\.mjs$/u);
+  // The guide's command for one run by hand starts the same program with the same memory. It waits for a backup without an end.
+  const guide = readFileSync(new URL('README.md', import.meta.url), 'utf8');
+  assert.ok(guide.includes(`/usr/bin/flock --no-fork /srv/justup_preview/state ${command.slice(command.indexOf('/srv/justup_preview/current/'))} --accept-drop`));
+  assert.ok(guide.includes(`-p MemoryMax=${service.get('MemoryMax')[0]} `));
   assert.ok(existsSync(new URL('../../server/ingest.mjs', import.meta.url)));
   assert.ok(service.get('Environment').includes('JUSTUP_SHARED_STATE=true'));
 });
@@ -36,11 +40,15 @@ test('the service cannot reach loopback or private networks, except the local DN
   assert.deepEqual(service.get('IPAddressAllow'), ['127.0.0.53/32']);
 });
 
-test('the run deadline ends a run before systemd stops it, and the service is confined', () => {
+test('the run stops asking and commits before systemd stops it, and the service is confined', () => {
   const service = read('justup-ingest.service'), [timeout] = service.get('TimeoutStartSec');
-  assert.ok(DEFAULT_RUN_DEADLINE_MS < Number(/^(\d+)min$/u.exec(timeout)[1]) * 60_000);
-  for (const [name, value] of [['Slice', 'justup-preview.slice'], ['SystemCallFilter', '@system-service'], ['SystemCallArchitectures', 'native'],
-    ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid'], ['CPUWeight', '10'], ['CPUQuota', '40%']]) {
+  // What the unit may wait for a lock before the run starts counts towards its time.
+  const waiting = Number(/ --wait=(\d+) /u.exec(service.get('ExecStart')[0])?.[1] ?? 0) * 1000;
+  const stop = Number(/^(\d+)min$/u.exec(timeout)[1]) * 60_000 - waiting;
+  assert.ok(DEFAULT_RUN_DEADLINE_MS < stop && stop <= DEFAULT_RUN_DEADLINE_MS + 5 * 60_000);
+  assert.equal(DEFAULT_RUN_DEADLINE_MS - COMMIT_MARGIN_MS, 50 * 60_000);
+  for (const [name, value] of [['Slice', 'justup-preview-background.slice'], ['SystemCallFilter', '@system-service'], ['SystemCallArchitectures', 'native'],
+    ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid']]) {
     assert.deepEqual(service.get(name), [value], name);
   }
 });

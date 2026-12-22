@@ -1,10 +1,10 @@
-# Hourly sweep. A run that is still going is not started twice.
+# Hourly sweep. A start that finds a run still going is skipped.
 [Unit]
 Description=Run the Justup job ingest hourly
 
 [Timer]
-# By the clock, so that starting this timer again, as every deployment does, starts no run. A run ends at least ten minutes
-# before the hourly backup at minute 20.
+# By the clock, so that starting this timer again, as every deployment does, starts no run. The backup
+# is due at minute 20. It waits for a run that is still going, and a run waits for a backup.
 OnCalendar=*:30
 AccuracySec=1min
 RandomizedDelaySec=2min

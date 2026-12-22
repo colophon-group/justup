@@ -35,6 +35,24 @@ test('age and row limits drop the oldest rows',t=>{
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events').get().n,2);
   f.advance(RECORD_RETENTION_MS);f.records.cleanup();assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events').get().n,0);
 });
+test('an API collects events without writing, and stores them with the cleanup',t=>{
+  const f=fixture(t,{deferred:true,maxWaiting:4}),rows=owner=>f.db.prepare('SELECT count(*) n FROM justup_journey_events WHERE owner_id=?').get(owner).n;
+  const event=(key,ownerId='owner')=>({ownerId,event:'results_served',key,referenceId:key,outcome:'usable'}),changes=()=>f.db.prepare('SELECT total_changes() n').get().n,before=changes();
+  assert.equal(f.records.observe(event('one')),true);assert.equal(f.records.observe(event('one')),false);assert.equal(f.records.observe(event('two')),true);
+  f.records.observe(event('three'));f.records.observe(event('one','visitor:one'));assert.equal(f.records.observe(event('four')),false,'the memory is bounded');assert.equal(changes(),before);
+  f.records.deleteReference('owner','two');f.db.exec('BEGIN IMMEDIATE');f.records.transferOwner('visitor:one','owner');f.db.exec('COMMIT');
+  f.records.cleanup();assert.equal(rows('owner'),2);assert.equal(rows('visitor:one'),0);
+  f.records.observe(event('five'));f.records.observe(event('five','visitor:one'));f.records.deleteAccountData('owner');f.owners.delete('visitor:one');f.records.close();
+  assert.equal(rows('owner'),0);assert.equal(rows('visitor:one'),0,'an owner deleted elsewhere gets no late row');
+  f.records.observe(event('six'));f.db.exec('BEGIN IMMEDIATE');f.records.observe(event('seven'));f.db.exec('ROLLBACK');f.records.close();assert.equal(rows('owner'),1);
+});
+test('collected events survive a locked database',t=>{
+  const directory=realpathSync(mkdtempSync(join(tmpdir(),'justup-waiting-')));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const path=join(directory,'records.sqlite'),f=fixture(t,{path,deferred:true}),other=new DatabaseSync(path);f.db.exec('PRAGMA busy_timeout=0');
+  other.exec('BEGIN IMMEDIATE');assert.equal(f.records.observe({ownerId:'owner',event:'results_served',key:'one',outcome:'usable'}),true);
+  assert.throws(()=>f.records.cleanup(),{code:'ERR_SQLITE_ERROR'});other.exec('ROLLBACK');other.close();
+  f.records.cleanup();assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events').get().n,1);
+});
 test('execution joins real queue attempts, repair counts and numeric metrics; retries and late deletion never inflate runs',async t=>{
   const f=fixture(t),queued=f.tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'one',payload:{query:'private query must stay out',searchId:'search-1'}}),task=f.tasks.claim({workerId:'fixture'});
   const handler=async()=>{f.records.onModelMetric({kind:'search_intent',model:'fake-model',promptVersion:'intent-0123456789abcdef',usage:{inputTokens:12,outputTokens:4},costNanodollars:3200,rawTrace:'private trace'});f.records.compilation(false);f.records.compilation(true);return {status:'succeeded',output:{searchId:'search-1'}};};
@@ -96,6 +114,6 @@ test('policy closure or changed task binding suppresses new private evidence whi
   assert.equal(f.records.observe({ownerId:'owner',event:'report_served',key:'during-pause',locale:'fr',outcome:'accepted'}),false);
   assert.equal(f.records.evaluations.stage({...staged,revision:2}),false);
   f.records.taskFinished(task);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events').get().n,1);
-  f.advance(RECORD_RETENTION_MS);assert.equal(f.records.cleanup(),true);
+  f.advance(RECORD_RETENTION_MS);f.records.cleanup();
   for(const table of ['justup_journey_events','justup_model_executions','justup_evaluation_candidates'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
 });

@@ -9,9 +9,11 @@ import { ghostRows, type FeedAccess } from "./access.ts";
 interface Props {
   access: FeedAccess;
   hidden: HiddenMatches;
+  /** Whether the listings are recent enough to be called new. */
+  current: boolean;
   onSignIn: () => void;
 }
-export function AccessNotice({ access, hidden, onSignIn }: Props) {
+export function AccessNotice({ access, hidden, current, onSignIn }: Props) {
   const { t, locale } = useInterfaceLocale();
   if (access.kind === "full") return null;
   if (access.kind === "free-period") {
@@ -28,7 +30,7 @@ export function AccessNotice({ access, hidden, onSignIn }: Props) {
   const heading = count > 0
     ? t(hidden.status === "exact" ? count === 1 ? "{count} recent match hidden" : "{count} recent matches hidden"
       : count === 1 ? "At least {count} recent match hidden" : "At least {count} recent matches hidden", { count: count.toLocaleString(locale) })
-    : t(access.kind === "visitor" ? "See what just came in." : "Keep your search fresh.");
+    : !current ? t("Full access.") : t(access.kind === "visitor" ? "See what just came in." : "Keep your search fresh.");
   const countStatus = hidden.status === "pending" ? t("Checking recent hidden matches…")
     : hidden.status === "unavailable" ? t("The recent hidden-match count is unavailable.")
     : hidden.status === "lower_bound" && count === 0 ? t("No recent hidden matches confirmed yet.") : null;
@@ -39,6 +41,7 @@ export function AccessNotice({ access, hidden, onSignIn }: Props) {
         <div role="status"><h2 id="hidden-matches-title">{heading}</h2></div>
         <p>{access.kind === "visitor" ? t("Sign in for a free week of full access. Older matches are available below.")
           : access.ended === "free_period" ? t("Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.")
+          : access.ended === "payment_due" ? t("Your last payment failed. Update your payment method to get full access back.")
           : access.ended === "paid" ? `${t("Paid access has ended.")} ${t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}`
           : t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}</p>
         {countStatus ? <p id="hidden-matches-status" className="small-print" role="status">{countStatus}</p> : null}
@@ -47,7 +50,7 @@ export function AccessNotice({ access, hidden, onSignIn }: Props) {
         {access.kind === "visitor" ? <>
           <button type="button" className="button dark" onClick={onSignIn}>{t("Start your free week ↗")}</button>
           <span className="small-print">{t("No card required.")}</span>
-        </> : <a className="button dark" href={pageHref("membership", locale)}>{t("See Plus plans ↗")}</a>}
+        </> : <a className="button dark" href={pageHref("membership", locale)}>{t(access.ended === "payment_due" ? "Manage plan ↗" : "See Plus plans ↗")}</a>}
       </div>
     </div>
   );

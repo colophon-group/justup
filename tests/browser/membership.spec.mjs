@@ -12,20 +12,19 @@ const visitor = session({ user: null, access: access.visitor, capabilities: { se
 const account = accessState => session({ access: { ...accessState, billingEnabled: true }, capabilities: { search: true, billing: true } });
 const billingOff = current => ({ ...current, access: { ...current.access, billingEnabled: false }, capabilities: { ...current.capabilities, billing: false } });
 const ready = { kind: 'ready', fullAccess: false, legacy: false, billingEnabled: true, canActivateFreePeriod: true, description: 'Your free period is ready to start.' };
-const limited = { kind: 'limited', fullAccess: false, legacy: false, billingEnabled: true, canActivateFreePeriod: false, description: 'Verify your account to start your free period.' };
 const freeHint = 'No automatic charge at the end of your free period.';
 const plusHint = 'Cancelling renewal keeps access open through your paid period.';
 const states = {
   visitor: { session: visitor, heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
   freeWeekAvailable: { session: account(ready), heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
-  // The server refuses checkout to these two, so they get no button.
-  unverified: { session: account(limited), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, button: false, hint: freeHint },
+  // The server refuses checkout while a payment is settled, so there is no button.
   settling: { session: account({ kind: 'pending', fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Payment status is being checked.' }), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, button: false, hint: freeHint },
   freeWeek: { session: account(access.freeWeek), heading: 'Keep your edition coming.', freeWeek: false, status: ['Free week active', 'Full access until 17 December 2026.'], plus: false, hint: freeHint },
   welcomeMonth: { session: account(access.welcomeMonth), heading: 'Keep your edition coming.', freeWeek: false, status: ['Welcome month', 'Full access until 5 January 2027.'], plus: false, hint: freeHint },
   plus: { session: account(access.plus), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Renews on 10 January 2027.'], plus: true, hint: plusHint },
   cancelled: { session: account({ ...access.plus, kind: 'cancelled' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, hint: plusHint },
   pastDue: { session: account({ ...access.plus, kind: 'past_due' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, hint: plusHint },
+  paymentDue: { session: account({ kind: 'past_due', fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Your last payment failed. Update your payment method to get full access back.' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Justup Plus', 'Your last payment failed. Update your payment method to get full access back.'], plus: true, hint: null },
   freePeriodEnded: { session: account(access.freePeriodEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
   paidEnded: { session: account(access.paidEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
 };
@@ -77,7 +76,7 @@ for (const width of [1411, 390]) {
           await expect(membership.locator('#membership-submit')).toHaveText('Manage plan ↗');
         }
         if (state.button !== false) await expect(membership.locator('#membership-submit')).toBeEnabled();
-        await expect(membership.locator('.membership-choice > .settings-hint')).toHaveText(state.hint);
+        await expect(membership.locator('.membership-choice > .settings-hint')).toHaveText(state.hint ? [state.hint] : []);
         await expect(membership).not.toContainText(unfinished);
         // Two columns on desktop, one on a phone; nothing wider than the screen.
         const [pitch, choice] = await Promise.all([membership.locator('.membership-pitch').boundingBox(), membership.locator('.membership-choice').boundingBox()]);
@@ -137,18 +136,67 @@ for (const width of [1411, 390]) {
       await expect(page.locator('#membership-page .membership-trial')).toHaveCount(0);
     });
 
-    test('a refused Checkout shows the generic message, never the server\'s billing wording, and can be tried again with the same key', async ({ page }) => {
-      const { membership, calls } = await openMembership(page, account(access.paidEnded), {
-        'POST /account/billing/checkout': { status: 503, body: { error: { code: 'billing_unavailable', message: 'Test billing is temporarily unavailable.' } } },
-      });
+    test('a refused Checkout shows the server\'s message in the interface language and can be tried again with the same key', async ({ page }) => {
+      const refusal = { status: 503, body: { error: { code: 'billing_unavailable', message: 'Payments are temporarily unavailable. Please try again later.' } } };
+      const { membership, calls } = await openMembership(page, account(access.paidEnded), { 'POST /account/billing/checkout': refusal });
       const buy = membership.getByRole('button', { name: 'Continue with Plus ↗', exact: true });
       await buy.click();
-      await expect(membership.locator('#membership-status')).toHaveText('The service is unavailable. Please try again.');
+      await expect(membership.locator('#membership-status')).toHaveText('Payments are temporarily unavailable. Please try again later.');
       await expect(buy).toBeEnabled();
       await buy.click();
       await expect.poll(() => calls.filter(call => call.key === 'POST /account/billing/checkout').length).toBe(2);
       const [first, second] = calls.filter(call => call.key === 'POST /account/billing/checkout');
       expect(second.body.requestKey).toBe(first.body.requestKey);
+      await page.goto('/de/#membership');
+      await page.getByRole('button', { name: 'Mit Plus weiter ↗', exact: true }).click();
+      await expect(page.locator('#membership-status')).toHaveText('Zahlungen sind vorübergehend nicht möglich. Bitte versuche es später erneut.');
+    });
+
+    test('coming back from Stripe has the payment checked, then shows the access the server confirms', async ({ page }) => {
+      const id = '6b7c8d9e-0f1a-4b2c-8d4e-5f6a7b8c9d0e';
+      let current = account(access.freePeriodEnded), release;
+      const settled = new Promise(resolve => { release = resolve; });
+      await page.clock.setFixedTime(now);
+      const calls = await mockApi(page, {
+        'GET /session': () => current,
+        'POST /account/billing/reconcile': { status: 202, body: operation(id, 'pending', { kind: 'reconcile', retryAfterMs: 50 }) },
+        [`GET /account/billing/operations/${id}`]: async () => { await settled; current = account(access.plus); return operation(id, 'ready', { kind: 'reconcile' }); },
+      });
+      await page.goto('/?billing=return#membership');
+      const membership = page.locator('#membership-page');
+      await expect(membership.locator('#membership-status')).toHaveText('Payment status is being checked.');
+      await expect(membership.locator('#membership-submit')).toBeDisabled();
+      release();
+      await expect(membership.locator('.membership-status')).toHaveText('Plus activeRenews on 10 January 2027.');
+      await expect(membership.locator('#membership-status')).toHaveText('');
+      await expect(page).toHaveURL(/\/#membership$/);
+      // The session may be re-read while the page opens; a repeated check then carries the same key.
+      const keys = calls.filter(call => call.key === 'POST /account/billing/reconcile').map(call => call.body.requestKey);
+      expect(new Set(keys).size).toBe(1);
+    });
+
+    test('coming back from Stripe without paying leaves the page ready to buy', async ({ page }) => {
+      const id = '7c8d9e0f-1a2b-4c3d-8e5f-6a7b8c9d0e1f';
+      await page.clock.setFixedTime(now);
+      await mockApi(page, { 'GET /session': account(access.freePeriodEnded),
+        'POST /account/billing/reconcile': { status: 202, body: operation(id, 'ready', { kind: 'reconcile' }) } });
+      await page.goto('/?billing=return#membership');
+      await expect(page).toHaveURL(/\/#membership$/);
+      await expect(page.locator('#membership-submit')).toBeEnabled();
+      await expect(page.locator('#membership-submit')).toHaveText('Continue with Plus ↗');
+      await expect(page.locator('#membership-status')).toHaveText('');
+    });
+
+    test('a key whose operation is spent is replaced within the same press', async ({ page }) => {
+      await page.route('https://checkout.stripe.com/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Checkout</title>' }));
+      const keys = [];
+      const { membership } = await openMembership(page, account(access.freePeriodEnded), {
+        'POST /account/billing/checkout': ({ body }) => { keys.push(body.requestKey); return { status: 202, body: keys.length === 1 ? operation('8d9e0f1a-2b3c-4d4e-8f6a-7b8c9d0e1f2a', 'failed') : operation('9e0f1a2b-3c4d-4e5f-8a7b-8c9d0e1f2a3b', 'ready', { url: checkoutUrl }) }; },
+      });
+      await membership.getByRole('button', { name: 'Continue with Plus ↗', exact: true }).click();
+      await page.waitForURL(checkoutUrl);
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).not.toBe(keys[1]);
     });
 
     test('a failed operation shows the generic message and the next press asks for a new one', async ({ page }) => {
@@ -198,7 +246,7 @@ for (const width of [1411, 390]) {
       expect(second.body.requestKey).toBe(first.body.requestKey);
     });
 
-    test('back from Stripe, pressing again re-sends the same key and follows the same ready URL', async ({ page }) => {
+    test('back from Stripe, pressing again asks with a new key, so that a payment is noticed', async ({ page }) => {
       const id = '5a6b7c8d-9e0f-4a1b-2c3d-4e5f6a7b8c9d';
       // The aborted navigation leaves the browser on this page; it then behaves as when the browser restores it
       // from history (Playwright's Chromium has no back-forward cache).
@@ -216,7 +264,7 @@ for (const width of [1411, 390]) {
       await expect.poll(() => visits.length).toBe(2);
       expect(visits).toEqual([checkoutUrl, checkoutUrl]);
       const [first, second] = calls.filter(call => call.key === 'POST /account/billing/checkout');
-      expect(second.body.requestKey).toBe(first.body.requestKey);
+      expect(second.body.requestKey).not.toBe(first.body.requestKey);
     });
 
     test('a visitor signs in to start the free week or to buy', async ({ page }) => {

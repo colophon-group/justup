@@ -1,6 +1,7 @@
 // Jobseek's private receipt protocol and durable board evidence.
 // Operator approval binds exact source bytes to one Justup company and scope.
 import {createHash} from 'node:crypto';
+import {reviewedCompany} from './companies.mjs';
 
 export const MONITORING_INPUT_LIMIT = 128 * 1024;
 const DAY = 86_400_000;
@@ -10,8 +11,7 @@ const SHA = /^[a-f0-9]{64}$/u;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
 const UNAVAILABLE = new Set(['scope_changed', 'scope_inactive', 'no_complete_check', 'invalid_schedule', 'expired_check']);
 const valid = (pattern, value) => typeof value === 'string' && pattern.test(value);
-export const validMonitoringCompanyId = value => typeof value === 'string' && value.length > 0 && value.length <= 128
-  && !/[\x00-\x1f\x7f/\\]/u.test(value);
+export const validMonitoringCompanyId = value => valid(/^[A-Za-z0-9-]{1,128}$/u, value);
 const fail = () => { throw Object.assign(new Error('Monitoring evidence could not be verified.'), {code:'invalid_input', status:400}); };
 
 function exact(value, fields) {
@@ -59,8 +59,8 @@ function readReceipt(entry, sourceCompanyId, now) {
 
 export function readMonitoringApproval(raw, now) {
   if (!Buffer.isBuffer(raw) || raw.length > MONITORING_INPUT_LIMIT || !Number.isSafeInteger(now)) fail();
-  const value = exact(parse(raw), ['schemaVersion', 'companyId', 'expectedRevision', 'sourceCompanyId', 'receipts', 'requests']);
-  if (value.schemaVersion !== 1 || !validMonitoringCompanyId(value.companyId) || !valid(UUID, value.sourceCompanyId)
+  const value = exact(parse(raw), ['schemaVersion', 'companyId', 'expectedRevision', 'sourceCompanyId', 'company', 'receipts', 'requests']);
+  if (value.schemaVersion !== 2 || !validMonitoringCompanyId(value.companyId) || !valid(UUID, value.sourceCompanyId)
       || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 0
       || !Array.isArray(value.receipts) || value.receipts.length < 1 || value.receipts.length > 32
       || !Array.isArray(value.requests) || value.requests.length > 50) fail();
@@ -74,7 +74,7 @@ export function readMonitoringApproval(raw, now) {
   if (new Set(value.requests.map(request => request.id)).size !== value.requests.length
       || (value.requests.length && receipts.some(receipt => receipt.expiresAt === null))) fail();
   return {companyId:value.companyId, expectedRevision:value.expectedRevision, sourceCompanyId:value.sourceCompanyId,
-    receipts, requests:value.requests};
+    company:value.company === null ? null : reviewedCompany(value.company), receipts, requests:value.requests};
 }
 
 export function initializeCompanyMonitoring(db) {

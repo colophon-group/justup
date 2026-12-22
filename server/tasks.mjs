@@ -20,6 +20,8 @@ const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';
 // when such work arrives: company research, then the Hiring Wire. Every other kind ranks 0.
 export const BACKGROUND_KINDS = Object.freeze(['company_resolution', WIRE_KIND]);
 const RANK = "CASE kind WHEN 'company_resolution' THEN 1 WHEN 'hiring_wire' THEN 2 ELSE 0 END";
+// A preempted edition waits this long, so interruptions in quick succession do not each start a paid model call.
+export const WIRE_PAUSE_MS = 10 * 60_000;
 const CLEANUP_KIND = 'billing_terminate';
 export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStoredTasks = 2048, maxCleanupReceipts = 16, maxPendingPerOwner = 4, maxAttempts = 3, retentionMs = 30 * DAY_MS } = {}) {
   if (!db || ![maxActiveTasks, maxStoredTasks, maxCleanupReceipts, maxPendingPerOwner, maxAttempts, retentionMs].every((n) => Number.isSafeInteger(n) && n > 0)
@@ -59,7 +61,8 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     const task = byId(id);
     return task?.ownerId === ownerId ? task : null;
   }
-  function enqueue({ ownerId, kind, requestKey, payload }) {
+  // `ownLimit: false` is for work Justup starts by itself: the tasks its owner has waiting do not hold it up.
+  function enqueue({ ownerId, kind, requestKey, payload, ownLimit = true }) {
     if (typeof ownerId !== 'string' || !ownerId || ownerId.length > 128 || !KIND.test(kind ?? '')
         || typeof requestKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(requestKey)
         || (kind === WIRE_KIND) !== (ownerId === WIRE_OWNER)) throw problem('invalid_input');
@@ -80,7 +83,7 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
         : db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE kind<>?').get(CLEANUP_KIND).n;
       if (stored >= (kind === CLEANUP_KIND ? maxCleanupReceipts : maxStoredTasks)
           || db.prepare("SELECT count(*) AS n FROM justup_tasks WHERE status IN ('pending','running')").get().n >= maxActiveTasks
-          || db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE owner_id=? AND status IN (\'pending\',\'running\')').get(ownerId).n >= maxPendingPerOwner) {
+          || ownLimit && db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE owner_id=? AND status IN (\'pending\',\'running\')').get(ownerId).n >= maxPendingPerOwner) {
         throw Object.assign(problem('task_limit', 429, 'The task limit has been reached.'), { retryAfter: 60 });
       }
       const id = randomUUID(), at = now();
@@ -104,11 +107,11 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     return transaction(db, () => {
       recoverWithinTransaction();
       if (db.prepare("SELECT 1 FROM justup_tasks WHERE status='running' LIMIT 1").get()) return null;
-      const priority = `${RANK},created_at,id`;
-      const row = kinds == null ? db.prepare(`SELECT id FROM justup_tasks WHERE status='pending' ORDER BY ${priority} LIMIT 1`).get()
-        : kinds.length ? db.prepare(`SELECT id FROM justup_tasks WHERE status='pending' AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY ${priority} LIMIT 1`).get(...kinds) : null;
+      const priority = `${RANK},created_at,id`, waiting = `status='pending' AND NOT (kind='${WIRE_KIND}' AND error_code IS 'task_preempted' AND updated_at>?)`, pausedSince = now() - WIRE_PAUSE_MS;
+      const row = kinds == null ? db.prepare(`SELECT id FROM justup_tasks WHERE ${waiting} ORDER BY ${priority} LIMIT 1`).get(pausedSince)
+        : kinds.length ? db.prepare(`SELECT id FROM justup_tasks WHERE ${waiting} AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY ${priority} LIMIT 1`).get(pausedSince, ...kinds) : null;
       if (!row) return null;
-      db.prepare("UPDATE justup_tasks SET status='running',worker_id=?,lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE id=?")
+      db.prepare("UPDATE justup_tasks SET status='running',worker_id=?,lease_token=?,lease_until=?,attempts=attempts+1,error_code=NULL,updated_at=? WHERE id=?")
         .run(workerId, randomUUID(), now() + leaseMs, now(), row.id);
       return byId(row.id);
     });
@@ -135,9 +138,9 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     return !!db.prepare(`SELECT 1 FROM justup_tasks WHERE status='pending' AND ${RANK}<? LIMIT 1`).get(rank);
   }
   // Called after the runner has awaited the cancelled background task. It goes
-  // back to the queue unchanged; a preemption is not an attempt.
+  // back to the queue, an edition marked so that it waits; a preemption is not an attempt.
   function pauseBackground(id, leaseToken) {
-    return db.prepare(`UPDATE justup_tasks SET status='pending',error_code=NULL,attempts=max(attempts-1,0),
+    return db.prepare(`UPDATE justup_tasks SET status='pending',error_code=CASE kind WHEN 'hiring_wire' THEN 'task_preempted' END,attempts=max(attempts-1,0),
       output_json=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?
       WHERE id=? AND kind IN (${BACKGROUND_KINDS.map(() => '?').join(',')}) AND status='running' AND lease_token=? AND lease_until>?`)
       .run(now(),id,...BACKGROUND_KINDS,leaseToken,now()).changes === 1;

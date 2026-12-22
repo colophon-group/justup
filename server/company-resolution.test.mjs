@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { COMPANY_EVIDENCE_MAX_BYTES } from './companies.mjs';
+import { COMPANY_EVIDENCE_MAX_BYTES, requestWebsites } from './companies.mjs';
 import { createCompanyResolver, fetchCompanyEvidence, publicIpv4, resolveCompanyIdentity as resolveIdentity } from './company-resolution.mjs';
 import { createFakeCompanyResearch, createFakeHarness, withToolCalls } from './harness-fake.mjs';
 
@@ -134,12 +134,65 @@ test('normal UI URL and bare-host input skip discovery and ground the name in su
     assert.deepEqual(stages,['grounded_decision']);assert.ok(fetched.length<=2);assert.equal(result.evidenceVerified,true);assert.equal(result.data.candidate.name,'Cloud Collective');
   }
 });
+test('a website is recognized with or without scheme and path, and initials are not one',()=>{
+  for(const [value,address,bare] of [['acme.com','https://acme.com',true],['acme.com.','https://acme.com',true],['acme.com,','https://acme.com',true],['J.Crew','https://J.Crew',true],['127.0.0.1','https://127.0.0.1',true],
+    ['www.acme.com/about','https://www.acme.com/about',false],['acme.com/#/jobs','https://acme.com/',false],['https://acme.com/','https://acme.com/',false],['https://acme.com/#jobs','https://acme.com/',false],
+    ['U.K.'],['S.p.A.'],['z.B'],['Acme'],['C#'],['see acme.com'],['me@acme.com']])assert.deepEqual(requestWebsites(value).alone,address?{address,bare}:null,value);
+  assert.deepEqual(requestWebsites('Acme — acme.com — banking'),{alone:null,earlier:{address:'https://acme.com',bare:true}});
+});
+// Looks a text up. sites maps each readable host to the name on its pages; found is the domain a search returns.
+async function lookUp(input,{sites,found='acme.com'}){
+  const stages=[],prompts=[];
+  const {data}=await resolveCompanyIdentity(companyTask({input,domain:null}),{
+    fetchPage:async url=>{const name=sites[new URL(url).hostname];if(!name)throw Object.assign(Error('DNS failure'),{code:'provider_unavailable'});return page(url,`<title>${name}</title><h1>${name}</h1>Official company website.`);},
+    executeStage:async({stage,prompt})=>{
+      stages.push(stage);prompts.push(prompt);
+      if(stage==='web_discovery')return {data:{status:'discovered_domain',domain:found,sourceUrls:[`https://${found}/`],clarification:null},usage,toolCalls:1};
+      const {officialDomain:domain,allowedUrls}=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
+      return {data:companyCandidate({name:sites[domain],domain,websiteUrl:allowedUrls[0],evidenceUrls:[allowedUrls[0]]}),usage,toolCalls:0};
+    }
+  });
+  return {status:data.status,name:data.candidate?.name,stages,prompts};
+}
+const SEARCHED=['web_discovery','grounded_decision'];
+test('a website given as an answer is looked up alone, also when it is another company\'s',async()=>{
+  for(const name of ['Acme Robotics','Globex']){
+    const {stages,prompts,...result}=await lookUp('Acme — acmerobotics.com/about',{sites:{'acmerobotics.com':name}});
+    assert.deepEqual(result,{status:'candidate',name});assert.deepEqual(stages,['grounded_decision']);
+    assert.match(prompts[0],/"input":"acmerobotics.com\/about"/u);assert.match(prompts[0],/"websiteOnlyInput":true/u);
+  }
+  const unread=await lookUp('Acme — https://wrong.com',{sites:{}});
+  assert.deepEqual([unread.status,unread.stages],['unresolved',[]]);
+});
+test('an answer in words is searched with the first text and need not be part of the found name',async()=>{
+  for(const [input,name] of [['Mercury — banking','Mercury Bank'],['Mercury — Mercury Bank','Mercury Bank'],['Mercury — banking — London','Mercury'],['IBM — International Business Machines','International Business Machines']]){
+    const result=await lookUp(input,{sites:{'acme.com':name}});
+    assert.equal(result.name,name,input);assert.deepEqual(result.stages,SEARCHED);
+    for(const prompt of result.prompts){assert.ok(prompt.includes(JSON.stringify(input)));assert.ok(!prompt.includes('"websiteOnlyInput":true'));}
+  }
+  await assert.rejects(()=>lookUp('Mercury — banking',{sites:{'acme.com':'Venus Bank'}}),{code:'invalid_output'});
+});
+test('an answer in words after a website is searched: its name wins over the site, and the site still counts',async()=>{
+  const sites={'acme.com':'Acme Corp','globex.com':'Globex Robotics'};
+  for(const readable of [sites,{'globex.com':'Globex Robotics'}]){
+    const contradicted=await lookUp('acme.com — Globex Robotics',{sites:readable,found:'globex.com'});
+    assert.equal(contradicted.name,'Globex Robotics');assert.deepEqual(contradicted.stages,SEARCHED);
+  }
+  assert.equal((await lookUp('www.acme.com — banking',{sites})).name,'Acme Corp');
+  await assert.rejects(()=>lookUp('acme.com — banking',{sites,found:'globex.com'}),{code:'invalid_output'});
+});
+test('a bare host that cannot be read is searched as the text it was typed as',async()=>{
+  for(const [input,name] of [['J.Crew','J.Crew'],['Eon — E.ON','E.ON'],['Dr.Oetker','Dr. Oetker']]){
+    const result=await lookUp(input,{sites:{'acme.com':name}});
+    assert.equal(result.name,name);assert.deepEqual(result.stages,SEARCHED);assert.ok(result.prompts.every(prompt=>prompt.includes(JSON.stringify(input))));
+  }
+});
 test('UI website inputs reject ATS/private/unsafe addresses and conflicting explicit hints before inference',async()=>{
   for(const input of ['https://boards.greenhouse.io/acme','boards.greenhouse.io','https://127.0.0.1/','127.0.0.1','https://private.internal/','https://user:pass@acme.com/','http://acme.com/']){
-    const result=await resolveCompanyIdentity(companyTask({input,domain:null}),{fetchPage:()=>assert.fail('Rejected website must not fetch.'),executeStage:()=>assert.fail('Rejected website must not infer.')});assert.equal(result.data.status,'clarification');assert.equal(result.evidenceVerified,false);
+    const result=await resolveCompanyIdentity(companyTask({input,domain:null}),{fetchPage:()=>assert.fail('Rejected website must not fetch.'),executeStage:()=>assert.fail('Rejected website must not infer.')});assert.deepEqual(result.data,{status:'clarification',candidate:null,clarification:null,reason:'official_website_needed'});assert.equal(result.evidenceVerified,false);
   }
   for(const extra of [{input:'https://other.com/',domain:'acme.com'},{input:'acme.com',domain:null,careerUrl:'https://other.com/jobs'}]){
-    const result=await resolveCompanyIdentity(companyTask(extra),{fetchPage:()=>assert.fail('Conflict must not fetch.'),executeStage:()=>assert.fail('Conflict must not infer.')});assert.equal(result.data.status,'clarification');
+    const result=await resolveCompanyIdentity(companyTask(extra),{fetchPage:()=>assert.fail('Conflict must not fetch.'),executeStage:()=>assert.fail('Conflict must not infer.')});assert.deepEqual(result.data,{status:'clarification',candidate:null,clarification:null,reason:'websites_conflict'});
   }
 });
 test('website anchoring does not permit an unfetched domain or a name unsupported by title/H1',async()=>{
@@ -184,10 +237,10 @@ test('ambiguous names and ATS-only hints clarify without guessed candidates or p
   let calls=0;
   const result=await resolveCompanyIdentity(companyTask({input:'Mercury',domain:null}),{fetchPage:()=>assert.fail('Ambiguity must not fetch.'),executeStage:async()=>{calls++;return {data:{status:'clarification',domain:null,sourceUrls:[],clarification:'Which Mercury company and country do you mean?'},usage,toolCalls:0};}});
   assert.equal(calls,1);assert.equal(result.data.candidate,null);assert.equal(result.evidenceVerified,false);
-  const ats=await resolveCompanyIdentity(companyTask({domain:null,careerUrl:'https://boards.greenhouse.io/acme'}),{fetchPage:()=>assert.fail('ATS must not fetch.'),executeStage:()=>assert.fail('ATS must not infer.')});assert.equal(ats.data.status,'clarification');assert.equal(ats.usage.outputTokens,0);
+  const ats=await resolveCompanyIdentity(companyTask({domain:null,careerUrl:'https://boards.greenhouse.io/acme'}),{fetchPage:()=>assert.fail('ATS must not fetch.'),executeStage:()=>assert.fail('ATS must not infer.')});assert.equal(ats.data.reason,'official_website_needed');assert.equal(ats.usage.outputTokens,0);
 });
 test('conflicting supplied sites clarify, while a valid official domain can ignore an ATS hint',async()=>{
-  const conflict=await resolveCompanyIdentity(companyTask({careerUrl:'https://unrelated.com/careers'}),{fetchPage:()=>assert.fail('Conflicting sites must not fetch.'),executeStage:()=>assert.fail('Conflicting sites must not infer.')});assert.equal(conflict.data.status,'clarification');
+  const conflict=await resolveCompanyIdentity(companyTask({careerUrl:'https://unrelated.com/careers'}),{fetchPage:()=>assert.fail('Conflicting sites must not fetch.'),executeStage:()=>assert.fail('Conflicting sites must not infer.')});assert.equal(conflict.data.reason,'websites_conflict');
   const urls=[];await resolveCompanyIdentity(companyTask({careerUrl:'https://boards.greenhouse.io/acme'}),{fetchPage:async url=>{urls.push(url);return page(url);},executeStage:async()=>({data:companyCandidate(),usage,toolCalls:0})});assert.deepEqual(urls,['https://acme.com/']);
 });
 test('unverified discovery never becomes a preview when trusted fetch fails',async()=>{
