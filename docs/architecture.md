@@ -26,6 +26,7 @@ read_when: You need a first picture of the code before changing a feature.
 | `server/evals/` | Model evaluation cases and scoring ([evals](../server/evals/README.md)). |
 | `server/model-schemas/` | JSON schemas for model output. |
 | `scripts/` | CI selector, test runners, frontend artifact tools ([scripts](../scripts/README.md)). |
+| `deploy/release/` | Release build, its format and the pinned runtimes ([release](../deploy/release/README.md)). |
 | `deploy/frontend/` | Worker boundary and artifact checks. |
 | `deploy/ingest/` | systemd service and hourly timer for the job ingest ([units](../deploy/ingest/README.md)). |
 | `tests/browser/` | Playwright specs and API fixtures. |

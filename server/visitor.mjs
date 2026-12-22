@@ -7,6 +7,7 @@ import { noDeletionJournal } from './deletion-journal.mjs';
 import { createProcessingAdmission } from './processing-admission.mjs';
 
 const DAY = 86_400_000;
+const CLEANUP_BATCH = 100;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const GUEST = Object.freeze({kind:'guest',fullAccess:false,legacy:false,premium:false,billingEnabled:false,until:null});
@@ -23,7 +24,9 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
     id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
     submissions INTEGER NOT NULL DEFAULT 0, handed_to TEXT, handed_at INTEGER) STRICT;
     CREATE INDEX IF NOT EXISTS justup_visitors_expiry ON justup_visitors(expires_at);
+    CREATE INDEX IF NOT EXISTS justup_visitors_handed_to ON justup_visitors(handed_to) WHERE handed_to IS NOT NULL;
     CREATE TABLE IF NOT EXISTS justup_retired_visitor_tokens(token_hash TEXT PRIMARY KEY,expires_at INTEGER NOT NULL) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_retired_visitor_tokens_expiry ON justup_retired_visitor_tokens(expires_at);
     CREATE TABLE IF NOT EXISTS justup_workspaces (owner_id TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_recovered_drafts(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,text TEXT NOT NULL,created_at INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_recovered_drafts_owner ON justup_recovered_drafts(owner_id);
@@ -58,7 +61,6 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
     ??db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE token_hash=?').get(hash(token)));
   function remove(id) {
     const row=db.prepare('DELETE FROM justup_visitors WHERE id=? RETURNING token_hash').get(id);if(!row)return false;
-    db.prepare('DELETE FROM justup_retired_visitor_tokens WHERE expires_at<=?').run(now());
     db.prepare('INSERT OR REPLACE INTO justup_retired_visitor_tokens VALUES(?,?)').run(row.token_hash,now()+Math.max(ttl,DAY));
     return true;
   }
@@ -110,14 +112,16 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     return identity.remove(id);
   }
   function cleanup() {
-    const expired=db.prepare('SELECT id FROM justup_visitors WHERE expires_at<=?').all(now());
-    if(expired.length)visitorDeletion(()=>{for(const row of expired)deleteVisitor(row.id);});
+    const at=now(),expired=db.prepare('SELECT id FROM justup_visitors WHERE expires_at<=? ORDER BY expires_at LIMIT ?');
+    // One transaction per batch lets the queue write in between.
+    for(let batch;(batch=expired.all(at,CLEANUP_BATCH)).length;)visitorDeletion(()=>{for(const row of batch)deleteVisitor(row.id);});
+    if(db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE expires_at<=? LIMIT 1').get(at))db.prepare('DELETE FROM justup_retired_visitor_tokens WHERE expires_at<=?').run(at);
   }
   // A full table gives up its spent sign-in receipts first, then the visitor idle longest.
   function makeRoom() {
     while(db.prepare('SELECT count(*) AS n FROM justup_visitors').get().n>=identity.maxVisitors)
       deleteVisitor(db.prepare(`SELECT v.id FROM justup_visitors v LEFT JOIN justup_workspaces w ON w.owner_id=v.id
-        ORDER BY v.handed_to IS NULL,max(v.created_at,coalesce(w.updated_at,0)),v.id LIMIT 1`).get().id);
+        ORDER BY v.handed_to IS NULL,max(v.created_at,coalesce(w.updated_at,0),coalesce((SELECT max(s.updated_at) FROM justup_searches s WHERE s.owner_id=v.id),0)),v.id LIMIT 1`).get().id);
   }
   const allocating=options=>({...options,beforeAllocate(){options.beforeAllocate?.();makeRoom();}});
   function semanticallyEmpty(owner) {

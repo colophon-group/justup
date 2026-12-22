@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
 import {openStore} from './store.mjs';
+import {SCHEMA_VERSION} from './schema.mjs';
 import {createFeed} from './feed.mjs';
 import {createTasks} from './tasks.mjs';
 import {createEntitlements,createAccessReader} from './entitlements.mjs';
@@ -103,7 +104,7 @@ test('older accepted rows default to standard without inferring grants from curr
   for(let i=0;i<2;i++)createCompanyService({db:f.db,feed:f.feed,tasks:f.tasks});
   assert.equal((await f.accept()).setup.priority,'standard');
   assert.equal(f.db.prepare('SELECT acceptance_priority FROM justup_company_requests WHERE id=?').get(accepted.id).acceptance_priority,'standard');
-  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,2);
+  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);
   assert.throws(()=>f.db.prepare('UPDATE justup_company_requests SET acceptance_priority=? WHERE id=?').run('paid',accepted.id));
 });
 
@@ -224,7 +225,7 @@ test('operator CLI reads bounded private handoff and CAS progress only from prot
   chmodSync(path,0o644);assert.throws(pending);chmodSync(path,0o600);
   const link=join(directory,'link.sqlite');symlinkSync(path,link);assert.throws(()=>companySetupCommand({env:{...env,JUSTUP_DB_PATH:link},args:['pending']}));
   chmodSync(directory,0o755);assert.throws(pending);chmodSync(directory,0o700);
-  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,2);
+  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);
 });
 
 test('operator CLI works on shared storage for the state group', async t => {
