@@ -617,7 +617,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual({path.name: path.read_text() for path in aside.iterdir()}, {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"})
         self.assertEqual(list((self.volume / "restore").iterdir()), [])
         verbs = [command[1] if command[0] == "systemctl" else command[0] for command in self.commands]
-        self.assertEqual([verb for verb in verbs if verb not in ("reset-failed", "is-active", "openssl")], ["stop", "systemd-run", "systemd-run", "start", "start"])
+        self.assertEqual([verb for verb in verbs if verb not in ("reset-failed", "is-active", "openssl")], ["disable", "stop", "systemd-run", "systemd-run", "enable", "start", "start"])
         self.assertEqual(set(self.commands[verbs.index("stop")][2:]), {*tool.SERVICES, *tool.INGEST, tool.ACCEPT_DROP, *tool.BACKUP})
         self.assertIn(("systemctl", "start", tool.BACKUP[0]), self.commands)
         program, billing = (command for command in self.commands if command[0] == "systemd-run")
@@ -692,8 +692,11 @@ class DeployTest(unittest.TestCase):
             self.ask(f"restore {SET} {SET}")
         self.assertEqual(self.state()["preview.sqlite"], "prepared")
         self.assertFalse([command for command in self.commands if command[:2] == ("systemctl", "start")])
+        # Nor does a restart of the host start anything.
+        self.assertEqual([command[1] for command in self.commands if command[1] in ("disable", "enable")], ["disable"])
         self.billing = {"restoredBilling": "checked"}
         self.assertEqual(self.ask("check-billing"), self.billing)
+        self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
         self.assertIn(("systemctl", "start", *tool.SERVICES), self.commands)
 
     def test_a_restore_is_refused_before_anything_stops(self):

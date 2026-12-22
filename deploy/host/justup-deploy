@@ -706,8 +706,10 @@ class Host:
 
     def start_all(self, slot: Path) -> None:
         self.reset_failures()
+        timers = self.started_timers()
+        self.systemctl("enable", *SERVICES, *timers)
         self.systemctl("start", *SERVICES)
-        if timers := self.started_timers():
+        if timers:
             self.systemctl("start", *timers)
         if not self.healthy(slot):
             raise Refused("The database is in place, but Justup did not become healthy; read the logs")
@@ -765,6 +767,8 @@ class Host:
             if self.free(self.volume) < 2 * packed + VOLUME_RESERVE:
                 raise Refused("The volume has too little free space for this backup; nothing was stopped")
             key = public_key()
+            # Disabled too, so that a restart of the host starts nothing before the restore has ended or was undone.
+            self.systemctl("disable", *SERVICES, *STARTED)
             self.systemctl("stop", *STARTED, INGEST[1], ACCEPT_DROP, BACKUP[1], *reversed(SERVICES))
             try:
                 result = self.application("restore", name, key, temporary=f"{VOLUME}/restore/work", seconds=RESTORE_SECONDS)

@@ -201,9 +201,10 @@ so is a damaged live journal. When anything is refused, the old database runs ag
 `backups/replaced-<UTC time>/`, which the backup deletes within seven days.
 
 Before the services start, the database is compared with Stripe. Handle everything that `billing` lists in the answer as
-[Operate backups](../../server/README.md#operate-backups) says. When the comparison fails, Justup stays stopped until
-`check-billing` succeeds. Where Stripe was never used, there is no key for it: run
-`server/restored-billing.mjs --skip` as described there, then start the services as root.
+[Operate backups](../../server/README.md#operate-backups) says. When the comparison fails, Justup stays stopped, also
+after a restart of the host, until `check-billing` succeeds. Where Stripe was never used, there is no key for it: run
+`server/restored-billing.mjs --skip` as described there, then run
+`systemctl enable --now` for the services and the timers as root.
 
 Compare the console of each model provider with the totals that `clear-halt` prints for its halt `restored_database`, and
 clear it by that reason.
