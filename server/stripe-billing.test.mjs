@@ -625,6 +625,14 @@ test('a reader who pays while the replacement is being prepared keeps the purcha
   assert.equal(f.app.auth.session(f.owner.token).access.kind,'paid');
 });
 
+test('a first payment that never completes does not stand in the way of another purchase',async t=>{
+  const f=await fixture(t);f.start();await f.work();f.paid();f.state.subscription.status='incomplete';f.state.invoice.status='open';
+  f.api.handleWebhook(f.notification());await f.settle();assert.equal(f.access().fullAccess,false);
+  f.state.subscription.status='incomplete_expired';f.api.handleWebhook(f.notification('evt_Expired'));await f.settle();
+  f.start('again');assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.checkouts[0].status,'open');
+  f.advance(86_400_000);f.state.checkouts[0].status='expired';await f.settle();f.advance(86_400_000);assert.equal(await f.settle(),0);
+});
+
 test('a former subscriber who abandons a checkout can start another',async t=>{
   const f=await fixture(t);f.start();await f.work();f.paid();
   const period={start:f.now()/1000-604740,end:f.now()/1000+60};

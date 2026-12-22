@@ -32,7 +32,7 @@ function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   const otherId=feed.publishCompany({name:'Other Company',domain:'other.example.org',websiteUrl:'https://other.example.org/',evidenceUrls:['https://other.example.org/about']});
   const ctx=(method,path,body,owner='alice',extra={})=>({method,path,url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:{account:{id:owner},access:{fullAccess:false,premium:true}},interfaceLocale:'fr',...extra});
   const priority=(key='priority',owner='alice',companyId=id)=>companies.route(ctx('POST',`/account/companies/${companyId}/priority`,{requestKey:key},owner));
-  function paid(owner,until=clock+60_000) {db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'active','monthly',?,0) ON CONFLICT(subscription_hash) DO UPDATE SET paid_through_at=excluded.paid_through_at,status='active'").run(`subscription-${owner}`,owner,until);}
+  function paid(owner,until=clock+60_000) {db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'cancelled','monthly',?,0) ON CONFLICT(subscription_hash) DO UPDATE SET paid_through_at=excluded.paid_through_at").run(`subscription-${owner}`,owner,until);}
   function free(owner,kind='standard') {
     db.prepare('INSERT INTO access_identities VALUES(?,?,?,?)').run(owner,`synthetic-subject-${owner}`,kind==='legacy'?`synthetic-legacy-${owner}`:null,clock);
     return entitlements.activateFreePeriod(owner);

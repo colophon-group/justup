@@ -113,8 +113,8 @@ function currentCheckout(db,binding){
 }
 const waitingCheck=(db,owner)=>db.prepare(`SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='reconcile' AND status='pending'
   AND EXISTS(SELECT 1 FROM justup_tasks WHERE justup_tasks.id=task_id AND justup_tasks.status='pending')`).get(owner);
-const sessionMayAppear=(db,owner,at)=>Boolean(db.prepare(`SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind='checkout'
-  AND resource_kind='checkout' AND resource_id IS NULL AND status IN ('running','ambiguous') AND expires_at>?`).get(owner,at+CHECKOUT_REFUSED_MS));
+const sessionMayAppear=(db,owner,at,states="'running','ambiguous'")=>Boolean(db.prepare(`SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind='checkout'
+  AND resource_kind='checkout' AND resource_id IS NULL AND status IN (${states}) AND expires_at>?`).get(owner,at+CHECKOUT_REFUSED_MS));
 function requestCheck(db,owner,at){db.prepare('UPDATE justup_billing_accounts SET next_check_at=min(coalesce(next_check_at,?),?) WHERE account_id=?').run(at,at,owner);}
 function retryCheck(db,owner,at){
   requestCheck(db,owner,at+Math.min(RETRY_MS*2**Math.min(accountRow(db,owner)?.check_failures??0,10),MAX_RETRY_MS));
@@ -281,7 +281,8 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
       insertOperation(db,tasks,{owner:accountId,kind:'terminate',key:`termination:${binding.closing_revision}`,inputHash:hash(`termination:${binding.closing_revision}`),
         locale:binding.locale,policyKey:binding.policy_key,configHash:configurationHash(settings)},now);
     });
-    fail(sessionMayAppear(db,accountId,now())?'billing_checkout_unconfirmed':'billing_termination_pending',409);
+    // A request still under way answers in seconds; only an unanswered one takes minutes to rule out.
+    fail(sessionMayAppear(db,accountId,now(),"'ambiguous'")?'billing_checkout_unconfirmed':'billing_termination_pending',409);
   }
   function assertDeletionReady(owner) {
     const binding=accountRow(db,owner);if(!binding)return;
