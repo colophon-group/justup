@@ -4,28 +4,33 @@
 import { WIRE_LOCALES, wireWords, wordPattern } from '../shared/hiring-wire-phrase.mjs';
 
 // Never allowed: hires, staff, layoffs and company growth, which listings do not
-// measure; records, which two weeks cannot show; and time relative to the reader,
+// measure; records and what is usual, which two weeks cannot show; and time relative to the reader,
 // because an edition can stay up for a second week. A return ("again", "back") is
 // not either: the company may never have listed before.
 const BANNED = {
   en: `hir(?:e|es|ed|ing) headcount* staff* layoff* lay_offs? laid cuts? cutting fir(?:ed|ing) sack* redundanc* dismiss* workforce* workers? employee* personnel recruit*
     downsiz* restructur* freeze* bankrupt* growth expansion expand* record*
+    ever never as_always all_time* historic* unprecedented usual* unusual* normal* abnormal* average* typical* customar*
     again back return* resum* reappear* restart*
     today* yesterday* tomorrow* now current* recent* late(?:ly|st) this these last past next previous* prior ago before
     monday* tuesday* wednesday* thursday* friday* saturday* sunday* weekend*`,
   de: `*einstell* *stellenabbau* *abbau* *entlass* *kündig* *belegschaft* *personal* *mitarbeiter* *beschäftigt* *rekrut* kurzarbeit* *stellenstreich* streich* wachstum* *expan* *insolven* sparkurs* *struktur* *rekord*
+    denn_je wie_je als_je eh_und_je seit_je* jemals nie niemals wie_immer allzeit* historisch* beispiellos* *üblich* *gewöhnlich* *gewohn* sonst normal* *durchschnitt* *typisch*
     wieder* erneut* zurückkehr* zurückgekehrt* rückkehr*
     heut* gestern* morgen* jetzt derzeit* aktuell* zuletzt neulich* kürzlich* momentan* bisher* zuvor dies* letzt* vorig* vorwoche* vergangen* nächst* kommend*
     (?:mon|diens|donners|frei|sams|sonn)tag* mittwoch* wochenende*`,
   fr: `embauch* débauch* recrut* licenci* effectifs? suppressions? plan_social salari* personnel* employé* croissance* expansion* *structur* gel faillite* renvo* record*
+    jamais comme_toujours tous_les_temps historique* inédit* habitu* inhabitu* accoutum* coutume* usuel* ordinaire* normal* anormal* moyenn* typique*
     de_nouveau à_nouveau retour* repris* reprend* reprenn* revien* revenu*
     aujourd hier demain maintenant actuel* récent* récemment derni* précéd* prochain* passé* avant cette ces
     lundi* mardi* mercredi* jeudi* vendredi* samedi* dimanche* week_end`,
   it: `assun* licenzi* organic[oi] esuber* personale dipendent* reclut* tagli* crescita espansion* *struttur* falliment* cassa_integrazione record*
+    mai come_sempre tutti_i_tempi storic[oaih]* inedit* solit[oaie] insolit* abitu* consuet* inconsuet* normal* anormal* di_norma medi[ae] tipic*
     di_nuovo ritorn* torna* ripres* riprend* ricompa*
     oggi ieri domani ora adesso attual* recent* quest* scors* ultim* prossim* precedent* passat* prima
     lunedì martedì mercoledì giovedì venerdì sabato domenica weekend`,
   es: `contrat* despid* plantilla* personal emplead* reclut* recort* crecimiento* expansi* *structur* quiebra* récord*
+    nunca jamás (?:como|que)_siempre todos_los_tiempos históric* inédit* sin_precedent* habitual* inhabitual* acostumbr* costumbre* usual* inusual* normal* anormal* promedio* media típic*
     de_nuevo otra_vez vuelv* regres* reanud* reapar*
     hoy ayer mañana ahora actual* recient* est[ea] est[oa]s pasad* últim* próxim* anterior* previ[oa]s? antes
     lunes martes miércoles jueves viernes sábado* domingo* fin_de_semana`,

@@ -1685,6 +1685,12 @@ export const messages = {
     "La ricerca delle aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
     "La búsqueda de empresas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
   ],
+  "We couldn’t confirm the company on this website. Check the address or try the company’s full name.": [
+    "Wir konnten das Unternehmen auf dieser Website nicht bestätigen. Prüfe die Adresse oder versuche es mit dem vollständigen Namen des Unternehmens.",
+    "Nous n’avons pas pu confirmer l’entreprise sur ce site. Vérifiez l’adresse ou essayez le nom complet de l’entreprise.",
+    "Non siamo riusciti a confermare l’azienda su questo sito. Controlla l’indirizzo o prova con il nome completo dell’azienda.",
+    "No pudimos confirmar la empresa en esta web. Comprueba la dirección o prueba con el nombre completo de la empresa."
+  ],
   "We couldn’t confidently identify this company. Try its website or full name.": [
     "Wir konnten dieses Unternehmen nicht eindeutig identifizieren. Versuche es mit seiner Website oder dem vollständigen Namen.",
     "Nous n’avons pas pu identifier cette entreprise avec certitude. Essayez son site ou son nom complet.",
@@ -1704,6 +1710,15 @@ export const messages = {
     "En seguimiento"
   ],
   "Your company requests": ["Deine Unternehmensanfragen", "Vos demandes d’entreprise", "Le tue richieste di aziende", "Tus solicitudes de empresas"],
+  "Delete request": ["Anfrage löschen", "Supprimer la demande", "Elimina la richiesta", "Eliminar solicitud"],
+  "Delete request: {company}": ["Anfrage löschen: {company}", "Supprimer la demande : {company}", "Elimina la richiesta: {company}", "Eliminar solicitud: {company}"],
+  "Delete this request?": ["Diese Anfrage löschen?", "Supprimer cette demande ?", "Eliminare questa richiesta?", "¿Eliminar esta solicitud?"],
+  "Keep request": ["Anfrage behalten", "Conserver la demande", "Mantieni la richiesta", "Mantener solicitud"],
+  "Your request has been deleted.": ["Deine Anfrage wurde gelöscht.", "Votre demande a été supprimée.", "La tua richiesta è stata eliminata.", "Tu solicitud se ha eliminado."],
+  "Your request for {company} will be deleted. The company stays in the catalogue. If you follow it, you still will.": ["Deine Anfrage zu {company} wird gelöscht. Das Unternehmen bleibt im Katalog. Wenn du ihm folgst, bleibt das so.", "Votre demande concernant {company} sera supprimée. L’entreprise reste dans le catalogue. Si vous la suivez, vous continuerez à la suivre.", "La tua richiesta per {company} verrà eliminata. L’azienda resta nel catalogo. Se la segui, continuerai a seguirla.", "Se eliminará tu solicitud de {company}. La empresa permanece en el catálogo. Si la sigues, eso no cambia."],
+  "This request for {company} will be deleted. Your other request for it stays.": ["Diese Anfrage zu {company} wird gelöscht. Deine andere Anfrage dazu bleibt.", "Cette demande concernant {company} sera supprimée. Votre autre demande est conservée.", "Questa richiesta per {company} verrà eliminata. L’altra tua richiesta resta.", "Se eliminará esta solicitud de {company}. Tu otra solicitud se mantiene."],
+  "This request for {company} will be deleted. Your other requests for it stay.": ["Diese Anfrage zu {company} wird gelöscht. Deine anderen Anfragen dazu bleiben.", "Cette demande concernant {company} sera supprimée. Vos autres demandes sont conservées.", "Questa richiesta per {company} verrà eliminata. Le altre tue richieste restano.", "Se eliminará esta solicitud de {company}. Tus otras solicitudes se mantienen."],
+  "Your request for {company} will be deleted. We’re still adding the company, so you’ll no longer see or follow it.": ["Deine Anfrage zu {company} wird gelöscht. Wir nehmen das Unternehmen noch auf, daher siehst du es danach nicht mehr und folgst ihm nicht mehr.", "Votre demande concernant {company} sera supprimée. Nous sommes encore en train d’ajouter l’entreprise : vous ne la verrez plus et ne la suivrez plus.", "La tua richiesta per {company} verrà eliminata. Stiamo ancora aggiungendo l’azienda, quindi non la vedrai e non la seguirai più.", "Se eliminará tu solicitud de {company}. Todavía estamos añadiendo la empresa, así que ya no la verás ni la seguirás."],
   "Refresh company requests": ["Unternehmensanfragen aktualisieren", "Actualiser les demandes d’entreprise", "Aggiorna le richieste di aziende", "Actualizar solicitudes de empresas"],
   "Listings updated {time}": ["Stellenanzeigen aktualisiert: {time}", "Offres mises à jour : {time}", "Annunci aggiornati: {time}", "Ofertas actualizadas: {time}"],
   "In the company catalogue": ["Im Unternehmenskatalog", "Dans le catalogue des entreprises", "Nel catalogo delle aziende", "En el catálogo de empresas"],
