@@ -359,6 +359,26 @@ for (const width of [1411, 390]) {
       await expect(membership.locator('#membership-renewal')).toHaveText('Resume renewal');
     });
 
+    test('a cancellation that has not reached Stripe is not called cancelled, and can be taken back', async ({ page }) => {
+      let current = account(access.plus);
+      const { membership, calls } = await openMembership(page, () => current, {
+        'POST /account/billing/cancel-renewal': () => { current = account({ ...access.plus, cancelling: true }); return { status: 202, body: operation('1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a', 'failed', { kind: 'cancel_renewal', error: { code: 'billing_unavailable', retryable: true } }) }; },
+        'POST /account/billing/resume-renewal': () => { current = account(access.plus); return { status: 202, body: operation('2e3f4a5b-6c7d-4e8f-8a0b-1c2d3e4f5a6b', 'ready', { kind: 'resume_renewal' }) }; },
+      });
+      const button = membership.locator('#membership-renewal'), status = membership.locator('#membership-status');
+      await button.click();
+      await page.locator('#confirm-cancel-plan').click();
+      await expect(status).toHaveText('Your cancellation is not confirmed yet. We keep trying until it is.');
+      await expect(membership.locator('.membership-status')).toHaveText('Plus activeRenews on 10 January 2027.');
+      await expect(button).toHaveText('Keep subscription');
+      await page.reload();
+      await expect(status).toHaveText('Your cancellation is not confirmed yet. We keep trying until it is.');
+      await button.click();
+      await expect(status).toHaveText('Renewal resumed.');
+      await expect(button).toHaveText('Cancel renewal');
+      expect(calls.filter(call => call.key.endsWith('-renewal'))).toHaveLength(2);
+    });
+
     test('after a failed payment the dialog says that cancelling ends the subscription now', async ({ page }) => {
       let current = states.paymentDue.session;
       const { membership } = await openMembership(page, () => current, {

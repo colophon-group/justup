@@ -68,8 +68,8 @@ export function createAccessReader({ db, now = Date.now } = {}) {
   const freePeriod = tableExists(db, 'access_free_periods') ? db.prepare('SELECT kind, ends_at FROM access_free_periods WHERE account_id=?') : null;
   const subscriptions = tableExists(db, 'access_subscriptions')
     ? db.prepare('SELECT status, plan, paid_through_at FROM access_subscriptions WHERE account_id=? ORDER BY paid_through_at DESC') : null;
-  const hasPeriod=tableExists(db,'justup_billing_accounts')&&db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='period_ends_at');
-  const billingAccount=tableExists(db,'justup_billing_accounts')?db.prepare(`SELECT closing_revision${hasPeriod?',period_ends_at,renewal_stopped':''} FROM justup_billing_accounts WHERE account_id=?`):null;
+  const hasRenewal=tableExists(db,'justup_billing_accounts')&&db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='cancel_requested');
+  const billingAccount=tableExists(db,'justup_billing_accounts')?db.prepare(`SELECT closing_revision${hasRenewal?',period_ends_at,renewal_stopped,cancel_requested':''} FROM justup_billing_accounts WHERE account_id=?`):null;
 
   return function accessForAccount(accountId) {
     if (typeof accountId !== 'string' || !accountId || !account) return null;
@@ -77,6 +77,8 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     if (!owner || !validTime(at) || (owner.account_expires_at != null && owner.account_expires_at <= at)) return null;
     const billing=billingAccount?.get(accountId);
     if(billing?.closing_revision>0)return limited('pending','Your account is being deleted.');
+    // The reader has cancelled and Stripe does not have it yet.
+    const cancelling = billing?.cancel_requested === 1 ? { cancelling: true } : {};
     const ceiling = owner.account_expires_at ?? Infinity;
     const identityRow = identity?.get(accountId) ?? null;
     const trial = freePeriod?.get(accountId) ?? null;
@@ -90,7 +92,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
       return { kind: cancelled ? 'cancelled' : pastDue ? 'past_due' : 'paid', fullAccess: true,
         legacy: false, premium: true, billingEnabled: false, plan: paid.plan, until, canActivateFreePeriod: false,
         // Also while the next period is still being billed, which keeps the status `active`.
-        renewalStopped: cancelled || billing?.renewal_stopped === 1,
+        renewalStopped: cancelled || billing?.renewal_stopped === 1, ...cancelling,
         ...(beingBilled ? { billedUntil: billing?.period_ends_at > at ? new Date(billing.period_ends_at).toISOString() : null } : {}),
         description: cancelled ? 'Paid access remains active until the paid period ends.'
           : pastDue ? 'Payment needs attention; access remains active until the paid period ends.' : 'Paid access is active.' };
@@ -99,7 +101,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
       premium: false, billingEnabled: false, until: new Date(Math.min(trial.ends_at, ceiling)).toISOString(),
       canActivateFreePeriod: false, description: 'Free access is active.' };
     // The subscription still exists at Stripe: the reader pays its open invoice instead of buying another one.
-    if (paymentRows.some((row) => row.status === 'past_due')) return limited('past_due', 'Your last payment failed. Update your payment method to get full access back.');
+    if (paymentRows.some((row) => row.status === 'past_due')) return { ...limited('past_due', 'Your last payment failed. Update your payment method to get full access back.'), ...cancelling };
     if (paymentRows.some((row) => ['unknown', 'active'].includes(row.status))) return limited('pending', 'Payment status is being checked.');
     // A subscription without a paid-through time was never paid, so it granted nothing that could end.
     const paidEnds = paymentRows.filter((row) => row.paid_through_at != null).map((row) => row.paid_through_at);

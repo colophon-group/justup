@@ -696,6 +696,7 @@ export function decodeSession(value: unknown): Session {
       ...(access.until === undefined ? {} : { until: access.until === null ? null : date(access.until) }),
       ...(access.plan === undefined ? {} : { plan: access.plan === null || access.plan === 'weekly' || access.plan === 'monthly' ? access.plan : fail('plan') }),
       ...(access.renewalStopped === undefined ? {} : { renewalStopped: flag(access.renewalStopped, 'renewal') }),
+      ...(access.cancelling === undefined ? {} : { cancelling: flag(access.cancelling, 'cancellation') }),
       ...(access.billedUntil === undefined ? {} : { billedUntil: access.billedUntil === null ? null : date(access.billedUntil) }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),

@@ -183,7 +183,9 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   // Buying again could look like the only way on for someone who has just paid.
   const action = unconfirmed && view.action === 'checkout' ? null : view.action, hint = unconfirmed ? null : view.hint;
   const box = view.box, current = membershipPlans.find(option => option.plan === view.current);
-  const shownStatus = changed === 'resume' ? t('Renewal resumed.')
+  // Said instead of the error of the attempt: the reader's cancellation stands, and the server repeats it.
+  const cancelling = busy === null && view.renewal?.change === 'resume' && view.renewal.unconfirmed === true;
+  const shownStatus = cancelling ? t('Your cancellation is not confirmed yet. We keep trying until it is.') : changed === 'resume' ? t('Renewal resumed.')
     : changed === 'cancel' ? t(view.renewal?.change === 'resume' ? 'Renewal cancelled. Your current access stays open.' : 'Subscription ended. You won’t be charged again.') : notice(status) || (unconfirmed ? t('We couldn’t check yet whether a payment was made. This page keeps trying.') : '');
   return <section id="membership-page" className="page">
     <a className="back" href={pageHref('jobs', locale)} onClick={onSettings}>{t('← Settings')}</a>
@@ -229,7 +231,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
           {t(action === 'manage' ? 'Manage plan ↗' : 'Continue with Plus ↗')}</button> : null}
         {view.renewal ? <button type="button" className="text-link cancel-renewal" id="membership-renewal" disabled={busy !== null} aria-busy={busy === 'renewal'}
           onClick={() => { if (view.renewal?.change === 'resume') void changeRenewal('resume'); else setConfirming(true); }}>
-          {t(view.renewal.change === 'resume' ? 'Resume renewal' : 'Cancel renewal')}</button> : null}
+          {t(view.renewal.change === 'cancel' ? 'Cancel renewal' : view.renewal.unconfirmed ? 'Keep subscription' : 'Resume renewal')}</button> : null}
         {hint ? <p className="settings-hint">{hint}</p> : null}
         <p id="membership-status" role="status" className={shownStatus ? undefined : 'sr-only'}>{shownStatus}</p>
       </div> : null}

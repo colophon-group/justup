@@ -109,6 +109,10 @@ A backup can be prepared only by a release with the same [schema epoch](../docs/
 
 Never start the API on a file that was not prepared. Startup does not refuse a backup when no deletion followed it, which is the common case: the API then runs with the old sessions and the old paid access. A backup taken within three minutes before a single later deletion is not refused either, because it looks like a crash before the commit, and the deleted record stays.
 
+### Cancel a renewal by hand
+
+While billing is closed, readers cannot cancel but Stripe goes on charging. Follow [When billing is closed](../docs/account-billing.md#when-billing-is-closed).
+
 ### Recover the journal
 
 When the journal of the live database is missing or damaged, stop the API and put the latest off-host copy back. The API starts if the copy holds the newest deletion the database knows. Deletions made after the database last noted one cannot be missed this way, because the note commits with each deletion.

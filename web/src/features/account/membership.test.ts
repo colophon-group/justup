@@ -69,6 +69,14 @@ test('while the next period is being billed, cancelling says that it is still pa
   assert.deepEqual(stopped.box, { kind: 'status', eyebrow: 'Plus active', line: 'Access continues until 17 January 2027.' });
 });
 
+test('a cancellation that has not reached Stripe can be taken back, and nothing says that the renewal is cancelled', () => {
+  const view = membershipView(session({ kind: 'paid', fullAccess: true, plan: 'weekly', until: '2027-01-10T12:00:00.000Z', renewalStopped: false, cancelling: true }), 'en');
+  assert.deepEqual(view.renewal, { change: 'resume', unconfirmed: true });
+  assert.deepEqual(view.box, { kind: 'status', eyebrow: 'Plus active', line: 'Renews on 10 January 2027.' });
+  assert.deepEqual(membershipView(session({ kind: 'past_due', cancelling: true }), 'en').renewal, { change: 'resume', unconfirmed: true });
+  assert.equal(membershipView(session({ kind: 'past_due', cancelling: true }, reader, false), 'en').renewal, null);
+});
+
 test('a failed renewal whose paid period is over leads to the billing portal, not to another purchase', () => {
   assert.deepEqual(membershipView(session({ kind: 'past_due' }), 'en'), {
     heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: 'Your last payment failed. Update your payment method to get full access back.' }, plans: false, current: null, action: 'manage', renewal: { change: 'cancel', confirm: 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.' }, hint: null,

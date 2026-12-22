@@ -13,7 +13,8 @@ export function renewalUnderWay(db,owner,kind) {
   return operation??null;
 }
 
-const cancelled=subscription=>!stripeSubscriptionLive(subscription)||subscription.status==='active'&&stripeRenewalStopped(subscription);
+/** The subscription has ended, or ends with the period that is paid or being billed. */
+export const renewalCancelled=subscription=>!stripeSubscriptionLive(subscription)||subscription.status==='active'&&stripeRenewalStopped(subscription);
 const renews=subscription=>stripeSubscriptionLive(subscription)&&!stripeRenewalStopped(subscription);
 
 /**
@@ -21,8 +22,8 @@ const renews=subscription=>stripeSubscriptionLive(subscription)&&!stripeRenewalS
  * refused. A subscription whose payment failed has no paid period to run out, so cancelling ends it at once. One that
  * a refund or dispute would stop again is not resumed.
  */
-export async function changeRenewal({client,operation,subscription,settledPeriods,earlierDispute,now,signal}) {
-  const cancel=operation.kind==='cancel_renewal',reached=cancel?cancelled:renews;
+export async function changeRenewal({client,change,operationId,subscription,settledPeriods,earlierDispute,now,signal}) {
+  const cancel=change==='cancel_renewal',reached=cancel?renewalCancelled:renews;
   const refusal=current=>{
     if(reached(current)||cancel)return null;
     if(!stripeSubscriptionLive(current))return 'billing_subscription_ended';
@@ -31,7 +32,7 @@ export async function changeRenewal({client,operation,subscription,settledPeriod
   const refused=refusal(subscription);
   if(refused||reached(subscription))return {subscription,refused};
   // Stripe repeats the first answer to a key. Asking for a state twice is harmless, an old answer about it is not.
-  const options={signal,idempotencyKey:`justup/${operation.id}/${randomUUID()}`};
+  const options={signal,idempotencyKey:`justup/${operationId}/${randomUUID()}`};
   try{
     if(!cancel)subscription=subscription.cancel_at_period_end?await client.setRenewal(subscription.id,true,options):await client.clearCancellationDate(subscription.id,options);
     else subscription=subscription.status==='active'?await client.setRenewal(subscription.id,false,options):await client.cancelSubscription(subscription.id,options);

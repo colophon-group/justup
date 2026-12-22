@@ -15,7 +15,7 @@ email, return URL, account override or arbitrary Stripe fields.
 
 | Route | Body and result |
 | --- | --- |
-| `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from approved test configuration, in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. |
+| `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,cancelling,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from approved test configuration, in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. `cancelling` is true while an accepted cancellation has not reached Stripe. |
 | `POST /api/v1/account/billing/checkout` | Exactly `{plan:"weekly"|"monthly",requestKey}`; returns `202 {operation}`. The queue checks the actual approved test price before creating one hosted subscription checkout. |
 | `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must forbid subscription/price changes and allow cancellation at period end. |
 | `POST /api/v1/account/billing/cancel-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Stops the renewal; see [Cancel and resume](#cancel-and-resume). |
@@ -88,8 +88,26 @@ cancelled period is still being billed, `access.kind` stays `paid`. A plan canno
 
 A request for a state the subscription already has changes nothing and succeeds. While one change is under way, the same
 request from any device gets its operation, and the opposite one is answered `billing_pending`. When Stripe's answer to a change is
-lost, the queue reads the subscription to see whether it arrived. A change that fails is followed by a scheduled check. Signing
-out does not stop a change that was accepted; account deletion does. An account can start 10 changes in an hour.
+lost, the queue reads the subscription to see whether it arrived.
+
+An accepted cancellation holds until Stripe has it. If the operation fails, `access.cancelling` is true, and every later check
+of the account tries again, also after the billing configuration has changed, on the schedule for [failed checks](#when-the-state-is-checked), until the renewal has stopped, the
+subscription has ended or been replaced, or the reader resumes. The page then says that the cancellation is not confirmed yet and offers to keep the subscription. A
+resume that fails is not repeated, because it leads to a charge. Signing out does not stop a change that was accepted; account deletion does. An account can start 10 changes in an hour.
+
+### When billing is closed
+
+Without current policy approval for the reader's language, or without a fresh signal from the queue, the page offers neither
+button. No checks run either, so cancellations Stripe does not have yet also wait, while Stripe goes on charging. The
+operator then cancels by hand:
+
+1. Find who is waiting. `SELECT account_id,subscription_id,customer_id FROM justup_billing_accounts WHERE cancel_requested=1`
+   lists cancellations that have not reached Stripe. For a reader who writes instead, look up the `account_id` by username in `auth_accounts`,
+   after making sure that the message comes from the account's owner.
+2. Open that `subscription_id` in the Stripe Dashboard and choose **Cancel subscription**, at the end of the current period. If
+   its last payment failed, cancel it immediately.
+3. Change nothing in the database. The next check records what Stripe says once billing is open again, and clears
+   the request.
 
 ## Deliver only role-specific configuration
 

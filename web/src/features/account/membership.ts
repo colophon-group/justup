@@ -42,9 +42,10 @@ export interface MembershipView {
   action: 'sign-in' | 'checkout' | 'manage' | null;
   /**
    * With Plus or a payment due, while the server can bill: "Cancel renewal" or "Resume renewal". `confirm` is
-   * what the dialog says before cancelling.
+   * what the dialog says before cancelling. `unconfirmed`: the reader has cancelled, Stripe does not have it yet,
+   * and the reader can take it back.
    */
-  renewal: { change: 'cancel'; confirm: string } | { change: 'resume' } | null;
+  renewal: { change: 'cancel'; confirm: string } | { change: 'resume'; unconfirmed?: true } | null;
   hint: string | null;
 }
 
@@ -76,13 +77,13 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: accessText(state, locale).body },
         plans: false, current: session?.access.plan ?? null, action: billing ? 'manage' : null,
-        renewal: billing ? session?.access.renewalStopped ? { change: 'resume' } : { change: 'cancel', confirm: cancelText(session, locale) } : null,
+        renewal: billing ? session?.access.cancelling ? { change: 'resume', unconfirmed: true } : session?.access.renewalStopped ? { change: 'resume' } : { change: 'cancel', confirm: cancelText(session, locale) } : null,
         hint: translate(locale, 'Cancelling renewal keeps access open through your paid period.'),
       };
     case 'payment-due':
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: accessText(state, locale).body },
-        plans: false, current: null, action: billing ? 'manage' : null, renewal: billing ? { change: 'cancel', confirm: translate(locale, 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.') } : null, hint: null,
+        plans: false, current: null, action: billing ? 'manage' : null, renewal: !billing ? null : session?.access.cancelling ? { change: 'resume', unconfirmed: true } : { change: 'cancel', confirm: translate(locale, 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.') }, hint: null,
       };
     case 'free-period':
       return {
