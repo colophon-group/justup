@@ -1298,11 +1298,23 @@ export const messages = {
     "Eliminazione del tuo account…",
     "Eliminando tu cuenta…"
   ],
-  "By creating an account, you confirm you are at least 18 and legally able to agree to the Terms.": [
-    "Mit der Erstellung eines Kontos bestätigst du, dass du mindestens 18 Jahre alt bist und den Nutzungsbedingungen rechtswirksam zustimmen kannst.",
-    "En créant un compte, vous confirmez avoir au moins 18 ans et pouvoir légalement accepter les conditions d’utilisation.",
-    "Creando un account, confermi di avere almeno 18 anni e di poter accettare legalmente le condizioni d’uso.",
-    "Al crear una cuenta, confirmas que tienes al menos 18 años y que puedes aceptar legalmente las condiciones de uso."
+  "By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.": [
+    "Wenn du fortfährst, stimmst du den Nutzungsbedingungen zu und bestätigst, dass du mindestens 18 Jahre alt bist und das rechtswirksam tun kannst.",
+    "En continuant, vous acceptez les conditions d’utilisation et confirmez avoir au moins 18 ans et pouvoir légalement les accepter.",
+    "Continuando, accetti le condizioni d’uso e confermi di avere almeno 18 anni e di poterle accettare legalmente.",
+    "Al continuar, aceptas las condiciones de uso y confirmas que tienes al menos 18 años y que puedes aceptarlas legalmente."
+  ],
+  "Accept the current Terms to continue.": [
+    "Stimme den aktuellen Nutzungsbedingungen zu, um fortzufahren.",
+    "Acceptez les conditions d’utilisation actuelles pour continuer.",
+    "Accetta le condizioni d’uso attuali per continuare.",
+    "Acepta las condiciones de uso actuales para continuar."
+  ],
+  "Read the Terms": [
+    "Nutzungsbedingungen lesen",
+    "Lire les conditions d’utilisation",
+    "Leggi le condizioni d’uso",
+    "Leer las condiciones de uso"
   ],
   "Saved search": [
     "Gespeicherte Suche",

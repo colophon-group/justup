@@ -44,7 +44,7 @@ Sign-in and private processing stay disabled until the Privacy and Usage pages f
 | `POST /auth/session` | `{code}` → `201` with a new account or `200` with an existing one: session body and `visitorHandoff`. |
 | `POST /session/logout` | Revoke the current session, clear its cookie and establish fresh stateless guest authority before tab revalidation. A competing or repeated revoked-session request returns 401 without cookies. |
 | `POST /account/deletion-code` | `{}` → `202 {requested:true}`. Mails a deletion code to the account's address. |
-| `DELETE /account` | `{code}` → confirmed deletion only after any required provider termination; pending/unavailable termination retains the account and the code. Successful deletion erases sessions, outstanding codes, registration acceptance, private searches, requests, tasks, billing and free-period records. |
+| `DELETE /account` | `{code}` → confirmed deletion only after any required provider termination; pending/unavailable termination retains the account and the code. Successful deletion erases sessions, outstanding codes, acceptances of the Terms, private searches, requests, tasks, billing and free-period records. |
 | `GET /follows` | `{accountId,revision,items:[{companyId,followedAt}],invalidatedSearchIds:[]}`. |
 | `PATCH /follows/:companyId` | `{followed,expectedRevision}` → current owner-bound follow snapshot; canonical catalogue ID required. |
 | `GET /preferences?languages=de-CH,fr,en` | Saved interface override, supported locales and resolution against the ordered browser list. |

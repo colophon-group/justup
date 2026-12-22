@@ -20,7 +20,7 @@ export interface SessionPolicies {
   reviewedLocale: InterfaceLocale | null;
   fallback: boolean;
 }
-export interface RegistrationAcceptance {
+export interface TermsAcceptance {
   usageVersion: string;
   locale: InterfaceLocale;
   adultAndCapable: true;

@@ -280,7 +280,7 @@ test('a deletion confirmed by code is recorded and repeated on a restored backup
   assert.deepEqual(files.lines(), [JSON.parse(accountEntry(id))]);
   assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now: () => AT })).deletionsRepeated, 1);
   const db = new DatabaseSync(backup, { readOnly: true }); t.after(() => db.close());
-  for (const table of ['auth_accounts', 'auth_sessions', 'auth_registration_acceptance', 'justup_sign_in_challenges']) assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 0, table);
+  for (const table of ['auth_accounts', 'auth_sessions', 'auth_terms_acceptances', 'justup_sign_in_challenges']) assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 0, table);
 });
 
 test('a deletion that a broken journal refuses leaves its code usable', async t => {

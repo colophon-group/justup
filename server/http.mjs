@@ -25,6 +25,7 @@ const SAFE_ERRORS = new Map([
   ['billing_unavailable','Payments are temporarily unavailable. Please try again later.'],
   ['billing_pending','Your last request is still being processed. Please try again in a moment.'],
   ['billing_conflict','Your plan has changed. Reload the page and try again.'],
+  ['terms_acceptance_required','Accept the current Terms to continue.'],
   ['billing_payment_due','Your last payment failed. Update your payment method to get full access back.'],
   ['billing_termination_pending','Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.'],
   ['billing_termination_unavailable','Your subscription could not be stopped yet. Your account has not been deleted.'],

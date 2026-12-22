@@ -152,6 +152,24 @@ for (const width of [1411, 390]) {
       await expect(page.locator('#membership-status')).toHaveText('Zahlungen sind vorübergehend nicht möglich. Bitte versuche es später erneut.');
     });
 
+    test('a reader who has not accepted the current Terms accepts them on the page and then buys', async ({ page }) => {
+      await page.route('https://checkout.stripe.com/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Checkout</title><p>Hosted checkout</p>' }));
+      const refusal = { status: 409, body: { error: { code: 'terms_acceptance_required', message: 'Accept the current Terms to continue.' } } };
+      const ready = { status: 202, body: operation('5a6b7c8d-9e0f-4a1b-2c3d-4e5f6a7b8c9d', 'ready', { url: checkoutUrl }) };
+      const { membership, calls } = await openMembership(page, account(access.paidEnded), { 'POST /account/billing/checkout': call => call.body.acceptance ? ready : refusal });
+      const buy = membership.getByRole('button', { name: 'Continue with Plus ↗', exact: true }), terms = membership.locator('#membership-terms');
+      await expect(terms).toHaveCount(0);
+      await buy.click();
+      await expect(membership.locator('#membership-status')).toHaveText('Accept the current Terms to continue.');
+      await expect(terms).toHaveText('By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so. Read the Terms');
+      await expect(terms.getByRole('link', { name: 'Read the Terms' })).toHaveAttribute('href', /\/usage\.html$/);
+      await buy.click();
+      await page.waitForURL(checkoutUrl);
+      const [first, second] = calls.filter(call => call.key === 'POST /account/billing/checkout');
+      expect(first.body.acceptance).toBeUndefined();
+      expect(second.body).toEqual({ plan: 'monthly', requestKey: first.body.requestKey, acceptance: { usageVersion: 'test-v1', locale: 'en', adultAndCapable: true } });
+    });
+
     test('coming back from Stripe has the payment checked, then shows the access the server confirms', async ({ page }) => {
       const id = '6b7c8d9e-0f1a-4b2c-8d4e-5f6a7b8c9d0e';
       let current = account(access.freePeriodEnded), release;
