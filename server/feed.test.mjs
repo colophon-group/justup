@@ -111,13 +111,13 @@ test('cursors continue across a sweep without repeating or skipping served order
   assert.equal(second.continuation.state, 'exhausted');
   assert.deepEqual(feed.list({ limit: 5 }).items.map(j => j.id), ['new', 'b', 'c', 'd']);
 });
-test('cursor preserves source ordering and rejects access, tamper and age changes', (t) => {
+test('cursor preserves source ordering and rejects access changes and tampering, at any age', (t) => {
   const { feed, add, advance } = setup(t); add([['b', 3], ['a', 3], ['c', 4]]);
   const first = feed.list({ limit: 1 }); assert.equal(first.items[0].id, 'a');
   assert.equal(feed.list({ limit: 1, cursor: first.continuation.cursor }).items[0].id, 'b');
   assert.throws(() => feed.list({ viewer, cursor: first.continuation.cursor }), { code: 'stale_cursor' });
   assert.throws(() => feed.list({ cursor: first.continuation.cursor + 'x' }), { code: 'invalid_cursor' });
-  advance(10 * 60_000); assert.throws(() => feed.list({ cursor: first.continuation.cursor }), { code: 'stale_cursor' });
+  advance(2 * 3_600_000); assert.equal(feed.list({ limit: 1, cursor: first.continuation.cursor }).items[0].id, 'b');
 });
 test('stale evidence pauses after cursor validation and the next sweep resumes the same cursor', (t) => {
   const { feed, add, advance, s } = setup(t, { sweepTtlMs: 5 * 60_000 });
@@ -185,9 +185,9 @@ test('catalogue cursors reject tampering, private feed scope, filter changes and
   const next = feed.companies({ limit: 1 }).nextCursor;
   add([['a', 3], ['b', 4]]);
   assert.throws(() => feed.companies({ cursor: next }), { code: 'stale_cursor' });
-  const expires = feed.companies({ limit: 1 }).nextCursor;
-  advance(10 * 60_000);
-  assert.throws(() => feed.companies({ cursor: expires }), { code: 'stale_cursor' });
+  const later = feed.companies({ limit: 1 }).nextCursor;
+  advance(2 * 3_600_000);
+  assert.equal(feed.companies({ cursor: later }).items.length, 2);
   for (const limit of [0, 51, 1.5, NaN]) assert.throws(() => feed.companies({ limit }), { code: 'invalid_limit' });
 });
 

@@ -31,10 +31,10 @@ export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs 
   // Coverage is complete when the sweep shows every posting the source found in the window.
   return run.found != null && run.seen >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
 }
-export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS, cursorTtlMs = 10 * 60_000 }) {
+export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS }) {
   const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
-  if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS) || !window(cursorTtlMs, DAY_MS)) throw new TypeError('Invalid feed configuration.');
-  const cursors = createCursors({ secret: cursorSecret, now, ttlMs: cursorTtlMs });
+  if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS)) throw new TypeError('Invalid feed configuration.');
+  const cursors = createCursors({ secret: cursorSecret });
   db.exec('CREATE TABLE IF NOT EXISTS justup_requested_companies(id TEXT PRIMARY KEY,domain TEXT NOT NULL UNIQUE,data_json TEXT NOT NULL) STRICT');
   initializeCompanyIdentities(db);
   const canonicalId=id=>canonicalCompanyId(db,id);
@@ -105,15 +105,15 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const sourceIds = company ? setup.positionSources(companyId, at) : [];
     const companyScope = company ? createHash('sha256').update(JSON.stringify(sourceIds)).digest('hex') : null;
     // The position is the last row served, whatever a sweep added or withdrew since.
-    const scope = { access: access(viewer), companyId, companyScope }, from = cursor == null ? null : cursors.read(cursor, 'jobs', scope);
+    const scope = { access: access(viewer), companyId, companyScope }, position = cursor == null ? null : cursors.read(cursor, 'jobs', scope);
     if (currentCoverage.stale) return { asOf: new Date(at).toISOString(), items: [],
       continuation: { cursor, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'not_required' }, coverage: currentCoverage };
-    const matches = pageRows(viewer, at, { position: from?.position, limit: limit + 1, sources: company && sourceCompanyIds(db, [companyId, ...sourceIds]) });
+    const matches = pageRows(viewer, at, { position, limit: limit + 1, sources: company && sourceCompanyIds(db, [companyId, ...sourceIds]) });
     const page = matches.slice(0, limit), last = page.at(-1), more = matches.length > limit;
     const items = page.map(job => publicJob(company && job.companyId !== companyId
       ? {...job, companyId, companyName:company.name} : job));
     return { asOf: new Date(at).toISOString(), items, continuation: {
-      cursor: more ? cursors.issue('jobs', scope, { first: Date.parse(last.firstObserved), id: last.id }, from?.createdAt ?? at) : null,
+      cursor: more ? cursors.issue('jobs', scope, { first: Date.parse(last.firstObserved), id: last.id }) : null,
       state: more ? 'open' : 'exhausted', retryAfterMs: null,
     }, ai: { status: 'not_required' }, coverage: currentCoverage };
   }
@@ -147,12 +147,12 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const kind = privateScope ? `companies:${privateScope.view}:${privateScope.ownerId}` : 'companies';
     const membership = privateScope ? new Set(privateScope.companyIds.map(canonicalId)) : null;
     const membershipGeneration = membership ? createHash('sha256').update(JSON.stringify([...membership].sort())).digest('hex') : null;
-    const scope = { generation, membershipGeneration, q: needle }, from = cursor == null ? null : cursors.read(cursor, kind, scope);
+    const scope = { generation, membershipGeneration, q: needle }, position = cursor == null ? null : cursors.read(cursor, kind, scope);
     const matching = all.filter(company => (!membership || membership.has(company.id)) && company.name.toLocaleLowerCase('en').includes(needle));
-    const start = from ? matching.findIndex(company => company.id === from.position.id) + 1 : 0;
-    if (from && !start) throw problem('invalid_cursor');
+    const start = position ? matching.findIndex(company => company.id === position.id) + 1 : 0;
+    if (position && !start) throw problem('invalid_cursor');
     const items = matching.slice(start, start + limit), more = matching.length > start + limit;
-    return { items, coverage: coverageAt(at), nextCursor: more ? cursors.issue(kind, scope, { id: items.at(-1).id }, from?.createdAt ?? at) : null };
+    return { items, coverage: coverageAt(at), nextCursor: more ? cursors.issue(kind, scope, { id: items.at(-1).id }) : null };
   }
   const companies = ({q='',cursor=null,limit=20}={}) => companyPage({q,cursor,limit});
   function accountCompanies({ownerId,view,companyIds,...options}) {
