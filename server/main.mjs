@@ -102,7 +102,7 @@ export async function createConfiguredApplication({ config = {}, ...options } = 
 // taken, revokes sessions and visitors, pauses paid access until the provider
 // confirms it, and clears short-lived private rows. The first write marks the copy as
 // being prepared and the last as live, so one that was cut off neither starts nor is prepared again.
-export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.now } = {}) {
+export async function prepareRestoredDatabase({ dbPath, journalPath, sharedState = false, now = Date.now } = {}) {
   if (typeof dbPath !== 'string' || dbPath === ':memory:') throw new Error('Use an existing restored application database file.');
   const copy = connectDatabase(dbPath, { state: 'copy' });
   let deletions, lastEntryAt;
@@ -111,7 +111,7 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     ({ deletions, lastEntryAt } = deletionsToReplay({ db: copy, path: journalPath }));
     setMark(copy, PREPARING_MARK);
   } finally { copy.close(); }
-  const store = openStore(dbPath, { state: 'preparing' });
+  const store = openStore(dbPath, { sharedState, state: 'preparing' });
   try {
     const { createApiServices } = await import('./composition.mjs');
     // The live account's subscription was ended before its deletion was recorded.
@@ -169,7 +169,7 @@ async function command(args) {
   } else if (name === '--prepare-restored-db' && args.length === 2) {
     const restored = resolve(file);
     if (restored === resolve(dbPath) || sameFile(restored, dbPath)) throw new Error('Use a separate restored application database file.');
-    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(dbPath, { path, sharedState }) })));
+    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(dbPath, { path, sharedState }), sharedState })));
   } else if (name === '--new-deletion-journal' && args.length === 1) {
     // It also runs on a backup before its preparation, and leaves the live mark as it is.
     const journalPath = deletionJournalPath(dbPath, { path, sharedState }), store = openStore(dbPath, { sharedState, state: 'copy' });
