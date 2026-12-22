@@ -146,10 +146,19 @@ function evidenceMarkup(html){
   if(!hidden.length)visible.push(remainder);
   return visible.join('');
 }
-function visibleText(markup){
-  return markup.replace(/<[^<>]*>/gu,' ').replace(/&(?:nbsp|amp|quot|apos|lt|gt);/giu,' ').replace(/&#(x[0-9a-f]+|[0-9]+);/giu,numericEntity)
-    .normalize('NFKC').replace(/[\u0000-\u001f\u007f]/gu,' ').replace(/\s+/gu,' ').trim();
+// More visible text than any excerpt keeps. Unicode normalization takes time that
+// grows with the square of a run of combining marks, so text is cut before it.
+const VISIBLE_TEXT_MAX=16_384;
+// {text, cut}: cut says the page had more visible text than VISIBLE_TEXT_MAX.
+function visibleParts(markup){
+  const flat=markup.replace(/<[^<>]*>/gu,' ').replace(/&(?:nbsp|amp|quot|apos|lt|gt);/giu,' ').replace(/&#(x[0-9a-f]+|[0-9]+);/giu,numericEntity)
+    .replace(/[\u0000-\u001f\u007f]/gu,' ').replace(/\s+/gu,' ').trim();
+  const cut=flat.length>VISIBLE_TEXT_MAX;
+  // A cut never keeps half of a surrogate pair.
+  const kept=cut?flat.slice(0,VISIBLE_TEXT_MAX).replace(/[\uD800-\uDBFF]$/u,''):flat;
+  return {text:kept.normalize('NFKC').replace(/[\u0000-\u001f\u007f]/gu,' ').replace(/\s+/gu,' ').trim(),cut};
 }
+const visibleText=markup=>visibleParts(markup).text;
 function utf8Prefix(value,bytes){let end=Math.min(value.length,bytes);while(Buffer.byteLength(value.slice(0,end))>bytes)end--;if(end>0&&/[\uD800-\uDBFF]/u.test(value[end-1]))end--;return value.slice(0,end);}
 function jsonTextPrefix(value,bytes){let result=utf8Prefix(value,bytes);while(Buffer.byteLength(JSON.stringify(result))-2>bytes)result=utf8Prefix(result,Math.max(0,Buffer.byteLength(result)-Math.max(1,Buffer.byteLength(JSON.stringify(result))-2-bytes)));return result;}
 const identity=(value)=>value.normalize('NFKC').toLocaleLowerCase('en').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
@@ -257,7 +266,7 @@ export async function resolveCompanyIdentity(task,{harness,fetchPage=fetchCompan
   const textBudget=Math.min(12_288,HARNESS_INPUT_MAX_BYTES-Buffer.byteLength(systemFor('grounded_decision'))-Buffer.byteLength(JSON.stringify(payload))-256);
   if(textBudget<512)return finish(noIdentity('The supplied URLs leave too little bounded evidence to verify this company. Please provide a shorter official website URL.','unresolved'));
   const perPage=Math.floor(textBudget/pages.length);
-  excerpts.forEach((excerpt,index)=>{const markup=pages[index].markup,text=visibleText(markup.replace(/<title>[^<]*<\/title>/gu,' ')),markerBudget=Math.min(1024,Math.floor(perPage/4));excerpt.identityText=jsonTextPrefix(identityMarkers(markup),markerBudget);excerpt.text=jsonTextPrefix(text,perPage-markerBudget);excerpt.truncated=excerpt.text.length<text.length;});
+  excerpts.forEach((excerpt,index)=>{const markup=pages[index].markup,{text,cut}=visibleParts(markup.replace(/<title>[^<]*<\/title>/gu,' ')),markerBudget=Math.min(1024,Math.floor(perPage/4));excerpt.identityText=jsonTextPrefix(identityMarkers(markup),markerBudget);excerpt.text=jsonTextPrefix(text,perPage-markerBudget);excerpt.truncated=cut||excerpt.text.length<text.length;});
   const result=await infer('grounded_decision',payload);
   if(result.status!=='candidate'){
     if(result.candidate!==null||typeof result.clarification!=='string'||!result.clarification.trim())throw problem('invalid_output');
