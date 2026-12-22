@@ -113,6 +113,7 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
     onFocusCapture={onFocus}
     onBlurCapture={event => { if (!viewport.current?.contains(event.relatedTarget)) setKeyboardReading(false); }}
     onPointerDownCapture={() => setKeyboardReading(false)}>
+    <span className="wire-period">{period}</span>
     <div ref={viewport} className="wire-viewport">
       <div className="wire-track" style={style}>
         <div className="wire-group">

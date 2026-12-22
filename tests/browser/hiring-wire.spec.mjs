@@ -255,6 +255,20 @@ test('the phrase follows the interface language and the headline column is hidde
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+for (const [locale, week] of [['en', /^October 19\s–\s25$/u], ['de', /^19\.\s?–\s?25\. Oktober$/u], ['fr', /^19\s?–\s?25 octobre$/u], ['it', /^19\s?–\s?25 ottobre$/u], ['es', /^19\s?–\s?25 de octubre$/u]]) {
+  test(`the week of the figures stands still at the start of the strip, also in the edition's second week: ${locale}`, async ({ page }) => {
+    await page.clock.setSystemTime(new Date('2026-11-08T12:00:00.000Z'));
+    await page.setViewportSize({ width: 320, height: 640 });
+    await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
+    await page.goto(locale === 'en' ? '/' : `/${locale}/`);
+    const period = page.locator('.wire-period'), viewport = page.locator('.wire-viewport');
+    await expect(period).toHaveText(week); await expect(period).toBeInViewport({ ratio: 1 });
+    const [label, tape] = [await period.boundingBox(), await viewport.boundingBox()];
+    expect(label.x + label.width).toBeLessThanOrEqual(tape.x); expect(tape.width).toBeGreaterThan(150);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}
+
 test('Reduce motion in Settings survives a reload and keeps the tape static over the system preference', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
