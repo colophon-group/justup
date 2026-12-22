@@ -20,6 +20,8 @@ const PLACE_PREPOSITIONS=new Set(['in','near','nach','bei','à','en']),LOWER_CAS
 const ORDINARY_WORDS=new Set(JSON.parse(readFileSync(new URL('./data/ordinary-words.json',import.meta.url),'utf8')));
 // How adjectives of a country begin, in the five languages: "canad" in Canadian, canadien and canadese.
 const ADJECTIVES=JSON.parse(readFileSync(new URL('./data/country-adjectives.json',import.meta.url),'utf8')),MAX_ENDING=6;
+// Words between a place and what it lies in: "Georgia in the US", "Londres au Canada".
+const JOINING_WORDS=new Set('in the of im der den en au aux a la le les dans nel nella negli del de des'.split(' '));
 /** The group that stands for no limit at all. */
 export const WORLDWIDE='9';
 
@@ -40,6 +42,16 @@ export function foldPlaceName(text) {
 const german=name=>name.normalize('NFC').replace(/[äöüÄÖÜ]/g,letter=>({ä:'ae',ö:'oe',ü:'ue'})[letter.toLowerCase()]);
 /** Every form a name is found by. German also writes "Köln" as "Koeln". */
 const forms=name=>/[äöüÄÖÜ\u0308]/.test(name)?[foldPlaceName(name),foldPlaceName(german(name))]:[foldPlaceName(name)];
+let languages=null;
+/** Whether the adjectives of a country are also the name of a language, or this one begins such a name in the text: "Swiss German". */
+function isLanguage(country,word,said) {
+  if(!languages){
+    const letters=[...'abcdefghijklmnopqrstuvwxyz'],codes=[...letters.flatMap(one=>letters.map(two=>one+two)),'gsw'];
+    languages=[...new Set(LANGUAGES.flatMap(locale=>{const names=new Intl.DisplayNames([locale],{type:'language',fallback:'none'});return codes.map(code=>[code,names.of(code)]).filter(([,name])=>name)
+      .map(([code,name])=>code==='gsw'&&!name.includes(' ')?null:foldPlaceName(name)).filter(Boolean);}))];
+  }
+  return languages.some(name=>name.includes(' ')?name.startsWith(`${word} `)&&said.includes(` ${name} `):ADJECTIVES[country].some(stem=>name.startsWith(stem)));
+}
 const written=text=>text.normalize('NFC').toLowerCase().trim();
 function hash(text) {
   let value=0x811c9dc5;for(let index=0;index<text.length;index++)value=Math.imul(value^text.charCodeAt(index),0x01000193);return value>>>0;
@@ -209,26 +221,38 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
       .map(({name,rows})=>({name,places:rows.slice(0,MAX_MEANINGS).map(row=>({id:idOf(row),label:label(idOf(row)),type:PLACE_TYPES[types[row]]}))}));
   }
   /**
-   * Whether a text names the one place that a value means, also with its parts apart or a country as an adjective: "Canadian jobs, London
-   * only" for "London, Canada". Every part of the value has to be named.
+   * How surely a text names the one place that a value means, also with its parts apart or a country as an adjective: 2 when it does, 1 when
+   * it may mean something else, 0 when a part of the value is not named. "Canadian jobs, London only" may mean the other
+   * London, and "German jobs" the language.
    */
   function states(text,value,id) {
-    const row=rowOf(id);if(row===-1)return false;
+    const row=rowOf(id);if(row===-1)return 0;
     const said=` ${foldPlaceName(text)} `,words=new Set(text.match(/[\p{L}\p{N}]+/gu));
     const says=form=>form.length<3&&!LOWER_CASE_CODES.has(form)?words.has(form.toUpperCase()):said.includes(` ${form} `);
-    const adjective=place=>types[place]===COUNTRY&&(ADJECTIVES[isoOf(place)]??[]).some(stem=>{
+    /** The words of the text that are an adjective of this country. */
+    const adjectives=place=>types[place]!==COUNTRY?[]:(ADJECTIVES[isoOf(place)]??[]).flatMap(stem=>{
+      const found=[];
       for(let at=said.indexOf(` ${stem}`);at!==-1;at=said.indexOf(` ${stem}`,at+1)){
         const end=said.indexOf(' ',at+1+stem.length),word=said.slice(at+1,end);
         // "Indiana" is a place of its own and no adjective of India.
-        if(end-at-1-stem.length<=MAX_ENDING&&(word===stem||!rowsOf(word).length))return true;
+        if(end-at-1-stem.length<=MAX_ENDING&&(word===stem||!rowsOf(word).length))found.push(word);
       }
-      return false;
+      return found;
     });
-    const named=place=>namesOf(place).some(name=>forms(name).some(says));
+    const spoken=row=>namesOf(row).flatMap(forms).filter(says);
     const [name,...around]=value.split(/[,()]/).map(part=>part.trim()).filter(part=>part&&!REGION_WORDS.has(foldPlaceName(part)));
-    if(!around.length)return adjective(row);
-    return (says(foldPlaceName(name))||named(row))
-      &&around.every(part=>ancestors(row).some(place=>answersTo(place,part)&&(words.has(part)||named(place)||adjective(place))));
+    if(!around.length){
+      const found=adjectives(row);
+      return !found.length?0:found.some(word=>!ORDINARY_WORDS.has(word)&&!isLanguage(isoOf(row),word,said))?2:1;
+    }
+    const inner=[foldPlaceName(name),...spoken(row)].filter(says);if(!inner.length)return 0;
+    const outer=around.map(part=>ancestors(row).filter(place=>answersTo(place,part)).flatMap(place=>[...words.has(part)?[foldPlaceName(part)]:[],...spoken(place),...adjectives(place)]));
+    if(outer.some(found=>!found.length))return 0;
+    const alone=meanings(name);if(alone.length===1&&alone[0]===row)return 2;
+    // "London in Canada", but not "London or in Canada".
+    return inner.some(one=>outer.flat().some(other=>said.split(` ${one} `).slice(1).some(rest=>{
+      const next=` ${rest}`,at=next.indexOf(` ${other} `);return at!==-1&&next.slice(0,at).split(' ').every(word=>!word||JOINING_WORDS.has(word));
+    })))?2:1;
   }
   /** What postings of these places can carry: groups, areas and cities with listed districts also give their members. */
   function expand(ids) {
