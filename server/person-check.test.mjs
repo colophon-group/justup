@@ -87,12 +87,12 @@ test('a known browser is recognised for its own address until its time is over, 
 });
 
 // A browser, the Worker and the API. `cloudflare(token)` answers like Cloudflare; `asked` holds what it was asked.
-async function site(t, { keys = true, cloudflare = () => ({ ...good, 'error-codes': [] }), rateLimits = { auth: 100, unchecked: 100 } } = {}) {
+async function site(t, { keys = true, cloudflare = () => ({ ...good, 'error-codes': [] }), rateLimits = { auth: 100, unchecked: 100 }, plan = {} } = {}) {
   const app = await createApplication({ config: { dbPath: ':memory:', allowedOrigin: ORIGIN, sourceCommit: 'a'.repeat(40), buildIdentity: 'b'.repeat(64), policiesReviewed: true, policyVersion: 'v1',
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit: 'a'.repeat(40), version: 'v1' }), ...SIGN_IN_CONFIG, trustedIngressSecret: SECRET, rateLimits } });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => { app.server.closeAllConnections(); return app.close(); });
-  const { port } = app.server.address(), mailbox = createCodeMailbox({ db: app.store.db }), asked = [], jar = new Map(); let csrf;
+  const { port } = app.server.address(), mailbox = createCodeMailbox({ db: app.store.db, ...plan }), asked = [], jar = new Map(); let csrf;
   const upstream = async (url, { method, headers, body }) => {
     if (new URL(url).hostname === 'challenges.cloudflare.com') { const sent = JSON.parse(body); asked.push(sent); return Response.json(cloudflare(sent.response)); }
     const content = Buffer.from(await new Response(body).arrayBuffer());
@@ -146,7 +146,8 @@ test('a browser cannot bring its own answer', async t => {
 });
 
 test('after a sign-in the browser needs no check for that address, also signed out; deleting the account ends it', async t => {
-  const s = await site(t); await s.session();
+  // One site gets nine codes a day without a check.
+  const s = await site(t, { plan: { maxDaily: 44, maxMonthly: 620, alertReserveDaily: 4, alertReserveMonthly: 124 } }); await s.session();
   const signedIn = await s.signIn('reader@example.test', 'token-1');
   const cookie = signedIn.cookies.find(value => value.startsWith('__Host-justup_known='));
   for (const flag of ['HttpOnly', 'Secure', 'SameSite=Lax', 'Path=/']) assert.ok(cookie.includes(flag));
@@ -156,9 +157,10 @@ test('after a sign-in the browser needs no check for that address, also signed o
   // One sign-in does not open the way to other people's addresses.
   assert.equal((await s.request('stranger@example.test')).code, 'person_check_required'); assert.equal(s.waiting(), 0);
   await s.signIn('reader@example.test'); await s.session();
-  // Deleting the account asks for no check while the owner has codes left, and the browser is unknown afterwards.
+  // Deleting the account asks for no check while the site has codes without one left, and the browser is unknown afterwards.
   const deletion = async body => { const { status, code } = await s.call('POST', '/account/deletion-code', body); return code ?? status; };
-  for (let i = 0; i < 5; i++) assert.equal(await deletion({}), 202); assert.equal(await deletion({}), 'person_check_required'); assert.equal(s.asked.length, 1);
+  for (let i = 0; i < 4; i++) { assert.equal((await s.request('reader@example.test')).status, 202); assert.equal(await deletion({}), 202); }
+  assert.equal(await deletion({}), 'person_check_required'); assert.equal(s.asked.length, 1);
   assert.equal(await deletion({ personCheck: 'token-2' }), 202); assert.equal(await deletion({ personCheck: 'token-2', email: 'other@example.test' }), 'invalid_input');
   assert.equal((await s.call('DELETE', '/account', { code: await s.mailbox.codeFor() })).status, 200);
   assert.equal(s.jar.has('__Host-justup_known'), false); assert.equal((await s.session()).personCheck.required, true);

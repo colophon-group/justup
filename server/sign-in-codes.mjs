@@ -28,8 +28,8 @@ const smallPart = count => Math.max(1, Math.floor(count / SMALL_PART));
 // small mail plan ten, so that an office or a family can sign in, but never over a quarter.
 const NETWORK_FLOOR = 10, NETWORK_CEILING = 4;
 const networkPart = codes => Math.max(1, Math.min(Math.floor(codes / NETWORK_CEILING), Math.max(NETWORK_FLOOR, smallPart(codes))));
-// Code mails to one mailbox a day: those that need a person check, the part of them that one site can request, and those
-// that its owner gets without a check, by purpose. The hourly limits are in rate-limit.mjs.
+// Code mails to one mailbox a day: sign-in codes after a person check, the part of them that one site can request, and the
+// owner's, by purpose: for known browsers without a check, and for deleting an account with or without one. The hourly limits are in rate-limit.mjs.
 const MAILBOX_DAY = 20, SITE_DAY = 10, OWNER_DAY = { sign_in: 10, delete_account: 5 };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const codeHash = (key, mailId, code) => createHmac('sha256', key).update(`sign-in-code:${mailId}:${code}`).digest();
@@ -114,14 +114,15 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   const audienceOf = known => known ? 'known' : 'new';
   const available = ({ known }) => configured() && paused(audienceOf(known)) === null;
   // What a request counts against, each a day and, with a category, an hour. A request without a person check comes from
-  // the owner of the address and has counts of its own, so that nobody else can use them up.
+  // the owner of the address and has counts of its own, so that nobody else can use them up. A deletion needs a session,
+  // so it never counts with what strangers ask for the mailbox. `final` marks a count that a check does not get around.
   function allowances({ purpose, email, network, unchecked }) {
     const mailbox = mailboxOf(email), dayLimit = audience => mailLimits(db, now(), audience)[0].limit;
-    if (unchecked) return [{ category: 'codeOwner', subject: `${purpose} ${mailbox}`, perDay: OWNER_DAY[purpose] },
-      { subject: 'unchecked', perDay: Math.floor(dayLimit('deletion') / UNCHECKED_PART) }];
-    const site = clientSite(network), codes = dayLimit('known');
-    return [{ category: 'code', subject: network, daySubject: site, perDay: networkPart(codes) },
-      { category: 'codeSite', subject: `${mailbox} ${site}`, perDay: SITE_DAY }, { category: 'codeMailbox', subject: mailbox, perDay: MAILBOX_DAY }];
+    const site = clientSite(network), siteDay = networkPart(dayLimit('known')), deletion = purpose === 'delete_account';
+    const owner = { category: 'codeOwner', subject: `${purpose} ${mailbox}`, perDay: OWNER_DAY[purpose], final: deletion };
+    if (unchecked) return [owner, { subject: `unchecked ${site}`, perDay: siteDay }, { subject: 'unchecked', perDay: Math.floor(dayLimit('deletion') / UNCHECKED_PART) }];
+    const checked = { category: 'code', subject: network, daySubject: site, perDay: siteDay };
+    return deletion ? [checked, owner] : [checked, { category: 'codeSite', subject: `${mailbox} ${site}`, perDay: SITE_DAY }, { category: 'codeMailbox', subject: mailbox, perDay: MAILBOX_DAY }];
   }
   // The daily counts are stored, so a restart does not renew them. The keyed hash holds the day too, so nobody can be
   // followed from one day to the next.
@@ -135,12 +136,17 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   // The counts of a request, and a refusal for each that is used up.
   function counted(request, limit) {
     const counts = allowances(request).map(allowance => ({ ...allowance, today: daily(allowance) })), refusals = [];
-    for (const { category, subject, today } of counts) for (const check of [() => category && limit.check(subject, category), today.check])
-      try { check(); } catch (error) { if (error.code !== 'rate_limit') throw error; refusals.push(error); }
+    for (const { category, subject, today, final = false } of counts) for (const check of [() => category && limit.check(subject, category), today.check])
+      try { check(); } catch (error) { if (error.code !== 'rate_limit') throw error; refusals.push(Object.assign(error, { final })); }
     return { counts, refusals };
   }
-  // Whether the owner of this address can get a code without a person check. While no code can be sent, `request` says so.
-  const uncheckedCodesLeft = ({ purpose, email }, limit) => !configured() || !counted({ purpose, email: normalizedEmail(email), unchecked: true }, limit).refusals.length;
+  // Whether a request of the owner of this address goes on without a person check: also when a check would not help, because
+  // no code can be sent or a final count is used up. `request` then says so.
+  function uncheckedCodesLeft({ purpose, email, network }, limit) {
+    if (!configured()) return true;
+    const { refusals } = counted({ purpose, email: normalizedEmail(email), network, unchecked: true }, limit);
+    return !refusals.length || refusals.some(({ final }) => final);
+  }
   // Refuses with the longest wait of all used-up counts, so that the wait it names is the true one. A refusal counts nowhere.
   function countRequest(request, limit) {
     const { counts, refusals } = counted(request, limit);

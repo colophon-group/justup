@@ -9,8 +9,8 @@ const CATEGORIES = Object.freeze({
   auth: { ceiling: 6, windowMs: MINUTE },
   // Requests for a code that only lacked the person check. They do not count as `auth`: the page repeats them with it.
   unchecked: { ceiling: 12, windowMs: MINUTE },
-  // Code mails to one mailbox. After a person check: from one network, from one site to one mailbox, and all to one mailbox.
-  // Without one, to its owner: for known browsers, and for deleting an account. The days are in sign-in-codes.mjs.
+  // Code mails. After a person check: for one network, and for signing in from one site to one mailbox and from all to it.
+  // To the owner of a mailbox: for known browsers without a check, and for deleting an account. The days are in sign-in-codes.mjs.
   code: { ceiling: 30, windowMs: 60 * MINUTE },
   codeSite: { ceiling: 5, windowMs: 60 * MINUTE },
   codeMailbox: { ceiling: 10, windowMs: 60 * MINUTE },

@@ -116,13 +116,27 @@ test('a refused token leaves the address and offers another try', async ({ page 
   refuse = false; await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
 });
 
-test('a deletion code runs the check only when the server asks for it, and a box to tick is announced', async ({ page }) => {
+// The deletion dialog with a code sent. From then on the server asks for the check.
+const openDeletion = async page => {
   let ask = false; await answerPersonCheck(page, 'question');
   const member = { ...session(), authentication: { ...session().authentication, personCheck: { siteKey: '1x00000000000000000000AA', action: 'sign_in_code', required: false } } };
   const calls = await mockApi(page, { 'GET /session': member, 'POST /account/deletion-code': call => ask && !call.body.personCheck ? refusal('person_check_required', 'Synthetic.') : { requested: true } });
   await page.goto('/'); await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
-  await requestDeletionCode(page); ask = true; await page.locator('#delete-resend').click();
+  await requestDeletionCode(page); ask = true;
+  return () => calls.filter(call => call.key === 'POST /account/deletion-code').map(call => call.body);
+};
+
+test('a deletion code runs the check only when the server asks for it, and a box to tick is announced', async ({ page }) => {
+  const sent = await openDeletion(page); await page.locator('#delete-resend').click();
   await expect(page.locator('#delete-account-status')).toHaveText('Tick the box to get your code.'); await page.locator('#person-box').check();
   await expect(page.locator('#delete-account-status')).toHaveText('New code sent.');
-  expect(calls.filter(call => call.key === 'POST /account/deletion-code').map(call => call.body)).toEqual([{}, {}, { personCheck: fresh }]);
+  expect(sent()).toEqual([{}, {}, { personCheck: fresh }]);
+});
+
+test('a new check outlives the deletion code sent before', async ({ page }) => {
+  await page.clock.install(); const sent = await openDeletion(page); await page.clock.runFor(595_000);
+  await page.locator('#delete-resend').click(); await expect(page.locator('#person-box')).toBeVisible();
+  await page.clock.runFor(10_000); await expect(page.locator('#delete-code')).toHaveCount(0); await expect(page.locator('#delete-account-status')).toHaveText('Tick the box to get your code.');
+  await page.locator('#person-box').check(); await expect(page.locator('#delete-account-status')).toHaveText('New code sent.');
+  await expect(page.locator('#delete-code')).toBeEnabled(); expect(sent()).toEqual([{}, {}, { personCheck: fresh }]);
 });

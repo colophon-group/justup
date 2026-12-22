@@ -232,7 +232,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if (!personCheck || !signInCodes) throw problem('dependency_unavailable', 503);
         let admitted;
         try { admitted = personCheck.admit({ check: browser.check, knownToken: browser.known, email: options.email, token: checkToken, signedIn,
-          codesLeft: () => signInCodes.uncheckedCodesLeft(options, limit) }); } catch (error) {
+          codesLeft: () => signInCodes.uncheckedCodesLeft({ ...options, network }, limit) }); } catch (error) {
           // The page repeats this one with a check, so it has a limit of its own.
           if (checkToken === undefined && error.code === 'person_check_required') { limit.release(network, category); limit(network, 'unchecked'); }
           throw error;

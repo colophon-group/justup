@@ -33,7 +33,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
   const { area, sendChecked, checkUnderWay } = usePersonCheck(client, session, setStatus);
   const requestKey = useRef(crypto.randomUUID());
   const email = session?.user?.email ?? '';
-  const step = useCodeStep(session, 'delete_account', () => { setCode(''); setStatus(progress('That code has expired. Send a new one to continue.')); });
+  const step = useCodeStep(session, 'delete_account', () => { setCode(''); if (!busy) setStatus(progress('That code has expired. Send a new one to continue.')); });
   const codeSent = step.address !== null, ending = deletionEndsSubscription(session, locale);
   const keepButton = useRef<HTMLButtonElement>(null), sendButton = useRef<HTMLButtonElement>(null);
 

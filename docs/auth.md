@@ -71,20 +71,23 @@ Code requests count in one of two ways. A **site** is an IPv4 address or an IPv6
 
 | Who asks | Limit | An hour | A UTC day |
 | --- | --- | --- | --- |
-| Anyone, with a person check | All together, to one mailbox | 10 | 20 |
+| Anyone who signs in, with a person check | All together, to one mailbox | 10 | 20 |
 | | One site, to one mailbox | 5 | 10 |
-| | One network an hour and one site a day, all addresses | 30 | a [share of the day's codes](#configure-mail) |
+| | One network an hour and one site a day, all addresses, deletion codes after a check included | 30 | a [share of the day's codes](#configure-mail) |
 | A browser [known](#check-that-a-person-asks) for the address, without a check | All together, to one mailbox | 5 | 10 |
-| A signed-in reader who deletes the account, without a check | All together, to one mailbox | 5 | 5 |
-| | Both of these together, to all mailboxes | | [half of the day's codes](#configure-mail) |
+| A signed-in reader who deletes the account, with a check or without | All together, to one mailbox | 5 | 5 |
+| Both of these, without a check | One site, all mailboxes | | the same [share of the day's codes](#configure-mail) as with a check, counted apart |
+| | All together | | [half of the day's codes](#configure-mail) |
 
 A used-up limit answers `429 rate_limit` with the longest wait of all that are used up in `Retry-After`, and the page says when to try again. A refused request counts nowhere. The answer depends only on earlier requests. It is the same with and without an account and says nothing about known browsers.
 
-When the codes without a check are used up, for the mailbox or for the site, a known browser and a reader who deletes the account go on like an unknown browser: they need the check, count with the unknown browsers, and get the same answers. So a lost phone that is still known does not keep its owner's laptop from signing in. The wait in a refusal is then that of the limits with a check, although codes without one may come back earlier. What the [mail settings](#configure-mail) keep for known browsers and for deletion stays open to them.
+When the codes without a check are used up, for the mailbox, the site or everybody, a known browser goes on like an unknown one: it needs the check, counts with the unknown browsers, and gets the same answers. So a lost phone that is still known does not keep its owner's laptop from signing in. The wait in a refusal is then that of the limits with a check, although codes without one may come back earlier. What the [mail settings](#configure-mail) keep for known browsers stays open to it.
 
-All accounts in one mailbox share these limits, so more accounts give a person no more codes. Half of the day is the most that accounts can use up without a check.
+A reader who deletes the account needs the check, too, when the site or everybody has used up the codes without one. The code then counts towards the site's share and the five of the mailbox, never with the codes that strangers ask for. When the five are used up, no check is asked for, because it would not help.
 
-What others ask for with somebody's address therefore holds up neither a browser that has signed in with that address nor the deletion of the account. One limit is accepted: strangers can use up the twenty codes of a mailbox. Until the next day its owner then cannot sign in on a new browser, nor get a code on a known one or for deletion once those without a check are used up. The owner's neighbours can do the same for a new browser with the share of their site. A quarter of all sign-in codes is kept for known browsers, so strangers who use up the rest close sign-in for new browsers only.
+All accounts in one mailbox share these limits, so more accounts give a person no more codes. Without a check a site gets no more than its share, and all accounts together no more than half of the day. Somebody whose neighbour used up the share only gets the check.
+
+What others ask for with somebody's address therefore holds up neither a browser that has signed in with that address nor the deletion of the account. One limit is accepted: strangers can use up the twenty codes of a mailbox. Until the next day its owner then cannot sign in on a new browser, nor on a known one once those without a check are used up. The owner's neighbours can do the same with the shares of their site, and hold up the deletion with them, too. A quarter of all sign-in codes is kept for known browsers, so strangers who use up the rest close sign-in for new browsers only.
 
 Guesses need no limit of their own. A code allows five entries, so the limits above leave at most 150 sign-in guesses a UTC day at one mailbox, 100 of them with its twenty codes after a check and 50 with the ten of its known browsers. The codes for deleting an account are apart.
 
@@ -107,7 +110,7 @@ Each is a positive whole number, no daily number exceeds its monthly one, and ea
 - The last twentieth of the code mails is only for deletion codes, so an account can be deleted when sign-in codes have stopped.
 - A quarter of the sign-in codes is only for browsers known for their address. New browsers stop before it.
 - Half of the day's code mails can be requested without a person check, by known browsers and for deletion together.
-- One network can request a twentieth of a day's sign-in codes, but at least ten, and never more than a quarter. Codes without a person check do not count towards it.
+- One network can request a twentieth of a day's sign-in codes, but at least ten, and never more than a quarter. Codes without a person check have a share of the same size of their own.
 
 What this gives for two plan sizes:
 
@@ -136,7 +139,7 @@ Signing out revokes one session. The reply also sets a fresh guest CSRF seed and
 
 ## Delete an account
 
-`POST /account/deletion-code` with `{}` sends a code to the account's address (`202`). When the [codes without a check](#limits) are used up, it answers `person_check_required` and the page repeats it with `personCheck`. `DELETE /account` with exactly `{code}` uses it. A sign-in code cannot delete an account, and a deletion code cannot sign in. Both routes work while processing is closed.
+`POST /account/deletion-code` with `{}` sends a code to the account's address (`202`). When the site or everybody has used up the [codes without a check](#limits), it answers `person_check_required` and the page repeats it with `personCheck`. `DELETE /account` with exactly `{code}` uses it. A sign-in code cannot delete an account, and a deletion code cannot sign in. Both routes work while processing is closed.
 
 Billing must stop first. While Stripe termination is pending the request answers `billing_termination_pending`, and the account and the code stay valid for a retry. Then one transaction rechecks the session, spends the code, revokes all sessions and outstanding codes for the address, runs every feature's synchronous deletion hook, and removes the acceptances and the account. The deletion is written to the [deletion journal](../server/README.md#private-deletion-and-recovery) in that transaction, before the private rows go. If the journal or any hook fails, everything rolls back, the code included.
 
