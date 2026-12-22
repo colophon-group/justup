@@ -31,7 +31,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   const client={
     async retrievePrice(identifier){called('price');const [plan,offer]=Object.entries(offers).find(([,value])=>value.priceId===identifier);return {id:identifier,object:'price',livemode:false,active:true,type:'recurring',billing_scheme:'per_unit',unit_amount:offer.amount,currency:offer.currency,
       recurring:{interval:plan==='weekly'?'week':'month',interval_count:1,usage_type:'licensed',trial_period_days:null}};},
-    async createCustomer(billingReference,options){called('customer-create');state.customerKeys.push(options.idempotencyKey);state.customer??={id:'cus_Owner',object:'customer',livemode:false,metadata:{justup_reference:billingReference}};await hooks.customer?.();return structuredClone(state.customer);},
+    async createCustomer(billingReference,options){called('customer-create');state.customerKeys.push(options.idempotencyKey);state.customer??={id:'cus_Owner',object:'customer',livemode:false,metadata:{justup_reference:billingReference}};await hooks.customer?.(options);return structuredClone(state.customer);},
     async retrieveCustomer(){called('customer-read');return structuredClone(state.customer);},
     async createCheckout(fields){called('checkout-create');await hooks.checkout?.();const identifier=`cs_test_Owner${state.checkouts.length||''}`,value={id:identifier,object:'checkout.session',livemode:false,mode:'subscription',status:'open',customer:fields.customer,client_reference_id:fields.client_reference_id,
       metadata:{justup_reference:fields['metadata[justup_reference]']},expires_at:Number(fields.expires_at),url:`https://checkout.stripe.com/c/pay/${identifier}#synthetic`,subscription:null,line_price:fields['line_items[0][price]']};state.checkouts.unshift(value);return structuredClone(value);},
@@ -156,28 +156,37 @@ test('an unaware auth deletion is blocked by provider-table foreign keys and rol
   assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM access_identities').get().n,1);
 });
 
-test('unknown customer creation preserves ownership and resolves only by the same provider idempotency key',async t=>{
-  let first=true;
-  const f=await fixture(t,{hooks:{customer:()=>{if(first){first=false;throw new Error('synthetic response lost after remote creation');}}}});
-  f.start();assert.equal((await f.work()).result.status,'failed');
-  const reserved=f.app.store.db.prepare('SELECT * FROM justup_billing_accounts').get();assert.equal(reserved.customer_id,null);
-  assert.equal(f.app.store.db.prepare("SELECT status FROM justup_billing_operations WHERE kind='checkout'").get().status,'ambiguous');
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.customerKeys.length,2);assert.equal(f.state.customerKeys[0],f.state.customerKeys[1]);
-  assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
+test('a failed customer creation blocks neither another purchase nor deletion, however long ago it was',async t=>{
+  for(const wait of [0,24*3_600_000]){
+    // Stripe repeats a stored failure for the same key.
+    const stored=new Set(),f=await fixture(t,{hooks:{customer:({idempotencyKey})=>{if(!stored.size)stored.add(idempotencyKey);if(stored.has(idempotencyKey))throw new Error('synthetic stored failure');}}});
+    f.start();assert.equal((await f.work()).result.status,'failed');f.advance(wait);
+    assert.equal(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing.canCheckout,true);
+    f.start('again');assert.equal((await f.work()).result.status,'succeeded');
+    assert.equal(new Set(f.state.customerKeys).size,2);assert.equal(f.state.checkouts.length,1);
+    await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
+    assert.equal((await f.work()).result.status,'succeeded');assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
+  }
 });
 
-test('checkout expiry and a lapsed provider idempotency window never erase an unknown customer outcome',async t=>{
-  const f=await fixture(t,{hooks:{customer:()=>{throw new Error('synthetic unknown external result');}}});
-  f.start();await f.work();f.state.unavailable=true;f.advance(32*60_000);
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});assert.equal((await f.work()).result.status,'failed');
-  assert.ok(f.app.auth.session(f.owner.token));assert.equal(f.app.store.db.prepare('SELECT termination_verified_at FROM justup_billing_accounts').get().termination_verified_at,null);
-  f.advance(23*3_600_000);f.state.unavailable=false;
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});const before=f.state.customerKeys.length;
-  assert.equal((await f.work()).result.status,'failed');assert.equal(f.state.customerKeys.length,before);assert.ok(f.app.auth.session(f.owner.token));
-  const termination=f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing.termination;
-  assert.equal(termination.error.code,'billing_operator_reconciliation_required');assert.equal(termination.error.retryable,false);
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_unavailable'});
+test('an account whose customer was never recorded is deleted without asking Stripe',async t=>{
+  for(const wait of [0,24*3_600_000]){
+    const f=await fixture(t,{hooks:{customer:()=>{throw new Error('synthetic lost response');}}});
+    f.start();await f.work();f.advance(wait);const calls=f.state.calls.length;
+    await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
+    assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.calls.length,calls);
+    assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
+  }
+});
+
+test('a customer created while the account is being deleted is not recorded and gets no session',async t=>{
+  let started,release;const waiting=new Promise(resolve=>{started=resolve;});
+  const f=await fixture(t,{hooks:{customer:async()=>{started();await new Promise(resolve=>{release=resolve;});}}});
+  f.start();const working=f.work();await waiting;
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
+  release();assert.equal((await working).result.status,'failed');assert.equal((await f.work()).result.status,'succeeded');
+  assert.equal(f.app.store.db.prepare('SELECT customer_id FROM justup_billing_accounts').get().customer_id,null);assert.equal(f.state.checkouts.length,0);
+  assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
 });
 
 test('an aborted checkout cannot commit a hosted URL even when a fake provider ignores cancellation',async t=>{
@@ -331,24 +340,6 @@ for(const capacity of ['owner','global'])test(`ordinary ${capacity} operation ca
   assert.equal((await f.work()).result.status,'succeeded');assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
 });
 
-test('expired customer mutation recovery never repeats an unsafe creation or permits deletion',async t=>{
-  let f,first=true;
-  f=await fixture(t,{hooks:{customer:()=>{if(first){first=false;f.state.customer.id='cus_UnknownOriginal';f.advance(24*3_600_000+1001);throw new Error('synthetic response lost after remote mutation');}}}});
-  const checkout=f.start();const task=f.app.tasks.claim({workerId:'crashed-checkout',kinds:['billing_checkout'],leaseMs:1000});
-  assert.equal((await f.queue.runTask(task)).status,'failed');
-  assert.equal(f.app.store.db.prepare('SELECT customer_id FROM justup_billing_accounts').get().customer_id,null);
-  f.state.customer=null;f.api.refreshAvailability();f.app.tasks.recover();
-  assert.equal((await f.work()).result.status,'failed');assert.equal(f.state.customerKeys.length,1);
-  const row=f.app.store.db.prepare('SELECT * FROM justup_billing_operations WHERE id=?').get(checkout.body.operation.id);
-  assert.equal(row.status,'ambiguous');assert.equal(row.error_code,'billing_operator_reconciliation_required');
-  f.advance(2*86_400_000);f.api.handleBilling(f.ctx(undefined,'/account/billing','GET'));
-  assert.ok(f.app.store.db.prepare('SELECT id FROM justup_billing_operations WHERE id=?').get(row.id));
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  assert.equal((await f.work()).result.status,'failed');assert.equal(f.state.customerKeys.length,1);
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_unavailable'});
-  assert.ok(f.app.auth.session(f.owner.token));assert.equal(f.app.store.db.prepare('SELECT termination_verified_at FROM justup_billing_accounts').get().termination_verified_at,null);
-});
-
 
 test('96 completed task receipts leave billing termination and exact history retries available',async t=>{
   const f=await fixture(t);f.start();await f.work();const receipts=retainSyntheticHistory(f,95),db=f.app.store.db;
@@ -436,13 +427,6 @@ test('neither a checkout Stripe refuses to create nor one whose response was los
   const next=f.start('after-lost-response').body.operation;refused=true;await f.work();
   assert.equal(f.state.checkouts.find(value=>value.id==='cs_test_Lost').status,'expired');
   assert.equal(f.api.handleBilling(f.ctx(undefined,`/account/billing/operations/${next.id}`,'GET')).body.operation.status,'failed');
-});
-
-test('a lost customer creation is repeated with its own key by the next checkout',async t=>{
-  let first=true;const f=await fixture(t,{hooks:{customer:()=>{if(first){first=false;throw new Error('synthetic lost response');}}}});
-  f.start();assert.equal((await f.work()).result.status,'failed');
-  f.start('again');assert.equal((await f.work()).result.status,'succeeded');
-  assert.equal(f.state.customerKeys.length,2);assert.equal(f.state.customerKeys[0],f.state.customerKeys[1]);
 });
 
 for(const begun of [false,true])test(`a replacement whose task was lost ${begun?'after':'before'} it reached Stripe does not hold the account`,async t=>{
@@ -567,7 +551,7 @@ test('a checkout that failed before a mutation can reconcile its prior binding a
 });
 
 
-for(const legacy of ['single','unknown_customer','unknown_customer_failed','missing_history'])test(`legacy ${legacy} ownership requires the corresponding current provider proof`,async t=>{
+for(const legacy of ['single','unknown_customer','unknown_customer_failed','missing_history'])test(`legacy ${legacy} accounts keep their purchase or can be deleted`,async t=>{
   const directory=mkdtempSync(join(tmpdir(),'justup-billing-legacy-')),backupDir=join(directory,'backups'),privateGenerationPath=join(directory,'private-generation');
   mkdirSync(backupDir,{mode:0o700});writeFileSync(privateGenerationPath,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\n',{mode:0o600});t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const f=await fixture(t,{storage:{dbPath:join(directory,'billing.sqlite'),backupDir,privateGenerationPath},hooks:legacy==='single'?{}:{customer:()=>{throw new Error('synthetic lost customer response');}}});
@@ -587,11 +571,8 @@ for(const legacy of ['single','unknown_customer','unknown_customer_failed','miss
   if(legacy==='single'){
     f.api.handleWebhook(f.notification('evt_LegacySingle'));assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.app.auth.session(f.owner.token).access.kind,'paid');
   }else{
-    const before=f.state.customerKeys.length;
     await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-    assert.equal((await f.work()).result.errorCode,'billing_operator_reconciliation_required');assert.equal(f.state.customerKeys.length,before);
-    await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_unavailable'});
-    assert.ok(f.app.auth.session(f.owner.token));assert.equal(f.app.store.db.prepare('SELECT termination_verified_at FROM justup_billing_accounts').get().termination_verified_at,null);
+    assert.equal((await f.work()).result.status,'succeeded');assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});f.app.afterPrivateTransaction();
   }
 });
 

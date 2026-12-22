@@ -35,7 +35,8 @@ checkout to `limited` and `pending` accounts.
 
 Stripe returns the reader to `/?billing=return#membership` (`/de/…`, `/fr/…`, `/it/…`, `/es/…` in those
 languages), after a payment, after cancelling and from the portal. The page then calls `reconcile`, waits for
-the operation, removes the marker and rereads the session. The marker only asks for a check. The page does the
+the operation, removes the marker and rereads the session. The public Worker lets exactly this query through on the
+jobs page and leaves it out of the canonical URL. The marker only asks for a check. The page does the
 same when a checkout fails with `billing_reconcile_required`: the reader has already paid.
 
 An account has at most one payable checkout session. A new request for the same plan returns the open one while
@@ -165,16 +166,12 @@ any subscription one of them started meanwhile, and verifies against the same
 closure revision that the customer has no open session and no live subscription.
 Lists are read in pages, up to 200 entries; a longer list is not a proof.
 
-An unknown customer-creation outcome is replayed with its original provider
-idempotency key only within a conservative 23-hour window. This applies to
-checkout task recovery as well as termination. Expired checkout admission cannot
-create a fresh customer, and a recovered unknown mutation outside the window
-retains its ambiguous operation and operator-reconciliation status. Passing a checkout
-expiry cannot settle unknown ownership. An unresolved outcome outside that
-window remains operator-reconciliation pending. No hidden deletion outbox or
-redemption tombstone is created.
-The termination operation then reports `billing_operator_reconciliation_required`
-with `retryable:false`; ordinary retry cannot manufacture the missing evidence.
+The Stripe customer is recorded before a session is created. An account without a
+recorded customer therefore has no session and no subscription, and is deleted
+without asking Stripe. Each checkout creates a missing customer under its own
+idempotency key, because Stripe repeats a stored failure for the same key. If the
+answer to a creation is lost, an empty customer can remain at Stripe; it cannot be
+charged.
 
 Only fresh termination proof and no remaining owned termination receipt allow
 the existing atomic local deletion to erase
