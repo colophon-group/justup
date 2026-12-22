@@ -2,7 +2,7 @@
 // data/places.tsv, written by scripts/places.mjs. It stays one block of bytes with small number arrays beside it: rows
 // are read when asked for, because the same table as objects takes many times the memory. See docs/places.md.
 import {readFileSync} from 'node:fs';
-import {postingCountryCode} from './geonames-country-codes.mjs';
+import {postingCountryCode} from '../shared/geonames-country-codes.mjs';
 
 export const PLACE_COLUMNS=['id','parent','type','population','en','de','fr','it','es','other','code','members'];
 export const PLACE_TYPES=['country','region','city','group','area'];
@@ -99,12 +99,18 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     // The English name is the main one. Whoever has the name only as another one, however large, does not push that
     // place out: "León" is also the city in Spain. Nor does a region push out a city, or anything a country.
     const main=new Set(rows.filter(row=>forms(fields(row)[NAMES]).includes(form)));
-    return rows.filter(row=>types[row]===COUNTRY||!rows.some(other=>populations[other]>0&&populations[other]>=CLEARLY_LARGER*populations[row]
-      &&(main.has(other)||!main.has(row))&&!(types[other]===REGION&&types[row]===CITY)))
+    const left=rows.filter(row=>types[row]===COUNTRY||!rows.some(other=>populations[other]>0&&populations[other]>=CLEARLY_LARGER*populations[row]
+      &&(main.has(other)||!main.has(row))&&!(types[other]===REGION&&types[row]===CITY)));
+    // Size settles the name only if it leaves one place. Otherwise the reader chooses, also among the smaller cities.
+    return (left.length<2?left:rows.filter(row=>left.includes(row)||types[row]===CITY&&main.has(row)))
       .sort((one,other)=>populations[other]-populations[one]||one-other);
   }
   function meanings(text) {
-    const form=foldPlaceName(text),rows=rowsOf(form);return rows.length?settle(rows,form):settle(qualified(text),foldPlaceName(text.split(/[,()]/)[0]));
+    const form=foldPlaceName(text),rows=rowsOf(form),[name]=rows.length?[text]:text.split(/[,()]/),left=rows.length?settle(rows,form):settle(qualified(text),foldPlaceName(name));
+    if(left.length<2||/^[\x00-\x7f]*$/.test(name))return left;
+    // A name written with its accents means first the places written the same: "Münster" is not Munster in Ireland.
+    const written=value=>value.normalize('NFC').toLowerCase().trim(),same=row=>namesOf(row).some(value=>written(value)===written(name));
+    return [...left.filter(same),...left.filter(row=>!same(row))];
   }
 
   /** `names` has only the languages whose name differs from the English one. */
@@ -145,9 +151,9 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
       const ordinary=size===1&&ORDINARY_WORDS.has(form);
       if(size===1&&(form.length<3&&words[first][0]!==words[first][0].toUpperCase()&&!LOWER_CASE_CODES.has(form)||ordinary&&!marked(first)))continue;
       let taken=false;for(let at=first;at<first+size;at++)taken||=used.has(at);if(taken)continue;
-      const end=last.index+last[0].length,open=query.slice(words[first].index,end),name=/\([^)]*$/.test(open)&&query[end]===')'?`${open})`:open,key=/[,(]/.test(name)?name:form;
-      if(!known.has(key))known.set(key,meanings(name));
-      const rows=known.get(key);if(!rows.length)continue;
+      const end=last.index+last[0].length,open=query.slice(words[first].index,end),name=/\([^)]*$/.test(open)&&query[end]===')'?`${open})`:open;
+      if(!known.has(name))known.set(name,meanings(name));
+      const rows=known.get(name);if(!rows.length)continue;
       for(let at=first;at<first+size;at++)used.add(at);
       if(!found.has(form))found.set(form,{name,rows,ordinary});
     }

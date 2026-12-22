@@ -32,7 +32,8 @@ test('what follows a comma or stands in brackets names a place around the first'
 });
 
 test('one place is left where another of its name is clearly larger or holds it',()=>{
-  for(const [name,id] of [['Paris','2988507'],['Manchester','2643123'],['Hanover','2910831'],['Kyiv','703448'],['Moscow','524901'],['Mexico','3996063'],['Luxembourg','2960313'],['Birmingham','2655603']])
+  for(const [name,id] of [['Paris','2988507'],['Manchester','2643123'],['Hanover','2910831'],['Kyiv','703448'],['Moscow','524901'],['Mexico','3996063'],['Luxembourg','2960313'],['Birmingham','2655603'],['Guadalajara','4005539'],
+    ['Roma Capitale','3169070'],['Rijsel','2998324'],['Copenhagen area','area:copenhagen'],['Greater Copenhagen','area:oresund']])
     assert.deepEqual(places.find(name),{ids:[id],total:1},name);
 });
 
@@ -47,6 +48,18 @@ test('several places stay, largest first, where nothing settles the name',()=>{
     assert.deepEqual(found.map(size),found.map(size).toSorted((one,other)=>other-one),name);
   }
   assert.ok(places.find('Santa Cruz').total>MAX_MEANINGS);
+});
+
+test('where size leaves several places, the smaller cities of that main name are offered too',()=>{
+  for(const [name,id] of [['Córdoba','2519240'],['Mérida','2513917'],['Alexandria','4744091']]){
+    const found=places.find(name);assert.ok(found.ids.includes(id)&&found.total<=MAX_MEANINGS,name);
+  }
+});
+
+test('a name written with its accents gives the places written the same first',()=>{
+  assert.equal(ids('Münster')[0],'2867543');assert.equal(ids('MÜNSTER')[0],'2867543');assert.equal(ids('Munster')[0],'7521315');
+  assert.deepEqual(new Set(ids('Münster')),new Set(ids('Munster')));
+  assert.deepEqual(places.mentioned('Stelle in Münster').map(({places:found})=>found[0].label),['Münster, Germany']);
 });
 
 test('a larger western city is found by its English name, unless a place with the same English name is five times its size',()=>{
@@ -92,6 +105,9 @@ test('a filter on a group reaches the groups inside it, and one on a city-state 
   const emea=places.expand(['1']);for(const id of ['4','5','7','8',GERMANY])assert.ok(emea.includes(id),id);
   assert.ok(places.expand(['3']).includes('6'));
   assert.ok(places.expand(['2950159']).includes('2950157'));
+  assert.deepEqual(new Set(places.expand(['area:lake-geneva'])),new Set(['2660645','2658182','2658205']));
+  const copenhagen=places.expand(['area:copenhagen']),oresund=places.expand(['area:oresund']);
+  assert.ok(copenhagen.every(id=>places.countryCode(id)==='DK'&&oresund.includes(id)));assert.ok(oresund.includes('2692969'));
   const ruhr=places.expand(['area:ruhr']);assert.ok(ruhr.includes('2928810')&&ruhr.includes('2911240')&&!ruhr.includes('2934246'),'Essen and Hamm, not Düsseldorf');
 });
 

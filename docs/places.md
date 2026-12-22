@@ -6,7 +6,7 @@ read_when: Changing how places are looked up or named, or adding a metro area, a
 # Places
 
 `server/data/places.tsv` holds the places that Jobseek's postings can name: 250 countries, 3,862 regions, 33,403 cities and 9
-groups of countries such as EMEA and DACH, and 53 areas of our own: continents and other parts of the world, parts of countries
+groups of countries such as EMEA and DACH, and 54 areas of our own: continents and other parts of the world, parts of countries
 such as Romandie, and the larger metro areas, such as `area:bay-area`. Countries,
 regions and cities have their GeoNames ID, groups the IDs 1 to 9 that Jobseek gives them. `server/places.mjs` reads the
 table.
@@ -48,9 +48,12 @@ Names are compared without case, accents and punctuation, and "Koeln" equals "K�
    - The main name is the English one. A place is never left out of its main name because of a place that has it only as another
      name: "León" is also the city in Spain, "Valence" also the one in France.
    - A region leaves out no city: "Washington" is the state and the capital.
-6. All that remain, largest first: Georgia, Valencia, Springfield.
+6. If one place remains, that is it. If several do, the smaller cities with that main name are offered as well: "Córdoba" is also the
+   city in Spain, "Alexandria" also the one in Virginia.
+7. All of them, largest first: Georgia, Valencia, Springfield. If the text has letters beyond plain ASCII, the places written
+   the same come first: "Münster" gives the German city before the Irish region Munster.
 
-A town with the name of a much larger one is found only with its region or country: "Portland, Maine", "London, Ontario".
+A town whose name rule 5 gives to one much larger place is found only with its region or country: "Portland, Maine", "London, Ontario".
 
 `mentioned` puts the strongest names first: groups and areas, then by size. A word of `server/data/ordinary-words.json`, such as
 "can", "time" or "nice", counts only if it has a capital letter inside a sentence or follows "in", "near", "nach", "bei", "à"
@@ -67,7 +70,8 @@ below 15,000 people, is in no metro area.
   Liechtenstein, Moldova, Monaco, Montenegro, North Macedonia, Norway, Russia, San Marino, Serbia, Svalbard and Jan Mayen,
   Switzerland, Ukraine, the United Kingdom, Vatican City and Åland. Türkiye and the Caucasus are in Asia.
 - "Greater London" is the city with its districts; "London area" is the wide circle around it. The Ruhr area ends before Düsseldorf,
-  Wuppertal and Krefeld, and Washington before the suburbs of Baltimore.
+  Wuppertal and Krefeld, and Washington before the suburbs of Baltimore. The Rhineland does not reach Koblenz and Trier.
+- "Copenhagen area" is the Danish side of the Øresund region. The Lake Geneva region is the cantons of Geneva, Vaud and Valais.
 - Romandie and the German-speaking, eastern and central parts of Switzerland are whole cantons, so bilingual ones are not divided.
 - Only the 20 cities in `districts` have their districts listed. In any other city a posting that names only a district is not found by
   a search for the city.

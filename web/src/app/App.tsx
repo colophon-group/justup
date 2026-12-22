@@ -477,6 +477,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
           <nav aria-label={t("Legal")}>
             <a href={policyDocument(locale, "privacy")}>{t("Privacy")}</a>
             <a href={policyDocument(locale, "usage")}>{t("Terms")}</a>
+            <a href="/licenses.txt">{t("Licences")}</a>
           </nav>
         </footer>
       </div>
