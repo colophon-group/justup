@@ -17,7 +17,8 @@ Slice=justup-preview.slice
 WorkingDirectory=/srv/justup_preview/current/app
 Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
 Environment=JUSTUP_SHARED_STATE=true
-EnvironmentFile=-/srv/justup_preview/current/config/ingest.env
+# Required: a missing file must stop the run instead of leaving it with its defaults.
+EnvironmentFile=/srv/justup_preview/current/config/ingest.env
 ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop
 # The run ends itself at JUSTUP_INGEST_DEADLINE_MS (default 40 min), before this stop.
 TimeoutStartSec=45min

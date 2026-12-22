@@ -40,7 +40,7 @@ CONFIG_LIMIT = 64 * 1024
 MANIFEST_LIMIT = 1024**2
 # This program runs outside the Justup slice, so it limits its own memory.
 MEMORY_LIMIT = 256 * 1024**2
-CONFIG = {"api.env": True, "runner.env": True, "runner.json": True, "tunnel.env": True, "alert.env": True, "backup.env": True, "ingest.env": False}
+CONFIG = ("api.env", "runner.env", "runner.json", "tunnel.env", "alert.env", "backup.env", "ingest.env")
 SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
 ALERT = ("justup-alert.timer", "justup-alert.service")
@@ -380,7 +380,7 @@ class Host:
             raise Refused(f"The release archive differs from its manifest: {file['path']}")
 
     def place_config(self, slot: Path, config: dict, release: dict) -> None:
-        missing = [name for name, required in CONFIG.items() if required and name not in config]
+        missing = [name for name in CONFIG if name not in config]
         if missing:
             raise Refused(f"The request lacks configuration: {', '.join(missing)}")
         directory = slot / "config"
