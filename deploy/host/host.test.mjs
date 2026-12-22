@@ -55,7 +55,7 @@ test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? 
     await chmod(join(root, program), 0o755);
   }
   const verified = spawnSync('systemd-analyze', ['verify', '--man=no', `--root=${root}`, ...units.keys()], { encoding: 'utf8' });
-  const own = verified.stderr.split('\n').filter(line => /justup/u.test(line));
+  const own = verified.stderr.split('\n').filter(line => [...units.keys()].some(name => line.includes(name)));
   assert.deepEqual(own, [], verified.stderr);
   for (const [name] of services) {
     const rated = spawnSync('systemd-analyze', ['security', '--offline=true', '--threshold=30', '--no-pager', join(directory, name)], { encoding: 'utf8' });
