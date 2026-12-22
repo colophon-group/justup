@@ -207,33 +207,53 @@ test('all foreground kinds claim before older Wire work with one global lease', 
   const tasks=createTasks({db:store.db,now:()=>100_000}),other=createTasks({db:rival.db,now:()=>100_001});
   const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
   const foreground=other.enqueue(input({kind:'future_foreground'}));
-  assert.equal(tasks.hasForeground(),true);
+  assert.equal(tasks.waitingAhead('hiring_wire'),true);
   const claimed=tasks.claim({workerId:'worker'});
   assert.equal(claimed.id,foreground.id);assert.equal(other.claim({workerId:'racing-worker'}),null);
   tasks.complete(claimed.id,claimed.leaseToken,{status:'succeeded'});
-  assert.equal(tasks.hasForeground(),false);assert.equal(other.claim({workerId:'racing-worker'}).id,wire.id);
+  assert.equal(tasks.waitingAhead('hiring_wire'),false);assert.equal(other.claim({workerId:'racing-worker'}).id,wire.id);
 });
-test('Wire pause compares the live lease, never resurrects a task and bounds interruptions', t => {
+test('a background pause compares the live lease, never resurrects a task and is not an attempt', t => {
   const {tasks,advance}=setup(t,{maxAttempts:2});
   const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
   const first=tasks.claim({workerId:'worker'});
-  assert.equal(tasks.pauseWire(wire.id,'wrong-lease'),false);
-  assert.equal(tasks.pauseWire(wire.id,first.leaseToken),true);
+  assert.equal(tasks.pauseBackground(wire.id,'wrong-lease'),false);
+  assert.equal(tasks.pauseBackground(wire.id,first.leaseToken),true);
   assert.equal(tasks.get(wire.ownerId,wire.id).status,'pending');
-  assert.equal(tasks.pauseWire(wire.id,first.leaseToken),false);
-  const second=tasks.claim({workerId:'worker'});
-  assert.notEqual(second.leaseToken,first.leaseToken);
-  assert.equal(tasks.pauseWire(wire.id,second.leaseToken),true);
-  assert.equal(tasks.get(wire.ownerId,wire.id).status,'failed');
-  assert.equal(tasks.get(wire.ownerId,wire.id).errorCode,'task_preempted');
-  assert.equal(tasks.pauseWire(wire.id,second.leaseToken),false);
+  assert.equal(tasks.pauseBackground(wire.id,first.leaseToken),false);
+  let latest=first;
+  for(let i=0;i<4;i++){
+    const next=tasks.claim({workerId:'worker'});
+    assert.notEqual(next.leaseToken,latest.leaseToken);latest=next;
+    assert.equal(tasks.pauseBackground(wire.id,next.leaseToken),true);
+    const paused=tasks.get(wire.ownerId,wire.id);
+    assert.equal(paused.status,'pending');assert.equal(paused.attempts,0);assert.equal(paused.errorCode,null);
+  }
+  assert.equal(tasks.pauseBackground(wire.id,latest.leaseToken),false);
   const cancelled=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'cancelled'}));
   const lease=tasks.claim({workerId:'worker',leaseMs:1000});advance(1001);
-  assert.equal(tasks.pauseWire(cancelled.id,lease.leaseToken),false);
+  assert.equal(tasks.pauseBackground(cancelled.id,lease.leaseToken),false);
 });
 test('an expired Wire lease is recovered like any other task',t=>{
   const {tasks,advance}=setup(t);
   const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));tasks.claim({workerId:'worker',leaseMs:1000});
   advance(1001);tasks.recover();
   assert.equal(tasks.get(wire.ownerId,wire.id).status,'pending');assert.equal(tasks.claim({workerId:'restart'}).id,wire.id);
+});
+
+test('every terminal failure reaches the listeners of its kind, whether the handler, the runner or recovery failed it', t => {
+  const {tasks,advance}=setup(t,{maxAttempts:1}),seen=[];
+  tasks.onTerminalFailure('company_resolution',task=>seen.push([task.id,task.ownerId,task.errorCode]));
+  assert.throws(()=>tasks.onTerminalFailure('company_resolution',null),TypeError);
+  const handled=tasks.enqueue(input({kind:'company_resolution',requestKey:'handled'}));
+  let lease=tasks.claim({workerId:'worker'});
+  assert.equal(tasks.complete(handled.id,lease.leaseToken,{status:'failed',errorCode:'task_timeout'}),true);
+  const expired=tasks.enqueue(input({kind:'company_resolution',requestKey:'expired'}));
+  tasks.claim({workerId:'worker',leaseMs:1000});advance(1001);tasks.recover();
+  assert.equal(tasks.get('a',expired.id).status,'failed');
+  const other=tasks.enqueue(input({requestKey:'other'}));lease=tasks.claim({workerId:'worker'});
+  tasks.complete(other.id,lease.leaseToken,{status:'failed',errorCode:'task_failed'});
+  const succeeded=tasks.enqueue(input({kind:'company_resolution',requestKey:'fine'}));lease=tasks.claim({workerId:'worker'});
+  tasks.complete(succeeded.id,lease.leaseToken,{status:'succeeded'});
+  assert.deepEqual(seen,[[handled.id,'a','task_timeout'],[expired.id,'a','task_interrupted']]);
 });
