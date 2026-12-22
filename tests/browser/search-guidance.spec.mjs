@@ -43,7 +43,7 @@ for (const fromProposal of [false, true]) {
         task: task("warning-task"),
       },
       "GET /tasks/warning-task": task("warning-task", "warning", {
-        proposal: proposal({ warnings: [hint] }),
+        proposal: proposal({ query: "Museum jobs at New Museum", warnings: [hint] }),
       }),
       "POST /company-requests": {
         status: 503,

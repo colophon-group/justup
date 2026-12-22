@@ -103,7 +103,7 @@ Billing must stop first. While Stripe termination is pending the request answers
 
 ## Cleanup and restore
 
-The API removes expired sessions and challenges at startup and once a minute. If cleanup fails, sign-in closes until it succeeds. Accounts have no age limit.
+The API removes expired sessions and challenges at startup and once a minute. While expired sessions cannot be removed, sign-in is closed; an expired challenge that cannot be removed only shows in the [maintenance state](../server/README.md#maintenance), because a code is refused by its date. Accounts have no age limit.
 
 Preparing a restored database [repeats the deletions](../server/README.md#private-deletion-and-recovery) made since the backup, revokes every session and outstanding code, counts at least half of the current day's and month's code mails as used, clears hosted billing URLs and invalidates billing-termination proof. Accounts and acceptance records remain.
 

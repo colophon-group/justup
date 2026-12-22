@@ -21,6 +21,7 @@ import { createSignInMailer,validateSignInMailConfig } from './sign-in-codes.mjs
 import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-billing.mjs';
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
 import { assertJevQualified,JEV_QUALIFICATION } from './jev-qualification.mjs';
+import { tidy } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { ANTHROPIC_PROVIDER,createModelClient,readAnthropicApiKey,readModelChoice,readModelLimits } from './anthropic.mjs';
 
@@ -69,17 +70,17 @@ export function readRunnerConfig(path,env=process.env){
   const meta=lstatSync(path);if(!meta.isFile()||meta.uid!==0||(meta.mode&0o027)!==0||meta.size>32_768)throw new Error('Runner configuration is unavailable.');
   return bindRunnerConfig(JSON.parse(readFileSync(path,'utf8')),env);
 }
-export function writeRunnerStatus({path,identity,config,capabilities,classifierVersion=null,ready=true,now=Date.now}){
+export function writeRunnerStatus({path,identity,config,capabilities,classifierVersion=null,paidProviders=null,ready=true,now=Date.now}){
   const parent=dirname(path),meta=lstatSync(parent);if(!isAbsolute(path)||!meta.isDirectory()||meta.isSymbolicLink()||(meta.mode&0o002)!==0)throw new Error('Runner status storage is unavailable.');
-  const value={schemaVersion:1,identity,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity,updatedAt:new Date(now()).toISOString(),ready,classifierVersion,capabilities};
+  const value={schemaVersion:1,identity,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity,updatedAt:new Date(now()).toISOString(),ready,classifierVersion,paidProviders,capabilities};
   const temp=join(parent,`.runner-status-${randomUUID()}.tmp`);
   try{writeFileSync(temp,JSON.stringify(value),{flag:'wx',mode:0o640});chmodSync(temp,0o640);renameSync(temp,path);}finally{try{unlinkSync(temp);}catch(error){if(error.code!=='ENOENT')throw error;}}
 }
 // classifierVersion is the JEV client's: the API keys the scans it creates by it.
-export function createRunnerStatusPublisher({path,identity,config,capabilities,classifierVersion=null,now=Date.now}){
+export function createRunnerStatusPublisher({path,identity,config,capabilities,classifierVersion=null,paidProviders=null,now=Date.now}){
   function heartbeat(){
     const available=Object.fromEntries(Object.entries(capabilities).map(([kind,read])=>[kind,read()]));
-    writeRunnerStatus({path,identity,config,capabilities:available,classifierVersion,ready:true,now});
+    writeRunnerStatus({path,identity,config,capabilities:available,classifierVersion,paidProviders,ready:true,now});
   }
   return {heartbeat};
 }
@@ -87,7 +88,7 @@ export function createRunnerStatusPublisher({path,identity,config,capabilities,c
 // receipt release.
 export function createBillingRunnerHooks({billing,onTaskFinished,beforeClaim}){
   return {onTaskFinished(task){try{onTaskFinished(task);}finally{billing.taskFinished(task);}},
-    async beforeClaim(){await beforeClaim();billing.reconcileCompletedTasks();}};
+    async beforeClaim(){await beforeClaim();billing.reconcileCompletedTasks();billing.scheduleChecks();}};
 }
 // The live client starts only when the recorded evaluation pass is of its own version.
 export function createJevProvider({config,ledger,env=process.env,qualification=JEV_QUALIFICATION}){
@@ -141,14 +142,16 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});
     const signInMail=createSignInMailer({db:store.db,config:config.signInMail,client:mailClient,logger:event=>console.warn(JSON.stringify(event))});
-    const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now});
+    const billing=createStripeBillingRunner({db:store.db,tasks,config,now:Date.now,report:event=>console.error(JSON.stringify(event))});
     const workerId=`runner-${config.sourceCommit.slice(0,12)}-${createHash('sha256').update(config.buildIdentity).digest('hex').slice(0,12)}`;
     const statusPath=runnerStatusPath(config),{heartbeat}=createRunnerStatusPublisher({path:statusPath,identity:workerId,config,classifierVersion:jev?.classifierVersion??null,
+      paidProviders:[...(jev?[JEV_PROVIDER]:[]),...(client||research.harness?[ANTHROPIC_PROVIDER]:[])],
       capabilities:{search:()=>client?.available('search_intent')===true,companyRequests:()=>companyModel.available('company_resolution'),aiMatching:()=>matching.available(),
         signInCodes:()=>signInMail.available(),...(config.stripeBilling!==undefined?{stripeBilling:()=>billing.available()}: {})}});
-    matching.cleanup();intent.cleanup();heartbeat();
+    const cleanup=()=>{tidy(matching.cleanup);tidy(intent.cleanup);};
+    cleanup();heartbeat();
     heartbeatTimer=setInterval(()=>{try{heartbeat();}catch{ /* stale status fails closed in the API */ }},10_000);
-    cleanupTimer=setInterval(()=>{try{matching.cleanup();intent.cleanup();}catch{ /* task/page paths retry bounded cleanup */ }},60_000);
+    cleanupTimer=setInterval(cleanup,60_000);
     // Codes leave on their own timer: a long model task or a full queue never delays them.
     mailTimer=setInterval(()=>{signInMail.sendPending().catch(()=>{ /* the next tick continues with what is still queued */ });},500);
     return {tasks,handlers:{search_intent:(task,options)=>records.runTask(task,intent.runTask,options),company_resolution:(task,options)=>records.runTask(task,companies.runTask,options),ai_match:(task,options)=>records.runTask(task,matching.runTask,options),hiring_wire:wire.runTask,

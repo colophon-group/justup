@@ -61,7 +61,8 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     const task = byId(id);
     return task?.ownerId === ownerId ? task : null;
   }
-  function enqueue({ ownerId, kind, requestKey, payload }) {
+  // `ownLimit: false` is for work Justup starts by itself: the tasks its owner has waiting do not hold it up.
+  function enqueue({ ownerId, kind, requestKey, payload, ownLimit = true }) {
     if (typeof ownerId !== 'string' || !ownerId || ownerId.length > 128 || !KIND.test(kind ?? '')
         || typeof requestKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(requestKey)
         || (kind === WIRE_KIND) !== (ownerId === WIRE_OWNER)) throw problem('invalid_input');
@@ -82,7 +83,7 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
         : db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE kind<>?').get(CLEANUP_KIND).n;
       if (stored >= (kind === CLEANUP_KIND ? maxCleanupReceipts : maxStoredTasks)
           || db.prepare("SELECT count(*) AS n FROM justup_tasks WHERE status IN ('pending','running')").get().n >= maxActiveTasks
-          || db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE owner_id=? AND status IN (\'pending\',\'running\')').get(ownerId).n >= maxPendingPerOwner) {
+          || ownLimit && db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE owner_id=? AND status IN (\'pending\',\'running\')').get(ownerId).n >= maxPendingPerOwner) {
         throw Object.assign(problem('task_limit', 429, 'The task limit has been reached.'), { retryAfter: 60 });
       }
       const id = randomUUID(), at = now();
