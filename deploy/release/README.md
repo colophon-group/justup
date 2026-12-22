@@ -20,6 +20,7 @@ archive's SHA-256. A failed build leaves no output directory.
 | `app/` | The entry points that run on the host, and the modules and data files they reach. |
 | `web/` | The [web build](../frontend/README.md#web-build). |
 | `units/` | Every systemd unit under `deploy/`. |
+| `host/` | The [host files](../host/README.md) that root installs: `justup-deploy`, service users and the login rule. |
 | `runtime/` | Node for linux-arm64 and its licence. |
 | `cloudflared/` | `cloudflared` for linux-arm64 and its licence. |
 | `release.json` | Source commit and tree, runtime versions, and the mode, size and SHA-256 of every file. |
