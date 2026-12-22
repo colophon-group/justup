@@ -19,7 +19,7 @@ const unavailable = {
   continuation: { state: "paused", cursor: null, retryAfterMs: 5000 },
   coverage: {
     state: "import_unavailable",
-    description: "Imported listings need verification.",
+    description: "Listings are out of date. Results return with the next update.",
     stale: true,
     verifiedAt: null,
   },
@@ -137,7 +137,7 @@ test("unverified empty import is paused until manual retry returns a genuinely c
   });
   await page.goto("/");
   await expect(page.locator("#feed-status")).toContainText(
-    "Imported listings need verification.",
+    "Listings are out of date. Results return with the next update.",
   );
   await expect(page.locator("#feed-status")).not.toContainText(
     "No matches for this search.",
@@ -208,7 +208,7 @@ test("a newly stale page clears visible jobs and discards unverified page items 
   await page.locator("#query").fill("Unsent search detail");
   await page.locator("#feed-tail").scrollIntoViewIfNeeded();
   await expect(page.locator("#feed-status")).toContainText(
-    "Imported listings need verification.",
+    "Listings are out of date. Results return with the next update.",
   );
   await expect(page.locator("[data-job]")).toHaveCount(0);
   await expect(page.locator("#access-notice")).toHaveCount(0);

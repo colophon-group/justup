@@ -1511,11 +1511,11 @@ export const messages = {
     "Accedi per interpretare e salvare la ricerca. Il testo non inviato resta qui.",
     "Inicia sesión para interpretar y guardar tu búsqueda. El texto sin enviar se queda aquí."
   ],
-  "Imported listings need verification.": [
-    "Importierte Stellen müssen überprüft werden.",
-    "Les offres importées doivent être vérifiées.",
-    "Le offerte importate richiedono verifica.",
-    "Las ofertas importadas necesitan verificación."
+  "Listings are out of date. Results return with the next update.": [
+    "Die Stellen sind nicht aktuell. Mit der nächsten Aktualisierung erscheinen wieder Ergebnisse.",
+    "Les offres ne sont pas à jour. Les résultats reviendront avec la prochaine mise à jour.",
+    "Le offerte non sono aggiornate. I risultati torneranno con il prossimo aggiornamento.",
+    "Las ofertas no están actualizadas. Los resultados volverán con la próxima actualización."
   ],
   "Requirement checks failed. These positions are not included.": [
     "Die Anforderungsprüfung ist fehlgeschlagen. Diese Stellen sind nicht enthalten.",
@@ -1956,6 +1956,18 @@ export const messages = {
     "Temporaire",
     "Temporaneo",
     "Temporal"
+  ],
+  "Full or part time": [
+    "Voll- oder Teilzeit",
+    "Temps plein ou partiel",
+    "Tempo pieno o parziale",
+    "Jornada completa o parcial"
+  ],
+  "Volunteer": [
+    "Ehrenamt",
+    "Bénévolat",
+    "Volontariato",
+    "Voluntariado"
   ],
   "No sponsored listings.": [
     "Keine gesponserten Stellen.",

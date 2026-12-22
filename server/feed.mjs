@@ -15,6 +15,7 @@ export function publicJob(job) {
   };
 }
 const HOUR_MS = 3_600_000;
+export const STALE_LISTINGS = 'Listings are out of date. Results return with the next update.';
 export const SWEEP_TTL_MS = 3 * HOUR_MS;
 export const SOURCE_TTL_MS = 12 * HOUR_MS;
 // Results are current while the last successful sweep is recent and the source
@@ -24,7 +25,7 @@ export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs 
   const stale = verifiedAt == null || verifiedAt > at || at - verifiedAt >= sweepTtlMs
     || run.newest_source_at == null || at - run.newest_source_at >= sourceTtlMs;
   const coverage = { kind: 'imported_snapshot', verifiedAt: verifiedAt == null ? null : new Date(verifiedAt).toISOString(), stale };
-  if (stale) return { ...coverage, state: 'import_unavailable', description: 'Imported listings need verification.' };
+  if (stale) return { ...coverage, state: 'import_unavailable', description: STALE_LISTINGS };
   // Coverage is complete when the sweep shows every posting the source found in the window.
   return run.found != null && run.seen >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
 }
