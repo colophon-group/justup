@@ -1576,6 +1576,36 @@ export const messages = {
     "Accedi per una settimana gratuita di accesso completo. Le offerte meno recenti sono qui sotto.",
     "Entra y disfruta de una semana gratis de acceso completo. Las coincidencias anteriores están disponibles abajo."
   ],
+  "Sign in to see the newest matches.": [
+    "Melde dich an, um die neuesten Treffer zu sehen.",
+    "Connectez-vous pour voir les dernières offres.",
+    "Accedi per vedere le offerte più recenti.",
+    "Inicia sesión para ver las últimas coincidencias."
+  ],
+  "Older matches are available below.": [
+    "Ältere Treffer findest du unten.",
+    "Des offres plus anciennes sont disponibles ci-dessous.",
+    "Le offerte meno recenti sono qui sotto.",
+    "Las coincidencias anteriores están disponibles abajo."
+  ],
+  "You have full access.": [
+    "Du hast vollen Zugang.",
+    "Vous avez un accès complet.",
+    "Hai l’accesso completo.",
+    "Tienes acceso completo."
+  ],
+  "You see matches {hours} hours after we first find them. Your searches and followed companies stay saved.": [
+    "Du siehst Treffer {hours} Stunden, nachdem wir sie zuerst gefunden haben. Deine Suchen und die Unternehmen, denen du folgst, bleiben gespeichert.",
+    "Vous voyez les offres {hours} heures après leur découverte. Vos recherches et entreprises suivies restent enregistrées.",
+    "Vedi le offerte {hours} ore dopo che le abbiamo trovate per la prima volta. Le tue ricerche e le aziende seguite restano salvate.",
+    "Ves las coincidencias {hours} horas después de que las encontramos por primera vez. Tus búsquedas y empresas seguidas se conservan."
+  ],
+  "You have full access until {date}. After that, you see matches {hours} hours after we first find them.": [
+    "Du hast vollen Zugang bis {date}. Danach siehst du Treffer {hours} Stunden, nachdem wir sie zuerst gefunden haben.",
+    "Vous avez un accès complet jusqu’au {date}. Ensuite, vous verrez les offres {hours} heures après leur découverte.",
+    "Hai l’accesso completo fino al giorno {date}. Dopo vedrai le offerte {hours} ore dopo che le abbiamo trovate per la prima volta.",
+    "Tienes acceso completo hasta el {date}. Después verás las coincidencias {hours} horas después de que las encontremos por primera vez."
+  ],
   "Start your free week ↗": [
     "Kostenlose Woche starten ↗",
     "Commencer votre semaine gratuite ↗",
@@ -2067,7 +2097,7 @@ export const messages = {
   "Priority already requested for {company}": ["Priorität für {company} bereits angefragt", "Priorité déjà demandée pour {company}", "Priorità già richiesta per {company}", "Prioridad ya solicitada para {company}"],
   "Follow companies and keep them in your edition.": ["Folge Unternehmen und behalte sie in deiner Ausgabe.", "Suivez des entreprises et retrouvez-les dans votre édition.", "Segui le aziende e tienile nella tua edizione.", "Sigue empresas y consérvalas en tu edición."],
   "Sign in to request priority for this company.": ["Melde dich an, um Priorität für dieses Unternehmen anzufragen.", "Connectez-vous pour demander la priorité pour cette entreprise.", "Accedi per chiedere la priorità per questa azienda.", "Inicia sesión para solicitar prioridad para esta empresa."],
-  "Plus priority": ["Plus-Priorität", "Priorité Plus", "Priorità Plus", "Prioridad Plus"],
+  "Priority request": ["Anfrage mit Priorität", "Demande prioritaire", "Richiesta prioritaria", "Solicitud prioritaria"],
   "Standard request": ["Standardanfrage", "Demande standard", "Richiesta standard", "Solicitud estándar"],
   "Requested {date}": ["Angefragt am {date}", "Demandée le {date}", "Richiesta: {date}", "Solicitada el {date}"],
   "Your access does not include priority for companies.": ["Dein Zugang umfasst keine Priorität für Unternehmen.", "Votre accès ne comprend pas la priorité pour les entreprises.", "Il tuo accesso non include la priorità per le aziende.", "Tu acceso no incluye la prioridad para empresas."],

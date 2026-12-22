@@ -4,13 +4,15 @@ import { ApiError, type ApiClient } from '../../api/client.ts';
 import { decodeLiveSnapshot, decodeLiveUnavailable, validEventId, type LiveSnapshot, type LiveUnavailable } from '../../api/liveResults.ts';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
 import type { SearchScope } from '../../api/types.ts';
-export function useLiveResults({ client, key, searchId, revision, scope, locale, active, enabled, receive, defer, flush, unavailable }:
+export function useLiveResults({ client, key, searchId, revision, scope, locale, active, enabled, receive, defer, flush, unavailable, reconnected }:
   { client: ApiClient; key: string; searchId: string; revision: number; scope: SearchScope; locale: InterfaceLocale; active: boolean; enabled: boolean;
-    receive: (event: LiveSnapshot, deferred: boolean) => void; defer: () => void; flush: () => void; unavailable: (reason: LiveUnavailable) => void }) {
+    receive: (event: LiveSnapshot, deferred: boolean) => void; defer: () => void; flush: () => void; unavailable: (reason: LiveUnavailable) => void;
+    /** Results arrive again after a connection was lost without notice, as when the server restarts. */
+    reconnected: () => void }) {
   const currentScope = useRef('');
   const scopeKey = `${key}:${active}:${enabled}`; currentScope.current = scopeKey;
-  const callbacks = useRef({ receive, defer, flush, unavailable }); callbacks.current = { receive, defer, flush, unavailable };
-  const resume = useRef({ key: '', id: null as string | null, recent: new Set<string>(), failures: 0, blocked: false, retry: 0 });
+  const callbacks = useRef({ receive, defer, flush, unavailable, reconnected }); callbacks.current = { receive, defer, flush, unavailable, reconnected };
+  const resume = useRef({ key: '', id: null as string | null, recent: new Set<string>(), failures: 0, blocked: false, dropped: false, retry: 0 });
   const [retry, setRetry] = useState(0), [status, setStatus] = useState<'connecting' | 'live' | 'paused' | 'full'>('connecting');
   // What the page says beside the status line, which may change every second: `steady` from the first snapshot through
   // reconnects that succeed, `lost` when they keep failing or the server refuses, `back` when results arrive after that.
@@ -21,7 +23,7 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
   const setPaused = () => setStatus(value => value === 'full' ? value : 'paused');
   useEffect(() => {
     if (resume.current.key !== key) {
-      resume.current = { key, id: null, recent: new Set(), failures: 0, blocked: false, retry };
+      resume.current = { key, id: null, recent: new Set(), failures: 0, blocked: false, dropped: false, retry };
       setStatus(value => value === 'full' ? value : 'connecting'); setSupply('none');
     }
     const state = resume.current;
@@ -48,7 +50,7 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
     const connect = () => {
       if (!allowed() || connection || timer) return;
       const request = new AbortController(); connection = request; setConnecting();
-      let full = false;
+      let full = false, announced = false;
       void client.streamResults(scope, searchId, revision, locale, resume.current.id, request.signal, frame => {
         if (request.signal.aborted || connection !== request || !allowed()) return;
         if (frame.event === 'snapshot') {
@@ -58,8 +60,10 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
           resume.current.id = frame.id; resume.current.recent.add(frame.id);
           while (resume.current.recent.size > 64) resume.current.recent.delete(resume.current.recent.values().next().value!);
           state.failures = 0; setStatus('live'); setSupply(value => value === 'lost' || value === 'back' ? 'back' : 'steady'); apply(event);
+          if (state.dropped) { state.dropped = false; callbacks.current.reconnected(); }
         } else if (frame.event === 'unavailable') {
           const reason = decodeLiveUnavailable(JSON.parse(frame.data));
+          announced = true;
           if (reason !== 'reconnect') { state.blocked = true; setStatus('paused'); }
           callbacks.current.unavailable(reason); request.abort();
         } else throw new Error('Unknown live event');
@@ -77,6 +81,7 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
         if (connection !== request) return;
         connection = null;
         if (full) setSupply('none'); else if (state.blocked || state.failures >= 2) setSupply('lost');
+        if (!announced) state.dropped = true;
         if (!allowed()) return;
         // Places become free again, so a full service is asked once a minute from then on.
         if (++state.failures > 8 && !full) { state.blocked = true; setPaused(); return; }

@@ -107,7 +107,7 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
   const mine = state?.owner === owner ? state : null;
   return {
     available,
-    mode: !owner ? 'sign-in' : !session?.access.fullAccess ? 'plans' : available ? 'request' : null,
+    mode: !owner ? 'sign-in' : !session?.access.fullAccess ? (session?.plusOnSale ? 'plans' : null) : available ? 'request' : null,
     items: mine?.items ?? new Map(), loaded: mine?.listed === true, generation: mine?.generation ?? 0, refreshing,
     pending, error, prioritize,
   };
