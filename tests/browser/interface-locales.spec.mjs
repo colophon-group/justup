@@ -89,6 +89,26 @@ test('visitor locale cookie persists only a manual override and browser/default 
   expect(calls.every(call => call.headers['x-justup-locale'] === undefined || call.headers['x-justup-locale'] === 'fr')).toBe(true);
   expect(calls.some(call => call.headers['x-justup-locale'] === 'fr')).toBe(true);
 });
+test('on a language address the menu shows that language, and Browser preference leaves it', async ({page}) => {
+  await mockApi(page, {'GET /session':session({user:null})});
+  await page.goto('/de/');
+  await page.locator('#account-open').click();
+  const menu = page.locator('#interface-language');
+  await expect(menu).toHaveValue('de');
+  await menu.selectOption('');
+  await expect(page.locator('html')).toHaveAttribute('lang','en');
+  await expect(page).toHaveURL(url => url.pathname === '/');
+  await expect(menu).toHaveValue('');
+});
+test('a language address names its language in the menu even when account preferences cannot be read', async ({page}) => {
+  await mockApi(page, {'GET /session':preferenceSession(),
+    'GET /preferences':{status:503,body:{error:{code:'unavailable',message:'The service is unavailable. Please try again.'}}}});
+  await page.goto('/de/');
+  await page.locator('#account-open').click();
+  await expect(page.locator('#settings-dialog')).toContainText('Der Dienst ist nicht verfügbar.');
+  await expect(page.locator('#interface-language')).toBeDisabled();
+  await expect(page.locator('#interface-language')).toHaveValue('de');
+});
 test('saved account override outranks visitor choice and null follows ordered browser settings', async ({page}) => {
   await page.context().addCookies([{name:'justup_interface_locale',value:'es',url:'http://127.0.0.1:4203'}]);
   await page.addInitScript(() => Object.defineProperty(navigator,'languages',{value:['nl','fr-CA','de-CH']}));
@@ -111,6 +131,35 @@ test('saved account override outranks visitor choice and null follows ordered br
   expect(calls.filter(call => /^(POST|PATCH) \/search/.test(call.key))).toEqual([]);
 });
 
+for (const saves of [true, false]) test(`a new account ${saves ? 'keeps and saves once' : 'keeps, when it cannot be saved yet,'} the language its visitor chose`, async ({page}) => {
+  let signedIn = false, saved = preferences();
+  const calls = await mockApi(page, {
+    'GET /session':() => signedIn ? preferenceSession() : session({user:null}),
+    'GET /preferences':() => saved,
+    'PATCH /preferences':call => {
+      expect(call.body).toEqual({expectedRevision:0,interfaceLocale:'de'});
+      if (!saves) return {status:503,body:{error:{code:'dependency_unavailable',message:'This feature is temporarily unavailable.'}}};
+      saved = preferences('de',1); return saved;
+    },
+  });
+  const writes = () => calls.filter(call => call.key==='PATCH /preferences').length;
+  await page.goto('/');
+  await page.locator('#account-open').click(); await page.locator('#interface-language').selectOption('de');
+  await expect(page.locator('html')).toHaveAttribute('lang','de');
+  // Return to an address without a language: only the choice itself can keep German.
+  signedIn = true; await page.goto('/');
+  await expect.poll(writes).toBeGreaterThan(0);
+  await expect(page.locator('#account-open .account-initials')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('lang','de');
+  await page.locator('#account-open').click();
+  await expect(page.locator('#interface-language')).toBeEnabled();
+  await expect(page.locator('#interface-language')).toHaveValue('de');
+  if (!saves) return;
+  await page.reload();
+  await expect(page.locator('#account-open .account-initials')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('lang','de');
+  expect(writes()).toBe(1);
+});
 test('failed preference writes keep the accepted language and user text', async ({page}) => {
   const calls = await mockApi(page, {'GET /session':preferenceSession(), 'GET /preferences':preferences('de'),
     'PATCH /preferences':{status:503,body:{error:{code:'dependency_unavailable',message:'This feature is temporarily unavailable.'}}}});

@@ -211,16 +211,16 @@ for (const lost of [false, true]) test(`real clear/rebootstrap preserves typing 
   await login(page); await expect(page.locator('#query')).toHaveValue(newer);
 });
 
-test('real account browser-default locale ignores a prior guest cookie and sends French model context', async ({ browser }) => {
+test('a real new account takes over the language its visitor chose and sends it as model context', async ({ browser }) => {
   const context = await browser.newContext({ locale: 'fr-CA', ignoreHTTPSErrors: true, viewport: { width: 1280, height: 1100 } }); const page = await context.newPage();
   await context.addCookies([{ name: 'justup_interface_locale', value: 'es', url: runtime.origin }]);
   await page.goto(runtime.origin); await expect(page.locator('html')).toHaveAttribute('lang', 'es');
   await page.locator('#query').fill('  Engineer  '); await login(page);
-  await expect(page.locator('html')).toHaveAttribute('lang', 'fr'); await expect(page.locator('#query')).toHaveValue('  Engineer  ');
-  await expect.poll(() => runtime.calls.filter(call => call.session?.user).at(-1)?.session.policies.locale).toBe('fr');
+  await expect.poll(async () => (await (await page.request.get(runtime.origin + '/api/v1/preferences')).json()).interfaceLocale).toBe('es');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'es'); await expect(page.locator('#query')).toHaveValue('  Engineer  ');
   expect(runtime.modelCalls()).toBe(0);
   await page.locator('#job-search button[type=submit]').click(); await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toBeVisible();
-  expect(runtime.modelInputs[0].presentationLocale).toBe('fr'); await expect(page.locator('#query')).toHaveValue('  Engineer  ');
+  expect(runtime.modelInputs[0].presentationLocale).toBe('es'); await expect(page.locator('#query')).toHaveValue('  Engineer  ');
   await context.close();
 });
 

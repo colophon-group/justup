@@ -249,9 +249,9 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       if (!found) throw problem('not_found', 404, 'Not found.');
       const candidate = found.candidate_json ? JSON.parse(found.candidate_json) : null;
       if (!candidate || candidate.id !== body.candidateId || found.preview_revision !== body.previewRevision
-          || !['candidate', 'accepted'].includes(found.status)) throw problem('preview_conflict', 409, 'This preview changed. Reload it and try again.');
+          || !['candidate', 'accepted'].includes(found.status)) throw problem('preview_conflict', 409, 'This company match changed. Reload it and try again.');
       if (found.status === 'accepted') {
-        if (found.accept_key !== idempotencyKey) throw problem('idempotency_conflict', 409, 'This preview was already accepted.');
+        if (found.accept_key !== idempotencyKey) throw problem('idempotency_conflict', 409, 'This company was already confirmed.');
         // An exact retry of a preview accepted by an older server can establish
         // its catalogue identity once. Existing explicit follow choices win.
         if(!candidate.companyId&&feed.publishCompany){
