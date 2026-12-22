@@ -223,12 +223,12 @@ A discovery with one search has cost about 0.012 USD; the claude process peaks a
 
 ## Evaluate
 
-`server/evals/model-eval.mjs` validates the fixed cases. `intent-cases-v1.json` holds 20 synthetic search requests and two repeat observations; its
-two description cases expect an AI condition, never a filter. `company-cases-v1.json` holds 18 public
+`server/evals/model-eval.mjs` validates the fixed cases. `intent-cases-v1.json` holds 30 synthetic search requests, ten of them in the
+five interface languages, and two repeat observations; description cases expect an AI condition, never a filter. `company-cases-v1.json` holds 18 public
 company-identity requests. Name-only company cases must return the expected official domain or its bare-host or `www`
 variant, with verified evidence.
 
-`server/evals/live-eval-cli.mjs` runs the search, Wire and company evaluations live on the production code path
-and stops below a spend ceiling (default 1 USD). The company evaluation runs Claude Code from
+`server/evals/live-eval-cli.mjs` runs the search, Wire, company and AI filter evaluations live on the production code path
+and stops below a spend ceiling (default 1 USD, for the AI filter 0.30 USD). The company evaluation runs Claude Code from
 `JUSTUP_CLAUDE_CODE_PATH`. The command is local and never runs in CI; CI runs the same evaluators on the fake
 clients. See [evals](../server/evals/README.md#run-a-live-evaluation).

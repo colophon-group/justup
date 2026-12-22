@@ -258,29 +258,25 @@ evidence/version invalidation, cancellation and private deletion. Concurrent
 reservations from separate SQLite connections never pass a limit. API-role tests
 also prove trusted-heartbeat queueing without credentials, an independent
 execution denial with no HTTP, and deletion of owner spend rows by the keyless
-API while app rows survive. Local results do not qualify a deployed provider.
+API while app rows survive.
 
-The manually reviewed synthetic development/held-out cases are in
-`server/evals/matching-cases-v1.json`. They include explicit positive, explicit
-negative, missing-evidence and embedded-instruction examples. Tests feed their
-expected labels through the fake protocol. They verify the harness and policy,
-and do not measure model accuracy.
+## Qualification
 
-No real-provider latency, token cost, acceptance rate or accuracy has
-been measured. Before public sharing, the runner's key and verified pricing must
-enable a bounded benchmark. The protected held-out command
-runs the six held-out cases three times through the ordinary JEV protocol. It
-groups cases by residual condition and makes at most six sequential calls without
-retries. The fixed synthetic excerpts share neutral context to meet the ordinary
-minimum evidence length. The report retains per-case decisions and variation,
-sample sizes, latency, reported token usage, known cost and reservations for
-completed calls. Its calls count against the app-wide JEV limits, with no owner.
-Its interruption field describes an unsuccessful attempt. Passing requires
-completed repeats, at least one accepted positive,
-perfect acceptance precision and no false acceptance on ambiguous cases. An
-interruption or universal abstention cannot qualify the provider.
+The live filter starts only with a recorded pass of its own version. `CLASSIFIER_VERSION` is the model, a hash of
+a full request batch with the byte limit and thresholds, and the version of the description text. A change to the
+rules, criteria, question layout, batch size or thresholds therefore changes it. The text version (`evidence-v1`) is the
+one part raised by hand, with the HTML conversion in `server/ingest.mjs`.
+
+`server/jev-qualification.json` holds the pass: classifier version, date, hash of the held-out cases and the counts of
+each round per posting language. `null` means that no run has passed. With `jev` configured, the runner stops at
+startup when the pass is missing or of another version. A test in `server/evals/matching-eval.test.mjs` fails when a
+recorded pass no longer covers the version, the cases or the pass mark, and is skipped with "NOT QUALIFIED" while none
+is recorded.
+
+`node server/evals/live-eval-cli.mjs matching --record` measures the filter and writes the file after a pass. The
+[evaluation guide](../server/evals/README.md) has the cases, the pass mark and the limits. It is not a measurement of
+real postings: the cases are synthetic.
 
 Also measure actual-slice acceptance, throughput,
 p50/p95 latency, priced usage, ready-buffer starvation and failure recovery.
-Agree numeric responsiveness and spending ceilings from that evidence. A model
-or prompt change requires a version change and rerunning those evaluations.
+Agree numeric responsiveness and spending ceilings from that evidence.

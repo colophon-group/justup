@@ -4,13 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
 import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { qualifyJevHeldout } from './evals/jev-qualification.mjs';
-import { assertQualificationService } from './evals/jev-qualification-cli.mjs';
 
 const at = Date.parse('2026-10-31T16:00:00Z');
 const account = { scope: 'account', id: 'private-owner' };
@@ -210,84 +206,14 @@ test('the fake client answers the real request shape through the same ledger', a
   assert.equal(db.prepare("SELECT settled_nano AS n FROM justup_model_spend WHERE scope='account'").get().n, result.costNanodollars);
 });
 
-test('held-out qualification runs the fixed ternary batches three times over the normal guarded transport', async (t) => {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) } });
-  const cases = JSON.parse(readFileSync(new URL('./evals/matching-cases-v1.json', import.meta.url))).cases;
-  const calls = [];
-  const report = await qualifyJevHeldout({ ledger, apiKey: 'synthetic-test-key', fetch: async (_url, { body }) => {
-    const request = JSON.parse(body);
-    const heldout = cases.filter(row => row.split === 'heldout' && row.condition === request.state.query);
-    assert.equal(heldout.length, 3);
-    assert.equal(Object.keys(request.questions).length, 3);
-    const answers = Object.fromEntries(Object.entries(request.questions).map(([key, question]) => {
-      const entry = heldout.find(row => question.instructions.job.descriptionText.endsWith(row.evidence));
-      assert(entry); return [key, response({ questions: { [key]: question } }, entry.expected).answers[key]];
-    }));
-    calls.push(request.state.query);
-    assert.equal(db.prepare("SELECT sum(calls) AS n FROM justup_model_spend WHERE scope='app'").get().n, calls.length);
-    return Response.json({ ...response(request), answers });
-  } });
-  assert.equal(new Set(calls).size, 2);
-  assert.deepEqual(calls, [...calls.slice(0, 2), ...calls.slice(0, 2), ...calls.slice(0, 2)]);
-  assert.equal(report.status, 'pass');
-  assert.equal(report.completedCalls, 6);
-  assert.equal(report.exactDecisions, 18);
-  assert.equal(report.acceptedPrecision, 1);
-  assert.equal(report.ambiguousFalseAccepts, 0);
-  assert.equal(report.knownCostNanodollars, 6 * 300 * 42);
-  assert(report.confirmedReservedNanodollars > report.knownCostNanodollars);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope<>'app'").get().n, 0, 'no owner is charged');
-  assert(report.repeated.every(row => row.observed.length === 3 && !row.varies));
-  assert(report.p95Ms >= report.p50Ms && report.p50Ms >= 0);
-  assert(!JSON.stringify(report).includes(cases.at(-1).evidence));
-});
-
-test('held-out qualification cannot pass on empty acceptance, false accepts or an interrupted matrix', async (t) => {
-  for (const scenario of ['abstain', 'false-accept', 'provider-error', 'budget', 'cancelled']) {
-    const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-    const limits = scenario === 'budget' ? { monthlyNanodollars: 300_000, dailyNanodollars: 300_000, visitorDailyNanodollars: 1, accountDailyNanodollars: 1 } : readJevLimits({});
-    const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits } });
-    let calls = 0;
-    const report = await qualifyJevHeldout({ ledger, apiKey: 'synthetic-test-key', ...(scenario === 'cancelled' ? { signal: AbortSignal.abort() } : {}),
-      fetch: async (_url, { body }) => {
-        calls++;
-        if (scenario === 'provider-error' && calls === 2) return new Response(null, { status: 503 });
-        return Response.json(response(JSON.parse(body), scenario === 'false-accept' ? 'accepted' : 'insufficient_evidence'));
-      } });
-    assert.equal(report.status, scenario === 'false-accept' ? 'fail' : 'insufficient_evidence', scenario);
-    assert.equal(calls, { abstain: 6, 'false-accept': 6, 'provider-error': 2, budget: 1, cancelled: 0 }[scenario], scenario);
-    assert.equal(report.interruption?.code, { 'provider-error': 'provider_unavailable', budget: 'budget_exhausted', cancelled: 'cancelled' }[scenario], scenario);
-    if (scenario === 'abstain') assert.equal(report.acceptedPrecision, null);
-    if (scenario === 'false-accept') assert.equal(report.ambiguousFalseAccepts, 6);
-    if (scenario === 'provider-error') {
-      assert.equal(report.completedCalls, 1);
-      assert.deepEqual(report.interruption, { code: 'provider_unavailable', attempts: 1, ambiguousAttempts: 1 });
-    }
-  }
-});
-
-test('a direct qualification command cannot replace the fixed service boundary with an environment flag', () => {
-  assert.throws(assertQualificationService, /required/u);
-  const entrypoint = fileURLToPath(new URL('./evals/jev-qualification-cli.mjs', import.meta.url));
-  const run = spawnSync(process.execPath, [entrypoint], { encoding: 'utf8',
-    env: { JUSTUP_RUN_JEV_QUALIFICATION: 'true', JUSTUP_RUNNER_CONFIG: '/private-canary' } });
-  assert.equal(run.status, 1);
-  assert.equal(run.stdout, '');
-  assert.match(run.stderr, /JEV qualification stopped before a complete report/u);
-  assert.doesNotMatch(run.stderr, /private-canary/u);
-});
-
-test('reviewed synthetic train/heldout labels exercise all three protocol outcomes', () => {
-  const cases = JSON.parse(readFileSync(new URL('./evals/matching-cases-v1.json', import.meta.url), 'utf8'));
-  assert.equal(cases.providerMeasured, false);
-  for (const split of ['development', 'heldout']) {
-    const entries = cases.cases.filter((c) => c.split === split);
-    assert.deepEqual([...new Set(entries.map((c) => c.expected))].sort(), ['accepted', 'insufficient_evidence', 'rejected']);
-    for (const c of entries) {
-      const plan = planJevBatch(c.condition, [job(c.id, c.evidence.repeat(6))]);
-      assert.equal(parseJevResponse(response(plan.request, c.expected), plan.selected).decisions[0].decision, c.expected);
-      assert(c.rationale.length > 20);
-    }
-  }
+test('the classifier version is the hash of the prompt, the batch layout and the thresholds', () => {
+  assert.match(CLASSIFIER_VERSION, /^jev-1\.14\.0\/justup-residual-[a-f0-9]{16}\/evidence-v1$/u);
+  const source = readFileSync(new URL('./jev.mjs', import.meta.url), 'utf8').replace(/from '\.\//gu, `from '${new URL('./', import.meta.url).href}`);
+  const versionOf = async (from, to) => { assert.ok(source.includes(from), from);
+    return (await import(`data:text/javascript;base64,${Buffer.from(source.replace(from, to)).toString('base64')}`)).CLASSIFIER_VERSION; };
+  return Promise.all([['Do not infer missing facts.', 'Infer missing facts.'], ['do not guess.', 'guess.'], ['Apply `rules` to this job.', 'Apply `rules`.'],
+    ['title: job.title, companyName: job.companyName', 'companyName: job.companyName, title: job.title'], ['minimumProbability: 0.9', 'minimumProbability: 0.8'],
+    ['minimumConfidence: 0.85', 'minimumConfidence: 0.8'], ['maxCandidates = 24', 'maxCandidates = 23'], ['MAX_REQUEST_BYTES = 28_000', 'MAX_REQUEST_BYTES = 27_000'],
+    ["JEV_MODEL = 'jev-1.14.0'", "JEV_MODEL = 'jev-1.15.0'"]].map(async ([from, to]) => assert.notEqual(await versionOf(from, to), CLASSIFIER_VERSION, from)))
+    .then(async () => assert.equal(await versionOf('timeoutMs = 15_000', 'timeoutMs = 14_000'), CLASSIFIER_VERSION));
 });

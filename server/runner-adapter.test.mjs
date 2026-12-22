@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { bindRunnerConfig,runnerIdentity,createRunnerStatusPublisher,createJevProvider,createModelProvider,createHarnessProvider } from './runner-adapter.mjs';
 import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { JEV_PROVIDER,readJevLimits } from './jev.mjs';
+import { CLASSIFIER_VERSION,JEV_PROVIDER,readJevLimits } from './jev.mjs';
 
 const env={JUSTUP_SOURCE_COMMIT:'a'.repeat(40),JUSTUP_BUILD_ID:'b'.repeat(64)};
 const config=()=>({dbPath:'/preview/state/application.sqlite'});
@@ -42,8 +42,12 @@ test('the runner configuration turns the AI filter off or on with the live clien
     assert.equal(createJevProvider({config:undefined,ledger,env:watched}),null);
     assert.throws(()=>createJevProvider({config:{client:'fake'},ledger,env:watched}),/configuration is unavailable/);
     assert.deepEqual(read,[],'no key is read before the client is known');
-    assert.equal(createJevProvider({config:{client:'live'},ledger,env:watched}).available(),true);assert.deepEqual(read,['TYPESAFE_API_KEY']);
-    assert.throws(()=>createJevProvider({config:{client:'live'},ledger,env:{}}),/TYPESAFE_API_KEY/);
+    const qualification={pass:{classifierVersion:CLASSIFIER_VERSION}};
+    for(const [record,problem] of [[{pass:null},/no recorded evaluation pass/],[{pass:{classifierVersion:'jev-1.14.0/older'}},/for another version/]])
+      assert.throws(()=>createJevProvider({config:{client:'live'},ledger,env:watched,qualification:record}),problem);
+    assert.deepEqual(read,[],'no key is read for a filter without a pass');
+    assert.equal(createJevProvider({config:{client:'live'},ledger,env:watched,qualification}).available(),true);assert.deepEqual(read,['TYPESAFE_API_KEY']);
+    assert.throws(()=>createJevProvider({config:{client:'live'},ledger,env:{},qualification}),/TYPESAFE_API_KEY/);
   }finally{db.close();}
 });
 

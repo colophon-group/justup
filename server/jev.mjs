@@ -1,13 +1,12 @@
 // TypeSafe System One transport for the AI filter, and the only module that
 // names the provider: endpoint, model, price, key variable and spend limits.
 // Every attempt reserves its upper bound in the shared spend ledger first.
+import { createHash } from 'node:crypto';
 import { integerEnv } from './config.mjs';
 
 export const JEV_PROVIDER = 'typesafe';
 export const JEV_WORKLOAD = 'ai_filter';
 export const JEV_MODEL = 'jev-1.14.0';
-export const PROMPT_VERSION = 'justup-residual-v2';
-export const CLASSIFIER_VERSION = `${JEV_MODEL}/${PROMPT_VERSION}/evidence-v1/threshold-0.9`;
 export const JEV_ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
 // Published price of jev-1.14.0: input tokens only, output is free.
 export const JEV_INPUT_NANODOLLARS_PER_TOKEN = 42;
@@ -22,6 +21,8 @@ export const JEV_MAX_BILL_NANODOLLARS = JEV_CONTEXT_TOKENS * JEV_INPUT_NANODOLLA
 export const JEV_MAX_MONTHLY_LIMIT_NANODOLLARS = TOP_UP_NANODOLLARS - JEV_MAX_BILL_NANODOLLARS;
 const DEFAULT_LIMITS = { monthlyNanodollars: 4_500_000_000, dailyNanodollars: 500_000_000,
   visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000 };
+// An accept or reject below either value becomes insufficient evidence.
+const DECISION = { minimumConfidence: 0.85, minimumProbability: 0.9 };
 const CHOICES = ['accepted', 'rejected', 'insufficient_evidence'];
 const RETRYABLE = new Set([429, 500, 502, 503, 504, 529]);
 const SPEND_CODES = new Set(['budget_exhausted', 'budget_halted', 'budget_unavailable']);
@@ -123,6 +124,16 @@ export function planJevBatch(condition, jobs, { maxCandidates = 24, maxRequestBy
   return { request, selected, skipped, requestBytes: bytes(request), reservation: { inputTokens: bytes(request) * 2 + 1024 } };
 }
 
+// Identifies the prompt and the settings that decide a verdict. It is the hash of
+// a full batch as sent (model, rules, criteria, question layout, postings per
+// request) with the byte limit and thresholds, so none can change without it.
+const PROBE = Array.from({ length: 25 }, (_, i) => ({ id: `${i}`, title: 'title', companyName: 'company', bodyText: 'text '.repeat(40),
+  evidenceHash: 'hash', evidence: { aiEligible: true, truncated: false } }));
+export const PROMPT_VERSION = `justup-residual-${createHash('sha256')
+  .update(JSON.stringify([planJevBatch('condition', PROBE).request, MAX_REQUEST_BYTES, DECISION])).digest('hex').slice(0, 16)}`;
+// evidence-v1 names how a stored description becomes text (server/ingest.mjs); raise it with that conversion.
+export const CLASSIFIER_VERSION = `${JEV_MODEL}/${PROMPT_VERSION}/evidence-v1`;
+
 // Usage alone, so an overrun is recorded even when the rest of a reply is invalid.
 const reportedInputTokens = (value) => integer(value?.usage?.input_tokens) ? value.usage.input_tokens : null;
 
@@ -138,10 +149,8 @@ export function parseJevResponse(value, selected) {
         || !exact(answer.probabilities, CHOICES) || !Object.values(answer.probabilities).every(probability)
         || Math.abs(Object.values(answer.probabilities).reduce((a, b) => a + b, 0) - 1) > 0.00001
         || answer.probabilities[answer.choice] + 0.00001 < Math.max(...Object.values(answer.probabilities))) throw new JevError('invalid_response');
-    // A provisional conservative threshold is versioned and must be evaluated
-    // on real provider output before this capability is approved for sharing.
-    const decision = answer.choice === 'insufficient_evidence' || answer.confidence < 0.85
-      || answer.probabilities[answer.choice] < 0.9 ? 'insufficient_evidence' : answer.choice;
+    const decision = answer.choice === 'insufficient_evidence' || answer.confidence < DECISION.minimumConfidence
+      || answer.probabilities[answer.choice] < DECISION.minimumProbability ? 'insufficient_evidence' : answer.choice;
     return { id, decision };
   });
   return { decisions, usage: { inputTokens: value.usage.input_tokens, outputTokens: value.usage.output_tokens } };
