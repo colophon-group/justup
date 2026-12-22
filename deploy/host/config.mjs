@@ -116,7 +116,7 @@ async function refusedFile(values, unit, release) {
   const files = render(values);
   const starts = {
     'api.env': async () => {
-      const config = { ...apiConfig(values, files, unit, release), dbPath: ':memory:', sharedState: false, runnerStatusPath: '/nonexistent/runner-status.json' };
+      const config = { ...apiConfig(values, files, unit, release), dbPath: ':memory:', acceptPastOpening: true, sharedState: false, runnerStatusPath: '/nonexistent/runner-status.json' };
       await (await createConfiguredApplication({ config })).close();
     },
     'runner.env': () => {

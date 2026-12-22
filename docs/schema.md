@@ -5,8 +5,8 @@ read_when: Changing durable SQL names, the schema epoch or restoring a database.
 
 # Database schema
 
-The application SQLite schema epoch is **13**. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
-auth-owned restore receipt report this same epoch. `server/schema.mjs` owns the epoch; each feature module
+The application SQLite schema epoch is `SCHEMA_VERSION` in `server/schema.mjs`. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
+auth-owned restore receipt report this same epoch. Each feature module
 creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 
 A new empty database is created at this epoch. Startup rejects a populated database with any other epoch, or one
@@ -41,7 +41,9 @@ No response contains these fields.
 ## Prepare a restored database
 
 Restore a backup to a new separate file, then prepare it with
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite`. The command checks the epoch, repeats
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite --plus-opened-at 2027-01-15T08:00:00Z`, with the date on which
+Plus [opened](account-billing.md#open-and-close-the-sale), or `never`. There is no default: a backup can be older than the opening or its last
+change. The output shows both as `plusOpening:{backup,stated}`, and the API reports `plus_opening_differs` when `JUSTUP_PLUS_OPENED_AT` names another date. The command checks the epoch, repeats
 the deletions made since the backup and revokes every restored session. It refuses the live database path and never activates or overwrites the live
 database.
 

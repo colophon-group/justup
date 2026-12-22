@@ -37,8 +37,9 @@ export const SETTINGS = [
   { name: 'JUSTUP_CSRF_SECRET', in: ['api.env'], secret: true, pattern: LONG_SECRET, example: 'example-csrf-'.repeat(3), about: 'At least 32 random characters that protect form requests.' },
   { name: 'JUSTUP_CURSOR_SECRET', in: ['api.env'], secret: true, pattern: LONG_SECRET, example: 'example-cursor-'.repeat(3), about: 'At least 32 random characters that sign list positions.' },
   // Sign-in and its mail
-  { name: 'JUSTUP_SESSION_TTL_MS', in: ['api.env'], type: 'integer', fallback: '604800000', about: 'How long a session lasts, in milliseconds.' },
   { name: 'JUSTUP_SIGN_IN_CODE_KEY', in: ['api.env', 'runner.json:signInMail.codeKey'], secret: true, pattern: LONG_SECRET, example: 'example-code-key-'.repeat(3), about: 'At least 32 random characters that protect the stored sign-in codes.' },
+  { name: 'JUSTUP_FREE_WEEK_KEY', in: ['api.env'], secret: true, pattern: LONG_SECRET, example: 'example-free-week-'.repeat(2), about: 'At least 32 random characters that protect the record of used free weeks. Never change it without keeping the old one as the previous key.' },
+  { name: 'JUSTUP_FREE_WEEK_PREVIOUS_KEY', in: ['api.env'], secret: true, pattern: LONG_SECRET, fallback: 'none', about: 'The key before a change, until no record needs it.' },
   { name: 'JUSTUP_SIGN_IN_RESEND_API_KEY', in: ['runner.json:signInMail.apiKey'], secret: true, pattern: /^[\x21-\x7e]{8,512}$/u, example: 'example-mail-key', about: 'The Resend sending key.' },
   { name: 'JUSTUP_MAIL_MAX_DAILY', in: ['runner.json:signInMail.maxDaily'], type: 'integer', group: 'mail limits', example: '100', about: 'The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number.' },
   { name: 'JUSTUP_MAIL_MAX_MONTHLY', in: ['runner.json:signInMail.maxMonthly'], type: 'integer', group: 'mail limits', example: '3000', about: 'The mails a month that the Resend plan allows.' },
@@ -60,6 +61,8 @@ export const SETTINGS = [
   { name: 'JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID', in: ['api.env', 'runner.json:stripeBilling.portalConfigurationId'], when: STRIPE, pattern: /^bpc_[A-Za-z0-9]{1,128}$/u, example: 'bpc_example', about: 'The customer portal configuration (`bpc_…`).' },
   { name: 'JUSTUP_STRIPE_TEST_WEBHOOK_SECRET', in: ['api.env'], secret: true, when: STRIPE, pattern: /^whsec_[A-Za-z0-9_]{16,256}$/u, example: `whsec_${'example'.repeat(4)}`, about: 'The signing secret of the webhook endpoint (`whsec_…`).' },
   { name: 'JUSTUP_STRIPE_TEST_API_KEY', in: ['runner.json:stripeBilling.apiKey'], secret: true, when: STRIPE, pattern: /^rk_test_[A-Za-z0-9_]{1,256}$/u, example: 'rk_test_example', about: 'The restricted Stripe key (`rk_test_…`).' },
+  { name: 'JUSTUP_PLUS_ON_SALE', in: ['api.env'], type: 'boolean', group: 'plus', needs: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', fallback: 'false', about: 'Whether Plus can be bought. Needs billing and `JUSTUP_PLUS_OPENED_AT`. Subscribers keep everything when it is `false` ([states](../../docs/account-billing.md#open-and-close-the-sale)).' },
+  { name: 'JUSTUP_PLUS_OPENED_AT', in: ['api.env'], group: 'plus', pattern: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u, fallback: 'none', about: 'When Plus first went or goes on sale, as `2027-01-15T08:00:00Z`. It can be moved or removed until it has passed with Plus on sale; then the date stored in the database decides.' },
   // What the runner does
   { name: 'JUSTUP_CLAUDE_ENABLED', in: ['runner.json:anthropic'], type: 'boolean', on: { client: 'live' }, example: 'true', about: 'Whether Claude reads searches. Without it search is closed.' },
   { name: 'JUSTUP_COMPANY_RESEARCH_ENABLED', in: ['runner.json:harness'], type: 'boolean', on: { client: 'claude-code', executable: '/srv/justup_preview/claude/claude' }, example: 'true', about: 'Whether Claude Code looks up requested companies.' },

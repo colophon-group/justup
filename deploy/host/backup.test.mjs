@@ -118,7 +118,7 @@ test('a set can be restored with a later journal, and is refused with one older 
   await opens(set);
   copyFileSync(join(set, DATABASE), restored);
   site.now += HOUR; site.remove('account-later');
-  assert.equal((await prepareRestoredDatabase({ dbPath: restored, journalPath: site.journalPath, now: () => site.now })).journalLastEntryAt, new Date(site.now).toISOString());
+  assert.equal((await prepareRestoredDatabase({ dbPath: restored, journalPath: site.journalPath, plusOpenedAt: null, now: () => site.now })).journalLastEntryAt, new Date(site.now).toISOString());
   copyFileSync(older, join(set, JOURNAL));
   assert.throws(() => checkSet(set), /lacks deletions that the database knows/u);
   rmSync(join(set, JOURNAL));
@@ -332,7 +332,7 @@ test('the drill of the guide starts the API on an opened backup', async t => {
     JUSTUP_PORT: String(port), JUSTUP_TRUSTED_INGRESS_SECRET: 'A'.repeat(43) }, main = fileURLToPath(new URL('../../server/main.mjs', import.meta.url));
   copyFileSync(join(journal, JOURNAL), join(drill, JOURNAL)); chmodSync(join(drill, JOURNAL), 0o600);
   copyFileSync(join(set, DATABASE), join(drill, 'restored.sqlite'));
-  const prepared = spawnSync(process.execPath, [main, '--prepare-restored-db', join(drill, 'restored.sqlite')], { env, encoding: 'utf8' });
+  const prepared = spawnSync(process.execPath, [main, '--prepare-restored-db', join(drill, 'restored.sqlite'), '--plus-opened-at', 'never'], { env, encoding: 'utf8' });
   assert.equal(prepared.status, 0, prepared.stderr);
   renameSync(join(drill, 'restored.sqlite'), join(drill, DATABASE));
   const skipped = spawnSync(process.execPath, [fileURLToPath(new URL('../../server/restored-billing.mjs', import.meta.url)), '--skip'], { env, encoding: 'utf8' });
@@ -447,7 +447,7 @@ function guide(site) {
     return found[0];
   };
   const here = script => [['/srv/justup_preview/current/app', checkout], ['/srv/justup_preview/current/runtime/bin/node', process.execPath], ['../runtime/bin/node', process.execPath],
-    ['/srv/justup_preview', site.volume], ['/var/tmp', work], ['<backupPublicKey>', HOST], // Only GNU's mv has -T.
+    ['/srv/justup_preview', site.volume], ['/var/tmp', work], ['<backupPublicKey>', HOST], ['<plusOpenedAt>', 'never'], // Only GNU's mv has -T.
     ...process.platform === 'linux' ? [] : [['mv -T ', `${process.execPath} -e "fs.renameSync(...process.argv.slice(1))" `]]]
     .reduce((all, [from, to]) => all.replaceAll(from, to), script);
   const functions = block('Run a program of a release', 'run_as()'), stand = `
@@ -526,7 +526,8 @@ test('the guide restores a set with the live journal, and the old state director
   renameSync(join(site.volume, 'restore', replaced), join(site.volume, 'restore/replaced-20260101T000000Z'));
   assert.notEqual(run(bring).status, 0); assert.ok(!existsSync(join(site.volume, 'restore/set', name)));
   rmSync(join(site.volume, 'restore/set'), { recursive: true });
-  works(bring); works(check); works(prepare);
+  works(bring); works(check);
+  assert.match(works(prepare.replace('<plusOpenedAt>', '2026-01-02T08:00:00Z')), /"plusOpening":\{"backup":null,"stated":"2026-01-02T08:00:00Z"\}/u);
   assert.deepEqual([accounts(), aside(site, 'replaced-').length], [['stays'], 2]);
 });
 

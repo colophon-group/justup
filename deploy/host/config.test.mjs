@@ -125,6 +125,14 @@ test('a complete set opens the site in every language, in private files that pas
   assert.deepEqual(await checkConfig(release, directory, options), report);
 });
 
+test('the switch and the opening date of Plus go to the API, which stores the date for the runner', async () => {
+  const opened = { JUSTUP_PLUS_OPENED_AT: '2026-01-15T08:00:00Z' };
+  for (const env of [{ ...FULL, ...opened, JUSTUP_PLUS_ON_SALE: 'true' }, { ...FULL, ...opened }, { ...OFF, ...opened }]) {
+    const { directory } = await write(env), api = await readFile(join(directory, 'api.env'), 'utf8'), runner = await readFile(join(directory, 'runner.json'), 'utf8');
+    assert.match(api, /^JUSTUP_PLUS_OPENED_AT=2026-01-15T08:00:00Z$/mu); assert.equal(api.includes('JUSTUP_PLUS_ON_SALE=true'), env.JUSTUP_PLUS_ON_SALE === 'true'); assert.doesNotMatch(runner, /plus/iu);
+  }
+});
+
 test('what is switched off is not written, and its values are not needed', async () => {
   const { directory, report } = await write(OFF);
   // Sign-in has no switch, so its mail stays.
@@ -163,6 +171,14 @@ test('a contradictory, unknown or malformed setting is refused by name', async (
     [{ JUSTUP_POLICY_LOCALES: FULL.JUSTUP_POLICY_LOCALES.replace('"it"', '"xx"') }, /^JUSTUP_POLICY_LOCALES is refused/u],
     // Fine alone, but the fallback goes to a language without an approval.
     [{ JUSTUP_POLICY_LOCALES: FULL.JUSTUP_POLICY_LOCALES.replace('"reviewed":true', '"reviewed":false'), JUSTUP_POLICY_FALLBACKS: '{"it":"en"}' }, /do not fit together: JUSTUP_POLICY_LOCALES, JUSTUP_POLICY_FALLBACKS$/u],
+    // Plus is sold only with billing on, and from an opening date on.
+    [{ JUSTUP_PLUS_ON_SALE: 'true', JUSTUP_STRIPE_TEST_BILLING_ENABLED: 'false', JUSTUP_PLUS_OPENED_AT: '2026-01-15T08:00:00Z' }, /^JUSTUP_PLUS_ON_SALE is on, but needs JUSTUP_STRIPE_TEST_BILLING_ENABLED$/u],
+    [{ JUSTUP_PLUS_ON_SALE: 'true' }, /^JUSTUP_PLUS_ON_SALE is refused by the server/u],
+    [{ JUSTUP_PLUS_ON_SALE: 'true', JUSTUP_PLUS_OPENED_AT: '2999-01-15T08:00:00Z' }, /^JUSTUP_PLUS_ON_SALE, JUSTUP_PLUS_OPENED_AT are refused by the server/u],
+    [{ JUSTUP_PLUS_OPENED_AT: '2026-02-30T08:00:00Z' }, /^JUSTUP_PLUS_OPENED_AT is refused by the server/u],
+    // The record of used free weeks keeps its own key, and a changed key differs from the one before.
+    [{ JUSTUP_FREE_WEEK_KEY: 'k'.repeat(40), JUSTUP_FREE_WEEK_PREVIOUS_KEY: 'k'.repeat(40) }, /do not fit together: JUSTUP_FREE_WEEK_KEY, JUSTUP_FREE_WEEK_PREVIOUS_KEY$/u],
+    [{ JUSTUP_SIGN_IN_CODE_KEY: 'k'.repeat(40), JUSTUP_FREE_WEEK_KEY: 'k'.repeat(40) }, /do not fit together: JUSTUP_SIGN_IN_CODE_KEY, JUSTUP_FREE_WEEK_KEY$/u],
   ];
   for (const [change, message] of cases) {
     const problems = await problemsOf(writeConfig(release, await place(), { env: { ...FULL, ...change }, ...options }));
@@ -174,7 +190,7 @@ test('a value the services refuse is refused by the name of its setting', async 
   const day = 86_400_000, offers = change => JSON.stringify({ ...JSON.parse(FULL.JUSTUP_STRIPE_TEST_OFFERS), ...change });
   const wrong = {
     // The bounds of createFeed and createAuth.
-    JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_CURRENT_TTL_MS: String(day + 1), JUSTUP_SESSION_TTL_MS: '9007199254740991',
+    JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_CURRENT_TTL_MS: String(day + 1),
     JUSTUP_STRIPE_TEST_OFFERS: offers({ weekly: { priceId: 'price_week', currency: 'USD', amount: 300 } }),
     JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS: '46000000000', JUSTUP_ANTHROPIC_SEARCH_MODEL: 'another-model', JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: '5000000000',
     JUSTUP_INGEST_KEY_URL: 'http://source.example.test', JUSTUP_INGEST_DEADLINE_MS: '300000', JUSTUP_DESCRIPTION_ORIGIN: 'http://assets.example.test', JUSTUP_ALERT_MAX_DAILY: '1',
@@ -186,7 +202,7 @@ test('a value the services refuse is refused by the name of its setting', async 
   }
   // The largest values the services take.
   await write({ ...FULL, JUSTUP_SWEEP_TTL_MS: String(day), JUSTUP_CURRENT_TTL_MS: String(day) });
-  assert.equal((await problemsOf(writeConfig(release, await place(), { env: { ...FULL, JUSTUP_SESSION_TTL_MS: '9007199254740991', JUSTUP_SWEEP_TTL_MS: String(day + 1) }, ...options }))).length, 2);
+  assert.equal((await problemsOf(writeConfig(release, await place(), { env: { ...FULL, JUSTUP_CURRENT_TTL_MS: String(day + 1), JUSTUP_SWEEP_TTL_MS: String(day + 1) }, ...options }))).length, 2);
 });
 
 test('the mail limits are judged together, so any plan fits', async () => {
@@ -219,7 +235,7 @@ test('a value of the wrong form is refused by name and not printed', async () =>
   const wrong = {
     JUSTUP_ORIGIN: ['https://site.example.test/', 'http://site.example.test'], JUSTUP_NOTICES_SHA256: ['ABCDEF'.repeat(11)],
     JUSTUP_TRUSTED_INGRESS_SECRET: ['A'.repeat(42), `${'A'.repeat(42)}B`], JUSTUP_CSRF_SECRET: ['short-value'], JUSTUP_CURSOR_SECRET: ['short-value'],
-    JUSTUP_SIGN_IN_CODE_KEY: ['short-value'], JUSTUP_SIGN_IN_RESEND_API_KEY: ['short'],
+    JUSTUP_SIGN_IN_CODE_KEY: ['short-value'], JUSTUP_FREE_WEEK_KEY: ['short-value'], JUSTUP_FREE_WEEK_PREVIOUS_KEY: ['short-value'], JUSTUP_PLUS_OPENED_AT: ['2026-12-31', '2027-01-15T08:00:00+01:00'], JUSTUP_SIGN_IN_RESEND_API_KEY: ['short'],
     JUSTUP_STRIPE_TEST_ACCOUNT_ID: ['cus_wrongkind'], JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID: ['prod_wrongkind'],
     JUSTUP_STRIPE_TEST_WEBHOOK_SECRET: ['whsec_short'], JUSTUP_STRIPE_TEST_API_KEY: ['rk_live_wrongmode', 'sk_test_wrongkind'],
     ANTHROPIC_API_KEY: ['short-claude-key'], TYPESAFE_API_KEY: ['seven77'], JUSTUP_ALERT_EMAIL: ['nobody', 'nobody@host'], JUSTUP_ALERT_RESEND_API_KEY: ['short'],

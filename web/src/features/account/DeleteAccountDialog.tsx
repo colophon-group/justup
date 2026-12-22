@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 're
 import { type ApiClient, ApiError, isAbortError } from '../../api/client.ts';
 import type { Session } from '../../api/types.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
+import { deletionChanged } from '../../app/signedInBefore.ts';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
@@ -56,19 +57,22 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
     event.preventDefault();
     if (!codeSent) { await requestCode(''); return; }
     if (busy || !session?.user) return;
-    const action = begin(); setStatus(progress('Deleting your account…'));
+    const action = begin(); setStatus(progress('Deleting your account…')); deletionChanged('sent');
     try {
       await client.deleteAccount(code, requestKey.current, action.signal);
+      deletionChanged('deleted');
       if (!action.valid()) return;
       onClose();
       confirm('Your account has been deleted.');
       await onDeleted();
     } catch (error) {
+      if (!isAbortError(error) && !maybeDeleted(error)) deletionChanged('refused');
       if (!action.valid() || isAbortError(error)) return;
       if (maybeDeleted(error)) {
         // The session tells whether it worked. Asking again would end in a refusal that reads as an expired one.
         const current = await onDeletionCheck();
         if (current && !current.user) { confirm('Your account has been deleted.'); return; }
+        if (current) deletionChanged('refused');
       }
       // The code stays entered for a retry unless it is spent: billing may have to stop first.
       if (error instanceof ApiError && error.code === 'code_expired') setCode('');

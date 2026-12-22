@@ -271,7 +271,7 @@ export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
 node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
 cp opened/journal/deletion-journal.jsonl opened/drill/
 cp opened/set/preview.sqlite opened/drill/restored.sqlite
-node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite
+node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite --plus-opened-at <plusOpenedAt>
 mv opened/drill/restored.sqlite opened/drill/preview.sqlite
 node server/restored-billing.mjs --skip
 node server/main.mjs &
@@ -279,8 +279,9 @@ curl -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-I
 kill %1 && rm -r opened
 ```
 
-The drill has worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people:
-delete `opened` and the downloaded objects at once.
+`<plusOpenedAt>` is when Plus opened, as in [step 4 of a restore](#restore). The drill has
+worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people: delete `opened` and the
+downloaded objects at once.
 
 ### Restore
 
@@ -329,7 +330,9 @@ set, its copies and the replaced database. Work as root in one shell with the
 
    Go on only when the check succeeds and the `set` it prints is the one you chose. If you stop here, run the
    [undo](#undo-an-unfinished-restore), which deletes the copies. Otherwise put the present `state/` aside as a whole, and prepare
-   the set in a new one:
+   the set in a new one. In place of `<plusOpenedAt>` write when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as
+   `2026-01-15T08:00:00Z`, or `never` when it has not opened yet, also when the opening is planned. The set can be older than the
+   opening, so nothing else knows it. `plusOpening` in the answer shows the date in the set and the one you wrote:
 
    ```sh
    : ${state:?} ${aside:?} && stopped && case $(cat $aside/checked) in
@@ -347,7 +350,7 @@ set, its copies and the replaced database. Work as root in one shell with the
      cp /var/tmp/set/preview.sqlite /srv/justup_preview/state/restored.sqlite
      chmod 640 /srv/justup_preview/state/deletion-journal.jsonl
      chmod 660 /srv/justup_preview/state/restored.sqlite
-     ../runtime/bin/node server/main.mjs --prepare-restored-db /srv/justup_preview/state/restored.sqlite
+     ../runtime/bin/node server/main.mjs --prepare-restored-db /srv/justup_preview/state/restored.sqlite --plus-opened-at <plusOpenedAt>
      mv -T /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/preview.sqlite' &&
      rm -rf $aside/work/set $aside/work/journal && mv -T $aside/old $aside/replaced-$(date -u +%Y%m%dT%H%M%SZ)
    ```
@@ -466,14 +469,15 @@ order it, and the site stays closed until step 7. Work as root on the host, in o
    Other deletions cannot be found. The owner decides before the site opens how the people with an account are told that
    something they deleted may be back.
 
-4. Prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in place:
+4. Prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in place. `<plusOpenedAt>` is
+   when Plus opened, as in step 4 [above](#restore):
 
    ```sh
    : ${state:?} ${aside:?} && stopped && as_api /bin/sh -euc '
      rm -f /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/restored.sqlite-wal /srv/justup_preview/state/restored.sqlite-shm
      cp /srv/justup_preview/state/preview.sqlite /srv/justup_preview/state/restored.sqlite
      chmod 660 /srv/justup_preview/state/restored.sqlite
-     ../runtime/bin/node server/main.mjs --prepare-restored-db /srv/justup_preview/state/restored.sqlite
+     ../runtime/bin/node server/main.mjs --prepare-restored-db /srv/justup_preview/state/restored.sqlite --plus-opened-at <plusOpenedAt>
      rm -f /srv/justup_preview/state/preview.sqlite-wal /srv/justup_preview/state/preview.sqlite-shm
      mv -T /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/preview.sqlite' &&
      rm -rf $aside/work/set && { [ ! -d $aside/old ] || mv -T $aside/old $aside/replaced-$(date -u +%Y%m%dT%H%M%SZ); }
@@ -739,6 +743,9 @@ be read by its service. `check` in place of `write` repeats all of this for exis
 ```sh
 node deploy/host/config.mjs check release <private-directory>/config
 ```
+
+Neither sees the live database, so both accept a `JUSTUP_PLUS_OPENED_AT` that is already past. The API refuses it when no opening date is
+stored yet, or when the sale begins with it: set a later one, run `write` and deploy again ([sale](../../docs/account-billing.md#open-and-close-the-sale)).
 
 | File | Read by |
 | --- | --- |
