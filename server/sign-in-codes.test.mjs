@@ -366,6 +366,25 @@ test('a restarted runner sends a new code for a request it was sending', async t
   assert.equal(sent.length, 2); assert.notEqual(sent[0].mailId, sent[1].mailId); assert.notEqual(sent[0].code, sent[1].code);
 });
 
+test('many codes that nobody used are logged once a day, without an address, and ordinary use is not', async t => {
+  const events = [], s = await setup(t, { mailbox: { logger: event => events.push(event) } }), b = s.browser(), store = createSignInCodes({ db: s.db, now: s.now, config: SIGN_IN_CONFIG });
+  const unused = () => events.filter(({ event }) => event === 'sign_in_mail_unused'), codes = () => s.db.prepare('SELECT codes FROM justup_sign_in_unused').get()?.codes ?? 0;
+  const code = async (who, email) => { assert.equal((await who.request(email)).status, 202); return s.mailbox.codeFor(email); };
+  await b.session();
+  // A second code for one address, and a code that is used, are ordinary.
+  await code(b, EMAIL); assert.equal((await b.confirm(await code(b, EMAIL))).status, 201); assert.equal(codes(), 0);
+  // One browser that goes from address to address hides nothing.
+  const c = s.browser('192.0.2.77'); await c.session();
+  for (let i = 0; i < 9; i++) await code(c, `made-up-${i}@example.test`);
+  assert.equal(codes(), 8);
+  s.advance(CODE_TTL_MS); store.cleanup(); assert.equal(codes(), 9);
+  await s.mailbox.mailer.sendPending(); assert.deepEqual(unused(), []);
+  await code(c, 'made-up-9@example.test'); s.advance(CODE_TTL_MS); store.cleanup();
+  for (let i = 0; i < 3; i++) await s.mailbox.mailer.sendPending();
+  assert.deepEqual(unused(), [{ event: 'sign_in_mail_unused', period: '2026-12-22', unused: 10, sends: 12 }]);
+  s.advance(48 * HOUR); store.cleanup(); assert.equal(codes(), 0);
+});
+
 test('a mail that never leaves is logged without its address', async t => {
   const loop = mailLoop(t, async () => { throw new Error('reader-0@example.test rejected'); });
   await loop.mailer.sendPending(); assert.deepEqual(loop.states(), ['failed']); assert.deepEqual(loop.events, [{ event: 'sign_in_mail_failed', reason: 'provider_unavailable' }]);

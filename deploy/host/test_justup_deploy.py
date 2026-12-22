@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
@@ -22,6 +23,7 @@ import time
 import tracemalloc
 import unittest
 from unittest import mock
+import urllib.parse
 
 HERE = Path(__file__).resolve().parent
 BUILDS = {kind: (Path(archive), build, notices) for kind, (archive, build, notices) in json.loads(os.environ["JUSTUP_TEST_RELEASES"]).items()}
@@ -1388,7 +1390,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn("addresses of the host have changed", note.getvalue())
         # The mail left with the present address denied.
         sent = next(command for command in reversed(self.commands) if "deploy/host/alert.mjs" in command)
-        self.assertTrue(any(word.startswith("--property=IPAddressDeny=localhost ") and word.endswith(" 203.0.113.8") for word in sent))
+        self.assertTrue({"--property=IPAddressDeny=localhost", "--property=IPAddressDeny=203.0.113.8"} <= set(sent))
         self.addresses = {"lo": ["127.0.0.1"]}
         self.install()
         self.assertNotIn("IPAddressDeny", (system / f"{tool.SERVICES[2]}.d" / tool.OWN_ADDRESSES).read_text())
@@ -1412,6 +1414,46 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "earlier Justup installation.*justup-preview-tunnel.service.d"):
             self.install()
 
+    @unittest.skipUnless(os.environ.get("JUSTUP_TEST_NODE"), "only the CI machine starts units")
+    def test_systemd_takes_every_sandbox_and_the_network_check_passes_for_real(self):
+        def real(command, *program):
+            place = next((index for index, word in enumerate(command) if index and not word.startswith("--")), len(command))
+            return subprocess.run(["sudo", "-n", *command[:place], *(program or command[place:])], capture_output=True, text=True, timeout=60)
+
+        self.with_backup()
+        self.deploy(1)
+        self.ready = ("preview.sqlite", "deletion-journal.jsonl")
+        self.ask(f"restore {SET} {SET}")
+        self.answer = {"cleared": True}
+        self.ask("clear-halt anthropic restored_database")
+        sandboxes = {tuple(word for word in command if word.startswith("--")): command for command in self.commands if command[0] == "systemd-run"}
+        self.assertGreater(len(sandboxes), 3)
+        settings = self.root / "settings.env"
+        settings.write_text("JUSTUP_SYNTHETIC=1\n")
+        log = lambda: subprocess.run(["sudo", "-n", "journalctl", "--no-pager", "--lines=20", f"--unit={tool.OPERATOR}"], capture_output=True, text=True).stdout
+        for command in sandboxes.values():
+            # A unit whose settings file is missing would end with 1, as systemd-run does for a property that systemd does not take. The
+            # users and directories of the host are not here either, which ends the unit with a code from 200.
+            done = real([f"--property=EnvironmentFile={settings}" if word.startswith("--property=EnvironmentFile=") else word for word in command], "/usr/bin/true")
+            with self.subTest(command[-3:]):
+                self.assertTrue(done.returncode == 0 or done.returncode >= 200, f"{done.returncode}: {done.stderr}\n{log()}")
+        program = self.root / "network-probe.mjs"
+        shutil.copy(HERE / "network-probe.mjs", program)
+        recorded = self.host._run
+        def run(*command, **options):
+            if command[0] == "ip":
+                return subprocess.run(command, capture_output=True, text=True, check=True).stdout
+            if not any(word.endswith("network-probe.mjs") for word in command):
+                return recorded(*command, **options)
+            done = real([f"--property=User={os.getuid()}" if word.startswith("--property=User=") else word for word in command[:-3]], os.environ["JUSTUP_TEST_NODE"], str(program), command[-1])
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout
+        api = urllib.parse.urlsplit(self.host.api)
+        with mock.patch.object(self.host, "_run", run), socket.create_server((api.hostname, api.port)):
+            results = tool.handle(self.host, ["check-network"], "", None)
+        self.assertEqual([name for name, result in results[tool.SERVICES[2]].items() if result == "reached"], ["api"])
+        self.assertNotIn("reached", results[tool.SERVICES[0]].values())
+
     def test_the_network_check_says_what_the_limits_let_through(self):
         self.install()
         self.deploy(0)
@@ -1424,7 +1466,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(set(check()), {tool.SERVICES[0], tool.SERVICES[2]})
         api, tunnel = [command for command in self.commands if command[0] == "systemd-run"]
         self.assertIn("--property=SystemCallFilter=~connect sendto sendmsg sendmmsg io_uring_setup io_uring_enter io_uring_register", api)
-        for value in ("IPAddressAllow=127.0.87.1/32 127.0.0.53/32", "IPAddressDeny=2001:db8::7 203.0.113.7"):
+        for value in ("IPAddressAllow=127.0.87.1/32", "IPAddressAllow=127.0.0.53/32", "IPAddressDeny=localhost", "IPAddressDeny=2001:db8::7", "IPAddressDeny=203.0.113.7"):
             self.assertIn(f"--property={value}", tunnel)
         self.assertTrue(any(word.startswith("--property=InaccessiblePaths=") and "-/run/dbus " in word for word in tunnel))
         for names, message in (({"api", "systemBus"}, "tunnel.service reaches systemBus"), (set(), "tunnel.service does not reach api")):

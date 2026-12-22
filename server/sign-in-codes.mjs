@@ -10,6 +10,7 @@ import { clientSite } from './ingress.mjs';
 import { problem, transaction } from './store.mjs';
 
 export const CODE_TTL_MS = 600_000;
+const DAY_MS = 86_400_000;
 const MAX_ATTEMPTS = 5, RETRY_DELAYS_MS = [1000, 3000], MAX_THROTTLED = 30;
 // Resend accepts 10 requests a second for the whole team
 // (https://resend.com/docs/api-reference/rate-limit). Half of that is used here.
@@ -17,6 +18,9 @@ const SEND_INTERVAL_MS = 200, WORKERS = 4;
 // One day uses at most a tenth of the month. The last twentieth of the code mails
 // is kept for deletion codes.
 const DAY_OF_MONTH = 10, SMALL_PART = 20, NEAR = 0.8;
+// Mail to addresses that do not exist comes back, and Resend may stop an account with 4% of it. The key of the runner can
+// only send, so nobody here sees returned mail. Many codes of a day that nobody used are the sign that is left.
+const UNUSED_LEAST = 10, UNUSED_SHARE = 1 / 3;
 const smallPart = count => Math.max(1, Math.floor(count / SMALL_PART));
 // The codes one network can request a day: a twentieth of the day's sign-in codes. On a
 // small mail plan ten, so that an office or a family can sign in, but never over a quarter.
@@ -38,6 +42,7 @@ function initialize(db) {
     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_sign_in_challenges_state ON justup_sign_in_challenges(state,created_at);
     CREATE TABLE IF NOT EXISTS justup_sign_in_mail_usage(period TEXT PRIMARY KEY, sends INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS justup_sign_in_unused(day TEXT PRIMARY KEY, codes INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_sign_in_delivery(id INTEGER PRIMARY KEY CHECK(id=1), key_sha256 TEXT NOT NULL,
       daily INTEGER NOT NULL, monthly INTEGER NOT NULL, quota TEXT, quota_until INTEGER NOT NULL DEFAULT 0) STRICT;
     CREATE TABLE IF NOT EXISTS justup_sign_in_network_usage(day TEXT NOT NULL, network_hash BLOB NOT NULL, requests INTEGER NOT NULL,
@@ -89,6 +94,10 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   if (key !== undefined && !validKey(key)) throw new TypeError('Invalid sign-in code key.');
   const live = db.prepare('SELECT * FROM justup_sign_in_challenges WHERE token_hash=? AND expires_at>? AND attempts<?');
   const remove = db.prepare('DELETE FROM justup_sign_in_challenges WHERE token_hash=?');
+  // Counts a sign-in code that was mailed and ended without being used, on the day it was asked for.
+  const countUnused = ({ state, purpose, created_at: at }) => {
+    if (state === 'sent' && purpose === 'sign_in') db.prepare('INSERT INTO justup_sign_in_unused VALUES(?,1) ON CONFLICT(day) DO UPDATE SET codes=codes+1').run(periods(at).day);
+  };
 
   function configured() {
     // Codes hashed under another key would never match, so both roles must hold the same one.
@@ -123,7 +132,9 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
     const token = randomBytes(32).toString('base64url'), at = now();
     transaction(db, () => {
       today.count();
-      if (previousToken) remove.run(sha256(previousToken));
+      const previous = previousToken && db.prepare('DELETE FROM justup_sign_in_challenges WHERE token_hash=? RETURNING *').get(sha256(previousToken));
+      // Another code for the same address is not a sign: the reader may still use that one.
+      if (previous && previous.email !== email) countUnused(previous);
       db.prepare(`INSERT INTO justup_sign_in_challenges(token_hash,mail_id,purpose,account_id,email,locale,acceptance_json,state,created_at,expires_at)
         VALUES(?,?,?,?,?,?,?,'queued',?,?)`).run(sha256(token), randomUUID(), purpose, accountId, email, locale, acceptance, at, at + CODE_TTL_MS);
     });
@@ -160,7 +171,8 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   }
   return { signInCodes: true, available, resumesAt: () => configured() ? paused('sign_in')?.at ?? null : null, request, confirm, pending,
     cleanup() {
-      db.prepare('DELETE FROM justup_sign_in_challenges WHERE expires_at<=?').run(now());
+      for (const row of db.prepare('DELETE FROM justup_sign_in_challenges WHERE expires_at<=? RETURNING *').all(now())) countUnused(row);
+      db.prepare('DELETE FROM justup_sign_in_unused WHERE day<?').run(periods(now() - DAY_MS).day);
       db.prepare('DELETE FROM justup_sign_in_network_usage WHERE day<>?').run(periods(now()).day);
     } };
 }
@@ -210,6 +222,12 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
       const count = sends(db, period), level = count >= limit ? 2 : count >= limit * NEAR ? 1 : 0;
       if (level > (reported.get(period) ?? 0)) log({ event: level === 2 ? 'sign_in_mail_limit_reached' : 'sign_in_mail_limit_near', period, sends: count, limit });
       reported.set(period, level);
+    }
+    // The codes of the last minutes of a day end on the next one.
+    for (const { day } of [periods(now() - DAY_MS), periods(now())]) {
+      const unused = db.prepare('SELECT codes FROM justup_sign_in_unused WHERE day=?').get(day)?.codes ?? 0, count = sends(db, day), name = `unused ${day}`;
+      if (unused < UNUSED_LEAST || unused < count * UNUSED_SHARE || reported.has(name)) continue;
+      log({ event: 'sign_in_mail_unused', period: day, unused, sends: count }); reported.set(name, 1);
     }
   }
   // Claims the oldest queued request that may be sent, or returns null. The code

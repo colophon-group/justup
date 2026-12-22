@@ -14,7 +14,7 @@ const VOLUME = '/srv/justup_preview';
 const ASIDE = 'damaged deletion journal', SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
 const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', API = 'justup-preview-api.service', RUNNER = 'justup-preview-runner.service', BILLING_LOG = 'the log of Stripe events';
 const BACKUP = 'justup-backup.service', BACKUP_TIMER = 'justup-backup.timer', ROOM = 'room for backups';
-const ACTIVATION = 'activation', CODES = 'sign-in codes', LIMITS = 'sign-in mail', FAILURES = 'sign-in delivery', READINESS = 'readiness';
+const ACTIVATION = 'activation', CODES = 'sign-in codes', LIMITS = 'sign-in mail', FAILURES = 'sign-in delivery', READINESS = 'readiness', UNUSED = 'use of sign-in codes';
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
 // justup-deploy counts with the same number.
 export const DEFAULT_MAX_DAILY = 6;
@@ -31,18 +31,18 @@ const DISKS = { 'the volume': { least: 512 * 1024 ** 2, of: volume => volume }, 
 // to do. Words in backticks are requests to justup-deploy.
 export const PROBLEMS = {
   site: { title: 'readers cannot use the site', effect: 'Pages show no listings, and nobody can sign in or save anything.',
-    todo: 'Send `status`, then `logs api` and `logs tunnel`. If it began with a deployment, send `rollback <release>` with the slot that `status` prints for `previous`.' },
+    todo: 'Send `status`, then `logs api` and `logs tunnel`. If `status` shows everything running, open the site. Cloudflare error 1027 means the daily Workers limit is used up. It ends at 00:00 UTC, and a rollback does not help. Otherwise, if it began with a deployment, send `rollback <release>` with the slot that `status` prints for `previous`.' },
   [API]: { title: 'the API is down', effect: 'While it is down, pages show no listings and nobody can sign in or save anything.',
     todo: 'Send `logs api`. It is started again by itself after a crash. When it is stopped, run `systemctl start justup-preview-api.service` as root, unless `status` says `restoreUnfinished`.' },
   'justup-preview-tunnel.service': { title: 'the tunnel to the site is down', effect: 'While it is down, pages show no listings and nobody can sign in or save anything.',
     todo: 'Send `logs tunnel`. When it is stopped, run `systemctl start justup-preview-tunnel.service` as root, unless `status` says `restoreUnfinished`.' },
-  [ACTIVATION]: { title: 'a deployment was cut off', effect: 'The site may work or not: open it.',
+  [ACTIVATION]: { title: 'a deployment was cut off', effect: 'Readers may be cut off: open the site to see.',
     todo: 'Send `status`. Then send the same `deploy` again, or `rollback <release>` with the slot that `status` prints for `previous`.' },
   [RUNNER]: { title: 'the runner is down', effect: 'While it is down, new searches do not finish and no sign-in code is sent.',
     todo: 'Send `logs runner`. When it is stopped, run `systemctl start justup-preview-runner.service` as root, unless `status` says `restoreUnfinished`.' },
   [READINESS]: { title: 'a part of the site does not work', effect: 'Listings are probably shown, but new searches or sign-in codes may not work.',
     todo: 'Send `status`, then `logs api` and `logs runner`.' },
-  'the volume': { title: 'the volume is almost full', effect: 'Nothing yet. When it is full, nothing can be saved, and imports and backups fail.',
+  'the volume': { title: 'the volume is almost full', effect: 'Readers notice nothing yet. When it is full, nothing can be saved, and imports and backups fail.',
     todo: 'Send `status` for the free space. As root, `du -xh --max-depth=2 /srv/justup_preview | sort -h` shows what takes it.' },
   'deletion journal': { title: 'nobody can delete an account or a search', effect: 'Whoever deletes an account or a search gets an error, and nothing is deleted.',
     todo: 'Send `logs api` for the cause and `status` for the free space. The journal is in /srv/justup_preview/journal.' },
@@ -56,27 +56,29 @@ export const PROBLEMS = {
     todo: 'Send `logs runner` and `logs api`: they name the provider and the reason. Settle that with the provider, then send `clear-halt <provider> <reason>`.' },
   [FAILURES]: { title: 'sign-in codes were not delivered', effect: 'Some readers wait for a code that does not come.',
     todo: 'Send `logs runner` for the reason, and look at the state of Resend.' },
-  [LIMITS]: { title: 'the sign-in mails run out', effect: 'Nothing while codes can be requested. When none are left, nobody can sign in until the day or month is over.',
+  [LIMITS]: { title: 'the sign-in mails run out', effect: 'Readers notice nothing while codes can be requested. When none are left, nobody can sign in until the day or month is over.',
     todo: 'Send `logs runner`. When readers and not abuse used them, a larger plan at Resend gives more.' },
-  [BACKUP]: { title: 'no backup is made', effect: 'Nothing. What is saved after the last backup would be lost with the disk.',
+  [UNUSED]: { title: 'many sign-in codes are not used', effect: 'Readers notice nothing yet. If the addresses are made up, the mails come back, and Resend may stop all our mail when 4% do: then nobody can sign in.',
+    todo: 'Look at the bounce rate on https://resend.com/metrics now, and send `logs runner` for the numbers. Near 4%, write to the support of Resend before they stop the account.' },
+  [BACKUP]: { title: 'no backup is made', effect: 'Readers notice nothing. What is saved after the last backup would be lost with the disk.',
     todo: 'Send `logs backup 20` and look up the codes in deploy/host/README.md, "Codes of a failed backup". The next run comes within the hour.' },
-  [BACKUP_TIMER]: { title: 'backups are switched off', effect: 'Nothing. What is saved after the last backup would be lost with the disk.',
+  [BACKUP_TIMER]: { title: 'backups are switched off', effect: 'Readers notice nothing. What is saved after the last backup would be lost with the disk.',
     todo: 'Send `status`. Unless it says `restoreUnfinished`, run `systemctl start justup-backup.timer` as root. On a new host, see "Backups" in deploy/host/README.md first.' },
-  [ASIDE]: { title: 'a damaged deletion journal lies aside', effect: 'Nothing. A backup from before it cannot be restored.',
+  [ASIDE]: { title: 'a damaged deletion journal lies aside', effect: 'Readers notice nothing.',
     todo: 'Follow "When the journal is lost everywhere" in deploy/host/README.md.' },
-  maintenance: { title: 'expired data is not deleted', effect: 'Nothing, but data stays longer than the privacy notice says.',
+  maintenance: { title: 'expired data is not deleted', effect: 'Readers notice nothing, but data stays longer than the privacy notice says.',
     todo: 'Send `logs api`: the lines `maintenance_failed` name the part and the error.' },
-  [ROOM]: { title: 'the room for backups runs out', effect: 'Nothing. Fewer days can be restored.',
+  [ROOM]: { title: 'the room for backups runs out', effect: 'Readers notice nothing. Fewer days can be restored.',
     todo: 'Send `status` for the free space. Decide for a larger volume or fewer sets.' },
   [BILLING_LOG]: { title: 'the log of Stripe events cannot be read', effect: 'A reader who is owed a refund may wait for it.',
     todo: 'As root, run `journalctl --namespace=justup -n 5` and look at the error. What is in the log is mailed once it can be read.' },
-  'the root disk': { title: 'the root disk is almost full', effect: 'Nothing yet. Deployments are refused, and logs stop when it is full.',
+  'the root disk': { title: 'the root disk is almost full', effect: 'Readers notice nothing yet. Deployments are refused, and logs stop when it is full.',
     todo: 'As root, `du -xh --max-depth=2 / | sort -h` shows what takes it.' },
-  'service manager': { title: 'the host does not say what runs', effect: 'Unknown: open the site.',
+  'service manager': { title: 'the host does not say what runs', effect: 'Whether readers notice something is unknown: open the site.',
     todo: 'Send `status`. As root, `systemctl is-system-running` shows whether systemd answers.' },
 };
 // The state may name a problem that only another release knows.
-const about = name => PROBLEMS[name] ?? { title: name.replaceAll(/[^ -~]/gu, '').slice(0, 45), effect: 'Unknown.', todo: 'Send `status`.' };
+const about = name => PROBLEMS[name] ?? { title: name.replaceAll(/[^ -~]/gu, '').slice(0, 45), effect: 'What readers notice is unknown.', todo: 'Send `status`.' };
 const order = Object.keys(PROBLEMS), rank = name => order.indexOf(name), bySeverity = ([a], [b]) => rank(a) - rank(b);
 const FOOT = 'Send a request in backticks as: ssh justup-deploy@<host> <request>. See "Operator mail" in deploy/host/README.md.';
 
@@ -88,10 +90,11 @@ export const BILLING_EVENTS = {
     todo: 'A reader paid while the account was being deleted. Refund the payment of each subscription in Stripe. The account is gone, so nothing else shows this' },
   stripe_customer_unknown: { title: 'Stripe has customers without an account', id: 'customerId', form: /^cus_[A-Za-z0-9]{1,128}$/u,
     todo: 'Stripe reports customers that no account here knows, after a restore. Cancel their subscriptions, refund what was paid and ask them to subscribe again' },
-  restored_subscription_unresolved: { title: 'paid access is paused after a restore', todo: 'After a restore, paid access stays paused for readers whose subscription could not be checked. Look them up in Stripe', where: 'the log of the API and the table justup_billing_restored' },
+  billing_check_unresolved: { title: 'a subscription cannot be settled with Stripe', todo: 'The subscription or the deletion of these accounts could not be settled with Stripe three times in a row. After a restore their paid access stays paused until a check succeeds. Look them up in Stripe. While Stripe cannot be reached, one account stands for all', where: 'the logs of the API and the runner, which name the accounts and the reason' },
+  account_deletion_overdue: { title: 'a confirmed deletion waits for Stripe', todo: 'Readers confirmed the deletion of their account more than a day ago, and it still waits for the end of their subscription. End it in Stripe', where: 'the log of the API, which names the accounts' },
 };
 const IDS_A_MAIL = 50;
-const EMPTY = { problems: {}, repeating: false, restarts: {}, codeMail: { limits: {}, failedAt: null }, billing: { cursor: null, waiting: {} }, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
+const EMPTY = { problems: {}, repeating: false, restarts: {}, codeMail: { limits: {}, failedAt: null, unusedAt: null }, billing: { cursor: null, waiting: {} }, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
 
 const dayOf = at => new Date(at).toISOString().slice(0, 10), nextDay = at => Math.floor(at / DAY_MS) * DAY_MS + DAY_MS;
 const minutes = at => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -102,7 +105,7 @@ export function codeMailEvents(output) {
   for (const line of output.split('\n')) {
     if (!line.includes('"sign_in_mail_')) continue;
     let value; try { value = JSON.parse(line); } catch { continue; }
-    const name = /^sign_in_mail_(limit_near|limit_reached|quota_exhausted|failed)$/u.exec(value?.event)?.[1];
+    const name = /^sign_in_mail_(limit_near|limit_reached|quota_exhausted|failed|unused)$/u.exec(value?.event)?.[1];
     if (name) events.push({ name, period: /^\d{4}-\d\d(?:-\d\d)?$/u.test(value.period) ? value.period : null });
   }
   return events;
@@ -157,17 +160,18 @@ const eventsAfterMail = waiting => Object.fromEntries(Object.entries(waiting).fi
   .map(([name, { since, ids }]) => [name, { count: ids.length - IDS_A_MAIL, since, ids: ids.slice(IDS_A_MAIL) }]));
 
 // The used-up limits, each until its day or month ends, and the last code mail that was given up.
-function codeMailState({ limits, failedAt }, events, now) {
+function codeMailState({ limits, failedAt, unusedAt }, events, now) {
   const next = Object.fromEntries(Object.entries(limits).filter(([, { until }]) => until > now));
   for (const { name, period } of events) {
     if (name === 'failed') failedAt = now;
+    else if (name === 'unused') unusedAt = now;
     else if (name === 'quota_exhausted') next.Resend = { until: nextDay(now), used: 'refuses mail, because its quota is used up' };
     else if (period !== null) {
       const [year, month, day] = period.split('-').map(Number), until = day ? Date.UTC(year, month - 1, day + 1) : Date.UTC(year, month, 1);
       if (until > now) next[period] = { until, used: name === 'limit_reached' ? 'has no code mails left' : 'has used 80% of its code mails' };
     }
   }
-  return { limits: next, failedAt };
+  return { limits: next, failedAt, unusedAt };
 }
 
 // What is wrong now. `units` is null when the service manager gave no answer, `health` when the site gave none; what they
@@ -219,6 +223,7 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   const limits = Object.entries(codeMail.limits).sort(([a], [b]) => a < b ? -1 : 1).map(([name, { used }]) => `${name} ${used}`);
   if (limits.length) found[LIMITS] = `is limited: ${limits.join('; ')}`;
   if (codeMail.failedAt !== null && now - codeMail.failedAt < HOUR_MS) found[FAILURES] = 'gave up code mails within the last hour; the log of the runner has the reason';
+  if (codeMail.unusedAt !== null && now - codeMail.unusedAt < DAY_MS) found[UNUSED] = 'is low: a third or more of the codes sent within a day were never entered, so the addresses may be made up';
   return found;
 }
 
@@ -250,10 +255,11 @@ function note(previous, seen, now, logLine) {
 }
 
 const MAIL_LENGTH = 8000, CUT = '\n\nThe rest does not fit into this mail. Send `status`.\n';
-const compose = (subject, text) => ({ subject: `Justup${subject}`, text: text.length > MAIL_LENGTH ? text.slice(0, MAIL_LENGTH - CUT.length) + CUT : text, id: createHash('sha256').update(`${subject}\n${text}`).digest('hex') });
-const describe = (name, { summary, note = '', effect = about(name).effect, since, wellSince, log }) => [`${name} ${summary}.${note}`,
-  ...wellSince === undefined ? [] : [`Not seen since ${minutes(wellSince)}, but not long enough to be over.`], `Readers: ${effect}`, `To do: ${about(name).todo}`, `First seen at ${minutes(since)}.`, ...log ? [`Log: ${log}`] : []].join('\n');
-const andMore = count => count ? `, and ${count} more` : '';
+// Resend delivers a mail with the same `id` once within 24 hours, so what repeats daily has the day in it.
+const compose = (subject, text, day = '') => ({ subject: `Justup: ${subject}`, text: text.length > MAIL_LENGTH ? text.slice(0, MAIL_LENGTH - CUT.length) + CUT : text, id: createHash('sha256').update(`${day}\n${subject}\n${text}`).digest('hex') });
+const describe = (name, { summary, note = '', effect = about(name).effect, since, wellSince, log }) => [`${name} ${summary}.${note} ${effect}`,
+  ...wellSince === undefined ? [] : [`Not seen since ${minutes(wellSince)}, but not long enough to be over.`], `What to do: ${about(name).todo}`, `First seen at ${minutes(since)}.`, ...log ? [`Log: ${log}`] : []].join('\n');
+const andMore = count => count ? ` (${count} more wrong)` : '';
 
 // The mail that is due, with the state to keep once it was sent, or null. It is made from what is wrong now, so after a
 // time without mail one mail tells it all. At most `maxDaily` mails go out in a UTC day, because sign-in codes go out under
@@ -272,18 +278,18 @@ function dueMail(state, now, maxDaily) {
   const still = repeats ? all.filter(entry => !started.includes(entry) && !ended.includes(entry)) : [], last = sent.count === maxDaily - 1;
   const parts = [...sent.resumes ? [`No more mails were sent on ${sent.resumes}, because the daily limit was reached.`] : [], ...events.map(([name, event]) => describeEvent(name, event)), ...started.map(([name, problem]) => describe(name, problem)),
     ...ended.map(([name, { since, wellSince }]) => `${name} is well again since ${minutes(wellSince)}. The problem was first seen at ${minutes(since)}.`),
-    // The day makes the mail another one than that of the day before, which Resend would not deliver twice.
-    ...still.length ? [`Still wrong on ${dayOf(now)}:`, ...still.map(([name, problem]) => describe(name, problem))] : sent.resumes ? [started.length ? 'Nothing else is wrong now.' : 'Nothing is wrong now.'] : [],
+    ...still.length ? ['Still wrong:', ...still.map(([name, problem]) => describe(name, problem))] : sent.resumes ? [started.length ? 'Nothing else is wrong now.' : 'Nothing is wrong now.'] : [],
     ...last ? [`This is the last mail today: the limit of ${maxDaily} a day is reached. The next one comes after ${minutes(nextDay(now))}. Until then, justup-deploy status and the logs show what happens.`] : [],
     ...started.length || still.length ? [FOOT] : []];
-  const wrong = [...started, ...still].filter(([, { wellSince }]) => wellSince === undefined).sort(bySeverity), more = andMore(wrong.length + events.length - 1);
-  const subject = wrong.length ? `${still.includes(wrong[0]) ? ', still' : ''}: ${about(wrong[0][0]).title}${more}` : events.length ? `: ${BILLING_EVENTS[events[0][0]].title}${more}`
-    : ended.length ? `, over: ${about(ended[0][0]).title}${andMore(ended.length - 1)}` : ': mails go on, and nothing is wrong';
+  const lasting = still.filter(([, { wellSince }]) => wellSince === undefined), titles = [...[...started, ...lasting].map(([name]) => about(name).title), ...events.map(([name]) => BILLING_EVENTS[name].title)];
+  const [word, first] = started.length ? ['New', about(started[0][0]).title] : events.length ? ['New', BILLING_EVENTS[events[0][0]].title]
+    : ended.length ? ['Over', about(ended[0][0]).title] : lasting.length ? ['Still wrong', about(lasting[0][0]).title] : [];
+  const subject = first ? `${word}: ${first}${andMore(titles.filter(title => title !== first).length)}` : 'Nothing is wrong now';
   const problems = Object.fromEntries(all.filter(entry => !ended.includes(entry)).map(entry => {
     const [name, problem] = entry;
     return [name, started.includes(entry) ? { ...problem, told: [...problem.told, problem.summary], toldAt: now } : still.includes(entry) ? { ...problem, toldAt: now } : problem];
   }));
-  return { mail: compose(subject, `${parts.join('\n\n')}\n`), after: { ...state, problems, repeating: false, billing: { ...state.billing, waiting: eventsAfterMail(state.billing.waiting) },
+  return { mail: compose(subject, `${parts.join('\n\n')}\n`, dayOf(now)), after: { ...state, problems, repeating: false, billing: { ...state.billing, waiting: eventsAfterMail(state.billing.waiting) },
     sent: { day: sent.day, count: sent.count + 1, names: [...new Set([...sent.names, ...news])], held: last ? sent.day : null } } };
 }
 
@@ -292,7 +298,7 @@ function dueMail(state, now, maxDaily) {
 function mailWithoutState(state, now, maxDaily) {
   const parts = Math.min(6, Math.floor(maxDaily / 2)), part = Math.floor(now % DAY_MS / (DAY_MS / parts));
   const open = Object.entries(state.problems).filter(([, { wellSince }]) => wellSince === undefined).sort(bySeverity);
-  return { ...compose(open.length ? `: ${about(open[0][0]).title}${andMore(open.length - 1)}, and this mail lost its memory` : ': the operator mail lost its memory', `The state of the operator mail in alert/state.json cannot be read or written, so this mail repeats what is wrong, at most ${parts} times a day.\n\n${[...Object.entries(state.billing.waiting).map(([name, event]) => describeEvent(name, event)), ...open.map(([name, problem]) => describe(name, problem))].join('\n\n') || 'Nothing else is wrong.'}${open.length ? `\n\n${FOOT}` : ''}\n`),
+  return { ...compose(`${open.length ? `${about(open[0][0]).title}${andMore(open.length - 1)}, and the` : 'The'} operator mail lost its memory`, `The state of the operator mail in alert/state.json cannot be read or written, so this mail repeats what is wrong, at most ${parts} times a day.\n\n${[...Object.entries(state.billing.waiting).map(([name, event]) => describeEvent(name, event)), ...open.map(([name, problem]) => describe(name, problem))].join('\n\n') || 'Nothing else is wrong.'}${open.length ? `\n\n${FOOT}` : ''}\n`),
     id: createHash('sha256').update(`without state ${dayOf(now)} ${part}`).digest('hex') };
 }
 
@@ -381,7 +387,7 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
 // audit log says what was told. The mail has the same id in every try, so it arrives once.
 export async function tellChange(text, { send, wait = () => sleep(3_000) }) {
   if (!/^[\x20-\x7e\n]{1,7000}$/u.test(text) || !text.trim()) throw new Error('Not a line of the audit log.');
-  const mail = compose(': a deployment or rollback', `${text.trimEnd()}\n\nIf this was not you, someone else has the deployment key: remove it from the host, and look at what runs there.\n`);
+  const mail = compose('a deployment or rollback', `${text.trimEnd()}\n\nIf this was not you, someone else has the deployment key: remove it from the host, and look at what runs there.\n`);
   for (let left = 3; ; await wait()) {
     try { return await send(mail); } catch (error) { if (!--left) throw error; }
   }

@@ -55,7 +55,7 @@ the public site. It mails the operator through Resend, from the same address as 
 - Whatever is still wrong a day after it was told is told again, every day until it ends. That mail lists everything that
   is wrong, with the time each problem was first seen and the latest log line, so there is one such mail a day. A mail that
   was not accepted counts as not sent, and the next look tries again.
-- The subject names the most serious problem and how many more there are, with `still` in a daily mail and `over` at the end.
+- The subject says `New`, `Over` or `Still wrong`, the most serious problem of that kind and how many more are wrong.
   Each problem comes with what readers notice and what to do. `PROBLEMS` in `alert.mjs` holds these texts, in the order of
   seriousness.
 - For the ingest: a failed, refused or overdue sweep, until a newer one is accepted. The mail says whether listings are
@@ -64,6 +64,9 @@ the public site. It mails the operator through Resend, from the same address as 
   out of date.
 - For sign-in: when the site stops offering codes, when 80% and when all of the code mails of a day or month are used,
   when Resend refuses mail for its quota, and when the runner gave up a code mail.
+- For made-up addresses: when a day has at least ten sign-in codes that nobody used, and they are a third of the code mails or
+  more. Justup cannot see returned mail, because its key can only send, so a few returned mails among many good ones show
+  only on the [Metrics page](https://resend.com/metrics) of Resend, which allows less than 4%.
 - For Stripe: what only an operator can settle there, such as a payment that arrived while the account was being deleted
   and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them. `BILLING_EVENTS`
   in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot

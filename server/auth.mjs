@@ -218,6 +218,16 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     });
   }
 
+  // Completes a deletion its reader confirmed earlier, once nothing outside this database stands in its way.
+  function finishDeletion(accountId) {
+    return transaction(() => {
+      if (!accountEmail.get(accountId)) return false;
+      recordDeletion('account', accountId);
+      deleteStoredAccount(accountId);
+      return true;
+    });
+  }
+
   function cleanup() {
     return { sessionsDeleted: removeExpired.run(now()).changes };
   }
@@ -235,7 +245,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     return entitlements.activateFreePeriod(current.account.id);
   }
 
-  return { acceptPolicy, signIn, session, logout, deleteAccount, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
+  return { acceptPolicy, signIn, session, logout, deleteAccount, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
     activateFreePeriod, accessForAccount: entitlements.accessForAccount,
     applyBillingEvent: entitlements.applyBillingEvent };
 }

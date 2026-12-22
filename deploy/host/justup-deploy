@@ -263,6 +263,12 @@ def unit_lines(text: str):
             yield section, key, value
 
 
+def property_arguments(properties) -> list:
+    """The arguments of systemd-run for these pairs. It takes a name such as `localhost` only as the whole value, although a unit file
+    takes a list with names in it."""
+    return [f"--property={key}={part}" for key, value in properties for part in (value.split() if key.startswith("IPAddress") else (value,))]
+
+
 def check_unit(name: str, text: str) -> None:
     """Refuse a unit that is not Justup's, that names, starts or orders against another service, or that opens more of the host.
 
@@ -522,7 +528,7 @@ class Host:
             for unit, allowed, targets in ((SERVICES[0], (), targets), (SERVICES[2], ("api",), {**targets, "systemBus": {"path": "/run/dbus"}})):
                 files = [self.path(f"/etc/systemd/system/{unit}")] + [path for path in self.address_files() if path.parent.name == f"{unit}.d"]
                 limits = [(key, value) for path in files for _, key, value in unit_lines(path.read_text()) if key in (*REACH, "User")]
-                results[unit] = json.loads(self._run("systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={OPERATOR}", *(f"--property={key}={value}" for key, value in limits),
+                results[unit] = json.loads(self._run("systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={OPERATOR}", *property_arguments(limits),
                                                      f"{VOLUME}/current/runtime/bin/node", f"{VOLUME}/current/app/deploy/host/network-probe.mjs", json.dumps(targets), seconds=60))
                 wrong += [f"{unit} {'does not reach' if name in allowed else 'reaches'} {name}" for name in targets if (results[unit].get(name) == "reached") != (name in allowed)]
         if wrong:
@@ -1019,7 +1025,7 @@ class Host:
             "RestrictSUIDSGID": "yes", "RestrictNamespaces": "yes", "LockPersonality": "yes", "SystemCallFilter": "@system-service", "SystemCallArchitectures": "native", **more,
         }
         try:
-            return self._run("systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={OPERATOR}", *(f"--property={key}={value}" for key, value in properties.items() if value is not None),
+            return self._run("systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={OPERATOR}", *property_arguments((key, value) for key, value in properties.items() if value is not None),
                              f"{release}/runtime/bin/node", *program, stdin=stdin, seconds=seconds + 60)
         except subprocess.CalledProcessError:
             raise
