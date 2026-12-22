@@ -13,8 +13,8 @@ metrics, the role mix beside pay per role, the hiring footprint beside "From the
 listings", the company's Positions, and "On the record". A `pending` report
 replaces everything between the masthead and Positions with "First report
 incoming.". Each section renders only from fields the report carries; a
-section whose sample is unavailable or holds no listing reads "No recent
-data", a [withheld breakdown](#leave-out-thin-breakdowns) says why, and a missing figure is a dash.
+section whose sample holds no listing reads "No recent data", one of paused
+listings "Updates delayed", a [withheld breakdown](#leave-out-thin-breakdowns) says why, and a missing figure is a dash.
 
 - Masthead: the company's name, mark, and its `industry` and `description`
   when the company record has them. "Company file / 007" comes from
@@ -24,7 +24,7 @@ data", a [withheld breakdown](#leave-out-thin-breakdowns) says why, and a missin
   time, as the feed's own rows without the employer.
 - Market block (`HiringOverTime.tsx`, geometry in `hiringChart.ts`): new
   listings in the last 7 days, the change against the 7 days before ("Comparison
-  paused" for a `stale` report or an uncovered day, "No previous-week baseline"
+  paused" for paused listings or an uncovered day, "No previous-week baseline"
   without a nonzero previous week), and the chart: a line of 7-day totals over
   daily bars. Only the ranges the history is long enough for are offered, 3M by
   default; a history under four weeks has no range and is drawn over four weeks,
@@ -32,8 +32,8 @@ data", a [withheld breakdown](#leave-out-thin-breakdowns) says why, and a missin
   there are more than four of them. Arrow keys, Home and End
   inspect days and announce them; a visually hidden table lists the weekly
   totals of the range. Below 720px the chart is drawn 560 units wide.
-- Metrics: the last 14 days are the two 7-day totals added, and a dash on a
-  `stale` report; salary disclosure is
+- Metrics: the last 14 days are the two 7-day totals added, and a dash while
+  listings are paused; salary disclosure is
   `reportedSalaries.reportedSampleSize` over the sample; remote roles are the
   remote workplace count over the listings that state a workplace, with the count
   of those that do not, and a dash when none does; hiring in counts the footprint's
@@ -46,21 +46,21 @@ data", a [withheld breakdown](#leave-out-thin-breakdowns) says why, and a missin
   first, at most seven roles, each range with its currency. Whole amounts read in
   thousands ("135k") and whole thousands from a million in millions ("10.5m"),
   never rounded. With listings in the role sample but no annual range it reads
-  "No reported salary ranges yet."; with an unavailable or empty sample, "No
-  recent sample"; without `roleSalaries` the panel is absent.
+  "No reported salary ranges yet."; with an empty sample, "No
+  recent data", and with paused listings "Updates delayed"; without `roleSalaries` the panel is absent.
 - From the listings: the workplace mix as shares of the listings that state one (a listing can
   report more than one mode), with the count of those that do not, and the five most frequent `skills`.
 - On the record: the latest check, the approved career-page links, the delay
-  notice for a `stale` report and the request link.
+  notice for paused listings and the request link.
 
 ## Read the globe
 
 The footprint globe appears once a report has loaded, never while it loads or
 after a failed read. It sits beside the five countries with the most listings; the
 rest of the list stays readable to screen readers, and the list and its sample
-count are readable in public HTML with JavaScript disabled. An empty, stale or
+count are readable in public HTML with JavaScript disabled. An empty or
 unmapped sample keeps the globe neutral and labels the hiring countries
-unknown.
+unknown; for paused listings the neutral globe stands beside "Updates delayed".
 
 Countries with listings are ink, other land cream, on a coral dotted ocean.
 The view opens centred on the hiring countries, weighted by listings; when they
@@ -228,7 +228,7 @@ The browser report decoder (`web/src/api/decode.ts`) accepts five optional field
 for the report layout. The API does not compute them, so its responses omit
 them, and a report without them decodes as before.
 
-- `reportState` is `current`, `pending` or `stale`, as the server decides. It is
+- `reportState` is `current` or `pending`, as the server decides. It is
   required whenever any of the other four is present. A `pending` report carries
   no numeric field: none of `hiringRoles`, `reportedSalaries`, `experienceMix`,
   `workplaceMix`, `hiringFootprint`, `listingActivity`, `roleSalaries` or `skills`.
@@ -271,8 +271,8 @@ them, and a report without them decodes as before.
 
 The "LAST 14 DAYS" metric is the sum of the two 7-day totals. Without `listingActivity` it is left out.
 
-`tests/browser/company-report-fixture.mjs` has synthetic full, pending, stale,
-short-history and source-only reports, an available sample with no listing, unavailable samples,
+`tests/browser/company-report-fixture.mjs` has synthetic full, pending, paused,
+short-history and source-only reports, an available sample with no listing,
 pay reported only by the hour and month, and nine roles across seven countries;
 `web/src/api/companyReport.test.ts` decodes them and rejects malformed
 values.

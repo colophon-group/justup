@@ -155,6 +155,7 @@ test('hydration seeds release to account or visitor preference while explicit ro
 test('processing admission, free-period and edge notices are translated as owned UI text', () => {
   const notices = [
     'Sign-in is unavailable right now. Try again later.',
+    'Search is unavailable right now. Try again later.',
     'Check the email address.',
     'We can’t send more codes right now.',
     'Too many tries. Try again in {minutes} min.',

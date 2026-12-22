@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { access, company, job, mockApi, session } from './api-fixture.mjs';
 import { emptySampleCompanyReport, fullCompanyReport, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport,
-  shortHistoryCompanyReport, staleCompanyReport, staleCoveredCompanyReport, thinCompanyReport, unavailableSampleCompanyReport } from './company-report-fixture.mjs';
+  shortHistoryCompanyReport, pausedCompanyReport, thinCompanyReport, uncoveredPausedCompanyReport } from './company-report-fixture.mjs';
 
 const DESKTOP = { width: 1411, height: 900 }, PHONE = { width: 390, height: 844 };
 
@@ -252,8 +252,8 @@ for (const viewport of [DESKTOP, PHONE]) {
       expect(errors).toEqual([]);
     });
 
-    test('a stale report pauses the comparison and keeps the history it has', async ({ page }) => {
-      const errors = await openReport(page, staleCompanyReport('library'));
+    test('listings paused for days leave the history with uncovered days', async ({ page }) => {
+      const errors = await openReport(page, uncoveredPausedCompanyReport('library'));
       const block = market(page);
       await expect(block.locator('.report-quote-line strong')).toHaveText('—');
       await expect(block.locator('.report-change')).toHaveText('Comparison paused');
@@ -267,7 +267,7 @@ for (const viewport of [DESKTOP, PHONE]) {
       await expect(record.locator('.report-coverage-warning')).toHaveText('Updates are delayed. Comparisons resume when coverage returns.');
       await expect(record.locator('.last-check')).toHaveText('Last checked 28 Oct 2026');
       expect(await noOverflow(page)).toBe(true);
-      await capture(page, `report-stale-${width}`);
+      await capture(page, `report-paused-uncovered-${width}`);
       expect(errors).toEqual([]);
     });
 
@@ -286,21 +286,23 @@ for (const viewport of [DESKTOP, PHONE]) {
       expect(errors).toEqual([]);
     });
 
-    test('unavailable samples keep the chart and read "No recent data" in every figure', async ({ page }) => {
-      const errors = await openReport(page, unavailableSampleCompanyReport('library'));
-      await expect(market(page).locator('.report-quote-line strong')).toHaveText('21');
-      await expect(metric(page, 0)).toContainText('63');
-      await expect(metric(page, 1)).toHaveText('SALARY DISCLOSURE—No recent data');
-      await expect(metric(page, 2)).toContainText('—');
-      await expect(metric(page, 3)).toContainText('—');
-      await expect(page.getByRole('region', { name: 'Where the demand is.' }).locator('.report-empty')).toHaveText('No recent data');
-      await expect(page.locator('.report-levels li')).toHaveText(['No recent data']);
-      await expect(page.getByRole('region', { name: 'The pay on paper.' }).locator('.report-empty')).toHaveText('No recent data');
-      await expect(page.getByRole('region', { name: 'Where the roles are.' })).toContainText('Hiring countries are unknown.');
+    test('paused listings keep the chart, pause the comparison and say in every figure that updates are delayed', async ({ page }) => {
+      const errors = await openReport(page, pausedCompanyReport('library'));
+      await expect(market(page).locator('.report-quote-line strong')).toHaveText('—');
+      await expect(market(page).locator('.report-change')).toHaveText('Comparison paused');
+      await expect(metric(page, 0)).toHaveText('LAST 14 DAYS—new listings observed');
+      await expect(metric(page, 1)).toHaveText('SALARY DISCLOSURE—Updates delayed');
+      await expect(metric(page, 2)).toHaveText('REMOTE ROLES—Updates delayed');
+      await expect(metric(page, 3)).toHaveText('HIRING IN—Updates delayed');
+      await expect(page.getByRole('region', { name: 'Where the demand is.' }).locator('.report-empty')).toHaveText('Updates delayed');
+      await expect(page.locator('.report-levels li')).toHaveText(['Updates delayed']);
+      await expect(page.getByRole('region', { name: 'The pay on paper.' }).locator('.report-empty')).toHaveText('Updates delayed');
+      await expect(page.getByRole('region', { name: 'Where the roles are.' })).toContainText('Updates delayed');
       const notes = page.getByRole('region', { name: 'Worth a closer look.' });
-      await expect(notes.locator('.report-notebook-row p')).toHaveText(['No recent data', 'No recent data']);
+      await expect(notes.locator('.report-notebook-row p')).toHaveText(['Updates delayed', 'Updates delayed']);
+      await expect(page.locator('#company-page')).not.toContainText(/No recent data|Hiring countries are unknown|UNKNOWN/);
       expect(await noOverflow(page)).toBe(true);
-      await capture(page, `report-unavailable-samples-${width}`);
+      await capture(page, `report-paused-${width}`);
       expect(errors).toEqual([]);
     });
   });
@@ -345,13 +347,6 @@ test('role families read in the interface language, in the role mix and in pay p
     await expect(page.locator('.report-role-row')).toHaveText([`01${software}3`, `02${data}2`]);
     await expect(page.locator('.report-pay-row > div:first-child > span')).toHaveText([software, data]);
   }
-});
-
-test('a stale report with every day covered still shows no last 14 days', async ({ page }) => {
-  const errors = await openReport(page, staleCoveredCompanyReport('library'));
-  await expect(market(page).locator('.report-change')).toHaveText('Comparison paused');
-  await expect(metric(page, 0)).toHaveText('LAST 14 DAYS—new listings observed');
-  expect(errors).toEqual([]);
 });
 
 test('more roles than the rows: seven role and pay rows shown, every role ranked for screen readers, five countries named', async ({ page }) => {

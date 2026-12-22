@@ -116,6 +116,7 @@ searches, drafts and viewed postings into the account.
 - **Request a company.** The user names a company; known companies resolve immediately, unknown ones go
   through a model-assisted identity lookup and the user confirms or rejects the candidate. A company the
   catalogue already has is not requested: its page opens, or its priority is requested while it is being set up.
+  While nobody can sign in, the page says so above the form and takes no text from a signed-out reader.
   An accepted
   company the catalogue does not have is "Being added": only the people who requested it see it, in their
   Requested and Followed views, their requests and its page. It is in no public list, search, filter, report or
