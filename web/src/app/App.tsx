@@ -21,6 +21,7 @@ import wordmarkUrl from "./justup-wordmark.svg?inline";
 import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
+import { ReleaseNotice } from './ReleaseNotice.tsx';
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
 import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
@@ -43,9 +44,14 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   useLayoutEffect(() => {
     client.setExplicitRequestLocale(explicitRequestLocale);
   }, [client, explicitRequestLocale]);
-  const workspaceBridge = useRef<{ flush: (signal?: AbortSignal) => Promise<void> } | null>(null);
+  const workspaceBridge = useRef<{ flush: (signal?: AbortSignal) => Promise<void>; unsavedText: () => boolean } | null>(null);
   const persistenceReady = useCallback((bridge: typeof workspaceBridge.current) => { workspaceBridge.current = bridge; }, []);
   const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { await workspaceBridge.current?.flush(signal); }, []);
+  const unsentRequest = useRef(false);
+  const keepText = useCallback(async () => {
+    await workspaceBridge.current?.flush().catch(() => {});
+    return !workspaceBridge.current?.unsavedText() && !unsentRequest.current;
+  }, []);
   const [session, setSession] = useState<Session | null>(null),
     [notice, setNotice] = useState("Connecting to the edition…"),
     [connecting, setConnecting] = useState(true),
@@ -382,6 +388,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         </div>
         <HiringWire client={client} connected={!!session} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
         <main ref={mainRef} id="main" tabIndex={-1}>
+          <ReleaseNotice keep={keepText} />
           <div
             id="service-notice"
             className="service-notice"
@@ -455,6 +462,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             prefill={companyPrefill}
             onPrefillConsumed={consumePrefill}
             onTrackRequests={trackRequests}
+            unsentText={unsentRequest}
           /> : null}
           {route.page === "membership" ? <MembershipPage
             key={`membership-${epoch}`}

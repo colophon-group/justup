@@ -1,4 +1,5 @@
 // "Where the roles are.": the hiring countries on a fixed-scale globe beside the five with the most listings.
+import { release } from '../../shared/release.ts';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import type { CompanyHiringFootprint } from '../../api/types';
@@ -23,7 +24,7 @@ export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint
   useEffect(() => {
     if (import.meta.env.SSR || boundaries) return;
     let current = true;
-    void import('./country-boundaries').then(({ countryBoundaries }) => {
+    void release.load(() => import('./country-boundaries')).then(({ countryBoundaries }) => {
       if (current) setBoundaries(countryBoundaries);
     }).catch(() => { /* The coastlines and the country list remain if the map asset cannot load. */ });
     return () => { current = false; };

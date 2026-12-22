@@ -1,7 +1,7 @@
 import { openPage, pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 // A request records a supported identity, never an invented company or crawler start.
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import type { ApiClient } from '../../api/client';
 import type { CompanyRequestPrefill, Session } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
@@ -26,8 +26,10 @@ export interface CompanyRequestPageProps {
   onPrefillConsumed: () => void;
   /** Opens the catalogue's Requested view. */
   onTrackRequests: () => void;
+  /** Set while a field holds text that was not sent. */
+  unsentText: MutableRefObject<boolean>;
 }
-export function CompanyRequestPage({ client, session, active, onSignIn, accountEpoch, prefill, onPrefillConsumed, onTrackRequests, onFollowsChanged, monitoringClock = null }: CompanyRequestPageProps) {
+export function CompanyRequestPage({ client, session, active, onSignIn, accountEpoch, prefill, onPrefillConsumed, onTrackRequests, onFollowsChanged, monitoringClock = null, unsentText }: CompanyRequestPageProps) {
   const { t, locale, notice } = useInterfaceLocale();
   const [input, setInput] = useState('');
   const [scope, setScope] = useState('');
@@ -67,6 +69,10 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   // A question about the link itself is answered with another one, which replaces the lead.
   const replacesLead = request?.status === 'clarification' && request.reason !== undefined;
   const detailsLimit = replacesLead ? LEAD_LIMIT : Math.max(0, LEAD_LIMIT - (request?.input.length ?? 0) - DETAILS_JOIN.length);
+  useLayoutEffect(() => {
+    unsentText.current = (request ? [details] : [input, scope]).some(text => text.trim() !== '');
+    return () => { unsentText.current = false; };
+  }, [unsentText, request, input, scope, details]);
   const canSubmit = !session?.user || session.capabilities.companyRequests === true;
   function act(action: () => unknown) { moveFocus.current = true; void action(); }
   /** Back to the form with the lead as it was sent, details included. */

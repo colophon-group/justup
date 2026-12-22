@@ -25,6 +25,7 @@ import {
 import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sameReader } from './sessionOwner.ts';
+import { release, type ReleaseWatch } from '../shared/release.ts';
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -79,7 +80,9 @@ interface ClientOptions {
   onGuestTokenRenewed?: (renewed: Pick<Session, "csrfToken" | "visitor">) => void;
   /** The browser now belongs to another account or visitor than this page. */
   onReaderChanged?: () => void;
+  release?: Pick<ReleaseWatch, 'answered' | 'unreadable'>;
 }
+const RELEASE_HEADER = 'X-Justup-Release';
 const ignored = (value: unknown): void => {
   if (value !== undefined) record(value, "acknowledgement");
 };
@@ -102,6 +105,7 @@ export class ApiClient {
   private readonly onAuthenticationChanged: (() => void) | undefined;
   private readonly onGuestTokenRenewed: ClientOptions["onGuestTokenRenewed"];
   private readonly onReaderChanged: (() => void) | undefined;
+  private readonly release: Pick<ReleaseWatch, 'answered' | 'unreadable'>;
   constructor(options: ClientOptions = {}) {
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.onSessionExpired = options.onSessionExpired;
@@ -110,6 +114,7 @@ export class ApiClient {
     this.onAuthenticationChanged = options.onAuthenticationChanged;
     this.onGuestTokenRenewed = options.onGuestTokenRenewed;
     this.onReaderChanged = options.onReaderChanged;
+    this.release = options.release ?? release;
   }
   // Request-only route presentation; never persists a preference or changes a query.
   setExplicitRequestLocale(locale: InterfaceLocale | null): void {
@@ -252,12 +257,15 @@ export class ApiClient {
           "request_timeout",
           "The request timed out. Please try again.",
         );
+      const commit = response.headers.get(RELEASE_HEADER);
+      this.release.answered(commit);
       let value: unknown;
       try {
         value = response.status === 204 ? undefined : await Promise.race([response.json(), cancellation]);
       } catch {
         if (options.signal?.aborted || stale())
           throw new DOMException("Request cancelled", "AbortError");
+        if (!controller.signal.aborted) this.release.unreadable(commit);
         throw new ApiError(
           response.status,
           "invalid_response",
@@ -315,7 +323,8 @@ export class ApiClient {
         }
         throw error;
       }
-      return decode(value);
+      try { return decode(value); }
+      catch (error) { this.release.unreadable(commit); throw error; }
     } finally {
       this.privateRequests.delete(controller);
       controller.signal.removeEventListener('abort', cancel);
@@ -337,12 +346,16 @@ export class ApiClient {
         credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'text/event-stream', ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}) }, signal: controller.signal,
       });
       clearTimeout(headersDeadline);
+      const commit = response.headers.get(RELEASE_HEADER);
+      this.release.answered(commit);
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
         throw new ApiError(response.status, 'live_unavailable', 'Live results are unavailable. Check again to reconnect.');
       }
       await readLiveResults(response, controller.signal, frame => {
-        if (!controller.signal.aborted && !this.suspended && version === this.sessionVersion) receive(frame);
+        if (controller.signal.aborted || this.suspended || version !== this.sessionVersion) return;
+        try { receive(frame); }
+        catch (error) { this.release.unreadable(commit); throw error; }
       });
     } finally { clearTimeout(headersDeadline); signal.removeEventListener('abort', abort); this.privateRequests.delete(controller); }
   }

@@ -23,7 +23,7 @@ interface Props {
   onSignIn: (reason?: string) => void;
   dialogOpen: boolean;
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
-  onPersistenceReady: (bridge: { flush: (signal?: AbortSignal) => Promise<void> } | null) => void;
+  onPersistenceReady: (bridge: { flush: (signal?: AbortSignal) => Promise<void>; unsavedText: () => boolean } | null) => void;
   onVisitorRebootstrap: () => Promise<void>;
   onLiveInvalidated: (reason: LiveUnavailable) => void;
 }
@@ -52,9 +52,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush });
+    onPersistenceReady({ flush: workspace.flush, unsavedText: workspace.unsavedText });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush]);
+  }, [onPersistenceReady, workspace.flush, workspace.unsavedText]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),

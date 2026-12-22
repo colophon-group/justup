@@ -1762,6 +1762,19 @@ export const messages = {
     "I tuoi dati salvati restano nel servizio.",
     "Tus datos guardados permanecen en el servicio."
   ],
+  "Justup was updated while this page was open, so please reload it.": [
+    "Justup wurde aktualisiert, während diese Seite offen war, bitte lade sie neu.",
+    "Justup a été mis à jour pendant que cette page était ouverte, veuillez la recharger.",
+    "Justup è stato aggiornato mentre questa pagina era aperta: ricaricala, per favore.",
+    "Justup se ha actualizado mientras esta página estaba abierta, por favor recárgala."
+  ],
+  "Your unsent text may not be saved. Copy it before you reload.": [
+    "Dein nicht gesendeter Text ist vielleicht nicht gespeichert. Kopiere ihn, bevor du neu lädst.",
+    "Votre texte non envoyé n’est peut-être pas enregistré. Copiez-le avant de recharger la page.",
+    "Il testo non inviato potrebbe non essere salvato. Copialo prima di ricaricare la pagina.",
+    "Puede que tu texto sin enviar no esté guardado. Cópialo antes de recargar la página."
+  ],
+  "Reload": ["Neu laden", "Recharger", "Ricarica", "Recargar"],
   "Reload Justup": [
     "Justup neu laden",
     "Recharger Justup",

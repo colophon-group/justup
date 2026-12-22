@@ -125,6 +125,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   return async function handler(req, res) {
     const requestId = randomUUID(), started = now(); let category = 'unknown';
     res.setHeader('X-Request-ID', requestId);
+    // An open page compares it with its own commit when something fails.
+    if (config.sourceCommit) res.setHeader('X-Justup-Release', config.sourceCommit);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');

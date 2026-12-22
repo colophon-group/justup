@@ -24,6 +24,18 @@ const session = () =>
       usageUrl: null,
     },
   });
+test("an answer that cannot be read is reported with the commit that sent it, a refusal is not", async () => {
+  const commit = "b".repeat(40), reports: string[] = [];
+  const release = { answered: (value: string | null) => { reports.push(`answered ${value}`); }, unreadable: (value: string | null) => { reports.push(`unreadable ${value}`); } };
+  const answers = [new Response("{}", { headers: { "X-Justup-Release": commit } }), new Response("<html>", { headers: { "X-Justup-Release": commit } }), new Response('{"error":{"code":"not_found"}}', { status: 404 })];
+  const client = new ApiClient({ release, fetch: (async () => answers.shift()!) as typeof fetch });
+  for (let i = 0; i < 3; i++) await assert.rejects(client.getSession());
+  assert.deepEqual(reports, [`answered ${commit}`, `unreadable ${commit}`, `answered ${commit}`, `unreadable ${commit}`, "answered null"]);
+  const stream = new ApiClient({ release, fetch: (async () => new Response("event: snapshot\nid: x\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream", "X-Justup-Release": commit } })) as typeof fetch });
+  reports.length = 0;
+  await assert.rejects(stream.streamResults("account", "s", 1, "en", null, new AbortController().signal, () => { throw new Error("unknown event"); }));
+  assert.deepEqual(reports, [`answered ${commit}`, `unreadable ${commit}`]);
+});
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,

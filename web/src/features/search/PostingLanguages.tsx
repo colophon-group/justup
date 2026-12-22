@@ -10,13 +10,14 @@ import {
   LANGUAGE_PAGE, MAX_POSTING_LANGUAGES, browserLanguageNames, languageRows, localLanguageName, orderLanguageRows, otherLanguageNames, selectLanguage,
   type LanguageRecord,
 } from "./postingLanguageList.ts";
+import { release } from "../../shared/release.ts";
 
 // The language catalogue is a separate browser chunk, fetched once on the first "Show more" or search.
 // The server renderer never loads it, so the Worker bundle leaves it out.
 let catalogueLoad: Promise<readonly LanguageRecord[]> | null = null;
 function loadLanguageCatalogue(): Promise<readonly LanguageRecord[]> {
   if (import.meta.env.SSR) return Promise.reject(new Error("The language catalogue loads only in the browser."));
-  catalogueLoad ??= import("./language-catalogue").then(module => module.languageCatalogue, error => { catalogueLoad = null; throw error; });
+  catalogueLoad ??= release.load(() => import("./language-catalogue")).then(module => module.languageCatalogue, error => { catalogueLoad = null; throw error; });
   return catalogueLoad;
 }
 

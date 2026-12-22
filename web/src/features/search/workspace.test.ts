@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { currentProposal, emptyWorkspace, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
+import { currentProposal, emptyWorkspace, hasUnsavedText, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
 import { ageText, metadataText, salaryText, workplaceKind } from "./format.ts";
 import type { Search } from "../../api/types.ts";
 const search = (id = "s", revision = 1, query = "Library jobs"): Search => ({
@@ -11,6 +11,12 @@ const search = (id = "s", revision = 1, query = "Library jobs"): Search => ({
   status: "ready",
   requirements: [],
   warnings: [],
+});
+test("text counts as unsaved until the stored copy holds it", () => {
+  const stored = { activeSearchId: "s", drafts: { s: "Library jobs" } };
+  assert.equal(hasUnsavedText({ activeSearchId: null, drafts: { s: "Library jobs", new: " " } }, stored), false);
+  assert.equal(hasUnsavedText({ activeSearchId: "s", drafts: { s: "Library jobs in Bern" } }, stored), true);
+  assert.equal(hasUnsavedText({ activeSearchId: null, drafts: { new: "Nurse" } }, { activeSearchId: null, drafts: {} }), true);
 });
 test("initial hydration respects an empty editor already chosen by the user", () => {
   for (const action of [

@@ -43,7 +43,7 @@ Files under `/assets/` are named by their content, and browsers keep them for a 
 | Company catalogue, source reports and identity requests | `src/features/companies/` |
 | Hiring footprint globe controls, projection and local geography | `src/features/companies/CompanyGlobe.tsx`, `globe.ts` and [geography provenance](src/features/companies/geography.md) |
 | Interface copy in English, German, French, Italian and Spanish | `src/i18n/messages.ts`; see [interface copy](#interface-copy) |
-| Dialog, confirmation message, company mark and measured viewport reveal behavior | `src/shared/` |
+| Dialog, confirmation message, company mark, measured viewport reveal behavior and [release check](#open-pages-and-releases) | `src/shared/` |
 | Coral, cream and ink tokens and component styling | `src/styles/` |
 | Public documents readable without JavaScript | `src/public/` shared App rendering; `policies/` generated notices and their `policies.css` |
 
@@ -66,6 +66,18 @@ Sign-in has two steps in one dialog: the email address, then the code sent to it
 The result refresh action reads the accepted search revision without submitting the current text for interpretation. Unsent edits remain in the search bar. A same-owner session reconciliation resumes only the selected search’s already-recorded task through GET polling after workspace reconciliation; it does not resubmit or reinterpret the query. Search warnings can offer an editable company-request lead. Opening it sends no request; only form submission starts discovery. Unverified imported results are cleared and paused with the source reason and a manual retry, rather than reported as a completed empty search.
 
 Company requests use stable request keys and server task identities. A network interruption or polling timeout can resume the same pending work. Clarification and exact candidate confirmation remain explicit; a recorded identity never claims that career-page collection has started.
+
+## Open pages and releases
+
+`src/shared/release.ts` decides when an open page offers to reload, and `src/app/ReleaseNotice.tsx` shows the offer. The page knows its commit from `justup-source` in its document, and the API names its own in `X-Justup-Release`. The offer appears when three things hold: an answer of another commit could not be read or a file loaded on first use is missing, the API's commit differs from the page's, and the site serves another commit at `/__release/version`. Different commits alone show nothing. A local page has no commit and never offers a reload.
+
+| Situation | What an open page shows |
+|---|---|
+| The API is deployed first | The ordinary error. A reload would return the same page, so none is offered. While the failure stands, the next answer after a minute looks at the site again. |
+| The site is deployed first | A missing file shows its ordinary error until the API follows. The next answer then brings the offer. |
+| Both are rolled back | The same as a deployment: the older commit is another commit. |
+
+The page never reloads by itself. "Reload" first saves the drafts. When a draft cannot be saved within five seconds, or the company request form holds text, the notice asks the reader to copy it, and a second press reloads.
 
 ## Interface copy
 
