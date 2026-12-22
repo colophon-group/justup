@@ -622,6 +622,10 @@ function guide(site) {
 async function restorable(t, ids) {
   const site = host(t), steps = guide(site);
   site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT');
+  // The table of server/stripe-billing.mjs in which the guide looks a customer up.
+  site.store.db.exec(`CREATE TABLE justup_billing_accounts(account_id TEXT PRIMARY KEY,billing_reference TEXT NOT NULL UNIQUE,customer_id TEXT UNIQUE,subscription_id TEXT UNIQUE,
+    settled_invoice_id TEXT,locale TEXT NOT NULL,policy_key TEXT NOT NULL,closing_revision INTEGER NOT NULL DEFAULT 0,termination_revision INTEGER,termination_verified_at INTEGER,
+    current_checkout_operation_id TEXT,next_check_at INTEGER,check_failures INTEGER NOT NULL DEFAULT 0) STRICT`);
   for (const id of ids) site.store.db.prepare('INSERT INTO auth_accounts VALUES(?,?,1)').run(id, `${id}@example.test`);
   site.now = Date.now(); await site.run();
   renameSync(site.open(site.keys('sets')[0]), join(site.volume, 'restore/set'));
@@ -629,7 +633,7 @@ async function restorable(t, ids) {
 }
 
 test('the guide restores a set without any journal, keeps what only the log holds, and follows no link in the state directory', async t => {
-  const { block, run, works, site, accounts } = await restorable(t, ['gone', 'stays']), heading = 'When the journal is lost everywhere';
+  const { block, run, works, site, accounts } = await restorable(t, ['also', 'gone', 'stays']), heading = 'When the journal is lost everywhere';
   const secret = join(site.volume, 'root-only'), place = block(heading, 'mv -T $state'), start = block(heading, '--new-deletion-journal');
   writeFileSync(secret, 'root');
   // What a service that was broken into can leave there.
@@ -644,14 +648,20 @@ test('the guide restores a set without any journal, keeps what only the log hold
   rmSync(join(site.state, `${DATABASE}-wal`));
   assert.match(works(start), /"deletionJournal":"new"/u);
   assert.equal(block(heading, 'record-deletion').trim(), 'justup-deploy record-deletion <account-id>');
-  assert.equal(recordDeletion({ dbPath: join(site.state, DATABASE), journalPath: site.journalPath, id: 'gone' }).deletionsToRepeat, 1);
+  const lookUp = address => works(block(heading, 'Address or number').replace(/read -rp '[^']*' known/u, `known='${address}'`));
+  // Whoever opens the database last without writing leaves its log there, and the next command has to take it for what it is.
+  for (const [index, id] of ['gone', 'also'].entries()) {
+    assert.match(lookUp(`${id}@Example.test`), new RegExp(`id: '${id}'`, 'u'));
+    assert.ok(existsSync(join(site.state, `${DATABASE}-wal`)));
+    assert.equal(recordDeletion({ dbPath: join(site.state, DATABASE), journalPath: site.journalPath, id }).deletionsToRepeat, index + 1);
+  }
   // A process that is killed leaves its last writes in the -wal alone.
   spawnSync(process.execPath, ['--no-warnings', '-e', `const db = new (require('node:sqlite').DatabaseSync)(${JSON.stringify(join(site.state, DATABASE))});
     db.exec("PRAGMA journal_mode=WAL; INSERT INTO auth_accounts VALUES('late','late@example.test',1)"); process.kill(process.pid, 'SIGKILL');`]);
   symlinkSync(secret, join(site.state, 'restored.sqlite'));
-  assert.match(works(block(heading, '--prepare-restored-db')), /"deletionsRepeated":1/u);
+  assert.match(works(block(heading, '--prepare-restored-db')), /"deletionsRepeated":2/u);
   works(block(heading, 'rm -f preview.sqlite-wal'));
   assert.deepEqual([accounts(), readFileSync(secret, 'utf8')], [['late', 'stays'], 'root']);
-  assert.match(works(block(heading, 'Address or number').replace(/read -rp '[^']*' known/u, "known='Stays@Example.test'")), /id: 'stays'/u);
+  assert.match(lookUp('Stays@Example.test'), /id: 'stays'/u);
   assert.match(works(block(heading, '--skip')), /"restoredBilling": "skipped"/u);
 });

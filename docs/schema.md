@@ -48,7 +48,8 @@ place, so it appears whole or not at all. If it is killed on the way, a journal 
 
 `--prepare-restored-db` and `--new-deletion-journal` also open a database that is not live. SQLite would write the log
 or the `-journal` of a lost database into it, so a copy has to stand alone. A new and a prepared database have no log until a service
-opens them first, and say so in their header; a `-wal` beside such a file belongs to another database. A
+opens them first, and say so in their header; a `-wal` beside such a file belongs to another database. Once a set that was put in place has been opened, its header
+says that it uses a log, so `--new-deletion-journal` and `record-deletion` accept its `-wal`; the preparation does not. A
 `-journal` beside a live database is not refused, because it can be its own, from a write that was cut off: whoever puts
 a database at this path moves the old `-journal` away first. `--new-deletion-journal` cannot tell a copy that has the live
 mark and another database's log from the live database, so use it on a copy only in a new, empty folder. No command

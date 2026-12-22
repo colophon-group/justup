@@ -406,7 +406,8 @@ true. The answer names the reason, and `logs audit` shows which set and journal 
 journal knows. Until the restore has ended, a deployment and a rollback only switch the release and start nothing. To end it:
 
 - Send `check-billing`. It compares again and starts Justup, also when the host restarted in the middle of the restore, and
-  deletes the copies of the backup that a restore which was cut off left on the volume. When Stripe refused the key, deploy
+  deletes the copies of the backup that a restore which was cut off left on the volume. When the new database was not in place
+  yet, the old one first gets its log back from `backups/replaced-…`. When Stripe refused the key, deploy
   a configuration with a working one first.
 - When the present database was another one, lost or damaged, nothing shows whether somebody paid after the backup, and a
   host without a key asks: if nobody ever paid, send `skip-billing`. Otherwise deploy a configuration with the key and send

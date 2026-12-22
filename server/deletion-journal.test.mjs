@@ -344,6 +344,14 @@ test('a proven deletion is written once, for a known account, and the preparatio
   assert.deepEqual(prepared.prepare('SELECT id FROM auth_accounts').all(), []);
 });
 
+test('a proven deletion that was not repeated yet keeps the database closed, also right after the last opening', async t => {
+  const files = storage(t), f = await start(t, files), id = (await f.register('one')).account.id; await f.close();
+  const db = connectDatabase(files.dbPath); t.after(() => db.close());
+  recordProvenDeletion({ db, path: files.journalPath, id, now: () => AT });
+  assert.throws(() => openDeletionJournal({ db, path: files.journalPath, now: () => AT }), /Prepare it with/u);
+  assert.equal(files.lines().at(-1).id, id);
+});
+
 test('entries expire with the backups they protect, and a backup the journal does not cover is refused', async t => {
   const files = storage(t); let clock = AT;
   const store = openStore(files.dbPath); t.after(() => store.close());
