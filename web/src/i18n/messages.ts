@@ -110,12 +110,6 @@ export const messages = {
   "Company updates": ["Unternehmensmeldungen", "Actualités des entreprises", "Aggiornamenti dalle aziende", "Noticias de empresas"],
   "Newly observed listings: {previous} previous week, {current} current week": ["Neu erfasste Stellenanzeigen: {previous} in der Vorwoche, {current} in der aktuellen Woche", "Nouvelles offres repérées : {previous} la semaine précédente, {current} cette semaine", "Nuovi annunci rilevati: {previous} la settimana precedente, {current} questa settimana", "Nuevas ofertas detectadas: {previous} la semana anterior, {current} esta semana"],
   "Newly observed listings changed {change}; {previous} previous week, {current} current week": ["Änderung neu erfasster Stellenanzeigen: {change}; {previous} in der Vorwoche, {current} in der aktuellen Woche", "Évolution des nouvelles offres repérées : {change} ; {previous} la semaine précédente, {current} cette semaine", "Variazione dei nuovi annunci rilevati: {change}; {previous} la settimana precedente, {current} questa settimana", "Cambio en las nuevas ofertas detectadas: {change}; {previous} la semana anterior, {current} esta semana"],
-  "This is unavailable in this language right now. Switch to English or try again later.": [
-    "Das ist in dieser Sprache gerade nicht verfügbar. Wechsle zu Englisch oder versuche es später erneut.",
-    "Cette fonction est momentanément indisponible dans cette langue. Passez à l’anglais ou réessayez plus tard.",
-    "Questa funzione non è al momento disponibile in questa lingua. Passa all’inglese o riprova più tardi.",
-    "Esta función no está disponible en este idioma ahora. Cambia al inglés o vuelve a intentarlo más tarde."
-  ],
   "This is unavailable right now. Try again later.": [
     "Das ist gerade nicht verfügbar. Versuche es später erneut.",
     "Cette fonction est momentanément indisponible. Réessayez plus tard.",
@@ -203,11 +197,11 @@ export const messages = {
     "Trova offerte rilevate per la prima volta negli ultimi 14 giorni. Fonti originali dei datori di lavoro, nessun posizionamento a pagamento e copertura trasparente delle aziende.",
     "Encuentra ofertas vistas por primera vez en los últimos 14 días. Fuentes originales de las empresas, sin posiciones de pago y con cobertura transparente."
   ],
-  "Browse the companies included in Justup and open their hiring reports: new listings over time, roles, pay and hiring countries, where the listings state them. Request a missing company.": [
-    "Durchsuche die Unternehmen auf Justup und öffne ihre Stellenberichte: neue Stellen im Zeitverlauf, Rollen, Gehalt und Einstellungsländer, soweit die Anzeigen sie nennen. Schlage ein fehlendes Unternehmen vor.",
-    "Parcourez les entreprises présentes sur Justup et ouvrez leurs rapports de recrutement : nouvelles offres au fil du temps, postes, salaires et pays de recrutement, lorsque les offres les indiquent. Proposez une entreprise manquante.",
-    "Esplora le aziende presenti su Justup e apri i loro rapporti sulle offerte: nuovi annunci nel tempo, ruoli, retribuzioni e paesi di assunzione, quando gli annunci li indicano. Proponi un’azienda mancante.",
-    "Explora las empresas incluidas en Justup y abre sus informes de empleo: nuevas ofertas a lo largo del tiempo, puestos, salarios y países de contratación, cuando las ofertas los indican. Solicita una empresa que falte."
+  "Browse the companies included in Justup and open their hiring reports: roles, remote work and hiring countries in recent listings. Request a missing company.": [
+    "Durchsuche die Unternehmen auf Justup und öffne ihre Stellenberichte: Rollen, Remote-Arbeit und Länder in aktuellen Anzeigen. Schlage ein fehlendes Unternehmen vor.",
+    "Parcourez les entreprises présentes sur Justup et ouvrez leurs rapports de recrutement : postes, télétravail et pays dans les offres récentes. Proposez une entreprise manquante.",
+    "Esplora le aziende presenti su Justup e apri i loro rapporti sulle offerte: ruoli, lavoro da remoto e paesi negli annunci recenti. Proponi un’azienda mancante.",
+    "Explora las empresas incluidas en Justup y abre sus informes de empleo: puestos, trabajo remoto y países en las ofertas recientes. Solicita una empresa que falte."
   ],
 
   "{count} position still awaiting requirement checks.": [
@@ -361,7 +355,6 @@ export const messages = {
     "Questa ricerca è cambiata. Ricaricala e riprova.",
     "Esta búsqueda ha cambiado. Recárgala e inténtalo de nuevo."
   ],
-  "This company was already confirmed.": ["Dieses Unternehmen wurde bereits bestätigt.", "Cette entreprise a déjà été confirmée.", "Questa azienda è già stata confermata.", "Esta empresa ya se ha confirmado."],
   "This company match changed. Reload it and try again.": [
     "Dieser Unternehmensvorschlag hat sich geändert. Lade ihn neu und versuche es erneut.",
     "Cette correspondance a changé. Rechargez-la et réessayez.",

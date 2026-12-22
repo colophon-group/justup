@@ -99,10 +99,8 @@ test('hydration seeds release to account or visitor preference while explicit ro
 
 test('processing admission, free-period and edge notices are translated as owned UI text', () => {
   const notices = [
-    'This is unavailable in this language right now. Switch to English or try again later.',
     'This is unavailable right now. Try again later.',
     'This company match changed. Reload it and try again.',
-    'This company was already confirmed.',
     'Verify your account to activate the free period.',
     'The free period is unavailable.',
     'Choose a supported interface language.',

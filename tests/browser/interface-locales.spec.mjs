@@ -100,6 +100,15 @@ test('on a language address the menu shows that language, and Browser preference
   await expect(page).toHaveURL(url => url.pathname === '/');
   await expect(menu).toHaveValue('');
 });
+test('a language address names its language in the menu even when account preferences cannot be read', async ({page}) => {
+  await mockApi(page, {'GET /session':preferenceSession(),
+    'GET /preferences':{status:503,body:{error:{code:'unavailable',message:'The service is unavailable. Please try again.'}}}});
+  await page.goto('/de/');
+  await page.locator('#account-open').click();
+  await expect(page.locator('#settings-dialog')).toContainText('Der Dienst ist nicht verfügbar.');
+  await expect(page.locator('#interface-language')).toBeDisabled();
+  await expect(page.locator('#interface-language')).toHaveValue('de');
+});
 test('saved account override outranks visitor choice and null follows ordered browser settings', async ({page}) => {
   await page.context().addCookies([{name:'justup_interface_locale',value:'es',url:'http://127.0.0.1:4203'}]);
   await page.addInitScript(() => Object.defineProperty(navigator,'languages',{value:['nl','fr-CA','de-CH']}));
