@@ -226,8 +226,8 @@ for range in localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0
 done
 stopped() {   # whether nothing of Justup can write to state/
   [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
-    justup-ingest.service justup-backup.service |
-    grep -cE '^(inactive|failed)$')" = 4 ] || { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
+    justup-ingest.service justup-ingest-accept-drop.service justup-backup.service |
+    grep -cE '^(inactive|failed)$')" = 5 ] || { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
 }
 hand_over() {   # copies for the API's user, which as_api shows it as /var/tmp
   rm -rf $aside/work && install -d -o justup-preview-api -g justup-preview-api -m 700 $aside/work &&
@@ -666,8 +666,8 @@ rm -rf /srv/justup_preview/restore/checked /srv/justup_preview/restore/work/set 
 if [ ! -d /srv/justup_preview/restore/old ]; then
   echo 'Nothing to put back: state/ is untouched, or its restore was completed.'
 elif [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
-    justup-ingest.service justup-backup.service |
-    grep -cE '^(inactive|failed)$')" != 4 ]; then
+    justup-ingest.service justup-ingest-accept-drop.service justup-backup.service |
+    grep -cE '^(inactive|failed)$')" != 5 ]; then
   echo 'Refused: Justup runs. Stop it first.' >&2; false
 else
   { [ ! -e /srv/justup_preview/state ] ||
@@ -901,7 +901,7 @@ reaches a site that is half stopped:
 ```sh
 systemctl disable --now justup-preview-tunnel.service
 systemctl disable --now justup-ingest.timer justup-backup.timer justup-preview-runner.service justup-preview-api.service
-systemctl stop justup-ingest.service justup-backup.service
+systemctl stop justup-ingest.service justup-ingest-accept-drop.service justup-backup.service
 ```
 
 A deployment starts the services again. So does `systemctl enable --now` for the API, the runner, the

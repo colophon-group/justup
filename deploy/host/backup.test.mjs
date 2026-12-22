@@ -507,7 +507,7 @@ function guide(site) {
   const functions = block('Run a program of a release', 'run_as()'), stand = `
     umask 022
     chown() { :; }
-    systemctl() { local name; for name in "$@"; do case "$name" in *.service) [ -e '${site.volume}/running' ] && echo active || echo inactive;; esac; done; }
+    systemctl() { local name; for name in "$@"; do case "$name" in *.service) grep -qxF "$name" '${site.volume}/running' 2>/dev/null && echo active || echo inactive;; esac; done; }
     install() {
       local kept=()
       while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2;; *) kept+=("$1"); shift;; esac; done
@@ -620,8 +620,11 @@ test('an unfinished restore without any journal is undone without deleting a dat
   assert.notEqual(run(start).status, 0);
   const skip = run(block('--skip')); assert.deepEqual([skip.status, skip.stdout], [1, ''], 'the comparison waits for the end of the restore');
   // Not under running services, and in a new shell without the functions.
-  writeFileSync(join(site.volume, 'running'), '');
-  assert.match(run(undo, '').stderr, /Justup runs/u); assert.deepEqual(aside('old'), ['old']);
+  for (const service of ['preview-api', 'preview-runner', 'ingest', 'ingest-accept-drop', 'backup']) {
+    writeFileSync(join(site.volume, 'running'), `justup-${service}.service`);
+    assert.match(run(undo, '').stderr, /Justup runs/u, service); assert.deepEqual(aside('old'), ['old']);
+    assert.match(run('stopped').stderr, /Justup runs/u, service);
+  }
   rmSync(join(site.volume, 'running'));
   works(undo, '');
   assert.deepEqual([accounts(), aside('old'), aside('refused-').length], [['gone', 'stays'], [], 1]);
@@ -633,7 +636,7 @@ test('an unfinished restore without any journal is undone without deleting a dat
   assert.notEqual(run(place).status, 0); assert.deepEqual(aside('old'), []);
   works(check); works(undo); assert.notEqual(run(place).status, 0, 'the undo took the copies');
   works(check);
-  writeFileSync(join(site.volume, 'running'), ''); assert.notEqual(run(place).status, 0); rmSync(join(site.volume, 'running'));
+  writeFileSync(join(site.volume, 'running'), 'justup-preview-api.service'); assert.notEqual(run(place).status, 0); rmSync(join(site.volume, 'running'));
   assert.deepEqual(aside('old'), []);
   works(place); works(start); works(found('gone'));
   // The names of what goes aside have the second in them.
