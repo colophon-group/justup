@@ -1,5 +1,6 @@
 // Bounded lifecycle signals and server-clock deadlines. No identity or query leaves this page.
 import type { Session } from '../api/types.ts';
+import { sameAddress } from '../shared/account.ts';
 
 export const SESSION_CHANNEL = 'justup-session';
 export const SESSION_INVALIDATED = 'invalidate';
@@ -31,8 +32,8 @@ export function accountSessionExpired(previous: Session | null, next: Session): 
     && Date.parse(previous.expiresAt) <= (next.serverTime ? Date.parse(next.serverTime) : Date.now()));
 }
 
-export function confirmsCredentialRecovery(session: Session, attemptedUsername: string | undefined, previous: Session | null = null): boolean {
-  return Boolean(attemptedUsername && session.user?.username === attemptedUsername.trim().toLowerCase()
+export function confirmsCredentialRecovery(session: Session, attemptedEmail: string | undefined, previous: Session | null = null): boolean {
+  return Boolean(attemptedEmail && session.user && sameAddress(session.user.email, attemptedEmail)
     && (previous?.user?.id !== session.user?.id || previous?.csrfToken !== session.csrfToken));
 }
 

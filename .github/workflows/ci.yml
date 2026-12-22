@@ -1,6 +1,9 @@
 name: CI
 
 # Editing the description does not start this workflow; pull-request-text.yml checks each edit.
+# A draft gets the quick checks only, and its CI / decision always fails. Marking it ready starts a complete run.
+# GitHub starts this workflow for every label. For any label but full-ci all jobs are skipped, in a concurrency group
+# of their own, and the decision has another name: GitHub counts a skipped required check as passed.
 on:
   pull_request:
     branches:
@@ -10,24 +13,26 @@ on:
       - reopened
       - synchronize
       - ready_for_review
+      - converted_to_draft
       - labeled
-      - unlabeled
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-pull-request-${{ github.event.pull_request.number }}
+  group: ci-pull-request-${{ github.event.pull_request.number }}${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   plan:
     name: Plan
+    if: ${{ !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
       suites: ${{ steps.plan.outputs.suites }}
+      ready: ${{ steps.plan.outputs.ready }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,11 +74,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The required check. It always runs, because GitHub counts a skipped required check as passed.
+  release:
+    name: Release build
+    needs: plan
+    if: needs.plan.outputs.ready == 'true'
+    uses: ./.github/workflows/release-build.yml
+
+  # The required check. Under this name it always runs, because GitHub counts a skipped required check as passed.
   decision:
-    name: CI / decision
-    needs: [plan, suites]
-    if: always()
+    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Label without effect' || 'CI / decision' }}
+    needs: [plan, suites, release]
+    if: ${{ always() && !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -83,7 +94,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require every selected job and a complete description
+      - name: Require the release build, every selected job and a complete description
         env:
           GH_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}

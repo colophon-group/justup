@@ -4,6 +4,13 @@ import { createRateLimiter } from './rate-limit.mjs';
 
 const limited = { code: 'rate_limit', status: 429 };
 
+test('a check counts nothing, and a use can take all that is left', () => {
+  const limit = createRateLimiter({ ceilings: { code: 2 }, now: () => 0 });
+  for (let index = 0; index < 5; index++) limit.check('a', 'code');
+  assert.equal(limit('a', 'code'), 1); limit('a', 'code', { all: true });
+  assert.throws(() => limit.check('a', 'code'), limited); assert.throws(() => limit('a', 'code'), limited);
+});
+
 test('a full table admits new networks and forgets the oldest first', () => {
   const limit = createRateLimiter({ ceilings: { auth: 1 }, maxNetworks: 3, now: () => 0 });
   for (const network of ['a', 'b', 'c']) limit(network, 'auth');
