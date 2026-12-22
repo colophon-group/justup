@@ -374,6 +374,16 @@ A refused restore ends with one of these words:
 | `live_journal_does_not_cover_set` | The journal on this host is older than the set | Put its latest copy back, or restore an earlier set |
 | `live_journal_of_another_database` | The journal on this host began after the set, or belongs to another installation. It repeats deletions that the set does not know | Restore a set taken after the time that the answer names. Without one, the owner decides what is given up; only then move the journal out of `journal/` as root, keep it, and send the request again |
 
+Services can write in `journal/` and `backups/`, so root puts a journal there only with these commands, which follow no
+link, after Justup was [stopped](#stop-justup). The first moves the present one out, the second places a copy, and the third
+gives the restore a signed copy with its manifest:
+
+```sh
+mv -T /srv/justup_preview/journal/deletion-journal.jsonl /srv/justup_preview/restore/deletion-journal.jsonl
+install -T -o justup-preview-api -g justup-backup -m 640 <copy> /srv/justup_preview/journal/deletion-journal.jsonl
+rm -rf /srv/justup_preview/backups/journal && cp -RPT <opened copy> /srv/justup_preview/backups/journal
+```
+
 When the database file is gone while the API or the runner still runs, the first request stops nothing and says so. The same
 request again gives the deleted file up.
 
