@@ -5,7 +5,7 @@ import { createFakeModelClient } from './model-fake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
-import { randomBytes,createHash } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
 import { skipRestoredBilling } from './restored-billing.mjs';
 import { openStore } from './store.mjs';
@@ -15,6 +15,7 @@ import { createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode }
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
+import { fakeDescriptions } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
 import { mkdtempSync,rmSync } from 'node:fs';
@@ -24,6 +25,7 @@ import { createProductRecords } from './product-records.mjs';
 import { createAccessReader } from './entitlements.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { request as httpRequest } from 'node:http';
+const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
 const START=Date.parse('2026-10-31T12:00:00Z'),DAY=86_400_000,ORIGIN='https://preview.example.org';
 const EMPTY_WORKSPACE={revision:0,state:{activeSearchId:null,drafts:{}},viewed:[],recoveredDrafts:[]};
@@ -51,14 +53,13 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
       identity=createVisitorIdentity(deps);
       if(measurement){records=createProductRecords({...deps,ownerAuthority:identity.principal});deps={...deps,records};}
       const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
-      matching=createMatchingService({...deps,...ownership,provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async args=>{providerCalls++;return provider?provider(args):{decisions:args.jobs.map(j=>({id:j.id,decision:j.id.includes('rejected')?'rejected':'accepted'}))};}}});
+      matching=createMatchingService({...deps,...ownership,descriptions:DESCRIPTIONS,provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async args=>{providerCalls++;return provider?provider(args):{decisions:args.jobs.map(j=>({id:j.id,decision:j.id.includes('rejected')?'rejected':'accepted'}))};}}});
       intent=createIntentService({...deps,...ownership,matching,onSearchCreated:event=>visitor.searchCreated(event),onSearchDeleted:event=>visitor.searchDeleted(event),client:availableWhen(()=>modelAvailable,createFakeModelClient({db:deps.db,answers:{search_intent:args=>{modelCalls++;return model?model(args):interpretation({residual});}}}))});
       visitor=createVisitorService({...deps,identity,intent,matching});companies=createCompanyService({...deps,...ownership,model:{resolveCompany:async args=>{companyCalls++;return companyModel?companyModel(args):{status:'unresolved',candidate:null,clarification:'Synthetic unresolved company'};}}});return [intent,matching,visitor,companies,...(records?[records]:[])];
     }]});
   const rows=[['hidden-accepted',1,'Engineer'],['hidden-rejected',1.2,'Engineer'],['hidden-primary-excluded',1.5,'Designer'],['visible-accepted',3,'Engineer'],['visible-rejected',4,'Engineer']];
   app.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(time).toISOString(),verifiedAt:new Date(time).toISOString(),jobs:rows.map(([id,age,title])=>{
-    const bodyText=`Synthetic evidence ${id}. `+'The role provides a documented four day working week with full compensation. '.repeat(5);
-    return {id,companyId:'example',companyName:'Example',companySlug:'example',title,sourceUrl:`https://example.org/careers/${id}`,active:true,reserved:false,hasContent:true,firstObserved:new Date(time-age*DAY).toISOString(),lastObserved:new Date(time).toISOString(),locales:['en'],locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],employmentTypes:['full_time'],seniority:null,salary:null,bodyText,evidence:{source:'jobseek_public',metadataFetchedAt:new Date(time).toISOString(),bodyFetchedAt:new Date(time).toISOString(),bodyUrl:`https://example.org/careers/${id}`,bodySha256:null,textSha256:createHash('sha256').update(bodyText).digest('hex'),bodyBytes:Buffer.byteLength(bodyText),normalizationVersion:1,truncated:false,aiEligible:true}};}),observations:[],});
+    return {id,companyId:'example',companyName:'Example',companySlug:'example',title,sourceUrl:`https://example.org/careers/${id}`,active:true,reserved:false,hasContent:true,firstObserved:new Date(time-age*DAY).toISOString(),lastObserved:new Date(time).toISOString(),locales:['en'],locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],employmentTypes:['full_time'],seniority:null,salary:null,evidence:{source:'jobseek_public',metadataFetchedAt:new Date(time).toISOString()}};}),observations:[],});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));t.after(()=>{app.server.closeAllConnections();return app.close();});
   const base=`http://127.0.0.1:${app.server.address().port}/api/v1`;
   const mailbox=createCodeMailbox({db:app.store.db,now:()=>time});
@@ -344,7 +345,7 @@ test('temporary deletion and expiry invalidate old cookies and late queued work'
 test('paid queued matching uses current full access and discards a downgrade during provider wait',async t=>{
   let release,seen;const s=await setup(t,{residual:true,provider:args=>{seen=args.jobs.map(j=>j.id);return new Promise(resolve=>release=()=>resolve({decisions:args.jobs.map(j=>({id:j.id,decision:'accepted'}))}));}}),c=s.client();await c.session();await c.login('one');
   const created=await c.request('/searches',{method:'POST',body:{query:'Engineer four day week',requestKey:'paid'}});await s.work('search_intent');const id=created.body.search.id,path=`/searches/${id}/results?revision=1`;
-  const pending=await c.request(path);const work=s.work('ai_match');await Promise.resolve();assert(seen.includes('hidden-accepted'),'the live paid authority includes latest candidates');
+  const pending=await c.request(path);const work=s.work('ai_match');await new Promise(setImmediate);assert(seen.includes('hidden-accepted'),'the live paid authority includes latest candidates');
   s.accounts.get('one').access={...s.accounts.get('one').access,kind:'expired',fullAccess:false};release();const discarded=await work;assert.equal(discarded.committed,undefined);assert.equal(s.app.store.db.prepare("SELECT count(*) n FROM justup_match_jobs WHERE decision='accepted'").get().n,0);
   assert.equal((await c.request(`${path}&cursor=${pending.body.continuation.cursor}`)).status,409);const downgraded=await c.request(path);assert.equal(downgraded.body.items.length,0);assert.equal(JSON.stringify(downgraded.body).includes('hidden-accepted'),false);
 });
@@ -395,8 +396,8 @@ test('the independent queue reader honors persisted paid and free periods and re
     const created=await c.request('/searches',{method:'POST',body:{query:'Engineer four day week',requestKey:'persisted'}});await s.work('search_intent');const path=`/searches/${created.body.search.id}/results?revision=1`;const initial=await c.request(path);assert.equal(initial.status,200);
     await c.request('/viewed',{method:'POST',body:{jobId:'hidden-accepted'}});assert((await c.request('/workspace')).body.viewed.some(j=>j.jobId==='hidden-accepted'));
     const queueIdentity=createVisitorIdentity({db,now:s.time,config:s.config,accessForAccount:createAccessReader({db,now:s.time})});let release,selected;
-    const queue=createMatchingService({db,feed:s.app.feed,tasks:s.app.tasks,now:s.time,ownerAuthority:queueIdentity.principal,taskAdmission:queueIdentity.admitMatching,provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:args=>{selected=args.jobs.map(j=>j.id);return new Promise(resolve=>release=()=>resolve({decisions:args.jobs.map(j=>({id:j.id,decision:'accepted'}))}));}}});
-    const task=s.app.tasks.claim({workerId:'independent-queue',kinds:['ai_match']}),work=queue.runTask(task);await Promise.resolve();assert(selected.includes('hidden-accepted'));
+    const queue=createMatchingService({db,feed:s.app.feed,tasks:s.app.tasks,now:s.time,ownerAuthority:queueIdentity.principal,taskAdmission:queueIdentity.admitMatching,descriptions:DESCRIPTIONS,provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:args=>{selected=args.jobs.map(j=>j.id);return new Promise(resolve=>release=()=>resolve({decisions:args.jobs.map(j=>({id:j.id,decision:'accepted'}))}));}}});
+    const task=s.app.tasks.claim({workerId:'independent-queue',kinds:['ai_match']}),work=queue.runTask(task);await new Promise(setImmediate);assert(selected.includes('hidden-accepted'));
     s.advance(1001);release();const result=await work;assert.equal(result.committed,undefined);assert.equal(db.prepare("SELECT count(*) n FROM justup_match_jobs WHERE decision='accepted'").get().n,0);assert.equal((await c.request(`${path}&cursor=${initial.body.continuation.cursor}`)).status,409);
     assert.equal((await c.request('/workspace')).body.viewed.some(j=>j.jobId==='hidden-accepted'),false);
   });
@@ -791,7 +792,7 @@ test('policy revocation during interpretation or classification discards account
     const created=await c.request(prefix+'/searches',{method:'POST',body:{query:'Engineer four day week',requestKey:'waiting'}});assert.equal(created.status,202);const work=s.work('search_intent');await Promise.resolve();s.config.policiesReviewed=false;s.identity.refreshAvailability();release();assert.equal((await work).committed,undefined);
     assert.equal(s.app.store.db.prepare('SELECT accepted_json FROM justup_searches WHERE id=?').get(created.body.search.id).accepted_json,null);
     let finish;const m=await setup(t,{residual:true,provider:({jobs})=>new Promise(resolve=>finish=()=>resolve({decisions:jobs.map(j=>({id:j.id,decision:'accepted'}))}))}),d=m.client();await d.session();if(account)await d.login('one');const id=account?(await d.request('/searches',{method:'POST',body:{query:'Engineer four day week',requestKey:'matching'}})).body.search.id:await m.create(d);if(account)await m.work('search_intent');await d.request(`${prefix}/searches/${id}/results?revision=1`);
-    const matching=m.work('ai_match');await Promise.resolve();m.config.policiesReviewed=false;m.identity.refreshAvailability();finish();assert.equal((await matching).committed,undefined);assert.equal(m.app.store.db.prepare("SELECT count(*) n FROM justup_match_jobs WHERE decision='accepted'").get().n,0);assert.equal(m.app.store.db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n,0);
+    const matching=m.work('ai_match');await new Promise(setImmediate);m.config.policiesReviewed=false;m.identity.refreshAvailability();finish();assert.equal((await matching).committed,undefined);assert.equal(m.app.store.db.prepare("SELECT count(*) n FROM justup_match_jobs WHERE decision='accepted'").get().n,0);assert.equal(m.app.store.db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n,0);
   }
 });
 

@@ -10,7 +10,7 @@ read_when: Wiring the search runner, reviewing matching privacy or approving a r
 and every primary filter. It passes only that narrowed internal candidate list to
 matching. Neither provider failure nor insufficient evidence removes a requirement
 or substitutes unprocessed jobs. `feed.publicJob` supplies the final public
-projection; raw bodies, evidence hashes, scan counts and task output stay private.
+projection; descriptions, evidence hashes, scan counts and task output stay private.
 
 The AI filter is off unless the runner configures a JEV client. Every provider
 request is paid for from the shared spend ledger, which stops the filter before
@@ -19,9 +19,10 @@ the test suite.
 
 ## Compose the service
 
-Create `createMatchingService({db,feed,tasks,provider,ledger,config,now})`, then pass
-the instance to the intent service as `matching`. The runner passes the JEV client
-as `provider` and the spend ledger as `ledger`. Register
+Create `createMatchingService({db,feed,tasks,provider,descriptions,ledger,config,now})`,
+then pass the instance to the intent service as `matching`. The runner passes the JEV
+client as `provider`, the spend ledger as `ledger` and the reader of
+`server/descriptions.mjs` as `descriptions`; a provider needs one. Register
 `ai_match: (task, options) => matching.runTask(task, options)` with the shared
 runner. That runner must claim one global model task at a time and heartbeat its
 lease. Its 90-second task bound contains matching's 60-second work deadline.
@@ -82,7 +83,8 @@ the provider. The runner chooses the client from `jev` in its configuration:
 Any other value stops the runner at startup. The fake client, `createFakeJevClient`
 from `server/jev-fake.mjs`, cannot be selected by configuration. The local run
 passes it to `composeRunnerDependencies` as `jevClient`, a factory that receives the
-runner's spend ledger; tests pass it to the matching service directly.
+runner's spend ledger, with synthetic `descriptions`; tests pass both to the matching
+service directly.
 
 `timeoutMs` (default 15,000, at most 20,000) and `maxRetries` (0 or 1, default 1)
 apply to the live client. The API process never receives the key or a client.
@@ -178,8 +180,11 @@ The local planner is stricter: at most 9 candidates (`JEV_MAX_CANDIDATES`), 28,0
 request bytes plus 1,024 input tokens. This is a conservative estimate, not an
 official tokenizer or measured usage. It stays below the documented default
 context limits under the estimator; the real benchmark must validate its margin.
-Missing, weak, truncated and oversized evidence resolves to insufficient evidence
-without a confident acceptance. Evidence is never cut down silently to fit.
+The runner reads descriptions in feed order, six at a time, until they fill one
+request ([descriptions](job-data.md#descriptions)). A description that cannot be read, is
+under 200 characters or does not fit one question resolves to insufficient evidence. A posting whose description was not asked for, because the host's rate or
+the time for reads was used up, stays undecided, and the scan pauses until the host can be asked again. No provider
+call starts in the last 15 seconds of a task. Evidence is never cut down silently to fit.
 An answer needs at least 0.9 selected-option probability and 0.85 confidence for
 accept/reject; otherwise it becomes insufficient evidence. The
 thresholds are part of the classifier version.
@@ -224,14 +229,15 @@ version, expire after ten minutes and return 409 on stale state. Each scan keeps
 at most 64 live cursors. A new revision/import/classifier read cancels older scan
 tasks. The service caps scans at 96 globally and 16 per account.
 
-A verdict's identity is the canonical condition, the model-visible semantic
-evidence hash and the classifier/prompt version, with no owner. Everyone whose
+A verdict's identity is the canonical condition, the posting's ID, title and company
+name, and the classifier/prompt version, with no owner. A change of the description
+alone is not seen until the verdict expires. Everyone whose
 search has the same rewritten request reuses the verdict for the same posting
-version, within a batch and across searches and owners; freshness timestamps
-alone do not invalidate unchanged semantic evidence. `justup_match_verdicts`
+version, across searches and owners. `justup_match_verdicts`
 holds no owner data; `justup_match_verdict_links` records which owner's search
 uses each verdict, and a verdict is deleted once no search links it. Verdict and
-scan lifetimes are at most seven days, with 32,768 verdicts in total. Requests,
+scan lifetimes are at most seven days (one hour for a posting whose description was
+unavailable or missing), with 32,768 verdicts in total. Requests,
 verdict links and spend rows are private. The provider's actual retention terms and account
 settings remain a release inventory requirement: this implementation does not
 claim zero retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/legal).
@@ -241,7 +247,7 @@ claim zero retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/
 Run Node.js 24.24.0:
 
 ```sh
-node --test server/spend-ledger.test.mjs server/jev.test.mjs server/matching.test.mjs
+npm run test:node -- server/spend-ledger.test.mjs server/jev.test.mjs server/matching.test.mjs
 ```
 
 The focused suite uses fixed clocks, SQLite and the fake JEV client or fake

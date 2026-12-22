@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readAnthropicApiKey, readModelChoice, readModelLimits, WORKLOADS } from '../../server/anthropic.mjs';
-import { SOURCE_TTL_MS, SWEEP_TTL_MS } from '../../server/feed.mjs';
+import { descriptionConfigFromEnv } from '../../server/descriptions.mjs';
+import { CURRENT_TTL_MS, SWEEP_TTL_MS } from '../../server/feed.mjs';
 import { ingestConfigFromEnv } from '../../server/ingest.mjs';
 import { readJevApiKey, readJevLimits } from '../../server/jev.mjs';
 import { configFromEnv } from '../../server/main.mjs';
@@ -15,6 +16,7 @@ import { describeNotices, noticePath } from '../../server/policy-proof.mjs';
 import { POLICY_LOCALES, policyState } from '../../server/policies.mjs';
 import { bindRunnerConfig, RUNNER_KEYS } from '../../server/runner-adapter.mjs';
 import { describeRelease } from '../release/release.mjs';
+import { alertConfigFromEnv } from './alert.mjs';
 import { checkConfig, exampleSettings, unitEnvironment, Unfit, writeConfig } from './config.mjs';
 import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } from './settings.mjs';
 
@@ -84,7 +86,8 @@ test('the list holds exactly the settings the code reads', async () => {
   const api = listed('api.env'); assert.ok(api.delete('JUSTUP_NOTICES_SHA256'));
   assert.match(await readFile(new URL('./justup-deploy', import.meta.url), 'utf8'), /api\.get\("JUSTUP_NOTICES_SHA256"\)/u);
   assert.deepEqual([...api].sort(), settings(readBy(FULL, configFromEnv)));
-  assert.deepEqual([...listed('runner.env')].sort(), settings(readBy(FULL, readModelLimits, readModelChoice, readJevLimits, readAnthropicApiKey, readJevApiKey)));
+  assert.deepEqual([...listed('runner.env')].sort(), settings(readBy(FULL, readModelLimits, readModelChoice, readJevLimits, descriptionConfigFromEnv, readAnthropicApiKey, readJevApiKey)));
+  assert.deepEqual([...listed('alert.env')].sort(), settings(readBy(FULL, alertConfigFromEnv)));
   assert.deepEqual([...listed('ingest.env')].sort(), settings(readBy({}, ingestConfigFromEnv)));
   const keys = new Set([...Object.keys(RUNNER_BASE), ...SETTINGS.flatMap(placesOf).filter(({ file }) => file === 'runner.json').map(({ path }) => path.split('.')[0]),
     ...Object.keys(NOT_ON_A_HOST).filter(name => name.startsWith('runner.json:')).map(name => name.slice(12))]);
@@ -98,9 +101,10 @@ test('the printed guide comes from the list', async () => {
 
 test('the fallbacks in the list are the ones the code uses', () => {
   const given = Object.fromEntries(SETTINGS.filter(({ fallback }) => fallback !== undefined).map(({ name, fallback }) => [name, fallback]));
-  for (const read of [readModelLimits, readJevLimits, ingestConfigFromEnv]) assert.deepEqual(read(given), read({}));
+  for (const read of [readModelLimits, readJevLimits, descriptionConfigFromEnv, ingestConfigFromEnv]) assert.deepEqual(read(given), read({}));
   assert.deepEqual(readModelChoice(given), Object.fromEntries(Object.entries(WORKLOADS).map(([name, { model }]) => [name, model])));
-  assert.deepEqual([Number(given.JUSTUP_SWEEP_TTL_MS), Number(given.JUSTUP_SOURCE_TTL_MS)], [SWEEP_TTL_MS, SOURCE_TTL_MS]);
+  assert.deepEqual(alertConfigFromEnv({ ...FULL, ...given }), alertConfigFromEnv(FULL));
+  assert.deepEqual([Number(given.JUSTUP_CURRENT_TTL_MS), Number(given.JUSTUP_SWEEP_TTL_MS)], [CURRENT_TTL_MS, SWEEP_TTL_MS]);
 });
 
 test('a complete set opens the site in every language, in private files that pass the check', async () => {
@@ -168,10 +172,10 @@ test('a value the services refuse is refused by the name of its setting', async 
   const day = 86_400_000, offers = change => JSON.stringify({ ...JSON.parse(FULL.JUSTUP_STRIPE_TEST_OFFERS), ...change });
   const wrong = {
     // The bounds of createFeed and createAuth.
-    JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_SOURCE_TTL_MS: String(7 * day + 1), JUSTUP_SESSION_TTL_MS: '9007199254740991',
+    JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_CURRENT_TTL_MS: String(day + 1), JUSTUP_SESSION_TTL_MS: '9007199254740991',
     JUSTUP_STRIPE_TEST_OFFERS: offers({ weekly: { priceId: 'price_week', currency: 'USD', amount: 300 } }),
     JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS: '46000000000', JUSTUP_ANTHROPIC_SEARCH_MODEL: 'another-model', JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: '5000000000',
-    JUSTUP_INGEST_KEY_URL: 'http://source.example.test', JUSTUP_INGEST_DEADLINE_MS: '300000',
+    JUSTUP_INGEST_KEY_URL: 'http://source.example.test', JUSTUP_INGEST_DEADLINE_MS: '300000', JUSTUP_DESCRIPTION_ORIGIN: 'http://assets.example.test', JUSTUP_ALERT_MAX_DAILY: '1',
   };
   for (const [name, value] of Object.entries(wrong)) {
     const problems = await problemsOf(writeConfig(release, await place(), { env: { ...FULL, [name]: value }, ...options }));
@@ -179,7 +183,7 @@ test('a value the services refuse is refused by the name of its setting', async 
     assert.ok(problems[0].startsWith(`${name} is refused by the server: `), `${name}: ${problems}`);
   }
   // The largest values the services take.
-  await write({ ...FULL, JUSTUP_SWEEP_TTL_MS: String(day), JUSTUP_SOURCE_TTL_MS: String(7 * day) });
+  await write({ ...FULL, JUSTUP_SWEEP_TTL_MS: String(day), JUSTUP_CURRENT_TTL_MS: String(day) });
   assert.equal((await problemsOf(writeConfig(release, await place(), { env: { ...FULL, JUSTUP_SESSION_TTL_MS: '9007199254740991', JUSTUP_SWEEP_TTL_MS: String(day + 1) }, ...options }))).length, 2);
 });
 
@@ -193,6 +197,13 @@ test('the mail limits are judged together, so any plan fits', async () => {
     assert.deepEqual(await problemsOf(writeConfig(release, await place(), { env: wrong, ...options })),
       ['JUSTUP_MAIL_MAX_DAILY, JUSTUP_MAIL_MAX_MONTHLY, JUSTUP_MAIL_ALERT_RESERVE_DAILY, JUSTUP_MAIL_ALERT_RESERVE_MONTHLY are refused by the server: they do not fit each other']);
   }
+});
+
+test('the reserve holds every mail that is not a sign-in code', async () => {
+  const problems = async change => (await problemsOf(writeConfig(release, await place(), { env: { ...FULL, ...change }, ...options }))).map(problem => problem.split(',')[0]);
+  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '9', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '279' }), []);
+  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '8', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '278' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 9', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 279']);
+  assert.deepEqual(await problems({ JUSTUP_ALERT_MAX_DAILY: '13' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 16', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 496']);
 });
 
 test('the AI filter needs a recorded evaluation pass, and only when it is on', async () => {
@@ -209,7 +220,7 @@ test('a value of the wrong form is refused by name and not printed', async () =>
     JUSTUP_SIGN_IN_CODE_KEY: ['short-value'], JUSTUP_SIGN_IN_RESEND_API_KEY: ['short'],
     JUSTUP_STRIPE_TEST_ACCOUNT_ID: ['cus_wrongkind'], JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID: ['prod_wrongkind'],
     JUSTUP_STRIPE_TEST_WEBHOOK_SECRET: ['whsec_short'], JUSTUP_STRIPE_TEST_API_KEY: ['rk_live_wrongmode', 'sk_test_wrongkind'],
-    ANTHROPIC_API_KEY: ['short-claude-key'], TYPESAFE_API_KEY: ['seven77'], TUNNEL_TOKEN: ['short-token'],
+    ANTHROPIC_API_KEY: ['short-claude-key'], TYPESAFE_API_KEY: ['seven77'], JUSTUP_ALERT_EMAIL: ['nobody', 'nobody@host'], JUSTUP_ALERT_RESEND_API_KEY: ['short'], TUNNEL_TOKEN: ['short-token'],
   };
   assert.deepEqual(Object.keys(wrong).sort(), SETTINGS.filter(({ pattern }) => pattern).map(({ name }) => name).sort());
   for (const [name, values] of Object.entries(wrong)) for (const value of values) {

@@ -18,8 +18,8 @@ German, French, Italian and Spanish.
   ([sources](job-data.md#sources)).
 - **Fourteen days.** Publication time is when the job data source first observed the posting. A posting is
   eligible for 14 days from then, while the hourly ingest still finds it open. Re-crawls, edits and URL changes
-  do not reset the clock. If the ingest has not succeeded for 3 hours, or the source has not changed for 12
-  hours, results pause instead of showing old data ([job data](job-data.md)).
+  do not reset the clock. When the last change that a successful ingest read is 3 hours old,
+  search shows when the listings were updated and calls nothing live or new. At 24 hours results pause ([freshness](job-data.md#freshness)).
 - **Newest first.** Results are always ordered by publication time, newest first, with the posting ID as
   tie-breaker. Relevance, preferences and model output never reorder them, and there is no other sort.
 - **Unknown stays unknown.** Missing salary, seniority or location is shown as missing, never guessed.
@@ -64,8 +64,8 @@ searches, drafts and viewed postings into the account.
 ## Accounts and access
 
 - People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). On a browser that
-  has not signed in with the address, a check that a person is asking comes first; most readers do not see it. The first sign-in
-  creates the account. Sessions last seven days.
+  has not signed in with the address, a check that a person is asking comes first; most readers do not see it.
+  The first sign-in creates the account. Sessions last seven days. A short message confirms the sign-in.
 - A new account sees the same postings as a visitor until the user starts the free week, once, on the
   Membership page.
 - Paid access uses Stripe's hosted Checkout ([billing](account-billing.md)), with `weekly` and `monthly`
@@ -90,7 +90,7 @@ searches, drafts and viewed postings into the account.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the account's name and
   email address with Log out and Delete account, which is confirmed with a code sent by email. Your access: the plan the session carries, with a date only when the server
   sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
-  period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
+  period ended, or paid access ended when a subscription was the last grant to end; otherwise the
   server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus or a failed renewal payment) to the membership
   page. Language & display: interface language (browser preference or one of the
   five; on a language address such as `/de/` it shows that language), and Reduce motion. Links to the privacy notice and terms sit at its foot.
@@ -101,6 +101,8 @@ searches, drafts and viewed postings into the account.
   Public, server rendered, and paged. Besides All companies, the reader can switch to the companies they
   follow or have requested; these views read again when a follow or request is added, and an unfollowed
   company leaves the Followed view at once. Signed out, both views are empty and Follow asks to sign in.
+  Follow and Prioritize pressed signed out are carried out once after that sign-in, for that company, and a
+  short message says so. Closing the dialog, leaving the page or signing in to another account drops them.
   The company count and the "monitoring" figure appear once the whole list is loaded; a partial list shows
   neither. A company that is being set up offers "Prioritize ↑": with full access it records a priority
   request (which also follows the company), without it opens the membership page, and signed out it asks to
@@ -108,7 +110,8 @@ searches, drafts and viewed postings into the account.
 - **Company report** (`/companies/:id`): identity, approved career-page links with their last check
   ([source coverage](source-coverage.md)), current role, salary, experience and workplace samples from fresh
   postings, and historical activity where the source history supports it
-  ([company reports](company-hiring-reports.md)). The report includes a globe of hiring locations.
+  ([company reports](company-hiring-reports.md)). The report includes a globe of hiring locations. While a
+  company has no report yet, its page offers priority as the catalogue does.
 - **Follow** a company from the catalogue or its report, and limit any search to followed companies
   ([reading preferences](reading-preferences.md)).
 - **Request a company.** The user names a company; known companies resolve immediately, unknown ones go

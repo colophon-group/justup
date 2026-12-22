@@ -42,6 +42,7 @@ export interface AccountControlsProps {
   /** Opens the sign-in dialog with its default reason. */
   onSignIn: () => void;
   onSessionRefresh: () => Promise<Session | null>;
+  onSignedIn: (email: string) => Promise<void>;
   onAuthenticationRecovery: (email: string) => Promise<void>;
   onSignedOut: () => Promise<void>;
   /** The user's own Reduce motion flag; the system preference applies regardless. */
@@ -50,7 +51,7 @@ export interface AccountControlsProps {
   signInReason: string;
   onBeforeAuthenticate?: (signal: AbortSignal) => Promise<void>;
 }
-export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
+export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onSignedIn, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
   const { t, notice, override, explicitRequestLocale, locale, browserLanguages } = useInterfaceLocale();
   const state = accessState(session), access = accessText(state, locale);
   const browserLocale = resolveInterfaceLocale({ browserLanguages });
@@ -124,7 +125,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
       </div>
     </Dialog>
     <SignInDialog client={client} session={session} open={dialog === 'sign-in'} reason={signInReason} onClose={() => onDialogChange(null)} onResume={onSignIn}
-      onBeforeAuthenticate={onBeforeAuthenticate} onSessionRefresh={onSessionRefresh} onAuthenticationRecovery={onAuthenticationRecovery} />
+      onBeforeAuthenticate={onBeforeAuthenticate} onSignedIn={onSignedIn} onSessionRefresh={onSessionRefresh} onAuthenticationRecovery={onAuthenticationRecovery} />
     <DeleteAccountDialog client={client} session={session} open={dialog === 'delete-account'} onClose={() => onDialogChange(null)} onDeleted={onSignedOut} onSessionRefresh={onSessionRefresh} />
   </>;
 }

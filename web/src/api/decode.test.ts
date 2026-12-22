@@ -1,7 +1,7 @@
 // Compiler hints are optional; source verification remains authoritative on every page.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decodeBillingOperation, decodeTask, decodeResults, decodeSearch, decodeSession } from "./decode.ts";
+import { decodeBillingOperation, decodeCompanyPositions, decodeTask, decodeResults, decodeSearch, decodeSession } from "./decode.ts";
 const warning = (prefill: unknown, code = "company_not_found") => ({
   code,
   message: "Company is outside our catalogue.",
@@ -169,6 +169,29 @@ test("result pages retain nullable source verification without changing continua
     }).coverage,
     undefined,
   );
+});
+
+test('a position that cannot be read is left out and reported, and the others stay', t => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const position = (id: string, patch = {}) => ({ id, title: 'Role', company: { id: 'c', name: 'Company' }, sourceUrl: `https://example.test/${id}`, firstObserved: '2026-11-01T12:00:00Z',
+    locations: [{ name: null, workplace: 'remote' }], employmentTypes: [], salary: null, ...patch });
+  const items = [position('a'), position('b', { salary: { min: 2, max: 1, currency: 'USD', period: 'year' } }), position('c', { title: null }), null, position('d')];
+  const page = decodeResults({ searchId: 's', revision: 1, items, continuation: { state: 'exhausted', cursor: null } });
+  assert.deepEqual(page.items.map(item => item.id), ['a', 'd']);
+  assert.deepEqual(page.items[0]?.locations, [{ name: null, workplace: 'remote' }]);
+  const company = { items, continuation: { state: 'exhausted', cursor: null } };
+  assert.deepEqual(decodeCompanyPositions(company, 'c').items.map(item => item.id), ['a', 'd']);
+  assert.deepEqual(logged.mock.calls.map(call => call.arguments.slice(1, 3).map(String).join(': ').split('. ')[0]).slice(0, 3),
+    ['b: The service returned an invalid salary bounds', 'c: The service returned an invalid position title', 'undefined: The service returned an invalid position']);
+  assert.equal(logged.mock.callCount(), 6);
+  assert.throws(() => decodeCompanyPositions(company, 'other'), /scope/);
+  // Nothing readable is a failure, not an empty page.
+  const unread = [position('b', { title: null }), null], end = { state: 'exhausted', cursor: null };
+  assert.throws(() => decodeResults({ searchId: 's', revision: 1, items: unread, continuation: end }), /position title/);
+  assert.throws(() => decodeCompanyPositions({ items: unread, continuation: end }, 'c'), /position title/);
+  assert.deepEqual(decodeResults({ searchId: 's', revision: 1, items: [], continuation: end }).items, []);
+  assert.deepEqual(decodeCompanyPositions({ items: [], continuation: end }, 'c').items, []);
+  assert.throws(() => decodeResults({ searchId: 's', revision: 1, items: {}, continuation: { state: 'exhausted', cursor: null } }), /position list/);
 });
 
 test('policy metadata preserves exact locale approval and rejects inconsistent declarations', async () => {

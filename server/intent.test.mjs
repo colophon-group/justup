@@ -206,12 +206,12 @@ test('an import change during primary matching invalidates the result before pub
   const path = `/searches/${created.body.search.id}/results?revision=1`;
   f.feed.eligibleJobs = () => {
     f.setGeneration('g2');
-    f.feed.coverage = () => ({ stale:false,verifiedAt:new Date(at).toISOString(),state:'limited_coverage' });
+    f.feed.coverage = () => ({ stale:false,verifiedAt:new Date(at).toISOString() });
     return [];
   };
   await assert.rejects(() => f.route('GET',path), {code:'stale_cursor',status:409});
   const page = (await f.route('GET',path)).body;
-  assert.equal(page.coverage.state,'limited_coverage');
+  assert.equal(page.coverage.stale,false);
   assert.equal(page.continuation.state,'exhausted');
   assert.deepEqual(page.items,[]);
 });
@@ -320,4 +320,10 @@ test('the cleanup cycle prunes expired answers and a transfer re-owns cached one
   assert.deepEqual(owners(),['account-owner']);
   f.service.cleanup();assert.deepEqual(owners(),['account-owner']);
   f.setClock(at+10*60_000);f.service.cleanup();assert.deepEqual(owners(),[]);
+});
+
+test('a catalogue with only full-or-part-time postings offers full time and part time',()=>{
+  const offered=types=>intentCapabilities([{companyId:'c',companyName:'C',locations:[],locales:[],seniority:null,employmentTypes:types}]).values.employmentTypes;
+  assert.deepEqual(offered(['full_or_part']),['full_time','part_time']);
+  assert.deepEqual(offered(['contract','full_or_part','full_time']),['contract','full_time','part_time']);
 });

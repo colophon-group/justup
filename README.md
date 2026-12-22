@@ -84,12 +84,14 @@ The assembled browser suite runs the built interface, the real API and SQLite to
 | `npm run typecheck` | Strict TypeScript over the web app. |
 | `npm run build` | Typecheck, client build and the server-rendering Worker bundle. |
 | `npm run test:web` | Web unit tests. |
+| `npm run test:node -- <files>` | The named Node test files. |
 | `npm run test:server` | Every `server/**/*.test.mjs`. |
 | `npm run test:deployment` | Worker and artifact checks (run `npm run build` first). |
 | `npm run test:browser` | Playwright journeys against the built app (`npx playwright install chromium` once). |
 | `npm test` | All of the above. |
 
-A single server file runs with `node --test server/auth.test.mjs`.
+A single server file runs with `npm run test:node -- server/auth.test.mjs`. These commands refuse every connection to another machine
+([tests stay local](docs/development-process.md#tests-stay-local)); a plain `node --test` does not.
 
 ## Learn more
 

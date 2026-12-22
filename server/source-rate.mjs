@@ -44,17 +44,22 @@ export function retryAfterMs(value, nowMs) {
 // concurrent callers share the rate. `requestsPerMinute` is the ceiling; an
 // advertised limit can only lower it. A start that would have to wait longer
 // than MAX_PAUSE_MS fails with `source_rate_limited` instead of sending a
-// request the source has said it will refuse.
-export function createPacer({ requestsPerMinute, sleep, now }) {
+// request the source has said it will refuse. A slowed host returns to the
+// ceiling after `recoverAfterMs` without a 429.
+export function createPacer({ requestsPerMinute, sleep, now, recoverAfterMs = Infinity }) {
   if (!Number.isFinite(requestsPerMinute) || requestsPerMinute <= 0) throw new TypeError('requestsPerMinute must be positive.');
   const base = 60_000 / requestsPerMinute;
-  let interval = base, next = 0, last = 0;
+  let interval = base, next = 0, last = 0, limitedAt = null;
   const stats = { requests: 0, rateLimited: 0, retries: 0, pausedMs: 0, advertised: null };
   return {
     stats,
+    // When the next request could start.
+    readyAt: () => Math.max(now(), next),
     // Fails with `timeout` when the start would fall at or after `until`.
     async start(until = Infinity) {
-      const at = now(), slot = Math.max(at, next);
+      const at = now();
+      if (limitedAt != null && at - limitedAt >= recoverAfterMs) { interval = base; limitedAt = null; }
+      const slot = Math.max(at, next);
       if (slot >= until) throw Object.assign(new Error('The run cutoff came before this request.'), { code: 'timeout' });
       if (slot - at > MAX_PAUSE_MS) throw Object.assign(new Error('Source rate limit wait exceeds the pause bound.'), { code: 'source_rate_limited' });
       last = slot; next = slot + interval;
@@ -77,9 +82,9 @@ export function createPacer({ requestsPerMinute, sleep, now }) {
     },
     // Hold every caller until `waitMs` has passed.
     hold(waitMs) { next = Math.max(next, now() + waitMs); },
-    // A 429: halve the rate for the rest of the run, then hold.
+    // A 429: halve the rate, then hold.
     throttled(waitMs) {
-      stats.rateLimited++;
+      stats.rateLimited++; limitedAt = now();
       interval = Math.max(interval, Math.min(interval * 2, base * MAX_SLOWDOWN));
       next = Math.max(next, last + interval);
       this.hold(waitMs);

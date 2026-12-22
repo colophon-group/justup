@@ -8,36 +8,35 @@ import { DatabaseSync } from 'node:sqlite';
 import { createApplication } from './main.mjs';
 import { createIntentService } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
+import { fakeDescriptions } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION, JEV_MAX_CANDIDATES } from './jev.mjs';
 import { createVisitorIdentity, createVisitorService } from './visitor.mjs';
 import { createLiveResultsService } from './live-results.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
+const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
 const DAY = 86_400_000, AT = Date.parse('2026-11-01T12:00:00Z'), ORIGIN = 'https://preview.example.org', CSRF_SECRET = 'c'.repeat(64);
 const FILTERS = ['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
 const paid = { kind: 'paid', fullAccess: true, premium: false, until: null };
 function job(id, first = AT - 3 * DAY, title = 'Engineer') {
-  const bodyText = `Synthetic posting ${id}. ` + 'The role provides a documented four day working week with full compensation. '.repeat(5);
   return { id, companyId: 'example', companyName: 'Example', companySlug: 'example', title,
     sourceUrl: `https://example.org/jobs/${id}`, active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(first).toISOString(), lastObserved: new Date(AT).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText,
-    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(AT).toISOString(), bodyFetchedAt: new Date(AT).toISOString(),
-      bodyUrl: `https://example.org/jobs/${id}`, bodySha256: null, textSha256: createHash('sha256').update(bodyText).digest('hex'),
-      bodyBytes: Buffer.byteLength(bodyText), normalizationVersion: 1, truncated: false, aiEligible: true } };
+    firstObserved: new Date(first).toISOString(), lastObserved: new Date(AT).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null,
+    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(AT).toISOString() } };
 }
 async function setup(t, options = {}) {
-  const { sweepTtlMs, rateLimits, visitorLimits, policyLocales, classifyDecision = () => 'accepted',
+  const { currentTtlMs, sweepTtlMs, rateLimits, visitorLimits, policyLocales, classifyDecision = () => 'accepted',
     policyAssetProof=syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'fixture'}),...transportOptions } = options;
   let time = AT, intent, matching, identity, visitor, live, providerAvailable = true;
   const accounts = new Map();
   const app = await createApplication({ now: () => time, config: { allowedOrigin: ORIGIN, policiesReviewed: true,
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'fixture', csrfSecret: CSRF_SECRET,
     dbPath: ':memory:', sourceCommit: 'a'.repeat(40), buildIdentity: 'fixture-build',
-    visitor: visitorLimits, sweepTtlMs, rateLimits, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
+    visitor: visitorLimits, currentTtlMs, sweepTtlMs, rateLimits, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
-      matching = createMatchingService({ ...deps, ...ownership, provider: { classifierVersion: CLASSIFIER_VERSION, available: () => providerAvailable,
+      matching = createMatchingService({ ...deps, ...ownership, descriptions: DESCRIPTIONS, provider: { classifierVersion: CLASSIFIER_VERSION, available: () => providerAvailable,
         classify: async ({ jobs }) => ({ decisions: jobs.map(j => ({ id: j.id, decision: classifyDecision(j) })) }) } });
       intent = createIntentService({ ...deps, ...ownership, matching });
       visitor = createVisitorService({ ...deps, identity, intent, matching });
@@ -258,6 +257,17 @@ test('fresh zero and stale import remain distinct over an open connection', asyn
   const s = await setup(t, { sweepTtlMs: 1000 }); s.importJobs([job('designer', AT - 3 * DAY, 'Designer')]); s.search();
   const stream = await s.connect(); const zero = await stream.next(); assert.deepEqual(ids(zero), []); assert.equal(zero.data.searches[0].continuation.state, 'exhausted');
   s.advance(5001); const outage = await stream.next(); assert.deepEqual(ids(outage), []); assert.equal(outage.data.searches[0].coverage.stale, true); assert.equal(outage.data.searches[0].continuation.state, 'paused');
+});
+
+test('an open stream reports when listings stop being current and when the next sweep makes them current again', async t => {
+  const s = await setup(t, { currentTtlMs: 1000 }); s.importJobs([job('kept')]); s.search();
+  const stream = await s.connect(), coverage = event => event.data.searches[0].coverage;
+  assert.equal(coverage(await stream.next()).current, true);
+  s.advance(5001); const aged = await stream.next();
+  assert.deepEqual(ids(aged), ['kept']); assert.deepEqual([coverage(aged).current, coverage(aged).stale], [false, false]);
+  const evidence = { source: 'jobseek_public', metadataFetchedAt: new Date(AT + 5001).toISOString() };
+  s.importJobs([job('kept'), job('arrived')].map(row => ({ ...row, evidence, lastObserved: evidence.metadataFetchedAt })));
+  const updated = await stream.next(); assert.equal(coverage(updated).current, true); assert(ids(updated).includes('arrived'));
 });
 
 test('an unavailable classifier produces a paused active search without inventing a real zero', async t => {

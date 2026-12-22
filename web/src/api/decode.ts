@@ -198,7 +198,9 @@ export function decodeCoverage(value: unknown): Coverage {
     ...(o.verifiedAt === undefined
       ? {}
       : { verifiedAt: o.verifiedAt === null ? null : date(o.verifiedAt) }),
+    ...(o.current == null ? {} : { current: flag(o.current, "coverage status") }),
     ...(o.stale == null ? {} : { stale: flag(o.stale, "coverage status") }),
+    ...(o.changesAt == null ? {} : { changesAt: date(o.changesAt) }),
   };
 }
 // Career links need explicit report approval; syntactically safe legacy URLs are insufficient.
@@ -333,9 +335,9 @@ function decodeSkills(value: unknown, roles: CompanyReport["hiringRoles"]): Comp
   });
   return { state: "available", sampleSize, items };
 }
-// A sweep holds at most 200,000 jobs (MAX_SWEEP_JOBS in server/store.mjs),
+// A sweep holds at most 600,000 jobs (MAX_SWEEP_JOBS in server/store.mjs),
 // independently of the historical source-check contract's 2,000 scopes.
-const COMPANY_SAMPLE_LIMIT = 200_000;
+const COMPANY_SAMPLE_LIMIT = 600_000;
 function sampleCount(value: unknown, label: string): number {
   const result = count(value, label);
   return result <= COMPANY_SAMPLE_LIMIT ? result : fail(label);
@@ -752,7 +754,7 @@ export function decodeJob(value: unknown): Job {
       (v) => {
         const l = record(v, "location");
         return {
-          name: text(l.name, "location name"),
+          name: nullableText(l.name, "location name"),
           ...optionalText(l, "workplace"),
         };
       },
@@ -768,6 +770,22 @@ export function decodeJob(value: unknown): Job {
     ...(o.isNew == null ? {} : { isNew: flag(o.isNew, "arrival state") }),
   };
 }
+// One posting that cannot be read is left out, so that it does not take the others with it. The ingest stores and
+// counts what this decoder reads (server/source-contract.test.mjs), so this happens only through a defect. When none
+// can be read, as in a tab older than the service, the page fails: it must not look like an empty result.
+function decodeJobs(value: unknown, label: string): Job[] {
+  const unread: { id: unknown; error: ContractError }[] = [];
+  const jobs = list(value, entry => {
+    try { return [decodeJob(entry)]; } catch (error) {
+      if (!(error instanceof ContractError)) throw error;
+      unread.push({ id: (entry as { id?: unknown } | null)?.id, error });
+      return [];
+    }
+  }, label).flat();
+  if (unread[0] && !jobs.length) throw unread[0].error;
+  for (const { id, error } of unread) console.error("Left out a position that cannot be read", id, error.message);
+  return jobs;
+}
 export function decodeResults(value: unknown): ResultPage {
   const o = record(value, "results"),
     c = record(o.continuation, "continuation"),
@@ -776,10 +794,11 @@ export function decodeResults(value: unknown): ResultPage {
     fail("continuation state");
   const ai = record(o.ai ?? { status: "unavailable" }, "matching state");
   return {
+    ...(o.asOf == null ? {} : { asOf: date(o.asOf) }),
     ...(o.coverage == null ? {} : { coverage: decodeCoverage(o.coverage) }),
     searchId: text(o.searchId, "result search"),
     revision: count(o.revision, "result revision"),
-    items: list(o.items, decodeJob, "position list"),
+    items: decodeJobs(o.items, "position list"),
     continuation: {
       state: state as ResultPage["continuation"]["state"],
       cursor: nullableText(c.cursor, "result cursor"),
@@ -822,7 +841,7 @@ export function decodeCompanyPositions(value: unknown, companyId: string): Compa
   const cursor = nullableText(continuation.cursor, "position cursor");
   if ((continuation.state === "open" && !cursor) || (continuation.state === "exhausted" && cursor !== null))
     return fail("position cursor");
-  const items = list(o.items, decodeJob, "company positions");
+  const items = decodeJobs(o.items, "company positions");
   if (items.length > 12 || items.some(item => item.company.id !== companyId)) return fail("company position scope");
   return {items, continuation:{state:continuation.state, cursor}};
 }

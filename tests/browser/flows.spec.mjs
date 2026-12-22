@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { CODE, enterDeletionCode, enterSignInCode, requestDeletionCode, requestSignInCode, signInWithCode } from './sign-in.mjs';
+import { CODE, enterDeletionCode, enterSignInCode, requestDeletionCode, requestSignInCode, signInWithCode, watchConfirmations } from './sign-in.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { mockApi, search, job, session, company, completed, task, proposal, companyRequest, capture, access } from './api-fixture.mjs';
@@ -338,9 +338,9 @@ test('logout and deletion mutations send the JSON object required by the HTTP bo
 test('reported salary ranges show their currency, bounds in thousands and any period other than a year, while unknown pay is omitted', async ({ page }) => {
   const cases = [
     { salary: { min: 80000, max: 110000, currency: 'USD', period: 'year' }, expected: 'USD 80k–110k' },
-    { salary: { min: 6000, max: null, currency: 'CHF', period: 'month' }, expected: 'From CHF 6k / month' },
-    { salary: { min: null, max: 45.5, currency: 'EUR', period: 'hour' }, expected: 'Up to EUR 45.5 / hour' },
-    { salary: { min: 300000, max: null, currency: 'JPY', period: null }, expected: 'From JPY 300k' },
+    { salary: { min: 6000, max: null, currency: 'CHF', period: 'month' }, expected: 'CHF 6k / month' },
+    { salary: { min: null, max: 45.5, currency: 'EUR', period: 'hour' }, expected: 'Up to EUR 45.50 / hour' },
+    { salary: { min: 300000, max: null, currency: 'JPY', period: null }, expected: 'JPY 300k' },
     { salary: { min: 400, max: 500, currency: 'GBP', period: 'fortnight' }, expected: 'GBP 400–500 / fortnight' },
     { salary: null, expected: null },
     { salary: { min: null, max: null, currency: 'USD', period: 'year' }, expected: null },
@@ -373,7 +373,9 @@ test('a successful sign-in retains the visitor draft and uses the refreshed serv
   await page.goto('/'); await page.locator('#query').fill(draft); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-dialog')).toBeVisible();
   await expect(page.locator('#registration-age-notice')).toContainText('at least 18 and legally able');
   await signInWithCode(page);
+  await expect(page.locator('#confirmation[role=status]')).toHaveText('You’re signed in. Your edition is ready.');
   await expect(page.locator('#sign-in-dialog')).not.toBeVisible(); await expect(page.locator('#header-sign-in')).toBeHidden(); await expect(page.locator('#query')).toHaveValue(draft);
+  await expect(page.locator('#confirmation')).toBeEmpty();
   expect(calls.filter(call => call.key === 'POST /searches')).toHaveLength(0);
   await page.locator('#job-search button[type=submit]').click(); await expect(page.locator('[data-job]')).toHaveCount(1);
   const create = calls.find(call => call.key === 'POST /searches'); expect(create.headers['x-csrf-token']).toBe('fresh-account-csrf'); expect(create.body.query).toBe(draft);
@@ -381,6 +383,30 @@ test('a successful sign-in retains the visitor draft and uses the refreshed serv
   expect(calls.find(call => call.key === 'POST /auth/session').body).toEqual({ code: '12345678' });
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();
   await expect(page.locator('#header-sign-in')).toBeVisible(); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.getByRole('tab', { name: 'Library desk' })).toHaveCount(0); await expect(page.locator('#query')).toHaveValue('');
+});
+
+test('a sign-in whose reply is lost is confirmed from the session, and one that did not happen is not', async ({ page }) => {
+  let user = null, attempts = 0;
+  await mockApi(page, { 'GET /session': () => session({ user, csrfToken: user ? 'account-csrf' : 'test-only-csrf' }),
+    'POST /auth/session': () => { if (++attempts === 2) user = { id: 'reader', email: 'tester@example.test' }; return { abort: true }; } });
+  await page.goto('/'); await page.locator('#header-sign-in').click();
+  await signInWithCode(page);
+  await expect(page.locator('#auth-status')).not.toBeEmpty(); await expect(page.locator('#sign-in-confirm')).toBeEnabled();
+  await expect(page.locator('#confirmation')).toBeEmpty();
+  await page.locator('#sign-in-confirm').click();
+  await expect(page.locator('#confirmation')).toHaveText('You’re signed in. Your edition is ready.');
+  await expect(page.locator('#sign-in-dialog')).toBeHidden();
+});
+
+test('a session of another account is not confirmed as this sign-in', async ({ page }) => {
+  let user = null;
+  await mockApi(page, { 'GET /session': () => session({ user, csrfToken: user ? 'account-csrf' : 'test-only-csrf' }),
+    'POST /auth/session': () => { user = { id: 'other', email: 'other@example.test' }; return {}; } });
+  await page.goto('/'); await page.locator('#header-sign-in').click();
+  const shown = await watchConfirmations(page);
+  await signInWithCode(page);
+  await expect(page.locator('#account-open .account-initials')).toHaveText('OT');
+  expect(await shown()).toEqual([]);
 });
 
 test('closing a pending sign-in dialog prevents its late completion from refreshing account state', async ({ page }) => {
