@@ -119,7 +119,7 @@ for (const width of [1411, 390]) {
       await readerApi(page);
       await page.goto('/fr/companies');
       await revealAll(page, 3);
-      await expect(page.locator('.intro-grid')).toContainText('Toutes les entreprises suivies. En toute transparence.');
+      await expect(page.locator('.intro-grid')).toContainText('Toutes les entreprises que nous suivons. En toute transparence.');
       await expect(page.locator('.coverage-stats')).toHaveText('1Suivi actif');
       await expect(page.locator('#company-count')).toHaveText('3 entreprises');
       await expect(page.getByRole('group', { name: 'Filtres des entreprises' }).getByRole('button')).toHaveText(['Toutes les entreprises', 'Suivies', 'Demandées (1)']);

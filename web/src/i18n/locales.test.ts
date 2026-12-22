@@ -101,6 +101,16 @@ test('the words beside a report figure follow the figure in every language', () 
   }
 });
 
+test('"new" beside the seven-day figure follows it, and is plural without one', () => {
+  const words = { en: ['new / 7 days', 'new / 7 days'], de: ['neu / 7 Tage', 'neu / 7 Tage'], fr: ['nouvelle / 7 jours', 'nouvelles / 7 jours'],
+    it: ['nuovo / 7 giorni', 'nuovi / 7 giorni'], es: ['nueva / 7 días', 'nuevas / 7 días'] } as const;
+  for (const locale of INTERFACE_LOCALES) {
+    const [one, other] = words[locale];
+    assert.deepEqual([0, 1, 2, 11].map(count => translateCount(locale, count, 'new / 7 days')), [locale === 'fr' ? one : other, one, other, other], locale);
+    assert.equal(translate(locale, 'new / 7 days'), other, locale);
+  }
+});
+
 test('a wait in seconds follows its number in every language', () => {
   const waits = {
     en: ['Try again after 0 seconds.', 'Try again after 1 second.', 'Try again after 2 seconds.', 'Try again after 45 seconds.'],

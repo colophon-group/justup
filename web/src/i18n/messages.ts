@@ -721,7 +721,7 @@ export const messages = {
   ],
   "See monitored companies": [
     "Überwachte Unternehmen ansehen",
-    "Voir les entreprises suivies",
+    "Voir les entreprises que nous suivons",
     "Vedi le aziende monitorate",
     "Ver empresas monitorizadas"
   ],
@@ -895,7 +895,7 @@ export const messages = {
   ],
   "Fresh listings, straight from company career pages. See every company we monitor.": [
     "Aktuelle Stellen direkt von den Karriereseiten der Unternehmen. Sieh dir alle Unternehmen an, die wir überwachen.",
-    "Des offres récentes provenant des pages carrière des entreprises. Découvrez toutes les entreprises suivies.",
+    "Des offres récentes provenant des pages carrière des entreprises. Découvrez toutes les entreprises que nous suivons.",
     "Offerte recenti, direttamente dalle pagine carriere delle aziende. Scopri tutte le aziende che monitoriamo.",
     "Ofertas recientes de las páginas de empleo de las empresas. Consulta todas las empresas que monitorizamos."
   ],
@@ -1458,7 +1458,7 @@ export const messages = {
   ],
   "You’re signed out.": ["Du bist abgemeldet.", "Vous êtes déconnecté.", "Hai chiuso la sessione.", "Has cerrado sesión."],
   "Your account has been deleted.": ["Dein Konto wurde gelöscht.", "Votre compte a été supprimé.", "Il tuo account è stato eliminato.", "Tu cuenta se ha eliminado."],
-  "Your session expired. Sign in again.": ["Deine Sitzung ist abgelaufen. Melde dich erneut an.", "Votre session a expiré. Reconnectez-vous.", "La sessione è scaduta. Accedi di nuovo.", "Tu sesión ha caducado. Vuelve a entrar."],
+  "Your session expired. Sign in again.": ["Deine Sitzung ist abgelaufen. Melde dich erneut an.", "Votre session a expiré. Reconnectez-vous.", "La sessione è scaduta. Accedi di nuovo.", "Tu sesión ha caducado. Inicia sesión de nuevo."],
   "Your session expired. Reconnect before signing in again.": [
     "Deine Sitzung ist abgelaufen. Stelle die Verbindung wieder her, bevor du dich erneut anmeldest.",
     "Votre session a expiré. Rétablissez la connexion au service avant de vous reconnecter à votre compte.",
@@ -1815,7 +1815,7 @@ export const messages = {
   ],
   "Checking recent hidden matches…": ["Neue verborgene Treffer werden geprüft…", "Vérification des offres récentes masquées…", "Verifica delle offerte recenti nascoste…", "Comprobando coincidencias recientes ocultas…"],
   "The recent hidden-match count is unavailable.": ["Die Anzahl neuer verborgener Treffer ist nicht verfügbar.", "Le nombre d’offres récentes masquées est indisponible.", "Il numero di offerte recenti nascoste non è disponibile.", "El número de coincidencias recientes ocultas no está disponible."],
-  "No recent hidden matches confirmed yet.": ["Noch keine neuen verborgenen Treffer bestätigt.", "Aucune offre récente masquée confirmée pour le moment.", "Nessuna offerta recente nascosta ancora confermata.", "Aún no se han confirmado coincidencias recientes ocultas."],
+  "No recent hidden matches confirmed yet.": ["Noch keine neuen verborgenen Treffer bestätigt.", "Aucune offre récente masquée confirmée pour le moment.", "Per ora nessuna offerta recente nascosta confermata.", "Aún no se han confirmado coincidencias recientes ocultas."],
   "{count} positions still awaiting requirement checks.": [
     "{count} Stellen warten noch auf die Anforderungsprüfung.",
     "{count} postes attendent encore la vérification des critères.",
@@ -1872,13 +1872,13 @@ export const messages = {
   ],
   "Company research has reached today’s limit. Try again after 00:00 UTC.": [
     "Die Unternehmensrecherche hat ihr Tageslimit erreicht. Versuche es nach 00:00 UTC erneut.",
-    "La recherche d’entreprises a atteint sa limite du jour. Réessayez après 00 h 00 UTC.",
+    "L’identification de nouvelles entreprises a atteint sa limite du jour. Réessayez après 00 h 00 UTC.",
     "L’identificazione di nuove aziende ha raggiunto il limite di oggi. Riprova dopo le 00:00 UTC.",
     "La identificación de empresas nuevas ha alcanzado el límite de hoy. Vuelve a intentarlo después de las 00:00 UTC."
   ],
   "Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.": [
     "Die Unternehmensrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
-    "La recherche d’entreprises a atteint la limite de Justup pour les 32 derniers jours. Réessayez dans quelques jours ; de la marge se libère chaque jour à 00 h 00 UTC.",
+    "L’identification de nouvelles entreprises a atteint la limite de Justup pour les 32 derniers jours. Réessayez dans quelques jours ; de la marge se libère chaque jour à 00 h 00 UTC.",
     "L’identificazione di nuove aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
     "La identificación de empresas nuevas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
   ],
@@ -2081,13 +2081,13 @@ export const messages = {
   ],
   "See what we monitor.": [
     "Sieh, was wir überwachen.",
-    "Découvrez les entreprises suivies.",
+    "Découvrez les entreprises que nous suivons.",
     "Scopri cosa monitoriamo.",
     "Consulta qué monitorizamos."
   ],
   "See which companies we monitor and open their hiring reports. Request any company we’re missing.": [
     "Sieh, welche Unternehmen wir überwachen, und öffne ihre Stellenberichte. Frage fehlende Unternehmen an.",
-    "Consultez les entreprises suivies et ouvrez leurs rapports de recrutement. Demandez les entreprises manquantes.",
+    "Consultez les entreprises que nous suivons et ouvrez leurs rapports de recrutement. Demandez les entreprises manquantes.",
     "Scopri quali aziende monitoriamo e apri i loro rapporti sulle offerte. Richiedi quelle che mancano.",
     "Consulta las empresas que monitorizamos y abre sus informes de empleo. Solicita las que falten."
   ],
@@ -2100,7 +2100,7 @@ export const messages = {
   "Jobs come from employers’ own career pages. No recruitment agency listings or reposts from job aggregators or social media.": [
     "Die Stellen stammen von den eigenen Karriereseiten der Arbeitgeber. Keine Personalagenturen und keine Reposts von Jobportalen oder sozialen Medien.",
     "Les offres proviennent des pages carrière des employeurs. Aucune agence de recrutement ni republication issue d’agrégateurs ou de réseaux sociaux.",
-    "Le offerte provengono dalle pagine carriere dei datori di lavoro. Nessuna agenzia di reclutamento né ripubblicazione da aggregatori o social media.",
+    "Le offerte provengono dalle pagine carriere dei datori di lavoro. Nessuna agenzia di selezione né ripubblicazione da aggregatori o social media.",
     "Las ofertas proceden de las páginas de empleo de las empresas. Sin agencias de selección ni republicaciones de agregadores o redes sociales."
   ],
   "THE HIRING REPORT": ["DER STELLENBERICHT", "LE RAPPORT DE RECRUTEMENT", "IL RAPPORTO SULLE OFFERTE", "EL INFORME DE EMPLEO"],
@@ -2116,7 +2116,7 @@ export const messages = {
   "Updates delayed": ["Aktualisierung verzögert", "Mises à jour retardées", "Aggiornamenti in ritardo", "Actualizaciones retrasadas"],
   "New at the source.": ["Neu an der Quelle.", "Du nouveau à la source.", "Novità alla fonte.", "Nuevas en la fuente."],
   "History range": ["Zeitraum", "Période historique", "Periodo storico", "Periodo histórico"],
-  "new / 7 days": ["neu / 7 Tage", "en 7 jours", "in 7 giorni", "en 7 días"],
+  "new / 7 days": ["neu / 7 Tage", "nouvelles / 7 jours", "nuovi / 7 giorni", "nuevas / 7 días"],
   "Line: 7-day listing volume": ["Linie: Stellen der letzten 7 Tage", "Courbe : volume sur 7 jours", "Linea: annunci degli ultimi 7 giorni", "Línea: volumen de ofertas en 7 días"],
   "Bars: new listings per day": ["Balken: neue Stellen pro Tag", "Barres : nouvelles offres par jour", "Barre: nuovi annunci al giorno", "Barras: nuevas ofertas por día"],
   "Before we started watching": ["Vor Beginn der Erfassung", "Avant le début du suivi", "Prima dell’inizio del monitoraggio", "Antes de la monitorización"],
@@ -2175,7 +2175,7 @@ export const messages = {
   "Not checked yet": ["Noch nicht geprüft", "Pas encore vérifiée", "Non ancora verificata", "Aún sin comprobar"],
   "ON OUR RADAR": ["AUF UNSEREM RADAR", "SUR NOTRE RADAR", "SUL NOSTRO RADAR", "EN NUESTRO RADAR"],
   "The company is in the catalogue. Its hiring history starts when we begin checking the career pages.": ["Das Unternehmen ist im Katalog. Der Verlauf beginnt mit der Prüfung seiner Karriereseiten.", "L’entreprise est au catalogue. L’historique commence avec le suivi de ses pages carrière.", "L’azienda è nel catalogo. Il suo storico delle offerte inizia quando cominciamo a controllare le pagine carriere.", "La empresa está en el catálogo. El historial empezará cuando monitoricemos sus páginas de empleo."],
-  "Every company we monitor. On the record.": ["Alle Unternehmen, die wir überwachen. Offen dokumentiert.", "Toutes les entreprises suivies. En toute transparence.", "Tutte le aziende che monitoriamo. Nero su bianco.", "Todas las empresas que monitorizamos. A la vista."],
+  "Every company we monitor. On the record.": ["Alle Unternehmen, die wir überwachen. Offen dokumentiert.", "Toutes les entreprises que nous suivons. En toute transparence.", "Tutte le aziende che monitoriamo. Nero su bianco.", "Todas las empresas que monitorizamos. A la vista."],
   "monitoring": ["Wird überwacht", "Suivi actif", "in monitoraggio", "en monitorización"],
   "Company filters": ["Unternehmensfilter", "Filtres des entreprises", "Filtri aziende", "Filtros de empresas"],
   "Followed": ["Folge ich", "Suivies", "Seguite", "Seguidas"],
@@ -2190,7 +2190,7 @@ export const messages = {
   "Request higher priority for {company}": ["Höhere Priorität für {company} anfragen", "Demander une priorité plus élevée pour {company}", "Chiedi una priorità più alta per {company}", "Solicitar más prioridad para {company}"],
   "Priority already requested for {company}": ["Priorität für {company} bereits angefragt", "Priorité déjà demandée pour {company}", "Priorità già richiesta per {company}", "Prioridad ya solicitada para {company}"],
   "Follow companies and keep them in your edition.": ["Folge Unternehmen und behalte sie in deiner Ausgabe.", "Suivez des entreprises et retrouvez-les dans votre édition.", "Segui le aziende e tienile nella tua edizione.", "Sigue empresas y consérvalas en tu edición."],
-  "Sign in to request priority for this company.": ["Melde dich an, um Priorität für dieses Unternehmen anzufragen.", "Connectez-vous pour demander la priorité pour cette entreprise.", "Accedi per chiedere la priorità per questa azienda.", "Entra para solicitar prioridad para esta empresa."],
+  "Sign in to request priority for this company.": ["Melde dich an, um Priorität für dieses Unternehmen anzufragen.", "Connectez-vous pour demander la priorité pour cette entreprise.", "Accedi per chiedere la priorità per questa azienda.", "Inicia sesión para solicitar prioridad para esta empresa."],
   "Plus priority": ["Plus-Priorität", "Priorité Plus", "Priorità Plus", "Prioridad Plus"],
   "Standard request": ["Standardanfrage", "Demande standard", "Richiesta standard", "Solicitud estándar"],
   "Requested {date}": ["Angefragt am {date}", "Demandée le {date}", "Richiesta: {date}", "Solicitada el {date}"],
@@ -2233,7 +2233,7 @@ export const messages = {
   "Browser preference": ["Browsereinstellung", "Préférence du navigateur", "Preferenza del browser", "Preferencia del navegador"],
   "Browser preference: {language}": ["Browsereinstellung: {language}", "Préférence du navigateur : {language}", "Preferenza del browser: {language}", "Preferencia del navegador: {language}"],
   "Job titles and company descriptions stay in their original language.": ["Stellentitel und Unternehmensbeschreibungen bleiben in der Originalsprache.", "Les intitulés de poste et descriptions d’entreprise conservent leur langue d’origine.", "I titoli degli annunci e le descrizioni delle aziende restano nella lingua originale.", "Los títulos de empleo y descripciones de empresa conservan su idioma original."],
-  "Sign in for your first free week, saved searches and followed companies.": ["Melde dich an: für die erste kostenlose Woche, gespeicherte Suchen und Unternehmen, denen du folgst.", "Connectez-vous pour votre première semaine gratuite, vos recherches enregistrées et vos entreprises suivies.", "Accedi per la tua prima settimana gratuita, le ricerche salvate e le aziende seguite.", "Entra para disfrutar de tu primera semana gratis, guardar búsquedas y seguir empresas."],
+  "Sign in for your first free week, saved searches and followed companies.": ["Melde dich an: für die erste kostenlose Woche, gespeicherte Suchen und Unternehmen, denen du folgst.", "Connectez-vous pour votre première semaine gratuite, vos recherches enregistrées et vos entreprises suivies.", "Accedi per la tua prima settimana gratuita, le ricerche salvate e le aziende seguite.", "Inicia sesión para disfrutar de tu primera semana gratis, guardar búsquedas y seguir empresas."],
   // Membership.
   "Manage plan ↗": ["Abo verwalten ↗", "Gérer l’abonnement ↗", "Gestisci l’abbonamento ↗", "Gestionar plan ↗"],
   "← Settings": ["← Einstellungen", "← Réglages", "← Impostazioni", "← Ajustes"],
@@ -2254,7 +2254,7 @@ export const messages = {
   "Choose your rhythm": ["Wähle deinen Rhythmus", "Choisissez votre rythme", "Scegli il tuo ritmo", "Elige tu ritmo"],
   "Weekly": ["Wöchentlich", "Hebdomadaire", "Settimanale", "Semanal"],
   "Monthly": ["Monatlich", "Mensuel", "Mensile", "Mensual"],
-  "Cancel renewal at any time": ["Verlängerung jederzeit kündbar", "Renouvellement annulable à tout moment", "Rinnovo annullabile in qualsiasi momento", "Cancela la renovación cuando quieras"],
+  "Cancel renewal at any time": ["Jederzeit kündbar", "Renouvellement annulable à tout moment", "Rinnovo annullabile in qualsiasi momento", "Cancela la renovación cuando quieras"],
   "/week": ["/Woche", "/semaine", "/settimana", "/semana"],
   "/month": ["/Monat", "/mois", "/mese", "/mes"],
   "Continue with Plus ↗": ["Mit Plus weiter ↗", "Continuer avec Plus ↗", "Continua con Plus ↗", "Continuar con Plus ↗"],
@@ -2288,7 +2288,13 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
   return text;
 }
 
-export function translateCount(locale: InterfaceLocale, count: number, keys: {one: MessageKey; other: MessageKey}): string {
-  const key = new Intl.PluralRules(locale).select(count) === 'one' ? keys.one : keys.other;
+// The singular of messages whose English reads the same for every number.
+const singulars = {
+  "new / 7 days": ["neu / 7 Tage", "nouvelle / 7 jours", "nuovo / 7 giorni", "nueva / 7 días"],
+} as const satisfies Partial<Record<MessageKey, readonly [string, string, string, string]>>;
+export function translateCount(locale: InterfaceLocale, count: number, keys: {one: MessageKey; other: MessageKey} | keyof typeof singulars): string {
+  const one = new Intl.PluralRules(locale).select(count) === 'one';
+  if (typeof keys === 'string') return locale !== 'en' && one ? singulars[keys][languageIndex[locale]] : translate(locale, keys);
+  const key = one ? keys.one : keys.other;
   return translate(locale, key, {count: new Intl.NumberFormat(locale).format(count)});
 }
