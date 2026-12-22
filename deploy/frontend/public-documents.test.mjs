@@ -166,10 +166,10 @@ test('public reports share bounded role and salary samples and omit unsupported 
     assert.doesNotMatch(html, /LEGACY_ROLE|LEGACY_PAY|Historical hiring data is not available/);
     if (state === 'fresh' || state === 'unknown-bounds') {
       assert.match(html, /Where the demand is\./); assert.match(html, /3 labelled · 3 unlabelled/);
-      assert.match(html, /Software developers/); assert.match(html, /Archivists &amp; curators/);
+      assert.match(html, /Software Engineering/); assert.match(html, /Data &amp; AI/);
       assert.match(html, /5 \/ 6 listings report pay/);
       assert.match(html, /companyReport/); assert.doesNotMatch(html, /companySourceReport/);
-    } else assert.doesNotMatch(html, /Software developers|listings report pay/);
+    } else assert.doesNotMatch(html, /Software Engineering|listings report pay/);
     // Pay per role comes only from the report's annual ranges per role, which these reports do not carry.
     assert.doesNotMatch(html, /The pay on paper\.|USD 90,000|USD 90k/);
     if (state === 'empty') assert.match(html, /No recent sample/);

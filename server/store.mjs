@@ -66,7 +66,8 @@ function strings(value, max = 32) {
 function number(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
-const EMPLOYMENT = new Set(['full_time', 'part_time', 'contract', 'temporary', 'volunteer', 'full_or_part']);
+/** The employment types a job can carry. The browser has a translated label for each. */
+export const EMPLOYMENT_TYPES = new Set(['full_time', 'part_time', 'contract', 'temporary', 'volunteer', 'full_or_part']);
 // The listing fields of one swept record. Observation times are returned
 // beside the stored JSON, so an unchanged posting has unchanged JSON.
 function normalizedListing(raw, startedAt) {
@@ -85,7 +86,7 @@ function normalizedListing(raw, startedAt) {
     descriptionLocale: string(raw.descriptionLocale, 200, true),
     locales, locations: raw.locations.map((l) => ({ id: string(l.id, 200, true), name: string(l.name, 200, true),
       workplace: ['onsite', 'remote', 'hybrid'].includes(l.workplace) ? l.workplace : null,
-      geoType: string(l.geoType, 100, true) })), employmentTypes: strings(raw.employmentTypes).filter((t) => EMPLOYMENT.has(t)),
+      geoType: string(l.geoType, 100, true) })), employmentTypes: strings(raw.employmentTypes).filter((t) => EMPLOYMENT_TYPES.has(t)),
     seniority: raw.seniority == null ? null : { id: string(raw.seniority.id, 100, true), name: string(raw.seniority.name, 200, true) },
     occupation: raw.occupation == null ? null : { id: string(raw.occupation.id, 100), name: string(raw.occupation.name, 200) },
     salary: raw.salary == null ? null : { min: number(raw.salary.min), max: number(raw.salary.max), currency: string(raw.salary.currency, 10, true), period: string(raw.salary.period, 30, true) },
