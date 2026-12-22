@@ -23,7 +23,7 @@ dev server cannot satisfy a browser run.
 
 | Script | Does |
 | --- | --- |
-| `company-requests/setup.mjs` | Company setup queue and monitoring receipts ([handoff](company-requests/README.md)). |
+| `company-requests/setup.mjs` | Company setup queue, monitoring and publication of requested companies ([handoff](company-requests/README.md)). |
 
 Jobs arrive through the scheduled ingest in `server/ingest.mjs` ([job data](../docs/job-data.md)).
 
