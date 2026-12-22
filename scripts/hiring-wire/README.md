@@ -13,9 +13,9 @@ The existing shared runner owns the fixed Monday 00:00 UTC tick through its
 `beforeClaim` integration hook. It persists one period across restarts and gives
 a period at most three automatic attempts with 15-minute and
 two-hour backoff. This CLI is a manual/operator entry point to the same enqueue
-helper. No separate timer or daemon invokes it. The runner claims every non-Wire
-kind first and cooperatively pauses in-flight Wire only after cancellation cleanup
-is confirmed, using the same global lease and resource ceiling. The command does
+helper. No separate timer or daemon invokes it. The runner claims every other
+kind first and pauses in-flight Wire when other work arrives, only after its
+cancelled request has settled, using the same global lease. The command does
 not establish authoritative coverage, qualify a model, activate automation or grant
 model access to this database.
 
