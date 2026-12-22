@@ -384,6 +384,20 @@ test('an operator accepts a loss once, and the next runs count from there', asyn
   }
 });
 
+test('an accepted number is not added up over the two rules, whatever each of them counts', async (t) => {
+  const f = setup(t, { count: 1000 }), all = [...f.source.jobs];
+  const run = async (jobs, options) => { f.source.jobs.splice(0, Infinity, ...jobs); f.advance(3_600_000); return await f.run(options).then((summary) => summary.seen, (error) => error.code); };
+  await run(all); const listed = all.slice(180); assert.equal(await run(listed), 820);
+  assert.equal(await run(listed.slice(148)), 'sweep_incomplete');
+  // 148 postings are missing, but the day has lost 328 of its 1000. That is the number, and it is twice what this run would withdraw.
+  const acceptedDrop = loss(f), late = Array.from({ length: 1000 }, (_, index) => sourceDocument(`late-${index}`, AT - DAY_MS)); assert.equal(acceptedDrop, 328);
+  // Of 820 listed postings one run withdraws the accepted 328 and a fifth of the other 492: 426. New postings hide a loss from the day, and never from the run.
+  assert.equal(await run([...listed.slice(427), ...late], { acceptedDrop }), 'sweep_incomplete');
+  // Without new ones the day stops earlier: the accepted 328 and a quarter of the other 672, so 504 stay.
+  assert.equal(await run(listed.slice(317), { acceptedDrop }), 'sweep_incomplete');
+  assert.equal(await run([...listed.slice(426), ...late], { acceptedDrop }), 1394);
+});
+
 test('a flag on a run that needs none is not recorded, and leaves the day in force', async (t) => {
   const f = await hourly(t, [1000, 820, 820], (index) => ({ acceptedDrop: index === 2 ? 1000 : 0 }));
   assert.equal(f.store.latestSweep().drop_accepted, 0);

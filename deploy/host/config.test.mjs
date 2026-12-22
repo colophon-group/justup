@@ -69,8 +69,8 @@ test('the list holds exactly the files the units load', async () => {
     if (!name.endsWith('.service')) continue;
     const unit = await readFile(new URL(`${directory}${name}`, import.meta.url), 'utf8');
     for (const [, path] of unit.matchAll(/^EnvironmentFile=(.*)$/gmu)) {
-      // justup-deploy writes these two.
-      if (['/srv/justup_preview/current/identity.env', '/srv/justup_preview/accepted-drop.env'].includes(path)) continue;
+      // justup-deploy writes this one.
+      if (path === '/srv/justup_preview/current/identity.env') continue;
       const file = /^\/srv\/justup_preview\/current\/config\/([a-z]+\.env)$/u.exec(path)?.[1];
       assert.ok(file, `${name}: ${path}`);
       loaded.add(file);

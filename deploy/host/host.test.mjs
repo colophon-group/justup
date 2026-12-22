@@ -63,7 +63,7 @@ test('services wait for a release, and repeated failures are retried ever more r
   assert.doesNotMatch(units.get('justup-preview.slice'), /^MemoryHigh=/mu);
   // The ingest and the backup have a quota below that of the parent slice, so they cannot use all of it.
   const quota = name => Number(/^CPUQuota=(\d+)%$/mu.exec(units.get(name))?.[1]), background = 'justup-preview-background.slice';
-  assert.deepEqual(services.filter(([, text]) => text.includes(`\nSlice=${background}\n`)).map(([name]) => name).sort(), ['justup-backup.service', 'justup-ingest-accept-drop.service', 'justup-ingest.service']);
+  assert.deepEqual(services.filter(([, text]) => text.includes(`\nSlice=${background}\n`)).map(([name]) => name).sort(), ['justup-backup.service', 'justup-ingest-accept-drop@.service', 'justup-ingest.service']);
   assert.ok(quota(background) < quota('justup-preview.slice'));
   assert.match(units.get(background), /^CPUWeight=10$/mu);
   for (const [name, text] of services) assert.doesNotMatch(text, /^CPU(?:Quota|Weight)=/mu, name);
@@ -137,7 +137,7 @@ test('the API answers but opens no connection, and the tunnel reaches nothing on
   // `denied` comes in a file of its own, as `install` writes it.
   const start = async (unit, name, lines, denied) => {
     const file = join(directory, unit), more = `${file}.conf`;
-    await writeFile(file, ['[Service]', `User=${process.getuid()}`, ...units.get(name).split('\n').filter(line => NETWORK.test(line)), ...lines, ''].join('\n'));
+    await writeFile(file, ['[Service]', `User=${process.getuid()}`, ...(units.get(name) ?? '').split('\n').filter(line => NETWORK.test(line)), ...lines, ''].join('\n'));
     await writeFile(more, `[Service]\n${denied ? `IPAddressDeny=${denied}\n` : ''}`);
     installed.push(unit);
     sudo('install', '-D', '-m', '644', file, `/run/systemd/system/${unit}`); sudo('install', '-D', '-m', '644', more, `/run/systemd/system/${unit}.d/own-addresses.conf`);
@@ -166,12 +166,12 @@ test('the API answers but opens no connection, and the tunnel reaches nothing on
   const targets = { api: { tcp: [host, 18787] }, loopback: { tcp: ['127.0.0.1', port] }, datagram: { udp: ['127.0.0.1', port] }, own: { tcp: [own, outside.address().port] } };
   const program = fileURLToPath(new URL('./network-probe.mjs', import.meta.url)), systemBus = { path: '/run/dbus' };
   const all = Object.fromEntries([...Object.keys(targets), 'systemBus'].map(name => [name, 'reached']));
-  assert.deepEqual(JSON.parse(execFileSync(process.execPath, [program, JSON.stringify({ ...targets, systemBus })], { encoding: 'utf8' })), all, 'Without limits everything is reached');
   const inside = async (service, name, wanted, lines = [], denied) => {
     const output = join(directory, `${service}.json`);
     await start(`${id}-${service}.service`, name, ['Type=oneshot', `StandardOutput=file:${output}`, ...lines, `ExecStart=${process.execPath} ${program} '${JSON.stringify(wanted)}'`], denied);
     return JSON.parse(await readFile(output, 'utf8'));
   };
+  assert.deepEqual(await inside('from-any', null, { ...targets, systemBus }), all, 'Without limits everything is reached');
   assert.deepEqual(await inside('from-api', 'justup-preview-api.service', targets), Object.fromEntries(Object.keys(targets).map(name => [name, 'EPERM'])));
   // The unit also hides /home, where the checkout of the CI machine is.
   assert.match(units.get('justup-preview-tunnel.service'), /^InaccessiblePaths=(?:.* )?-\/run\/dbus /mu);

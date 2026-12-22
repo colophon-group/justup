@@ -77,7 +77,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
       config: { ...config, authMaintenanceReady: maintenance.accountsClean,
         // Public, so it says only whether to look; the names are in the log. The journal also says how long a damaged one stays.
         operations: () => ({ deletionJournal: journal.state(), maintenance: { ok: maintenance.state().ok }, spend: { ok: spendOk() } }) }, now, logger });
-    const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 16_384 }, handler);
+    const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, connectionsCheckingInterval: 5000, maxHeaderSize: 16_384 }, handler);
     server.keepAliveTimeout = 5000;
     server.maxRequestsPerSocket = 100;
     return { server, store, feed, tasks, auth, services, close: async () => {
