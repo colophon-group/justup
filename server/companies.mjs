@@ -34,23 +34,36 @@ function publicHost(host) {
       || /(?:^|\.)localhost\./u.test(bare)) throw problem('invalid_input');
   return bare;
 }
-const isAts = (host) => ATS.some((domain) => host === domain || host.endsWith(`.${domain}`));
-export function validateCompanyUrl(value, { official = false } = {}) {
+// Sites about companies besides their own: encyclopaedias and directories. Some are employers too, so only their home
+// page counts as official, never a page about another company below it.
+const DIRECTORIES = ['wikipedia.org', 'wikimedia.org', 'wikidata.org', 'linkedin.com', 'crunchbase.com', 'glassdoor.com', 'indeed.com', 'zoominfo.com', 'dnb.com', 'bloomberg.com', 'facebook.com', 'x.com', 'twitter.com'];
+// Common public suffixes of two labels, which no company owns alone. Not the whole public suffix list.
+const SUFFIXES = new Set(['co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp', 'ne.jp', 'or.jp', 'co.in', 'co.za', 'com.br', 'com.cn', 'com.mx', 'com.tr', 'co.kr', 'com.sg', 'com.hk', 'co.il', 'com.ar', 'github.io', 'herokuapp.com', 'pages.dev', 'vercel.app', 'netlify.app']);
+const under = (host, domains) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+// A host no company owns: a job board or a public suffix alone.
+const notOwnHost = (host) => under(host, ATS) || SUFFIXES.has(host);
+// official: the address may be a company's own page. startedOn: the address a lookup started on; a directory's home
+// page may redirect to a page below it only within that lookup.
+export function validateCompanyUrl(value, { official = false, startedOn = null } = {}) {
   let parsed;
   try { parsed = new URL(text(value, 2048)); } catch { throw problem('invalid_input'); }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || parsed.hash) throw problem('invalid_input');
   const host = publicHost(parsed.hostname);
-  if (official && isAts(host)) throw problem('invalid_input');
+  if (official && notOwnHost(host)) throw problem('invalid_input');
+  if (official && under(host, DIRECTORIES) && (parsed.pathname !== '/' || parsed.search) && !startedOnHome(startedOn, host)) throw problem('invalid_input');
   parsed.hostname = host;
   if (parsed.href.length > 2048) throw problem('invalid_input');
   return parsed.href;
+}
+function startedOnHome(startedOn, host) {
+  try { const start = new URL(startedOn); return start.pathname === '/' && !start.search && sameOfficialHost(start.hostname, host); } catch { return false; }
 }
 function domain(value, optional = false) {
   if (optional && (value == null || value === '')) return null;
   const valueText = text(value, 253);
   if (valueText.includes('/') || valueText.includes('@') || valueText.includes(':')) throw problem('invalid_input');
   const host = publicHost(valueText);
-  if (isAts(host)) throw problem('invalid_input');
+  if (notOwnHost(host)) throw problem('invalid_input');
   return host;
 }
 export function sameOfficialHost(left, right) {
@@ -88,7 +101,7 @@ function resolutionData(wrapper) {
     for(const proof of provenance){
       exactKeys(proof,['url','finalUrl','status','bytes','sha256']);
       const initial = new URL(validateCompanyUrl(proof.url,{official:true}));
-      const final = new URL(validateCompanyUrl(proof.finalUrl,{official:true}));
+      const final = new URL(validateCompanyUrl(proof.finalUrl,{official:true,startedOn:proof.url}));
       if(!candidate.evidenceUrls.includes(initial.href)||!sameOfficialHost(initial.hostname,final.hostname)
         ||proof.status!==200||!Number.isInteger(proof.bytes)||proof.bytes<1||proof.bytes>COMPANY_EVIDENCE_MAX_BYTES
         ||typeof proof.sha256!=='string'||!/^[a-f0-9]{64}$/.test(proof.sha256))throw problem('invalid_input');
@@ -112,6 +125,7 @@ function transaction(db, fn) {
 }
 // A request's text is what the reader typed first, then their answer to each question, joined like this by the request page.
 const ANSWER_JOIN = ' — ';
+const DAY_MS = 86_400_000, HOUR_MS = 3_600_000, HOST_ASKS_PER_READER = 4, HOST_ASKS_PER_NETWORK = 20;
 /** The reader's first text, and their latest answer or null. */
 export function requestParts(input) {
   const parts = input.split(ANSWER_JOIN);
@@ -127,6 +141,48 @@ function website(value) {
   if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(typed)) return { address: typed, bare: false };
   if (!/^[^\s/:@?]+\.(?:[^\s/:@?.]{2,}|\d)(?:[/?]\S*)?$/u.test(typed)) return null;
   return { address: `https://${typed}`, bare: !/[/?]/u.test(typed) };
+}
+/**
+ * Where a lookup starts before any search: the official root and the pages read first, taken in this order from a
+ * website in the text (`site`), the domain, then an official career page; or the `question` that ends the lookup at once.
+ * Without a root the lookup searches. Throws for a domain that is not an official host.
+ */
+export function startingPages(input) {
+  const { alone } = requestWebsites(input.input), urls = [];
+  let root = null, site = null;
+  if (alone) { try { site = validateCompanyUrl(alone.address, { official: true }); } catch { return { question: 'official_website_needed' }; } }
+  if (input.domain != null) root = new URL(validateCompanyUrl(`https://${input.domain}/`, { official: true })).hostname;
+  const within = (host) => !root || sameOfficialHost(host, root) || host.endsWith(`.${root}`);
+  if (site) {
+    const host = new URL(site).hostname;
+    if (!within(host)) return { question: 'websites_conflict' };
+    root ??= host; urls.push(site);
+  }
+  if (input.careerUrl != null) {
+    let url = null;
+    try { url = validateCompanyUrl(input.careerUrl, { official: true }); } catch { if (!root) return { question: 'official_website_needed' }; }
+    if (url) {
+      const host = new URL(url).hostname;
+      if (!within(host)) return { question: 'websites_conflict' };
+      root ??= host; urls.push(url);
+    }
+  }
+  return { root, site, urls: root ? firstPages(root, urls) : [] };
+}
+/** The same address on the www and the bare host: one page. */
+export function samePage(url) {
+  const parsed = new URL(url);
+  parsed.hostname = parsed.hostname.startsWith('www.') ? parsed.hostname.slice(4) : `www.${parsed.hostname}`;
+  return [url, parsed.href];
+}
+/** The pages read first: the given ones and the root's home page, at most two, a page on the www and the bare host once. */
+export function firstPages(root, urls) {
+  const pages = [], seen = new Set();
+  for (const url of [...urls, `https://${root}/`]) {
+    if (pages.length === 2 || samePage(url).some((page) => seen.has(page))) continue;
+    pages.push(url); for (const page of samePage(url)) seen.add(page);
+  }
+  return pages;
 }
 /**
  * What the websites in a request's text are for. `alone` is the one a lookup starts from by itself: the whole text, or
@@ -177,7 +233,12 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
   CREATE TABLE IF NOT EXISTS justup_company_request_tasks (
     owner_id TEXT NOT NULL,request_id TEXT NOT NULL,task_id TEXT NOT NULL,PRIMARY KEY(owner_id,request_id,task_id)
   ) STRICT;
-  INSERT OR IGNORE INTO justup_company_request_tasks SELECT owner_id,id,task_id FROM justup_company_requests WHERE task_id IS NOT NULL;`);
+  INSERT OR IGNORE INTO justup_company_request_tasks SELECT owner_id,id,task_id FROM justup_company_requests WHERE task_id IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS justup_company_request_deletions (owner_id TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
+  CREATE INDEX IF NOT EXISTS justup_company_request_deletions_owner ON justup_company_request_deletions(owner_id,created_at);
+  CREATE TABLE IF NOT EXISTS justup_company_host_asks (owner_id TEXT NOT NULL, network_key TEXT, host TEXT NOT NULL, asked_at INTEGER NOT NULL) STRICT;
+  CREATE INDEX IF NOT EXISTS justup_company_host_asks_owner ON justup_company_host_asks(owner_id,host,asked_at);
+  CREATE INDEX IF NOT EXISTS justup_company_host_asks_network ON justup_company_host_asks(network_key,host,asked_at);`);
   transaction(db,()=>{
     // Earlier requests have no acceptance-time proof; never infer it from today's access.
     const columns = new Set(db.prepare('PRAGMA table_info(justup_company_requests)').all().map(column => column.name));
@@ -199,6 +260,39 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     }
   });
   const row = (ownerId, id) => db.prepare('SELECT * FROM justup_company_requests WHERE owner_id=? AND id=?').get(ownerId, id);
+  // A request the reader deleted within a day of creating it counts against their limits until that day is over, so
+  // asking and deleting cannot repeat without end, while clearing up old requests makes room at once. Only the
+  // request's creation time is kept, nothing of the request.
+  function withinLimit(ownerId, used, limit) {
+    const deleted = db.prepare('SELECT count(*) AS n, min(created_at) AS first FROM justup_company_request_deletions WHERE owner_id=? AND created_at>?').get(ownerId, now() - DAY_MS);
+    if (used + deleted.n < limit) return;
+    if (used >= limit) throw lastingLimit('The request limit has been reached.');
+    throw Object.assign(problem('task_limit', 429, 'The request limit has been reached.'), { retryAfter: Math.max(1, Math.ceil((deleted.first + DAY_MS - now()) / 1000)) });
+  }
+  // Every host research reads before any search, from what the reader named. A lookup whose pages show nothing
+  // readable ends after a search or without any model call, so the spend limit alone does not bound these fetches; a
+  // lookup that ends with a question fetches nothing.
+  function namedHosts(input) {
+    let start;
+    try { start = startingPages(input); } catch { return []; }
+    return [...new Set((start.urls ?? []).map((url) => new URL(url).hostname.replace(/^www\./u, '')))];
+  }
+  // Research that reads a host starts at most HOST_ASKS_PER_READER times an hour per reader and HOST_ASKS_PER_NETWORK
+  // times per client network. Called in the transaction that queues the research.
+  function askHost(ownerId, networkKey, input) {
+    const hosts = namedHosts(input), since = now() - HOUR_MS;
+    const asked = (column, value, host) => db.prepare(`SELECT count(*) AS n, min(asked_at) AS first FROM justup_company_host_asks WHERE ${column}=? AND host=? AND asked_at>?`).get(value, host, since);
+    for (const host of hosts)
+      for (const [count, limit] of [[asked('owner_id', ownerId, host), HOST_ASKS_PER_READER], [networkKey ? asked('network_key', networkKey, host) : { n: 0 }, HOST_ASKS_PER_NETWORK]])
+        if (count.n >= limit) throw Object.assign(problem('rate_limit', 429), { retryAfter: Math.max(1, Math.ceil((count.first + HOUR_MS - now()) / 1000)) });
+    for (const host of hosts) db.prepare('INSERT INTO justup_company_host_asks VALUES (?,?,?,?)').run(ownerId, networkKey ?? null, host, now());
+  }
+
+  // Removes host asks after an hour and deleted-request counts after a day. Maintenance and restore call it.
+  function cleanup() {
+    db.prepare('DELETE FROM justup_company_host_asks WHERE asked_at<=?').run(now() - HOUR_MS);
+    db.prepare('DELETE FROM justup_company_request_deletions WHERE created_at<=?').run(now() - DAY_MS);
+  }
   const priorityAccess=ownerId=>ownerAuthority?.(ownerId,{allowUnavailable:true})?.access?.fullAccess===true;
   function view(found) {
     const candidate=found.candidate_json?JSON.parse(found.candidate_json):null,storedId=candidate?.companyId??null;
@@ -236,7 +330,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
   const taskAdmitted=task=>{const current=admitted(task.ownerId,task.payload.presentationLocale);return current&&(!current.processingPolicy||current.processingPolicy.key===task.payload.policyKey);};
   // After an update a waiting lookup has an outdated key: it ends, and the same input can be sent again at once.
   const refusal=task=>admitted(task.ownerId,task.payload.presentationLocale)?'task_interrupted':'processing_unavailable';
-  function create(ownerId, body,locale) {
+  // networkKey: the keyed client network, which the host limit counts per network.
+  function create(ownerId, body, locale, networkKey = null) {
     const current=admitted(ownerId,locale);
     if(!current)throw problem('policy_unavailable',503);
     const policyPayload={...(locale?{presentationLocale:locale}:{}),...(current.processingPolicy?{policyKey:current.processingPolicy.key}:{})};
@@ -248,27 +343,25 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       if (!found) throw problem('not_found', 404, 'Not found.');
       return result(found, found.status === 'pending' ? 202 : 201);
     }
-    if (db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n >= maxPerOwner * 4) {
-      throw lastingLimit('The request limit has been reached.');
-    }
+    withinLimit(ownerId, db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n, maxPerOwner * 4);
     const fingerprint = createHash('sha256').update(JSON.stringify({ ...input, input: fold(input.input) })).digest('hex');
     const duplicate = db.prepare('SELECT * FROM justup_company_requests WHERE owner_id=? AND fingerprint=?').get(ownerId, fingerprint);
     if (duplicate) {
       if(duplicate.status==='unresolved'){
-        const retry=tasks.enqueue({ownerId,kind:'company_resolution',requestKey:body.requestKey,payload:{requestId:duplicate.id,...policyPayload}});
-        try{transaction(db,()=>{
+        // The task is queued with the request it answers and the host it counts, so the runner never sees one without the other.
+        writeTransaction(db,()=>{
+          askHost(ownerId,networkKey,input);
+          const retry=tasks.enqueue({ownerId,kind:'company_resolution',requestKey:body.requestKey,payload:{requestId:duplicate.id,...policyPayload}});
           db.prepare("UPDATE justup_company_requests SET status='pending',candidate_json=NULL,clarification=NULL,reason=NULL,task_id=? WHERE id=? AND owner_id=? AND status='unresolved'").run(retry.id,duplicate.id,ownerId);
           insertKey(ownerId,body.requestKey,json,duplicate.id);
           db.prepare('INSERT INTO justup_company_request_tasks VALUES(?,?,?)').run(ownerId,duplicate.id,retry.id);
-        });}catch(error){tasks.delete(ownerId,retry.id);throw error;}
+        });
         return result(row(ownerId,duplicate.id),202);
       }
       insertKey(ownerId, body.requestKey, json, duplicate.id);
       return result(duplicate, duplicate.status === 'pending' ? 202 : 201);
     }
-    if (db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n >= maxPerOwner) {
-      throw lastingLimit('The request limit has been reached.');
-    }
+    withinLimit(ownerId, db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n, maxPerOwner);
     // An answer that repeats the first text is the full name, which the catalogue may have, and so may be a bare host such as E.ON.
     const { lead, answer } = requestParts(input.input);
     const name = answer !== null && (requestWebsites(input.input).alone?.bare || ` ${fold(answer)} `.includes(` ${fold(lead)} `)) ? answer : input.input;
@@ -284,17 +377,15 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     const known = exact.length === 1 ? importedCandidate(exact[0]) : null;
     if(!known&&typeof availability==='function'&&availability()!==true)throw problem('dependency_unavailable',503,'Company research is temporarily unavailable.');
     const id = randomUUID();
-    let task = null;
-    try {
-      if (!known) task = tasks.enqueue({ ownerId, kind: 'company_resolution', requestKey: body.requestKey, payload: { requestId: id,...policyPayload } });
-      transaction(db, () => {
-        db.prepare(`INSERT INTO justup_company_requests (id,owner_id,input_text,domain,career_url,scope,fingerprint,status,candidate_json,preview_revision,clarification,task_id,created_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, ownerId, input.input, input.domain, input.careerUrl, input.scope, fingerprint,
-          known ? 'candidate' : 'pending', known ? JSON.stringify(known) : null, known ? 1 : 0, null, task?.id ?? null, now());
-        insertKey(ownerId, body.requestKey, json, id);
-        if(task)db.prepare('INSERT INTO justup_company_request_tasks VALUES(?,?,?)').run(ownerId,id,task.id);
-      });
-    } catch (error) { if (task) tasks.delete(ownerId, task.id); throw error; }
+    writeTransaction(db, () => {
+      if (!known) askHost(ownerId, networkKey, input);
+      const task = known ? null : tasks.enqueue({ ownerId, kind: 'company_resolution', requestKey: body.requestKey, payload: { requestId: id,...policyPayload } });
+      db.prepare(`INSERT INTO justup_company_requests (id,owner_id,input_text,domain,career_url,scope,fingerprint,status,candidate_json,preview_revision,clarification,task_id,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, ownerId, input.input, input.domain, input.careerUrl, input.scope, fingerprint,
+        known ? 'candidate' : 'pending', known ? JSON.stringify(known) : null, known ? 1 : 0, null, task?.id ?? null, now());
+      insertKey(ownerId, body.requestKey, json, id);
+      if(task)db.prepare('INSERT INTO justup_company_request_tasks VALUES(?,?,?)').run(ownerId,id,task.id);
+    });
     return result(row(ownerId, id), known ? 201 : 202);
   }
   function accept(ownerId, id, body, idempotencyKey,locale) {
@@ -346,7 +437,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         return result(found);
       }
       if(!priorityAccess(ownerId))throw problem('access_denied',403);
-      if(db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n>=maxPerOwner*4)throw lastingLimit();
+      withinLimit(ownerId,db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n,maxPerOwner*4);
       const prior=db.prepare("SELECT * FROM justup_company_requests WHERE owner_id=? AND status='accepted' AND candidate_json IS NOT NULL ORDER BY created_at,id").all(ownerId)
         .find(found=>(feed.canonicalCompanyId?.(JSON.parse(found.candidate_json).companyId)??JSON.parse(found.candidate_json).companyId)===company.id);
       if(prior) {
@@ -355,7 +446,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         readingPreferences?.followAcceptedCompany(ownerId,company.id,locale);
         feed.ensureCompanySetup?.(company.id);return result(row(ownerId,prior.id));
       }
-      if(db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n>=maxPerOwner)throw lastingLimit();
+      withinLimit(ownerId,db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n,maxPerOwner);
       const id=randomUUID(),candidate=importedCandidate(company),fingerprint=createHash('sha256').update(`priority:${company.id}`).digest('hex');
       db.prepare(`INSERT INTO justup_company_requests(id,owner_id,input_text,domain,career_url,scope,fingerprint,status,candidate_json,preview_revision,clarification,task_id,created_at)
         VALUES(?,?,?,?,?,NULL,?,'candidate',?,1,NULL,NULL,?)`).run(id,ownerId,company.name,candidate.domain,null,fingerprint,JSON.stringify(candidate),now());
@@ -381,6 +472,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
   function deleteAccountData(ownerId) {
     for (const found of db.prepare('SELECT id FROM justup_company_requests WHERE owner_id=?').all(ownerId)) deleteRecord(ownerId, found.id);
     db.prepare('DELETE FROM justup_company_request_keys WHERE owner_id=?').run(ownerId);
+    db.prepare('DELETE FROM justup_company_request_deletions WHERE owner_id=?').run(ownerId);
+    db.prepare('DELETE FROM justup_company_host_asks WHERE owner_id=?').run(ownerId);
   }
   async function route(ctx) {
     const priorityMatch=/^\/account\/companies\/([^/]+)\/priority$/u.exec(ctx.path);
@@ -410,7 +503,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if(ctx.method!=='GET'&&ctx.method!=='DELETE'&&!admitted(ownerId,ctx.interfaceLocale))throw problem('policy_unavailable',503);
     if (ctx.path === '/company-requests') {
       if (ctx.method === 'GET') {const items=db.prepare('SELECT * FROM justup_company_requests WHERE owner_id=? ORDER BY created_at DESC,id').all(ownerId).map(view);try{for(const item of items)records?.observe({ownerId,event:'company_progress',key:`${item.id}:${item.status}:${item.previewRevision}:${item.setup?.revision??0}`,referenceId:item.id,viewer:ctx.viewer,locale:ctx.interfaceLocale,outcome:item.status});}catch{}return {status:200,body:{items}};}
-      if (ctx.method === 'POST') return create(ownerId, ctx.body,ctx.interfaceLocale);
+      if (ctx.method === 'POST') return create(ownerId, ctx.body, ctx.interfaceLocale, ctx.networkKey);
       return null;
     }
     let id;
@@ -419,9 +512,11 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (ctx.path.endsWith('/accept') && ctx.method === 'POST') return accept(ownerId,id,ctx.body,ctx.idempotencyKey,ctx.interfaceLocale);
     if (!ctx.path.endsWith('/accept') && ctx.method === 'DELETE') {
       writeTransaction(db,() => {
-        if (!row(ownerId, id)) throw problem('not_found', 404, 'Not found.');
+        const found = row(ownerId, id);
+        if (!found) throw problem('not_found', 404, 'Not found.');
         recordDeletion('company_request', id);
         deleteRecord(ownerId, id);
+        if (found.created_at > now() - DAY_MS) db.prepare('INSERT INTO justup_company_request_deletions VALUES (?,?)').run(ownerId, found.created_at);
       });
       return { status: 200, body: { deleted: true } };
     }
@@ -478,5 +573,5 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       throw error;
     }
   }
-  return { capabilities: ()=>({ companyRequests: typeof availability==='function'?availability()===true:true }), route, taskResult, deleteAccountData, replayDeletion, runTask };
+  return { cleanup, capabilities: ()=>({ companyRequests: typeof availability==='function'?availability()===true:true }), route, taskResult, deleteAccountData, replayDeletion, runTask };
 }

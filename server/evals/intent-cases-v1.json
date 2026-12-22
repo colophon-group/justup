@@ -7,7 +7,7 @@
   "maximumDroppedRequirements": 0,
   "maximumP95LatencyMs": 30000,
   "repeats": {
-    "caseId": "title-backend",
+    "caseIds": ["title-backend"],
     "additionalRuns": 2
   },
   "cases": [

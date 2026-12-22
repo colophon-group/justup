@@ -4,6 +4,7 @@ import test from 'node:test';
 import { INTERFACE_LOCALES, formattingLocale, parseInterfaceLocale, resolveInterfaceLocale, resolvePresentationLocale } from './locales.ts';
 import { messages, translate, translateNotice, translateCount, type MessageKey } from './messages.ts';
 import { salaryText, metadataText } from '../features/search/format.ts';
+import { ApiError, errorText } from '../api/client.ts';
 // @ts-expect-error The set the real store accepts; server modules have no declaration files.
 import { EMPLOYMENT_TYPES } from '../../../server/employment-types.mjs';
 
@@ -50,6 +51,17 @@ test('structured values format locally while unknown source and model text remai
   assert.equal(translateNotice('de', 'The request timed out. Please try again. Try again after 9 hours. Reference: abc.'), `${translateNotice('de', 'The request timed out. Please try again.')} Versuche es nach 9 Stunden erneut. Referenz: abc.`);
 });
 
+test('a known wait replaces "Try again later." and reads in minutes from two minutes up, in every language', () => {
+  const limited = (retryAfter: number) => errorText(new ApiError(429, 'rate_limit', 'Too many requests. Try again later.', undefined, retryAfter));
+  assert.equal(limited(90), 'Too many requests. Try again after 90 seconds.');
+  assert.equal(limited(2843), 'Too many requests. Try again after 48 minutes.');
+  assert.equal(limited(7200), 'Too many requests. Try again after 2 hours.');
+  assert.equal(errorText(new ApiError(429, 'rate_limit', 'Too many requests. Try again later.')), 'Too many requests. Try again later.');
+  assert.equal(translateNotice('de', limited(2843)), 'Zu viele Anfragen. Versuche es nach 48 Minuten erneut.');
+  assert.equal(translateNotice('fr', limited(2843)), 'Trop de demandes. Réessayez dans 48 minutes.');
+  assert.equal(translateNotice('it', limited(2843)), 'Troppe richieste. Riprova tra 48 minuti.');
+  assert.equal(translateNotice('es', limited(2843)), 'Demasiadas solicitudes. Inténtalo de nuevo dentro de 48 minutos.');
+});
 test('every employment type the server stores has a label in every language', () => {
   for (const type of EMPLOYMENT_TYPES as ReadonlySet<string>) for (const locale of INTERFACE_LOCALES)
     assert.notEqual(metadataText(type, locale), type, `${type} in ${locale}`);

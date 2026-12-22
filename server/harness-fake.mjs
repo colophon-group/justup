@@ -12,9 +12,9 @@ import { WORKLOADS } from './harness-claude-code.mjs';
 export const FAKE_HARNESS_MODEL = 'fake-model';
 const PRICES = Object.freeze({ models: Object.freeze({ [FAKE_HARNESS_MODEL]: MODELS[WORKLOADS.company_resolution.model] }), webSearchNanodollars: WEB_SEARCH_NANODOLLARS });
 
-// An answer that also reports the agent's tool calls by name: {data, toolCalls}.
+// An answer that also reports the agent's tool calls by name and the searches it made: {data, toolCalls, searches}.
 const TOOLS = Symbol('tools');
-export const withToolCalls = (data, toolCalls) => ({ [TOOLS]: { data, toolCalls } });
+export const withToolCalls = (data, toolCalls, searches = []) => ({ [TOOLS]: { data, toolCalls, searches } });
 
 // answers: {[stage](input, {request, signal})} returning the output data,
 // withToolCalls(...), or throwing a ModelError. A stage with a WebSearch
@@ -32,11 +32,11 @@ export function fakeHarnessAdapter({ answers = {}, onRequest = () => {} } = {}) 
     const answer = answers[request.stage];
     if (typeof answer !== 'function') throw new ModelError('provider_unavailable');
     const reply = await answer(JSON.parse(request.input), { request, signal: request.signal });
-    const { data, toolCalls } = reply?.[TOOLS] ?? { data: reply, toolCalls: request.maxWebSearchCalls > 0 ? { [WEB_SEARCH_TOOL]: 1 } : {} };
+    const { data, toolCalls, searches: found } = reply?.[TOOLS] ?? { data: reply, toolCalls: request.maxWebSearchCalls > 0 ? { [WEB_SEARCH_TOOL]: 1 } : {}, searches: [] };
     const searches = toolCalls[WEB_SEARCH_TOOL] ?? 0;
     const usage = { inputTokens: Math.ceil((Buffer.byteLength(request.system) + Buffer.byteLength(request.input)) / 4),
       outputTokens: Math.ceil(Buffer.byteLength(JSON.stringify(data) ?? '') / 4), cacheReadTokens: 0, cacheWriteTokens: 0, webSearches: searches };
-    return { data, usage: { [FAKE_HARNESS_MODEL]: usage }, toolCalls };
+    return { data, usage: { [FAKE_HARNESS_MODEL]: usage }, toolCalls, searches: found };
   }
   return { version: 'fake-harness', prices: PRICES, modelFor: () => FAKE_HARNESS_MODEL, reservation, execute };
 }
@@ -61,7 +61,8 @@ export function createFakeCompanyResearch({ ledger, db, now } = {}) {
     web_discovery: (task) => {
       const host = `${slug(task.input)}.example.com`;
       names.set(host, task.input);
-      return { status: 'discovered_domain', domain: host, sourceUrls: [`https://${host}/`], clarification: null };
+      return withToolCalls({ status: 'discovered_domain', domain: host, sourceUrls: [`https://${host}/`], clarification: null }, { [WEB_SEARCH_TOOL]: 1 },
+        [{ query: `${task.input} official website`, results: [{ title: task.input, url: `https://${host}/` }] }]);
     },
     grounded_decision: (payload) => {
       const host = payload.officialDomain;

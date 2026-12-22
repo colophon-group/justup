@@ -7,9 +7,10 @@ import { createHash } from 'node:crypto';
 import { createCompanyService, validateCompanyUrl } from './companies.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { createTasks } from './tasks.mjs';
+import { validateCompanyIdentities } from './company-identities.mjs';
 import { resolveCompanyIdentity } from './company-resolution.mjs';
-// A harness that answers every stage with answer(stage).
-const harness=(answer)=>({run:async({stage})=>({...await answer(stage),webSearches:0,toolCalls:0,costNanodollars:0,model:'test-model',durationMs:1})});
+// A harness that answers every stage with answer(stage, task).
+const harness=(answer)=>({run:async(task)=>({...await answer(task.stage,task),webSearches:0,toolCalls:0,costNanodollars:0,model:'test-model',durationMs:1})});
 
 const AT = Date.parse('2026-10-31T16:00:00Z');
 const COMPANY = { id: 'source-company', name: 'Known Company', websiteUrl: null,
@@ -54,6 +55,22 @@ const candidate = () => ({ data: { status: 'candidate', candidate: { name: 'New 
   websiteUrl: 'https://newcompany.com/', evidenceUrls: ['https://newcompany.com/about'] }, clarification: null }, evidenceVerified: true });
 const rejectCode = (code, status) => (error) => error.code === code && (status == null || error.status === status);
 
+test('a directory that is also an employer is official on its home page only; boards and suffixes never', async (t) => {
+  // The catalogue's Bloomberg keeps its website; a domain of indeed.com is accepted; the import records LinkedIn.
+  const f = fixture(t, { companies: [{ ...COMPANY, id: 'bloomberg', name: 'Bloomberg', websiteUrl: 'https://www.bloomberg.com/' }],
+    model: { resolveCompany() { assert.fail('A catalogue company needs no research.'); } } });
+  const known = await f.create(body('bloomberg', { input: 'Bloomberg' }));
+  assert.deepEqual([known.body.request.candidate.domain, known.body.request.candidate.websiteUrl], ['www.bloomberg.com', 'https://www.bloomberg.com/']);
+  assert.equal((await f.create(body('indeed', { input: 'Indeed', domain: 'indeed.com' }))).status, 202);
+  assert.deepEqual(validateCompanyIdentities([{ companyId: 'linkedin', officialDomain: 'linkedin.com' }]).map((row) => row.officialDomain), ['linkedin.com']);
+  assert.equal(validateCompanyUrl('https://linkedin.com/', { official: true }), 'https://linkedin.com/');
+  for (const url of ['https://en.wikipedia.org/wiki/Acme', 'https://www.linkedin.com/company/acme', 'https://linkedin.com/?q=acme', 'https://boards.greenhouse.io/', 'https://co.uk/'])
+    assert.throws(() => validateCompanyUrl(url, { official: true }), { code: 'invalid_input' }, url);
+  // A page below a directory's home only as the target of that lookup's start.
+  assert.equal(validateCompanyUrl('https://www.linkedin.com/home', { official: true, startedOn: 'https://linkedin.com/' }), 'https://www.linkedin.com/home');
+  assert.throws(() => validateCompanyUrl('https://www.linkedin.com/home', { official: true, startedOn: 'https://acme.com/' }), { code: 'invalid_input' });
+  await assert.rejects(f.create(body('board', { input: 'Board', domain: 'greenhouse.io' })), { code: 'invalid_input' });
+});
 test('known imported identity resolves without provider calls and retains an unknown official site', async (t) => {
   const f = fixture(t, { companies: [COMPANY], model: { resolveCompany() { assert.fail('Known identities must not invoke a model.'); } } });
   const response = await f.create(body('known', { input: '  Known Company  ', scope: 'Switzerland' }));
@@ -129,6 +146,25 @@ test('browser input/scope-only website submissions reach one grounded decision w
   }
 });
 
+test('a directory whose home page leads below it is accepted and stored with that provenance',async t=>{
+  const text='<title>LinkedIn</title><h1>LinkedIn</h1>LinkedIn official website.',hash=createHash('sha256').update(text).digest('hex');
+  const f=fixture(t,{model:{resolveCompany(input){
+    return resolveCompanyIdentity(input,{
+      fetchPage:async url=>({url,finalUrl:'https://www.linkedin.com/home',status:200,contentType:'text/html',text,bytes:Buffer.byteLength(text),sha256:hash}),
+      harness:harness((stage,{input:payload})=>{
+        // The model takes the last address offered.
+        const site=payload.allowedUrls.at(-1),{data}=candidate();
+        data.candidate={name:'LinkedIn',domain:'linkedin.com',websiteUrl:site,evidenceUrls:[site]};
+        return {data,usage:{inputTokens:100,outputTokens:50,cacheReadTokens:0,cacheWriteTokens:0}};
+      })
+    }).then(({data,evidenceVerified,evidenceProvenance})=>({data,evidenceVerified,evidenceProvenance}));
+  }}});
+  const created=await f.create(body('directory',{input:'LinkedIn',domain:'linkedin.com'})),task=f.claim(created.body.task.id);
+  assert.equal((await f.service.runTask(task)).status,'succeeded');
+  const request=f.service.taskResult(f.tasks.get('owner-a',task.id),{accountId:'owner-a'}).request;
+  assert.deepEqual([request.status,request.candidate.websiteUrl],['candidate','https://linkedin.com/']);
+  assert.equal(JSON.parse(f.db.prepare('SELECT provenance_json FROM justup_company_evidence').get().provenance_json)[0].finalUrl,'https://www.linkedin.com/home');
+});
 test('company requests retain protected provenance across the exact www alias',async t=>{
   for(const [host,alias] of [['newcompany.com','www.newcompany.com'],['www.newcompany.com','newcompany.com']]){
     const original=`https://${host}/`,final=`https://${alias}/about`;
@@ -400,4 +436,72 @@ test('a lookup that waited while a release changed is told as interrupted, one w
   assert.deepEqual(await lookup('waited', 'release-2'), ['task_interrupted', 'research_interrupted']);
   assert.deepEqual(await lookup('again', null), ['processing_unavailable', 'research_unavailable']);
   assert.equal(calls, 0);
+});
+test('asking, starting research and deleting the request is admitted only as often as the limit for a day', async (t) => {
+  const f = fixture(t, { model: { resolveCompany: async () => candidate() } });
+  const old = await f.create(body('old', { input: 'Old Company' }));
+  f.advance(86_400_001);
+  await f.service.route(f.ctx('DELETE', `/company-requests/${old.body.request.id}`));
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_request_deletions').get().n, 0, 'clearing up an old request makes room at once');
+  let admitted = 0, refused = null;
+  for (let i = 0; i < 200 && !refused; i++) {
+    try {
+      const created = await f.create(body(`loop-${i}`, { input: `Loop Company ${i}` }));
+      admitted++; f.claim(created.body.task.id);
+      await f.service.route(f.ctx('DELETE', `/company-requests/${created.body.request.id}`));
+    } catch (error) { refused = error; }
+  }
+  assert.equal(admitted, 32); assert.equal(refused.code, 'task_limit'); assert.equal(refused.status, 429);
+  assert.ok(refused.retryAfter > 0 && refused.retryAfter <= 86_400);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_requests').get().n, 0, 'the deletions stay deletions');
+  assert.deepEqual(Object.keys(f.db.prepare('SELECT * FROM justup_company_request_deletions').get()), ['owner_id', 'created_at']);
+  f.advance(86_400_001);
+  assert.equal((await f.create(body('next-day', { input: 'Next Day Company' }))).status, 202);
+  await f.service.deleteAccountData('owner-a');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_request_deletions').get().n, 0);
+});
+test('research from one named website starts a few times an hour per reader and per network, counting only what is queued', async (t) => {
+  const f = fixture(t, { model: { resolveCompany: async () => candidate() } });
+  let n = 0;
+  const ask = (owner, network, input = 'https://www.slow-site.example/') => f.service.route(f.ctx('POST', '/company-requests', body(`host-${n++}`, { input }), owner, network ? { networkKey: network } : {}));
+  const refusedFor = (promise) => assert.rejects(promise, (error) => error.code === 'rate_limit' && error.retryAfter > 0 && error.retryAfter <= 3600);
+  const counted = () => f.db.prepare('SELECT count(*) n FROM justup_company_host_asks').get().n;
+  for (let i = 0; i < 4; i++) assert.equal((await ask('reader', 'net-home', `Slow Site ${i} — slow-site.example`)).status, 202);
+  await refusedFor(ask('reader', 'net-other', 'slow-site.example'));
+  for (let i = 0; i < 16; i++) assert.equal((await ask(`neighbour-${i}`, 'net-home')).status, 202);
+  await refusedFor(ask('neighbour-16', 'net-home'));
+  assert.equal((await ask('neighbour-17', 'net-far')).status, 202, 'another network');
+  const before = counted();
+  for (const input of ['Other Company', 'https://boards.greenhouse.io/slow', 'http://slow-site.example/', 'https://slow-site.example:8443/', 'slow-site.example.'])
+    await ask('neighbour-18', 'net-home', input).catch(() => null);
+  assert.equal(counted(), before, 'a name, a job board, plain HTTP, a port or a final dot fetches nothing and counts nothing');
+  f.advance(3_600_001); f.service.cleanup();
+  assert.equal(counted(), 0, 'cleanup removes the hour');
+  assert.equal((await ask('neighbour-16', 'net-home')).status, 202, 'an hour later');
+});
+test('the host limit counts every host research reads first, in the order the resolver takes them', async (t) => {
+  const f = fixture(t, { model: { resolveCompany: async () => candidate() } });
+  let n = 0;
+  const ask = (owner, fields) => f.service.route(f.ctx('POST', '/company-requests', body(`pages-${n++}`, fields), owner, { networkKey: `net-${owner}` }));
+  const limited = async (owner, fields) => {
+    for (let i = 0; i < 4; i++) assert.equal((await ask(owner, fields(i))).status, 202);
+    await assert.rejects(ask(owner, fields(4)), { code: 'rate_limit' });
+  };
+  // A domain with a job-board career page: the board is never fetched, the domain is.
+  await limited('domain-and-board', (i) => ({ input: `Victim ${i}`, domain: 'victim.example', careerUrl: `https://boards.greenhouse.io/victim-${i}` }));
+  // The website in the text with a job-board career page.
+  await limited('site-and-board', (i) => ({ input: `https://victim.example/?from=${i}`, careerUrl: `https://boards.greenhouse.io/victim-${i}` }));
+  // A new subdomain as career page each time: the domain's home page is read every time.
+  await limited('subdomains', (i) => ({ input: `Victim ${i}`, domain: 'victim.example', careerUrl: `https://jobs-${i}.victim.example/` }));
+  const hosts = f.db.prepare("SELECT host FROM justup_company_host_asks WHERE owner_id='subdomains' ORDER BY host").all().map((row) => row.host);
+  assert.equal(hosts.filter((host) => host === 'victim.example').length, 4);
+  assert.equal(hosts.length, 8, 'each subdomain counts too');
+});
+test('cleanup removes deleted-request counts after a day', async (t) => {
+  const f = fixture(t, { model: { resolveCompany: async () => candidate() } });
+  const created = await f.create(body('gone', { input: 'Gone Company' }));
+  await f.service.route(f.ctx('DELETE', `/company-requests/${created.body.request.id}`));
+  f.service.cleanup(); assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_request_deletions').get().n, 1);
+  f.advance(86_400_001); f.service.cleanup();
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_request_deletions').get().n, 0);
 });

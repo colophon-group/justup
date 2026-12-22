@@ -81,14 +81,21 @@ export function committedSource(root = REPOSITORY, files = MEASURED_FILES) {
   }
   return git('rev-parse', 'HEAD').trim();
 }
+// The commit of root for a company run, or an error when anything in the checkout is not committed.
+export function committedCheckout(root = REPOSITORY) {
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  if (git('status', '--porcelain')) throw new Error('A live company evaluation starts only from a checkout with every change committed.');
+  return git('rev-parse', 'HEAD').trim();
+}
 
 // env: the process environment; the key is read from it only for a live run.
-// fetch, source and qualificationFile stand in for the provider, git and the record in tests.
-export async function runLiveEval(argv, { env = process.env, signal, fetch, source = committedSource, qualificationFile = QUALIFICATION_FILE } = {}) {
+// fetch, source, checkout and qualificationFile stand in for the provider, git and the record in tests.
+export async function runLiveEval(argv, { env = process.env, signal, fetch, source = committedSource, checkout = committedCheckout, qualificationFile = QUALIFICATION_FILE } = {}) {
   const { evaluation, ceilingNanodollars, dryRun, split, record, saveTo } = parseArguments(argv);
   if (!dryRun && env.CI) throw new Error('Live evaluations never run in CI.');
   if (!dryRun && !saveTo) throw new Error('Live evaluations need --save-to=<absolute directory> for their output.');
   const commit = record ? source() : null;
+  let companyCommit = null;
   const db = new DatabaseSync(':memory:');
   try {
     const ledger = createSpendLedger({ db, limits: { [evaluation === 'matching' ? JEV_PROVIDER : ANTHROPIC_PROVIDER]: ceilingLimits(ceilingNanodollars) } });
@@ -100,7 +107,7 @@ export async function runLiveEval(argv, { env = process.env, signal, fetch, sour
       mkdirSync(saveTo, { recursive: true });
       const file = join(saveTo, `${evaluation}-${startedAt.replace(/[:.]/gu, '-')}.json`);
       save = (output, flag = 'w') => writeFileSync(file, `${JSON.stringify(output, null, 2)}\n`, { flag });
-      save({ evaluation, split, startedAt, commit, status: 'started' }, 'wx');
+      save({ evaluation, split, startedAt, commit: commit ?? companyCommit, status: 'started' }, 'wx');
     };
     if (evaluation === 'matching') {
       const suite = readMatchingCases(split);
@@ -111,8 +118,11 @@ export async function runLiveEval(argv, { env = process.env, signal, fetch, sour
       // The production resolution: the Claude Code harness and the trusted evidence fetcher.
       const research = dryRun ? createFakeCompanyResearch({ ledger })
         : { harness: createHarness({ ledger, adapter: createClaudeCodeAdapter({ executable: runtimeEnv(env, 'CLAUDE_CODE_PATH'), apiKey: readAnthropicApiKey(env) }) }) };
+      // A live run names the code it measured.
+      if (!dryRun) companyCommit = checkout();
       const meter = companyMeter();
-      const model = createCompanyResolver({ ...research, fetchPage: meter.watchFetch(research.fetchPage ?? fetchCompanyEvidence), onMetric: meter.onMetric });
+      const model = createCompanyResolver({ ...research, harness: meter.watchHarness(research.harness), fetchPage: meter.watchFetch(research.fetchPage ?? fetchCompanyEvidence),
+        onMetric: meter.onMetric });
       begin();
       result = await evaluateCompanies({ model, db, meter, modelName: research.harness.modelFor('company_resolution'), toolVersion: research.harness.toolVersion, signal });
     } else {
@@ -121,7 +131,8 @@ export async function runLiveEval(argv, { env = process.env, signal, fetch, sour
       begin();
       result = evaluation === 'intent' ? await evaluateIntent({ client, db, signal }) : await evaluateWire({ client, db, signal });
     }
-    const output = { dryRun, ceilingNanodollars, startedAt, finishedAt: new Date().toISOString(), ...(record ? { commit } : {}), ...result };
+    const output = { dryRun, ceilingNanodollars, startedAt, finishedAt: new Date().toISOString(), ...(record ? { commit } : {}),
+      ...(companyCommit ? { commit: companyCommit } : {}), ...result };
     save(output);
     if (record && result.status === 'pass') writeFileSync(qualificationFile, `${JSON.stringify(passRecord(result, { finishedAt: output.finishedAt, commit }), null, 2)}\n`);
     return output;

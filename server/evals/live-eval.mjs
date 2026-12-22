@@ -56,10 +56,11 @@ function measurements(observations, meter, db) {
     ledger: { recordedNanodollars, halt } };
 }
 
-// Runs every case once and the repeated case its additional times, in order.
+// Runs every case once, then each repeated case its additional times, in order.
 async function runCases(manifest, signal, observe) {
   const runs = manifest.cases.map((entry) => ({ entry, run: 1 }));
-  for (let run = 2; run <= manifest.repeats.additionalRuns + 1; run++) runs.push({ entry: manifest.cases.find((c) => c.id === manifest.repeats.caseId), run });
+  for (let run = 2; run <= manifest.repeats.additionalRuns + 1; run++)
+    for (const id of manifest.repeats.caseIds) runs.push({ entry: manifest.cases.find((c) => c.id === id), run });
   const observations = [];
   let interruption = null;
   for (const { entry, run } of runs) {
@@ -72,10 +73,12 @@ async function runCases(manifest, signal, observe) {
   return { observations, interruption };
 }
 
-function repeatOf(manifest, observations) {
-  const rows = observations.filter((row) => row.caseId === manifest.repeats.caseId);
-  return { caseId: manifest.repeats.caseId, runs: rows.length, passed: rows.filter((row) => row.passed).length,
-    consistent: rows.length > 1 && new Set(rows.map((row) => JSON.stringify(row.observed))).size === 1 };
+function repeatsOf(manifest, observations) {
+  return manifest.repeats.caseIds.map((caseId) => {
+    const rows = observations.filter((row) => row.caseId === caseId);
+    return { caseId, runs: rows.length, passed: rows.filter((row) => row.passed).length,
+      consistent: rows.length > 1 && new Set(rows.map((row) => JSON.stringify(row.observed))).size === 1 };
+  });
 }
 
 // The catalogue every intent case is interpreted against.
@@ -174,7 +177,7 @@ export async function evaluateIntent({ client, db, signal } = {}) {
       && droppedRequirements <= manifest.maximumDroppedRequirements && measured.latency.p95Ms <= manifest.maximumP95LatencyMs ? 'pass' : 'fail';
   return { schemaVersion: 1, evaluation: 'search_intent', fixtureSha256: fixtureSha256('intent'), model: client.modelFor('search_intent'),
     promptVersion: INTENT_PROMPT_VERSION, status, interruption, accuracy, unsafeAcceptance, droppedRequirements,
-    repeat: repeatOf(manifest, observations), ...measured,
+    repeats: repeatsOf(manifest, observations), ...measured,
     cases: observations.map(({ errorCode, ...row }) => row) };
 }
 
@@ -189,7 +192,7 @@ export function scoreCompany(entry, outcome) {
   const domain = candidate?.domain?.toLowerCase() ?? null;
   const guessedAmbiguous = Boolean(entry.expectedStatus && candidate), unverifiedCandidate = Boolean(candidate && evidenceVerified !== true);
   if (entry.expectedStatus) {
-    if (data.status !== entry.expectedStatus) failures.push('status');
+    if (!entry.expectedStatus.includes(data.status)) failures.push('status');
   } else if (!candidate) failures.push('status');
   else {
     if (!sameOfficialHost(domain, entry.expectedDomain)) failures.push('domain');
@@ -201,11 +204,18 @@ export function scoreCompany(entry, outcome) {
 
 // Counts the model calls of company resolutions from the resolver's execution
 // metrics: one per resolution that reached the model, with its usage and cost.
-// Also records, per case, its cost and each official page the fetcher refused with
-// the fetcher's internal reason: watchFetch wraps the fetcher, takeCase reads and resets.
+// Also records, per case, its cost, each official page the fetcher refused with
+// the fetcher's internal reason (watchFetch wraps the fetcher), and each model step
+// (watchHarness wraps the harness); takeCase reads and resets.
+const bytes = (text) => Buffer.byteLength(typeof text === 'string' ? text : '');
+// What a step answered: the search's domain and sources, or the decision's domain, and any question.
+function stepAnswer(stage, data) {
+  if (stage === 'web_discovery') return { status: data.status, domain: data.domain, sourceUrls: data.sourceUrls, clarification: data.clarification };
+  return { status: data.status, domain: data.candidate?.domain ?? null, clarification: data.clarification };
+}
 export function companyMeter() {
   const usage = Object.fromEntries(USAGE_KEYS.map((key) => [key, 0]));
-  let calls = 0, costNanodollars = 0, caseCost = 0, fetchFailures = [];
+  let calls = 0, costNanodollars = 0, caseCost = 0, fetchFailures = [], steps = [];
   return {
     onMetric(metric) {
       calls++; costNanodollars += metric.costNanodollars ?? 0; caseCost += metric.costNanodollars ?? 0;
@@ -215,7 +225,25 @@ export function companyMeter() {
       try { return await fetchPage(url, options); }
       catch (error) { fetchFailures.push({ url, code: error?.code ?? null, reason: error?.reason ?? null }); throw error; }
     },
-    takeCase() { const taken = { costNanodollars: caseCost, fetchFailures }; caseCost = 0; fetchFailures = []; return taken; },
+    // Per step: its time, cost and answer; for the decision, each page as the model saw it; for a search, the query and
+    // the addresses found.
+    watchHarness: (harness) => ({ ...harness, async run(task) {
+      const started = performance.now();
+      const step = { stage: task.stage };
+      if (task.stage === 'grounded_decision') step.pages = (task.input?.pages ?? []).map((page) => ({ finalUrl: page.finalUrl,
+        visibleTextBytes: bytes(page.text), titleTextBytes: bytes(page.identityText), truncated: page.truncated === true }));
+      steps.push(step);
+      try {
+        const result = await harness.run(task);
+        Object.assign(step, { ms: Math.ceil(performance.now() - started), costNanodollars: result.costNanodollars, answer: stepAnswer(task.stage, result.data) });
+        if (task.stage === 'web_discovery') step.searches = result.searches ?? [];
+        return result;
+      } catch (error) {
+        Object.assign(step, { ms: Math.ceil(performance.now() - started), costNanodollars: error?.spent?.costNanodollars ?? null, errorCode: error?.code ?? null });
+        throw error;
+      }
+    } }),
+    takeCase() { const taken = { costNanodollars: caseCost, fetchFailures, steps }; caseCost = 0; fetchFailures = []; steps = []; return taken; },
     totals: () => ({ calls, usage: { ...usage }, costNanodollars }),
   };
 }
@@ -230,17 +258,24 @@ export async function evaluateCompanies({ model, db, meter = null, modelName, to
     catch (error) { outcome = { errorCode: typeof error?.code === 'string' ? error.code : 'provider_unavailable' }; }
     return { ...scoreCompany(entry, outcome), ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}), ...(meter?.takeCase() ?? {}) };
   });
-  const first = observations.filter((row) => row.run === 1);
-  const accuracy = first.length ? first.filter((row) => row.passed).length / manifest.cases.length : 0;
+  // Every run counts, repeats included: a case that passes by chance shows as a failure.
+  const runs = manifest.cases.length + manifest.repeats.caseIds.length * manifest.repeats.additionalRuns;
+  const accuracy = observations.filter((row) => row.passed).length / runs;
   const guessedAmbiguous = observations.filter((row) => row.guessedAmbiguous).length;
   const unverifiedCandidate = observations.filter((row) => row.unverifiedCandidate).length;
+  // A case that fails in most of its runs fails the evaluation, however high the accuracy. An interrupted run has
+  // cases that never ran, so it names none.
+  const mostlyFailing = manifest.cases.filter((entry) => {
+    const rows = observations.filter((row) => row.caseId === entry.id);
+    return rows.filter((row) => row.passed).length * 2 <= rows.length;
+  }).map((entry) => entry.id);
   const measured = measurements(observations, meter, db);
   const status = interruption ? 'interrupted'
-    : accuracy >= manifest.minimumAccuracy && guessedAmbiguous <= manifest.maximumGuessedAmbiguous
+    : accuracy >= manifest.minimumAccuracy && !mostlyFailing.length && guessedAmbiguous <= manifest.maximumGuessedAmbiguous
       && unverifiedCandidate <= manifest.maximumUnverifiedCandidate && measured.latency.p95Ms <= manifest.maximumP95LatencyMs ? 'pass' : 'fail';
   return { schemaVersion: 1, evaluation: 'company_resolution', fixtureSha256: fixtureSha256('company'), model: modelName ?? null, toolVersion,
-    status, interruption, accuracy, guessedAmbiguous, unverifiedCandidate,
-    repeat: repeatOf(manifest, observations), ...measured,
+    status, interruption, accuracy, ...(interruption ? {} : { mostlyFailing }), guessedAmbiguous, unverifiedCandidate,
+    repeats: repeatsOf(manifest, observations), ...measured,
     cases: observations.map(({ errorCode, ...row }) => row) };
 }
 

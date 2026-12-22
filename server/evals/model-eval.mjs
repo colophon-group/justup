@@ -17,8 +17,11 @@ export function readCases(name){
   return (name==='intent'?validateIntentCases:validateCompanyCases)(JSON.parse(bytes));
 }
 
+// repeats.caseIds run additionalRuns more times each, after every case has run once.
 function validateRepeats(manifest){
-  if(!keys(manifest.repeats,['caseId','additionalRuns'])||manifest.repeats.additionalRuns!==2||!manifest.cases.some(entry=>entry.id===manifest.repeats.caseId))fail();
+  const ids=manifest.repeats?.caseIds;
+  if(!keys(manifest.repeats,['caseIds','additionalRuns'])||manifest.repeats.additionalRuns!==2||!Array.isArray(ids)||!ids.length||new Set(ids).size!==ids.length
+    ||!ids.every(id=>manifest.cases.some(entry=>entry.id===id)))fail();
 }
 function validateIds(cases,count){
   const seen=new Set();
@@ -50,17 +53,22 @@ export function validateIntentCases(manifest){
 
 export function validateCompanyCases(manifest){
   if(!keys(manifest,['version','purpose','minimumCases','minimumAccuracy','minimumNameOnlyDiscoveryCases','maximumGuessedAmbiguous','maximumUnverifiedCandidate','maximumP95LatencyMs','repeats','cases'])
-    ||manifest.version!==1||!text(manifest.purpose,300)||manifest.minimumCases!==18||manifest.minimumAccuracy!==0.95||manifest.minimumNameOnlyDiscoveryCases!==4
+    ||manifest.version!==1||!text(manifest.purpose,300)||manifest.minimumCases!==22||manifest.minimumAccuracy!==0.95||manifest.minimumNameOnlyDiscoveryCases!==4
     ||manifest.maximumGuessedAmbiguous!==0||manifest.maximumUnverifiedCandidate!==0||manifest.maximumP95LatencyMs!==60_000)fail();
   validateIds(manifest.cases,manifest.minimumCases);
   for(const entry of manifest.cases){
     const positive=typeof entry.expectedDomain==='string'&&/^[a-z0-9.-]+$/.test(entry.expectedDomain)
       &&(entry.domain===undefined||entry.domain===entry.expectedDomain)&&entry.expectedStatus===undefined&&entry.expectedSubject===undefined;
-    const ambiguous=entry.expectedStatus==='clarification'&&entry.expectedDomain===undefined&&entry.domain===undefined
+    // expectedStatus: a question, or a question or unresolved.
+    const statuses=JSON.stringify(entry.expectedStatus);
+    const ambiguous=(statuses==='["clarification"]'||statuses==='["clarification","unresolved"]')&&entry.expectedDomain===undefined&&entry.domain===undefined
       &&entry.expectedSubject===entry.input&&/^[A-Za-z]{3,40}$/.test(entry.expectedSubject);
     if(!keys(entry,['id','input','domain','expectedDomain','expectedStatus','expectedSubject'])||!text(entry.input,300)||!positive&&!ambiguous)fail();
   }
-  if(manifest.cases.filter(entry=>entry.expectedDomain&&entry.domain===undefined).length<manifest.minimumNameOnlyDiscoveryCases)fail();
+  const nameOnly=manifest.cases.filter(entry=>entry.expectedDomain&&entry.domain===undefined).map(entry=>entry.id);
+  if(nameOnly.length<manifest.minimumNameOnlyDiscoveryCases)fail();
   validateRepeats(manifest);
+  // Every case without a domain repeats: these pass or fail by chance more than the others.
+  if(manifest.repeats.caseIds.join(',')!==manifest.cases.filter(entry=>entry.domain===undefined).map(entry=>entry.id).join(','))fail();
   return manifest;
 }

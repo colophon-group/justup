@@ -408,7 +408,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if(method==='GET'&&/^\/searches\/[^/]+\/results$/.test(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
       const idempotencyKey = req.headers['idempotency-key'] ?? null;
       if (idempotencyKey !== null && (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(idempotencyKey))) throw problem('invalid_input');
-      const ctx = { method, path, url, body, viewer, accountId: viewer.account.id, requestId, db, idempotencyKey,interfaceLocale };
+      // The keyed client network, never the address: company research counts its hosts per network.
+      const networkKey = digest(`task-network:${clientSite(network)}`);
+      const ctx = { method, path, url, body, viewer, accountId: viewer.account.id, requestId, db, idempotencyKey,interfaceLocale,networkKey };
       if (method === 'GET' && /^\/tasks\/[^/]+$/.test(path)) {
         const task = tasks.get(viewer.account.id, decodePath(path.split('/')[2]));
         if (!task) throw problem('not_found', 404);

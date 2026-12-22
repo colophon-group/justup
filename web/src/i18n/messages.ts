@@ -238,6 +238,12 @@ export const messages = {
     "Non trovato.",
     "No encontrado."
   ],
+  "Too many requests.": [
+    "Zu viele Anfragen.",
+    "Trop de demandes.",
+    "Troppe richieste.",
+    "Demasiadas solicitudes."
+  ],
   "Too many requests. Try again later.": [
     "Zu viele Anfragen. Versuche es später erneut.",
     "Trop de demandes. Réessayez plus tard.",
@@ -587,6 +593,12 @@ export const messages = {
     "Réessayez dans {seconds} secondes.",
     "Riprova tra {seconds} secondi.",
     "Inténtalo de nuevo dentro de {seconds} segundos."
+  ],
+  "Try again after {minutes} minutes.": [
+    "Versuche es nach {minutes} Minuten erneut.",
+    "Réessayez dans {minutes} minutes.",
+    "Riprova tra {minutes} minuti.",
+    "Inténtalo de nuevo dentro de {minutes} minutos."
   ],
   "Try again after {hours} hours.": [
     "Versuche es nach {hours} Stunden erneut.",
@@ -2141,10 +2153,12 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
   if (paused) return translate(locale, 'We can’t send more codes right now. Codes are sent again from {time}.', { time: new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeStyle: 'short' }).format(new Date(paused[1] ?? '')) });
   const wait = text.match(/^Too many tries\. Try again in (\d+) min\.$/u);
   if (wait) return translate(locale, 'Too many tries. Try again in {minutes} min.', { minutes: Number(wait[1]).toLocaleString(locale) });
-  const retry = text.match(/^(.*) Try again after (\d+) (seconds|hours)\.$/u);
+  const retry = text.match(/^(.*) Try again after (\d+) (seconds|minutes|hours)\.$/u);
   if (retry) {
     const count = Number(retry[2]).toLocaleString(locale);
-    const wait = retry[3] === 'hours' ? translate(locale, 'Try again after {hours} hours.', { hours: count }) : translate(locale, 'Try again after {seconds} seconds.', { seconds: count });
+    const wait = retry[3] === 'hours' ? translate(locale, 'Try again after {hours} hours.', { hours: count })
+      : retry[3] === 'minutes' ? translate(locale, 'Try again after {minutes} minutes.', { minutes: count })
+      : translate(locale, 'Try again after {seconds} seconds.', { seconds: count });
     return `${translateNotice(locale, retry[1] ?? '')} ${wait}`;
   }
   return text;

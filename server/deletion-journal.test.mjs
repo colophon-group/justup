@@ -343,3 +343,12 @@ test('a deletion that a broken journal refuses leaves its code usable', async t 
   // The journal first notes that the refused deletion did not happen.
   assert.deepEqual(files.lines(), [{ kept: id }, JSON.parse(accountEntry(id))]);
 });
+test('preparing a restored backup removes company host asks older than an hour and deletion counts older than a day', async t => {
+  const files = storage(t), f = await start(t, files);
+  f.db.prepare("INSERT INTO justup_company_host_asks VALUES('owner','network','slow-site.example',?)").run(AT);
+  f.db.prepare("INSERT INTO justup_company_request_deletions VALUES('owner',?)").run(AT);
+  const backup = f.backup('restored.sqlite'); await f.close();
+  await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now: () => AT + 86_400_001 });
+  const db = new DatabaseSync(backup, { readOnly: true }); t.after(() => db.close());
+  for (const table of ['justup_company_host_asks', 'justup_company_request_deletions']) assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 0, table);
+});

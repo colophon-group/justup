@@ -10,7 +10,11 @@ import { createFakeCompanyResearch } from '../harness-fake.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
 import { readCases } from './model-eval.mjs';
 import { companyMeter, evaluateCompanies, evaluateIntent, evaluateWire, ledgerSpend, negatesTerm } from './live-eval.mjs';
-import { ceilingLimits, parseArguments, runLiveEval } from './live-eval-cli.mjs';
+import { ceilingLimits, committedCheckout, parseArguments, runLiveEval } from './live-eval-cli.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // Never created: a run without its key stops before it saves anything.
 const SAVE = '--save-to=/nonexistent/evals';
@@ -51,7 +55,7 @@ test('search interpretation passes when every case is interpreted as expected, a
   const result = await evaluateIntent({ client, db });
   assert.equal(result.status, 'pass', JSON.stringify(result.cases.filter((row) => !row.passed)));
   assert.equal(result.accuracy, 1); assert.equal(result.unsafeAcceptance, 0); assert.equal(result.droppedRequirements, 0);
-  assert.deepEqual(result.repeat, { caseId: 'title-backend', runs: 3, passed: 3, consistent: true });
+  assert.deepEqual(result.repeats, [{ caseId: 'title-backend', runs: 3, passed: 3, consistent: true }]);
   assert.equal(result.cases.length, 32); assert.equal(calls(), 32, 'repeats reach the model, never a cache');
   assert.ok(result.costNanodollars > 0); assert.equal(result.ledger.recordedNanodollars, result.costNanodollars);
   assert.ok(result.usage.inputTokens > 0 && result.latency.p95Ms >= result.latency.p50Ms);
@@ -165,7 +169,28 @@ test('company resolution is scored for the official domain, ambiguity and verifi
     return { data: { status: 'candidate', clarification: null, candidate: { name: input, domain: entry.expectedDomain, websiteUrl: site, evidenceUrls: [`${site}about`] } }, evidenceVerified: true };
   } };
   const pass = await evaluateCompanies({ model: official, db, modelName: 'oracle' });
-  assert.equal(pass.status, 'pass'); assert.equal(pass.accuracy, 1); assert.equal(pass.repeat.consistent, true);
+  assert.equal(pass.status, 'pass'); assert.equal(pass.accuracy, 1);
+  assert.equal(pass.repeats.length, 10); assert.ok(pass.repeats.every((row) => row.runs === 3 && row.consistent));
+  // Every run counts, and every case must pass in most of its runs: 1 of 1, 2 of 3.
+  const unresolved = { data: { status: 'unresolved', candidate: null, clarification: 'Not found.' }, evidenceVerified: false };
+  const failingIn = (name, runs) => { let n = 0; return { available: () => true, async resolveCompany(input, options) {
+    if (input.input === name && runs.includes(++n)) return unresolved;
+    return official.resolveCompany(input, options);
+  } }; };
+  for (const [name, runs, status, mostlyFailing] of [['GitHub', [2], 'pass', []], ['GitHub', [2, 3], 'fail', ['github']], ['Intel', [1], 'fail', ['intel']],
+    ['Stripe', [1], 'pass', []]]) {
+    const result = await evaluateCompanies({ model: failingIn(name, runs), db, modelName: 'oracle' });
+    assert.equal(result.cases.length, 42); assert.equal(result.accuracy, (42 - runs.length) / 42);
+    assert.deepEqual([result.status, result.mostlyFailing], [status, mostlyFailing], `${name} ${runs}`);
+  }
+  // Horizon and Summit may end in a question or unresolved; Mercury and Atlas must ask.
+  const answering = (status) => ({ available: () => true, async resolveCompany(input, options) {
+    return ['Horizon', 'Summit', 'Mercury'].includes(input.input) ? { ...unresolved, data: { ...unresolved.data, status } } : official.resolveCompany(input, options);
+  } });
+  assert.deepEqual((await evaluateCompanies({ model: answering('unresolved'), db, modelName: 'oracle' })).mostlyFailing, ['ambiguous-mercury']);
+  // An interrupted run names no case as mostly failing: most cases never ran.
+  const stopped = await evaluateCompanies({ model: { available: () => true, resolveCompany: async () => { throw Object.assign(new Error('x'), { code: 'budget_exhausted' }); } }, db });
+  assert.equal(stopped.status, 'interrupted'); assert.equal('mostlyFailing' in stopped, false);
   // The local fake research resolves every typed name, ambiguous ones included, through the real checks and ledger.
   const research = createFakeCompanyResearch({ db }), meter = companyMeter();
   let refused = 0;
@@ -173,13 +198,24 @@ test('company resolution is scored for the official domain, ambiguity and verifi
     if (refused++ === 0) throw Object.assign(new Error('refused'), { code: 'invalid_output', reason: 'status 403' });
     return research.fetchPage(url, options);
   });
-  const guessed = await evaluateCompanies({ model: createCompanyResolver({ ...research, fetchPage, onMetric: meter.onMetric }), db, meter });
-  assert.equal(guessed.status, 'fail'); assert.equal(guessed.guessedAmbiguous, 2); assert.ok(guessed.accuracy < 1);
-  // The first case's only page is refused, so it ends unresolved before any model call.
-  assert.equal(guessed.modelCalls, 19); assert.ok(guessed.costNanodollars > 0); assert.equal(guessed.ledger.recordedNanodollars, guessed.costNanodollars);
+  const guessed = await evaluateCompanies({ model: createCompanyResolver({ ...research, harness: meter.watchHarness(research.harness), fetchPage, onMetric: meter.onMetric }), db, meter });
+  assert.equal(guessed.status, 'fail'); assert.equal(guessed.guessedAmbiguous, 12); assert.ok(guessed.accuracy < 1);
+  // The first case's home page is refused, so it searches once for pages on its domain: 42 runs, 42 resolutions that reach the model.
+  assert.equal(guessed.modelCalls, 42); assert.ok(guessed.costNanodollars > 0); assert.equal(guessed.ledger.recordedNanodollars, guessed.costNanodollars);
   // Each case carries its own cost and the pages the fetcher refused, with the reason.
   assert.equal(guessed.cases.reduce((sum, row) => sum + row.costNanodollars, 0), guessed.costNanodollars);
   assert.deepEqual(guessed.cases.flatMap((row) => row.fetchFailures).map(({ code, reason }) => [code, reason]), [['invalid_output', 'status 403']]);
+  // Each step with its time, cost and answer, the search with its query and results, the decision with its pages.
+  const stripe = guessed.cases.find((row) => row.caseId === 'stripe');
+  assert.deepEqual(stripe.steps.map((step) => step.stage), ['web_discovery', 'grounded_decision']);
+  const [search, decision] = stripe.steps;
+  assert.deepEqual(search.answer, { status: 'discovered_domain', domain: 'stripe.example.com', sourceUrls: ['https://stripe.example.com/'], clarification: null });
+  assert.deepEqual(search.searches, [{ query: 'Stripe official website', results: [{ title: 'Stripe', url: 'https://stripe.example.com/' }] }]);
+  assert.ok(search.ms >= 0 && search.costNanodollars > 0 && decision.costNanodollars > 0);
+  assert.deepEqual(decision.answer, { status: 'candidate', domain: 'stripe.example.com', clarification: null });
+  assert.equal(decision.pages[0].finalUrl, 'https://stripe.example.com/');
+  assert.ok(decision.pages[0].visibleTextBytes > 0 && decision.pages[0].titleTextBytes > 0 && decision.pages[0].truncated === false);
+  assert.equal(stripe.steps.reduce((sum, step) => sum + step.costNanodollars, 0), stripe.costNanodollars);
   const failing = await evaluateCompanies({ model: { available: () => true, resolveCompany: async () => { throw Object.assign(new Error('x'), { code: 'task_timeout' }); } }, db });
   assert.deepEqual(failing.cases[0].failures, ['resolution_task_timeout']);
 });
@@ -207,9 +243,19 @@ test('the command line takes a bounded ceiling, never runs live in CI and reads 
   await assert.rejects(runLiveEval(['company', SAVE], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40) } }), /Claude Code executable is not configured/u);
   await assert.rejects(runLiveEval(['company', SAVE], { env: { ANTHROPIC_API_KEY: 'k'.repeat(40), JUSTUP_CLAUDE_CODE_PATH: '/nonexistent/claude' } }), /Claude Code executable is not configured/u);
   const company = await runLiveEval(['company', '--dry-run'], { env: { CI: 'true' } });
-  assert.equal(company.model, 'fake-model'); assert.equal(company.toolVersion, 'fake-harness'); assert.equal(company.cases.length, 20);
+  assert.equal(company.model, 'fake-model'); assert.equal(company.toolVersion, 'fake-harness'); assert.equal(company.cases.length, 42);
   await assert.rejects(runLiveEval(['intent'], { env: {} }), /need --save-to/u);
   await assert.rejects(runLiveEval(['intent', SAVE], { env: {} }), /ANTHROPIC_API_KEY/u);
   const dry = await runLiveEval(['intent', '--dry-run'], { env: { CI: 'true' } });
   assert.equal(dry.dryRun, true); assert.equal(dry.model, 'fake-model'); assert.equal(dry.cases.length, 32);
+});
+
+test('a live company run names the commit and refuses a checkout with uncommitted changes', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'justup-checkout-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'ignore' });
+  git('init', '-q'); writeFileSync(join(root, 'a.txt'), 'a'); git('add', '.'); git('commit', '-qm', 'a');
+  assert.match(committedCheckout(root), /^[0-9a-f]{40}$/u);
+  writeFileSync(join(root, 'b.txt'), 'b');
+  assert.throws(() => committedCheckout(root), /every change committed/u);
 });

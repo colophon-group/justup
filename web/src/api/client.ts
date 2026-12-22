@@ -48,13 +48,21 @@ export class ApiError extends Error {
 export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
+// Server messages that say "Try again later." and how they read when the wait is known.
+const WITHOUT_VAGUE_WAIT: Readonly<Record<string, string>> = { "Too many requests. Try again later.": "Too many requests." };
+// Seconds below two minutes, minutes up to an hour, hours beyond.
 function retryText(seconds: number | undefined): string {
   if (!seconds) return "";
-  return seconds > 3600 ? ` Try again after ${Math.ceil(seconds / 3600)} hours.` : ` Try again after ${seconds} seconds.`;
+  if (seconds < 120) return ` Try again after ${seconds} seconds.`;
+  return seconds <= 3600 ? ` Try again after ${Math.ceil(seconds / 60)} minutes.` : ` Try again after ${Math.ceil(seconds / 3600)} hours.`;
 }
 export function errorText(error: unknown): string {
-  if (error instanceof ApiError)
-    return `${error.message}${retryText(error.retryAfter)}${error.requestId ? ` Reference: ${error.requestId}.` : ""}`;
+  if (error instanceof ApiError) {
+    const retry = retryText(error.retryAfter);
+    // A known wait replaces the vague one.
+    const message = retry ? WITHOUT_VAGUE_WAIT[error.message] ?? error.message : error.message;
+    return `${message}${retry}${error.requestId ? ` Reference: ${error.requestId}.` : ""}`;
+  }
   return error instanceof Error
     ? error.message
     : "The service is unavailable. Please try again.";

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { CLAUDE_CODE_MIN_VERSION, claudeArguments, createClaudeCodeAdapter } from './harness-claude-code.mjs';
+import { CLAUDE_CODE_MIN_VERSION, claudeArguments, createClaudeCodeAdapter, SEARCH_RESULTS_MAX, searchResult } from './harness-claude-code.mjs';
 import { createHarness } from './harness.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { readModelLimits } from './anthropic.mjs';
@@ -285,4 +285,12 @@ test('through the harness, output off the schema fails after settling to actual 
   assert.equal(spent(db).settled, 100_000 + 100_000 + 1000 + 6250 + 10_000_000);
   await assert.rejects(() => harness.run(task({ input: { text: 'x'.repeat(24_576) } })), { code: 'invalid_request' });
   await assert.rejects(() => harness.run(task({ webSearch: { maxUses: 3 } })), { code: 'invalid_request' });
+});
+
+test('a WebSearch result gives its query and the addresses found, bounded; other shapes give nothing', () => {
+  const link = (n) => ({ title: `Result ${n}`, url: `https://site-${n}.example/` });
+  assert.deepEqual(searchResult({ query: 'Acme', results: [{ tool_use_id: 'srvtoolu_1', content: [link(1), { url: 'https://bare.example/' }, { title: 'no address' }] }, 'The model text.'], durationSeconds: 1 }),
+    { query: 'Acme', results: [link(1), { title: '', url: 'https://bare.example/' }] });
+  assert.equal(searchResult({ query: 'Acme', results: [{ content: Array.from({ length: 30 }, (_, n) => link(n)) }] }).results.length, SEARCH_RESULTS_MAX);
+  for (const value of ['Structured output provided successfully', null, { query: 1, results: [] }, { query: 'Acme' }]) assert.equal(searchResult(value), null);
 });

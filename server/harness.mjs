@@ -7,8 +7,8 @@
 // locally for development and tests.
 //
 // An adapter is {version, prices:{models, webSearchNanodollars}, modelFor(workload),
-// reservation(request), execute(request)}. execute resolves to {data, usage, toolCalls}
-// or throws a ModelError. usage is per model:
+// reservation(request), execute(request)}. execute resolves to {data, usage, toolCalls, searches}
+// or throws a ModelError. searches holds each web search the agent made: {query, results:[{title, url}]}. usage is per model:
 // {[model]:{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, webSearches}};
 // toolCalls counts the agent's tool calls by name, structured output excluded.
 // A failure carries what the run cost as far as the adapter knows: usage when
@@ -69,6 +69,14 @@ function checkedUsage(usage, prices, { empty = false } = {}) {
   return { total, costNanodollars };
 }
 
+// The searches an adapter reported, at most one per WebSearch call; anything malformed is dropped.
+function searchesOf(searches, calls) {
+  if (!Array.isArray(searches)) return [];
+  return searches.slice(0, calls).filter((search) => plain(search) && typeof search.query === 'string' && Array.isArray(search.results))
+    .map((search) => ({ query: search.query, results: search.results.filter((link) => plain(link) && typeof link.url === 'string' && typeof link.title === 'string')
+      .map(({ title, url }) => ({ title, url })) }));
+}
+
 export function createHarness({ ledger, adapter, now = Date.now } = {}) {
   if (typeof ledger?.reserve !== 'function' || typeof ledger.settle !== 'function' || typeof ledger.status !== 'function' || typeof ledger.halt !== 'function'
       || typeof adapter?.execute !== 'function' || typeof adapter.reservation !== 'function' || typeof adapter.modelFor !== 'function'
@@ -120,8 +128,8 @@ export function createHarness({ ledger, adapter, now = Date.now } = {}) {
     // The issues name paths and rule codes only, never output text.
     const issues = validateModelData(outcome.data, t.schema);
     if (issues.length) throw fail('invalid_output', { issues: issues.slice(0, 8) });
-    return { data: outcome.data, usage, webSearches, toolCalls: webSearchCalls, costNanodollars: priced.costNanodollars, model,
-      durationMs: Math.max(0, now() - started) };
+    return { data: outcome.data, usage, webSearches, toolCalls: webSearchCalls, searches: searchesOf(outcome.searches, webSearchCalls),
+      costNanodollars: priced.costNanodollars, model, durationMs: Math.max(0, now() - started) };
   }
   return { available, run, modelFor: adapter.modelFor, toolVersion: adapter.version };
 }
