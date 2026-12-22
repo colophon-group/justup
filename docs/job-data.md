@@ -170,7 +170,7 @@ The timer starts a run at minute 30 of every hour and never two at once: a start
 The run prints one JSON line. On success:
 
 ```json
-{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"companiesUnread":0,"companyLookupError":null,"compacted":false,"answerMs":{"median":1180,"max":2210},"durationMs":1561234,
+{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"unknownPlaces":{"count":1,"ids":["13580120"]},"companiesUnread":0,"companyLookupError":null,"compacted":false,"answerMs":{"median":1180,"max":2210},"durationMs":1561234,
  "hosts":{"key":{"requests":1,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":null},
           "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}}}}
 ```
@@ -180,14 +180,15 @@ The run prints one JSON line. On success:
 `found` is the source's count for the window, `seen` the postings stored as listed, `new` those not stored before,
 `updated` those whose listing fields changed or that reopened, `closed` the closures and reservations recorded, `withdrawn` the postings of the window that
 lost their listing without either,
-`failed` the malformed hits and the records withheld as invalid, `companiesUnread` the companies without a
+`failed` the malformed hits and the records withheld as invalid, `unknownPlaces` how many place IDs the
+[table of places](places.md) does not have and up to 20 of them (the run row stores the count), `companiesUnread` the companies without a
 host that could not be read, and `companyLookupError` the error class that ended those reads, or `null`. `compacted` says
 whether this run merged the title index: `true`, `false`, or `"failed"` when it tried and could not, which only slows title
 searches. `answerMs` is how
 long the search host took to answer, from sending a request to the end of the answer; the run row stores both numbers. `fields` counts, per field, the hits that broke the
 [contract](#source-contract), such as `{"seniority_id":{"type":41800}}` (`missing`, `type` or `length`), and `unusedValues` counts, per field, the stored postings
 with a value the ingest could not use and left unknown: a word outside its lists (`employment_type`, `location_types`, `salary_period`), pay with crossed bounds or an unclear
-unit (`salary_min`), or a place without a name (`location_names`); each is there only when it has an entry. No value is logged. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
+unit (`salary_min`), or an unknown place without a name (`location_names`); each is there only when it has an entry. No value is logged. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).
 On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"answerMs":…,"durationMs":…,"hosts":{…}}`
 (plus `refused` after [an incomplete answer](#incomplete-answers)),
@@ -222,13 +223,13 @@ without a single value for it does.
 | Field | Stored as |
 | --- | --- |
 | `first_seen_at`, `last_seen_at` | `firstObserved`, never the run time, and `lastObserved`. The source updates `last_seen_at` when a posting changes, not each time it sees it again. |
-| `location_*` | Paired by position. Positive int32 GeoNames IDs become decimal strings. Workplaces are `onsite`, `remote` and `hybrid`. |
+| `location_*` | Paired by position. Positive int32 IDs become decimal strings. A place that the [table of places](places.md) has is stored by its ID alone; another one also keeps the name the source sent, and becomes a known one in the first run after the table has it. Workplaces are `onsite`, `remote` and `hybrid`. |
 | `seniority_id`, `occupation_id` | A positive int32 with its name becomes a label with a decimal string as ID; one without the other is unknown. |
 | `salary_period` | `yearly`, `monthly` and `hourly` become `year`, `month` and `hour`. Pay in any other period, or in none, is unknown. |
 | `salary_min`, `salary_max` | Whole units a year or month. Hourly amounts are sent in cents and divided by 100. From 15,000 on the source may mean whole units instead, so such hourly pay is unknown. Zero is no amount. Pay with a lower bound above the upper one is unknown. A lone `salary_min` can mean "from", "up to" or the exact pay, so the site shows it as a plain amount. |
 | `experience_min_years`, `experience_max_years` | `-1` is unknown; a maximum of `99` is open-ended. |
 
-A place whose name is empty keeps its ID and workplace, and the site leaves it out of the list of places. A posting for `full_or_part` time matches
+An unknown place whose name is empty keeps its ID and workplace, and the site leaves it out of the list of places. A posting for `full_or_part` time matches
 a search for full time and one for part time.
 
 A value the ingest cannot use is stored as unknown and counted in the [log](#run-log). Whatever the ingest stores, the browser's decoder reads
@@ -307,8 +308,10 @@ company catalogue and pages read it. A company is never deleted, so it outlives 
 | --- | --- |
 | `justup_job_feed` | One narrow row per listed posting, stored newest first: source company, folded title and one value set for each of location, language, workplace, employment type and seniority. `evidence_key` identifies the version of the posting that a verdict of the AI filter belongs to: a hash of its ID, title and company name. It is null when the filter cannot judge the posting. |
 | `justup_value_sets` | Each distinct list of values some listed posting carries. The filter values on offer are read here; a seniority set also holds its name. |
-| `justup_value_set_members` | Every filter value that matches a set. `Bern, Switzerland` also matches `Switzerland`, and `de-CH` also matches `de`; such wider values have `observed=0`. |
+| `justup_value_set_members` | Every filter value that matches a set. A place is its ID, or `sent:` and the folded name of an unknown one; Zurich also matches its canton and Switzerland. `de-CH` also matches `de`. Such wider values have `observed=0`. |
 | `justup_job_titles` | A three-character index of the folded titles. Terms of one or two characters are looked up in the feed row instead. Titles are folded when a sweep writes them and each term once per query; a term over 100 characters or with more than 30 combining marks in a row matches no title. |
+
+A search for a group, a metro area or a city with districts looks for its members too (`expand`).
 
 Each run replaces the rows of changed postings and removes sets that no posting uses. Merged companies need no change
 here: the queries resolve them. After the first successful run of each UTC day the ingest merges the title index, in short

@@ -5,6 +5,7 @@ import { sourceCompanyIds } from './company-identities.mjs';
 import { widerEmploymentTypes } from './employment-types.mjs';
 import { fingerprint, listingEligible } from './jev.mjs';
 import { languageRanges } from './language-tags.mjs';
+import { places, placeValue, widerPlaces } from './places.mjs';
 
 /** Titles and title terms compare in this form. */
 export const fold = (text) => text.normalize('NFKC').trim().toLocaleLowerCase('en');
@@ -15,10 +16,10 @@ export const fold = (text) => text.normalize('NFKC').trim().toLocaleLowerCase('e
 const searchable = (term) => term.length <= 100 && !/\p{M}{31}/u.test(term);
 
 // Each kind of filter value, the filter that selects it, the values a posting
-// carries, the wider values each of those also matches, and the name shown for
-// a value that is an ID.
+// carries, the wider values each of those also matches, the values a filter on
+// some of them stands for, and the name shown for a value that is an ID.
 const KINDS = [
-  { kind: 'location', filter: 'locations', carried: (job) => job.locations.map((location) => location.name), wider: (name) => [name.split(',').at(-1).trim()] },
+  { kind: 'location', filter: 'locations', carried: (job) => job.locations.map(placeValue), wider: widerPlaces, selected: (ids) => places().expand(ids) },
   { kind: 'language', filter: 'postingLanguages', carried: (job) => job.locales, wider: languageRanges },
   { kind: 'workplace', filter: 'workplaces', carried: (job) => job.locations.map((location) => location.workplace), wider: () => [] },
   { kind: 'employment', filter: 'employmentTypes', carried: (job) => job.employmentTypes, wider: widerEmploymentTypes },
@@ -137,8 +138,8 @@ function conditions(db, filters, { named = false } = {}) {
     // Filters name public companies, and the feed rows source companies.
     if (list) add(`f.company_id ${operator} (SELECT value FROM json_each(?))`, JSON.stringify(sourceCompanyIds(db, list)));
   }
-  for (const { kind, filter } of KINDS) if (filters[filter]) {
-    add(`f.${kind}_set IN (SELECT set_id FROM justup_value_set_members WHERE kind='${kind}' AND value IN (SELECT value FROM json_each(?)))`, JSON.stringify(filters[filter]));
+  for (const { kind, filter, selected } of KINDS) if (filters[filter]) {
+    add(`f.${kind}_set IN (SELECT set_id FROM justup_value_set_members WHERE kind='${kind}' AND value IN (SELECT value FROM json_each(?)))`, JSON.stringify(selected?.(filters[filter]) ?? filters[filter]));
   }
   if (filters.titleAny) {
     // The index holds three-character sequences, so it cannot find a shorter term.

@@ -109,7 +109,7 @@ Options persist per search through text edits and sign-in transfer. Actual chang
 
 A compiler-generated `company_not_found` warning may include `companyRequestPrefill:{input,scope}`. `input` is a plain company name of at most 200 characters; non-null `scope` has the same limit. Strings must be nonempty after trimming and contain no controls. Offer this only for a stated positive company requirement that the full imported catalogue cannot resolve; known aliases, ambiguity, exclusions and unrelated mentions must not generate a hint. Strip the model's internal company-reference fields from public requirements. Ignore malformed optional prefill metadata while retaining the ordinary warning. An explicit warning action can prefill the existing company form; only the user's form submission creates a request.
 
-Search configuration version 1 supports only evidence-backed primary filters: company inclusion/exclusion, title terms, location labels, workplace type, employment type, posting language and available seniority. Define exact operators and canonical values in the compiler's capabilities response. Missing evidence is unknown. Location labels alone do not prove cross-border remote eligibility. Do not invent salary or visa normalization from unavailable fields.
+Search configuration version 1 supports only evidence-backed primary filters: company inclusion/exclusion, title terms, places, workplace type, employment type, posting language and available seniority. Define exact operators and canonical values in the compiler's capabilities response. Missing evidence is unknown. Places alone do not prove cross-border remote eligibility. Do not invent salary or visa normalization from unavailable fields.
 
 The model ([model tasks](models.md)) receives the request, prior accepted query/configuration when edited, current capabilities and AI availability. A condition on the posting description is a residual AI condition, never a filter. The compiler returns field-level normalization and conflict diagnostics for one bounded repair. Every requirement is accounted for as primary, residual AI, nonbinding preference or unsatisfied with a reason. The final collapsed description describes the applied configuration. A valid zero-result search is distinct from failed compilation.
 
@@ -138,7 +138,7 @@ Results example:
 }
 ```
 
-A location's `name` is `null` when the source sends a place without a name; its `workplace` still counts.
+A location's `name` is the English label of a known [place](places.md), or the name the source sent. It is `null` when the source sends an unknown place without a name; its `workplace` still counts.
 
 Use continuation states `open`, `pending`, `paused`, `exhausted`, `failed`. Empty pending/open batches are not exhaustion. A cursor continues after the last row served, across ingest runs and without an age limit. It is bound to the owner, search, revision and access mode (full or limited): another one gives `409 stale_cursor`, a changed cursor `400 invalid_cursor`. With an AI condition a cursor also ends with the import generation and after ten minutes. Ordering is descending source first-observed time with stable posting ID as tie-breaker.
 

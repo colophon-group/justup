@@ -35,7 +35,7 @@ test('a full sweep pages the whole window, reads no description and commits one 
   const f = setup(t, { count: PAGE_SIZE * 2 + 7 });
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 507, seen: 507, new: 507,
-    updated: 0, closed: 0, withdrawn: 0, failed: 0, companiesUnread: 0, companyLookupError: null, compacted: true, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
+    updated: 0, closed: 0, withdrawn: 0, failed: 0, unknownPlaces: { count: 0, ids: [] }, companiesUnread: 0, companyLookupError: null, compacted: true, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.lines, [summary]);
   // Three sweep pages and one company lookup.
   assert.deepEqual({ ...summary.hosts.search, pausedMs: undefined }, { requests: 4, rateLimited: 0, retries: 0, pausedMs: undefined, advertised: null });
@@ -49,8 +49,7 @@ test('a full sweep pages the whole window, reads no description and commits one 
   assert.equal(f.source.calls.key, 1);
   assert.equal(f.source.calls.body.length, 0);
   const stored = JSON.parse(f.store.db.prepare("SELECT data_json FROM justup_jobs WHERE id='job-0000'").get().data_json);
-  assert.deepEqual(stored.locations, [{ id: '2657896', name: 'Zurich', workplace: 'hybrid', geoType: 'city' },
-    { id: '2921044', name: 'Germany', workplace: 'remote', geoType: 'country' }]);
+  assert.deepEqual(stored.locations, [{ id: '2657896', workplace: 'hybrid' }, { id: '2921044', workplace: 'remote' }]);
   assert.equal(f.store.latestSweep().found, 507);
   assert.equal(f.feed.coverage().stale, false);
   assert.equal(f.visible().length, 50);
@@ -76,7 +75,7 @@ test('a later sweep adds, updates, closes and withdraws postings', async (t) => 
   const runStart = f.now();
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 4, seen: 4, new: 1,
-    updated: 1, closed: 2, withdrawn: 1, failed: 0, companiesUnread: 0, companyLookupError: null, compacted: false, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
+    updated: 1, closed: 2, withdrawn: 1, failed: 0, unknownPlaces: { count: 0, ids: [] }, companiesUnread: 0, companyLookupError: null, compacted: false, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
   const lookups = f.source.calls.search.filter(({ search }) => search.collection === 'job_posting' && search.filter_by.startsWith('id:='));
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0].search.filter_by, 'id:=[`job-0001`,`job-0002`,`job-0003`,`job-0004`,`job-0005`,`job-0000`,`job-new`]');
@@ -509,7 +508,7 @@ test('only companies without a recorded host are looked up', async (t) => {
 test('documents outside the allowlist, window or eligibility are dropped and text is cleaned', () => {
   const window = [AT - 14 * DAY_MS, AT];
   const document = sourceDocument('ok', AT - DAY_MS, { title: ' Engineer\u0007 ', secret_board_password: 'never', experience_min_years: -1,
-    location_direct_ids: [0, 12, 2147483648], location_types: ['remote', 'mars', 'hybrid'], location_names: ['A', '', ''], location_geo_types: ['', 'city', 'city'] });
+    location_direct_ids: [0, 12, 2147483648], location_types: ['remote', 'mars', 'hybrid'], location_names: ['A', '', ''] });
   const job = normalizeDocument(document, iso(AT), ...window);
   assert.equal(job.title, 'Engineer'); assert.ok(!JSON.stringify(job).includes('secret_board_password'));
   assert.deepEqual(job.experience, { min: null, max: null, openEnded: true });
@@ -546,6 +545,44 @@ test('a search finds the Senior posting of the fixture and reads its hourly neig
   assert.deepEqual(senior.map((job) => job.title), ['Senior Platform Engineer']);
   assert.deepEqual(f.feed.searchResults({}, { scope: {}, viewer: { account: { id: 'account' }, access: { fullAccess: true } } }).items.find((job) => job.title === 'Store Associate').salary,
     { min: 19.5, max: null, currency: 'USD', period: 'hour' });
+});
+
+// Postings with one place each, as the source sends them: an ID and a name in English.
+const PLACED = { berlin: [2950159, 'Berlin'], munich: [2867714, 'Munich'], bavaria: [2951839, 'Bavaria'], germany: [2921044, 'Germany'], zurich: [2657896, 'Zurich'],
+  dach: [5, 'DACH'], emea: [1, 'EMEA'], london: [2643743, 'London'], ontario: [6058560, 'London'], newtown: [1000000001, 'Newtown'] };
+function placed(t, postings = PLACED) {
+  const f = setup(t, { count: 0 }), viewer = { account: { id: 'account' }, access: { fullAccess: true } };
+  f.source.jobs.push(...Object.entries(postings).map(([id, [place, name]], index) => sourceDocument(id, AT - DAY_MS - index * 60_000,
+    { location_direct_ids: [place], location_names: [name], location_types: ['onsite'], last_seen_at: AT / 1000 - 600 })));
+  const search = (...locations) => f.feed.searchResults({ locations }, { scope: {}, viewer, limit: 50 }).items;
+  return { ...f, found: (...locations) => search(...locations).map((job) => job.id).sort(), shown: (id) => f.feed.searchResults({}, { scope: {}, viewer, limit: 50 }).items.find((job) => job.id === id).locations,
+    stored: (id) => JSON.parse(f.store.db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get(id).data_json).locations };
+}
+
+test('a search for a place finds the postings in it, and not those of a wider group', async (t) => {
+  const f = placed(t); await f.run();
+  assert.deepEqual(f.found('2921044'), ['bavaria', 'berlin', 'germany', 'munich']);
+  assert.deepEqual(f.found('2951839'), ['bavaria', 'munich']);
+  assert.deepEqual(f.found('5'), ['bavaria', 'berlin', 'dach', 'germany', 'munich', 'zurich']);
+  assert.deepEqual([f.found('2643743'), f.found('6058560')], [['london'], ['ontario']]);
+  assert.deepEqual([f.shown('london'), f.shown('ontario')], [[{ name: 'London, United Kingdom', workplace: 'onsite' }], [{ name: 'London, Canada', workplace: 'onsite' }]]);
+});
+
+test('an unknown place is stored with its name, shown, found by it and counted, and becomes a known one when the table has it', async (t) => {
+  const f = placed(t), run = await f.run(), counted = () => f.store.latestSweep().unknown_places;
+  assert.deepEqual([run.status, run.unknownPlaces, counted()], ['succeeded', { count: 1, ids: ['1000000001'] }, 1]);
+  assert.deepEqual([f.stored('newtown'), f.shown('newtown')], [[{ id: '1000000001', name: 'Newtown', workplace: 'onsite' }], [{ name: 'Newtown', workplace: 'onsite' }]]);
+  assert.deepEqual([f.found('sent:newtown'), f.found('1000000001')], [['newtown'], []]);
+  // As a sweep stored it before the table had Berlin.
+  f.store.db.prepare("UPDATE justup_jobs SET data_json=json_set(data_json,'$.locations',json(?)) WHERE id='berlin'").run(JSON.stringify([{ id: '2950159', name: 'Berlin', workplace: 'onsite' }]));
+  f.advance(3_600_000); assert.equal((await f.run()).updated, 1); assert.deepEqual(f.stored('berlin'), [{ id: '2950159', workplace: 'onsite' }]);
+  assert.ok(f.found('2921044').includes('berlin'));
+});
+
+test('a run writes at most 20 unknown place IDs to its log', async (t) => {
+  const f = placed(t, Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`job-${index}`, [1_000_000_001 + index % 25, 'Newtown']])));
+  const { unknownPlaces } = await f.run();
+  assert.deepEqual([unknownPlaces.count, unknownPlaces.ids.length, f.store.latestSweep().unknown_places], [25, 20, 25]);
 });
 
 // A sweep that lists `count` postings, followed by one an hour later without the first `gone` of them.

@@ -10,6 +10,7 @@ import { lastingLimit } from './store.mjs';
 import { fold, observedSeniority, observedValues } from './job-search.mjs';
 import { widerEmploymentTypes } from './employment-types.mjs';
 import { languageMatcher, languageRanges } from './language-tags.mjs';
+import { isSentName, placeValue, placeValueName, places, widerPlaces } from './places.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
 const schema = JSON.parse(schemaBytes);
@@ -193,14 +194,14 @@ export function compileIntent(raw, capabilities,{query}={}) {
 // Builds each filter's value set and folds the title terms once; the returned predicate runs per job.
 export function primaryFilter({filters:f}) {
   const set=list=>list?new Set(list):null;
-  const companyInclude=set(f.companyInclude), companyExclude=set(f.companyExclude), locations=set(f.locations), workplaces=set(f.workplaces);
+  const companyInclude=set(f.companyInclude), companyExclude=set(f.companyExclude), locations=set(f.locations&&places().expand(f.locations)), workplaces=set(f.workplaces);
   const employmentTypes=set(f.employmentTypes), seniority=set(f.seniority), titleAny=f.titleAny?.map(fold);
   const postingLanguages=f.postingLanguages?languageMatcher(f.postingLanguages):null;
   return job=>{
     if(companyInclude&&!companyInclude.has(job.companyId)) return false;
     if(companyExclude?.has(job.companyId)) return false;
     if(titleAny){const title=fold(job.title);if(!titleAny.some(t=>title.includes(t))) return false;}
-    if(locations&&!job.locations.some(l=>locations.has(l.name)||typeof l.name==='string'&&locations.has(l.name.split(',').at(-1).trim()))) return false;
+    if(locations&&!job.locations.some(l=>{const value=placeValue(l);return value&&(locations.has(value)||widerPlaces(value).some(outer=>locations.has(outer)));})) return false;
     if(workplaces&&!job.locations.some(l=>workplaces.has(l.workplace))) return false;
     if(employmentTypes&&!job.employmentTypes.some(t=>employmentTypes.has(t)||widerEmploymentTypes(t).some(w=>employmentTypes.has(w)))) return false;
     if(postingLanguages&&!job.locales.some(postingLanguages)) return false;
