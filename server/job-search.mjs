@@ -47,6 +47,7 @@ export function initializeJobSearch(db) {
       kind TEXT NOT NULL, value TEXT NOT NULL, set_id INTEGER NOT NULL REFERENCES justup_value_sets(id) ON DELETE CASCADE,
       observed INTEGER NOT NULL CHECK (observed IN (0,1)), PRIMARY KEY (kind, value, set_id)
     ) STRICT, WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS justup_job_feed_unjudged ON justup_job_feed(first_seen_at DESC, id) WHERE evidence_key IS NULL;
     CREATE INDEX IF NOT EXISTS justup_value_set_members_set ON justup_value_set_members(set_id);
     CREATE VIRTUAL TABLE IF NOT EXISTS justup_job_titles USING fts5(title, content='', contentless_delete=1, tokenize='trigram case_sensitive 1');`);
 }
@@ -131,7 +132,7 @@ export function* mergeTitles(db, { pages = 200 } = {}) {
  * list of values matches nothing. `named`: the query reads a few postings by ID,
  * so it compares their titles instead of listing every match of the title index.
  */
-function conditions(db, filters, { named = false } = {}) {
+export function conditions(db, filters, { named = false } = {}) {
   const sql = [], values = [];
   const add = (condition, ...bound) => { sql.push(` AND ${condition}`); values.push(...bound); };
   for (const [list, operator] of [[filters.companyInclude, 'IN'], [filters.companyExclude, 'NOT IN']]) {
@@ -166,6 +167,8 @@ export function countMatches(db, filters, { after, upper }) {
   const match = conditions(db, filters);
   return db.prepare(`SELECT count(*) AS n FROM justup_job_feed f WHERE f.first_seen_at>? AND f.first_seen_at<=?${match.sql}`).get(after, upper, ...match.values).n;
 }
+/** A number that differs once a sweep has written a row, in any of its steps. Rows it only removed may leave it as it is. */
+export const lastWrittenRow = (db) => db.prepare('SELECT max(rowid) AS row FROM justup_job_titles').get().row;
 /** Which of the postings `ids` match and were first observed from `lower` through `upper`. */
 export function matchingIds(db, filters, ids, { lower, upper }) {
   const match = conditions(db, filters, { named: true });

@@ -175,7 +175,7 @@ test('unverified session policy keeps sign-in closed without calling published n
 
 test('unfinished zero-yield pages continue, while failed matching never becomes a clean empty search', async ({ page }) => {
   let batches = 0;
-  await mockApi(page, { ...saved, 'GET /searches/search-1/results': () => ++batches === 1 ? { searchId: 'search-1', revision: 1, items: [], continuation: { state: 'pending', cursor: 'next', retryAfterMs: 450 }, ai: { status: 'pending' } } : { searchId: 'search-1', revision: 1, items: [], continuation: { state: 'failed', cursor: 'resume', retryAfterMs: null }, ai: { status: 'failed' } } }); await page.goto('/');
+  await mockApi(page, { ...saved, 'GET /searches/search-1/results': () => ++batches === 1 ? { searchId: 'search-1', revision: 1, items: [], continuation: { state: 'pending', cursor: 'next', retryAfterMs: 450 }, ai: { status: 'matching' } } : { searchId: 'search-1', revision: 1, items: [], continuation: { state: 'failed', cursor: 'resume', retryAfterMs: null }, ai: { status: 'failed' } } }); await page.goto('/');
   await expect(page.locator('#feed-status')).toContainText('Looking for more matches'); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
   await expect(page.locator('#feed-status')).toContainText('Requirement checks failed'); await expect(page.locator('#feed-status')).not.toContainText('No matches for this search');
 });
