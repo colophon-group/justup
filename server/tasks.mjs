@@ -3,18 +3,23 @@
 import { randomUUID } from 'node:crypto';
 import { boundedJson, problem, transaction, DAY_MS } from './store.mjs';
 
-const SAFE_TASK_ERRORS = new Set(['processing_unavailable', 'task_failed', 'task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', 'invalid_output', 'unsupported_requirements', 'revision_conflict', 'preview_conflict', 'model_budget_exhausted', 'search_limit', 'task_limit']);
+const SAFE_TASK_ERRORS = new Set(['processing_unavailable', 'task_failed', 'task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', 'invalid_output', 'unsupported_requirements', 'revision_conflict', 'preview_conflict', 'model_budget_exhausted', 'search_limit', 'task_limit', 'company_research_limit']);
 // Failures with their own user-visible text; every other failure says the task could not finish.
 export const TASK_ERROR_MESSAGES = Object.freeze({
   processing_unavailable: 'Processing is paused until current policy and data protections are available.',
   model_budget_exhausted: 'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
   search_limit: 'You have reached today\'s limit for new searches. Your saved searches and their results still work.',
   task_limit: 'The task limit has been reached.',
+  company_research_limit: 'Company research has reached its spending limit.',
 });
 const RETRYABLE_TASK_ERRORS = new Set(['dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit']);
 const TERMINAL = new Set(['succeeded', 'warning', 'failed', 'cancelled']);
 const KIND = /^[a-z][a-z0-9_.-]{0,63}$/;
 const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';
+// Background work runs only while nothing of an earlier rank waits, and yields
+// when such work arrives: company research, then the Hiring Wire. Every other kind ranks 0.
+export const BACKGROUND_KINDS = Object.freeze(['company_resolution', WIRE_KIND]);
+const RANK = "CASE kind WHEN 'company_resolution' THEN 1 WHEN 'hiring_wire' THEN 2 ELSE 0 END";
 const CLEANUP_KIND = 'billing_terminate';
 export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStoredTasks = 2048, maxCleanupReceipts = 16, maxPendingPerOwner = 4, maxAttempts = 3, retentionMs = 30 * DAY_MS } = {}) {
   if (!db || ![maxActiveTasks, maxStoredTasks, maxCleanupReceipts, maxPendingPerOwner, maxAttempts, retentionMs].every((n) => Number.isSafeInteger(n) && n > 0)
@@ -28,6 +33,20 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
   ) STRICT;
   CREATE INDEX IF NOT EXISTS justup_tasks_owner ON justup_tasks(owner_id);
   CREATE INDEX IF NOT EXISTS justup_tasks_queue ON justup_tasks(status,created_at);`);
+  // Called in the same transaction as each terminal failure of their kind, with
+  // {id, ownerId, kind, errorCode}, however the task failed: by its handler, by
+  // the runner, or by recovery of an expired lease.
+  const failureListeners = new Map();
+  function onTerminalFailure(kind, listener) {
+    if (!KIND.test(kind ?? '') || typeof listener !== 'function') throw new TypeError('Invalid task failure listener.');
+    failureListeners.set(kind, [...(failureListeners.get(kind) ?? []), listener]);
+  }
+  function failed(rows) {
+    for (const row of rows) for (const listener of failureListeners.get(row.kind) ?? []) {
+      // A listener cannot stop the queue from recording the failure.
+      try { listener({ id: row.id, ownerId: row.owner_id, kind: row.kind, errorCode: row.error_code }); } catch { /* ignored */ }
+    }
+  }
   function hydrate(row) {
     return row ? { id: row.id, ownerId: row.owner_id, kind: row.kind, requestKey: row.request_key,
       payload: JSON.parse(row.payload_json), output: row.output_json == null ? null : JSON.parse(row.output_json),
@@ -71,9 +90,11 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     return db.isTransaction?work():transaction(db,work);
   }
   function recoverWithinTransaction() {
+    const exhausted = db.prepare("SELECT id FROM justup_tasks WHERE status='running' AND lease_until<=? AND attempts>=?").all(now(), maxAttempts);
     db.prepare(`UPDATE justup_tasks SET status=CASE WHEN attempts>=? THEN 'failed' ELSE 'pending' END,
       error_code=CASE WHEN attempts>=? THEN 'task_interrupted' ELSE NULL END,updated_at=?,lease_until=NULL,lease_token=NULL,worker_id=NULL
       WHERE status='running' AND lease_until<=?`).run(maxAttempts, maxAttempts, now(), now());
+    failed(exhausted.map(({ id }) => db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(id)).filter((row) => row?.status === 'failed'));
   }
   function recover() { return transaction(db, recoverWithinTransaction); }
   function claim({ workerId, kinds = null, leaseMs = 60_000 } = {}) {
@@ -83,7 +104,7 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     return transaction(db, () => {
       recoverWithinTransaction();
       if (db.prepare("SELECT 1 FROM justup_tasks WHERE status='running' LIMIT 1").get()) return null;
-      const priority = "CASE WHEN kind='hiring_wire' THEN 1 ELSE 0 END,created_at,id";
+      const priority = `${RANK},created_at,id`;
       const row = kinds == null ? db.prepare(`SELECT id FROM justup_tasks WHERE status='pending' ORDER BY ${priority} LIMIT 1`).get()
         : kinds.length ? db.prepare(`SELECT id FROM justup_tasks WHERE status='pending' AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY ${priority} LIMIT 1`).get(...kinds) : null;
       if (!row) return null;
@@ -100,20 +121,26 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
   function complete(id, leaseToken, { status, output = null, errorCode = null }) {
     if (!TERMINAL.has(status) || status === 'cancelled' || (errorCode != null && !KIND.test(errorCode))) throw problem('invalid_input');
     const json = boundedJson(output);
-    return db.prepare(`UPDATE justup_tasks SET status=?,output_json=?,error_code=?,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?
-      WHERE id=? AND status='running' AND lease_token=? AND lease_until>?`).run(status, json, errorCode, now(), id, leaseToken, now()).changes === 1;
+    const work = () => {
+      const changed = db.prepare(`UPDATE justup_tasks SET status=?,output_json=?,error_code=?,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?
+        WHERE id=? AND status='running' AND lease_token=? AND lease_until>?`).run(status, json, errorCode, now(), id, leaseToken, now()).changes === 1;
+      if (changed && status === 'failed') failed([db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(id)]);
+      return changed;
+    };
+    return db.isTransaction ? work() : transaction(db, work);
   }
-  function hasForeground() {
-    return !!db.prepare("SELECT 1 FROM justup_tasks WHERE status='pending' AND kind<>'hiring_wire' LIMIT 1").get();
+  // Whether a pending task ranks ahead of the given kind.
+  function waitingAhead(kind) {
+    const rank = BACKGROUND_KINDS.indexOf(kind) + 1;
+    return !!db.prepare(`SELECT 1 FROM justup_tasks WHERE status='pending' AND ${RANK}<? LIMIT 1`).get(rank);
   }
-  // Called after the runner has awaited Wire cancellation. Keep the same
-  // task/period and bound repeated interruptions.
-  function pauseWire(id, leaseToken) {
-    return db.prepare(`UPDATE justup_tasks SET status=CASE WHEN attempts>=? THEN 'failed' ELSE 'pending' END,
-      error_code=CASE WHEN attempts>=? THEN 'task_preempted' ELSE NULL END,
+  // Called after the runner has awaited the cancelled background task. It goes
+  // back to the queue unchanged; a preemption is not an attempt.
+  function pauseBackground(id, leaseToken) {
+    return db.prepare(`UPDATE justup_tasks SET status='pending',error_code=NULL,attempts=max(attempts-1,0),
       output_json=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?
-      WHERE id=? AND kind='hiring_wire' AND owner_id=? AND status='running' AND lease_token=? AND lease_until>?`)
-      .run(maxAttempts,maxAttempts,now(),id,WIRE_OWNER,leaseToken,now()).changes === 1;
+      WHERE id=? AND kind IN (${BACKGROUND_KINDS.map(() => '?').join(',')}) AND status='running' AND lease_token=? AND lease_until>?`)
+      .run(now(),id,...BACKGROUND_KINDS,leaseToken,now()).changes === 1;
   }
   // These helpers deliberately do not open transactions: auth and feature deletion
   // compose them inside their existing transaction, making late completions inert.
@@ -151,5 +178,5 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
       result: completed ? result : null,
       error: failed ? { code: SAFE_TASK_ERRORS.has(task.errorCode) ? task.errorCode : 'task_failed', message: TASK_ERROR_MESSAGES[task.errorCode] ?? 'This task could not finish.', retryable: RETRYABLE_TASK_ERRORS.has(task.errorCode) } : null };
   }
-  return { enqueue, get, claim, heartbeat, complete, recover, hasForeground, pauseWire, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
+  return { enqueue, get, claim, heartbeat, complete, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
 }

@@ -295,17 +295,24 @@ test('a sweep that loses a large share of the listed postings fails before any l
   const listed = () => f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE listed=1').get().n;
   const lookups = () => f.source.calls.search.filter(({ search }) => search.filter_by.startsWith('id:=')).length;
   const all = [...f.source.jobs], answer = (jobs) => { f.source.jobs.splice(0, Infinity, ...jobs); };
-  const refused = async () => {
-    const before = lookups(); f.advance(60_000);
+  const refused = async (counts) => {
+    const before = lookups(), good = f.store.latestSweep(); f.advance(60_000);
     await assert.rejects(f.run(), { code: 'sweep_incomplete' });
-    assert.deepEqual([listed(), lookups(), f.store.latestRun().error, f.store.latestSweep().seen], [300, before, 'sweep_incomplete', 300]);
+    assert.deepEqual([listed(), lookups(), f.store.latestRun().error], [300, before, 'sweep_incomplete']);
+    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, malformed: 0, ...counts });
+    // The last good set stays visible, and its age is what health reports.
+    assert.equal(f.visible().length, 50); assert.deepEqual(f.store.latestSweep(), good);
+    assert.deepEqual([f.feed.ingestStatus().lastRun.error, f.feed.ingestStatus().lastSuccess.finishedAt], ['sweep_incomplete', iso(good.finished_at)]);
   };
   // The index answers with ten postings, with none, and with every company name missing.
-  answer(all.slice(0, 10)); await refused();
-  answer([]); await refused();
-  answer(all.map(({ company_name, ...job }) => job)); await refused();
+  answer(all.slice(0, 10)); await refused({ received: 10, withdrawn: 290 });
+  answer([]); await refused({ received: 0, withdrawn: 300 });
+  answer(all.map(({ company_name, ...job }) => job)); await refused({ received: 300, malformed: 300, withdrawn: 300 });
+  // The next normal answer is accepted without an operator.
+  answer(all); f.advance(60_000);
+  assert.equal((await f.run({ maxBodyRequests: 1 })).seen, 300); assert.equal(f.store.latestRun().status, 'succeeded');
   // A fifth may go missing in one run; the bound counts from more than that.
-  answer(all.slice(0, 239)); await refused();
+  answer(all.slice(0, 239)); await refused({ received: 239, withdrawn: 61 });
   answer(all.slice(0, 240)); f.advance(60_000);
   assert.equal((await f.run({ maxBodyRequests: 1 })).status, 'succeeded'); assert.equal(listed(), 240);
   // An operator accepts a genuine drop for one run; the next run is guarded again.

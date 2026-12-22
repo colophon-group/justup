@@ -390,7 +390,7 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
   const startedAt = now();
   // Requests stop at the cutoff, which leaves COMMIT_MARGIN_MS of the deadline for the commit.
   const until = startedAt + deadlineMs - COMMIT_MARGIN_MS;
-  let deferred = 0, rejected = 0, found = null, sweep = null;
+  let deferred = 0, rejected = 0, found = null, sweep = null, refused = null;
   try {
     const windowStart = startedAt - SOURCE_WINDOW_MS;
     sweep = store.beginSweep(startedAt);
@@ -422,12 +422,15 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
       if (docs.received < PAGE_SIZE) break;
       if (page * PAGE_SIZE >= MAX_SWEEP_JOBS) throw new IngestFailure('sweep_too_large');
     }
-    // Postings closing mid-sweep shift pages a little; far fewer hits than
-    // `found` means pages were lost, and an incomplete sweep would hide jobs.
-    if (found - received > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL)) throw new IngestFailure('sweep_incomplete');
-    if (largeShare(rejected, received)) throw new IngestFailure('sweep_incomplete');
-    // Checked before the lookups, which would ask for every missing posting.
-    if (!acceptDrop) sweep.assertComplete();
+    // An incomplete answer would hide jobs. Postings closing mid-sweep shift
+    // pages a little; far fewer hits than `found` means pages were lost. This
+    // comes before the lookups, which would ask for every missing posting.
+    const { listed, missing } = sweep.absence();
+    if (found - received > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL) || largeShare(rejected, received)
+        || (!acceptDrop && largeShare(missing, listed))) {
+      refused = { stored: listed, received, malformed: rejected, withdrawn: missing };
+      throw new IngestFailure('sweep_incomplete');
+    }
     for (let after = ''; ;) {
       const absent = sweep.absentOpen(after, LOOKUP_BATCH);
       if (!absent.length) break;
@@ -483,7 +486,7 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
     const code = error instanceof IngestFailure || /^[a-z][a-z0-9_]{0,63}$/u.test(error?.code ?? '') ? error.code : 'internal_error';
     const finishedAt = Math.max(now(), startedAt);
     try { store.recordFailedRun({ startedAt, finishedAt, error: code, found }); } catch { /* The log line still reports the failure. */ }
-    log({ event: 'ingest', status: 'failed', error: code, found, durationMs: finishedAt - startedAt, hosts: client.stats() });
+    log({ event: 'ingest', status: 'failed', error: code, found, ...(refused && { refused }), durationMs: finishedAt - startedAt, hosts: client.stats() });
     throw error instanceof IngestFailure ? error : Object.assign(new IngestFailure(code), { cause: error });
   } finally { sweep?.discard(); }
 }
