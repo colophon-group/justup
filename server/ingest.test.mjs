@@ -2,11 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openStore, DAY_MS, MAX_SWEEP_JOBS } from './store.mjs';
+import { openStore, DAY_MS, MAX_SWEEP_JOBS, sweepOk } from './store.mjs';
 import { createFeed } from './feed.mjs';
 import { runIngest, createSourceClient, normalizeDocument, ingestConfigFromEnv, PAGE_SIZE, SLOW_ANSWER_MS, DEFAULT_SOURCE, COMMIT_MARGIN_MS } from './ingest.mjs';
 import { SOURCE_FIELDS } from './source-contract.mjs';
@@ -280,7 +280,7 @@ test('a sweep that loses a large share of the listed postings fails before any l
     const before = lookups(), good = f.store.latestSweep(); f.advance(60_000);
     await assert.rejects(f.run(), { code });
     assert.deepEqual([listed(), lookups(), f.store.latestRun().error], [300, before, code]);
-    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, expected: 300, malformed: 0, redated: 0, ...counts });
+    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, expected: 300, malformed: 0, redated: 0, closedBefore: 0, ...counts });
     // The last good set stays visible, and its age is what health reports.
     assert.equal(f.visible().length, 50); assert.deepEqual(f.store.latestSweep(), good);
     assert.deepEqual([f.feed.ingestStatus().lastRun.error, f.feed.ingestStatus().lastSuccess.finishedAt], [code, iso(good.finished_at)]);
@@ -365,7 +365,7 @@ test('postings that grow too old are no loss, however many arrived on one day', 
 });
 
 // The number that `justup-deploy accept-drop` writes for the last refused run.
-const loss = (f) => { const { expected, distinct, missing, redated } = f.lines.at(-1).refused; return Math.max(missing, expected - distinct) + redated; };
+const loss = (f) => { const { expected, distinct, missing, redated, closedBefore } = f.lines.at(-1).refused; return Math.max(missing, expected - distinct) + redated + closedBefore; };
 
 test('an operator accepts a loss once, and the next runs count from there', async (t) => {
   // A loss of 32%, and one of 22% that only the limit of a single run refuses.
@@ -380,6 +380,16 @@ test('an operator accepts a loss once, and the next runs count from there', asyn
     assert.equal(await f.run(100), 'sweep_incomplete');
     assert.equal(await f.run(100, { acceptedDrop: loss(f) }), 100);
     assert.equal(await f.run(99), 99);
+  }
+});
+
+test('a loss beyond the accepted number is refused by the limit of a run and by that of a day', async (t) => {
+  // 220 of 1,000 are above a fifth of one run; 148 of 820 are not, but 328 of 1,000 are above a quarter of the day.
+  for (const [before, left, tooFew, enough] of [[[1000], 780, 20, 30], [[1000, 820], 672, 90, 110]]) {
+    const f = await hourly(t, before);
+    assert.equal(await f.run(left, { acceptedDrop: tooFew }), 'sweep_incomplete');
+    assert.equal(await f.run(left, { acceptedDrop: enough }), left);
+    assert.equal(f.store.latestSweep().drop_accepted, 1, 'marked, although the rest is within the limits');
   }
 });
 
@@ -438,6 +448,11 @@ test('malformed postings are counted as failed, and a large share of them fails 
   for (const job of f.source.jobs.slice(0, 20)) delete job.company_name;
   const summary = await f.run();
   assert.deepEqual([summary.found, summary.seen, summary.failed], [100, 80, 20]);
+  const recorded = f.feed.ingestStatus().lastSuccess; assert.deepEqual([recorded.failed, sweepOk(recorded)], [20, true], 'fewer than 25');
+  const lossy = setup(t, { count: 300 });
+  for (const job of lossy.source.jobs.slice(0, 30)) job.title = ' ';
+  await lossy.run(); assert.equal(sweepOk(lossy.feed.ingestStatus().lastSuccess), false, 'accepted, but a tenth is unusable');
+  assert.deepEqual([sweepOk(null), sweepOk({ found: 1000, failed: 25 }), sweepOk({ found: 1000, failed: 26 })], [true, true, false]);
   const g = setup(t, { count: 100 });
   for (const job of g.source.jobs.slice(0, 25)) delete job.company_name;
   await assert.rejects(g.run({ acceptedDrop: 100 }), { code: 'source_field_missing' });
@@ -552,7 +567,7 @@ test('posting-language tags pass to the store as strings, and the description ke
   const job = normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['de', '', ' ', 'a\u0001b'] }), iso(AT), ...window);
   assert.deepEqual(job.locales, ['de']);
   const store = openStore(); t.after(() => store.close());
-  assert.deepEqual(store.beginSweep(AT).stage([job]), { added: 1, rejected: 0 });
+  assert.deepEqual(store.beginSweep(AT).stage([job]), { added: 1, rejected: [] });
   // The description is still addressed with the source's own locale string.
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none', 'de_CH', 'en'] }), iso(AT), ...window).descriptionLocale, 'de_CH');
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none'] }), iso(AT), ...window).descriptionLocale, 'en');
@@ -603,7 +618,7 @@ test('an empty lookup closes nothing, and one with only its control postings clo
   await assert.rejects(f.run(), { code: 'lookup_incomplete' });
   assert.deepEqual([f.openCount(), f.store.latestRun().error], [100, 'lookup_incomplete']);
   // Accepting a drop does not lift the check of a lookup.
-  await assert.rejects(f.run({ acceptedDrop: 1e6 }), { code: 'lookup_incomplete' });
+  await assert.rejects(f.run({ acceptedDrop: 100 }), { code: 'lookup_incomplete' });
   assert.equal(f.openCount(), 100);
   f.answer((result) => result); f.advance(60_000);
   assert.equal((await f.run()).closed, 1);
@@ -671,6 +686,14 @@ test('ordinary closures all commit; a large drop is refused before any lookup un
   assert.deepEqual([over.lookups().length, over.openCount(), over.lines.at(-1).status], [0, 100, 'failed']);
   over.advance(60_000);
   assert.equal((await over.run({ acceptedDrop: 25 })).closed, 25);
+});
+
+test('a stored posting that comes back malformed counts once, in the sweep and in its lookup', async (t) => {
+  const f = await afterClosing(t, 2000, 0);
+  for (const job of f.source.jobs.slice(0, 30)) job.locales = 'en';
+  const summary = await f.run();
+  assert.equal(f.lookups().length, 1, 'they were asked for again');
+  assert.deepEqual([summary.withdrawn, summary.failed, summary.fields, sweepOk(f.store.latestSweep())], [30, 30, { locales: { type: 30 } }, true]);
 });
 
 test('a lookup keeps open what came back without content or against the contract', async (t) => {
@@ -776,11 +799,13 @@ test('the command exits non-zero and records the failure when the source cannot 
   // A closed loopback port: the connection is refused locally, nothing leaves the machine.
   const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: dbPath, JUSTUP_INGEST_KEY_URL: 'https://127.0.0.1:9/key',
     JUSTUP_INGEST_SEARCH_ORIGIN: 'https://127.0.0.1:9' };
-  const command = fileURLToPath(new URL('./ingest.mjs', import.meta.url));
-  for (const args of [['--accept'], ['--accept-drop'], ['--accept-drop', ''], ['--accept-drop', '-1'], ['--accept-drop', '5', '6']]) {
-    assert.match(spawnSync(process.execPath, [command, ...args], { env, encoding: 'utf8' }).stderr, /Usage: node server\/ingest\.mjs \[--accept-drop <postings>\]/);
+  // The command of the unit that `justup-deploy accept-drop` starts, with its instance as the number.
+  const [, unit] = /^ExecStart=.* \/srv\/justup_preview\/current\/runtime\/bin\/node (.+) --accept-drop %i$/mu.exec(readFileSync(new URL('../deploy/ingest/justup-ingest-accept-drop@.service', import.meta.url), 'utf8'));
+  const start = (...args) => spawnSync(process.execPath, [...unit.split(' '), ...args], { env, cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', timeout: 30_000 });
+  for (const args of [['--accept'], ['--accept-drop'], ['--accept-drop', ''], ['--accept-drop', '0'], ['--accept-drop', '-1'], ['--accept-drop', '1e3'], ['--accept-drop', '1234567890'], ['--accept-drop', '5', '6']]) {
+    assert.match(start(...args).stderr, /Usage: node server\/ingest\.mjs \[--accept-drop <postings>\]/, args.join(' '));
   }
-  const result = spawnSync(process.execPath, [command, '--accept-drop', '100'], { env, encoding: 'utf8', timeout: 30_000 });
+  const result = start('--accept-drop', '425');
   assert.equal(result.status, 1);
   const line = JSON.parse(result.stdout.trim().split('\n').at(-1));
   assert.equal(line.status, 'failed'); assert.equal(line.error, 'source_unreachable');

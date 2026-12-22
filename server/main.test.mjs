@@ -54,7 +54,7 @@ test('health/version expose fixed identity and explicitly unavailable runner', a
   await new Promise((r) => application.server.listen(0, '127.0.0.1', r));
   t.after(async () => { application.server.closeAllConnections(); await application.close(); });
   const base = `http://127.0.0.1:${application.server.address().port}/api/v1`;
-  const health = await (await fetch(base + '/health')).json(); assert.equal(health.ready, true); assert.deepEqual([health.deletionJournal, health.storage], [{ ok: true }, { ok: true }]); assert.equal(health.runner.ready, false);
+  const health = await (await fetch(base + '/health')).json(); assert.equal(health.ready, true); assert.deepEqual([health.deletionJournal, health.storage, health.sweep], [{ ok: true }, { ok: true }, { ok: true }]); assert.equal(health.runner.ready, false);
   for (const path of ['/health', '/session', '/unknown']) assert.equal((await fetch(base + path)).headers.get('X-Justup-Release'), 'a'.repeat(40), path);
   const version = await (await fetch(base + '/version')).json(); assert.equal(version.sourceCommit, 'a'.repeat(40));
   assert.equal(version.buildIdentity, 'build-a'); assert.equal(version.schemaVersion,SCHEMA_VERSION); assert.equal(version.importGeneration, null);

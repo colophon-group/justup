@@ -170,6 +170,52 @@ test('an accepted loss whose run ends early is recorded by the repeat with the f
   }
 });
 
+test('an accepted number lets the same postings go after a run that ended early, however far the source falls meanwhile', async (t) => {
+  const start = Date.parse('2026-11-01T12:00:00Z');
+  // 1,000 postings, 600 left, 400 accepted. The rule holds for the other 600: 480 of them have to stay, and not 280 or 160 after a cut.
+  for (const ends of [0, 1, 2]) {
+    const f = importer(t, Array.from({ length: 1000 }, (_, index) => sourceDocument(`job-${index}`, start - DAY_MS - index * 1000)), start);
+    let hour = 0; const all = [...f.source.jobs], next = (count, options) => { f.set(start + ++hour * HOUR); f.source.jobs.splice(0, Infinity, ...all.slice(0, count)); return f.run(options); };
+    assert.equal((await f.run()).result, 1000);
+    if (ends) assert.equal((await next(600, { acceptedDrop: 400, ends })).result, 'ended_early');
+    const closed = f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE active=0').get().n;
+    assert.ok([closed === 0, closed > 0 && closed < 400, closed === 400][ends], `${closed} closed`);
+    for (const left of [160, 280, 479]) assert.equal((await next(left, { acceptedDrop: 400 })).result, 'sweep_incomplete', `${left} left, ended after step ${ends}`);
+    // The line of a refusal without a number has what a number needs to cover, with what is already closed.
+    assert.equal((await next(400)).result, 'sweep_incomplete');
+    const { expected, distinct, missing, redated, closedBefore } = f.lines.at(-1).refused, needed = Math.max(missing + redated, expected - distinct + redated) + closedBefore;
+    assert.deepEqual([closedBefore, needed], [closed, 600]);
+    if (ends === 1) { assert.equal((await next(400, { acceptedDrop: needed })).result, 400); continue; }
+    assert.equal((await next(480, { acceptedDrop: 400 })).result, 480);
+  }
+});
+
+test('small losses add up over a day and over a longer gap, whatever part of them a run that ended early closed', async (t) => {
+  const start = Date.parse('2026-11-01T12:00:00Z'), REFUSED = 'sweep_incomplete', CUT = { ends: 2 };
+  // Each run: the hours since the one before, the postings left, and the result or the options of a run that ends early.
+  for (const [size, ...runs] of [
+    [2000, [1, 1800, { ends: 1 }], [1, 1620, 1620], [1, 1480, REFUSED]],
+    [2000, [1, 1620, CUT], [1, 1313, REFUSED], [1, 1064, REFUSED], [1, 1064, 1064, { acceptedDrop: 936 }], [1, 1050, 1050]],
+    // A cut run and a complete one in turn.
+    [2000, [1, 1620, CUT], [1, 1620, 1620], [1, 1313, REFUSED], [1, 1064, REFUSED]],
+    // The run before the last one counts, however long ago it was.
+    [2000, [26, 1620, 1620], [1, 1313, REFUSED]],
+    [1900, [26, 1620, CUT], [1, 1313, REFUSED], [1, 1064, REFUSED]],
+    // An accepted run ended early. The hourly run does not complete it when the loss is large: the operator repeats the flag.
+    [1000, [1, 600, { ends: 2, acceptedDrop: 400 }], [1, 600, REFUSED], [1, 600, 600, { acceptedDrop: 400 }], [1, 590, 590]],
+    // It does when the loss is within the limit of a day.
+    [1000, [1, 780, { ends: 1, acceptedDrop: 220 }], [1, 780, 780], [1, 770, 770]],
+  ]) {
+    const f = importer(t, Array.from({ length: size }, (_, index) => sourceDocument(`job-${index}`, start - DAY_MS - index * 1000)), start);
+    assert.equal((await f.run()).result, size);
+    let hours = 0;
+    for (const [index, [gap, left, result, options = result]] of runs.entries()) {
+      f.set(start + (hours += gap) * HOUR); f.source.jobs.splice(left);
+      assert.equal((await f.run(typeof options === 'object' ? options : {})).result, typeof result === 'object' ? 'ended_early' : result, `run ${index + 2} of ${JSON.stringify([size, ...runs])}`);
+    }
+  }
+});
+
 test('the number a guard expects counts every posting once, whatever unfinished sweeps did to it', (t) => {
   const store = openStore(); t.after(() => store.close());
   const at = WINDOW_AT, job = (id, age) => ({ ...generatedJobs(1, 1, seededRandom(1))[0], id, firstObserved: iso(at - age) });
@@ -179,6 +225,9 @@ test('the number a guard expects counts every posting once, whatever unfinished 
   const expected = (now, returned) => { const sweep = store.beginSweep(now); sweep.stage(returned.map((one) => ({ ...one, evidence: { ...one.evidence, metadataFetchedAt: iso(now) } }))); const { expected } = sweep.absence(); sweep.discard(); return expected; };
   const end = (now, returned) => { const steps = sweepOf(store, returned, now); let last = steps.next(); for (;;) { const kinds = store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n; last = steps.next(); if (last.done) throw new Error('completed'); if (store.db.prepare("SELECT count(*) AS n FROM justup_jobs WHERE id LIKE 'extra%'").get().n && kinds) break; } };
   assert.equal(expected(at + DAY_MS, young), 300, 'aged');
+  // Ten of the old ones close while they are in the window, in a sweep that ends; a day later they have left it like the others.
+  end(at + HOUR / 2, [...old.slice(10), ...young, job('extra-0', 0)]);
+  assert.equal(expected(at + DAY_MS, young), 300, 'closed first and aged later counts once');
   // Closes 20, adds one, and ends. Another ends three days later, after it deleted the old ones.
   end(at + DAY_MS, [...young.slice(20), job('extra-1', 0)]);
   assert.equal(expected(at + DAY_MS + HOUR, young.slice(20)), 280, 'closed by an unfinished sweep');

@@ -56,12 +56,16 @@ ssh justup-deploy@<host> accept-drop <stored> <received>
 ```
 
 It starts `justup-ingest-accept-drop@<postings>.service`, which equals the ingest unit except for `--accept-drop`, waits for
-a run in progress, and has no timer. The run may lose as many postings as the refused one, by the larger of the two
-counts, which `justup-deploy` takes from its log line and puts into the name of the unit; a larger loss is refused by
-either rule. The number holds for this run only, however it ends. When the source answers with much less by then, the run is
-refused again. `logs ingest` shows how it ended.
-If a run that accepts a drop ends early and the next hourly run completes it, later runs can fail with `sweep_incomplete`
-again: then send the request once more, with the new numbers.
+a run in progress, and has no timer. `<postings>` is the number that may go, which `justup-deploy` takes from the `refused` part
+of that log line: the larger of `missing + redated` and `expected - distinct + redated`, plus `closedBefore`, which runs that ended early have
+already closed. It does not count as lost; a larger loss is refused by the same two rules, so the run does not accept a source that answers
+with much less by then. The number holds for this run only, however it ends. `logs ingest` shows how it ended.
+
+If it ends early, wait for the next hourly run. That run completes it when the whole loss is within the two limits. Otherwise it is
+refused: then send the request again with the numbers of that refusal.
+
+No number helps when `refused` shows many `malformed` postings, or `distinct` far below the `found` of the line: then the answer itself was unusable or
+cut short. Wait for the next run, or see [when the source changes a field](#when-the-source-changes-a-field).
 
 ## When the database is nearly full
 

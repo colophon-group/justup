@@ -149,7 +149,8 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   const checks = { 'deletion journal': ['journalOk', 'cannot be written, so nobody can delete an account or a search'],
     maintenance: ['maintenanceOk', 'fails, so expired data or deleted accounts can stay stored; the lines maintenance_failed in the log of the API name the part'],
     'model providers': ['spendOk', 'are not all in use: one is off until an operator clears it, and the log of the runner or the API names it with the reason'],
-    database: ['storageOk', 'has used three quarters of its allowed size; when it is nearly full, the ingest adds no more postings and fails with storage_reserved'] };
+    database: ['storageOk', 'has used three quarters of its allowed size; when it is nearly full, the ingest adds no more postings and fails with storage_reserved'],
+    'last accepted ingest': ['sweepOk', 'left out many postings of the source as unusable, and they are missing from the listings; its log line counts them as failed'] };
   if (!health) found.site = 'does not answer';
   else if (!health.ready) found.site = 'is not ready';
   for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
@@ -264,7 +265,7 @@ export function safeLogLine(output) {
     if (value === null || typeof value !== 'object' || value.event === 'ingest' && !['succeeded', 'failed'].includes(value.status)) continue;
     const safe = {};
     for (const key of ['event', 'status', 'error', 'code']) if (code(value[key])) safe[key] = value[key];
-    if (value.refused && typeof value.refused === 'object') safe.refused = counts(value.refused, ['stored', 'expected', 'received', 'distinct', 'malformed', 'missing', 'redated']);
+    if (value.refused && typeof value.refused === 'object') safe.refused = counts(value.refused, ['stored', 'expected', 'received', 'distinct', 'malformed', 'missing', 'redated', 'closedBefore']);
     // The source fields that broke the contract, by the names the ingest asks for.
     const fields = SOURCE_FIELDS.map(field => [field, counts(value.fields?.[field], ['missing', 'type', 'length'])]).filter(([, found]) => Object.keys(found).length);
     if (fields.length) safe.fields = Object.fromEntries(fields);
