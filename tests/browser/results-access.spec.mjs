@@ -100,7 +100,7 @@ test('while sign-in and search are closed and Plus is not on sale, no page offer
   let locale = 'en';
   const closed = () => session({ user: null, plusOnSale: false,
     capabilities: { search: false, visitorSearch: false, companyRequests: false, follows: false, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false, billing: false },
-    authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', pendingCode: null, codesResumeAt: null },
+    authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', personCheck: null, pendingCode: null, codesResumeAt: null },
     policies: { locale, reviewedLocale: null, fallback: false, reviewed: false, version: null, privacyUrl: null, usageUrl: null } });
   await mockApi(page, { 'GET /session': closed });
   for (locale of LOCALES) {

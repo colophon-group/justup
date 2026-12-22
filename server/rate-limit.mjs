@@ -9,6 +9,8 @@ const CATEGORIES = Object.freeze({
   auth: { ceiling: 6, windowMs: MINUTE },
   // Requests to the Stripe webhook without a well-formed signature header, per site.
   webhook: { ceiling: 30, windowMs: MINUTE },
+  // Requests for a code that only lacked the person check. They do not count as `auth`: the page repeats them with it.
+  unchecked: { ceiling: 12, windowMs: MINUTE },
   // Sign-in codes: requests per network, per address and network, networks with
   // the full allowance per address, and codes entered per address and network.
   // The daily limit per network is durable (sign-in-codes.mjs).
@@ -53,5 +55,10 @@ export function createRateLimiter({ ceilings = {}, maxNetworks = 10_000, keyOf =
     const bucket = check(network, category);
     return bucket.count += all ? Infinity : 1;
   }
-  return Object.assign(limit, { check });
+  // Takes back one use of a request that turned out to belong to another category.
+  function release(network, category) {
+    const bucket = bucketFor(network, category);
+    if (bucket.count > 0) bucket.count--;
+  }
+  return Object.assign(limit, { check, release });
 }

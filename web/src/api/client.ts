@@ -22,7 +22,7 @@ import {
   decodeWorkspace,
   record,
 } from "./decode.ts";
-import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
+import type { AccountCatalogueView, BillingPlan, TermsAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sameReader } from './sessionOwner.ts';
 import { release, type ReleaseWatch } from '../shared/release.ts';
@@ -556,8 +556,11 @@ export class ApiClient {
       method: "POST", body: { jobId }, signal,
     });
   }
-  /** Asks for a sign-in code by mail. The reply never says whether the address has an account. */
-  requestSignInCode(body: { email: string; acceptance: RegistrationAcceptance }, signal?: AbortSignal) {
+  /**
+   * Asks for a sign-in code by mail. The reply never says whether the address has an account. Without `personCheck`, the
+   * token of a finished check, the server refuses with `person_check_required` where nobody has signed in with this address.
+   */
+  requestSignInCode(body: { email: string; acceptance: TermsAcceptance; personCheck?: string }, signal?: AbortSignal) {
     return this.request("/auth/code", ignored, { method: "POST", body, signal });
   }
   /** Signs in with the code last requested by this browser, creating the account on first use. Resolves with whether it was created now. */
@@ -566,9 +569,12 @@ export class ApiClient {
     this.onAuthenticationChanged?.();
     return created;
   }
-  /** Asks for a hosted Stripe Checkout for one plan; the operation becomes ready with its URL. */
-  startCheckout(plan: BillingPlan, requestKey: string, signal?: AbortSignal) {
-    return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey }, signal });
+  /**
+   * Asks for a hosted Stripe Checkout for one plan; the operation becomes ready with its URL. Without `acceptance`
+   * the server refuses with `terms_acceptance_required` when the account has not accepted the current Terms.
+   */
+  startCheckout(plan: BillingPlan, requestKey: string, acceptance: TermsAcceptance | null, signal?: AbortSignal) {
+    return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey, ...(acceptance ? { acceptance } : {}) }, signal });
   }
   /** Asks for the hosted Stripe billing portal, where a subscriber cancels renewal at the end of the period. */
   openBillingPortal(requestKey: string, signal?: AbortSignal) {

@@ -16,11 +16,13 @@ import {createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
 import {connect} from 'node:net';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
+import {policyScopes} from './policies.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
-import { FREE_WEEK_CONFIG, endFreeWeek } from './sign-in-test-helper.mjs';
+import {createCodeMailbox,deleteAccountWithCode,endFreeWeek,FREE_WEEK_CONFIG,SIGN_IN_CONFIG,signInWithCode} from './sign-in-test-helper.mjs';
 
 const ORIGIN='https://preview.justup.work';
 const offers={weekly:{priceId:'price_Weekly',currency:'usd',amount:100},monthly:{priceId:'price_Monthly',currency:'usd',amount:400}};
+const SIGN_IN_CONFIG_WITH_BILLING={...SIGN_IN_CONFIG,readiness:()=>({...SIGN_IN_CONFIG.readiness(),capabilities:{signInCodes:true,stripeBilling:true}})};
 const list=data=>({object:'list',has_more:false,data});
 const hash=value=>createHash('sha256').update(value).digest('hex');
 async function fixture(t,{storage={},hooks={}}={}) {
@@ -28,7 +30,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   const base={enabled:true,accountId:'acct_Sandbox',offers,portalConfigurationId:'bpc_Justup',origin:ORIGIN};
   const config={...FREE_WEEK_CONFIG,plusOnSale:true,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
     allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),
-    stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
+    stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},personCheck:SIGN_IN_CONFIG.personCheck,readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
   const events=[],report=event=>events.push(event);let app=await createApplication({config,now,report});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
   const state={customer:null,checkouts:[],subscription:null,invoice:null,intent:null,charge:null,calls:[],customerKeys:[],terminationKeys:[],unavailable:false};
   function called(name){state.calls.push(name);if(state.unavailable)throw Object.assign(new Error('synthetic private failure'),{code:'provider_unavailable'});}
@@ -59,7 +61,8 @@ async function fixture(t,{storage={},hooks={}}={}) {
   };
   const queueConfig={...config,stripeBilling:{...base,apiKey:'rk_test_Synthetic'}};
   let queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report});
-  const owner=app.auth.signIn({email:'person@example.test'});endFreeWeek(app.store.db,owner.account.id);
+  // The account has accepted the current Terms, as every account made in the browser has.
+  const signIn=email=>app.auth.signIn({email,acceptance:JSON.stringify(policyScopes(config).en)}),owner=signIn('person@example.test');endFreeWeek(app.store.db,owner.account.id);
   const ctx=(body,path='/account/billing/checkout',method='POST',person=owner)=>({method,path,url:new URL(`${ORIGIN}/api/v1${path}`),body,accountId:person.account.id,sessionHash:hash(person.token),interfaceLocale:'en'});
   const start=(requestKey='first',plan='weekly')=>api.handleBilling(ctx({plan,requestKey}));
   async function work({observe=true,...options}={}){queue.scheduleChecks();const task=app.tasks.claim({workerId:'test-worker',kinds:queue.kinds,leaseMs:90_000});assert.ok(task);const result=await queue.runTask(task,options);const completed=app.tasks.complete(task.id,task.leaseToken,{status:result.status,errorCode:result.errorCode??null,output:result.output??null});if(completed&&observe)queue.taskFinished?.(task);return {task,result};}
@@ -97,7 +100,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   function realRunner({observe=true,maintenance=true,onFinished=()=>{},handler}={}){return createRunner({tasks:app.tasks,handlers:{billing_terminate:handler??queue.runTask},
     ...createBillingRunnerHooks({billing:{taskFinished:task=>observe&&queue.taskFinished?.(task),reconcileCompletedTasks:()=>maintenance&&queue.reconcileCompletedTasks?.(),scheduleChecks:()=>maintenance&&queue.scheduleChecks()},onTaskFinished:onFinished,beforeClaim:()=>{}})}); }
   async function reopen(){await app.close();app=await createApplication({config,now,report});api=app.services.find(service=>service.stripeBilling);queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report});}
-  return {events,client,get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,ctx,start,work,settle,paid,renew,access,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
+  return {events,client,get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,signIn,ctx,start,work,settle,paid,renew,access,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
 }
 
 function retainSyntheticHistory(f,count){
@@ -384,6 +387,21 @@ test('HTTP webhook exception is exact and signed, ordinary billing still require
   assert.equal((await fetch(`${base}/account/billing/manage`,{method:'POST',headers,body:'{"requestKey":"proper"}'})).status,202);
 });
 
+test('a deletion that waits for Stripe takes the known-browser cookie at once, and a sign-in meanwhile sets none',async t=>{
+  const f=await fixture(t,{storage:SIGN_IN_CONFIG_WITH_BILLING});f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();
+  await new Promise(resolve=>f.app.server.listen(0,'127.0.0.1',resolve));
+  const base=`http://127.0.0.1:${f.app.server.address().port}/api/v1`,mailbox=createCodeMailbox({db:f.app.store.db,now:f.now}),email=f.owner.account.email;
+  const browser=(...start)=>{const jar=new Map(start);let csrf;return {jar,async call(method,path,body){
+    const response=await fetch(base+path,{method,headers:{Cookie:[...jar].map(pair=>pair.join('=')).join('; '),...(method==='GET'?{}:{Origin:ORIGIN,'X-CSRF-Token':csrf,'Content-Type':'application/json'})},...(body?{body:JSON.stringify(body)}:{})});
+    for(const value of response.headers.getSetCookie()){const [pair]=value.split(';'),at=pair.indexOf('=');if(/Max-Age=0$/.test(value))jar.delete(pair.slice(0,at));else jar.set(pair.slice(0,at),pair.slice(at+1));}
+    const json=await response.json();csrf=json.csrfToken??csrf;return {status:response.status,code:json.error?.code,body:json};}};};
+  const signIn=async({call})=>{await call('GET','/session');return signInWithCode({post:(path,body)=>call('POST',path,body),mailbox,email,usageVersion:'test-v1'});};
+  const first=browser();assert.equal((await signIn(first)).status,200);assert.ok(first.jar.has('__Host-justup_known'));await first.call('GET','/session');
+  const waiting=await deleteAccountWithCode({call:first.call,mailbox});assert.equal(waiting.status,409);assert.equal(waiting.code,'billing_termination_pending');
+  assert.equal(first.jar.has('__Host-justup_known'),false);assert.ok(first.jar.has('__Host-justup_session'));
+  const second=browser(),again=await signIn(second);assert.equal(again.status,200);assert.equal(second.jar.has('__Host-justup_known'),false);assert.equal(again.body.authentication.personCheck.required,true);
+});
+
 // Opens the webhook route by hand, so that a test decides how much of the body is sent. `answer` resolves with the
 // status, or with null when the server ends the connection without one; `closed` when the connection is gone.
 async function webhookRoute(f){
@@ -541,7 +559,7 @@ test('account deletion retries the same termination record after three crashed t
 
 test('accounts that use up their own limits block neither other buyers nor webhooks nor their own deletion',async t=>{
   const f=await fixture(t),db=f.app.store.db,people=[f.owner];
-  for(let index=0;index<3;index++){const person=f.app.auth.signIn({email:`busy-${index}@example.test`});people.push(person);}
+  for(let index=0;index<3;index++){const person=f.signIn(`busy-${index}@example.test`);people.push(person);}
   const ask=(person,path,body)=>f.api.handleBilling(f.ctx(body,path,'POST',person));
   // Four accounts fill the store with everything a reader can start. None of them has paid.
   const fill=db.prepare(`INSERT INTO justup_billing_operations(id,account_id,kind,request_key,input_hash,locale,policy_key,configuration_hash,created_at,updated_at,status) VALUES(?,?,?,?,'x','en','x','x',?,?,'ready')`);
@@ -555,7 +573,7 @@ test('accounts that use up their own limits block neither other buyers nor webho
   }
   assert.ok(db.prepare('SELECT count(*) n FROM justup_billing_operations').get().n>128);
   // Someone else buys; the first of the four pays and its webhook grants access.
-  const buyer=f.app.auth.signIn({email:'buyer@example.test'});
+  const buyer=f.signIn('buyer@example.test');
   assert.equal(ask(buyer,'/account/billing/checkout',{plan:'weekly',requestKey:'buy'}).status,202);db.prepare("UPDATE justup_tasks SET status='cancelled' WHERE owner_id=?").run(buyer.account.id);
   f.paid();assert.equal(f.api.handleWebhook(f.notification()).status,200);await f.settle();assert.equal(f.access().kind,'paid');
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});
@@ -998,7 +1016,7 @@ test('restored subscriptions are checked again once wrong Stripe offers are corr
 test('an account with a full queue of its own is checked, and one that cannot be queued does not hold up the others',async t=>{
   const f=await subscriber(t),{db}=f.app.store;
   for(let index=0;index<4;index++)f.app.tasks.enqueue({ownerId:f.owner.account.id,kind:'synthetic_work',requestKey:`own-${index}`,payload:{}});
-  const other=f.app.auth.signIn({email:'other@example.test'});
+  const other=f.signIn('other@example.test');
   db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,customer_id,locale,policy_key,next_check_at) VALUES(?,'reference','cus_Other','en','x',1)").run(other.account.id);
   const due=owner=>db.prepare('SELECT next_check_at FROM justup_billing_accounts WHERE account_id=?').get(owner).next_check_at;
   db.prepare('UPDATE justup_billing_accounts SET next_check_at=2 WHERE account_id=?').run(f.owner.account.id);
@@ -1097,7 +1115,7 @@ test('a refund owed after a deletion is reported although the answer to the canc
 
 test('while Stripe is unreachable one account is named each hour, not all of them',async t=>{
   const f=await subscriber(t),{db}=f.app.store,policy=db.prepare('SELECT policy_key FROM justup_billing_accounts').get().policy_key;f.state.unavailable=true;
-  for(const name of ['second','third']){const person=f.app.auth.signIn({email:`${name}@example.test`});
+  for(const name of ['second','third']){const person=f.signIn(`${name}@example.test`);
     db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,customer_id,locale,policy_key,next_check_at) VALUES(?,?,?,'en',?,0)").run(person.account.id,name,`cus_${name}`,policy);}
   f.api.handleWebhook(f.notification('evt_Outage'));for(let minute=0;minute<10;minute++){await f.settle();f.advance(60_000);}
   assert.equal(f.events.length,1);for(let hour=0;hour<4;hour++){f.advance(3_600_000);await f.settle();}
@@ -1207,4 +1225,24 @@ test('while Plus is not on sale no purchase starts, and everything else about a 
   assert.equal(f.api.handleBilling(f.ctx({requestKey:'check'},'/account/billing/reconcile')).status,202);assert.equal((await f.work()).result.status,'succeeded');
   assert.equal(f.app.auth.accessForAccount(f.owner.account.id).kind,'paid');assert.equal(view().canManage,true);
   assert.equal(f.api.handleBilling(f.ctx({requestKey:'manage'},'/account/billing/manage')).status,202);
+});
+
+test('a checkout needs the current Terms, accepted before or with the request',async t=>{
+  const f=await fixture(t),{db}=f.app.store,owner=f.owner.account.id;
+  const versions=()=>db.prepare('SELECT usage_version FROM auth_terms_acceptances WHERE account_id=? ORDER BY accepted_at,rowid').all(owner).map(row=>row.usage_version);
+  const count=name=>db.prepare(`SELECT count(*) n FROM ${name}`).get().n;
+  const buy=(requestKey,acceptance)=>f.api.handleBilling(f.ctx({plan:'weekly',requestKey,...(acceptance===undefined?{}:{acceptance})}));
+  // The notices change after the account was made.
+  f.config.policyVersion='test-v2';f.config.policyAssetProof.locales.en.version='test-v2';
+  const refused=acceptance=>assert.rejects(async()=>buy('first',acceptance),{code:'terms_acceptance_required',status:409});
+  await refused();
+  await refused({usageVersion:'test-v1',locale:'en',adultAndCapable:true});
+  for(const wrong of [null,{},{usageVersion:'test-v2',locale:'de',adultAndCapable:true},{usageVersion:'test-v2',locale:'en',adultAndCapable:false},{usageVersion:'test-v2',locale:'en',adultAndCapable:true,extra:1}])
+    await assert.rejects(async()=>buy('first',wrong),{code:'invalid_input',status:400});
+  await assert.rejects(async()=>f.api.handleBilling(f.ctx({requestKey:'check',acceptance:{usageVersion:'test-v2',locale:'en',adultAndCapable:true}},'/account/billing/reconcile')),{code:'invalid_input'});
+  assert.deepEqual([versions(),count('justup_billing_operations'),count('justup_billing_accounts')],[['test-v1'],0,0]);
+  const started=await buy('first',{usageVersion:'test-v2',locale:'en',adultAndCapable:true});
+  assert.equal(started.status,202);assert.deepEqual(versions(),['test-v1','test-v2']);
+  // The answer was lost: the same key finds the same operation, with or without the declaration.
+  assert.equal((await buy('first')).body.operation.id,started.body.operation.id);
 });

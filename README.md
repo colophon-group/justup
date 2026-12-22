@@ -68,6 +68,8 @@ What is fake in a local run:
   fake JEV client accepts when a description contains its words. A requested company resolves to the typed
   name.
 - **Email.** Sign-in and deletion codes are printed in the `npm run local` output instead of being sent.
+- **Person check.** Signing in runs Cloudflare Turnstile with its public test key, which lets everyone through. The
+  browser loads its script from Cloudflare, so signing in needs a network connection.
 - **Payments.** Billing is off; the `plus` account's paid month is recorded directly in the access ledger.
 - **Notices.** The Privacy and Usage notices are treated as reviewed so that sign-in works.
 

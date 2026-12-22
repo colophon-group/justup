@@ -128,6 +128,17 @@ test('a service that crashes again and again gives one mail, and one when it sta
   assert.deepEqual(await site.look(), [], 'It changed back to what was told');
 });
 
+test('a person check that does not work is mailed once, whatever the reason, and stays open while the site is silent', async t => {
+  const site = await host(t), { health } = site;
+  health.personCheckFault = 'invalid-input-secret';
+  const [mail] = await site.look();
+  assert.match(mail.text, /^person check does not work, so nobody gets a sign-in code in a new browser;/u);
+  health.personCheckFault = 'no_answer'; assert.deepEqual(await site.look(), []);
+  site.health = null; assert.doesNotMatch((await site.look())[0].text, /person check/u);
+  site.health = health; health.personCheckFault = null;
+  assert.match((await site.ends())[0].text, /person check is well again/u);
+});
+
 test('a site without an answer is a problem, and leaves the ingest as it was', async t => {
   const site = await host(t), { health } = site;
   site.sweep(false); await site.look();

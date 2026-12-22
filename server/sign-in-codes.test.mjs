@@ -1,6 +1,7 @@
 // The security properties of email-code sign-in and account deletion, over the
 // real HTTP boundary, SQLite and mail loop. No message leaves the process.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { CODE_TTL_MS, createSignInCodes, createSignInMailer, prepareRestoredSignIn, validateSignInMailConfig } from './sign-in-codes.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
-import { createCodeMailbox, FREE_WEEK_CONFIG, instantClock, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
+import { createCodeMailbox, FREE_WEEK_CONFIG, instantClock, personCheckHeader, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
 
 const ORIGIN = 'https://justup.example', EMAIL = 'reader@example.test', START = Date.parse('2026-12-22T09:00:00Z'), HOUR = 3_600_000;
 const INGRESS = Buffer.alloc(32, 7).toString('base64url');
@@ -28,16 +29,16 @@ async function setup(t, { config = {}, mailbox: mailboxOptions = {} } = {}) {
   const { db } = app.store, mailbox = createCodeMailbox({ db, now, ...mailboxOptions }), base = `http://127.0.0.1:${app.server.address().port}/api/v1`;
   function browser(ip = '192.0.2.1') {
     const jar = new Map(); let csrf = '';
-    async function call(method, path, body) {
+    async function call(method, path, body, token) {
       const response = await fetch(base + path, { method, headers: { Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '), 'X-Justup-Ingress': INGRESS, 'X-Justup-Client-IP': ip,
-        ...(method === 'GET' ? {} : { Origin: ORIGIN, 'X-CSRF-Token': csrf, 'Content-Type': 'application/json' }) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+        ...(method === 'GET' ? {} : { Origin: ORIGIN, 'X-CSRF-Token': csrf, 'Content-Type': 'application/json' }), ...personCheckHeader(ORIGIN, token) }, ...(body ? { body: JSON.stringify(body) } : {}) });
       const cookies = response.headers.getSetCookie();
       for (const value of cookies) { const [pair] = value.split(';'), at = pair.indexOf('='); if (/Max-Age=0$/.test(value)) jar.delete(pair.slice(0, at)); else jar.set(pair.slice(0, at), pair.slice(at + 1)); }
       const json = await response.json(); if (json.csrfToken) csrf = json.csrfToken;
       return { status: response.status, body: json, cookies, code: json.error?.code, retryAfter: Number(response.headers.get('Retry-After')) };
     }
     const self = { jar, call, session: () => call('GET', '/session'),
-      request: (email = EMAIL, acceptance = { usageVersion: 'v1', locale: 'en', adultAndCapable: true }) => call('POST', '/auth/code', { email, acceptance }),
+      request: (email = EMAIL, acceptance = { usageVersion: 'v1', locale: 'en', adultAndCapable: true }) => { const token = randomUUID(); return call('POST', '/auth/code', { email, acceptance, personCheck: token }, token); },
       confirm: code => call('POST', '/auth/session', { code }),
       async signIn(email = EMAIL) { await self.session(); assert.equal((await self.request(email)).status, 202); return self.confirm(await mailbox.codeFor(email)); } };
     return self;

@@ -18,11 +18,13 @@ import { JEV_PROVIDER } from './jev.mjs';
 import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
 import { assertRestoredBillingSettled } from './restored-billing.mjs';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
+import { createPersonCheck } from './person-check.mjs';
 import { createSignInCodes } from './sign-in-codes.mjs';
 import { createFreeWeekRecords, validateFreeWeekConfig } from './free-week.mjs';
 import { settlePlusSale, statePlusOpening, validatePlusConfig } from './plus-sales.mjs';
 import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
+import { createTermsAcceptance } from './terms-acceptance.mjs';
 
 // Providers billed per call, whose spend the shared ledger limits.
 const PAID_PROVIDERS = [JEV_PROVIDER, ANTHROPIC_PROVIDER];
@@ -38,7 +40,9 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
   const freeWeeks=createFreeWeekRecords({db:store.db,config,now,report});services.push(freeWeeks);
-  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,
+  services.push(createPersonCheck({config,now,report,browserSecret:email=>auth.browserSecret(email)}));
+  const terms=createTermsAcceptance({db:store.db,config,now});
+  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,terms,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
   if (services.some((s) => !s || typeof s.then === 'function')) throw new TypeError('Service factories must synchronously return services.');
@@ -51,7 +55,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
     tasks.deleteOwner(ownerId);
   };
   const createAuth = authFactory ?? (await import('./auth.mjs')).createAuth;
-  auth = createAuth({ db: store.db, config, now, freeWeeks, deleteAccountData,recordDeletion,
+  auth = createAuth({ db: store.db, config, now, terms, freeWeeks, deleteAccountData,recordDeletion,
     beforeAccountDelete:billing.prepareDeletion,
     onAccessTransition:data=>{try{services.find(s=>typeof s.observe==='function'&&typeof s.onModelMetric==='function')?.observe(data);}catch{}} });
   return { feed, tasks, services, auth };

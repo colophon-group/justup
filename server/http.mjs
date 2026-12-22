@@ -7,6 +7,7 @@ import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyCon
 import { problem, boundedJson, storageOk } from './store.mjs';
 import { sessionHash } from './auth.mjs';
 import { clientSite, createTrustedIngress } from './ingress.mjs';
+import { PERSON_CHECK_HEADER } from './person-check.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
 import { TASK_ERROR_MESSAGES } from './tasks.mjs';
 
@@ -23,11 +24,14 @@ const SAFE_ERRORS = new Map([
   ['plus_not_on_sale','Plus is not on sale. Nothing was charged.'],
   ['email_invalid','Check the email address.'],
   ['codes_paused','We can’t send more codes right now.'],
+  ['person_check_required','We couldn’t confirm that you’re a person. Try again.'],
+  ['person_check_unavailable','The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser.'],
   ['code_invalid','That code didn’t work. Check it and try again.'],
   ['code_expired','That code has expired. Send a new one to continue.'],
   ['billing_unavailable','Payments are temporarily unavailable. Please try again later.'],
   ['billing_pending','Your last request is still being processed. Please try again in a moment.'],
   ['billing_conflict','Your plan has changed. Reload the page and try again.'],
+  ['terms_acceptance_required','Accept the current Terms to continue.'],
   ['billing_payment_due','Your last payment failed. Update your payment method to get full access back.'],
   ['billing_termination_pending','Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.'],
   ['billing_termination_unavailable','Your subscription could not be stopped yet. Your account has not been deleted.'],
@@ -121,20 +125,24 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const visitorService=services.find(service=>typeof service.visitorRoute==='function');
   const liveResults=services.find(service=>typeof service.openStream==='function');
   const signInCodes=services.find(service=>service.signInCodes===true);
+  const personCheck=services.find(service=>service.personCheck===true);
   const billing=services.find(service=>service.stripeBilling===true);
   const codeCookie = insecure ? 'justup_code' : '__Host-justup_code';
+  const knownCookie = insecure ? 'justup_known' : '__Host-justup_known';
   const csrfCookie = insecure ? 'justup_csrf' : '__Host-justup_csrf';
   const secret = config.csrfSecret ?? randomBytes(32);
   if (Buffer.byteLength(secret) < 32) throw new TypeError('CSRF secret must contain at least 32 bytes.');
   const maxBodyBytes = config.maxBodyBytes ?? 16_384;
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 || maxBodyBytes > 65_536) throw new TypeError('Invalid body limit.');
   const policies = (locale='en') => policyState(policyConfig,locale);
-  function authentication(locale, pendingCode = null) {
+  // `browser` holds the values of this browser's code and known-browser cookies, and what the Worker says of its person check.
+  function authentication(locale, browser = {}, accountId = null) {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
       : typeof auth.cleanup !== 'function' || config.authMaintenanceReady?.() === false ? 'dependency_unavailable' : null;
     const resumesAt = reason == null ? signInCodes?.resumesAt() ?? null : null;
-    return { loginEnabled: reason == null, codesEnabled: reason == null && signInCodes?.available() === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
-      method: 'email_code', reason, pendingCode };
+    const check = personCheck?.page(browser.check ?? null, browser.known) ?? null, checkable = check !== null || personCheck?.known.remembered(browser.known) === true;
+    return { loginEnabled: reason == null, codesEnabled: reason == null && checkable && signInCodes?.available() === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
+      method: 'email_code', reason, personCheck: check, pendingCode: signInCodes?.pending({ token: browser.code, accountId }) ?? null };
   }
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
   const digest = (value) => createHmac('sha256', secret).update(value).digest('base64url');
@@ -142,6 +150,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const csrf = (token, guestToken) => digest(token ? `session:${token}` : `guest:${guestToken}`);
   const cookie = (name, value, expiresAt) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${insecure ? '' : '; Secure'}; Max-Age=${Math.max(0, Math.floor((expiresAt - now()) / 1000))}`;
   const readPlaced = createBodyPlaces(), readWebhook = createWebhookReader(config.webhookBodyMs ?? WEBHOOK_BODY_MS);
+  // Makes this browser known for the account: `cookies` for the reply. An account that is being deleted leaves no trace.
+  function rememberBrowser(account) {
+    const known = billing?.deletionConfirmed(account.id) ? null : personCheck?.known.issue(account.email) ?? null;
+    return { token: known?.token, cookies: known ? [cookie(knownCookie, known.token, known.expiresAt)] : [] };
+  }
   const limit = createRateLimiter({ ceilings: config.rateLimits, keyOf: digest, now });
   function capabilities(locale) {
     const result = { search: false, aiMatching: false, companyRequests: false, hiringWire: false };
@@ -152,11 +165,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       sse:authentication(locale).loginEnabled&&result.sse===true,
       visitorSearch:policies(locale).reviewed&&result.visitorSearch===true };
   }
-  function sessionBody(viewer, token, guestToken, visitor=null,locale='en',codeToken=null) {
+  function sessionBody(viewer, token, guestToken, visitor=null,locale='en',browser={}) {
     const features=capabilities(locale);
     return { serverTime: new Date(now()).toISOString(), user: viewer?.account ?? null, expiresAt: viewer ? new Date(viewer.expiresAt).toISOString() : null,
       access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features, plusOnSale: config.plusOnSale===true,
-      policies:policies(locale), authentication: authentication(locale,signInCodes?.pending({token:codeToken,accountId:viewer?.account.id??null})??null) };
+      policies:policies(locale), authentication: authentication(locale,browser,viewer?.account.id??null) };
   }
   return async function handler(req, res) {
     const requestId = randomUUID(), started = now(); let category = 'unknown', route = null, failure = null;
@@ -198,6 +211,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const explicitLocale=req.headers['x-justup-locale'];
       if(explicitLocale!==undefined&&(!POLICY_LOCALES.includes(explicitLocale)||(req.headersDistinct?.['x-justup-locale']?.length??1)!==1))throw problem('invalid_input');
       const parsedCookies = cookies(req.headers.cookie);
+      const browser = { code: parsedCookies[codeCookie], known: parsedCookies[knownCookie], check: personCheck?.read(req.headers[PERSON_CHECK_HEADER]) ?? null };
       const token = parsedCookies[cookieName] ?? null, viewer = token ? auth.session(token) : null;
       const sessionToken = viewer ? token : null;
       const productRecords=services.find(s=>typeof s.observe==='function'&&typeof s.onModelMetric==='function');
@@ -247,7 +261,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           if(visitorService){const hint=liveOwner?visitorToken:visitorHint(guestToken);if(liveOwner||hint!==visitorToken)nextCookies.push(cookie(visitorCookie,hint,visitor?.expiresAt??now()+86_400_000));}
           if(nextCookies.length)res.setHeader('Set-Cookie',nextCookies);
         }
-        return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale,parsedCookies[codeCookie]));
+        return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale,browser));
       }
       const requestCode = options => {
         if (!signInCodes) throw problem('dependency_unavailable', 503);
@@ -257,8 +271,16 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       };
       const confirmCode = options => signInCodes.confirm({ ...options, token: parsedCookies[codeCookie], code: body.code, network, limit });
       if (path === '/auth/code' && authRoute) {
-        if (Object.keys(body).sort().join(',') !== 'acceptance,email' || body.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
-        return requestCode({ purpose: 'sign_in', email: body.email, acceptance: auth.acceptPolicy(body.acceptance) });
+        const { personCheck: checkToken, ...asked } = body;
+        if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
+        const acceptance = auth.acceptPolicy(asked.acceptance);
+        if (!personCheck) throw problem('dependency_unavailable', 503);
+        try { personCheck.admit({ check: browser.check, knownToken: browser.known, email: asked.email, token: checkToken }); } catch (error) {
+          // The page repeats this one with a check, so it has a limit of its own.
+          if (checkToken === undefined && error.code === 'person_check_required') { limit.release(network, category); limit(network, 'unchecked'); }
+          throw error;
+        }
+        return requestCode({ purpose: 'sign_in', email: asked.email, acceptance });
       }
       if (authRoute) {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
@@ -272,8 +294,10 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const result = auth.signIn(proof, { consume: proof.consume, beforeCreate: () => limit(network, 'signup'), previousToken: sessionToken, afterAuthenticated });
         const signedIn=auth.session(result.token);
         if(result.created)try{productRecords?.observe({ownerId:signedIn.account.id,event:'account_registered',key:'registration',viewer:signedIn,locale:interfaceLocale,outcome:'accepted'});}catch{}
-        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
-        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null})),visitorHandoff});
+        const known = rememberBrowser(signedIn.account);
+        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known.cookies,
+          ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
+        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known.token,check:browser.check}),visitorHandoff});
       }
       // Signing out and deleting the account stay possible while processing is closed.
       if(viewer&&mutation&&method!=='DELETE'&&!['/session/logout','/account/deletion-code'].includes(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
@@ -300,8 +324,14 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if (method === 'DELETE' && path === '/account') {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
-        const result = await auth.deleteAccount(token, confirmCode({ purpose: 'delete_account', accountId: viewer.account.id }));
-        res.setHeader('Set-Cookie', [cookieName, codeCookie].map(name => cookie(name, '', now()))); return finish(200, result);
+        const proof = confirmCode({ purpose: 'delete_account', accountId: viewer.account.id });
+        let result;
+        try { result = await auth.deleteAccount(token, proof); } catch (error) {
+          // The deletion is confirmed and finishes without this browser, so its cookie goes now.
+          if (error.code === 'billing_termination_pending') res.setHeader('Set-Cookie', cookie(knownCookie, '', now()));
+          throw error;
+        }
+        res.setHeader('Set-Cookie', [cookieName, codeCookie, knownCookie].map(name => cookie(name, '', now()))); return finish(200, result);
       }
       if (method === 'GET' && path === '/companies') {
         if ([...url.searchParams.keys()].some(key => !['q', 'limit', 'cursor'].includes(key))
@@ -326,7 +356,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if (method === 'GET' && path === '/health') {
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
-        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), storage: { ok: storageOk(db) }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
+        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), storage: { ok: storageOk(db) }, personCheck: personCheck?.health(browser.check, authentication(interfaceLocale).loginEnabled) ?? { ok: true, reason: null }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
       }
       if (method === 'GET' && path === '/version') return finish(200, {
         sourceCommit: config.sourceCommit ?? null, schemaVersion: SCHEMA_VERSION, buildIdentity: config.buildIdentity ?? null,

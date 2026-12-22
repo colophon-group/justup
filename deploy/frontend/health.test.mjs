@@ -21,6 +21,12 @@ test('a refused run is a problem while listings are still served', async () => {
   assert.deepEqual(health, { healthy: false, lastSweepAgeMinutes: 42, listingsAgeMinutes: 57, problems: ['The last ingest run failed: sweep_incomplete'] });
 });
 
+test('a person check that does not work is a problem', async () => {
+  const at = personCheck => check({ ready: true, coverage: { verifiedAt, current: true, stale: false }, ingest: { lastRun: recent, lastSuccess: recent }, personCheck });
+  assert.deepEqual((await at({ ok: false, reason: 'not_configured' })).problems, ['New browsers get no sign-in code, because the check that a person asks does not work: not_configured']);
+  assert.equal((await at({ ok: true, reason: 'not_configured' })).healthy, true);
+});
+
 test('listings that the API no longer calls current are a problem before they pause', async () => {
   const at = coverage => check({ ready: true, coverage: { verifiedAt, ...coverage }, ingest: { lastRun: recent, lastSuccess: recent } });
   assert.deepEqual((await at({ current: false, stale: false })).problems, ['Listings are no longer current: the last change read from the source is 57 minutes old.']);

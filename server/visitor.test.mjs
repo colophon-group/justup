@@ -1,5 +1,6 @@
 // API/queue contracts for ephemeral visitor searches. All models, identities and
 // postings are synthetic; only localhost HTTP is used.
+import { TEST_TOKEN } from './local-providers.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,6 +47,7 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
   const app=await createApplication({now:()=>time,config,
     authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:()=>{},acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
       session:token=>{const id=sessions.get(token),a=accounts.get(id);return a?{account:{id:a.id,email:a.email},expiresAt:time+DAY,access:a.access}:null;},
+      browserSecret:()=>null,
       signIn({email},{consume,afterAuthenticated}) {const a=[...accounts.values()].find(account=>account.email===email);const token=randomBytes(32).toString('base64url');db.exec('BEGIN IMMEDIATE');try{consume();sessions.set(token,a.id);const result={token,account:a,expiresAt:time+DAY};afterAuthenticated({db,accountId:a.id});if(failNextHandoff){failNextHandoff=false;throw Object.assign(new Error('safe'),{code:'dependency_unavailable',status:503});}db.exec('COMMIT');return {...result,created:false};}catch(error){db.exec('ROLLBACK');sessions.delete(token);throw error;}},
       logout:token=>sessions.delete(token),
       deleteAccount:(token,{consume})=>{const id=sessions.get(token);db.exec('BEGIN IMMEDIATE');try{consume();deleteAccountData(id);accounts.delete(id);sessions.delete(token);db.exec('COMMIT');return {deleted:true};}catch(e){db.exec('ROLLBACK');throw e;}},
@@ -81,7 +83,7 @@ for(const order of [[0,1],[1,0]])test(`logout guest bootstraps converge in reply
   const s=await setup(t,{realAuth:true,runtime:{...diskRuntime(t),rateLimits:{auth:30,read:200,mutation:100}}});
   for(const name of ['first-reader','second-reader'])s.app.auth.signIn({email:`${name}@example.test`});
   const browser=s.client();await browser.session();
-  const codeRequest=(client,headers={})=>client.request('/auth/code',{method:'POST',body:{email:'second-reader@example.test',acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true}},headers});
+  const codeRequest=(client,headers={})=>client.request('/auth/code',{method:'POST',body:{email:'second-reader@example.test',acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true},personCheck:TEST_TOKEN},headers});
   const first=await browser.login('first-reader');assert.equal(first.status,200);
   const signedIn=browser.snapshot();
   assert.equal((await browser.request('/workspace',{method:'PATCH',body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Account A private draft'}}})).status,200);

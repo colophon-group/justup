@@ -316,7 +316,7 @@ test('an older save finishing cannot release the busy state of a newer tab submi
 });
 
 test('configured authentication availability is enforced independently of reviewed policies', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'dependency_unavailable', pendingCode: null, codesResumeAt: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
+  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'dependency_unavailable', personCheck: null, pendingCode: null, codesResumeAt: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
 });
 
 for (const [language, prefix, search, signIn] of [['en', '', 'Search is unavailable right now. Try again later.', 'Sign-in is unavailable right now. Try again later.'],
@@ -324,7 +324,7 @@ for (const [language, prefix, search, signIn] of [['en', '', 'Search is unavaila
   ['fr', '/fr', 'La recherche est momentanément indisponible. Réessayez plus tard.', 'La connexion est momentanément indisponible. Réessayez plus tard.'],
   ['it', '/it', 'La ricerca non è disponibile al momento. Riprova più tardi.', 'L’accesso non è disponibile al momento. Riprova più tardi.'],
   ['es', '/es', 'No se puede buscar ahora. Vuelve a intentarlo más tarde.', 'No se puede iniciar sesión ahora. Vuelve a intentarlo más tarde.']]) test(`while search and sign-in are closed the page says so before the reader writes (${language})`, async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ user: null, visitor: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', pendingCode: null, codesResumeAt: null },
+  await mockApi(page, { 'GET /session': session({ user: null, visitor: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', personCheck: null, pendingCode: null, codesResumeAt: null },
     capabilities: { search: false, visitorSearch: false, companyRequests: false } }) });
   await page.goto(`${prefix}/`); await expect(page.locator('#search-status')).toHaveText(search);
   await page.evaluate(() => { location.hash = '#request'; });

@@ -48,7 +48,7 @@ async function sharedAccounts(context, baseURL, options = {}) {
     csrfToken: `csrf-${owner || 'guest'}`,
     access: accessOf(owner),
     capabilities: { search: true, visitorSearch: owner === 'visitor', companyRequests: false, follows: false, viewed: false, preferences: false, sse: false },
-    authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
+    authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
   });
   const setOwner = async owner => {
     if (owner) await context.addCookies([{ url: baseURL, name: 'fixture_owner', value: owner }]);

@@ -1,11 +1,13 @@
 // Frontend edge boundary. Read when changing public routing, privacy headers or API streaming.
+import { checkPerson, PERSON_CHECK_HEADER } from './person-check.mjs';
+
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'Strict-Transport-Security': 'max-age=86400',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
 };
 const HOP_HEADERS = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -97,7 +99,7 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
       if (explicitLocale !== null && !/^(?:en|de|fr|it|es)$/.test(explicitLocale)) return response(JSON.stringify({ error: { code: 'invalid_locale', message: 'Choose a supported interface language.', requestId: crypto.randomUUID() } }), 400, { 'Content-Type': 'application/json' }, true);
       const headers = new Headers(request.headers);
       for (const key of [...headers.keys()]) {
-        if (HOP_HEADERS.includes(key.toLowerCase()) || /^(forwarded|x-forwarded-|cf-|x-real-ip|host$|x-justup-(?:ingress|client-ip)$)/i.test(key)) headers.delete(key);
+        if (HOP_HEADERS.includes(key.toLowerCase()) || /^(forwarded|x-forwarded-|cf-|x-real-ip|host$|x-justup-(?:ingress|client-ip|person-check)$)/i.test(key)) headers.delete(key);
       }
       headers.delete('If-None-Match');
       headers.delete('If-Modified-Since');
@@ -107,12 +109,17 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
       try {
         if (apiOrigin === publicOrigin) throw new Error('Invalid upstream origin');
         for (const [key, value] of trustedIngressHeaders(request, env)) headers.set(key, value);
+        const person = await checkPerson(request, url.pathname, env, fetchUpstream);
+        if (person.body === null) return response(JSON.stringify({ error: { code: 'invalid_json', message: 'Send a bounded JSON object.', requestId: crypto.randomUUID() } }), 400, { 'Content-Type': 'application/json' }, true);
+        // The length of what was read, whatever the sender claimed.
+        if (person.body) headers.set('Content-Length', String(person.body.byteLength));
+        if (person.header) headers.set(PERSON_CHECK_HEADER, person.header);
         const target = new URL(apiOrigin);
         target.pathname = url.pathname;
         target.search = url.search;
         const upstream = await fetchUpstream(target.href, {
           method: request.method, headers,
-          body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
+          body: ['GET', 'HEAD'].includes(request.method) ? undefined : person.body ?? request.body,
           duplex: 'half', redirect: 'manual', signal: request.signal,
           cache: 'no-store',
         });

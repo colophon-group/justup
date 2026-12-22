@@ -5,7 +5,7 @@ import { Agent, request } from 'node:http';
 import { createApplication, configFromEnv } from './main.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 
-import { createCodeMailbox, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
+import { createCodeMailbox, personCheckHeader, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
 const ORIGIN = 'https://preview.example';
 const SECRET = Buffer.alloc(32, 7).toString('base64url');
 const TOKEN = 'a'.repeat(43);
@@ -160,8 +160,8 @@ test('protected requests preserve cookies and still require Origin and CSRF for 
     assert.equal(res.status, 403);
   }
   assert.equal(s.calls.acceptances, 0);
-  const res = await fetch(s.base + '/api/v1/auth/code', { method: 'POST', headers,
-    body: JSON.stringify({ email: 'reader@example.test', acceptance: { usageVersion: 'fixture', locale: 'en', adultAndCapable: true } }) });
+  const res = await fetch(s.base + '/api/v1/auth/code', { method: 'POST', headers: { ...headers, ...personCheckHeader(ORIGIN, 'token') },
+    body: JSON.stringify({ email: 'reader@example.test', acceptance: { usageVersion: 'fixture', locale: 'en', adultAndCapable: true }, personCheck: 'token' }) });
   assert.equal(res.status, 202); assert.equal(s.calls.acceptances, 1);
 });
 

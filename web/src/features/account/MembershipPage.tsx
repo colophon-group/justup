@@ -7,8 +7,10 @@ import { useEffect, useRef, useState } from 'react';
 import { type ApiClient, ApiError, errorText, isAbortError } from '../../api/client.ts';
 import type { BillingOperation, BillingPlan, Session } from '../../api/types.ts';
 import { pageHref, replaceLocation } from '../../app/useRoute.ts';
+import { localeName } from '../../i18n/locales.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { messages } from '../../i18n/messages.ts';
+import { reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './membership.ts';
 
 /** How long the page waits for a billing operation before reporting a timeout. */
@@ -44,13 +46,17 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const [plan, setPlan] = useState<BillingPlan>(DEFAULT_PLAN);
   const [busy, setBusy] = useState<'checkout' | 'portal' | 'payment' | null>(null);
   const [status, setStatus] = useState('');
+  // Set once the server has refused a checkout because this account has not accepted the current Terms.
+  const [askTerms, setAskTerms] = useState(false);
+  const policyLinks = askTerms ? reviewedPolicyLinks(session?.policies, locale, window.location.origin) : null;
+  const usageVersion = policyLinks ? session?.policies.version ?? null : null;
   // One key per plan, one for the portal and one for the payment check, kept until their operation is spent: a
   // retry, or a press after coming back from Stripe, gets the same operation (and its URL) instead of a second one.
   const requestKeys = useRef<Record<BillingPlan | 'portal' | 'payment', string>>({ weekly: crypto.randomUUID(), monthly: crypto.randomUUID(), portal: crypto.randomUUID(), payment: crypto.randomUUID() });
   const controller = useRef<AbortController | null>(null);
   const owner = session?.user?.id ?? null;
   useEffect(() => {
-    setBusy(null); setStatus('');
+    setBusy(null); setStatus(''); setAskTerms(false);
     return () => { controller.current?.abort(); controller.current = null; };
   }, [owner]);
   // Coming back from Checkout through the browser's history restores this page as it was left.
@@ -117,7 +123,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     setBusy(kind); setStatus('');
     try {
       const request = () => kind === 'checkout'
-        ? client.startCheckout(plan, requestKeys.current[slot], signal) : client.openBillingPortal(requestKeys.current[slot], signal);
+        ? client.startCheckout(plan, requestKeys.current[slot], usageVersion ? { usageVersion, locale, adultAndCapable: true } : null, signal) : client.openBillingPortal(requestKeys.current[slot], signal);
       let started = await request();
       // The key's earlier operation is spent: its page expired, or a checkout for the other plan replaced it.
       if (started.status === 'failed') { requestKeys.current[slot] = crypto.randomUUID(); started = await request(); }
@@ -133,6 +139,11 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
       throw operationError(operation);
     } catch (error) {
       if (signal.aborted || isAbortError(error)) return;
+      // The page shows the declaration for the version the session names now; pressing again sends it.
+      if (error instanceof ApiError && error.code === 'terms_acceptance_required') {
+        await onSessionRefresh(); setAskTerms(true);
+        if (signal.aborted) return;
+      }
       setStatus(pageError(error)); setBusy(null);
       // Sales closed while this page was open: the session no longer offers Plus.
       if (error instanceof ApiError && error.code === 'plus_not_on_sale') await onSessionRefresh();
@@ -184,6 +195,10 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
               <strong>{planPrice(option, locale)}<span>{t(option.per)}</span></strong>
             </label>)}
           </fieldset> : null}
+        {policyLinks && view.action === 'checkout' ? <div id="membership-terms">
+          {policyLinks.fallbackLocale ? <p className="small-print">{t('Our privacy notice and terms are in {language}.', { language: localeName[policyLinks.fallbackLocale] })}</p> : null}
+          <p className="small-print">{t('By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.')}{' '}<a href={policyLinks.usage} target="_blank" rel="noopener">{t('Read the Terms')}</a></p>
+        </div> : null}
         {view.action ? <button type="button" className="button dark membership-submit" id="membership-submit" disabled={busy !== null}
           aria-busy={busy === 'checkout' || busy === 'portal'}
           onClick={() => { if (view.action === 'sign-in') onSignIn(); else void openHosted(view.action === 'manage' ? 'portal' : 'checkout'); }}>

@@ -39,6 +39,9 @@ test('the display face is a public asset revalidated through its platform valida
   assert.equal(result.headers.get('Cache-Control'), 'no-cache');
   assert.equal(result.headers.get('ETag'), '"face"');
   assert.match(result.headers.get('Content-Security-Policy'), /font-src 'self'/);
+  // Cloudflare's check in the sign-in dialog is the only foreign script and frame.
+  const sources = Object.fromEntries(result.headers.get('Content-Security-Policy').split('; ').map(rule => [rule.split(' ')[0], rule.split(' ').slice(1)]));
+  assert.deepEqual([sources['script-src'], sources['frame-src'], sources['connect-src']], [["'self'", 'https://challenges.cloudflare.com'], ['https://challenges.cloudflare.com'], ["'self'"]]);
 });
 
 test('content-hashed assets are kept by the browser, stable names are revalidated and a missing asset is never stored', async () => {
@@ -284,4 +287,67 @@ test('signed webhook POST without browser Origin keeps exact bytes and signature
   for (const path of ['/api/v1/billing/stripe/webhook/', '/api/v1/billing/other/webhook', '/api/v1/searches']) {
     assert.equal((await denied(request(path, { method: 'POST', body: '{}' }), environment())).status, 403);
   }
+});
+
+const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify', turnstile = { TURNSTILE_SITE_KEY: 'synthetic-site-key-value', TURNSTILE_SECRET_KEY: 'synthetic-secret-key-value' };
+// Sends one request through the Worker. Returns what the API got of the person check, and what Cloudflare was asked.
+async function personCheck({ env = turnstile, body = { email: 'reader@example.test', personCheck: 'token' }, path = '/api/v1/auth/code', headers = {}, cloudflare = () => Response.json({ success: true, hostname: 'preview.justup.test', action: 'sign_in_code', cdata: 'x' }) } = {}) {
+  const asked = [], text = JSON.stringify(body); let api;
+  const handle = createHandler(async (url, options) => {
+    if (url === SITEVERIFY) { asked.push(options); return cloudflare(options); }
+    api = { headers: options.headers, body: await new Response(options.body).text() }; return Response.json({});
+  });
+  // A header with the value null is left out.
+  const sent = Object.entries({ Origin: publicOrigin, 'Content-Type': 'application/json', 'Content-Length': String(text.length), ...headers }).filter(([, value]) => value !== null);
+  const result = await handle(request(path, { method: 'POST', body: text, headers: sent }), { ...environment(), ...env });
+  assert.equal(result.status, 200); assert.equal(api.body, text);
+  return { header: JSON.parse(api.headers.get('X-Justup-Person-Check')), asked };
+}
+
+test('the Worker asks Cloudflare about the token of a code request and tells the API the answer', async () => {
+  const { header, asked } = await personCheck();
+  assert.deepEqual(header, { siteKey: 'synthetic-site-key-value', result: { token: 'PEaenWxYddN6Q_NT1PiOYfz4EsZu7jRXRlpAsNpBU-A', success: true, hostname: 'preview.justup.test', action: 'sign_in_code' } });
+  assert.equal(asked.length, 1); assert.deepEqual(JSON.parse(asked[0].body), { secret: 'synthetic-secret-key-value', response: 'token' });
+  // Workers refuse redirect: 'error'.
+  assert.equal(asked[0].redirect, 'manual'); assert.ok(asked[0].signal instanceof AbortSignal);
+  assert.equal((await personCheck({ cloudflare: () => Response.json({ success: true, hostname: 'h\u00f6st', action: 7 }) })).header.result.hostname, null);
+});
+
+test('a refusal, a wrong key and no answer reach the API as different things', async () => {
+  const result = async cloudflare => { const { success, fault } = (await personCheck({ cloudflare })).header.result; return [success, fault]; };
+  for (const codes of [['invalid-input-response'], ['timeout-or-duplicate'], undefined]) assert.deepEqual(await result(() => Response.json({ success: false, 'error-codes': codes })), [false, null]);
+  assert.deepEqual(await result(() => Response.json({ success: false, 'error-codes': ['invalid-input-secret'] })), [false, 'invalid-input-secret']);
+  for (const answer of [() => { throw new Error('offline'); }, () => new Response('<html>', { status: 502 }), () => Response.json(null), () => new Response(null, { status: 302 })]) assert.deepEqual(await result(answer), [false, 'no_answer']);
+});
+
+test('Cloudflare is asked only about a well-formed token of a code request', async () => {
+  const header = { siteKey: 'synthetic-site-key-value' };
+  for (const options of [{ body: { email: 'reader@example.test' } }, ...[7, '', 'to ken', 't\n', 't\u00f6k', 'x'.repeat(2049)].map(token => ({ body: { personCheck: token } })), { body: [] }, { body: null }, { path: '/api/v1/auth/session' }])
+    assert.deepEqual(await personCheck(options), { header, asked: [] }, JSON.stringify(options).slice(0, 80));
+});
+
+test('the Worker counts the bytes of a code request itself: a missing or wrong length changes nothing, and too many are refused', async () => {
+  for (const length of [null, '1', '99999999', 'many']) {
+    const { header, asked } = await personCheck({ headers: { 'Content-Length': length } });
+    assert.equal(header.result.success, true, String(length)); assert.equal(asked.length, 1);
+  }
+  const send = async (size, headers = {}) => {
+    let called = 0, cancelled = false, left = size;
+    const body = new ReadableStream({ pull(controller) { const part = Math.min(left, 4096); left -= part; if (part) controller.enqueue(new Uint8Array(part).fill(32)); else controller.close(); }, cancel() { cancelled = true; } }, { highWaterMark: 0 });
+    const result = await createHandler(async (url, options) => { called++; assert.equal(options.headers.get('Content-Length'), String(size)); assert.equal(options.body.byteLength, size); return Response.json({}); })(
+      request('/api/v1/auth/code', { method: 'POST', duplex: 'half', body, headers: { Origin: publicOrigin, 'Content-Type': 'application/json', ...headers } }), { ...environment(), ...turnstile });
+    return { status: result.status, code: (await result.json()).error?.code, called, cancelled, left };
+  };
+  assert.deepEqual(await send(16_384), { status: 200, code: undefined, called: 1, cancelled: false, left: 0 });
+  // Reading stops at the limit, also when the sender claims less.
+  for (const headers of [{}, { 'Content-Length': '10' }, { 'Content-Length': '1000000' }]) {
+    const { left, ...refusal } = await send(1_000_000, headers);
+    assert.deepEqual(refusal, { status: 400, code: 'invalid_json', called: 0, cancelled: true }); assert.ok(left > 900_000);
+  }
+});
+
+test('a browser cannot send the answer itself, and a site without both keys tells the API nothing', async () => {
+  const own = { 'X-Justup-Person-Check': '{"siteKey":"mine"}' };
+  assert.equal((await personCheck({ headers: own, body: {} })).header.siteKey, 'synthetic-site-key-value');
+  for (const env of [{}, { TURNSTILE_SITE_KEY: turnstile.TURNSTILE_SITE_KEY }, { TURNSTILE_SECRET_KEY: turnstile.TURNSTILE_SECRET_KEY }]) assert.deepEqual(await personCheck({ env, headers: own }), { header: null, asked: [] });
 });
