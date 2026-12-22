@@ -76,7 +76,8 @@ stages; `scripts/ci.py` holds all but the release build:
 
 1. **Plan** (`ci.py plan`) rejects a branch name that is not `work/<slug>`, runs `git diff --check`, verifies
    every local Markdown link, including its `#heading`, and the guidebook front matter and index, and runs the
-   selector's own tests. It classifies each changed path and selects the suites in the `IMPACT` map.
+   selector's own tests. It rejects a test file that no suite would run: tests are `*.test.mjs` in `server/` or
+   `deploy/`, `*.test.ts` in `web/src/`, and `*.spec.mjs` in `tests/browser/`. It classifies each changed path and selects the suites in the `IMPACT` map.
 2. **Suites** (`ci.py job`) runs the selected jobs side by side, each on its own machine. All jobs of a run
    test the same commit: the PR head merged into `main`.
 3. **Release build** (`.github/workflows/release-build.yml`) builds and verifies the
@@ -90,6 +91,7 @@ stages; `scripts/ci.py` holds all but the release build:
 | Docs and templates only | None (checks above only) |
 | `web/`, `tests/browser/` | typecheck, build, web, deployment, browser |
 | `server/` | build, web, deployment, server, assembled |
+| `shared/` | all |
 | `deploy/`, host scripts, frontend scripts | build, web, deployment, server, browser |
 | CI tooling, workflows, `package.json`, lockfile, shared config, unknown paths | all |
 

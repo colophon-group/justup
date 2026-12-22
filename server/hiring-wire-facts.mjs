@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { claimsHold } from './hiring-wire-claims.mjs';
-import { WIRE_LOCALES, isWireHeadlines } from './hiring-wire-phrase.mjs';
+import { WIRE_LOCALES, isWireHeadlines } from '../shared/hiring-wire-phrase.mjs';
 
 export const WIRE_FACT_VERSION = 'hiring-wire-facts-v2';
 export const DAY = 86_400_000;
