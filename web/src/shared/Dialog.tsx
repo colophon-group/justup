@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef } from "react";
 import type { ReactNode, RefObject } from "react";
+import { focusWhenLost } from "./useFocusAfterRemoval.ts";
 
 // Suspension removes the native modal layer while preserving the caller's dialog intent.
 export const DialogSuspension = createContext(false);
@@ -26,17 +27,23 @@ export function Dialog({
   children,
 }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
+  // What the reader opened the dialog with. After a suspension the browser itself no longer knows it.
+  const opener = useRef<HTMLElement | null>(null);
+  const returnFocus = () => { if (opener.current) focusWhenLost(() => opener.current); opener.current = null; };
   const suspended = useDialogSuspended();
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
+    if (open && !opener.current && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) opener.current = document.activeElement;
     if (open && !suspended && !node.open) { node.showModal(); initialFocus?.current?.focus(); }
     if ((!open || suspended) && node.open) node.close();
+    if (!open) returnFocus();
   }, [open, suspended, initialFocus]);
   useLayoutEffect(() => {
     const node = ref.current;
     return () => {
       if (node?.open) node.close();
+      returnFocus();
     };
   }, []);
   return (

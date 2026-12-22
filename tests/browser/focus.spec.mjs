@@ -158,3 +158,18 @@ test('Try again for posting languages stays in place, then the language button h
   await expect(page.locator('#posting-languages')).toBeEnabled();
   await expect(page.locator('#posting-languages')).toBeFocused();
 });
+
+for (const dialog of ['languages', 'delete']) test(`a dialog closed after a session check returns the focus to the control that opened it (${dialog})`, async ({ page }) => {
+  let reads = 0;
+  await mockApi(page, { 'GET /session': () => { reads++; return session(); }, 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
+  const opener = dialog === 'languages' ? page.locator('#posting-languages') : page.getByRole('button', { name: /^Delete search/u }).first();
+  const opened = page.locator('dialog[open]'), before = reads;
+  await press(opener); await expect(opened).toBeVisible();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect.poll(() => reads).toBeGreaterThan(before); await expect(page.locator('#session-private-surfaces')).not.toHaveAttribute('inert', ''); await expect(opened).toBeVisible();
+  // The language button is disabled while its options are read again.
+  await expect(opener).toBeEnabled();
+  await page.keyboard.press('Escape'); await expect(opened).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
