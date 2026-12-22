@@ -9,7 +9,7 @@ export const session = (overrides = {}) => {
   const result = { user: { id: 'reader', username: 'tester' }, visitor: null, csrfToken: 'test-only-csrf', access: overrides.user === null ? access.visitor : { ...access.plus, until: '9999-12-31T23:59:59.000Z' }, capabilities: { search: true, companyRequests: true, follows: false, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false }, authentication: { method: 'username_password', loginEnabled: true, registrationEnabled: true, reason: null }, policies: { locale:'en', reviewedLocale:'en', fallback:false, reviewed: true, version: 'test-v1', privacyUrl: '/privacy.html', usageUrl: '/usage.html' }, ...overrides };
   if (result.user === null && result.policies.reviewed) {
     // Most browser journeys use the real clock; deadline behavior has its own clock-controlled tests.
-    if (!Object.hasOwn(overrides, 'visitor')) result.visitor = { expiresAt: '9999-12-31T23:59:59.000Z' };
+    if (!Object.hasOwn(overrides, 'visitor')) result.visitor = { id: 'visitor-1', expiresAt: '9999-12-31T23:59:59.000Z' };
     result.capabilities = { ...result.capabilities, visitorSearch: overrides.capabilities?.visitorSearch ?? result.visitor !== null };
   }
   return result;

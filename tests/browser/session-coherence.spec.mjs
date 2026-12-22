@@ -40,7 +40,7 @@ async function sharedAccounts(context, baseURL, options = {}) {
   };
   const dto = owner => session({
     user: owner && owner !== 'visitor' ? { id: owner, username: names[owner] } : null,
-    visitor: owner === 'visitor' ? { expiresAt: new Date(state.deadline).toISOString() } : null,
+    visitor: owner === 'visitor' ? { id: 'visitor-1', expiresAt: new Date(state.deadline).toISOString() } : null,
     serverTime: new Date(state.now).toISOString(),
     expiresAt: owner && owner !== 'visitor' ? new Date(state.deadlineKind === 'session' ? state.deadline : START + 3_600_000).toISOString() : null,
     csrfToken: `csrf-${owner || 'guest'}`,
