@@ -161,6 +161,16 @@ test('an expired account reports which grant ended last, and its description fol
   await revoked.event(lapsed.account.id, { eventId: 'event-ended', snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
   revoked.advance(8 * DAY);
   assert.deepEqual(ended(revoked.auth.accessForAccount(lapsed.account.id)), ['expired', 'paid', 'Paid access has ended.']);
+
+  // A subscription that never settled a payment granted nothing.
+  const unpaid = fixture(t);
+  const lead = await unpaid.register();
+  await unpaid.verify(lead.account.id);
+  await unpaid.event(lead.account.id, { snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
+  assert.equal(unpaid.auth.accessForAccount(lead.account.id).kind, 'ready');
+  assert.equal(unpaid.auth.activateFreePeriod(lead.token).kind, 'free');
+  unpaid.advance(8 * DAY);
+  assert.deepEqual(ended(unpaid.auth.accessForAccount(lead.account.id)), ['expired', 'free_period', 'Your free period has ended.']);
 });
 
 test('a stale concurrent snapshot cannot overwrite a newer cancellation', async (t) => {
@@ -203,6 +213,10 @@ test('failed provider reconciliation pauses paid access until the event is retri
   assert.equal(f.auth.session(token).access.kind, 'pending');
   assert.equal(f.auth.session(token).access.fullAccess, false);
   assert.equal(accessTier(f.auth.session(token).access), 'paid', 'spending keeps the last confirmed tier');
+  assert.equal(accessTier(f.auth.accessForAccount(account.id)), 'paid');
+  f.advance(8 * DAY);
+  assert.deepEqual([f.auth.accessForAccount(account.id).kind, accessTier(f.auth.accessForAccount(account.id))], ['pending', 'open'], 'paid time that ended days ago no longer counts');
+  f.advance(-8 * DAY);
   assert.equal(f.db.prepare('SELECT count(*) n FROM access_billing_events').get().n, 1);
   const recovered = await f.event(account.id, { eventId: 'event-provider-error',
     snapshot: { paidThroughAt: START + 7 * DAY } });

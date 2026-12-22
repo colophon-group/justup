@@ -94,7 +94,7 @@ What the Wire spends beyond its part comes off the month or day before the share
 without paid access shrink and the 30 % for paid readers stays 30 % of the rest. Once readers without paid access have
 used more than the smaller shares would allow, the Wire gets its own part and no more.
 
-A subject without a tier counts as a reader without full access. A paying reader whose payment is being checked keeps
+A subject without a tier counts as a reader without full access. A reader whose payment is being checked, with paid time running or ended within a day, keeps
 the paid tier here, though not full access. Work for no reader (`subject:null`) counts against the month, the day and
 its workload only. The runner and the API refuse to start when some reader could not run one typical search: when it
 does not fit the visitor or account limit, or 40 % of the search limit, of the month, or of a day on which the Wire
