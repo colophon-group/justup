@@ -151,7 +151,7 @@ test('a failed restored task can be retried explicitly without repeatedly pollin
   expect(calls.filter(call => call.key === 'PATCH /visitor/searches/search-1')).toHaveLength(1);
 });
 
-test('hidden refresh preserves loaded rows and pagination, pauses for dialogs and stops at its retry budget', async ({ page }) => {
+test('hidden refresh preserves loaded rows and pagination, pauses for dialogs and stops after 30 checks without a change', async ({ page }) => {
   await freezeClock(page); let reads = 0, release;
   const held = new Promise(resolve => { release = resolve; });
   const title = count => count === 1 ? 'At least 1 recent match hidden' : `At least ${count} recent matches hidden`;
@@ -160,7 +160,7 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
     'GET /visitor/searches/search-1/results': async () => {
       const read = ++reads;
       if (read === 3) await held;
-      return { ...completed([visibleJob(read === 1 ? 1 : 2)]), hiddenMatches: { status: 'lower_bound', count: read - 1 } };
+      return { ...completed([visibleJob(read === 1 ? 1 : 2)]), hiddenMatches: { status: 'lower_bound', count: Math.min(read - 1, 4) } };
     },
   });
   try {
@@ -170,7 +170,7 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
     expect(reads).toBe(1); await page.keyboard.press('Escape');
     await page.locator('#posting-languages').click(); await expect(page.locator('#posting-language-dialog')).toBeVisible();
     await page.clock.runFor(10_000); expect(reads).toBe(1); await page.keyboard.press('Escape');
-    for (let count = 2; count <= 31; count++) {
+    for (let count = 2; count <= 5; count++) {
       const response = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
       await page.clock.runFor(2000); await expect.poll(() => reads).toBe(count);
       if (count === 3) {
@@ -185,18 +185,20 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
       // including its in-flight cleanup, before advancing the next timer tick.
       await expect(page.locator('#hidden-matches-title')).toHaveText(title(count - 1));
     }
-    await page.clock.runFor(10_000); expect(reads).toBe(31);
+    // The fifth read brought the last change; 30 more follow. A tick during a read in flight is skipped.
+    await expect.poll(async () => { await page.clock.runFor(2000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(35);
+    await page.waitForTimeout(200); await page.clock.runFor(10_000); expect(reads).toBe(35);
     await expect(page.locator('[data-job="job-2"]')).toHaveCount(0);
     expect(await page.locator('[data-job="job-1"]').evaluate(row => window.originalHiddenRow === row)).toBe(true);
     await page.locator('#query').fill('Exact unsent text  '); await expect(page.locator('#query')).toHaveValue('Exact unsent text  ');
     expect(calls.filter(call => /^(POST|PATCH) \/visitor\/searches/.test(call.key))).toHaveLength(0);
     const refresh = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
     await page.locator('#refresh-results').click(); await (await refresh).finished();
-    await page.clock.runFor(120); await expect(page.locator('#hidden-matches-title')).toHaveText(title(31));
-    await expect(page.locator('#refresh-results')).toBeEnabled(); expect(reads).toBe(32);
+    await page.clock.runFor(120); await expect(page.locator('#hidden-matches-title')).toHaveText(title(4));
+    await expect(page.locator('#refresh-results')).toBeEnabled(); expect(reads).toBe(36);
     const resumed = page.waitForResponse(response => response.url().includes('/visitor/searches/search-1/results'));
     await page.clock.runFor(2000); await (await resumed).finished();
-    await expect(page.locator('#hidden-matches-title')).toHaveText(title(32)); expect(reads).toBe(33);
+    await expect(page.locator('#hidden-matches-title')).toHaveText(title(4)); expect(reads).toBe(37);
   } finally { release(); }
 });
 

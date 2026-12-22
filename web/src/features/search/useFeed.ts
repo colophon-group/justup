@@ -56,7 +56,12 @@ export function useFeed(
   const before = useRef(beforeUpdate); before.current = beforeUpdate;
   const seenIds = useRef(new Set<string>()),
     seenCursors = useRef(new Set<string>());
+  // Hidden count checks since the count last changed.
   const hiddenChecks = useRef(0), liveConnected = useRef(false);
+  const noteHidden = (next: Feed["hiddenMatches"]) => {
+    const { status, count } = feedRef.current.hiddenMatches;
+    if (next.status !== status || next.count !== count) hiddenChecks.current = 0;
+  };
   const interrupted = useRef<{ cursor: string | null; replace: boolean; metadataOnly: boolean } | null>(null);
   const feedRef = useRef(feed), publishedFeed = useRef(feed);
   // Canonical HTTP and SSE writes share one publication barrier. True arrivals
@@ -157,6 +162,7 @@ export function useFeed(
           );
           return;
         }
+        noteHidden(page.hiddenMatches);
         if (metadataOnly) {
           if (!deferredCommit.current) before.current();
           updateFeed(current => current.key === key ? { ...current, received: true,
@@ -259,8 +265,8 @@ export function useFeed(
     void load(pending.cursor, pending.replace);
   }), [client, active, load]);
   // Hidden matching can outlive visible pagination. Canonical reads schedule
-  // that work; SSE snapshots alone do not. Bound retries because insufficient
-  // evidence can leave a lower bound permanently unfinished.
+  // that work; SSE snapshots alone do not. Stop after 30 checks without a change,
+  // because insufficient evidence can leave a lower bound permanently unfinished.
   useEffect(() => {
     if (!active || !key || feed.key !== key || feed.loading || feed.error ||
         feed.continuation.state !== "exhausted" ||
@@ -312,6 +318,7 @@ export function useFeed(
       const reconciled = unavailable ? { jobs: [], arrivals: [], joined: [], memory: memory.current, ask: [], restart: false }
         : reconcileLive(current.jobs, event, memory.current, ended);
       deferredCommit.current = deferred;
+      if (!unavailable) noteHidden(event.page.hiddenMatches);
       if (!deferred) before.current();
       generation.current++; controller.current?.abort(); inFlight.current = false;
       memory.current = reconciled.memory;

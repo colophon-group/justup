@@ -542,3 +542,13 @@ test('a page without a free place keeps asking once a minute and turns live by i
   fixture.snapshot({ reason: 'initial' }); await page.clock.runFor(1000);
   await expect(page.locator('#live-status')).toContainText('Live results connected.');
 });
+test('refusals for a full service do not use up the retries after lost connections', async ({ page }) => {
+  await page.clock.install(); fixture.rejectStreams(429, 6); await page.goto(fixture.origin);
+  await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1);
+  const attempts = () => fixture.calls.filter(call => call.path.endsWith('/workspace/events')).length;
+  await expect.poll(async () => { await page.clock.runFor(500); return attempts(); }, { timeout: 30_000, intervals: [50] }).toBe(6);
+  fixture.rejectStreams(503, 4);
+  await expect.poll(async () => { await page.clock.runFor(1000); return fixture.streams.length; }, { timeout: 30_000, intervals: [100] }).toBe(1);
+  expect(attempts()).toBe(11);
+});

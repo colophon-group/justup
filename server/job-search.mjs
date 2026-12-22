@@ -36,7 +36,6 @@ export function initializeJobSearch(db) {
       evidence_key BLOB, -- the posting's fingerprint, null when the AI filter cannot judge it
       PRIMARY KEY (first_seen_at DESC, id)
     ) STRICT, WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS justup_job_feed_unjudged ON justup_job_feed(first_seen_at DESC, id) WHERE evidence_key IS NULL;
     -- One row for each distinct list of values some listed posting carries.
     CREATE TABLE IF NOT EXISTS justup_value_sets (
       id INTEGER PRIMARY KEY, kind TEXT NOT NULL, values_json TEXT NOT NULL, name TEXT, -- of a seniority
@@ -47,9 +46,13 @@ export function initializeJobSearch(db) {
       kind TEXT NOT NULL, value TEXT NOT NULL, set_id INTEGER NOT NULL REFERENCES justup_value_sets(id) ON DELETE CASCADE,
       observed INTEGER NOT NULL CHECK (observed IN (0,1)), PRIMARY KEY (kind, value, set_id)
     ) STRICT, WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS justup_value_set_members_set ON justup_value_set_members(set_id);
     CREATE VIRTUAL TABLE IF NOT EXISTS justup_job_titles USING fts5(title, content='', contentless_delete=1, tokenize='trigram case_sensitive 1');`);
+  createIndexes(db);
 }
+// Every named index of the search tables.
+const createIndexes = (db) => db.exec(`
+    CREATE INDEX IF NOT EXISTS justup_job_feed_unjudged ON justup_job_feed(first_seen_at DESC, id) WHERE evidence_key IS NULL;
+    CREATE INDEX IF NOT EXISTS justup_value_set_members_set ON justup_value_set_members(set_id);`);
 
 /** Remove what `stageSearchChanges` staged. */
 export const dropSearchStages = (db) => db.exec(['search_rows', 'search_sets', 'search_members', 'search_gone', 'search_unused']

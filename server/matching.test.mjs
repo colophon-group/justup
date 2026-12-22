@@ -129,6 +129,36 @@ test('a search that only the AI filter answers works at the size of the whole wi
   assert.deepEqual(ids(s.page()), ['wide-000007', 'wide-000017']); assert.equal(s.checked.length, 2);
 });
 
+test('one read answers from 60,000 stored verdicts and takes only its own rows from the store', async (t) => {
+  const s = setup(t, { jobs: postings(1) }), count = 60_000, every = 3000;
+  // Rows a statement returns, and rows it passes: a term of two letters is compared with every title a walk of the feed reaches.
+  const recorded = recordReads(s.db); let passed = 0;
+  s.db.function('instr', { deterministic: true }, (text, part) => { passed++; return text.indexOf(part) + 1; });
+  const service = createMatchingService({ db: recorded.db, feed: createFeed({ db: recorded.db, now: s.now }), tasks: s.tasks, provider: s.provider, descriptions: s.descriptions, ownerAuthority: s.ownerAuthority, now: s.now });
+  s.save({ filters: { titleAny: ['en'] } }); s.page(); await s.run();
+  s.db.exec(`CREATE TEMP TABLE numbers AS WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${count}) SELECT i FROM n;
+    INSERT INTO justup_jobs SELECT printf('wide-%06d',n.i),j.company_id,j.first_seen_at-n.i*2000,1,0,1,NULL,json_set(j.data_json,'$.id',printf('wide-%06d',n.i)) FROM numbers n,justup_jobs j;
+    INSERT INTO justup_job_feed SELECT f.first_seen_at-n.i*2000,printf('wide-%06d',n.i),1+n.i,f.company_id,f.location_set,f.language_set,f.workplace_set,f.employment_set,f.seniority_set,f.title_fold,x'00' FROM numbers n,justup_job_feed f;
+    INSERT INTO justup_match_verdicts SELECT v.condition_id,f.first_seen_at,f.id,f.evidence_key,iif(f.seq%${every}=1,'accepted','rejected'),v.expires_at FROM justup_match_verdicts v,justup_job_feed f WHERE f.id LIKE 'wide-%'`);
+  const read = (options) => {
+    recorded.reads(); passed = 0;
+    const result = service.page(s.request(options));
+    return { result, rows: recorded.reads().reduce((sum, each) => sum + each.rows, 0), passed };
+  };
+  const first = read({ snapshot: true, limit: 96 });
+  assert.deepEqual([first.result.continuation.state, first.result.ai.status, first.result.items.length], ['exhausted', 'complete', 1 + count / every]);
+  // Three rows for each posting shown, and a few for the state of the search.
+  assert.ok(first.rows <= 3 * first.result.items.length + 40, `${first.rows} rows`);
+  assert.ok(first.passed > count, 'the first read passes every title once');
+  let position = null;
+  for (const expected of [12, 9]) {
+    const next = read({ position }); position = next.result.continuation.position;
+    assert.equal(next.result.items.length, expected);
+    assert.ok(next.rows <= 3 * expected + 40, `${next.rows} rows`); assert.ok(next.passed <= 2 * count / every, `${next.passed} titles`);
+  }
+  assert.equal(s.checked.length, 1);
+});
+
 test('a hundred readers with AI searches are all served', async (t) => {
   const s = setup(t);
   for (let i = 0; i < 100; i++) { s.save({ owner: s.signIn(`reader-${i}`), search: `search-of-${i}` }); assert.doesNotThrow(() => s.page({ owner: `reader-${i}`, search: `search-of-${i}` })); }
