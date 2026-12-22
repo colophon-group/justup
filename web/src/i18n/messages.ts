@@ -586,6 +586,12 @@ export const messages = {
     "Riprova tra {seconds} secondi.",
     "Inténtalo de nuevo dentro de {seconds} segundos."
   ],
+  "Try again after {hours} hours.": [
+    "Versuche es nach {hours} Stunden erneut.",
+    "Réessayez dans {hours} heures.",
+    "Riprova tra {hours} ore.",
+    "Inténtalo de nuevo dentro de {hours} horas."
+  ],
   "Reference: {reference}.": [
     "Referenz: {reference}.",
     "Référence : {reference}.",
@@ -1655,6 +1661,36 @@ export const messages = {
     "Modifica la ricerca o chiedici di aggiungere un’azienda.",
     "Cambia tu búsqueda o solicita que añadamos una empresa."
   ],
+  "Follow a company to start your edition.": [
+    "Folge einem Unternehmen für deine Ausgabe.",
+    "Suivez une entreprise pour commencer votre édition.",
+    "Segui un’azienda per iniziare la tua edizione.",
+    "Sigue una empresa para empezar tu edición."
+  ],
+  "Browse companies ↗": [
+    "Unternehmen entdecken ↗",
+    "Parcourir les entreprises ↗",
+    "Sfoglia le aziende ↗",
+    "Explorar empresas ↗"
+  ],
+  "No matches from your followed companies.": [
+    "Keine Treffer aus deinen gefolgten Unternehmen.",
+    "Aucune offre dans vos entreprises suivies.",
+    "Nessuna offerta dalle aziende che segui.",
+    "No hay coincidencias de tus empresas seguidas."
+  ],
+  "Try changing your search or turn off the followed-company limit.": [
+    "Ändere die Suche oder deaktiviere die Beschränkung auf gefolgte Unternehmen.",
+    "Modifiez la recherche ou désactivez la limite aux entreprises suivies.",
+    "Modifica la ricerca o disattiva il limite alle aziende seguite.",
+    "Cambia la búsqueda o desactiva el límite a empresas seguidas."
+  ],
+  "Reading…": [
+    "Wird gelesen…",
+    "Lecture…",
+    "Lettura…",
+    "Interpretando…"
+  ],
   "Latest matches": [
     "Neueste Treffer",
     "Dernières offres",
@@ -2179,8 +2215,12 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
     return `${translateNotice(locale, text.slice(0, -suffix.length - 1))} ${translate(locale, suffix)}`;
   const reference = text.match(/^(.*) Reference: ([^\n]+)\.$/u);
   if (reference) return `${translateNotice(locale, reference[1] ?? '')} ${translate(locale, 'Reference: {reference}.', { reference: reference[2] ?? '' })}`;
-  const retry = text.match(/^(.*) Try again after (\d+) seconds\.$/u);
-  if (retry) return `${translateNotice(locale, retry[1] ?? '')} ${translate(locale, 'Try again after {seconds} seconds.', { seconds: Number(retry[2]).toLocaleString(locale) })}`;
+  const retry = text.match(/^(.*) Try again after (\d+) (seconds|hours)\.$/u);
+  if (retry) {
+    const count = Number(retry[2]).toLocaleString(locale);
+    const wait = retry[3] === 'hours' ? translate(locale, 'Try again after {hours} hours.', { hours: count }) : translate(locale, 'Try again after {seconds} seconds.', { seconds: count });
+    return `${translateNotice(locale, retry[1] ?? '')} ${wait}`;
+  }
   return text;
 }
 
