@@ -28,6 +28,9 @@ test('Enter before the session is known searches once it is, unless the text is 
   answer(session()); await expect(page.locator('#account-open .account-initials')).toBeVisible(); await expect(query).toHaveValue('Remote library');
   await press(); expect(searches()).toBe(0); answer(session());
   await expect(page.locator('[data-job]')).toHaveCount(1); await expect(status).not.toContainText('unavailable'); expect(searches()).toBe(1);
+  await press(); await page.getByRole('navigation').getByRole('link', { name: 'Companies', exact: true }).first().click(); await expect(page.locator('#companies-page')).toBeVisible();
+  answer(session()); await expect(page.locator('#account-open .account-initials')).toBeVisible(); expect(searches()).toBe(1);
+  await page.goBack(); await expect.poll(searches).toBe(2);
 });
 
 test('202 task success accepts one revision; failed edits preserve accepted rows and the unsent query', async ({ page }) => {
@@ -277,7 +280,7 @@ test('a pending company task resumes after polling failure without a duplicate s
 });
 
 test('editing a warned query invalidates its old confirmation action', async ({ page }) => {
-  await mockApi(page, { ...saved, 'PATCH /searches/search-1': { search: search(), task: task('warning-task') }, 'GET /tasks/warning-task': task('warning-task', 'warning', { proposal: proposal({ message: 'Cannot check this.' }) }) });
+  await mockApi(page, { ...saved, 'PATCH /searches/search-1': { search: search(), task: task('warning-task') }, 'GET /tasks/warning-task': task('warning-task', 'warning', { proposal: proposal({ query: 'Warned request', message: 'Cannot check this.' }) }) });
   await page.goto('/');
   await expect(page.locator('[data-job]')).toHaveCount(1);
   await submit(page, 'Warned request');

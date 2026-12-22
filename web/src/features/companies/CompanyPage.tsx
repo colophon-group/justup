@@ -55,8 +55,10 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
 
 export interface CompanyPageProps { follows?: FollowControl | undefined; client: ApiClient; id: string; fullAccess?: boolean; positionsReady?: boolean; monitoringClock?: MonitoringClock | null; initialCompany?: Company | undefined; initialReport?: CompanyReport | undefined; onDocumentState?: ((id: string, state: PublicDocumentState) => void) | undefined;
   /** Signed out, Follow is shown and opens sign-in. */
-  onSignIn?: ((reason?: string) => void) | undefined; signedIn?: boolean; sessionKnown?: boolean }
-export function CompanyPage({ client, id, fullAccess = false, positionsReady = false, monitoringClock = null, initialCompany, initialReport, onDocumentState, follows, onSignIn, signedIn = false, sessionKnown = false }: CompanyPageProps) {
+  onSignIn?: ((reason?: string) => void) | undefined; signedIn?: boolean;
+  /** False until the first session answer. */
+  sessionKnown: boolean }
+export function CompanyPage({ client, id, fullAccess = false, positionsReady = false, monitoringClock = null, initialCompany, initialReport, onDocumentState, follows, onSignIn, signedIn = false, sessionKnown }: CompanyPageProps) {
   const { t, locale, notice } = useInterfaceLocale();
   const [company, setCompany] = useState<Company | null>(initialCompany ?? null);
   const [report, setReport] = useState<CompanyReport | null>(initialReport ?? null);
