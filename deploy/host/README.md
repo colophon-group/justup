@@ -48,6 +48,10 @@ operator through Resend, from the same address as account mail.
   out of date.
 - For sign-in: when the site stops offering codes, when 80% and when all of the code mails of a day or month are used,
   when Resend refuses mail for its quota, and when the runner gave up a code mail.
+- For Stripe: what only an operator can settle there, such as a payment that arrived while the account was being deleted
+  and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them. `BILLING_EVENTS`
+  in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
+  go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, failing maintenance, and a model provider
   that is off until an operator clears it. The log names the part.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB.

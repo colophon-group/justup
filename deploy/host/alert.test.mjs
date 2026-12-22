@@ -1,10 +1,10 @@
 // The operator's mails with synthetic units, health answers and a fake sender; nothing is sent.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { check, codeMailEvents, patientHealth, patientSignIn, safeLogLine } from './alert.mjs';
+import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, safeLogLine } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
 const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, withdrawn: 300 }, durationMs: 1200, hosts: { 'example.org': 1 } };
@@ -15,7 +15,7 @@ async function host(t) {
   await mkdir(join(volume, 'alert'));
   const healthy = () => ({ active: 'active', sub: 'running', restarts: 0 });
   const self = {
-    volume, now: start, mails: [], attempts: [], broken: false, silent: false, fresh: false, log: JSON.stringify(refusal), runnerLog: '', commands: [], maxDaily: 50, signIn: { enabled: true, resumesAt: null },
+    volume, now: start, mails: [], attempts: [], broken: false, silent: false, fresh: false, log: JSON.stringify(refusal), runnerLog: '', events: [], unreadable: false, commands: [], maxDaily: 50, signIn: { enabled: true, resumesAt: null },
     free: { [volume]: 4e9, '/': 20e9 },
     units: { 'justup-preview-api.service': healthy(), 'justup-preview-runner.service': healthy(), 'justup-preview-tunnel.service': healthy(),
       'justup-ingest.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-ingest.timer': { active: 'active', sub: 'waiting', restarts: 0 } },
@@ -29,6 +29,11 @@ async function host(t) {
         health: async () => self.health && { outdated: self.now - self.health.changedAt >= 3 * HOUR, ...self.health }, command: (program, ...args) => {
         self.commands.push([program, ...args]);
         if (self.silent) throw new Error('no answer');
+        if (args.includes('--show-cursor')) {
+          if (self.unreadable) throw new Error('too long');
+          const after = Number(args.find(arg => arg.startsWith('--after-cursor='))?.split('=')[1] ?? 0);
+          return self.events.length > after ? `${self.events.slice(after).map(value => typeof value === 'string' ? value : JSON.stringify(value)).join('\n')}\n-- cursor: ${self.events.length}\n` : '';
+        }
         if (program.endsWith('journalctl')) return args.some(arg => arg.startsWith('--since=')) ? self.runnerLog : self.log;
         return Object.entries(self.units).map(([id, unit]) => `Id=${id}\nActiveState=${unit.active}\nSubState=${unit.sub}\nNRestarts=${unit.restarts}`).join('\n\n');
       }, send: async mail => { self.attempts.push(mail); if (self.broken) throw Object.assign(new Error('down'), { code: 'provider_unavailable' }); self.mails.push(mail); } });
@@ -269,4 +274,47 @@ test('a log line keeps codes and counts only', () => {
   assert.equal(safeLogLine('plain text\n{"message":"reader@example.org"}\n'), null);
   assert.equal(safeLogLine(''), null);
   assert.equal(safeLogLine('{"error":"timeout","found":"reader@example.org","refused":{"stored":1,"token":"secret"}}'), '{"error":"timeout","refused":{"stored":1}}');
+});
+
+test('what only an operator can settle at Stripe is mailed once, with the Stripe ID and nothing about the person', async t => {
+  const site = await host(t), paid = id => ({ event: 'payment_during_deletion', accountId: 'account-secret', subscriptionId: id });
+  site.fresh = true;
+  site.events = ['plain "payment_during_deletion" text', { event: 'maintenance' }];
+  assert.deepEqual(await site.look(), []);
+  site.events.push(paid('sub_One'), { event: 'other' }, paid('sub_Two'), paid('reader@example.org'));
+  // Nothing is lost while the log or the mail does not work.
+  site.unreadable = true;
+  assert.match((await site.look())[0].text, /^the log of Stripe events cannot be read, so a refund that is owed could be missed\./u);
+  site.unreadable = false; site.broken = true;
+  await assert.rejects(site.look());
+  site.broken = false;
+  const [mail, ...more] = await site.look();
+  assert.deepEqual([mail.subject, more], ['Justup: something to settle at Stripe', []]);
+  assert.match(mail.text, /^Stripe: A reader paid while the account was being deleted\. Refund .*\n3 since 2026-01-01 00:15 UTC: sub_One, sub_Two, 1 without a readable ID, see the log of the runner\.\n$/u);
+  assert.deepEqual(await site.look(), []);
+
+  // Many at once are one mail; IDs that do not fit follow, and an event without one is only counted.
+  site.events.push(...Array.from({ length: 60 }, (_, index) => paid(`sub_${index}x`)), ...Array.from({ length: 40 }, () => ({ event: 'restored_subscription_unresolved', accountId: 'account-secret', reason: 'billing_evidence_invalid' })));
+  const [first] = await site.look(), [second] = await site.look();
+  assert.match(first.text, /60 since .*: sub_0x, .*sub_49x, 10 more in the next mail\.\n\nStripe: After a restore, .*\n40 since 2026-01-01 00:\d\d UTC\. See the log of the API/u);
+  assert.match(second.text, /\n10 since .*: sub_50x, .*sub_59x\.\n$/u);
+  assert.ok(site.mails.every(({ text }) => !/account-secret|reader@/u.test(text)));
+});
+
+test('a refund that is owed is told on a day without mails left, on the next one', async t => {
+  const site = await host(t);
+  site.fresh = true; site.maxDaily = 2;
+  for (const id of ['sub_One', 'sub_Two', 'sub_Three']) {
+    site.events.push({ event: 'payment_during_deletion', subscriptionId: id });
+    await site.look();
+  }
+  assert.equal(site.mails.length, 1);
+  await site.look(24 * 60);
+  assert.match(site.mails.at(-1).text, /2 since .*: sub_Two, sub_Three\./u);
+});
+
+test('the server still writes the Stripe events of the list under these names', async () => {
+  const text = await readFile(new URL('../../server/stripe-billing.mjs', import.meta.url), 'utf8');
+  assert.ok(text.includes("event:'restored_subscription_unresolved'"));
+  assert.deepEqual(Object.keys(BILLING_EVENTS), ['payment_during_deletion', 'restored_subscription_unresolved']);
 });
