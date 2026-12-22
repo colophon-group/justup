@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -487,4 +487,72 @@ test('settings are complete, name R2 and never hold a private key', () => {
   for (const wrong of [{ JUSTUP_BACKUP_RECIPIENT: 'AGE-SECRET-KEY-1SYNTHETIC' }, { JUSTUP_BACKUP_ENDPOINT: 'https://example.org' }, { JUSTUP_BACKUP_SECRET_ACCESS_KEY: '' }]) {
     assert.throws(() => backupSettings({ ...env, ...wrong }), /four JUSTUP_BACKUP settings/u);
   }
+});
+
+// The steps that the guide gives root, on a temporary volume. Only what needs root or systemd is replaced: a unit becomes a
+// process of this user with the unit's environment, and /var/tmp becomes the directory that the unit would show there.
+function guide(site) {
+  const text = readFileSync(new URL('./README.md', import.meta.url), 'utf8'), checkout = fileURLToPath(new URL('../../', import.meta.url)), work = join(site.volume, 'restore/work');
+  mkdirSync(join(site.volume, 'restore'), { mode: 0o700 });
+  const block = (heading, mark) => {
+    const from = text.indexOf(`\n### ${heading}\n`), end = text.slice(from + 4).search(/\n##+ /u);
+    const found = [...text.slice(from, from + 4 + end).matchAll(/^ *```sh\n([^]*?)^ *```$/gmu)].map(([, script]) => script).filter(script => script.includes(mark));
+    assert.equal(found.length, 1, `${heading}: ${mark}`);
+    return found[0];
+  };
+  const here = script => [['/srv/justup_preview/current/app', checkout], ['/srv/justup_preview/current/runtime/bin/node', process.execPath], ['../runtime/bin/node', process.execPath],
+    ['/srv/justup_preview', site.volume], ['/var/tmp', work], ['<backupPublicKey>', HOST], // Only GNU's mv has -T.
+    ...process.platform === 'linux' ? [] : [['mv -T ', `${process.execPath} -e "fs.renameSync(...process.argv.slice(1))" `]]]
+    .reduce((all, [from, to]) => all.replaceAll(from, to), script);
+  const functions = block('Run a program of a release', 'run_as()'), stand = `
+    umask 022
+    chown() { :; }
+    install() {
+      local kept=()
+      while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2;; *) kept+=("$1"); shift;; esac; done
+      command install "\${kept[@]}"
+    }
+    run_as() (
+      set -o pipefail; [ "$1" = justup-preview-api ] || exit 9; shift; environment=(); umask 007; cd '${checkout}'
+      while [ $# -gt 0 ]; do case "$1" in -p) shift 2;; -E) environment+=("$2"); shift 2;; *) break;; esac; done
+      env "\${environment[@]}" "$@" 2>&1 | cat -v
+    )`;
+  const run = script => spawnSync('bash', ['-c', `${here(functions)}\n${stand}\n${here(script)}`], { encoding: 'utf8', env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1' } });
+  return { block, run, works: script => { const done = run(script); assert.equal(done.status, 0, done.stdout + done.stderr); return done.stdout; } };
+}
+// A set of a database with these accounts, where a restore expects it.
+async function restorable(t, ids) {
+  const site = host(t), steps = guide(site);
+  site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT');
+  for (const id of ids) site.store.db.prepare('INSERT INTO auth_accounts VALUES(?,?,1)').run(id, `${id}@example.test`);
+  site.now = Date.now(); await site.run();
+  renameSync(site.open(site.keys('sets')[0]), join(site.volume, 'restore/set'));
+  return { ...steps, site, accounts: () => reading(join(site.state, DATABASE), db => db.prepare('SELECT id FROM auth_accounts ORDER BY id').all().map(({ id }) => id)) };
+}
+
+test('the guide restores a set without any journal, keeps what only the log holds, and follows no link in the state directory', async t => {
+  const { block, run, works, site, accounts } = await restorable(t, ['gone', 'stays']), heading = 'When the journal is lost everywhere';
+  const secret = join(site.volume, 'root-only'), place = block(heading, 'mv -T $state'), start = block(heading, '--new-deletion-journal');
+  writeFileSync(secret, 'root');
+  // What a service that was broken into can leave there.
+  symlinkSync(secret, join(site.state, 'restored.sqlite'));
+  rmSync(site.journalPath);
+  works(place);
+  assert.equal(statSync(site.state).mode & 0o7777, 0o2770);
+  // A second time it would replace the only copy of the database that was there before.
+  assert.notEqual(run(place).status, 0);
+  writeFileSync(join(site.state, `${DATABASE}-wal`), 'old');
+  assert.match(run(start).stdout, /preview.sqlite-wal is there already/u);
+  rmSync(join(site.state, `${DATABASE}-wal`));
+  assert.match(works(start), /"deletionJournal":"new"/u);
+  works(block(heading, '"kind":"account"').replace('<time>', String(Date.now())).replace('<id>', 'gone'));
+  // A process that is killed leaves its last writes in the -wal alone.
+  spawnSync(process.execPath, ['--no-warnings', '-e', `const db = new (require('node:sqlite').DatabaseSync)(${JSON.stringify(join(site.state, DATABASE))});
+    db.exec("PRAGMA journal_mode=WAL; INSERT INTO auth_accounts VALUES('late','late@example.test',1)"); process.kill(process.pid, 'SIGKILL');`]);
+  symlinkSync(secret, join(site.state, 'restored.sqlite'));
+  assert.match(works(block(heading, '--prepare-restored-db')), /"deletionsRepeated":1/u);
+  works(block(heading, 'rm -f preview.sqlite-wal'));
+  assert.deepEqual([accounts(), readFileSync(secret, 'utf8')], [['late', 'stays'], 'root']);
+  assert.match(works(block(heading, 'Address or number').replace(/read -rp '[^']*' known/u, "known='Stays@Example.test'")), /id: 'stays'/u);
+  assert.match(works(block(heading, '--skip')), /"restoredBilling": "skipped"/u);
 });
