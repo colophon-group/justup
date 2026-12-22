@@ -47,10 +47,29 @@ test('no region has the label of a city in its country, and its label finds it i
   const rows=table(),regions=rows.filter(row=>row[2]==='region'),cities=new Set(rows.filter(row=>row[2]==='city').map(row=>places.label(row[0])));
   assert.deepEqual(regions.filter(row=>cities.has(places.label(row[0]))),[]);
   assert.equal(places.label('5128638'),'New York (region), United States');assert.equal(places.label('2745909','de'),'Utrecht (Region), Niederlande');
-  // A few names belong to two regions of one country, of which one is much larger.
   for(const locale of LANGUAGES)assert.ok(regions.filter(row=>!ids(places.label(row[0],locale)).includes(row[0])).length<=6,locale);
   // The name of the country has brackets of its own.
   assert.deepEqual(ids('Andreas, Man (Île)'),['9782164']);
+});
+
+test('an English label means the place that has it, so that a place survives being shown and read back',()=>{
+  const having=new Map();for(const [id] of table()){const label=places.label(id);having.set(label,[...having.get(label)??[],id]);}
+  const labels=[...having].filter(([label])=>/[,(]/.test(label));
+  assert.deepEqual(labels.filter(([label,wanted])=>String([...ids(label)].sort())!==String([...wanted].sort())),[]);
+  // A country alone can share its name with places elsewhere, and a city with its country.
+  const others=[...having].filter(([label])=>!labels.some(([other])=>other===label)&&ids(label).some(id=>!having.get(label).includes(id))).map(([label])=>label);
+  assert.deepEqual(others.sort(),['Georgia','Grenada','Palau','Saint Barthélemy','Saint Martin']);
+  assert.deepEqual([ids('Porto'),ids('Porto, Portugal')],[['2735941','2735943'],['2735943']]);
+  for(const name of ['Quebec','Quebec, Canada','Quebec, Kanada'])assert.deepEqual(ids(name),['6115047','6325494'],name);
+});
+
+test('the word for a region counts only where it belongs to the name',()=>{
+  const labels=text=>places.mentioned(text).flatMap(({places})=>places.map(({label})=>label));
+  assert.deepEqual(labels('Remote in any state. Georgia office'),['Georgia','Georgia, United States']);
+  assert.deepEqual(labels('Solid state Zurich'),['Zurich, Switzerland']);assert.deepEqual(labels('Zurich department store'),['Zurich, Switzerland']);
+  assert.deepEqual(labels('Berlin land use'),['Berlin, Germany']);assert.deepEqual(labels('the state of Georgia'),['Georgia, United States']);
+  for(const name of ['Canton of St. Gallen','Kanton St. Gallen','canton de Saint-Gall','St. Gallen (Kanton)'])assert.deepEqual(ids(name),['2658821'],name);
+  assert.deepEqual(['Tashkent (region), Uzbekistan','Almaty (region), Kazakhstan','Adrar (region), Algeria'].map(name=>places.label(ids(name)[0])),['Tashkent (region), Uzbekistan','Almaty (region), Kazakhstan','Adrar (region), Algeria']);
 });
 
 test('one place is left where another of its name is clearly larger or holds it',()=>{

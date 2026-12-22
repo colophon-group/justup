@@ -38,7 +38,7 @@ first look-up by name, so a process that needs only parents and codes does not p
 Names are compared without case, accents and punctuation, and "Koeln" equals "Köln". `find` applies these rules in order:
 
 1. The whole text is a name, or a region's name with the word for a region before it, after it or in brackets, in the five languages:
-   "Province of Quebec", "Lagos State", "Zurich (canton)".
+   "Province of Quebec", "Lagos State", "Zurich (canton)". Punctuation between the two ends the name.
 2. Otherwise each part after a comma or in brackets has to name the region or the country around the first part: "London,
    Ontario", "London (Canada)", "New York (region), United States", "Portland, OR". Codes count only here.
 3. A group or an area leaves out every region and city of its name: APAC is not the town in Uganda. "America" is both the
@@ -53,6 +53,9 @@ Names are compared without case, accents and punctuation, and "Koeln" equals "K�
    city in Spain, "Alexandria" also the one in Virginia.
 7. All of them, largest first: Georgia, Valencia, Springfield. If the text has letters beyond plain ASCII, the places written
    the same come first: "Münster" gives the German city before the Irish region Munster.
+
+A text that is an English label means the place with that label, before rules 3 to 7: "Porto, Portugal" is the city, "Porto" also the
+district. In the other languages that holds too, unless the name is both a city and its much larger region.
 
 A town whose name rule 5 gives to one much larger place is found only with its region or country: "Portland, Maine", "London, Ontario".
 
