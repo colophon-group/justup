@@ -137,7 +137,7 @@ Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUS
 
 ### Prepare a restored database
 
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:11,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` says whether the services share the file through its group, as they share the live one; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:11,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
 ## Maintenance
 

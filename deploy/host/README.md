@@ -283,43 +283,52 @@ set, its copies and the replaced database. Work as root in one shell with the
    [schema epoch](../../docs/schema.md) of the set, which is the release that wrote it if the epoch has changed since, and
    do not run `start-backups` yet. The deployment opens the site with an empty database, and an account that somebody makes
    there is lost with the restore: [stop Justup](#stop-justup) directly after it.
-2. Copy the opened files to the host. On the same host, instead copy the set with
-   `cp -RP /srv/justup_preview/backups/<UTC time> $aside/set` after the first command:
+2. On the same host, [stop Justup](#stop-justup) before anything else. A backup that still runs can delete the set or replace
+   the journal while you copy, and a deletion made later than your copy of the live journal would come back.
+3. Bring the set to `restore/`. On the same host, take it from the volume:
+
+   ```sh
+   install -d -m 700 $aside && [ ! -e $aside/set ] && cp -RP /srv/justup_preview/backups/<UTC time> $aside/set
+   ```
+
+   When this fails and `$aside/set` is there, it is the set of an earlier restore: delete it with `rm -r $aside/set` and repeat
+   the command. After losing the host, copy the opened files instead:
 
    ```sh
    ssh root@<host> install -d -m 700 /srv/justup_preview/restore
    scp -r opened/set opened/journal root@<host>:/srv/justup_preview/restore/
    ```
 
-3. [Stop Justup](#stop-justup), if it is not stopped yet.
-4. Check the set together with the journal, as the API's user on copies. When the check refuses with
+4. Check the set, as the API's user on copies. On the same host, this takes the live journal, and never one of an earlier
+   attempt:
+
+   ```sh
+   rm -rf $aside/journal && install -d -m 700 $aside/journal && cp -RP $state/deletion-journal.jsonl $aside/journal/ &&
+     hand_over $aside/set $aside/journal && as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey>
+   ```
+
+   After losing the host, check the set together with the journal from the bucket. When the check refuses with
    `journal_older_than_database`, use the journal of the set itself, as [above](#open-a-backup):
 
    ```sh
    hand_over $aside/set $aside/journal && as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey> /var/tmp/journal
    ```
 
-   On the same host the live journal is used. Copy it before the check, and leave `/var/tmp/journal` out of the check:
+   Go on only when the check succeeds and the `set` it prints is the one you chose. Then put the present `state/` aside as a
+   whole, and prepare the set in a new one:
 
    ```sh
-   install -d -m 700 $aside/journal && cp -RP $state/deletion-journal.jsonl $aside/journal/
-   ```
-
-   When the check succeeds, put the present `state/` aside as a whole, and prepare the set in a new one:
-
-   ```sh
-   mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state && as_api /bin/sh -euc '
+   [ -d $aside/work/set ] && mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state && as_api /bin/sh -euc '
      cp /var/tmp/journal/deletion-journal.jsonl /srv/justup_preview/state/deletion-journal.jsonl
      cp /var/tmp/set/preview.sqlite /srv/justup_preview/state/restored.sqlite
      chmod 640 /srv/justup_preview/state/deletion-journal.jsonl
      chmod 660 /srv/justup_preview/state/restored.sqlite
      ../runtime/bin/node server/main.mjs --prepare-restored-db /srv/justup_preview/state/restored.sqlite
-     mv -T /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/preview.sqlite'
+     mv -T /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/preview.sqlite' &&
+     rm -rf $aside/work/set $aside/work/journal && mv -T $aside/old $aside/replaced-$(date -u +%Y%m%dT%H%M%SZ)
    ```
 
-   `mv` refuses while `old` holds an earlier database. Go on only when the last command succeeds. If the preparation is
-   refused, delete the new directory, which holds what people have deleted since, and put the old one back:
-   `rm -r $state && mv -T $aside/old $state`.
+   Go on only when all of it succeeds. Otherwise [undo it](#undo-an-unfinished-restore) before you try again or start Justup.
 5. Compare the database with Stripe, as the runner's user with its settings. The API does not start before this has
    completed. Handle everything it lists as [Operate backups](../../server/README.md#operate-backups) says:
 
@@ -345,6 +354,27 @@ set, its copies and the replaced database. Work as root in one shell with the
 7. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and `opened` and the downloaded
    objects on the owner's machine.
 
+### Undo an unfinished restore
+
+`restore/old` is the `state/` from before, and it has this name only until the new one is ready. Then it is called
+`replaced-<UTC time>`, so it never stands in the way of another restore. While `old` is there, a restore was
+refused or cut off, and `mv` refuses to begin another: that changes nothing. This puts `old` back, also when `state/` is
+missing. It deletes no database and no journal of the host, only the copies made for the check. The unfinished directory stays
+as `refused-<UTC time>`:
+
+```sh
+if [ -d $aside/old ]; then
+  rm -rf $aside/work/set $aside/work/journal
+  { [ ! -e $state ] || mv -T $state $aside/refused-$(date -u +%Y%m%dT%H%M%SZ); } && mv -T $aside/old $state
+else
+  echo 'Nothing to undo: state/ is untouched, or its restore was completed.'
+fi
+```
+
+Do not run it once Justup has started on the restored database: `state/` then holds what people have deleted since. After it,
+start Justup with the old database as in [Stop Justup](#stop-justup), or try again. A new attempt begins with the check of the
+set, and with stopping Justup if it was started meanwhile.
+
 ### When the journal is lost everywhere
 
 Without its journal a set cannot be restored in the usual way, and no command overrides that. The restore below brings
@@ -353,16 +383,24 @@ order it, and the site stays closed until step 7. Work as root on the host, in o
 [functions above](#run-a-program-of-a-release):
 
 1. [Stop Justup](#stop-justup).
-2. Put the set into `/srv/justup_preview/restore/set` and check it. Put the present `state/` aside as a whole. Then
-   place the set's database in a new one and start a journal for it:
+2. Put the set into `/srv/justup_preview/restore/set` as in step 3 [above](#restore), and check it. Go on only when the `set` it
+   prints is the one you chose:
 
    ```sh
-   hand_over $aside/set && as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey> &&
-     mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state && as_api /bin/sh -euc '
-       cp /var/tmp/set/preview.sqlite /srv/justup_preview/state/preview.sqlite
-       chmod 660 /srv/justup_preview/state/preview.sqlite
-       ../runtime/bin/node server/main.mjs --new-deletion-journal'
+   hand_over $aside/set && as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey>
    ```
+
+   Put the present `state/` aside as a whole. Then place the set's database in a new one and start a journal for it:
+
+   ```sh
+   [ -d $aside/work/set ] && mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state && as_api /bin/sh -euc '
+     cp /var/tmp/set/preview.sqlite /srv/justup_preview/state/preview.sqlite
+     chmod 660 /srv/justup_preview/state/preview.sqlite
+     ../runtime/bin/node server/main.mjs --new-deletion-journal'
+   ```
+
+   When this fails, [undo it](#undo-an-unfinished-restore) before you try again. The same undo works until step 4 has
+   succeeded.
 
 3. Find the deletions again. Stripe lists the subscriptions that ended since the set was taken, and the support mailbox
    holds written requests. For each one, append a line to the journal with the time in
@@ -383,7 +421,8 @@ order it, and the site stays closed until step 7. Work as root on the host, in o
      chmod 660 /srv/justup_preview/state/restored.sqlite
      ../runtime/bin/node server/main.mjs --prepare-restored-db /srv/justup_preview/state/restored.sqlite
      rm -f /srv/justup_preview/state/preview.sqlite-wal /srv/justup_preview/state/preview.sqlite-shm
-     mv -T /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/preview.sqlite'
+     mv -T /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/preview.sqlite' &&
+     rm -rf $aside/work/set && { [ ! -d $aside/old ] || mv -T $aside/old $aside/replaced-$(date -u +%Y%m%dT%H%M%SZ); }
    ```
 
 5. Compare the database with Stripe as in step 5 [above](#restore), and handle everything it lists, or record with `--skip`
