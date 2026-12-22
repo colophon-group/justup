@@ -54,15 +54,15 @@ async function publish(f, value = snapshot()) {
 }
 
 test('current snapshot supports sampled roles and separate salary units without inventing history or hidden jobs', t => {
-  const f = fixture(t, [job('visible-usd', 3, { occupation: { id: '23', name: 'Developer' }, salary: { min: 100, max: 200, currency: 'USD', period: 'year' } }),
+  const f = fixture(t, [job('visible-usd', 3, { occupation: { id: '1', name: 'Software Engineer' }, salary: { min: 100, max: 200, currency: 'USD', period: 'year' } }),
     job('visible-eur', 4, { salary: { min: 10, max: null, currency: 'EUR', period: 'hour' } }),
-    job('visible-month', 5, { occupation: { id: '23', name: 'Developer' }, salary: { min: 5, max: 8, currency: 'USD', period: 'month' } }),
+    job('visible-month', 5, { occupation: { id: '1', name: 'Software Engineer' }, salary: { min: 5, max: 8, currency: 'USD', period: 'month' } }),
     job('missing-unit', 6, { salary: { min: 30, max: 40, currency: null, period: 'year' } }),
     job('unlabelled', 7), job('hidden-latest', 1, { occupation: { id: 'secret-role', name: 'Restricted title' }, salary: { min: 999, max: 999, currency: 'PRIVATE', period: 'secret' } })]);
   const report = f.reports.report('company-1');
   assert.equal(report.monitoringSince, null); assert.equal(report.hiringHistory.state, 'unavailable');
   assert.deepEqual(report.sourceChecks,{state:'unavailable',items:[]});
-  assert.deepEqual(report.hiringRoles, { state: 'available', sampleSize: 5, labelledSampleSize: 2, unknownSampleSize: 3, items: [{ id: '23', name: 'Developer', count: 2 }] });
+  assert.deepEqual(report.hiringRoles, { state: 'available', sampleSize: 5, labelledSampleSize: 2, unknownSampleSize: 3, items: [{ id: 'software-engineering', name: 'Software Engineering', count: 2 }] });
   assert.equal(report.reportedSalaries.reportedSampleSize, 4); assert.equal(report.reportedSalaries.incompleteSampleSize, 1);
   assert.equal(report.reportedSalaries.unknownSampleSize, 1);
   assert.deepEqual(report.reportedSalaries.groups.map(value => [value.currency, value.period, value.min, value.max]), [['EUR', 'hour', 10, null], ['USD', 'month', 5, 8], ['USD', 'year', 100, 200]]);
@@ -73,6 +73,15 @@ test('current snapshot supports sampled roles and separate salary units without 
   f.setNow(AT + DAY_MS);
   assert.equal(f.reports.report('company-1').hiringRoles.state, 'unavailable');
   assert.equal(f.reports.report('company-1').provenance.sampleObservedThrough, null);
+});
+
+test('roles roll up to occupation domains and an unlisted occupation counts as unlabelled', t => {
+  const occupied = (id, occupationId, name) => job(id, 3, { occupation: { id: occupationId, name } });
+  const f = fixture(t, [occupied('scientist', '8', 'Data Scientist'), occupied('engineer', '7', 'Data Engineer'), occupied('designer', '13', 'Designer'),
+    occupied('unlisted', '999999', 'Data Whisperer'), job('unlabelled')]);
+  const { hiringRoles } = f.reports.report('company-1');
+  assert.deepEqual(hiringRoles, { state: 'available', sampleSize: 5, labelledSampleSize: 3, unknownSampleSize: 2,
+    items: [{ id: 'data-ai', name: 'Data & AI', count: 2 }, { id: 'product-design', name: 'Product & Design', count: 1 }] });
 });
 
 test('experience and workplace summaries count only structured labels on eligible public company listings', t => {
@@ -118,7 +127,7 @@ test('hiring footprint counts direct country IDs only in eligible public company
 
   f.setNow(AT + 1);
   const remaining = ['unmapped', 'recent', 'other-company'].map(id => JSON.parse(f.db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get(id).data_json))
-    .map(row => ({ ...row, active: true, reserved: false, hasContent: true, bodyText: null, evidence: { ...row.evidence, metadataFetchedAt: iso(AT + 1) } }));
+    .map(row => ({ ...row, lastObserved: iso(AT + 1), active: true, reserved: false, hasContent: true, bodyText: null, evidence: { ...row.evidence, metadataFetchedAt: iso(AT + 1) } }));
   f.load(remaining, { observations: ['multiple', 'swiss'].map(id => ({ id, active: false, observedAt: iso(AT + 1), reserved: false })) });
   assert.deepEqual(f.reports.report('company-1').hiringFootprint, {
     state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 1,
@@ -133,7 +142,7 @@ test('hiring footprint counts direct country IDs only in eligible public company
 
 test('crossed one-sided salary observations keep their counts without a reversed band or lost role/source evidence', async t => {
   const f = fixture(t, [
-    job('lower-only', 3, { occupation: { id: '23', name: 'Developer' }, salary: { min: 100, max: null, currency: 'USD', period: 'year' } }),
+    job('lower-only', 3, { occupation: { id: '1', name: 'Software Engineer' }, salary: { min: 100, max: null, currency: 'USD', period: 'year' } }),
     job('upper-only', 4, { salary: { min: null, max: 50, currency: 'USD', period: 'year' } }),
   ]);
   await publish(f, snapshotV2());
@@ -144,7 +153,7 @@ test('crossed one-sided salary observations keep their counts without a reversed
     incompleteSampleSize: 0, unknownSampleSize: 0,
     groups: [{ currency: 'USD', period: 'year', sampleSize: 2, min: null, max: null }] });
   assert.deepEqual(report.hiringRoles, { state: 'available', sampleSize: 2, labelledSampleSize: 1, unknownSampleSize: 1,
-    items: [{ id: '23', name: 'Developer', count: 1 }] });
+    items: [{ id: 'software-engineering', name: 'Software Engineering', count: 1 }] });
   assert.equal(report.sourceChecks.state, 'available');
   assert.equal(report.sourceChecks.items[0].publicLink.url, 'https://careers.example.com/team/jobs');
   assert.equal(report.hiringHistory.state, 'available');
@@ -316,7 +325,7 @@ test('the scheduled ingest preserves source reports separately from a request sh
   await runIngest({ store: f.store, now: f.now, client: createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, now: f.now, sleep: async () => {} }) });
   assert.equal(f.feed.company('company-1').id, 'company-1'); assert.equal(f.feed.companies().items.length, 2);
   assert.equal(reading.follows('synthetic-owner').items[0].companyId, id);
-  assert.equal(f.db.prepare('SELECT company_id FROM job_source_identities').get().company_id, 'company-1');
+  assert.equal(f.db.prepare('SELECT company_id FROM justup_jobs').get().company_id, 'company-1');
   await publish(f);
   assert.equal(f.reports.report('company-1').companyId, 'company-1'); assert.equal(f.reports.report('company-1').hiringHistory.state, 'available');
   assert.equal(f.reports.report(id).hiringHistory.state, 'unavailable');assert.equal(f.reports.report(id).hiringRoles.sampleSize,0);

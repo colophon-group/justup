@@ -81,6 +81,7 @@ test('catalogue continuation keeps buffered rows and reports stale cursors witho
   for (let index = 0; index < 25 && pages === 0; index++) { await page.locator('#company-tail').scrollIntoViewIfNeeded(); await page.waitForTimeout(460); }
   await expect(page.locator('#company-scroll-status')).toContainText('The catalogue changed');
   await expect(page.getByRole('button', { name: 'Reload directory' })).toBeVisible();
+  await expect(page.locator('#company-tail').getByRole('link')).toHaveCount(0);
   await expect(rows).toHaveCount(20); expect(pages).toBe(1);
   await page.waitForTimeout(600); expect(pages).toBe(1);
   await expect(page.locator('#company-scroll-status')).not.toContainText('All companies in our catalogue.');
@@ -94,10 +95,11 @@ test('company report dates hydrate consistently across browser time zones', asyn
   expect(errors).toEqual([]);
 });
 
-test('sample reports retain source occupation labels and stay readable in five locales on mobile', async ({ page }) => {
+test('sample reports name role families in the interface language and stay readable in five locales on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
+  for (const [locale, software, data] of [['en', 'Software Engineering', 'Data & AI'], ['de', 'Softwareentwicklung', 'Daten & KI'],
+    ['fr', 'Génie logiciel', 'Données et IA'], ['it', 'Ingegneria del software', 'Dati e IA'], ['es', 'Ingeniería de software', 'Datos e IA']]) {
     const response = await page.goto(`${locale === 'en' ? '' : '/' + locale}/companies/library`);
     const source = await response.text();
     const readHead = html => {
@@ -108,8 +110,8 @@ test('sample reports retain source occupation labels and stay readable in five l
     };
     const httpMetadata = await page.evaluate(readHead, source);
     await expect.poll(() => page.evaluate(readHead)).toEqual(httpMetadata);
-    await expect(page.locator('.report-role-row').first()).toContainText('Software developers');
-    await expect(page.locator('.report-role-row').last()).toContainText('Archivists & curators');
+    await expect(page.locator('.report-role-row').first()).toContainText(software);
+    await expect(page.locator('.report-role-row').last()).toContainText(data);
     await expect(page.locator('.report-metric').nth(1)).toContainText('5 / 6');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
@@ -259,4 +261,23 @@ test('a mismatched company identity cannot publish wrong facts under the request
   await expect(page.locator('#company-page [role=status]')).toHaveText('Le répertoire des entreprises n’a pas pu être vérifié. Réessayez dans un instant.');
   expect(await page.content()).not.toContain('WRONG_COMPANY_CANARY');
   expect(await page.locator('head').innerHTML()).not.toContain('Wrong company facts.');
+});
+
+test('the edition date hydrates from the server render and then shows the reader\'s own day', async ({ page }) => {
+  const problems = []; page.on('pageerror', error => problems.push(error.message));
+  page.on('console', message => { if (message.type() === 'error' && /hydrat/i.test(message.text())) problems.push(message.text()); });
+  await mockApi(page, { 'GET /session': session({ user: null }) });
+  // Fix the server's render time: Sunday in UTC is already Monday in this file's time zone, UTC+14.
+  let rendered;
+  await page.route(origin + '/', async route => {
+    const response = await route.fetch(), html = await response.text();
+    rendered = html.match(/&quot;renderedAt&quot;:&quot;([^&]+)&quot;/)[1];
+    const serverDate = /(<time id="edition-date")[^>]*>[^<]*</;
+    expect(html).toMatch(serverDate);
+    await route.fulfill({ response, body: html.replaceAll(rendered, '2026-12-06T12:00:00.000Z').replace(serverDate, '$1 datetime="2026-12-06">SUNDAY, 6 DECEMBER 2026<') });
+  });
+  await page.goto('/');
+  await expect(page.locator('#edition-date')).toHaveText('MONDAY, 7 DECEMBER 2026');
+  await expect(page.locator('#edition-date')).toHaveAttribute('datetime', '2026-12-07');
+  expect(problems).toEqual([]);
 });

@@ -2,6 +2,8 @@
 // exact-preview acceptance or account/request deletion; this never configures a crawler.
 import { createHash, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
+import { noDeletionJournal } from './deletion-journal.mjs';
+import { lastingLimit, transaction as writeTransaction } from './store.mjs';
 
 const KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const COMPANY_EVIDENCE_MAX_BYTES = 384 * 1024;
@@ -9,6 +11,8 @@ const ATS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayjobs.com'
 const problem = (code, status = 400, message = 'Invalid request.') => Object.assign(new Error(message), { code, status });
 const fold = (value) => value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en');
 const plain = (value) => value != null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+// Why a request ended unresolved without a model answer.
+export const UNRESOLVED_REASONS = Object.freeze(['research_limit_day', 'research_limit_month', 'research_unavailable']);
 function exactKeys(value, required, optional = []) {
   if (!plain(value) || required.some((key) => !Object.hasOwn(value, key))
       || Object.keys(value).some((key) => !required.includes(key) && !optional.includes(key))) throw problem('invalid_input');
@@ -113,8 +117,8 @@ function importedCandidate(company) {
     evidenceUrls: [...new Set(evidenceUrls)].slice(0, 8), coverage: { state: company.coverage?.state??'imported_snapshot' } };
 }
 
-export function createCompanyService({ db, feed, tasks, config = {}, now = Date.now, beforePrivateDelete, afterPrivateTransaction, withPrivateTransaction, model = null, availability, readingPreferences, ownerAuthority, records } = {}) {
-  if (!db || !feed?.companies || !tasks?.enqueue || (beforePrivateDelete != null && typeof beforePrivateDelete !== 'function')) throw new TypeError('Invalid company service configuration.');
+export function createCompanyService({ db, feed, tasks, config = {}, now = Date.now, recordDeletion = noDeletionJournal, model = null, availability, readingPreferences, ownerAuthority, records } = {}) {
+  if (!db || !feed?.companies || !tasks?.enqueue || typeof recordDeletion !== 'function') throw new TypeError('Invalid company service configuration.');
   const maxPerOwner = config.maxCompanyRequestsPerOwner ?? 32;
   if (!Number.isSafeInteger(maxPerOwner) || maxPerOwner < 1 || maxPerOwner > 96) throw new TypeError('Invalid company request limit.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_company_requests (
@@ -142,6 +146,13 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       db.exec("ALTER TABLE justup_company_requests ADD COLUMN acceptance_priority TEXT NOT NULL DEFAULT 'standard' CHECK(acceptance_priority IN ('premium','standard'))");
     if (!columns.has('monitoring_boards_json')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_boards_json TEXT');
     if (!columns.has('monitoring_started_at')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_started_at INTEGER');
+    // Why research ended unresolved without a model answer, as a code the browser words.
+    if (!columns.has('reason')) db.exec(`ALTER TABLE justup_company_requests ADD COLUMN reason TEXT CHECK(reason IN (${UNRESOLVED_REASONS.map(reason => `'${reason}'`).join(',')}))`);
+  });
+  // However a research task fails for good, its request stops waiting, so the same input can be requested again.
+  tasks.onTerminalFailure?.('company_resolution', (task) => {
+    db.prepare("UPDATE justup_company_requests SET status='unresolved',candidate_json=NULL,clarification=NULL,reason=?,preview_revision=preview_revision+1 WHERE owner_id=? AND task_id=? AND status='pending'")
+      .run('research_unavailable', task.ownerId, task.id);
   });
   if(feed.ensureCompanySetup)transaction(db,()=>{
     for(const found of db.prepare("SELECT candidate_json FROM justup_company_requests WHERE status='accepted' AND candidate_json IS NOT NULL").all()) {
@@ -157,7 +168,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       companyId,setup:found.status==='accepted'&&companyId&&feed.companySetup?{...feed.companySetup(companyId,found),priority:found.acceptance_priority}:null,
       ...(found.monitoring_started_at == null ? {} : {monitoringStartedAt:new Date(found.monitoring_started_at).toISOString()}),
       candidate:candidate?{...candidate,companyId}:null, previewRevision: found.preview_revision,
-      clarification: found.clarification, taskId: found.task_id, createdAt: new Date(found.created_at).toISOString() };
+      clarification: found.clarification, ...(found.status === 'unresolved' && found.reason ? { reason: found.reason } : {}),
+      taskId: found.task_id, createdAt: new Date(found.created_at).toISOString() };
   }
   const requireOwner = (ctx) => {
     if (!ctx.viewer || typeof ctx.accountId !== 'string' || !ctx.accountId) throw problem('unauthenticated', 401, 'Sign in to continue.');
@@ -185,7 +197,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       return result(found, found.status === 'pending' ? 202 : 201);
     }
     if (db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n >= maxPerOwner * 4) {
-      throw Object.assign(problem('task_limit', 429, 'The request limit has been reached.'), { retryAfter: 60 });
+      throw lastingLimit('The request limit has been reached.');
     }
     const fingerprint = createHash('sha256').update(JSON.stringify({ ...input, input: fold(input.input) })).digest('hex');
     const duplicate = db.prepare('SELECT * FROM justup_company_requests WHERE owner_id=? AND fingerprint=?').get(ownerId, fingerprint);
@@ -193,7 +205,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       if(duplicate.status==='unresolved'){
         const retry=tasks.enqueue({ownerId,kind:'company_resolution',requestKey:body.requestKey,payload:{requestId:duplicate.id,...policyPayload}});
         try{transaction(db,()=>{
-          db.prepare("UPDATE justup_company_requests SET status='pending',candidate_json=NULL,clarification=NULL,task_id=? WHERE id=? AND owner_id=? AND status='unresolved'").run(retry.id,duplicate.id,ownerId);
+          db.prepare("UPDATE justup_company_requests SET status='pending',candidate_json=NULL,clarification=NULL,reason=NULL,task_id=? WHERE id=? AND owner_id=? AND status='unresolved'").run(retry.id,duplicate.id,ownerId);
           insertKey(ownerId,body.requestKey,json,duplicate.id);
           db.prepare('INSERT INTO justup_company_request_tasks VALUES(?,?,?)').run(ownerId,duplicate.id,retry.id);
         });}catch(error){tasks.delete(ownerId,retry.id);throw error;}
@@ -203,7 +215,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       return result(duplicate, duplicate.status === 'pending' ? 202 : 201);
     }
     if (db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n >= maxPerOwner) {
-      throw Object.assign(problem('task_limit', 429, 'The request limit has been reached.'), { retryAfter: 60 });
+      throw lastingLimit('The request limit has been reached.');
     }
     const companies = feed.companies({ q: input.input, limit: 50 }).items;
     const exact = companies.filter((company) => fold(company.name) === fold(input.input)).filter((company) => {
@@ -239,9 +251,9 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       if (!found) throw problem('not_found', 404, 'Not found.');
       const candidate = found.candidate_json ? JSON.parse(found.candidate_json) : null;
       if (!candidate || candidate.id !== body.candidateId || found.preview_revision !== body.previewRevision
-          || !['candidate', 'accepted'].includes(found.status)) throw problem('preview_conflict', 409, 'This preview changed. Reload it and try again.');
+          || !['candidate', 'accepted'].includes(found.status)) throw problem('preview_conflict', 409, 'This company match changed. Reload it and try again.');
       if (found.status === 'accepted') {
-        if (found.accept_key !== idempotencyKey) throw problem('idempotency_conflict', 409, 'This preview was already accepted.');
+        if (found.accept_key !== idempotencyKey) throw problem('idempotency_conflict', 409, 'This company was already confirmed.');
         // An exact retry of a preview accepted by an older server can establish
         // its catalogue identity once. Existing explicit follow choices win.
         if(!candidate.companyId&&feed.publishCompany){
@@ -279,7 +291,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         return result(found);
       }
       if(!priorityAccess(ownerId))throw problem('access_denied',403);
-      if(db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n>=maxPerOwner*4)throw problem('task_limit',429);
+      if(db.prepare('SELECT count(*) AS n FROM justup_company_request_keys WHERE owner_id=?').get(ownerId).n>=maxPerOwner*4)throw lastingLimit();
       const prior=db.prepare("SELECT * FROM justup_company_requests WHERE owner_id=? AND status='accepted' AND candidate_json IS NOT NULL ORDER BY created_at,id").all(ownerId)
         .find(found=>(feed.canonicalCompanyId?.(JSON.parse(found.candidate_json).companyId)??JSON.parse(found.candidate_json).companyId)===company.id);
       if(prior) {
@@ -288,7 +300,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         readingPreferences?.followAcceptedCompany(ownerId,company.id,locale);
         feed.ensureCompanySetup?.(company.id);return result(row(ownerId,prior.id));
       }
-      if(db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n>=maxPerOwner)throw problem('task_limit',429);
+      if(db.prepare('SELECT count(*) AS n FROM justup_company_requests WHERE owner_id=?').get(ownerId).n>=maxPerOwner)throw lastingLimit();
       const id=randomUUID(),candidate=importedCandidate(company),fingerprint=createHash('sha256').update(`priority:${company.id}`).digest('hex');
       db.prepare(`INSERT INTO justup_company_requests(id,owner_id,input_text,domain,career_url,scope,fingerprint,status,candidate_json,preview_revision,clarification,task_id,created_at)
         VALUES(?,?,?,?,?,NULL,?,'candidate',?,1,NULL,NULL,?)`).run(id,ownerId,company.name,candidate.domain,null,fingerprint,JSON.stringify(candidate),now());
@@ -308,6 +320,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     records?.deleteReference(ownerId,id);
     return true;
   }
+  const replayDeletion={company_request(id){const found=db.prepare('SELECT owner_id FROM justup_company_requests WHERE id=?').get(id);if(found)deleteRecord(found.owner_id,id);}};
   function deleteAccountData(ownerId) {
     for (const found of db.prepare('SELECT id FROM justup_company_requests WHERE owner_id=?').all(ownerId)) deleteRecord(ownerId, found.id);
     db.prepare('DELETE FROM justup_company_request_keys WHERE owner_id=?').run(ownerId);
@@ -348,15 +361,11 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (!id || id.length > 128 || id.includes('/')) throw problem('invalid_input');
     if (ctx.path.endsWith('/accept') && ctx.method === 'POST') return accept(ownerId,id,ctx.body,ctx.idempotencyKey,ctx.interfaceLocale);
     if (!ctx.path.endsWith('/accept') && ctx.method === 'DELETE') {
-      const remove=() => {
+      writeTransaction(db,() => {
         if (!row(ownerId, id)) throw problem('not_found', 404, 'Not found.');
-        if (typeof beforePrivateDelete !== 'function') throw problem('deletion_unavailable', 503, 'Deletion is temporarily unavailable.');
-        const barrier = beforePrivateDelete();
-        if (barrier && typeof barrier.then === 'function') throw new TypeError('Deletion barrier must be synchronous.');
+        recordDeletion('company_request', id);
         deleteRecord(ownerId, id);
-      };
-      if(withPrivateTransaction)withPrivateTransaction(remove);
-      else try{transaction(db,remove);}finally{if(!db.isTransaction)afterPrivateTransaction?.();}
+      });
       return { status: 200, body: { deleted: true } };
     }
     return null;
@@ -379,13 +388,17 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if(!taskAdmitted(task))return {status:'failed',output:null,errorCode:'processing_unavailable'};
     const found = row(task.ownerId, task.payload?.requestId);
     if ( !found || found.task_id !== task.id || found.status !== 'pending' || !live(task, signal)) return { status: 'failed', output: null, errorCode: 'preview_conflict' };
-    let resolution, failure = null;
+    let resolution, failure = null, reason = null;
     try {
       if (typeof model?.resolveCompany !== 'function' || (typeof model.available === 'function' && !model.available('company_resolution'))) throw problem('dependency_unavailable', 503);
-      resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) }, { signal }));
+      resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) },
+        { signal, subject: { scope: 'account', id: task.ownerId } }));
     } catch (error) {
-      failure = error.code === 'dependency_unavailable' ? 'dependency_unavailable' : error.code === 'invalid_input' || error.code === 'invalid_output' ? 'invalid_output' : 'provider_unavailable';
-      resolution = { status: 'unresolved', candidate: null, clarification: failure === 'invalid_output' ? 'The company evidence could not be verified.' : 'Company research is temporarily unavailable. Try again later.' };
+      // A spend limit says when research resumes: the rolling 32-day limit or a daily one, which resets at 00:00 UTC.
+      const spendLimit = error.code === 'budget_exhausted';
+      failure = spendLimit ? 'company_research_limit' : error.code === 'dependency_unavailable' ? 'dependency_unavailable' : error.code === 'invalid_input' || error.code === 'invalid_output' ? 'invalid_output' : 'provider_unavailable';
+      reason = spendLimit ? (error.scope === 'month' ? 'research_limit_month' : 'research_limit_day') : failure === 'invalid_output' ? null : 'research_unavailable';
+      resolution = { status: 'unresolved', candidate: null, clarification: failure === 'invalid_output' ? 'The company evidence could not be verified.' : null };
     }
     try {
       return transaction(db, () => {
@@ -393,8 +406,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         if (!live(task, signal)) return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         const current = row(task.ownerId, found.id);
         if (!current || current.task_id !== task.id || current.status !== 'pending') return { status: 'failed', output: null, errorCode: 'preview_conflict' };
-        db.prepare('UPDATE justup_company_requests SET status=?,candidate_json=?,preview_revision=preview_revision+1,clarification=? WHERE owner_id=? AND id=? AND task_id=? AND status=\'pending\'')
-          .run(resolution.status, resolution.candidate ? JSON.stringify(resolution.candidate) : null, resolution.clarification, task.ownerId, found.id, task.id);
+        db.prepare('UPDATE justup_company_requests SET status=?,candidate_json=?,preview_revision=preview_revision+1,clarification=?,reason=? WHERE owner_id=? AND id=? AND task_id=? AND status=\'pending\'')
+          .run(resolution.status, resolution.candidate ? JSON.stringify(resolution.candidate) : null, resolution.clarification, reason, task.ownerId, found.id, task.id);
         if(resolution.provenance?.length)db.prepare('INSERT OR REPLACE INTO justup_company_evidence VALUES(?,?,?,?)').run(found.id,task.ownerId,current.preview_revision+1,JSON.stringify(resolution.provenance));
         const outcome = { status: failure ? 'failed' : resolution.status === 'candidate' ? 'succeeded' : 'warning',
           output: failure ? null : { requestId: found.id, previewRevision: current.preview_revision + 1 }, ...(failure ? { errorCode: failure } : {}) };
@@ -406,5 +419,5 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       throw error;
     }
   }
-  return { capabilities: ()=>({ companyRequests: typeof availability==='function'?availability()===true:true }), route, taskResult, deleteAccountData, runTask };
+  return { capabilities: ()=>({ companyRequests: typeof availability==='function'?availability()===true:true }), route, taskResult, deleteAccountData, replayDeletion, runTask };
 }

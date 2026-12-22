@@ -1,8 +1,9 @@
 // The scoped feed uses the same freshness and access rules as the main feed.
 import {useEffect, useRef, useState} from 'react';
-import type {ApiClient} from '../../api/client.ts';
+import {isAbortError, type ApiClient} from '../../api/client.ts';
 import type {CompanyPositionsPage} from '../../api/types.ts';
 import {useInterfaceLocale} from '../../i18n/LocaleProvider.tsx';
+import {JobRow} from '../search/JobRow.tsx';
 
 export function CompanyPositions({client, companyId}: {client:ApiClient; companyId:string}) {
   const {t} = useInterfaceLocale();
@@ -10,6 +11,7 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
   const [page, setPage] = useState<CompanyPositionsPage>();
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle');
   const section = useRef<HTMLElement>(null);
+  const interrupted = useRef(false);
 
   useEffect(() => {
     const open = () => {
@@ -25,9 +27,14 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
       window.removeEventListener('popstate', open);
     };
   }, []);
+  // A session check cancels a read under way; the same page is read again once the session is confirmed.
+  useEffect(() => client.onSessionResumed(() => {
+    if (interrupted.current) setRequest(previous => previous && {...previous});
+  }), [client]);
   useEffect(() => {
     if (!request) return;
     const controller = new AbortController();
+    interrupted.current = false;
     setState('loading');
     client.getCompanyPositions(companyId,request.cursor,controller.signal).then(result => {
       if (controller.signal.aborted) return;
@@ -39,8 +46,10 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
         return {...result, items:[...previous.items,...result.items.filter(item => !known.has(item.id))]};
       });
       setState('ready');
-    }).catch(() => {
-      if (!controller.signal.aborted) {setPage(undefined);setState('failed');}
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (isAbortError(error)) {interrupted.current = true;return;}
+      setPage(undefined);setState('failed');
     });
     return () => controller.abort();
   }, [client,companyId,request]);
@@ -48,10 +57,8 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
   const unavailable = state === 'failed' || page?.continuation.state === 'paused';
   return <section id="positions" ref={section} tabIndex={-1} aria-labelledby="positions-title" aria-busy={state === 'loading'}>
     <h2 id="positions-title">{t('Positions')}</h2>
-    {page?.items.length ? <ul>{page.items.map(item => <li key={item.id}>
-      <a href={item.sourceUrl} target="_blank" rel="noopener noreferrer">{item.title}</a>
-      {item.locations.length ? <p>{item.locations.map(location => location.name).join(' · ')}</p> : null}
-    </li>)}</ul> : null}
+    {page?.items.length ? <div className="position-rows">{page.items.map(item =>
+      <JobRow key={item.id} job={item} onCompanyPage viewed={item.viewed === true} animated={false} reducedMotion />)}</div> : null}
     {unavailable ? <><p role="status">{t('Positions are temporarily unavailable.')}</p>
       <button className="text-link" onClick={() => setRequest({cursor:null})}>{t('Try again')}</button></> : null}
     {state === 'ready' && page?.continuation.state === 'exhausted' && !page.items.length

@@ -26,23 +26,32 @@ export function postingLanguageTags(values) {
   }
   return [...tags];
 }
+// Members of a macrolanguage (the IANA registry's `Macrolanguage` field) that canonicalisation leaves as their own
+// primary subtag and job sources use interchangeably with it: Bokmål and Nynorsk are both Norwegian.
+const MACROLANGUAGES=new Map([['nb','no'],['nn','no']]);
 /**
- * RFC 4647 basic filtering on canonical tags: a language range matches a tag equal to it or a tag that extends
- * it by whole subtags. `de` matches `de`, `de-CH` and `de-AT`; `de-CH` does not match `de`.
+ * Every language range that matches a canonical tag, narrowest first: the tag, each shorter prefix by whole
+ * subtags (RFC 4647 basic filtering) and then the macrolanguage. `de-CH` gives `de-CH`, `de`; `nb-NO` gives
+ * `nb-NO`, `nb`, `no`.
  */
+export function languageRanges(tag) {
+  const ranges=[tag];
+  for(let prefix=tag;prefix.includes('-');){prefix=prefix.slice(0,prefix.lastIndexOf('-'));ranges.push(prefix);}
+  const macrolanguage=MACROLANGUAGES.get(ranges.at(-1));
+  if(macrolanguage)ranges.push(macrolanguage);
+  return ranges;
+}
+/** Whether a range matches a tag. `de` matches `de`, `de-CH` and `de-AT`, and `no` matches `nb`; `de-CH` does not match `de`. */
 export function languageMatches(range, tag) {
-  return tag===range||tag.startsWith(`${range}-`);
+  return languageRanges(tag).includes(range);
 }
 /**
- * `tag => ranges.some(range => languageMatches(range, tag))`, built once for many tags: each tag is looked up
- * as itself and then each shorter prefix (`de-CH`, then `de`), so the cost per tag does not grow with the
- * number of ranges.
+ * `tag => ranges.some(range => languageMatches(range, tag))`, built once for many tags: only the ranges of each
+ * tag are looked up, so the cost per tag does not grow with the number of ranges.
  */
 export function languageMatcher(ranges) {
   const set=new Set(ranges);
-  return tag=>{
-    for(let prefix=tag;;prefix=prefix.slice(0,prefix.lastIndexOf('-'))){if(set.has(prefix))return true;if(!prefix.includes('-'))return false;}
-  };
+  return tag=>languageRanges(tag).some(range=>set.has(range));
 }
 /**
  * The tags both range lists accept, as one range list: for each pair where one range matches the other, the

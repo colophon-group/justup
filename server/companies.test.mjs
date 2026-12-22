@@ -5,12 +5,16 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { createCompanyService, validateCompanyUrl } from './companies.mjs';
-import { resolveCompanyIdentity } from './model-broker.mjs';
+import { noDeletionJournal } from './deletion-journal.mjs';
+import { createTasks } from './tasks.mjs';
+import { resolveCompanyIdentity } from './company-resolution.mjs';
+// A harness that answers every stage with answer(stage).
+const harness=(answer)=>({run:async({stage})=>({...await answer(stage),webSearches:0,toolCalls:0,costNanodollars:0,model:'test-model',durationMs:1})});
 
 const AT = Date.parse('2026-10-31T16:00:00Z');
 const COMPANY = { id: 'source-company', name: 'Known Company', websiteUrl: null,
   evidence: [{ source: 'jobseek_public', url: 'https://jseek.co/' }] };
-function fixture(t, { companies = [], model = null, beforePrivateDelete = () => {}, maxPerOwner = 32 } = {}) {
+function fixture(t, { companies = [], model = null, recordDeletion = () => {}, maxPerOwner = 32 } = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   let clock = AT, serial = 0;
@@ -33,7 +37,7 @@ function fixture(t, { companies = [], model = null, beforePrivateDelete = () => 
     },
   };
   const feed = { companies: () => ({ items: companies }) };
-  const service = createCompanyService({ db, feed, tasks, model, beforePrivateDelete, now: () => clock,
+  const service = createCompanyService({ db, feed, tasks, model, recordDeletion, now: () => clock,
     config: { maxCompanyRequestsPerOwner: maxPerOwner } });
   const ctx = (method, path = '/company-requests', body, ownerId = 'owner-a', extra = {}) => ({ method, path, body,
     viewer: ownerId ? { account: { id: ownerId } } : null, accountId: ownerId, ...extra });
@@ -115,7 +119,7 @@ test('browser input/scope-only website submissions reach one grounded decision w
       assert.deepEqual(input,{input:raw,scope:'European roles',domain:null,careerUrl:null});
       return resolveCompanyIdentity(input,{
         fetchPage:async url=>{const text='<title>Cloud Collective</title><h1>Cloud Collective</h1>Official company website.';return {url,finalUrl:url,status:200,contentType:'text/html',text,bytes:Buffer.byteLength(text),sha256:createHash('sha256').update(text).digest('hex')};},
-        executeStage:async({stage})=>{inferences++;assert.equal(stage,'grounded_decision');const result=candidate();result.data.candidate.name='Cloud Collective';result.data.candidate.evidenceUrls=['https://newcompany.com/'];return {data:result.data,usage:{inputTokens:100,cachedInputTokens:0,outputTokens:50,reasoningOutputTokens:0},toolCalls:0};}
+        harness:harness(stage=>{inferences++;assert.equal(stage,'grounded_decision');const result=candidate();result.data.candidate.name='Cloud Collective';result.data.candidate.evidenceUrls=['https://newcompany.com/'];return {data:result.data,usage:{inputTokens:100,outputTokens:50,cacheReadTokens:0,cacheWriteTokens:0}};})
       }).then(({data,evidenceVerified,evidenceProvenance})=>({data,evidenceVerified,evidenceProvenance}));
     }}});
     const created=await f.create({input:raw,scope:'European roles',requestKey:'ui-shaped'}),task=f.claim(created.body.task.id),outcome=await f.service.runTask(task);
@@ -133,11 +137,11 @@ test('company requests retain protected provenance across the exact www alias',a
     const f=fixture(t,{model:{resolveCompany(input){
       return resolveCompanyIdentity(input,{
         fetchPage:async url=>{assert.equal(url,original);return {url,finalUrl:final,status:200,contentType:'text/html',text,bytes:Buffer.byteLength(text),sha256:hash};},
-        executeStage:async()=>{
+        harness:harness(()=>{
           const {data}=candidate();
           data.candidate={name:'New Company',domain:host,websiteUrl:final,evidenceUrls:[original,final]};
-          return {data,usage:{inputTokens:100,cachedInputTokens:0,outputTokens:50,reasoningOutputTokens:0},toolCalls:0};
-        }
+          return {data,usage:{inputTokens:100,outputTokens:50,cacheReadTokens:0,cacheWriteTokens:0}};
+        })
       }).then(({data,evidenceVerified,evidenceProvenance})=>({data,evidenceVerified,evidenceProvenance}));
     }}});
     const created=await f.create(body('alias',{domain:host})),task=f.claim(created.body.task.id);
@@ -224,8 +228,22 @@ test('provider failure is distinct from ambiguity and leaks no provider text', a
   assert.equal(outcome.errorCode, 'provider_unavailable');
   assert.equal(outcome.output, null);
   const result = await f.service.route(f.ctx('GET'));
-  assert.equal(result.body.items[0].status, 'unresolved');
+  assert.equal(result.body.items[0].status, 'unresolved'); assert.equal(result.body.items[0].reason, 'research_unavailable');
   assert.equal(JSON.stringify(result).includes('secret'), false);
+});
+test('research spends against the requesting account, and a spend limit says when research resumes', async (t) => {
+  let options;
+  const f = fixture(t, { model: { async resolveCompany(_input, given) { options = given; throw Object.assign(new Error('limit'), { code: 'budget_exhausted' }); } } });
+  const created = await f.create(body()), outcome = await f.service.runTask(f.claim(created.body.task.id));
+  assert.deepEqual(options.subject, { scope: 'account', id: 'owner-a' });
+  assert.equal(outcome.status, 'failed'); assert.equal(outcome.errorCode, 'company_research_limit');
+  const [item] = (await f.service.route(f.ctx('GET'))).body.items;
+  assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_limit_day'); assert.equal(item.clarification, null);
+  for (const [scope, reason] of [['month', 'research_limit_month'], ['workload', 'research_limit_day'], ['account', 'research_limit_day']]) {
+    const g = fixture(t, { model: { async resolveCompany() { throw Object.assign(new Error('limit'), { code: 'budget_exhausted', scope }); } } });
+    const again = await g.create(body(scope)); await g.service.runTask(g.claim(again.body.task.id));
+    assert.equal((await g.service.route(g.ctx('GET'))).body.items[0].reason, reason, scope);
+  }
 });
 test('new request key retries unresolved research and deletion purges every attempt',async t=>{
   let down=true;const f=fixture(t,{model:{resolveCompany:async()=>{if(down)throw Error('offline');return candidate();}}});
@@ -234,20 +252,15 @@ test('new request key retries unresolved research and deletion purges every atte
   await f.service.runTask(f.claim(retry.body.task.id));assert.equal((await f.service.route(f.ctx('GET'))).body.items[0].previewRevision,2);
   await f.service.route(f.ctx('DELETE',`/company-requests/${retry.body.request.id}`));assert.equal(f.records.size,0);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_request_tasks').get().n,0);
 });
-test('direct company deletion holds the injected private transaction through the barrier',async t=>{
-  const f=fixture(t),created=await f.create(body());let released=0;
-  const service=createCompanyService({db:f.db,feed:{companies:()=>({items:[]})},tasks:f.tasks,beforePrivateDelete:()=>assert.equal(f.db.isTransaction,true),withPrivateTransaction:fn=>{f.db.exec('BEGIN');try{const result=fn();f.db.exec('COMMIT');return result;}catch(error){f.db.exec('ROLLBACK');throw error;}finally{assert.equal(f.db.isTransaction,false);released++;}}});
-  await service.route(f.ctx('DELETE',`/company-requests/${created.body.request.id}`));assert.equal(released,1);assert.equal(f.records.size,0);
-});
 
 test('request deletion purges private tasks and a late model response cannot recreate it', async (t) => {
-  let resolve, barrierCalls = 0;
-  const f = fixture(t, { beforePrivateDelete() { barrierCalls++; }, model: { resolveCompany() { return new Promise((done) => { resolve = done; }); } } });
+  let resolve; const recorded = [];
+  const f = fixture(t, { recordDeletion: (...entry) => recorded.push(entry), model: { resolveCompany() { return new Promise((done) => { resolve = done; }); } } });
   const created = await f.create(body()), task = f.claim(created.body.task.id);
   const pending = f.service.runTask(task);
   const deleted = await f.service.route(f.ctx('DELETE', `/company-requests/${created.body.request.id}`, {}));
   assert.deepEqual(deleted, { status: 200, body: { deleted: true } });
-  assert.equal(barrierCalls, 1);
+  assert.deepEqual(recorded, [['company_request', created.body.request.id]]);
   assert.equal(f.records.size, 0);
   resolve(candidate());
   assert.equal((await pending).errorCode, 'preview_conflict');
@@ -291,10 +304,10 @@ test('provided identity evidence cannot be silently ignored by a known-name matc
   assert.equal(response.body.request.candidate, null);
 });
 
-test('account deletion composes synchronously and barrier failure preserves a request', async (t) => {
-  const f = fixture(t, { beforePrivateDelete() { throw new Error('restore generation unavailable'); } });
+test('account deletion composes synchronously and a failed journal write preserves a request', async (t) => {
+  const f = fixture(t, { recordDeletion() { throw new Error('journal unavailable'); } });
   const created = await f.create(body());
-  await assert.rejects(f.service.route(f.ctx('DELETE', `/company-requests/${created.body.request.id}`, {})), /restore generation/u);
+  await assert.rejects(f.service.route(f.ctx('DELETE', `/company-requests/${created.body.request.id}`, {})), /journal unavailable/u);
   assert.equal((await f.service.route(f.ctx('GET'))).body.items.length, 1);
   assert.equal(f.records.size, 1);
   f.db.exec('BEGIN IMMEDIATE');
@@ -304,8 +317,8 @@ test('account deletion composes synchronously and barrier failure preserves a re
   assert.deepEqual((await f.service.route(f.ctx('GET'))).body.items, []);
 });
 
-test('missing deletion barrier leaves private state intact and advertises temporary unavailability', async (t) => {
-  const f = fixture(t, { beforePrivateDelete: null });
+test('missing deletion journal leaves private state intact and advertises temporary unavailability', async (t) => {
+  const f = fixture(t, { recordDeletion: noDeletionJournal });
   const created = await f.create(body());
   await assert.rejects(f.service.route(f.ctx('DELETE', `/company-requests/${created.body.request.id}`, {})), rejectCode('deletion_unavailable', 503));
   assert.equal((await f.service.route(f.ctx('GET'))).body.items.length, 1);
@@ -315,9 +328,29 @@ test('missing deletion barrier leaves private state intact and advertises tempor
 test('bounded requests and malformed task projections fail without publishing private payloads', async (t) => {
   const f = fixture(t, { maxPerOwner: 1 });
   const created = await f.create(body());
-  await assert.rejects(f.create(body('new', { input: 'Another Company' })), rejectCode('task_limit', 429));
+  await assert.rejects(f.create(body('new', { input: 'Another Company' })), (error) => rejectCode('task_limit', 429)(error) && error.retryAfter === null);
   const task = f.claim(created.body.task.id);
   assert.equal(f.service.taskResult({ ...task, status: 'succeeded', output: null }, { accountId: 'owner-a' }), null);
   assert.equal(f.service.taskResult({ ...task, kind: 'search_intent' }, { accountId: 'owner-a' }), undefined);
   assert.equal((await f.service.runTask({ ...task, payload: {} })).errorCode, 'invalid_output');
+});
+
+test('a research task that fails outside its handler leaves the request unresolved, and the same input can be asked again', async (t) => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  let clock = AT;
+  const tasks = createTasks({ db, now: () => clock, maxAttempts: 1 });
+  const service = createCompanyService({ db, feed: { companies: () => ({ items: [] }) }, tasks, model: { resolveCompany: async () => candidate() }, now: () => clock });
+  const ctx = (method, path = '/company-requests', payload) => ({ method, path, body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
+  const first = await service.route(ctx('POST', '/company-requests', body('first')));
+  // The runner fails the task itself (a deadline), then a later lease expires during recovery.
+  let lease = tasks.claim({ workerId: 'runner' });
+  tasks.complete(lease.id, lease.leaseToken, { status: 'failed', errorCode: 'task_timeout' });
+  let [item] = (await service.route(ctx('GET'))).body.items;
+  assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_unavailable');
+  const retry = await service.route(ctx('POST', '/company-requests', body('retry')));
+  assert.equal(retry.status, 202); assert.equal(retry.body.request.id, first.body.request.id); assert.equal(retry.body.request.status, 'pending');
+  assert.equal(retry.body.request.reason, undefined);
+  lease = tasks.claim({ workerId: 'runner', leaseMs: 1000 }); clock += 1001; tasks.recover();
+  [item] = (await service.route(ctx('GET'))).body.items;
+  assert.equal(tasks.get('owner-a', lease.id).status, 'failed'); assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_unavailable');
 });

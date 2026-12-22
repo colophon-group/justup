@@ -2,7 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { company, mockApi, session } from './api-fixture.mjs';
+import { company, job, mockApi, session } from './api-fixture.mjs';
 import { emptySampleCompanyReport, fullCompanyReport, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport,
   shortHistoryCompanyReport, staleCompanyReport, staleCoveredCompanyReport, unavailableSampleCompanyReport } from './company-report-fixture.mjs';
 
@@ -95,7 +95,7 @@ for (const viewport of [DESKTOP, PHONE]) {
       await expect(metric(page, 3)).toHaveText('HIRING IN3countries in job listings');
 
       const roles = page.getByRole('region', { name: 'Where the demand is.' });
-      await expect(roles.locator('.report-role-row')).toHaveText(['01Software developers3', '02Archivists & curators2']);
+      await expect(roles.locator('.report-role-row')).toHaveText(['01Software Engineering3', '02Data & AI2']);
       await expect(roles.locator('.report-coverage')).toHaveText('5 labelled · 1 unlabelled');
       await expect(roles.locator('.report-levels li')).toHaveText(['2–4 years 50%', 'From 5 years 17%']);
 
@@ -104,10 +104,10 @@ for (const viewport of [DESKTOP, PHONE]) {
       const currencies = pay.getByRole('group', { name: 'Salary currency' }).getByRole('button');
       await expect(currencies).toHaveText(['USD', 'CHF']);
       await expect(pay.locator('.report-pay-sample')).toHaveText('3 salary disclosures');
-      await expect(pay.locator('.report-pay-row')).toHaveText(['Software developersUSD 110k–150k', 'Archivists & curatorsUSD 90k–105k']);
+      await expect(pay.locator('.report-pay-row')).toHaveText(['Software EngineeringUSD 110k–150k', 'Data & AIUSD 90k–105k']);
       await pay.getByRole('button', { name: 'CHF' }).click();
       await expect(pay.getByRole('button', { name: 'CHF' })).toHaveAttribute('aria-pressed', 'true');
-      await expect(pay.locator('.report-pay-row')).toHaveText(['Software developersCHF 140k–160k', 'Archivists & curatorsCHF 120k–130k']);
+      await expect(pay.locator('.report-pay-row')).toHaveText(['Software EngineeringCHF 140k–160k', 'Data & AICHF 120k–130k']);
       await expect(pay).toContainText('Published ranges only. No estimates.');
 
       const footprint = page.getByRole('region', { name: 'Where the roles are.' });
@@ -131,6 +131,39 @@ for (const viewport of [DESKTOP, PHONE]) {
       await expect(page.locator('#company-page')).not.toContainText(/Updates delayed|Comparison paused/);
       expect(await noOverflow(page)).toBe(true);
       await capture(page, `report-full-${width}`);
+      expect(errors).toEqual([]);
+    });
+
+    test('positions are feed rows without the employer, and paging adds each position once', async ({ page }) => {
+      await page.clock.setFixedTime(new Date('2026-11-01T12:00:00Z'));
+      const errors = []; page.on('pageerror', error => errors.push(error.message));
+      const paid = { ...job(1), salary: { min: 135000, max: 165000, currency: 'CHF', period: 'year' } };
+      await mockApi(page, { 'GET /session': session({ user: null }), 'GET /companies/library/report': fullCompanyReport('library'),
+        'GET /companies/library/positions': call => call.url.searchParams.has('cursor')
+          ? { items: [job(2), job(3)], continuation: { state: 'exhausted', cursor: null } }
+          : { items: [paid, job(2)], continuation: { state: 'open', cursor: 'next' } } });
+      const section = page.locator('#positions'), rows = section.locator('[data-job]');
+      for (const [locale, age, workplace, employment] of [['en', '1d', 'Remote', 'Full time'], ['de', '1 T', 'Remote', 'Vollzeit'],
+        ['fr', '1j', 'À distance', 'Temps plein'], ['it', '1g', 'Da remoto', 'Tempo pieno'], ['es', '1d', 'Remoto', 'Jornada completa']]) {
+        await page.goto(`${locale === 'en' ? '' : `/${locale}`}/companies/library#positions`);
+        await expect(rows).toHaveCount(2);
+        const row = rows.first();
+        await expect(row.locator('time')).toHaveText(age);
+        await expect(row.getByRole('heading', { level: 3 })).toHaveText('Librarian 1');
+        await expect(row.getByRole('link', { name: 'Librarian 1', exact: true })).toHaveAttribute('href', 'https://employer.test/careers/1');
+        await expect(row.locator('.job-facts > span')).toHaveText(['London', workplace, employment]);
+        await expect(row.locator('.job-salary')).toHaveText('CHF 135k–165k');
+        await expect(row.locator('.open-posting')).toHaveAttribute('href', 'https://employer.test/careers/1');
+        // The page already names the company, so no row links back to it.
+        await expect(section.locator('a[href*="/companies/"]')).toHaveCount(0);
+        expect(await noOverflow(page)).toBe(true);
+      }
+      await section.getByRole('button').click();
+      await expect(rows.getByRole('heading')).toHaveText(['Librarian 1', 'Librarian 2', 'Librarian 3']);
+      await expect(section.getByRole('button')).toHaveCount(0);
+      const [title, arrow] = await Promise.all(['.job-title', '.open-posting'].map(name => rows.first().locator(name).boundingBox()));
+      expect(arrow.x).toBeGreaterThanOrEqual(title.x + title.width);
+      await capture(page, `report-positions-${width}`);
       expect(errors).toEqual([]);
     });
 
@@ -224,6 +257,16 @@ test('pay reported only by the hour or month has no annual range per role', asyn
   expect(errors).toEqual([]);
 });
 
+test('role families read in the interface language, in the role mix and in pay per role', async ({ page }) => {
+  await mockApi(page, { 'GET /session': session({ user: null }), 'GET /companies/library/report': fullCompanyReport('library') });
+  for (const [locale, software, data] of [['de', 'Softwareentwicklung', 'Daten & KI'], ['fr', 'Génie logiciel', 'Données et IA'],
+    ['it', 'Ingegneria del software', 'Dati e IA'], ['es', 'Ingeniería de software', 'Datos e IA']]) {
+    await page.goto(`/${locale}/companies/library`);
+    await expect(page.locator('.report-role-row')).toHaveText([`01${software}3`, `02${data}2`]);
+    await expect(page.locator('.report-pay-row > div:first-child > span')).toHaveText([software, data]);
+  }
+});
+
 test('a stale report with every day covered still shows no last 14 days', async ({ page }) => {
   const errors = await openReport(page, staleCoveredCompanyReport('library'));
   await expect(market(page).locator('.report-change')).toHaveText('Comparison paused');
@@ -235,18 +278,39 @@ test('more roles than the rows: seven role and pay rows shown, every role ranked
   const errors = await openReport(page, manyRolesCompanyReport('library'));
   await expect(page.locator('.report-role-row')).toHaveCount(9);
   await expect(page.locator('.report-role-row:not(.sr-only)')).toHaveCount(7);
-  await expect(page.locator('.report-role-row.sr-only').last()).toHaveText('09Conservators1');
-  await expect(page.locator('.report-role-row').first()).toHaveText('01Software developers4');
+  await expect(page.locator('.report-role-row.sr-only').last()).toHaveText('09Healthcare1');
+  await expect(page.locator('.report-role-row').first()).toHaveText('01Software Engineering4');
   const pay = page.getByRole('region', { name: 'The pay on paper.' });
   await expect(pay.locator('.report-pay-sample')).toHaveText('11 salary disclosures');
   await expect(pay.locator('.report-pay-row')).toHaveCount(7);
-  await expect(pay.locator('.report-pay-row').first()).toHaveText('Software developersUSD 150k–200k');
+  await expect(pay.locator('.report-pay-row').first()).toHaveText('Software EngineeringUSD 150k–200k');
   await pay.getByRole('button', { name: 'EUR' }).click();
-  await expect(pay.locator('.report-pay-row')).toHaveText(['LibrariansEUR 55k–60k', 'Data analystsEUR 58k–70k']);
+  await expect(pay.locator('.report-pay-row')).toHaveText(['Product & DesignEUR 55k–60k', 'Infrastructure & SecurityEUR 58k–70k']);
   const countries = page.getByRole('list', { name: 'Countries listed in the sample' }).getByRole('listitem');
   await expect(countries).toHaveCount(7);
   await expect(page.locator('.report-country-list li:not(.sr-only)')).toHaveCount(5);
   await expect(metric(page, 3)).toContainText('7');
   await capture(page, 'report-many-roles-1280');
   expect(errors).toEqual([]);
+});
+
+test('the page says when the report is loading and when it failed, and a retry shows it', async ({ page }) => {
+  let answer; const reads = [];
+  await mockApi(page, { 'GET /session': session({ user: null }),
+    'GET /companies/library/report': () => new Promise(resolve => { reads.push(resolve); answer = resolve; }) });
+  await page.goto('/companies/library');
+  const loading = page.locator('.report-loading'), record = page.getByRole('region', { name: 'Check the sources.' });
+  await expect(loading).toHaveText('Opening the company report…');
+  await expect(record.getByRole('button')).toHaveCount(0);
+  await expect.poll(() => reads.length).toBe(1);
+  answer({ status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } });
+  await expect(record.getByRole('status')).toHaveText('Report unavailable.');
+  await expect(loading).toHaveCount(0);
+  await record.getByRole('button', { name: 'Try again' }).click();
+  await expect(loading).toBeVisible();
+  await expect.poll(() => reads.length).toBe(2);
+  answer(fullCompanyReport('library'));
+  await expect(page.getByRole('region', { name: 'Where the demand is.' })).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  await expect(record.getByRole('status')).toHaveCount(0);
 });

@@ -16,7 +16,7 @@ const ERROR_DETAILS = {
   account_limit: [403, 'The account limit has been reached.'],
   username_taken: [409, 'That username is unavailable.'],
   unauthenticated: [401, 'Sign in to continue.'],
-  policy_unavailable: [503, 'Processing is unavailable until policies are approved for this language.'],
+  policy_unavailable: [503, 'This is unavailable right now. Try again later.'],
 };
 
 // Bound expensive work across all auth instances in this process. The HTTP
@@ -68,7 +68,7 @@ function publicAccount(row) {
   return { id: row.id, username: row.username, expiresAt: row.account_expires_at == null ? null : new Date(row.account_expires_at).toISOString() };
 }
 
-export function createAuth({ db, config = {}, now = Date.now, deleteAccountData = () => {},
+export function createAuth({ db, config = {}, now = Date.now, deleteAccountData = () => {}, recordDeletion = () => {},
   identityProofVerifier = null, billingEventVerifier = null, onAccessTransition, beforeAccountDelete = () => true }) {
   const maxAccounts = config.maxAccounts === null ? null : config.maxAccounts ?? 30;
   const requiresInvitation = config.requiresInvitation ?? true;
@@ -80,7 +80,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
       || !Number.isSafeInteger(sessionTtlMs) || sessionTtlMs < 1 || sessionTtlMs > MAX_TIMESTAMP
       || (accountTtlMs !== null && (!Number.isSafeInteger(accountTtlMs) || accountTtlMs < 1 || accountTtlMs > MAX_TIMESTAMP))
       || (accountExpiresAt !== null && (!Number.isSafeInteger(accountExpiresAt) || accountExpiresAt < 1 || accountExpiresAt > MAX_TIMESTAMP))
-      || typeof now !== 'function' || typeof deleteAccountData !== 'function' || typeof beforeAccountDelete !== 'function') {
+      || typeof now !== 'function' || typeof deleteAccountData !== 'function' || typeof recordDeletion !== 'function' || typeof beforeAccountDelete !== 'function') {
     throw new TypeError('Invalid authentication configuration.');
   }
   if (config.inviteCode != null && config.inviteCode !== '' && !boundedInvite(config.inviteCode)) {
@@ -276,8 +276,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     return hash ? removeSession.run(hash).changes === 1 : false;
   }
 
-  // The caller owns any filesystem privacy barrier. It must run in this hook
-  // before private SQL deletes and may throw to abort the whole SQL transaction.
+  // Feature deletion runs in this hook and may throw to abort the whole SQL transaction.
   function deleteStoredAccount(accountId) {
     const sessionsDeleted = removeAccountSessions.run(accountId).changes;
     const result = deleteAccountData(accountId);
@@ -303,6 +302,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     if(await beforeAccountDelete({accountId:account.id,token})!==true)throw new Error('Account deletion precondition failed.');
     return transaction(() => {
       if (!session(token)) throw failure('unauthenticated');
+      recordDeletion('account', account.id);
       deleteStoredAccount(account.id);
       return { deleted: true };
     });
@@ -338,7 +338,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     return entitlements.activateFreePeriod(current.account.id);
   }
 
-  return { register, login, session, logout, deleteAccount, cleanup, invalidateAllSessions, registrationState,
+  return { register, login, session, logout, deleteAccount, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions, registrationState,
     activateFreePeriod, accessForAccount: entitlements.accessForAccount,
     recordIdentityProof: entitlements.recordIdentityProof, applyBillingEvent: entitlements.applyBillingEvent };
 }

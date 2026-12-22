@@ -48,9 +48,13 @@ export class ApiError extends Error {
 export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
+function retryText(seconds: number | undefined): string {
+  if (!seconds) return "";
+  return seconds > 3600 ? ` Try again after ${Math.ceil(seconds / 3600)} hours.` : ` Try again after ${seconds} seconds.`;
+}
 export function errorText(error: unknown): string {
   if (error instanceof ApiError)
-    return `${error.message}${error.retryAfter ? ` Try again after ${error.retryAfter} seconds.` : ""}${error.requestId ? ` Reference: ${error.requestId}.` : ""}`;
+    return `${error.message}${retryText(error.retryAfter)}${error.requestId ? ` Reference: ${error.requestId}.` : ""}`;
   return error instanceof Error
     ? error.message
     : "The service is unavailable. Please try again.";
@@ -62,6 +66,8 @@ interface Options {
   key?: string | undefined;
   keepalive?: boolean;
   expectedVisitorReclamation?: boolean;
+  /** The request ends the session, so finding it already ended is not an expiry. */
+  endsSession?: boolean;
 }
 interface ClientOptions {
   fetch?: typeof fetch;
@@ -258,6 +264,8 @@ export class ApiClient {
         );
         if (
           response.status === 401 &&
+          path !== "/session" &&
+          !options.endsSession &&
           sessionVersion === this.sessionVersion &&
           !(options.expectedVisitorReclamation && path === "/visitor/workspace" && method === "PATCH") &&
           ["unauthenticated", "session_expired"].includes(code)
@@ -518,7 +526,12 @@ export class ApiClient {
     return this.request(`/account/billing/operations/${id(operationId)}`, decodeBillingOperation, { signal });
   }
   async logout(signal?: AbortSignal) {
-    await this.request("/session/logout", ignored, { method: "POST", signal });
+    try {
+      await this.request("/session/logout", ignored, { method: "POST", signal, endsSession: true });
+    } catch (error) {
+      // Already over, for example after an expiry or a sign-out in another tab: the reader is signed out.
+      if (!(error instanceof ApiError && error.status === 401)) throw error;
+    }
     this.onAuthenticationChanged?.();
   }
   async deleteAccount(password: string, key?: string, signal?: AbortSignal) {

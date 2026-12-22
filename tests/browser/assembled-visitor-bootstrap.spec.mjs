@@ -16,7 +16,7 @@ test('a real first visitor search accepts its owned task and displays real impor
   const boot = runtime.calls.find(call => call.path === '/api/v1/session').session;
   expect(boot.visitor).toBeNull(); expect(boot.capabilities.visitorSearch).toBe(true);
   const version = await (await page.request.get(runtime.origin + '/api/v1/version')).json();
-  expect(version.sourceCommit).toBe(runtime.sourceCommit); expect(version.schemaVersion).toBe(2);
+  expect(version.sourceCommit).toBe(runtime.sourceCommit); expect(version.schemaVersion).toBe(3);
   await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
   await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toBeVisible();
   await expect(page.locator('[data-job="assembled-engineer"]')).toBeVisible();
@@ -113,8 +113,7 @@ for (const recovered of [false, true]) for (const remaining of [false, true]) te
   else await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toHaveCount(remaining ? 2 : 1);
   const id = runtime.db.prepare('SELECT id FROM justup_searches').all().find(row => !before.has(row.id)).id;
   const callsBefore = runtime.calls.length;
-  // The created search is the last saved tab. A pending search is titled "New search" too, and after a lost create
-  // the unsaved tab still holds the text, listed after it.
+  // The created search is the last saved tab. After a lost create the unsaved tab still holds the text, listed after it.
   const removes = page.locator('.search-tab .tab-remove'), saved = remaining ? 2 : 1;
   await expect(removes).toHaveCount(saved + (recovered ? 1 : 0)); await removes.nth(saved - 1).click(); await page.locator('#confirm-delete-search').click();
   await expect(page.locator('#delete-search-dialog')).not.toBeVisible();

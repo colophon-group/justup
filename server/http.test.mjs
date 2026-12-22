@@ -44,6 +44,7 @@ async function setup(t, options = {}) {
 test('session and auth set opaque host-only secure cookies and honest capabilities', async (t) => {
   const s = await setup(t); assert.equal(s.guest.body.user, null); assert.equal(s.guest.body.access.kind, 'guest');
   assert.equal(s.guest.body.capabilities.hiddenMatchCounts, false);
+  assert.equal(Object.hasOwn(s.guest.body, 'coverage'), false);
   const result = await s.login(); assert.equal(result.res.status, 200);
   const cookie = result.res.headers.getSetCookie()[0];
   assert.match(cookie, /^__Host-justup_session=[A-Za-z0-9_-]{43};/);
@@ -116,6 +117,22 @@ test('rate limits, sanitized errors and diagnostic metadata omit sensitive input
   const login = await broken.login(); const r = await broken.request('/searches', { headers: { Cookie: login.cookie } });
   assert.equal(r.res.status, 500); assert.equal(r.body.error.code, 'internal_error'); assert.ok(!JSON.stringify(r.body).includes('password'));
 });
+test('Retry-After states the refusal\'s own wait up to a day, a minute when none is known, and nothing when no wait helps', async (t) => {
+  let retryAfter;
+  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('limit'), { code: 'search_limit', status: 429, retryAfter }); } }] });
+  const login = await s.login();
+  for (const [wait, header] of [[50_000, '50000'], [100_000, '86400'], [0, '1'], [undefined, '60'], [null, null]]) {
+    retryAfter = wait;
+    const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
+    assert.equal(r.res.status, 429); assert.equal(r.res.headers.get('retry-after'), header);
+  }
+});
+test('a spent monthly budget answers 503 without Retry-After', async (t) => {
+  const s = await setup(t, { services: [{ route: async () => { throw Object.assign(new Error('month'), { code: 'model_budget_exhausted', status: 503, retryAfter: null }); } }] });
+  const login = await s.login();
+  const r = await s.request('/searches', { headers: { Cookie: login.cookie } });
+  assert.equal(r.res.status, 503); assert.equal(r.body.error.code, 'model_budget_exhausted'); assert.equal(r.res.headers.has('retry-after'), false);
+});
 test('logout and confirmed account deletion clear cookie and invalidate viewer', async (t) => {
   const s = await setup(t); let login = await s.login();
   const headers = () => ({ Origin: ORIGIN, 'X-CSRF-Token': login.body.csrfToken, Cookie: login.cookie, 'Content-Type': 'application/json' });
@@ -135,10 +152,10 @@ test('logout and confirmed account deletion clear cookie and invalidate viewer',
   assert.notEqual(guest.body.csrfToken,before.body.csrfToken);
 });
 
-test('authentication availability reflects deletion/config gates and wrong deletion password retains session', async (t) => {
-  const blocked = await setup(t, { config: { deletionReady: () => false } });
+test('authentication availability reflects maintenance and wrong deletion password retains session', async (t) => {
+  const blocked = await setup(t, { config: { authMaintenanceReady: () => false } });
   assert.equal(blocked.guest.body.authentication.loginEnabled, false);
-  assert.equal((await blocked.login()).body.error.code, 'deletion_unavailable');
+  assert.equal((await blocked.login()).body.error.code, 'dependency_unavailable');
   const s = await setup(t, { deleteError: true }); const login = await s.login();
   const denied = await s.request('/account', { method: 'DELETE', headers: { Origin: ORIGIN, 'X-CSRF-Token': login.body.csrfToken, Cookie: login.cookie, 'Content-Type': 'application/json' }, body: '{"password":"wrong"}' });
   assert.equal(denied.res.status, 401); assert.equal(denied.body.error.code, 'invalid_credentials');

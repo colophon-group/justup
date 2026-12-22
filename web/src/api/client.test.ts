@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ApiClient, ApiError } from "./client.ts";
+import { ApiClient, ApiError, errorText } from "./client.ts";
 import { decodeSession, decodeTask, decodeJob } from "./decode.ts";
 import { pollTask } from "./tasks.ts";
 const session = () =>
@@ -137,6 +137,24 @@ test("invalid credentials remain local while expired authorization clears the se
   code = "unauthenticated";
   await assert.rejects(client.deleteAccount("wrong"));
   assert.equal(expired, 1);
+  // The caller of a session read decides what its refusal means; it is not a second expiry.
+  client.setSession(session());
+  await assert.rejects(client.getSession());
+  assert.equal(expired, 1);
+});
+test("logging out of a session that is already over succeeds and is not an expiry", async () => {
+  let expired = 0, changes = 0, status = 401;
+  const client = new ApiClient({
+    onSessionExpired: () => expired++,
+    onAuthenticationChanged: () => changes++,
+    fetch: async () => json({ error: { code: "unauthenticated", message: "Sign in to continue." } }, status),
+  });
+  client.setSession(session());
+  await client.logout();
+  assert.deepEqual([expired, changes], [0, 1]);
+  status = 503;
+  await assert.rejects(client.logout());
+  assert.deepEqual([expired, changes], [0, 1]);
 });
 test("cancelling a response body preserves AbortError instead of becoming a contract failure", async () => {
   const controller = new AbortController();
@@ -305,4 +323,12 @@ test('company identity reads reject mismatched successful responses before publi
     assert.equal((await client.getCompany('expected')).name, 'Reported company');
     await assert.rejects(client.getCompany('different'), { message: 'The company directory could not be verified. Please try again shortly.' });
   }
+});
+
+test("an error states a wait of up to an hour in seconds and a longer one in hours, rounded up", () => {
+  const wait = (retryAfter?: number) => errorText(new ApiError(429, "search_limit", "Limit reached.", undefined, retryAfter));
+  assert.equal(wait(), "Limit reached.");
+  assert.equal(wait(3600), "Limit reached. Try again after 3600 seconds.");
+  assert.equal(wait(3601), "Limit reached. Try again after 2 hours.");
+  assert.equal(wait(86_400), "Limit reached. Try again after 24 hours.");
 });

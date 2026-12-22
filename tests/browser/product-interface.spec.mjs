@@ -6,22 +6,20 @@ import { translate } from '../../web/src/i18n/messages.ts';
 test.beforeEach(async ({ page }) => { await page.setViewportSize({ width: 1280, height: 1100 }); });
 
 test('account access and billing disclosures follow the session rather than a preview label', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ access: { kind: 'account', fullAccess: false, billingEnabled: true, description: 'Your membership has expired.' } }) });
+  await mockApi(page, { 'GET /session': session({ access: { kind: 'pending', fullAccess: false, billingEnabled: true, description: 'Payment status is being checked.' } }) });
   await page.goto('/');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(page.locator('#account-access')).toHaveText('Your membership has expired.');
+  await expect(page.locator('#account-access')).toHaveText('Payment status is being checked.');
   await expect(page.locator('#settings-content')).not.toContainText('Payments are not enabled');
   await expect(page.locator('.edition-note')).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: /^Interface language/ })).toBeVisible();
   await expect(page.locator('#settings-dialog')).toHaveCSS('background-color', 'rgb(249, 231, 212)');
 });
 
-test('the footer carries the legal links and no coverage disclosure', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ coverage: { kind: 'catalogue', verifiedAt: null, stale: false, description: 'Coverage is limited to the listed career pages.' } }) });
+test('the footer carries the legal links', async ({ page }) => {
+  await mockApi(page);
   await page.goto('/');
   await expect(page.locator('#account-open')).toBeVisible();
-  await expect(page.locator('#coverage-disclosure')).toHaveCount(0);
-  await expect(page.locator('.policy-footer')).not.toContainText('Coverage is limited');
   await expect(page.locator('.policy-footer a')).toHaveText(['Privacy', 'Terms']);
   await expect(page.locator('.policy-footer a[href="/privacy.html"]')).toBeVisible();
   await expect(page.locator('.policy-footer a[href="/usage.html"]')).toBeVisible();
@@ -84,8 +82,8 @@ test('at 390px the top bar drops the date and keeps the gear, Sign in and initia
   expect(width).toBeLessThanOrEqual(390);
 });
 
-for (const locale of ['en', 'de', 'fr', 'it', 'es']) test(`the landing page states its source claim in ${locale} without a coverage check`, async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ coverage: { kind: 'imported_snapshot', stale: true, verifiedAt: null, state: 'import_unavailable' } }) });
+for (const locale of ['en', 'de', 'fr', 'it', 'es']) test(`the landing page states its source claim in ${locale}`, async ({ page }) => {
+  await mockApi(page);
   await page.goto(locale === 'en' ? '/' : `/${locale}/`);
   const heading = page.getByRole('heading', { name: translate(locale, 'No agencies. No reposts.'), exact: true });
   await expect(heading).toBeVisible();

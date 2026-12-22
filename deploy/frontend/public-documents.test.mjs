@@ -74,6 +74,19 @@ test('public serialized markup cannot break out of its inert template or metadat
   assert.doesNotMatch(html, /<script>alert/); assert.equal((html.match(/id="public-bootstrap"/g) || []).length, 1);
   assert.match(html, /&lt;script&gt;/);
 });
+test('replacement patterns in a query or a company name reach the page as plain text', async () => {
+  const text = "US$& $' $` $$ more", payload = { ...company, name: text };
+  const bootstrap = html => JSON.parse(html.match(/<template id="public-bootstrap" data-public="([^"]*)"><\/template>/)[1].replace(/&quot;|&#39;|&lt;|&gt;|&amp;/g, entity => ({ '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>', '&amp;': '&' })[entity]));
+  const list = await createPublicHandler(() => json({ items: [payload], nextCursor: null, coverage: { state: 'imported_snapshot' } }))(request(`/companies?${new URLSearchParams({ q: text })}`), environment());
+  assert.equal(list.status, 200);
+  const catalogue = bootstrap(await list.text());
+  assert.equal(catalogue.catalogue.query, text); assert.equal(catalogue.companies[0].name, text);
+  const page = await createPublicHandler(() => json(payload))(request('/companies/public-corp'), environment());
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.equal(bootstrap(html).company.name, text);
+  assert.equal(html.match(/<title>/g).length, 1); assert.equal(html.match(/<div id="root">/g).length, 1); assert.equal(html.match(/<\/head>/g).length, 1);
+});
 test('stalled public body is stopped by the total request deadline', async () => {
   const start = Date.now();
   const result = await createPublicHandler(() => new Response(new ReadableStream({ start() {} }), { headers: { 'Content-Type': 'application/json' } }))(request('/companies/public-corp'), environment());
@@ -153,10 +166,10 @@ test('public reports share bounded role and salary samples and omit unsupported 
     assert.doesNotMatch(html, /LEGACY_ROLE|LEGACY_PAY|Historical hiring data is not available/);
     if (state === 'fresh' || state === 'unknown-bounds') {
       assert.match(html, /Where the demand is\./); assert.match(html, /3 labelled · 3 unlabelled/);
-      assert.match(html, /Software developers/); assert.match(html, /Archivists &amp; curators/);
+      assert.match(html, /Software Engineering/); assert.match(html, /Data &amp; AI/);
       assert.match(html, /5 \/ 6 listings report pay/);
       assert.match(html, /companyReport/); assert.doesNotMatch(html, /companySourceReport/);
-    } else assert.doesNotMatch(html, /Software developers|listings report pay/);
+    } else assert.doesNotMatch(html, /Software Engineering|listings report pay/);
     // Pay per role comes only from the report's annual ranges per role, which these reports do not carry.
     assert.doesNotMatch(html, /The pay on paper\.|USD 90,000|USD 90k/);
     if (state === 'empty') assert.match(html, /No recent sample/);

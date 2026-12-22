@@ -126,6 +126,19 @@ previous subscription. An ended or replaced subscription keeps the time it was
 paid through. One that never settled a payment has none, and counts neither as
 ended paid access nor against the free period.
 
+## Check subscriptions after a restore
+
+Preparing a restored database pauses every subscription that has not ended and
+lists its account. API maintenance queues one reconciliation per listed account,
+at most 32 at a time, with the current policy and configuration. Paid access
+returns only from the provider's current state. A finished check leaves the
+operation history at once. A temporary failure or an interrupted task is checked
+again after five minutes; invalid evidence, such as a refunded charge, is reported
+to the operator and not retried. An account stays in `justup_billing_restored`
+until its check succeeds or nothing of it is paused any more. An account that is closing or has no customer is not
+checked. A subscription bought after the backup is unknown to the restored
+database; the [operator](../server/README.md#operate-backups) ends it in Stripe.
+
 ## Delete only after provider termination
 
 Correct password verification occurs before billing closure. The API durably
@@ -148,8 +161,8 @@ After the generic runner observes terminal completion, billing records the
 outcome in its existing private operation. A bounded startup/before-claim check
 recovers completion-observation crash gaps. This queue-side observation removes
 no receipt. API maintenance and password-confirmed retries release only fully
-absorbed receipts, together with their task pointer, inside the existing private
-deletion transaction and backup-generation barrier. Failed outcomes may be
+absorbed receipts, together with their task pointer, inside the deletion
+transaction. Failed outcomes may be
 absorbed while all original uncertainty, provider idempotency keys and mutation
 times remain in canonical owner storage; absorption never proves deletion.
 Unknown or mismatched task evidence is retained beyond ordinary receipt expiry.
@@ -158,7 +171,7 @@ ordinary receipt eviction or a new queue, service or outbox.
 
 Provider bindings and operation reservations exist **before** the first external
 mutation. Their foreign keys use `ON DELETE RESTRICT`, so an older or unaware
-epoch-2 API cannot erase ownership while leaving a possible renewal. Closure
+API cannot erase ownership while leaving a possible renewal. Closure
 fences queued and in-flight checkout. The queue first cancels the recorded
 subscription and every other live one, each on its own, so that no failing list
 keeps a subscription running. It then expires the open hosted sessions, cancels
@@ -192,7 +205,7 @@ plus at most one reusable termination record per existing owner binding. Ordinar
 completed/failed operations are removed after 24 hours; the current checkout
 reference, unresolved outcomes and termination remain until resolved, superseded
 by a safely admitted checkout, or account deletion. Adding the current-checkout
-field to older epoch-2 storage automatically anchors only an unambiguous single
+field to older storage automatically anchors only an unambiguous single
 checkout and still requires provider confirmation. Competing generations or
 missing history stay held for operator reconciliation; local or provider event
 timestamps never select ownership. URL expiry is enforced
