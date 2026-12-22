@@ -78,14 +78,13 @@ test('sign-up is limited per network by the hour; refused declarations do not co
   assert.equal((await f.signIn('reader-one@example.test', acceptance())).status, 200);
 });
 
-test('all five locales bind acceptance to exact admitted notice bytes and a new account has no free time yet', async t => {
+test('all five locales bind acceptance to exact admitted notice bytes and a new account has its free week', async t => {
   const f = await fixture(t);
   for (const locale of POLICY_LOCALES) {
     const result = await f.signIn(`reader-${locale}@example.test`, acceptance(locale), { locale });
     assert.equal(result.status, 201);
-    assert.equal(result.body.access.kind, 'ready');
-    assert.equal(result.body.access.fullAccess, false);
-    assert.equal(result.body.access.canActivateFreePeriod, true);
+    assert.equal(result.body.access.kind, 'free');
+    assert.equal(result.body.access.fullAccess, true);
     const row = f.app.store.db.prepare('SELECT * FROM auth_registration_acceptance WHERE account_id=?').get(result.body.user.id);
     assert.equal(row.accepted_at, START);
     assert.equal(row.usage_version, VERSION);
@@ -95,7 +94,7 @@ test('all five locales bind acceptance to exact admitted notice bytes and a new 
     assert.deepEqual(JSON.parse(row.policy_scope_json), policyScopes(f.config)[locale]);
     assert.equal(JSON.stringify(result.body).includes('adult_and_capable'), false);
   }
-  assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM access_free_periods').get().n, 0);
+  assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM access_free_periods').get().n, POLICY_LOCALES.length);
 });
 
 test('notices replaced between the code request and its confirmation ask for a new code', async t => {

@@ -9,6 +9,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { DAY_MS } from './store.mjs';
 import { createTasks } from './tasks.mjs';
 import { createEntitlements } from './entitlements.mjs';
+import { createFreeWeekRecords } from './free-week.mjs';
 import { createHiringWireService } from './hiring-wire.mjs';
 import { createHiringWireEditorial } from './hiring-wire-editorial.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
@@ -16,8 +17,8 @@ import { LOCAL_ORIGIN, LOCAL_ROOT, localConfig, localPaths, newLocalKeys, openLo
 import { companySetupCommand } from '../scripts/company-requests/setup.mjs';
 
 export const LOCAL_ACCOUNTS = Object.freeze([
-  { email: 'new-reader@example.test', access: 'ready', description: 'Signed up; free week not started.' },
-  { email: 'free-week@example.test', access: 'free', description: 'Free week active; one saved search.' },
+  { email: 'free-period-ended@example.test', access: 'expired', description: 'Free week over; full access while no opening date is set.' },
+  { email: 'free-week@example.test', access: 'free', description: 'Free week active, or full access without an end; one saved search.' },
   { email: 'plus@example.test', access: 'paid', description: 'Plus (paid access) active; one saved search and six company requests.' },
 ]);
 const POSTINGS = 600;
@@ -231,11 +232,12 @@ export async function seedLocalStore({ root = LOCAL_ROOT, now = Date.now } = {})
     queue = await openLocalRunner(config, { log: line => mail.push(line) });
     await new Promise(resolveListen => application.server.listen(0, '127.0.0.1', resolveListen));
     const base = `http://127.0.0.1:${application.server.address().port}`, version = config.api.policyLocales.en.version;
+    // The address has used its week before, so its new account gets none.
+    createFreeWeekRecords({ db: application.store.db, config: config.api }).recordUse(LOCAL_ACCOUNTS[0].email, at - DAY_MS);
     const [, free, plus] = await Promise.all(LOCAL_ACCOUNTS.map(async ({ email }) => {
       const request = apiClient(base), session = await signInLocally(request, { email, policyVersion: version, mail, deliver: queue.deps.signInMail.sendPending });
       return { request, accountId: session.user.id };
     }));
-    await free.request('/access/activate', { method: 'POST', body: {} });
     await saveSearch(free, queue.runner, 'Designer, remote');
     await startPlus(application.store.db, plus.accountId);
     await requestCompanies(plus, queue.runner, paths.dbPath);

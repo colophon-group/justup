@@ -9,19 +9,25 @@ import { createTasks } from './tasks.mjs';
 import { createAccessReader } from './entitlements.mjs';
 import { createFeed } from './feed.mjs';
 import { openStore } from './store.mjs';
+import { FREE_WEEK_CONFIG, endFreeWeek, openPlus } from './sign-in-test-helper.mjs';
 
 const START = Date.UTC(2026, 9, 31, 12);
 const DAY = 86_400_000;
 
+// Without `freeWeek`, a registered account has already used its week.
 function fixture(t, options = {}) {
   const db = new DatabaseSync(':memory:');
   let at = START,records;
-  const auth = createAuth({ db, now: () => at, config: options.config,
+  openPlus(db); const auth = createAuth({ db, now: () => at, config: FREE_WEEK_CONFIG,
     billingEventVerifier: options.billingEventVerifier ?? (async (event) => event),
     onAccessTransition:data=>records?.observe(data),deleteAccountData:id=>records?.deleteAccountData(id) });
   if(options.measurement)records=createProductRecords({db,tasks:createTasks({db,now:()=>at}),now:()=>at,ownerAuthority:id=>{const access=auth.accessForAccount(id);return access?{account:{id},access}:null;}});
   t.after(() => db.close());
-  const register = () => auth.signIn({ email: 'tester@example.test' });
+  const register = () => {
+    const signedIn = auth.signIn({ email: 'tester@example.test' });
+    if (signedIn.created && !options.freeWeek) endFreeWeek(db, signedIn.account.id);
+    return signedIn;
+  };
   const event = (accountId, overrides = {}) => {
     const { snapshot = {}, reconcile, ...envelope } = overrides;
     const verified = { eventId: 'event-confirmed-0001', subscriptionId: 'subscription-0001', accountId, ...envelope };
@@ -31,30 +37,6 @@ function fixture(t, options = {}) {
   };
   return { db, auth, records, register, event, advance: (ms) => { at += ms; }, setTime: (value) => { at = value; }, now: () => at };
 }
-
-test('a new account is ready to start one free week, once', t => {
-  const f = fixture(t);
-  const { account, token } = f.register();
-  assert.deepEqual(f.auth.session(token).access, {
-    kind: 'ready', fullAccess: false, legacy: false, premium: false, billingEnabled: false,
-    until: null, canActivateFreePeriod: true, description: 'Your free period is ready to start.',
-  });
-  const activated = f.auth.activateFreePeriod(token);
-  assert.equal(activated.kind, 'free');
-  assert.equal(activated.fullAccess, true);
-  assert.equal(activated.premium, false);
-  assert.equal(activated.until, new Date(START + 7 * DAY).toISOString());
-  f.advance(3 * DAY);
-  assert.deepEqual(f.auth.activateFreePeriod(token), f.auth.session(token).access);
-  f.advance(4 * DAY);
-  assert.equal(f.auth.session(token), null, 'session expiry remains independent');
-  const signedIn = f.register();
-  assert.equal(signedIn.account.id, account.id);
-  assert.equal(f.auth.session(signedIn.token).access.kind, 'expired');
-  assert.equal(f.auth.session(signedIn.token).access.fullAccess, false);
-  assert.deepEqual(f.auth.activateFreePeriod(signedIn.token), f.auth.session(signedIn.token).access);
-  assert.equal(f.db.prepare('SELECT count(*) n FROM access_free_periods').get().n, 1);
-});
 
 test('payment confirmation, cancellation and failure preserve only paid-through access', async (t) => {
   const f = fixture(t);
@@ -93,9 +75,8 @@ test('payment confirmation, cancellation and failure preserve only paid-through 
 
 test('an expired account reports which grant ended last, and its description follows it', async (t) => {
   const ended = (access) => [access.kind, access.ended, access.description];
-  const freeOnly = fixture(t);
+  const freeOnly = fixture(t, { freeWeek: true });
   const reader = freeOnly.register();
-  freeOnly.auth.activateFreePeriod(reader.token);
   freeOnly.advance(8 * DAY);
   assert.deepEqual(ended(freeOnly.auth.accessForAccount(reader.account.id)), ['expired', 'free_period', 'Your free period has ended.']);
 
@@ -105,35 +86,32 @@ test('an expired account reports which grant ended last, and its description fol
   paidOnly.advance(8 * DAY);
   assert.deepEqual(ended(paidOnly.auth.accessForAccount(buyer.account.id)), ['expired', 'paid', 'Paid access has ended.']);
 
-  const both = fixture(t);
+  const both = fixture(t, { freeWeek: true });
   const member = both.register();
-  both.auth.activateFreePeriod(member.token);
   both.advance(8 * DAY);
   await both.event(member.account.id, { snapshot: { status: 'cancelled' } });
   both.advance(8 * DAY);
   assert.deepEqual(ended(both.auth.accessForAccount(member.account.id)), ['expired', 'paid', 'Paid access has ended.']);
 
-  const revoked = fixture(t);
+  const revoked = fixture(t, { freeWeek: true });
   const lapsed = revoked.register();
-  revoked.auth.activateFreePeriod(lapsed.token);
   await revoked.event(lapsed.account.id);
   await revoked.event(lapsed.account.id, { eventId: 'event-ended', snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
   revoked.advance(8 * DAY);
   assert.deepEqual(ended(revoked.auth.accessForAccount(lapsed.account.id)), ['expired', 'paid', 'Paid access has ended.']);
 
   // A subscription that never settled a payment granted nothing.
-  const unpaid = fixture(t);
+  const unpaid = fixture(t, { freeWeek: true });
   const lead = unpaid.register();
   await unpaid.event(lead.account.id, { snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
-  assert.equal(unpaid.auth.accessForAccount(lead.account.id).kind, 'ready');
-  assert.equal(unpaid.auth.activateFreePeriod(lead.token).kind, 'free');
+  assert.equal(unpaid.auth.accessForAccount(lead.account.id).kind, 'free');
   unpaid.advance(8 * DAY);
   assert.deepEqual(ended(unpaid.auth.accessForAccount(lead.account.id)), ['expired', 'free_period', 'Your free period has ended.']);
 });
 
 test('access says whether a subscription exists that deleting the account would end', async (t) => {
-  const f = fixture(t), { account, token } = f.register(), access = () => f.auth.accessForAccount(account.id);
-  f.auth.activateFreePeriod(token); assert.equal('subscribed' in access(), false);
+  const f = fixture(t, { freeWeek: true }), { account } = f.register(), access = () => f.auth.accessForAccount(account.id);
+  assert.equal('subscribed' in access(), false);
   await f.event(account.id); assert.deepEqual([access().kind, access().subscribed], ['paid', true]);
   f.advance(8 * DAY); assert.deepEqual([access().kind, access().subscribed], ['pending', true]);
   await f.event(account.id, { eventId: 'event-owed', snapshot: { status: 'past_due' } }); assert.deepEqual([access().kind, access().subscribed], ['past_due', true]);
@@ -250,7 +228,6 @@ test('an unverified billing event cannot award access, while an authoritative en
 test('grants survive restore and a failed deletion, and erasure removes them', async t => {
   const f = fixture(t);
   const { account, token } = f.register();
-  f.auth.activateFreePeriod(token);
   await f.event(account.id);
   const tables = ['access_free_periods', 'access_subscriptions', 'access_billing_events'];
   const rows = () => tables.map(table => f.db.prepare(`SELECT * FROM ${table}`).all());
@@ -259,7 +236,6 @@ test('grants survive restore and a failed deletion, and erasure removes them', a
   assert.equal(f.auth.session(token), null);
   const signedIn = f.register();
   assert.equal(f.auth.session(signedIn.token).access.kind, 'paid');
-  f.auth.activateFreePeriod(signedIn.token);
   assert.deepEqual(rows(), original);
 
   f.db.exec(`CREATE TRIGGER interrupt_account_delete BEFORE DELETE ON auth_accounts
@@ -277,7 +253,7 @@ test('grants survive restore and a failed deletion, and erasure removes them', a
 
 test('a read-only lookup without entitlement tables grants no access', t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  db.exec("CREATE TABLE auth_accounts (id TEXT PRIMARY KEY) STRICT; INSERT INTO auth_accounts VALUES ('reader')");
+  db.exec("CREATE TABLE auth_accounts (id TEXT PRIMARY KEY) STRICT; INSERT INTO auth_accounts VALUES ('reader')"); openPlus(db);
   const read = createAccessReader({ db, now: () => START });
   assert.equal(read('reader').fullAccess, false);
   assert.equal(read('missing'), null);
@@ -285,13 +261,13 @@ test('a read-only lookup without entitlement tables grants no access', t => {
 
 test('without a billing adapter no event grants access', async t => {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const auth = createAuth({ db, now: () => START });
-  const { account, token } = auth.signIn({ email: 'tester@example.test' });
+  openPlus(db); const auth = createAuth({ db, config: FREE_WEEK_CONFIG, now: () => START });
+  const { account, token } = auth.signIn({ email: 'tester@example.test' }); endFreeWeek(db, account.id);
   await assert.rejects(auth.applyBillingEvent({ accountId: account.id }), { code: 'billing_unavailable', status: 503 });
   assert.equal(auth.session(token).access.fullAccess, false);
 });
 
-test('the same feed withholds fresh jobs until free access is activated', async (t) => {
+test('the same feed shows fresh jobs during the free week and withholds them after it', async (t) => {
   const store = openStore(); t.after(() => store.close());
   const at = START, iso = (value) => new Date(value).toISOString();
   const job = (id, ageDays) => ({ id, companyId: 'company', companyName: 'Example', companySlug: 'example',
@@ -302,17 +278,17 @@ test('the same feed withholds fresh jobs until free access is activated', async 
       bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } });
   store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at),
     jobs: [job('fresh', 1), job('older', 3)], observations: [] });
-  const auth = createAuth({ db: store.db, now: () => at });
+  openPlus(store.db); const auth = createAuth({ db: store.db, config: FREE_WEEK_CONFIG, now: () => at });
   const feed = createFeed({ db: store.db, now: () => at, cursorSecret: 'x'.repeat(32) });
-  const { token } = auth.signIn({ email: 'tester@example.test' });
-  assert.deepEqual(feed.list({ viewer: auth.session(token) }).items.map((row) => row.id), ['older']);
-  auth.activateFreePeriod(token);
+  const { account, token } = auth.signIn({ email: 'tester@example.test' });
   assert.deepEqual(feed.list({ viewer: auth.session(token) }).items.map((row) => row.id), ['fresh', 'older']);
+  endFreeWeek(store.db, account.id);
+  assert.deepEqual(feed.list({ viewer: auth.session(token) }).items.map((row) => row.id), ['older']);
 });
 
 
 test('measurement records only committed new free activation and applied subscription transitions despite replay or observer failure',async t=>{
-  const f=fixture(t,{measurement:true}),{account,token}=f.register();  f.auth.activateFreePeriod(token);f.auth.activateFreePeriod(token);
+  const f=fixture(t,{measurement:true,freeWeek:true}),{account,token}=f.register();f.register();
   assert.equal(f.db.prepare("SELECT count(*) n FROM justup_journey_events WHERE event='free_activated'").get().n,1);
   await f.event(account.id);await f.event(account.id);
   assert.equal(f.db.prepare("SELECT count(*) n FROM justup_journey_events WHERE event='subscription_transition'").get().n,1);

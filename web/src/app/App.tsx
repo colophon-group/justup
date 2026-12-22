@@ -23,6 +23,7 @@ import wordmarkUrl from "./justup-wordmark.svg?inline";
 import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
+import { sessionConfirmed } from './signedInBefore.ts';
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { useSignedIn, type SignInAction } from './useSignedIn.ts';
 import { focusWhenLost, shown, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
@@ -226,6 +227,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       justSignedIn.current = !!next.user && (localAuthentication || recoveredAuthentication);
       if (accountExpired) openSignIn("Your session expired. Sign in again.");
       refusedSession.current = null;
+      sessionConfirmed(Boolean(next.user));
       sessionRef.current = next;
       client.setSession(next, keepsReader);
       setSession(next);

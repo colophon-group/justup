@@ -17,8 +17,8 @@ const SAFE_ERRORS = new Map([
   ['policy_unavailable', 'This is unavailable right now. Try again later.'],
   ['deletion_unavailable', 'Deletion is temporarily unavailable.'],
   ['forbidden', 'This request is not allowed.'], ['invalid_json', 'Send a bounded JSON object.'],
-  ['access_denied','Active free or paid access is required for company priority.'],
-  ['free_period_unavailable','The free period is unavailable.'],
+  ['access_denied','Your access does not include priority for companies.'],
+  ['plus_not_on_sale','Plus is not on sale. Nothing was charged.'],
   ['email_invalid','Check the email address.'],
   ['codes_paused','We can’t send more codes right now.'],
   ['code_invalid','That code didn’t work. Check it and try again.'],
@@ -126,7 +126,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   function sessionBody(viewer, token, guestToken, visitor=null,locale='en',codeToken=null) {
     const features=capabilities(locale);
     return { serverTime: new Date(now()).toISOString(), user: viewer?.account ?? null, expiresAt: viewer ? new Date(viewer.expiresAt).toISOString() : null,
-      access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features,
+      access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features, plusOnSale: config.plusOnSale===true,
       policies:policies(locale), authentication: authentication(locale,signInCodes?.pending({token:codeToken,accountId:viewer?.account.id??null})??null) };
   }
   return async function handler(req, res) {
@@ -246,12 +246,6 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if(!viewer)throw problem('unauthenticated',401);
         const result=await billing.handleBilling({method,path,url,body,accountId:viewer.account.id,sessionHash:sessionHash(sessionToken),interfaceLocale});
         return finish(result.status,result.body);
-      }
-      if(method==='POST'&&path==='/access/activate') {
-        if(Object.keys(body).length)throw problem('invalid_input');
-        if(typeof auth.activateFreePeriod!=='function')throw problem('dependency_unavailable',503);
-        auth.activateFreePeriod(sessionToken);
-        return finish(200,sessionBody(auth.session(sessionToken),sessionToken,guestToken,null,interfaceLocale));
       }
       if (method === 'POST' && path === '/session/logout') {
         // Body consumption yields: a competing logout may already have revoked

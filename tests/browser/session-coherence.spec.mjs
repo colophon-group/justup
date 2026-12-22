@@ -211,7 +211,7 @@ test('cross-tab logout and login clear private state, block old drafts and rejec
   expect(JSON.stringify(fixture.workspace('beta'))).not.toContain('Alpha private');
   expect(fixture.workspace('beta').state.activeSearchId).toBe('beta-search');
   for (const page of [reader, account]) {
-    expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
+    expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(['justup.signed-in-before']);
     const signals = await page.evaluate(() => window.__sentSessionMessages);
     expect(signals.every(message => message.channel === 'justup-session' && message.value === 'invalidate')).toBe(true);
   }

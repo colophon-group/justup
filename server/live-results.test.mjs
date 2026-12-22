@@ -6,6 +6,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { createApplication } from './main.mjs';
+import { FREE_WEEK_CONFIG, endFreeWeek } from './sign-in-test-helper.mjs';
 import { createIntentService } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
 import { CLASSIFIER_VERSION, JEV_MAX_CANDIDATES } from './jev.mjs';
@@ -30,7 +31,7 @@ async function setup(t, options = {}) {
     policyAssetProof=syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'fixture'}),...transportOptions } = options;
   let time = AT, intent, matching, identity, visitor, live, providerAvailable = true;
   const accounts = new Map();
-  const app = await createApplication({ now: () => time, config: { allowedOrigin: ORIGIN, policiesReviewed: true,
+  const app = await createApplication({ now: () => time, config: { ...FREE_WEEK_CONFIG, allowedOrigin: ORIGIN, policiesReviewed: true,
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'fixture', csrfSecret: CSRF_SECRET,
     dbPath: ':memory:', sourceCommit: 'a'.repeat(40), buildIdentity: 'fixture-build',
     visitor: visitorLimits, sweepTtlMs, rateLimits, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
@@ -46,7 +47,7 @@ async function setup(t, options = {}) {
     }] });
   for (const name of ['a','b']) {
     const created = app.auth.signIn({ email: `fixture-${name}@example.test` });
-    accounts.set(name, created);
+    accounts.set(name, created); endFreeWeek(app.store.db, created.account.id);
     app.store.db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'active','monthly',?,0)").run(`fixture-${name}`, created.account.id, AT + DAY);
   }
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));

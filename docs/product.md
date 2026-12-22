@@ -64,16 +64,14 @@ searches, drafts and viewed postings into the account.
 ## Accounts and access
 
 - People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). The first sign-in
-  creates the account. Sessions last seven days. A short message confirms the sign-in.
-- A new account sees the same postings as a visitor until the user starts the free week, once, on the
-  Membership page.
+  creates the account. Sessions last 30 days. A short message confirms the sign-in.
+- The free week starts with the account, once per address ([rules](account-billing.md#the-free-week)).
 - Paid access uses Stripe's hosted Checkout ([billing](account-billing.md)), with `weekly` and `monthly`
   plans. Billing is off by default.
 - Deleting an account removes its searches, drafts, follows, requests and billing records.
 - **Membership** (`/#membership`): what Plus gives, and the plans, "USD 3 /week" and "USD 10 /month"
   (amounts in `web/src/features/account/membership.ts`). Signed out, it offers the free week, which asks to
-  sign in. An account whose session says it can start its free week (`access.canActivateFreePeriod`) starts
-  it there. During a free week, welcome month or Plus it shows that access with its end or renewal date when
+  sign in. During a free week, welcome month or Plus it shows that access with its end or renewal date when
   the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
   plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
