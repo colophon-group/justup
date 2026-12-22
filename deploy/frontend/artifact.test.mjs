@@ -64,7 +64,7 @@ async function fixture(temporary) {
   git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.test');
   await mkdir(join(repository, 'web/public'), { recursive: true }); await mkdir(join(repository, 'deploy/frontend'), { recursive: true });
   await mkdir(join(repository, 'server'));
-  for (const name of ['geonames-country-codes.mjs', 'geonames-country-codes.d.mts']) {
+  for (const name of ['geonames-country-codes.mjs', 'geonames-country-codes.d.mts', 'hiring-wire-phrase.mjs', 'hiring-wire-phrase.d.mts']) {
     await writeFile(join(repository, 'server', name), await readFile(new URL(`server/${name}`, root)));
   }
   await writeFile(join(repository, 'server/unrelated.mjs'), 'throw new Error("Unrelated server file");');
@@ -75,7 +75,8 @@ async function fixture(temporary) {
   await writeFile(join(repository, 'web/build-fixture.mjs'), `
     import {mkdirSync,copyFileSync,writeFileSync,existsSync} from 'node:fs';
     import {isKnownCountryCode} from '../server/geonames-country-codes.mjs';
-    if (!existsSync('server/geonames-country-codes.d.mts') || existsSync('server/unrelated.mjs')) throw new Error('Wrong staged build inputs');
+    import {isWirePhrase} from '../server/hiring-wire-phrase.mjs';
+    if (!isWirePhrase('New listings','en') || !existsSync('server/hiring-wire-phrase.d.mts') || !existsSync('server/geonames-country-codes.d.mts') || existsSync('server/unrelated.mjs')) throw new Error('Wrong staged build inputs');
     mkdirSync('web/dist/assets',{recursive:true});
     mkdirSync('web/worker-dist',{recursive:true});
     copyFileSync('deploy/frontend/worker.mjs','web/worker-dist/worker.mjs');

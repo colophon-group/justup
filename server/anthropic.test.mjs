@@ -1,6 +1,6 @@
 // Claude adapter contract against an injected fetch: output checks, usage and
-// cost, ledger reservation and settlement, durable halts, retries, abort and
-// the tool loop. No network and no key.
+// cost, ledger reservation and settlement, durable halts, retries and abort.
+// No network and no key.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -45,7 +45,6 @@ test('valid data returns with usage and cost, and the ledger settles to the meas
   assert.equal(sent.headers['x-api-key'], KEY);
   assert.equal(sent.json.max_tokens, 2000);
   assert.deepEqual(sent.json.output_config.format.schema.properties.name, { type: 'string' }, 'the decoder gets a stripped schema');
-  assert.equal(sent.json.system[0].cache_control, undefined, 'search does not cache its prompt');
   assert.deepEqual(JSON.parse(sent.json.messages[0].content[0].text), { query: 'q' });
 });
 
@@ -115,26 +114,6 @@ test('a request beyond the priced input size is refused before any reservation',
   const s = setup(t, []);
   await assert.rejects(s.call({ input: { query: 'x'.repeat(120_000) } }), { code: 'invalid_request' });
   assert.deepEqual([s.requests.length, s.spend().reserved], [0, 0]);
-});
-
-test('the tool loop runs in-process tools, caches the moving prefix and returns the final answer', async (t) => {
-  const s = setup(t, [
-    Response.json({ model: 'claude-haiku-5-5', content: [{ type: 'tool_use', id: 'call-1', name: 'read', input: { n: 2 } }], stop_reason: 'tool_use', usage: { input_tokens: 50, output_tokens: 5 } }),
-    message({ kind: 'beta', name: 'done' }),
-  ]);
-  const ran = [];
-  const result = await s.client.call({ workload: 'hiring_wire', system: 'Wire.', input: { facts: [] }, schema,
-    tools: [{ name: 'read', description: 'Read.', inputSchema: { type: 'object' }, run: (args) => { ran.push(args); return { value: args.n * 2 }; } }] });
-  assert.deepEqual(ran, [{ n: 2 }]);
-  assert.equal(result.turns, 2);
-  assert.equal(result.usage.inputTokens, 150);
-  const second = s.requests[1].json;
-  assert.deepEqual(second.system[0].cache_control, { type: 'ephemeral' });
-  assert.equal(second.messages.length, 3);
-  assert.deepEqual(second.messages[2].content[0], { type: 'tool_result', tool_use_id: 'call-1', content: '{"value":4}', cache_control: { type: 'ephemeral' } });
-  assert.equal(second.messages[0].content[0].cache_control, undefined, 'only the newest block carries the breakpoint');
-  const unknown = setup(t, [Response.json({ model: 'claude-haiku-5-5', content: [{ type: 'tool_use', id: 'x', name: 'shell', input: {} }], stop_reason: 'tool_use', usage: { input_tokens: 1, output_tokens: 1 } })]);
-  await assert.rejects(unknown.client.call({ workload: 'hiring_wire', system: 'Wire.', input: {}, schema, tools: [{ name: 'read', inputSchema: { type: 'object' }, run: () => ({}) }] }), { code: 'invalid_output' });
 });
 
 test('the intent schema is stripped for the decoder and validated in full locally', () => {
