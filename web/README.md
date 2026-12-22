@@ -25,7 +25,11 @@ npm run build
 npm run preview
 ```
 
-The production build runs TypeScript checking, emits hashed client assets and ten static notices into `web/dist`, and bundles shared public server rendering plus the HTTP boundary into `web/worker-dist/worker.mjs`. The preview server uses `http://127.0.0.1:4173`.
+The production build runs TypeScript checking, emits hashed client assets and ten static notices into `web/dist`, and bundles shared public server rendering plus the HTTP boundary into `web/worker-dist/worker.mjs`. The preview server uses `http://127.0.0.1:4173`. The client build also writes `licenses.txt`: the licence texts of the npm packages in the bundle, then [bundled-data.txt](licenses/bundled-data.txt) for data and the font. Add a notice there when bundling new data.
+
+The Worker bundle inlines every dynamic `import()` it can reach. Data that only the browser needs, such as the language catalogue and the country boundaries, stays out of it when the code returns on `import.meta.env.SSR` before the `import()`. `deploy/frontend/build-output.test.mjs` checks both modules; add a new lazy data module there.
+
+Files under `/assets/` are named by their content, and browsers keep them for a year. Every other file, including the display face, is revalidated on each load.
 
 ## Find the implementation
 
