@@ -95,7 +95,7 @@ function interpretation(residual = false) {
       ...(residual ? [{ id: 'week', text: 'A documented four day working week.', handling: 'ai', reason: 'Needs posting evidence.', bindings: [], companyReference: null }] : [])] };
 }
 function importCohorts(at) {
-  const jobs = [['assembled-engineer', 3 * DAY], ['withheld-private', DAY], ['boundary', 2 * DAY], ['too-old', 15 * DAY]].map(([id, age]) => {
+  const jobs = [['assembled-engineer', 3 * DAY], ['withheld-private', DAY], ['boundary', 2 * DAY], ['too-old', 13 * DAY]].map(([id, age]) => {
     const bodyText = ('Synthetic documented four day working week with full compensation. ').repeat(5);
     return ({
     id, companyId: 'assembled', companyName: 'Assembled Company', companySlug: 'assembled', title: `Engineer ${id}`,
@@ -104,8 +104,10 @@ function importCohorts(at) {
     salary: null, bodyText, evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(),
       bodyFetchedAt: new Date(at).toISOString(), bodyUrl: `https://example.org/careers/${id}`, bodySha256: null, textSha256: createHash('sha256').update(bodyText).digest('hex'), bodyBytes: Buffer.byteLength(bodyText), normalizationVersion: 1, truncated: false, aiEligible: true },
   }); });
-  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at - 2 * DAY).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs: jobs.filter(job => job.id === 'too-old') });
-  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs: jobs.filter(job => job.id !== 'too-old') });
+  runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs });
+  // The store holds postings a little longer than the feed shows them: this one is past the 14-day window.
+  runtime.app.store.db.prepare(`UPDATE justup_jobs SET first_seen_at=?,data_json=json_set(data_json,'$.firstObserved',?) WHERE id='too-old'`)
+    .run(at - 15 * DAY, new Date(at - 15 * DAY).toISOString());
 }
 async function submit(page, text = 'Engineer') {
   await page.locator('#query').fill(text); await page.locator('#job-search button[type=submit]').click();

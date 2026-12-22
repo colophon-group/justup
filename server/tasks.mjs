@@ -6,7 +6,7 @@ import { boundedJson, problem, transaction, DAY_MS } from './store.mjs';
 const SAFE_TASK_ERRORS = new Set(['processing_unavailable', 'task_failed', 'task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', 'invalid_output', 'unsupported_requirements', 'revision_conflict', 'preview_conflict', 'model_budget_exhausted', 'search_limit', 'task_limit', 'queue_busy', 'company_queue_busy', 'billing_queue_busy', 'email_queue_busy', 'company_research_limit']);
 // Failures with their own user-visible text; every other failure says the task could not finish.
 export const TASK_ERROR_MESSAGES = Object.freeze({
-  processing_unavailable: 'Processing is paused until current policy and data protections are available.',
+  processing_unavailable: 'This is unavailable right now. Try again later.',
   model_budget_exhausted: 'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
   search_limit: 'You have reached today\'s limit for new searches. Your saved searches and their results still work.',
   task_limit: 'The task limit has been reached.',

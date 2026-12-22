@@ -2,7 +2,7 @@
 
 Instructions for coding agents working in this repository.
 
-- Node.js 24 (CI pins 24.22.2), Python 3. Install with `npm ci`.
+- Node.js 24 (CI pins 24.24.0), Python 3. Install with `npm ci`.
 - The web app is React with strict TypeScript in `web/`. The server is plain Node ES modules in `server/`
   with built-in `node:http`, `node:crypto` and `node:sqlite`; do not add a framework or package where a
   built-in serves.
