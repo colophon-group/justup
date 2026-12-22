@@ -129,11 +129,12 @@ for (const width of [1411, 390]) {
 
     test('while billing is off the page has no button to buy or manage, and says nothing about it', async ({ page }) => {
       for (const current of [visitor, account(access.freePeriodEnded), account(access.freeWeek), account(access.plus)]) {
-        const { membership, calls } = await openMembership(page, billingOff(current));
+        const off = billingOff(current), hint = current.access.kind !== 'expired';
+        const { membership, calls } = await openMembership(page, { ...off, capabilities: { ...off.capabilities, cancelRenewal: false } });
         await expect(membership.getByRole('heading', { level: 1 })).toHaveText(current.access.kind === 'paid' ? 'Your Plus edition.' : 'Keep your edition coming.');
         await expect(membership.locator('#membership-submit')).toHaveCount(0);
         await expect(membership.getByRole('button', { name: /Continue with Plus|Manage plan|renewal/ })).toHaveCount(0);
-        await expect(membership.locator('.membership-choice > .settings-hint')).toBeVisible();
+        await expect(membership.locator('.membership-choice > .settings-hint')).toHaveCount(hint ? 1 : 0);
         if (current.access.kind !== 'paid') await expect(membership.locator('.plan-option')).toHaveText(plans);
         await expect(membership).not.toContainText(unfinished);
         expect(calls.some(call => call.key.includes('/account/billing'))).toBe(false);
@@ -439,12 +440,16 @@ for (const width of [1411, 390]) {
     });
 
     test('after cancelling, a session that cannot be read does not make the page say that the subscription ended', async ({ page }) => {
-      let fails = false;
-      const { membership } = await openMembership(page, () => fails ? { status: 503, body: { error: { code: 'unavailable', message: 'The service is unavailable. Please try again.' } } } : account(access.plus), {
-        'POST /account/billing/cancel-renewal': () => { fails = true; return { status: 202, body: operation('5b6c7d8e-9f0a-4b1c-8d3e-4f5a6b7c8d9e', 'ready', { kind: 'cancel_renewal' }) }; },
+      let fails = false, current = account(access.plus);
+      const { membership } = await openMembership(page, () => fails ? { status: 503, body: { error: { code: 'unavailable', message: 'The service is unavailable. Please try again.' } } } : current, {
+        'POST /account/billing/cancel-renewal': () => { fails = true; current = account(plusCancelled); return { status: 202, body: operation('5b6c7d8e-9f0a-4b1c-8d3e-4f5a6b7c8d9e', 'ready', { kind: 'cancel_renewal' }) }; },
       });
       await membership.locator('#membership-renewal').click();
       await page.locator('#confirm-cancel-plan').click();
+      await expect(page.getByText('The service is unavailable. Please try again.')).toBeVisible();
+      await expect(membership.locator('#membership-status')).toHaveText('');
+      fails = false;
+      await comeBack(page);
       await expect(membership.locator('#membership-status')).toHaveText('Renewal cancelled. Your current access stays open.');
     });
 
