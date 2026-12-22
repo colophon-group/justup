@@ -40,7 +40,9 @@ export function CompaniesPage({ client, active, connected = true, session = null
   const view = views.includes(chosenView) ? chosenView : 'all';
   useEffect(() => {
     if (!openView) return;
-    setView(openView); onViewOpened?.();
+    // The link leads to the whole view, so an earlier catalogue search no longer applies.
+    setView(openView); setQuery(''); setSearch(previous => ({ query: '', revision: previous.revision + 1 }));
+    onViewOpened?.();
   }, [openView, onViewOpened]);
   const [query, setQuery] = useState(initialCatalogue?.query ?? '');
   const [search, setSearch] = useState({ query: initialCatalogue?.query ?? '', revision: 0 });

@@ -5,9 +5,13 @@ import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { ApiClient } from '../../api/client';
 import type { CompanyRequestPrefill, Session } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
-import { canPrioritize, catalogueStatus, safeSourceUrl, useMonitoringClock, type MonitoringClock } from './presentation';
+import { canPrioritize, catalogueStatus, isBeingAdded, safeSourceUrl, useMonitoringClock, type MonitoringClock } from './presentation';
 import { useCompanyRequest } from './useCompanyRequest';
 import { CompanyRequestUpdates } from './CompanyRequestUpdates.tsx';
+
+/** The longest lead the server accepts, with any details added to it. */
+const LEAD_LIMIT = 300;
+const DETAILS_JOIN = ' — ';
 
 export interface CompanyRequestPageProps {
   onAccepted?: (() => void) | undefined;
@@ -26,45 +30,53 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   const { t, locale, notice } = useInterfaceLocale();
   const [input, setInput] = useState('');
   const [scope, setScope] = useState('');
-  const [clarification, setClarification] = useState('');
+  // Details typed for one question; they stay until that question is answered.
+  const [clarification, setClarification] = useState<{ requestId: string; text: string } | null>(null);
   const previousUser = useRef(session?.user?.id ?? null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  // The lead field takes focus when it comes back: with a prefill, after an error, or for another company.
-  const focusLead = useRef(false);
+  const content = useRef<HTMLDivElement>(null);
+  // Set by each action: the step it leads to takes focus on its heading or field.
+  const moveFocus = useRef(false);
   const flow = useCompanyRequest(client, active, accountEpoch, onAccepted);
   useLayoutEffect(() => {
     if (!prefill) return;
-    focusLead.current = true;
+    moveFocus.current = true;
     flow.reset();
     setInput(prefill.input);
     setScope(prefill.scope ?? '');
-    setClarification('');
+    setClarification(null);
     onPrefillConsumed();
   }, [prefill, onPrefillConsumed, flow.reset]);
   useLayoutEffect(() => {
-    if (focusLead.current && active && !flow.request && !flow.busy && inputRef.current) {
-      focusLead.current = false;
-      inputRef.current.focus();
-    }
+    if (!moveFocus.current || !active || flow.busy) return;
+    const target = content.current?.querySelector<HTMLElement>('[data-step-focus]');
+    if (!target) return;
+    moveFocus.current = false;
+    target.focus();
   }, [active, flow.request, flow.busy, prefill]);
+  // The form starts empty after a finished request.
+  useLayoutEffect(() => { if (flow.request?.status === 'accepted') { setInput(''); setScope(''); } }, [flow.request]);
   useLayoutEffect(() => {
     const user = session?.user?.id ?? null;
-    if (previousUser.current && previousUser.current !== user) { setInput(''); setScope(''); setClarification(''); }
+    if (previousUser.current && previousUser.current !== user) { setInput(''); setScope(''); setClarification(null); }
     previousUser.current = user;
   }, [session?.user?.id, accountEpoch]);
   const request = flow.request;
+  const details = clarification?.requestId === request?.id ? clarification?.text ?? '' : '';
+  const detailsLimit = Math.max(0, LEAD_LIMIT - (request?.input.length ?? 0) - DETAILS_JOIN.length);
   const canSubmit = !session?.user || session.capabilities.companyRequests === true;
+  function act(action: () => unknown) { moveFocus.current = true; void action(); }
+  /** Back to the form with the lead as it was sent, details included. */
+  function startOver() { act(() => { if (request) setInput(request.input); flow.reset(); }); }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!session?.user) { onSignIn('Sign in to request a company. Your lead stays here.'); return; }
     if (!canSubmit || flow.busy) return;
-    focusLead.current = true;
-    void flow.resolveLookup(input.trim(), scope.trim() || null);
+    act(() => flow.resolveLookup(input.trim(), scope.trim() || null));
   }
   function submitClarification(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!request || !clarification.trim() || flow.busy) return;
-    const next = `${request.input} — ${clarification.trim()}`; setClarification(''); void flow.resolveLookup(next, scope.trim() || null);
+    if (!request || !details.trim() || flow.busy) return;
+    act(() => flow.resolveLookup(request.input + DETAILS_JOIN + details.trim(), scope.trim() || null));
   }
   const candidate = request?.candidate;
   const setup = request?.setup ?? candidate?.setup;
@@ -75,7 +87,15 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
     ? catalogueStatus({ ...candidate, ...(setup ? { setup } : {}) }, locale, at) : null;
   const addedId = request?.companyId ?? request?.company?.id;
   const stage = request?.status === 'accepted' ? 'add' : request?.status === 'candidate' || request?.status === 'clarification' ? 'confirm' : 'find';
-  const looking = flow.busy && (!request || request.status === 'pending');
+  const looking = flow.busy && (!request || request.status === 'pending' || request.status === 'clarification');
+  const unresolved = request?.status !== 'unresolved' ? '' : request.reason === 'research_limit_day' ? t("Company research has reached today’s limit. Try again after 00:00 UTC.")
+    : request.reason === 'research_limit_month' ? t("Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.")
+    : request.reason === 'research_unavailable' ? t("Company requests are unavailable right now. Please try again later.")
+    : t('We couldn’t confidently identify this company. Try its website or full name.');
+  const question = request?.status === 'clarification' ? request.clarification || t('Which company did you mean?') : '';
+  const added = request?.status === 'accepted' ? t("{company} is in the catalogue.", { company: candidate?.name ?? request.input }) : '';
+  const outcome = added || (question ? `${t("A little more to go on.")} ${question}` : unresolved ? `${t("No confirmed match.")} ${unresolved}`
+    : request?.status === 'candidate' && candidate ? `${t(listedId ? "Already in our catalogue" : "Company found")}: ${candidate.name}` : '');
   const website = safeSourceUrl(candidate?.websiteUrl);
   const evidence = [...new Set(candidate?.evidenceUrls?.flatMap(value => { const url = safeSourceUrl(value); return url ? [url] : []; }) || [])];
   return <section id="request-page" className="page" hidden={!active}>
@@ -86,13 +106,12 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
         <ol className="request-steps"><li id="step-find" className={stage === 'find' ? 'active' : ''}><span>01</span>{" "}{t("Send us a lead")}</li><li id="step-confirm" className={stage === 'confirm' ? 'active' : ''}><span>02</span>{" "}{t("Confirm it’s the one")}</li><li id="step-add" className={stage === 'add' ? 'active' : ''}><span>03</span>{" "}{t("We start adding it")}</li></ol>
         <p className="request-note">{t("Plus members get priority.")}<br />{t("Help grow the edition.")}</p>
       </aside>
-      <div id="request-content" aria-busy={flow.busy}>
-        {looking ? <span className="looking" role="status"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t("Finding the company…")}</span>
-        : !request ? <>
+      <div id="request-content" ref={content}>
+        {looking ? null : !request ? <>
           <form id="request-form" className="request-form" onSubmit={submit}>
             <label htmlFor="request-query">{t("Company name or website")}</label>
             <div className="query-field">
-              <input ref={inputRef} id="request-query" type="text" required maxLength={300} autoComplete="organization"
+              <input data-step-focus id="request-query" type="text" required maxLength={LEAD_LIMIT} autoComplete="organization"
                 placeholder={t("Name or website")} value={input} onChange={event => setInput(event.target.value)} />
               <button className="search-submit" type="submit" disabled={!canSubmit}>{t("Find company")}{" "}<span aria-hidden="true">↵</span></button>
             </div>
@@ -105,44 +124,46 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
             </div>
           </form>
           {!canSubmit ? <p className="helper">{t("Company requests are unavailable right now. Please try again later.")}</p> : null}
-        </> : request.status === 'pending' ? <button id="refresh-request" className="button outline" onClick={() => void flow.refresh()}>{t("Check again")}</button>
+        </> : request.status === 'pending' ? <button data-step-focus id="refresh-request" className="button outline" onClick={() => act(flow.refresh)}>{t("Check again")}</button>
         : listedId && candidate && status ? <>
-          <div className="candidate"><span className="eyebrow">{t("Already in our catalogue")}</span><div className="candidate-heading"><CompanyMark company={candidate} /><h2>{candidate.name}</h2></div>
+          <div className="candidate"><span className="eyebrow">{t("Already in our catalogue")}</span><div className="candidate-heading"><CompanyMark company={candidate} /><h2 data-step-focus tabIndex={-1}>{candidate.name}</h2></div>
             {candidate.description ? <p>{candidate.description}</p> : null}
             <span className={`status ${status.tone}`}>{status.label}</span>
             {status.note ? <p className="status-note">{status.note}</p> : null}
           </div>
           <div className="candidate-actions">{canPrioritize(status)
-            ? <button className="button dark" id="accept-company" disabled={flow.busy} onClick={() => { if (session?.access.fullAccess) void flow.accept(); else openPage(pageHref('membership', locale)); }}>{t("Yes, request priority ↗")}</button>
+            ? <button className="button dark" id="accept-company" disabled={flow.busy} onClick={() => { if (session?.access.fullAccess) act(flow.accept); else openPage(pageHref('membership', locale)); }}>{t("Yes, request priority ↗")}</button>
             : <button className="button dark" id="open-company" onClick={() => { flow.discard(); openPage(pageHref('company', locale, listedId)); }}>{t("See company coverage ↗")}</button>}
-            <button className="text-link" id="reject-company" disabled={flow.busy} onClick={() => void flow.reject()}>{t("Not this company")}</button></div>
+            <button className="text-link" id="reject-company" disabled={flow.busy} onClick={() => act(flow.reject)}>{t("Not this company")}</button></div>
         </> : request.status === 'candidate' && candidate ? <>
-          <div className="candidate"><span className="eyebrow">{t("Company found")}</span><div className="candidate-heading"><CompanyMark company={candidate} /><h2>{candidate.name}</h2></div>
+          <div className="candidate"><span className="eyebrow">{t("Company found")}</span><div className="candidate-heading"><CompanyMark company={candidate} /><h2 data-step-focus tabIndex={-1}>{candidate.name}</h2></div>
             {candidate.description ? <p>{candidate.description}</p> : null}
             {website ? <a className="text-link" href={website} target="_blank" rel="noopener noreferrer">{t("Check company website ↗")}</a> : null}
             {evidence.length ? <p className="small-print">{t("Sources:")} {evidence.map((url, index) => <span key={url}>{index > 0 ? ' · ' : ''}<a href={url} target="_blank" rel="noopener noreferrer">{new URL(url).hostname} ↗</a></span>)}</p> : null}
           </div>
-          <div className="candidate-actions"><button className="button dark" id="accept-company" disabled={flow.busy || request.previewRevision === null} onClick={() => void flow.accept()}>{t("Yes, that’s the one ↗")}</button><button className="text-link" id="reject-company" disabled={flow.busy} onClick={() => void flow.reject()}>{t("Not this company")}</button></div>
+          <div className="candidate-actions"><button className="button dark" id="accept-company" disabled={flow.busy || request.previewRevision === null} onClick={() => act(flow.accept)}>{t("Yes, that’s the one ↗")}</button><button className="text-link" id="reject-company" disabled={flow.busy} onClick={() => act(flow.reject)}>{t("Not this company")}</button></div>
         </> : request.status === 'clarification' ? <>
-          <h2>{t("A little more to go on.")}</h2><p>{request.clarification || t('Which company did you mean?')}</p>
-          <form id="clarification-form" onSubmit={submitClarification}><label htmlFor="company-clarification">{t("More details")}</label><div className="query-field"><input id="company-clarification" required disabled={flow.busy} maxLength={500} placeholder={t("Website, industry, or the full name")} value={clarification} onChange={event => setClarification(event.target.value)} /><button className="search-submit" type="submit" disabled={flow.busy}>{t("Continue ↗")}</button></div></form>
+          <h2>{t("A little more to go on.")}</h2><p>{question}</p>
+          {detailsLimit ? <form id="clarification-form" onSubmit={submitClarification}><label htmlFor="company-clarification">{t("More details")}</label>
+            <div className="query-field"><input data-step-focus id="company-clarification" required maxLength={detailsLimit} placeholder={t("Website, industry, or the full name")}
+              value={details} onChange={event => setClarification({ requestId: request.id, text: event.target.value })} />
+              <button className="search-submit" type="submit">{t("Continue ↗")}</button></div></form>
+            : <button data-step-focus className="button outline" onClick={startOver}>{t("Try another lead")}</button>}
         </> : request.status === 'unresolved' ? <>
-          <h2>{t("No confirmed match.")}</h2><p>{request.reason === 'research_limit_day' ? t("Company research has reached today’s limit. Try again after 00:00 UTC.")
-            : request.reason === 'research_limit_month' ? t("Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.")
-            : request.reason === 'research_unavailable' ? t("Company requests are unavailable right now. Please try again later.")
-            : t('We couldn’t confidently identify this company. Try its website or full name.')}</p><button className="button outline" id="new-request" onClick={flow.reset}>{t("Try another lead")}</button>
+          <h2 data-step-focus tabIndex={-1}>{t("No confirmed match.")}</h2><p>{unresolved}</p><button className="button outline" id="new-request" onClick={startOver}>{t("Try another lead")}</button>
         </> : request.status === 'accepted' ? <>
           <p className="success-stamp" aria-hidden="true">{t("On the list.")}</p>
-          <h2 className="success-copy">{t("{company} is in the catalogue.", { company: candidate?.name ?? request.input })}</h2>
-          {status?.tone === 'configuring' ? <p>{t("Its company profile is ready. Next, we’ll start checking its career page for jobs.")}</p> : null}
+          <h2 data-step-focus tabIndex={-1} className="success-copy">{added}</h2>
+          {isBeingAdded(candidate) ? <p>{t("Its company profile is ready. Next, we’ll start checking its career page for jobs.")}</p> : null}
           {status ? <div className="candidate"><span className={`status ${status.tone}`}>{status.label}</span>
             {request.priority ? <p className="status-note">{request.priority === 'premium' ? `${t("Plus priority")} · ${t("Your request gets priority.")}` : t("Standard request")}</p> : null}</div> : null}
           <div className="candidate-actions">{addedId ? <a className="button dark" href={pageHref("company", locale, addedId)}>{t("See the company ↗")}</a> : null}
             <a className="text-link" href={pageHref("companies", locale)} onClick={onTrackRequests}>{t("Track your request")}</a></div>
-          {status?.tone === 'configuring' ? <p className="small-print">{t("Jobs will appear once we start checking the company’s career page.")}</p> : null}
-        </> : <><h2>{t("Request unavailable.")}</h2><p>{t("The service returned an unknown request state.")}</p><button className="button outline" onClick={flow.reset}>{t("Start again")}</button></>}
-        <p id="request-status" role="status">{notice(flow.error)}</p>
-        {flow.error && request?.status === 'pending' ? <button className="text-link" disabled={flow.busy} onClick={flow.reset}>{t("Try another lead")}</button> : null}
+          {isBeingAdded(candidate) ? <p className="small-print">{t("Jobs will appear once we start checking the company’s career page.")}</p> : null}
+        </> : <><h2 data-step-focus tabIndex={-1}>{t("Request unavailable.")}</h2><p>{t("The service returned an unknown request state.")}</p><button className="button outline" onClick={startOver}>{t("Start again")}</button></>}
+        <p id="request-status" role="status">{looking ? <span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t("Finding the company…")}</span>
+          : flow.error ? notice(flow.error) : <span className="sr-only">{outcome}</span>}</p>
+        {flow.error && request?.status === 'pending' ? <button className="text-link" disabled={flow.busy} onClick={startOver}>{t("Try another lead")}</button> : null}
       </div>
     </div>
     <CompanyRequestUpdates client={client} owner={session?.user?.id} active={active} latest={request} monitoringClock={monitoringClock} />

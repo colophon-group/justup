@@ -13,16 +13,28 @@ export function useCompanyRequest(client: ApiClient, active: boolean, accountEpo
   const controller = useRef<AbortController | null>(null);
   const pending = useRef<PendingLookup | null>(null);
   const acceptance = useRef<{ requestId: string; preview: number; key: string } | null>(null);
+  // A lookup is under way: set until it settles, so one interrupted by leaving the page resumes on return.
+  const lookingUp = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current++; controller.current?.abort(); }; }, []);
   useLayoutEffect(() => {
-    generation.current++; controller.current?.abort(); pending.current = null; acceptance.current = null;
+    generation.current++; controller.current?.abort(); pending.current = null; acceptance.current = null; lookingUp.current = false;
     setRequest(null); setError(''); setBusy(false);
   }, [accountEpoch]);
-  useEffect(() => { if (!active) { generation.current++; controller.current?.abort(); setBusy(false); } }, [active]);
+  useEffect(() => {
+    if (active) {
+      if (lookingUp.current && pending.current) void resolveLookup(pending.current.input, pending.current.scope);
+      return;
+    }
+    generation.current++; controller.current?.abort();
+    if (!lookingUp.current) setBusy(false);
+    // A finished request is over once its ending is left; the updates list keeps it.
+    setRequest(current => current?.status === 'accepted' ? null : current);
+  }, [active]);
   function begin() {
     controller.current?.abort();
     const abort = new AbortController(); controller.current = abort;
+    lookingUp.current = false;
     const id = ++generation.current; setBusy(true); setError('');
     return { abort, valid: () => mounted.current && id === generation.current && !abort.signal.aborted };
   }
@@ -35,6 +47,7 @@ export function useCompanyRequest(client: ApiClient, active: boolean, accountEpo
   async function resolveLookup(input: string, scope: string | null = null) {
     if (!input.trim()) return;
     const operation = begin();
+    lookingUp.current = true;
     if (pending.current?.input !== input || pending.current.scope !== scope)
       pending.current = { input, scope, key: crypto.randomUUID() };
     const lookup = pending.current;
@@ -57,7 +70,7 @@ export function useCompanyRequest(client: ApiClient, active: boolean, accountEpo
         if (settled) { showRequest(settled); return; }
       }
       setError(errorText(failure));
-    } finally { if (operation.valid()) setBusy(false); }
+    } finally { if (operation.valid()) { lookingUp.current = false; setBusy(false); } }
   }
   async function settledRequest(id: string, signal: AbortSignal): Promise<CompanyRequest | null> {
     try {
@@ -89,7 +102,7 @@ export function useCompanyRequest(client: ApiClient, active: boolean, accountEpo
     finally { if (operation.valid()) setBusy(false); }
   }
   const reset = useCallback(() => {
-    generation.current++; controller.current?.abort(); pending.current = null; acceptance.current = null;
+    generation.current++; controller.current?.abort(); pending.current = null; acceptance.current = null; lookingUp.current = false;
     setRequest(null); setError(''); setBusy(false);
   }, []);
   async function reject() {

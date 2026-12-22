@@ -220,7 +220,6 @@ test('accepted known-company requests refresh shared follows and searches while 
   await page.locator('[data-job="assembled-engineer"] .job-company').click();
   await page.locator('#company-page').getByRole('button', { name: 'Unfollow Assembled Company', exact: true }).click();
   await expect(page.locator('#company-page').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
-  await page.reload(); // Start a separate request; the accepted request itself remains durable.
   await requestCompany('Second scope after explicit unfollow');
   await expect(page.locator('#company-page').getByRole('button', { name: 'Follow Assembled Company', exact: true })).toBeEnabled();
   await positions(page); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#query')).toHaveValue(raw);
