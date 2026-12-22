@@ -78,7 +78,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 16_384 }, handler);
     server.keepAliveTimeout = 5000;
     server.maxRequestsPerSocket = 100;
-    return { server, store, feed, tasks, auth, services, close: async () => {
+    return { server, store, feed, tasks, auth, services, maintenance, close: async () => {
       maintenance.stop();
       for (const service of services) await service.close?.();
       if (server.listening) await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));

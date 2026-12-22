@@ -83,7 +83,8 @@ server, a passed-in function or `page.route`.
   test. `deployed.spec.mjs` checks a deployed site and does go out.
 - The API may not reach another machine on a host either; its unit forbids it. A test that passes a client in cannot show
   that, so `deploy/host/api-stays-local.test.mjs` starts the API as a host does and calls every route that a guide names.
-  Whoever adds a passed-in client to the API calls its route there.
+  There only 127.0.0.1 is allowed and no child process may start. A route that no guide names is not noticed. Whoever
+  adds a passed-in client to the API calls its route there.
 - Programs that are not Node, such as `git` or Python, are not covered, nor is a Node process that such a program starts
   without its environment, as `env -i node` in a shell does.
 
