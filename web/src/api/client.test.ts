@@ -198,6 +198,8 @@ test("position sources and first-observed timestamps are validated before use", 
     firstObserved: "2026-10-31T10:00:00Z",
   };
   assert.equal(decodeJob(job).sourceUrl, job.sourceUrl);
+  assert.deepEqual(decodeJob({ ...job, skills: ["Go", "Terraform"] }).skills, ["Go", "Terraform"]);
+  assert.throws(() => decodeJob({ ...job, skills: [{ id: "1", name: "Go" }] }), /skill/);
   for (const firstObserved of ["123", "1/2/2026", "2026-02-30T10:00:00Z"])
     assert.throws(() => decodeJob({ ...job, firstObserved }));
   for (const sourceUrl of [

@@ -144,6 +144,20 @@ for (const width of [1411, 390]) {
       await expect(page.locator('#feed-status')).toContainText('Try changing your search, or ask us to add a company.');
     });
 
+    test('skills follow the salary on one line and wrap inside the row when they are long', async ({ page }) => {
+      const long = ['Amazon Web Services (AWS)', 'Google Cloud Platform (GCP)', 'Infrastructure as Code (IaC)'];
+      await open(page, 'plus', { items: [{ ...row(0), skills: ['Go', 'Terraform'] }, { ...row(1), skills: long }] });
+      const short = page.locator('[data-job="job-0"] .job-salary'), wrapped = page.locator('[data-job="job-1"]');
+      await expect(short).toHaveText('CHF 135k–165k · Go · Terraform');
+      const pay = await short.locator('.job-pay').boundingBox(), skills = await short.locator('.job-skills').boundingBox();
+      expect(skills.x).toBeGreaterThan(pay.x + pay.width);
+      expect(skills.y).toBeLessThan(pay.y + pay.height);
+      await expect(wrapped.locator('.job-skills')).toHaveText(long.join(' · '));
+      const story = await wrapped.locator('.job-story').boundingBox(), text = await wrapped.locator('.job-skills').boundingBox();
+      expect(text.x).toBeGreaterThanOrEqual(story.x - 1);
+      expect(text.x + text.width).toBeLessThanOrEqual(story.x + story.width + 1);
+    });
+
     test('a result row carries line icons, the compact salary, the employer initial and an arrow link', async ({ page }) => {
       await open(page, 'plus');
       const first = page.locator('[data-job="job-0"]');
@@ -153,6 +167,7 @@ for (const width of [1411, 390]) {
       await expect(first.locator('.job-facts .listing-icon')).toHaveCount(2);
       await expect(first.locator('.job-salary')).toHaveText('CHF 135k–165k');
       await expect(first.locator('.job-salary .listing-icon')).toHaveCount(1);
+      await expect(first.locator('.job-skills')).toHaveCount(0);
       await expect(first.locator('.job-company .mark')).toHaveText('O');
       const arrow = first.getByRole('link', { name: 'Open Librarian 0 at Orbit in a new tab', exact: true });
       await expect(arrow).toHaveAttribute('href', 'https://employer.test/careers/0');

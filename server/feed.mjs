@@ -5,6 +5,8 @@ import { DAY_MS, problem } from './store.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId } from './company-identities.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
 
+// How many of a posting's technologies a result row names.
+const ROW_SKILLS = 3;
 export function publicJob(job) {
   return {
     id: job.id, title: job.title, company: { id: job.companyId, name: job.companyName, logoUrl: null },
@@ -12,6 +14,7 @@ export function publicJob(job) {
     locations: job.locations.map((l) => ({ name: l.name, workplace: l.workplace })),
     employmentTypes: job.employmentTypes, postingLanguages: job.locales,
     seniority: job.seniority, salary: job.salary,
+    skills: (job.technologies ?? []).slice(0, ROW_SKILLS).map((technology) => technology.name),
   };
 }
 const HOUR_MS = 3_600_000;
