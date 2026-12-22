@@ -26,21 +26,21 @@ function job(id, first = AT - 3 * DAY, title = 'Engineer') {
       bodyBytes: Buffer.byteLength(bodyText), normalizationVersion: 1, truncated: false, aiEligible: true } };
 }
 async function setup(t, options = {}) {
-  const { sweepTtlMs, policyLocales, classifyDecision = () => 'accepted',
+  const { sweepTtlMs, visitorLimits, policyLocales, classifyDecision = () => 'accepted',
     policyAssetProof=syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'fixture'}),...transportOptions } = options;
-  let time = AT, intent, matching, identity, live, providerAvailable = true;
+  let time = AT, intent, matching, identity, visitor, live, providerAvailable = true;
   const accounts = new Map();
   const app = await createApplication({ now: () => time, config: { allowedOrigin: ORIGIN, policiesReviewed: true,
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'fixture',
     dbPath: ':memory:', sourceCommit: 'a'.repeat(40), buildIdentity: 'fixture-build',
-    requiresInvitation: false, sweepTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
+    requiresInvitation: false, visitor: visitorLimits, sweepTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
       matching = createMatchingService({ ...deps, ...ownership, provider: { classifierVersion: CLASSIFIER_VERSION, available: () => providerAvailable,
         classify: async ({ jobs }) => ({ decisions: jobs.map(j => ({ id: j.id, decision: classifyDecision(j) })) }) } });
       intent = createIntentService({ ...deps, ...ownership, matching });
-      const visitor = createVisitorService({ ...deps, identity, intent, matching });
+      visitor = createVisitorService({ ...deps, identity, intent, matching });
       live = createLiveResultsService({ ...deps, intent });
       return [intent, matching, visitor, live];
     }] });
@@ -98,7 +98,7 @@ async function setup(t, options = {}) {
     assert.equal(response.status, 200);
     return response.json();
   }
-  return { app, live, intent, matching, identity, importJobs, search, connect, work, results,
+  return { app, live, intent, matching, identity, visitor, importJobs, search, connect, work, results,
     downgrade: owner => app.store.db.prepare("UPDATE access_subscriptions SET status='ended',paid_through_at=NULL WHERE account_id=?").run(accounts.get(owner).account.id),
     pauseProvider: () => { providerAvailable = false; },
     advance: ms => time += ms, logout: () => app.auth.invalidateAllSessions() };
@@ -233,6 +233,16 @@ test('visitor cookies, same-origin checks, connection caps and service close enf
   s.search(); const account = await s.connect(); await account.next();
   s.live.close(); await assert.rejects(() => account.next());
   assert.equal((await s.connect()).res.status, 503);
+});
+
+test('evicting a visitor ends its open stream', async t => {
+  const s = await setup(t, { visitorLimits: { maxVisitors: 1 } }); s.importJobs([job('eligible')]);
+  const token = seed => createHash('sha256').update(seed).digest('base64url');
+  const visitor = s.identity.open(token('streaming')); s.search(visitor.principal.visitor.id, 'visitor-search');
+  const stream = await s.connect('a', { visitorToken: visitor.token }); assert.deepEqual(ids(await stream.next()), ['eligible']);
+  s.advance(1000); s.visitor.bootstrapWorkspace(token('newcomer'), {}, { expectedRevision: 0, activeSearchId: null, drafts: { new: 'Designer' } });
+  assert.equal((await stream.next('unavailable')).data.reason, 'authority_lost');
+  assert.equal((await s.connect('a', { visitorToken: visitor.token })).res.status, 401);
 });
 
 test('fresh zero and stale import remain distinct over an open connection', async t => {

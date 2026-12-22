@@ -144,7 +144,7 @@ function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,pol
 const RESTORED_BATCH=32,RESTORED_RETRY_MS=5*60_000,RESTORED_REPORT_AFTER=3;
 const RESTORED="kind='reconcile' AND session_hash IS NULL AND event_id IS NULL AND request_key LIKE 'restored:%'";
 // Trying again cannot change these; the operator has to look at the account in Stripe.
-const RESTORED_UNRESOLVED=['billing_evidence_invalid','billing_configuration_mismatch','billing_operator_reconciliation_required'];
+const RESTORED_UNRESOLVED=['billing_evidence_invalid','billing_operator_reconciliation_required'];
 
 export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,availability=()=>false,processingAvailability,report=()=>{}}={}) {
   initialize(db);const settings=validateStripeBillingConfig(config.stripeBilling,{role:'api'}),configured=settings?.enabled===true;
