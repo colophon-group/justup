@@ -29,7 +29,7 @@ if(process.argv[2]==='--version'){process.stdout.write((scenario.version??'2.1.3
 let stdin='';process.stdin.on('data',c=>stdin+=c).on('end',()=>{
   fs.writeFileSync(path.join(dir,'call.json'),JSON.stringify({argv:process.argv.slice(2),env:process.env,cwd:process.cwd(),stdin,pid:process.pid}));
   if(scenario.behaviour==='hang'){
-    for(const event of scenario.events??[])process.stdout.write(JSON.stringify(event)+'\n');
+    for(const event of scenario.events??[])process.stdout.write(JSON.stringify(event)+'\\n');
     const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
     fs.writeFileSync(path.join(dir,'pids.json'),JSON.stringify([process.pid,child.pid]));
     process.on('SIGTERM',()=>{});setInterval(()=>{},1000);return;
