@@ -150,7 +150,7 @@ export function ResultFeed({
       }}>{t("{count} new ↑", { count: newJobs.length })}</button> : null}</div>
       <div id="search-results">
         <div className="section-heading feed-heading">
-          <h1>{t(current ? "Just in." : "Positions")}</h1>
+          <h1>{t(feed.received && current ? "Just in." : "Positions")}</h1>
           <span className="eyebrow">{t("Last 14 days")}</span>
           <span className="feed-order">{t("Newest first")}</span>
         </div>
@@ -160,7 +160,7 @@ export function ResultFeed({
           <span>{t("Employer / source")}</span>
           <span>{t("Open")}</span>
         </div>
-        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} onSignIn={() => onSignIn()} /> : null}
+        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} current={current} onSignIn={() => onSignIn()} /> : null}
         <div id="feed">
           {visible.map((job, index) => (
             <JobRow

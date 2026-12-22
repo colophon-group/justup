@@ -18,8 +18,9 @@ German, French, Italian and Spanish.
   ([sources](job-data.md#sources)).
 - **Fourteen days.** Publication time is when the job data source first observed the posting. A posting is
   eligible for 14 days from then, while the hourly ingest still finds it open. Re-crawls, edits and URL changes
-  do not reset the clock. If the ingest has not succeeded for 3 hours, or the source has not changed for 12
-  hours, results pause instead of showing old data ([job data](job-data.md)).
+  do not reset the clock. From 3 hours after the last successful ingest, search shows when the
+  listings were updated and calls nothing live or new. From 24 hours, or when that ingest read a source that had
+  not changed for 12 hours, results pause ([freshness](job-data.md#freshness)).
 - **Newest first.** Results are always ordered by publication time, newest first, with the posting ID as
   tie-breaker. Relevance, preferences and model output never reorder them, and there is no other sort.
 - **Unknown stays unknown.** Missing salary, seniority or location is shown as missing, never guessed.

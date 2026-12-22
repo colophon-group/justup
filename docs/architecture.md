@@ -89,8 +89,8 @@ publication and HTTP API.
 1. Every hour the ingest sweeps Jobseek's public search for postings first seen in the last 14 days, looks up
    open postings the sweep missed and commits the run in one SQLite transaction ([job data](job-data.md)).
 2. The API shows a posting while it is active, unreserved, first seen within 14 days and returned by the last
-   successful run, and only while that run is under 3 hours old and the source itself still moves. Access
-   applies on every page read: visitors and limited accounts see 48 hours to 14 days.
+   successful run. From 3 hours after that run nothing is called live or new, and from 24 hours results pause
+   ([freshness](job-data.md#freshness)). Access applies on every page read: visitors and limited accounts see 48 hours to 14 days.
 
 ## How a search returns results
 

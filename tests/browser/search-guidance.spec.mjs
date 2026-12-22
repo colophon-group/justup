@@ -293,6 +293,51 @@ test("an open page follows the age of the listings and recovers without a reload
   await expect(heading).toHaveText(translate("de", "Just in."));
   await expect(status).not.toContainText(said.slice(0, 20));
 });
+test("the first update after an age of 3 hours replaces the rows, so withdrawn positions go", async ({ page }) => {
+  const at = "2026-12-06T12:00:00.000Z", verifiedAt = "2026-12-06T08:05:00.000Z";
+  let result = { ...completed([job(1), job(2)]), asOf: at, coverage: { kind: "imported_snapshot", verifiedAt, current: false, stale: false, changesAt: "2026-12-07T08:05:00.000Z" } };
+  await page.clock.install();
+  await mockApi(page, { "GET /searches": { items: [search()] }, "GET /searches/search-1/results": () => result });
+  await page.goto("/");
+  await expect(page.locator("[data-job]")).toHaveCount(2);
+  await expect(page.locator("#search-results h1")).toHaveText("Positions");
+  result = { ...completed([job(2), job(3)]), asOf: at, coverage: { kind: "imported_snapshot", verifiedAt: at, current: true, stale: false, changesAt: "2026-12-06T15:00:00.000Z" } };
+  await page.clock.fastForward(65_000);
+  await expect(page.locator("#search-results h1")).toHaveText("Just in.");
+  await expect(page.locator('[data-job="job-1"]')).toHaveCount(0);
+  await expect(page.locator('[data-job="job-2"]')).toHaveCount(1);
+  await page.clock.runFor(5000);
+  await expect(page.locator('[data-job="job-3"]')).toHaveCount(1);
+  await expect(page.locator(".new-badge")).toHaveCount(0);
+});
+test("a failed first read does not announce new positions", async ({ page }) => {
+  await mockApi(page, { "GET /searches": { items: [search()] }, "GET /searches/search-1/results": { status: 503, body: { error: { code: "unavailable", message: "Unavailable." } } } });
+  await page.goto("/");
+  await expect(page.locator("#retry-results")).toBeVisible();
+  await expect(page.locator("#search-results h1")).toHaveText("Positions");
+});
+test("loading more is not lost to the read that checks the age of the listings", async ({ page }) => {
+  const coverage = { kind: "imported_snapshot", verifiedAt: "2026-12-06T08:05:00.000Z", current: false, stale: false, changesAt: "2026-12-07T08:05:00.000Z" };
+  const first = { ...completed([job(1)]), asOf: "2026-12-06T12:00:00.000Z", coverage, continuation: { state: "open", cursor: "next", retryAfterMs: null } };
+  let reads = 0, release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await page.clock.install();
+  await mockApi(page, { "GET /searches": { items: [search()] }, "GET /searches/search-1/results": async ({ url }) => {
+    if (url.searchParams.has("cursor")) return { ...completed([job(2)]), asOf: first.asOf, coverage };
+    if (++reads > 1) await held;
+    return first;
+  } });
+  await page.goto("/");
+  await expect(page.locator('[data-job="job-1"]')).toHaveCount(1);
+  await page.clock.fastForward(65_000);
+  await expect.poll(() => reads).toBe(2);
+  await expect(page.locator('[data-job="job-2"]')).toHaveCount(0);
+  await page.locator("#feed-tail").scrollIntoViewIfNeeded();
+  await page.clock.runFor(5000);
+  await expect(page.locator('[data-job="job-2"]')).toHaveCount(1);
+  release();
+});
 test("prefill replaces only local discovery state and sends no rejection or new request until submit", async ({
   page,
 }) => {

@@ -72,6 +72,7 @@ export function useFeed(
       if (updated !== publishedFeed.current) { publishedFeed.current = updated; setFeed(updated); }
     } else feedRef.current = updated;
   }, []);
+  const background = useRef(false);
   const changeDue = useRef<number | null>(null);
   const expectChange = (asOf: string | undefined, coverage: ResultPage["coverage"]) => {
     const wait = recheckAfterMs(asOf, coverage);
@@ -79,13 +80,20 @@ export function useFeed(
   };
   const load = useCallback(
     async (cursor: string | null, replace = false, metadataOnly = false) => {
-      if (!search || !key || inFlight.current) return;
+      if (!search || !key) return;
+      if (inFlight.current) {
+        // A background read gives way to the reader's own.
+        if (metadataOnly || !background.current) return;
+        generation.current++;
+        controller.current?.abort();
+      }
       if (!cursor && !metadataOnly) seenCursors.current.clear();
       let recoverCursor = false;
       const epoch = generation.current,
         request = new AbortController();
       controller.current = request;
       inFlight.current = true;
+      background.current = metadataOnly;
       initialized.current = true;
       if (!metadataOnly) updateFeed((current) =>
         current.key === key
@@ -103,7 +111,9 @@ export function useFeed(
         if (epoch !== generation.current || request.signal.aborted) return;
         if (page.searchId !== search.id || page.revision !== search.revision)
           throw new Error("The service returned an unreadable response. Please retry.");
-        const recovered = metadataOnly && feedRef.current.coverage?.stale === true;
+        // The first page after an update replaces the old rows: some may have been withdrawn.
+        const previous = feedRef.current.coverage;
+        const recovered = cursor === null && (previous?.stale === true || previous?.current === false && page.coverage?.current !== false);
         expectChange(page.asOf, page.coverage);
         const unavailable =
           page.coverage?.stale === true ||
@@ -134,13 +144,13 @@ export function useFeed(
           );
           return;
         }
-        // Once paused results are available again, the page read is their first page.
         if (metadataOnly && !recovered) {
           if (!deferredCommit.current) before.current();
           updateFeed(current => current.key === key ? { ...current, received: true, ...aged(current, page.coverage),
             hiddenMatches: page.hiddenMatches, coverage: page.coverage, loading: false, error: null } : current);
           return;
         }
+        if (recovered) { baseline.current = null; seenIds.current.clear(); seenCursors.current.clear(); }
         const next = page.continuation.cursor;
         if (
           next &&
