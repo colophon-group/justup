@@ -83,6 +83,7 @@ class DeployTest(unittest.TestCase):
         self.addresses = {"lo": ["127.0.0.1", "::1"], "eth0": ["203.0.113.7", "2001:db8::7", "fe80::1"], "docker0": ["172.17.0.1"], "empty": []}
         self.probe = lambda command, targets: {name: "EPERM" for name in targets}
         self.mails, self.mail_failure, self.on_mail = [], None, lambda command: None
+        self.device = "/dev/loop3"
         self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
         self.addCleanup(lambda violations: self.assertEqual(violations, []), self.violations)
@@ -134,6 +135,8 @@ class DeployTest(unittest.TestCase):
         if command[0] == "fallocate":
             os.truncate(command[3], int(command[2]))
             return ""
+        if command[0] == "findmnt":
+            return f"{self.device}\n"
         if command[0] == "openssl":
             return subprocess.run(command, check=True, capture_output=True, text=True).stdout
         if command[0] == "journalctl":
@@ -160,12 +163,12 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(release["buildId"], running["buildId"])
         return {"sourceCommit": release["sourceSha"], "buildIdentity": release["buildId"], "runner": {"ready": release["buildId"] not in self.broken}}
 
-    def install(self, index=0):
+    def install(self, index=0, *size):
         archive, build = RELEASES[index]
         directory = Path(tempfile.mkdtemp(prefix="release-", dir=self.root))
         with tarfile.open(archive) as opened:
             opened.extractall(directory, filter="data")
-        return self.host.install(str(directory), build)
+        return tool.handle(self.host, ["install", str(directory), build, *size], "", None)
 
     def deploy(self, index=0, **options):
         archive, build = RELEASES[index]
@@ -237,7 +240,7 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "Something else is mounted"):
             self.install()
         self.mounted, self.free = False, 13 * 1000**3
-        with self.assertRaisesRegex(tool.Refused, "13.0 GB free; the Justup volume needs 13.6 GB"):
+        with self.assertRaisesRegex(tool.Refused, "13.0 GB free; a Justup volume of 8 GiB needs 13.6 GB"):
             self.install()
         self.assertEqual((self.commands, list((self.root / "var/lib").iterdir()), list((self.root / "etc/systemd/system").iterdir())), ([], [], []))
         self.free = 20 * 1000**3
@@ -246,10 +249,67 @@ class DeployTest(unittest.TestCase):
         self.install()
         image = self.root / "var/lib/justup-preview.disk"
         self.assertEqual([command[0] for command in self.commands if command[0] in ("fallocate", "mkfs.ext4")], ["fallocate", "mkfs.ext4"])
-        self.assertEqual((image.stat().st_size, image.stat().st_mode & 0o777), (tool.IMAGE_BYTES, 0o600))
+        self.assertEqual((image.stat().st_size, image.stat().st_mode & 0o777), (8 * 1024**3, 0o600))
         os.truncate(image, 2 * 1024**3)
         with self.assertRaisesRegex(tool.Refused, "earlier installation"):
             self.install()
+
+    def test_the_volume_grows_to_the_size_an_installation_names_and_never_shrinks(self):
+        image = self.root / "var/lib/justup-preview.disk"
+        self.install()
+        before = image.stat().st_ino
+        self.free = 13 * 1000**3
+        with self.assertRaisesRegex(tool.Refused, "13.0 GB free; a Justup volume of 16 GiB needs 13.6 GB"):
+            self.install(0, "16")
+        self.assertEqual(image.stat().st_size, 8 * 1024**3)
+        self.free = 14 * 1000**3
+        self.commands.clear()
+        self.install(0, "16")
+        self.assertEqual((image.stat().st_size, image.stat().st_ino), (16 * 1024**3, before))
+        steps = [command for command in self.commands if command[0] in ("fallocate", "mkfs.ext4", "losetup", "resize2fs") or command[:2] in (("systemctl", "start"), ("systemctl", "stop"))]
+        filled = [("losetup", "--set-capacity=/dev/loop3"), ("resize2fs", "/dev/loop3")]
+        self.assertEqual(steps, [("fallocate", "-l", str(16 * 1024**3), str(image)), ("systemctl", "start", tool.MOUNT), *filled])
+        # Without the size, or with a smaller one, nothing is written.
+        self.commands.clear()
+        for size in ((), ("12",)):
+            with self.assertRaisesRegex(tool.Refused, "has 16 GiB.*never made smaller.*Give its size"):
+                self.install(0, *size)
+        self.assertEqual(self.commands, [])
+        # An enlargement that was cut off after the file had grown is completed by the same command, also without room for more.
+        self.free = 0
+        self.install(0, "16")
+        self.assertEqual([command for command in self.commands if command[0] in ("fallocate", "losetup", "resize2fs")], filled)
+        for size in ("7", "08", "16G", "-16", "0", ""):
+            with self.subTest(size), self.assertRaisesRegex(tool.Refused, "Usage"):
+                self.install(0, size)
+        # Another file system there is not touched.
+        self.device = "/dev/sda1"
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "not mounted from"):
+            self.install(0, "16")
+        self.assertFalse({"losetup", "resize2fs"} & {command[0] for command in self.commands})
+
+    @unittest.skipUnless(os.environ.get("JUSTUP_TEST_NODE"), "only the CI machine mounts volumes")
+    def test_a_mounted_volume_grows_for_real_and_keeps_its_files(self):
+        sudo = lambda *command, **options: subprocess.run(["sudo", "-n", *command], check=True, capture_output=True, text=True, timeout=120).stdout
+        host = tool.Host(root=self.root, run=sudo)
+        host.volume.mkdir(parents=True)
+        image = host.path(tool.IMAGE)
+        host.create_image(tool.GIB)
+        sudo("mount", "-o", "loop,nodev,nosuid,noatime", str(image), str(host.volume))
+        try:
+            host.fill_image()
+            small = os.statvfs(host.volume)
+            sudo("sh", "-c", 'head -c 5000000 /dev/urandom > "$1/kept"', "sh", str(host.volume))
+            before = sudo("sha256sum", str(host.volume / "kept"))
+            host.create_image(2 * tool.GIB)
+            host.fill_image()
+            large = os.statvfs(host.volume)
+            self.assertGreater(large.f_blocks * large.f_frsize, 1.9 * small.f_blocks * small.f_frsize)
+            self.assertEqual(sudo("sha256sum", str(host.volume / "kept")), before)
+        finally:
+            sudo("umount", str(host.volume))
+        sudo("e2fsck", "-f", "-n", str(image))
 
     def test_the_key_that_signs_backups_is_created_once(self):
         first, again = self.install()["backupPublicKey"], self.install()["backupPublicKey"]
@@ -329,7 +389,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(used)
         for command in used:
             self.assertLessEqual(set(command[2:]), tool.MANAGED)
-        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4"})
+        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4", "findmnt", "losetup", "resize2fs"})
 
     def test_rollback_returns_to_the_previous_release(self):
         self.install()
