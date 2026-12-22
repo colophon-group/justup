@@ -9,7 +9,7 @@ read_when: Changing CI, a test runner, company setup tooling or frontend packagi
 
 | Script | Does |
 | --- | --- |
-| `ci.py` | `run --event` checks a pull request (branch name, checklist, links, guidebook) and runs the suites its `IMPACT` map selects; `full` runs every suite; `selftest` tests the selector itself. See [development](../docs/development-process.md#how-ci-selects-suites). |
+| `ci.py` | `plan` checks a pull request (branch name, links, guidebook) and selects jobs from its `IMPACT` map; `job` runs one of them; `decide` accepts or rejects the results; `text` checks the pull request checklist; `full` runs every suite; `selftest` tests the selector itself. See [development](../docs/development-process.md#how-ci-selects-suites). |
 | `test-server.mjs` | Runs every `server/**/*.test.mjs`. |
 | `test-web.mjs` | Runs `web/src/**/*.test.ts` with Node type stripping. |
 | `test-deployment.mjs` | Runs `deploy/**/*.test.mjs`. Needs `npm run build` first. |

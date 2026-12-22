@@ -71,32 +71,51 @@ not a reason.
 
 ## How CI selects suites
 
-Every PR gets one required check, `CI / decision`, from `.github/workflows/ci.yml`. It runs
-`scripts/ci.py run`, which:
+Every PR gets one required check, `CI / decision`, from `.github/workflows/ci.yml`. The workflow has three
+stages, all in `scripts/ci.py`:
 
-1. Rejects a branch name that is not `work/<slug>`.
-2. Validates the PR checklist above.
-3. Runs `git diff --check`, verifies every local Markdown link, including its `#heading`, and the guidebook
-   front matter and index.
-4. Classifies each changed path and runs the suites the `IMPACT` map in `scripts/ci.py` selects.
+1. **Plan** (`ci.py plan`) rejects a branch name that is not `work/<slug>`, runs `git diff --check`, verifies
+   every local Markdown link, including its `#heading`, and the guidebook front matter and index, and runs the
+   selector's own tests. It classifies each changed path and selects the suites in the `IMPACT` map.
+2. **Suites** (`ci.py job`) runs the selected jobs side by side, each on its own machine. All jobs of a run
+   test the same commit: the PR head merged into `main`.
+3. **`CI / decision`** (`ci.py decide`) always runs. It passes only when the plan succeeded, every selected job
+   succeeded and the PR checklist above is complete. A failed, cancelled, timed-out or unexpectedly skipped job
+   fails it.
 
 | Change | Suites |
 | --- | --- |
 | Docs and templates only | None (checks above only) |
 | `web/`, `tests/browser/` | typecheck, build, web, deployment, browser |
 | `server/` | build, web, deployment, server, assembled |
-| `deploy/`, host scripts, frontend scripts | build, deployment, server, browser |
+| `deploy/`, host scripts, frontend scripts | build, web, deployment, server, browser |
 | CI tooling, workflows, `package.json`, lockfile, shared config, unknown paths | all |
 
 Deployment contracts import compiled assets, so the build always runs before them. A `full-ci` label runs
-every suite. The selection is reported in the job summary with the reason for each choice.
+every suite. The plan's job summary reports the selection with the reason for each choice.
+
+| Job | Runs |
+| --- | --- |
+| `node` | The selected suites other than browser and assembled |
+| `browser-assembled` | The assembled suite |
+| `browser-slow` | The slow specs named in `SLOW_SPECS` in `scripts/ci.py` |
+| `browser-rest` | Every other browser spec, including new ones |
+
+CI fails unless every spec file is in exactly one browser job and Playwright lists the same files. When one job
+takes much longer than the others, change `SLOW_SPECS`.
 
 The assembled suite (`npm run test:assembled`) is the `tests/browser/assembled-*` part of the browser suite:
 the built app against the [real server](../tests/assembled/README.md). CI runs it on its own only when the
 whole browser suite is not selected.
 
-The job log lists every browser test by name. When a run fails, its screenshots and traces are kept for seven
-days as the `browser-failures-<attempt>` artifact.
+The job log lists every browser test by name. When a browser job fails, its screenshots and traces are kept for
+seven days as the `<job>-failures-<attempt>` artifact.
+
+A new push to a PR, or a label change, cancels the PR's older run and starts a new one. Runs on `main` are never
+cancelled this way. Editing the description does not start the suites:
+`.github/workflows/pull-request-text.yml` checks the edited checklist by itself. If `CI / decision` failed only
+because of the checklist, fix the description and re-run the failed job; it reads the current description. After
+changing a PR's base branch to `main`, close and reopen the PR to start CI.
 
 `CI / full suite`, from `.github/workflows/full-suite.yml`, runs every suite weekly on `main` and on manual
 dispatch from any branch. It does not appear on PRs.
@@ -104,4 +123,4 @@ dispatch from any branch. It does not appear on PRs.
 and pushes to `main`. It uploads and deploys nothing.
 
 Run `python3 scripts/ci.py selftest` after changing the selector; it covers branch names, selection,
-the checklist, Markdown links and the guidebook check.
+the browser jobs, the decision, the checklist, Markdown links and the guidebook check.

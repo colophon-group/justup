@@ -52,7 +52,9 @@ export function catalogueStatus(company: Company, locale: InterfaceLocale, at: n
     if (current) return status('monitoring', 'Monitoring', 'Company career pages');
     if (setup.state === 'queued') return status('configuring', 'Monitoring setup pending', requested ? 'Jobs not available yet' : null);
     if (setup.state === 'in_progress') return status('configuring', 'Setting up monitoring', requested ? 'Jobs not available yet' : null);
-    return status('attention', 'Monitoring evidence unavailable', requested ? 'Jobs not available yet' : 'Updates paused');
+    // The import goes on without a monitoring record; updates are paused only when it brings nothing new.
+    const lapsed = status('attention', 'Monitoring evidence unavailable', requested ? 'Jobs not available yet' : 'Updates paused');
+    return { ...lapsed, note: listingsUpdated(company, locale) ?? lapsed.note };
   }
   switch (company.coverage?.state) {
     case 'monitoring': return status('monitoring', 'Monitoring', 'Company career pages');

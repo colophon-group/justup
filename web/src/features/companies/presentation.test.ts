@@ -30,6 +30,13 @@ test('monitoring is shown only while its receipt is current on the server clock'
   assert.deepEqual(shown(company('imported_snapshot', monitoring), null), ['attention', 'Monitoring evidence unavailable', 'Updates paused']);
 });
 
+test('a lapsed monitoring record does not say that updates of an imported company are paused', () => {
+  const coverage = { state: 'imported_snapshot', verifiedAt: '2026-12-01T09:05:00.000Z' };
+  const expired = { ...company('imported_snapshot', monitoring), coverage };
+  assert.deepEqual(shown(expired, Date.parse(monitoring.expiresAt)), ['attention', 'Monitoring evidence unavailable', 'Listings updated 1 Dec, 09:05 UTC']);
+  assert.deepEqual(shown({ ...company('imported_snapshot', { state: 'blocked', updatedAt: '2026-12-01T00:00:00.000Z' }), coverage }), ['attention', 'Monitoring evidence unavailable', 'Listings updated 1 Dec, 09:05 UTC']);
+});
+
 test('without a setup record the coverage state decides, and an imported company says when its listings were updated, not that it is monitored', () => {
   const unrecorded: CompanySetup = { state: 'blocked', updatedAt: null };
   assert.deepEqual(shown(company('imported_snapshot', unrecorded)), ['recorded', 'In the company catalogue', null]);

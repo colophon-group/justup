@@ -17,6 +17,10 @@ export function publicJob(job) {
 const HOUR_MS = 3_600_000;
 export const SWEEP_TTL_MS = 3 * HOUR_MS;
 export const SOURCE_TTL_MS = 12 * HOUR_MS;
+// Whether the source itself was still moving when the sweep finished. A sweep of
+// a stalled source succeeds, but its listings are older than the sweep.
+export const sourceWasCurrent = (run, sourceTtlMs = SOURCE_TTL_MS) =>
+  run.newest_source_at != null && run.finished_at - run.newest_source_at < sourceTtlMs;
 // Results are current while the last successful sweep is recent and the source
 // itself still moves: a sweep of a stalled source "succeeds" with old data.
 export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS } = {}) {
@@ -109,7 +113,12 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   function companyRows() {
     return db.prepare('SELECT company_id, data_json FROM justup_jobs ORDER BY first_seen_at DESC, id ASC').all();
   }
-  function companyDto(job,readSetup=setup.publicSnapshot,{verifiedAt}=coverage()) {
+  // When the imported listings were last brought up to date; null when the last sweep read a stalled source.
+  function listingsUpdatedAt() {
+    const run=latest();
+    return run&&sourceWasCurrent(run,sourceTtlMs)?new Date(run.finished_at).toISOString():null;
+  }
+  function companyDto(job,readSetup=setup.publicSnapshot,verifiedAt=listingsUpdatedAt()) {
     const id=canonicalId(job.companyId),requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
     const known=requested?JSON.parse(requested.data_json):null;
     return { id, name:known?.name??job.companyName, slug: job.companySlug, logoUrl: null,
@@ -118,10 +127,10 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
         ? `https://jseek.co/en/company/${job.companySlug}` : 'https://jseek.co/' }] };
   }
   function catalogue() {
-    const found = new Map(),readSetup=setup.publicReader(),imported=coverage();
+    const found = new Map(),readSetup=setup.publicReader(),verifiedAt=listingsUpdatedAt();
     for (const row of companyRows()) {
       const j = JSON.parse(row.data_json);
-      const id=canonicalId(j.companyId),dto=companyDto(j,readSetup,imported);
+      const id=canonicalId(j.companyId),dto=companyDto(j,readSetup,verifiedAt);
       if (!found.has(id)) found.set(id,dto);
     }
     for(const row of db.prepare('SELECT data_json FROM justup_requested_companies').all()) {

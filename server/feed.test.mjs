@@ -139,10 +139,20 @@ test('health reports the last run and the last success separately', (t) => {
 });
 test('company catalogue exposes imported identity without inventing monitoring or website', (t) => {
   const { feed, add } = setup(t); add([['hidden', 1]]);
-  const co = feed.company('company'); assert.equal(co.websiteUrl, null); assert.deepEqual(co.coverage, { state: 'imported_snapshot', verifiedAt: feed.coverage().verifiedAt });
+  const co = feed.company('company'); assert.equal(co.websiteUrl, null); assert.deepEqual(co.coverage, { state: 'imported_snapshot', verifiedAt: iso(AT) });
   assert.equal(co.history, null); assert.equal(co.evidence[0].url, 'https://jseek.co/en/company/example'); assert.ok(!JSON.stringify(co).includes('/hidden'));
   assert.equal(feed.companies({ q: 'EXAM' }).items.length, 1);
   assert.throws(() => feed.company('absent'), { status: 404 });
+});
+
+test('a company states no update time when a successful sweep read a stalled source, however long ago the sweep was', (t) => {
+  const { feed, add, advance } = setup(t), stated = () => [feed.company('company'), feed.companies().items[0]].map((co) => co.coverage.verifiedAt);
+  add([['old-source', 3]], AT, { sourceAt: AT - SOURCE_TTL_MS });
+  assert.equal(feed.ingestStatus().lastSuccess.finishedAt, iso(AT)); assert.deepEqual(stated(), [null, null]);
+  add([['old-source', 3]], AT, { sourceAt: AT - SOURCE_TTL_MS + 1 });
+  assert.deepEqual(stated(), [iso(AT), iso(AT)]);
+  // The time stays true as it ages, so the sweep's own age never removes it.
+  advance(DAY_MS); assert.deepEqual(stated(), [iso(AT), iso(AT)]);
 });
 
 test('public catalogue pages cover all identities in stable name and canonical ID order', t => {
