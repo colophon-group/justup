@@ -142,8 +142,9 @@ async function publishSources({ completeCompany = false } = {}) {
   };
   if (completeCompany) snapshot.scopes = snapshot.scopes.filter(scope => scope.lastVerifiedAt !== null);
   const tasks = createTasks({ db: runtime.db, now });
-  const editorial = await fakeWireEditorial(runtime.db, ({ candidates }) => ({ items: ['Museum for the History of Science and Engineering', 'Assembled Company'].map(name =>
-    fakeWireItem(candidates.find(candidate => candidate.company === name))) }));
+  // The museum first. The editorial sees no names; only the museum had a listing the week before.
+  const editorial = await fakeWireEditorial(runtime.db, ({ candidates }) => ({ items: [1, 0].map(previous =>
+    fakeWireItem(candidates.find(candidate => candidate.previous === previous))) }));
   const wire = createHiringWireService({ db: runtime.db, tasks, now, source: { authoritative: true, version: snapshot.sourceVersion, readSnapshot: async () => snapshot }, editorial });
   wire.enqueuePeriod(period); const task = tasks.claim({ workerId: 'assembled-company', kinds: ['hiring_wire'] });
   expect((await wire.runTask(task)).committed).toBe(true);
