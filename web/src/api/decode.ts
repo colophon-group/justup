@@ -846,6 +846,7 @@ export function decodeCompanyRequest(value: unknown): CompanyRequest {
   return {
     id: text(o.id, "request identity"),
     input: text(o.input, "request input"),
+    ...optionalText(o, "inputWebsite"),
     status: status as CompanyRequest["status"],
     candidate: o.candidate == null ? null : decodeCompany(o.candidate),
     previewRevision:

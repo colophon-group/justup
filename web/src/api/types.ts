@@ -300,6 +300,8 @@ export type CompanyRequestReason = "research_limit_day" | "research_limit_month"
 export interface CompanyRequest {
   id: string;
   input: string;
+  /** The website a lookup of this input starts from by itself, when the input or its latest answer is one. */
+  inputWebsite?: string;
   status: "pending" | "candidate" | "clarification" | "unresolved" | "accepted";
   candidate: Company | null;
   previewRevision: number | null;
