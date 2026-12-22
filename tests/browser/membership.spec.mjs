@@ -64,7 +64,7 @@ for (const width of [1411, 390]) {
         await expect(membership.getByRole('heading', { level: 1 })).toHaveText(state.heading);
         await expect(membership.locator('.section-heading .eyebrow')).toHaveText('Justup Plus');
         await expect(membership.locator('.membership-pitch h2')).toHaveText('Full access.Clear sources.');
-        await expect(membership.locator('.membership-pitch li')).toHaveText(['Every eligible match from the last 14 days', 'Live updates as matching jobs arrive', 'Saved searches and followed companies', 'Priority for your company requests']);
+        await expect(membership.locator('.membership-pitch li')).toHaveText(['Matches from the last 14 days, including the newest', 'Live updates as matching jobs arrive', 'Saved searches and followed companies', 'Priority for your company requests']);
         await expect(membership.locator('.membership-trial')).toHaveCount(state.freeWeek ? 1 : 0);
         if (state.freeWeek) {
           await expect(membership.locator('.membership-trial h2')).toHaveText('Start with full access.');
