@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
+import { createStripeBillingApi } from '../../server/stripe-billing.mjs';
 import { KEPT_SETS, backUp, backupSettings, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
 import { DATABASE, JOURNAL, PACKED, checkSet, packDatabase, readManifest, reading, unpackDatabase, writeManifest } from './backup-set.mjs';
 
@@ -322,21 +323,23 @@ test('after the clock jumped, the set just taken is the one that is sent', async
   assert.equal(readManifest(site.open(site.keys('sets').at(-1)), { publicKey: HOST, now: site.now }).set, setName(start));
 });
 
-test('the drill of the guide starts the API on an opened backup', async t => {
-  const site = host(t), drill = join(site.volume, 'drill'), port = 20_000 + process.pid % 20_000;
+test('the drill of the guide starts the API on an opened backup that knows a buyer, and never on an unprepared copy', async t => {
+  const site = host(t), { block } = guide(site), port = 20_000 + process.pid % 20_000, opened = join(site.volume, 'opened'), drill = join(opened, 'drill');
+  site.store.db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT; INSERT INTO auth_accounts VALUES('buyer','buyer@example.test',1)");
+  createStripeBillingApi({ db: site.store.db });
+  site.store.db.exec("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('buyer','reference','en','policy')");
   site.now = Date.now(); await site.run();
-  const set = site.open(site.keys('sets')[0]), journal = site.open(site.keys('journals')[0]);
-  await opens(set);
-  mkdirSync(drill, { mode: 0o700 });
-  const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: join(drill, DATABASE), JUSTUP_ORIGIN: `http://127.0.0.1:${port}`, JUSTUP_ALLOW_LOCAL_HTTP: 'true',
-    JUSTUP_PORT: String(port), JUSTUP_TRUSTED_INGRESS_SECRET: 'A'.repeat(43) }, main = fileURLToPath(new URL('../../server/main.mjs', import.meta.url));
-  copyFileSync(join(journal, JOURNAL), join(drill, JOURNAL)); chmodSync(join(drill, JOURNAL), 0o600);
-  copyFileSync(join(set, DATABASE), join(drill, 'restored.sqlite'));
-  const prepared = spawnSync(process.execPath, [main, '--prepare-restored-db', join(drill, 'restored.sqlite'), '--plus-opened-at', 'never'], { env, encoding: 'utf8' });
-  assert.equal(prepared.status, 0, prepared.stderr);
-  renameSync(join(drill, 'restored.sqlite'), join(drill, DATABASE));
-  const skipped = spawnSync(process.execPath, [fileURLToPath(new URL('../../server/restored-billing.mjs', import.meta.url)), '--skip'], { env, encoding: 'utf8' });
-  assert.equal(skipped.status, 0, skipped.stderr);
+  const checkout = fileURLToPath(new URL('../../', import.meta.url)), main = join(checkout, 'server/main.mjs'), [steps] = block('Drill', '--prepare-restored-db').split('node server/main.mjs &');
+  const run = date => {
+    rmSync(opened, { recursive: true, force: true }); mkdirSync(opened, { mode: 0o700 });
+    renameSync(site.open(site.keys('sets').at(-1)), join(opened, 'set')); renameSync(site.open(site.keys('journals').at(-1)), join(opened, 'journal'));
+    const script = steps.replace('<backupPublicKey>', HOST).replace('<plusOpenedAt>', date).replace(/^( *)node (\S+)/gmu, `$1'${process.execPath}' '${checkout}$2'`);
+    return spawnSync('bash', ['-c', `umask 077\n${script}\nstatus=$?; echo; '${process.execPath}' -p 'JSON.stringify(process.env)'; exit $status`], { cwd: site.volume, env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1' }, encoding: 'utf8' });
+  };
+  const refused = run('never'); assert.notEqual(refused.status, 0); assert.match(refused.stderr, /holds billing accounts/u);
+  assert.ok(!existsSync(join(drill, DATABASE)));
+  const prepared = run('2026-01-02T08:00:00Z'); assert.equal(prepared.status, 0, prepared.stderr);
+  const env = { ...JSON.parse(prepared.stdout.trim().split('\n').at(-1)), JUSTUP_PORT: String(port) };
   const api = spawn(process.execPath, [main], { env, stdio: 'ignore' }), ended = once(api, 'exit');
   t.after(async () => { api.kill('SIGTERM'); await ended; });
   let health;

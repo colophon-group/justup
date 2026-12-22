@@ -266,21 +266,24 @@ synthetic data:
 
 ```sh
 mkdir opened/drill
-export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=http://127.0.0.1:8787 JUSTUP_ALLOW_LOCAL_HTTP=true
+export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=https://drill.example
 export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
+export JUSTUP_STRIPE_TEST_BILLING_ENABLED=true JUSTUP_STRIPE_TEST_ACCOUNT_ID=acct_drill JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID=bpc_drill
+export JUSTUP_STRIPE_TEST_WEBHOOK_SECRET=whsec_$(printf 'A%.0s' $(seq 16))
+export JUSTUP_STRIPE_TEST_OFFERS='{"weekly":{"priceId":"price_week","currency":"usd","amount":300},"monthly":{"priceId":"price_month","currency":"usd","amount":1000}}'
 node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
 cp opened/journal/deletion-journal.jsonl opened/drill/
 cp opened/set/preview.sqlite opened/drill/restored.sqlite
-node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite --plus-opened-at <plusOpenedAt>
-mv opened/drill/restored.sqlite opened/drill/preview.sqlite
-node server/restored-billing.mjs --skip
+node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite --plus-opened-at <plusOpenedAt> &&
+  mv opened/drill/restored.sqlite opened/drill/preview.sqlite &&
+  node server/restored-billing.mjs --skip
 node server/main.mjs &
 curl -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-IP: 127.0.0.1' http://127.0.0.1:8787/api/v1/health
 kill %1 && rm -r opened
 ```
 
-`<plusOpenedAt>` is when Plus opened, as in [step 4 of a restore](#restore). The drill has
-worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people: delete `opened` and the
+`<plusOpenedAt>` is when Plus opened, as in [step 4 of a restore](#restore). The billing settings are invented: the API does not
+start without any when somebody in the backup has begun to buy, and it asks Stripe for nothing. The drill has worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people: delete `opened` and the
 downloaded objects at once.
 
 ### Restore
@@ -482,6 +485,9 @@ order it, and the site stays closed until step 7. Work as root on the host, in o
      mv -T /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/preview.sqlite' &&
      rm -rf $aside/work/set && { [ ! -d $aside/old ] || mv -T $aside/old $aside/replaced-$(date -u +%Y%m%dT%H%M%SZ); }
    ```
+
+   When this fails, for example because the date is refused, repeat only this step. The undo would put the deletions written in
+   step 3 aside too: they would then be only in `refused-<UTC time>`.
 
 5. Compare the database with Stripe as in step 5 [above](#restore), and handle everything it lists, or record with `--skip`
    that nobody ever paid. Then start the API and the runner with `systemctl enable --now`.
