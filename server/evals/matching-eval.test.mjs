@@ -3,11 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { CLASSIFIER_VERSION, JEV_PROVIDER } from '../jev.mjs';
+import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch } from '../jev.mjs';
 import { createFakeJevClient } from '../jev-fake.mjs';
 import { JEV_QUALIFICATION } from '../jev-qualification.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
-import { ceilingLimits, runLiveEval } from './live-eval-cli.mjs';
+import { ceilingLimits, MATCHING_CEILING_USD, runLiveEval } from './live-eval-cli.mjs';
 import { evaluateMatching, LANGUAGES, matchingBatches, passRecord, qualificationProblems, readMatchingCases, validateMatchingCases } from './matching-eval.mjs';
 
 const LABELS = ['accepted', 'accepted', 'accepted', 'rejected', 'rejected', 'rejected', 'insufficient_evidence', 'insufficient_evidence', 'insufficient_evidence', 'insufficient_evidence'];
@@ -106,9 +106,14 @@ test('a recorded pass covers one classifier version and one case set, and its co
 // The guard on main: red when the prompt, the model, a threshold or a held-out case changes without a new run.
 test('server/jev-qualification.json holds a pass of this version on these cases',
   { skip: JEV_QUALIFICATION.pass === null && 'NOT QUALIFIED: no pass is recorded, so the live AI filter refuses to start' }, () => {
-    assert.deepEqual(qualificationProblems(JEV_QUALIFICATION, { casesSha256: readMatchingCases()?.casesSha256 }), [],
+    assert.deepEqual(qualificationProblems(JEV_QUALIFICATION, { casesSha256: readMatchingCases().casesSha256 }), [],
       'Run `node server/evals/live-eval-cli.mjs matching --record` and commit the new record.');
   });
-test('the held-out cases in the repository are valid', { skip: readMatchingCases() === null && 'the held-out cases are not in the repository' }, () => {
-  assert.equal(readMatchingCases().conditions.length, 20);
+test('the held-out cases in the repository are valid, share no posting with the development cases, and fit one run', () => {
+  const held = readMatchingCases(), texts = new Set(held.conditions.flatMap((entry) => entry.postings.map((row) => row.descriptionText)));
+  assert.equal(held.conditions.length, 20); assert.equal(texts.size, 200, 'every posting has its own text');
+  assert.ok(readMatchingCases('development').conditions.every((entry) => entry.postings.every((row) => !texts.has(row.descriptionText))));
+  // The planner's upper bound for three rounds stays below the ceiling, whatever the provider counts.
+  const reserved = matchingBatches(held.conditions).reduce((n, { condition, jobs }) => n + planJevBatch(condition, jobs).reservation.inputTokens, 0);
+  assert.ok(reserved * JEV_INPUT_NANODOLLARS_PER_TOKEN * 3 < MATCHING_CEILING_USD * 1_000_000_000);
 });

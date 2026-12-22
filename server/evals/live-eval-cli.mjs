@@ -68,7 +68,6 @@ export async function runLiveEval(argv, { env = process.env, signal } = {}) {
     let result;
     if (evaluation === 'matching') {
       const suite = readMatchingCases(split);
-      if (!suite) throw new Error('The held-out matching cases are not in the repository.');
       const client = dryRun ? createFakeJevClient({ ledger }) : createJevClient({ ledger, apiKey: readJevApiKey(env) });
       result = await evaluateMatching({ client, db, suite, signal });
     } else if (evaluation === 'company') {
@@ -103,7 +102,7 @@ async function main() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
     // Argument and configuration errors are this module's own text; nothing else is printed.
-    console.error(error instanceof Error && /^(Usage|Live evaluations|ANTHROPIC_API_KEY|TYPESAFE_API_KEY|The held-out matching cases|The matching cases|JUSTUP_ANTHROPIC|The Claude Code executable|The configured Claude Code executable)/u.test(error.message) ? error.message : 'The evaluation stopped before a complete report.');
+    console.error(error instanceof Error && /^(Usage|Live evaluations|ANTHROPIC_API_KEY|TYPESAFE_API_KEY|The matching cases|JUSTUP_ANTHROPIC|The Claude Code executable|The configured Claude Code executable)/u.test(error.message) ? error.message : 'The evaluation stopped before a complete report.');
     process.exitCode = 1;
   });
 }

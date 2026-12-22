@@ -16,7 +16,7 @@ Read [the model guide](../../docs/models.md) before changing a prompt or a model
 | `model-eval.mjs` | Validates both case files. |
 | `live-eval.mjs`, `live-eval-cli.mjs` | Live evaluation of search interpretation, company resolution and the Hiring Wire editorial on the production code path; each emits a verdict and redacted measurements. |
 | `matching-development.json` | 12 labelled synthetic postings for the AI filter, used while changing its prompt. |
-| `matching-heldout.json` | The 200 labelled postings a pass is measured on. Absent until they are written; the evaluation then refuses to run. |
+| `matching-heldout.json` | The 200 labelled synthetic postings a pass is measured on. Never used to tune the prompt or the thresholds. |
 | `matching-eval.mjs` | Loader of the matching cases, the evaluation of the AI filter, its pass mark and the check of the recorded pass. |
 
 Local tests (`model-eval.test.mjs`, `live-eval.test.mjs`, `matching-eval.test.mjs` and the adjacent server suites) make no provider calls.
@@ -71,7 +71,8 @@ changed because of a result. A changed prompt means a new run.
 
 `--record` writes `server/jev-qualification.json` after a pass, which the live filter needs to start
 ([matching](../../docs/matching.md#qualification)). `--development` runs the development cases instead and ends as
-`measured`, with exit code 0 and nothing recorded. The ceiling is 0.30 USD, by default and at most.
+`measured`, with exit code 0 and nothing recorded. A held-out run makes 120 requests and reserves at most 0.18 USD.
+The ceiling is 0.30 USD, by default and at most.
 
 ### Spend and output
 

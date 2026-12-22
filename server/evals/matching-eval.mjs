@@ -56,10 +56,8 @@ export function validateMatchingCases(manifest, split) {
   return manifest;
 }
 
-// null when the held-out set is not in the repository.
 export function readMatchingCases(split = 'heldout') {
-  let bytes;
-  try { bytes = readFileSync(FILES[split]); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const bytes = readFileSync(FILES[split]);
   check(bytes.length <= MAX_FILE_BYTES, 'file size');
   return { split, casesSha256: sha256(bytes), conditions: validateMatchingCases(JSON.parse(bytes), split).conditions };
 }
@@ -115,7 +113,6 @@ export function markFailures({ rounds, stable }, mark = PASS_MARK) {
 // client: the JEV client on a ledger in db. suite: readMatchingCases(). Only the
 // held-out set is measured against the mark; a development run ends as `measured`.
 export async function evaluateMatching({ client, db, suite, mark = PASS_MARK, signal } = {}) {
-  if (!suite) throw new Error('The held-out matching cases are not in the repository.');
   const batches = matchingBatches(suite.conditions), latency = [], totals = { calls: 0, attempts: 0, inputTokens: 0, outputTokens: 0, costNanodollars: 0 };
   const cases = suite.conditions.flatMap((entry) => entry.postings.map((posting) => ({ caseId: posting.id, conditionLanguage: entry.language,
     language: posting.language, expected: posting.expected, observed: [] })));
