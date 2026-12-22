@@ -19,7 +19,7 @@ async function setup(t) {
   const pages = new Map(), answers = new Map(), asked = [];
   const proof = await describeNotices(path => { pages.set(`/${path}`, page(path)); return page(path); });
   await writeFile(join(root, 'policy-proof.json'), JSON.stringify(proof));
-  const { buildId } = await describeRelease(root, { sourceSha: 'a'.repeat(40), treeSha: 'b'.repeat(40), runtimes: {} });
+  const { buildId } = await describeRelease(root, { sourceSha: 'a'.repeat(40), treeSha: 'b'.repeat(40), runtimes: {}, schemaVersion: 1 });
   const server = createServer((request, response) => {
     asked.push(request.url);
     if (answers.has(request.url)) return answers.get(request.url)(response);
