@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDeletionJournal } from '../../server/deletion-journal.mjs';
+import { checkDatabase as checkLiveDatabase, setLiveMark } from '../../server/database.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
 import { DATABASE, JOURNAL, PACKED, writeManifest } from './backup-set.mjs';
@@ -27,6 +28,7 @@ function host(t) {
     volume, state, backups, privateKey, publicKey: hex(publicKey), journalPath: join(journals, JOURNAL), ready: join(work, 'ready'),
     running(now, act) {
       const store = openStore(join(state, DATABASE)), journal = openDeletionJournal({ db: store.db, path: self.journalPath, now: () => now });
+      setLiveMark(store.db, true);
       try { return act({ db: store.db, remove: id => transaction(store.db, () => journal.record('account', id)) }); } finally { store.close(); }
     },
     backUp: now => backUp({ volume, clock: () => now, free: () => 2 ** 40, signer: () => privateKey, connect: () => ({ seal: async (directory, names, output) => writeFileSync(output, ''), put: async () => {} }) }),
@@ -36,6 +38,7 @@ function host(t) {
       cpSync(join(from.backups, SET), join(work, 'set'), { recursive: true });
       if (existsSync(join(from.backups, 'journal'))) cpSync(join(from.backups, 'journal'), join(work, 'journal'), { recursive: true });
       const result = await restore({ state, live: self.journalPath, work, name, publicKey: from.publicKey, now });
+      checkLiveDatabase(join(self.ready, DATABASE));
       for (const suffix of ['-wal', '-shm']) rmSync(join(state, DATABASE + suffix), { force: true });
       for (const file of readdirSync(self.ready)) cpSync(join(self.ready, file), file === JOURNAL ? self.journalPath : join(state, file));
       return result;

@@ -7,8 +7,10 @@ import { once } from 'node:events';
 import { constants, copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, openAsBlob, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { DELETION_RETENTION_MS, deletionsToReplay } from '../../server/deletion-journal.mjs';
+import { checkDatabase as checkLiveDatabase, setLiveMark } from '../../server/database.mjs';
 import { DATABASE, JOURNAL, MANIFEST, PACKED, SIGNATURE, checkDatabase, checkSet, journalIdentity, packDatabase, reading, sync, unpackDatabase, writeManifest } from './backup-set.mjs';
 
 const VOLUME = '/srv/justup_preview', BUCKET = 'justup-backups';
@@ -56,6 +58,8 @@ function copyDatabase({ state, backups, name, clock, privateKey }) {
   return place(backups, name, async directory => {
     const copy = join(directory, DATABASE), at = clock();
     reading(join(state, DATABASE), db => db.prepare('VACUUM INTO ?').run(copy));
+    // A copy is not the live database, wherever somebody puts it.
+    const db = new DatabaseSync(copy); try { setLiveMark(db, false); } finally { db.close(); }
     reading(copy, checkDatabase);
     await packDatabase(directory);
     sync(join(directory, PACKED));
@@ -129,7 +133,18 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
   const attempt = async (code, work) => {
     try { await work(); return true; } catch (cause) { failures.push(Object.assign(new Error('The backup failed.', { cause }), { code: cause.code === 'backup_no_room' ? cause.code : code })); return false; }
   };
+  // What the operator has: the sets, when the newest one that can be restored was taken and is deleted, and how many stay from now on.
+  const finish = done => {
+    const good = newestRestorable(backups), at = later => good ? new Date(takenAt(good) + later).toISOString() : null;
+    const left = { sets: listSets(backups).length, roomBeside: roomBeside({ state, backups, free }), newestSetAt: at(0), lastSetExpiresAt: at(KEPT_MS) };
+    if (failures.length) throw Object.assign(new Error('The backup failed.', { cause: failures[0] }), { code: failures[0].code, codes: [...new Set(failures.map(({ code }) => code))], left });
+    return { event: 'backup', status: 'succeeded', ...done, ...left };
+  };
+  // Copies of anything else than the live database would stand beside the good ones, and outlast them.
+  let live = true;
+  try { checkLiveDatabase(join(state, DATABASE)); } catch (error) { live = false; failures.push(error); }
   await attempt('backup_expiry_failed', () => expire({ volume, now }));
+  if (!live) return finish();
   let remote = null, privateKey = null;
   await attempt('invalid_settings', () => { remote = connect(); });
   await attempt('invalid_signing_key', () => { privateKey = signer(); });
@@ -157,6 +172,7 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
   const restoredAt = Math.max(0, ...readdirSync(backups).filter(entry => entry.startsWith(REPLACED)).map(entry => takenAt(entry.slice(REPLACED.length))));
   let newest = listSets(backups).find(set => day(set) === day(name) && takenAt(set) > restoredAt), taken = false;
   if (!newest && privateKey) {
+    const before = listSets(backups).findLast(set => takenAt(set) > restoredAt), packed = before && size(join(backups, before, PACKED));
     taken = await attempt('backup_copy_failed', async () => {
       // The new set is made all the same, but the operator has to know.
       if (makeRoom({ state, backups, free })) failures.push(Object.assign(new Error('A set was deleted that was never sent.'), { code: 'unsent_set_deleted' }));
@@ -164,6 +180,7 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
     });
     if (taken) {
       newest = name;
+      if (size(join(backups, name, PACKED)) < packed / 2) failures.push(Object.assign(new Error('The new set is much smaller than the one before.'), { code: 'set_much_smaller' }));
       // The first copy could lack a deletion that the copied database knows. The set carries the second one.
       copied = await copy();
     }
@@ -180,10 +197,7 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
       });
     }
   }
-  // What the operator has: the sets, when the newest one that can be restored is deleted, and how many stay from now on.
-  const good = newestRestorable(backups), left = { sets: listSets(backups).length, roomBeside: roomBeside({ state, backups, free }), lastSetExpiresAt: good ? new Date(takenAt(good) + KEPT_MS).toISOString() : null };
-  if (failures.length) throw Object.assign(new Error('The backup failed.', { cause: failures[0] }), { code: failures[0].code, codes: [...new Set(failures.map(({ code }) => code))], left });
-  return { event: 'backup', status: 'succeeded', set: newest, taken, ...left };
+  return finish({ set: newest, taken });
 }
 
 // Packs files and encrypts them to the owner's public key, whose private half is never on the host. Neither program gets

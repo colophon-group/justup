@@ -42,7 +42,7 @@ before(async () => {
   release = join(temporary, 'release');
   await mkdir(release);
   await writeFile(join(release, 'policy-proof.json'), JSON.stringify(proof));
-  await describeRelease(release, { sourceSha: COMMIT, treeSha: COMMIT, runtimes: {} });
+  await describeRelease(release, { sourceSha: COMMIT, treeSha: COMMIT, runtimes: {}, schemaVersion: 1 });
 });
 after(() => rm(temporary, { recursive: true, force: true }));
 

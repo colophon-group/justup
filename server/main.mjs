@@ -5,6 +5,7 @@ import { mkdirSync, lstatSync, realpathSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { setLiveMark } from './database.mjs';
 import { openStore } from './store.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
 import { createFeed } from './feed.mjs';
@@ -109,6 +110,8 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
   if (typeof dbPath !== 'string' || dbPath === ':memory:' || !lstatSync(dbPath).isFile() || lstatSync(dbPath).isSymbolicLink()) throw new Error('Use an existing restored application database file.');
   const store = openStore(dbPath);
   try {
+    // Until the last step below, no program opens it as the live database.
+    setLiveMark(store.db, false);
     const { deletions, lastEntryAt } = deletionsToReplay({ db: store.db, path: journalPath });
     const { createApiServices } = await import('./composition.mjs');
     // The live account's subscription was ended before its deletion was recorded.
@@ -126,6 +129,7 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     // A halt inside the backup must not hide that.
     const ledger = createSpendLedger({ db: store.db });
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database', { replace: true });
+    setLiveMark(store.db, true);
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
       spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }

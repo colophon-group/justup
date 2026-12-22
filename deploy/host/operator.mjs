@@ -1,10 +1,11 @@
 // The operator commands that work on the application database. justup-deploy starts it in a sandbox as the API's user,
 // without a network and without settings. It prints one JSON line; nothing else about a failure leaves it.
-import { existsSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { ANTHROPIC_PROVIDER } from '../../server/anthropic.mjs';
 import { JEV_PROVIDER } from '../../server/jev.mjs';
+import { checkDatabase } from '../../server/database.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { findStripe, restore, soldIn } from './restore.mjs';
 
@@ -14,8 +15,7 @@ const VOLUME = '/srv/justup_preview';
 // the ledger with the provider's console.
 export function clearHalt({ dbPath, provider, reason }) {
   if (![ANTHROPIC_PROVIDER, JEV_PROVIDER].includes(provider)) throw Object.assign(new Error('Unknown provider.'), { code: 'unknown_provider' });
-  // Opening would make an empty one.
-  if (!existsSync(dbPath)) throw Object.assign(new Error('There is no database.'), { code: 'database_missing' });
+  checkDatabase(dbPath);
   const db = new DatabaseSync(dbPath);
   try {
     db.exec('PRAGMA busy_timeout=5000');

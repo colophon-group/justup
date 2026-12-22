@@ -139,6 +139,32 @@ test('a backup that is three hours old is a problem, also while the next run wai
   assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: a problem ended']);
 });
 
+test('a day without a new set is a problem although the backup works, and the mail names the day the last one goes', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'], set = start;
+  const done = newestSetAt => { site.log = JSON.stringify({ event: 'backup', status: 'succeeded', roomBeside: 6, newestSetAt: new Date(newestSetAt).toISOString(), lastSetExpiresAt: '2026-01-06T22:20:00.000Z', finishedAt: new Date(site.now).toISOString() }); };
+  const hours = async count => { const mails = []; for (let hour = 0; hour < count; hour++) { done(set); mails.push(...await site.look(60)); } return mails; };
+  backup.ended = 5; site.fresh = true;
+  assert.deepEqual(await hours(26), []);
+  const told = await hours(3);
+  assert.equal(told.length, 1);
+  assert.match(told[0].text, /^justup-backup\.service works, but the newest set that can be restored is from .* UTC\. The last set that can be restored is deleted from the host at 2026-01-06 22:20 UTC\./u);
+  const reminded = await hours(24);
+  assert.equal(reminded.length, 1);
+  assert.match(reminded[0].text, /^justup-backup\.service still works, but .* deleted from the host at 2026-01-06 22:20 UTC\./u);
+  done(site.now);
+  assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: a problem ended']);
+});
+
+test('a refused database and a much smaller set are told with what they mean', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'];
+  const failed = error => { site.log = JSON.stringify({ event: 'backup', status: 'failed', error, errors: [error], lastSetExpiresAt: '2026-01-06T22:20:00.000Z' }); };
+  Object.assign(backup, { active: 'failed', sub: 'failed', status: 1 });
+  failed('database_missing');
+  assert.match((await site.look())[0].text, /\(database_missing\)\. The last set that can be restored is deleted/u);
+  failed('set_much_smaller');
+  assert.match((await site.look())[0].text, /less than half as large as the one before\. Look whether accounts are missing/u);
+});
+
 test('a run that never got its turn says so', async t => {
   const site = await host(t);
   site.log = JSON.stringify({ event: 'backup', status: 'succeeded', roomBeside: 6, finishedAt: new Date(start).toISOString() });

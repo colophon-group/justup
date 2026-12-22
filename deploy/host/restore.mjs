@@ -15,7 +15,8 @@ const covers = (path, journal) => { try { reading(path, db => deletionsToReplay(
 
 // The identity of the live database's journal, or null when the database is missing or does not open.
 function liveIdentity(path) {
-  if (!existsSync(path)) return null;
+  // SQLite would delete the log that lies beside an empty file.
+  if (!lstatSync(path, { throwIfNoEntry: false })?.size) return null;
   // Closing the last connection also moves the end of its log into the file.
   try { const db = new DatabaseSync(path); try { db.prepare('SELECT count(*) FROM sqlite_schema').get(); } finally { db.close(); } return journalIdentity(path); } catch { return null; }
 }

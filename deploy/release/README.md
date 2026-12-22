@@ -38,7 +38,7 @@ leaves no output directory. When npm or a compiler fails, its output goes to sta
 | `age/` | `age` for linux-arm64, which encrypts backups, and its licence. |
 | `policy-proof.json` | The commit, the digest of the web assets, and the version and SHA-256 of every notice. The [host](../host/README.md#deploy) gives it to the API. The build refuses a missing or unapproved notice. |
 | `settings.json` | The names of the [host settings](../host/settings.md) of this commit, and which are required. |
-| `release.json` | Source commit and tree, runtime versions, and the mode, size and SHA-256 of every file. |
+| `release.json` | Source commit and tree, runtime versions, the [schema](../../docs/schema.md) number of the database it opens, and the mode, size and SHA-256 of every file. |
 
 `ENTRY_POINTS` in `build.mjs` lists what runs on the host: the API, the runner,
 the ingest, the [operator mail](../host/README.md#operator-mail), the [backup](../host/README.md#backups), and the operator commands for [company setup](../../scripts/company-requests/README.md), the

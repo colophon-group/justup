@@ -25,6 +25,8 @@ export const ACTIVATION_MS = 15 * 60_000;
 export const WELL_MS = 90 * 60_000;
 // Backups are due every hour and wait for an ingest, so on a slow day two of them can end more than two hours apart.
 export const BACKUP_AGE_MS = 3 * HOUR_MS;
+// A set is taken with the first run of each day.
+export const SET_AGE_MS = DAY_MS + BACKUP_AGE_MS;
 // Below this a sweep or a deployment soon fails. justup-deploy refuses one below 5 GB on the root disk.
 const DISKS = { 'the volume': { least: 512 * 1024 ** 2, of: volume => volume }, 'the root disk': { least: 6e9, of: () => '/' } };
 // What the API and the runner write once to their log when only an operator can settle something at Stripe. The log is
@@ -136,9 +138,10 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   if (room === null) leave(ROOM); else if (room < 3) found[ROOM] = `is running out: only ${room} earlier ${room === 1 ? 'set' : 'sets'} can stay when the next one is taken`;
   // Only a run that succeeded ends this problem: neither the next attempt nor a restarted host does.
   // Between two attempts it stays as it was, and another failure is a changed problem.
-  if (backup?.failed) found[BACKUP] = `could not make, check or send a backup (${backup.codes.join(', ')})`;
+  if (backup?.failed) found[BACKUP] = `could not make, check or send a backup (${backup.codes.join(', ')})${backup.codes.includes('set_much_smaller') ? '. The new set is less than half as large as the one before. Look whether accounts are missing before the older sets are deleted' : ''}`;
   // This also finds a run that waits or hangs. Without the timer there is a problem already.
   else if (units?.[BACKUP_TIMER]?.active === 'active' && now - backup?.finishedAt >= BACKUP_AGE_MS) found[BACKUP] = 'has made no backup for three hours';
+  else if (Number.isFinite(backup?.finishedAt) && now - backup.newestSetAt >= SET_AGE_MS) found[BACKUP] = `works, but the newest set that can be restored is from ${minutes(backup.newestSetAt)}`;
   else if (!units?.[BACKUP]?.succeeded) leave(BACKUP);
   if (units && billing === null) found[BILLING_LOG] = 'cannot be read, so a refund that is owed could be missed';
   if (activatingSince !== null) found.activation = 'was cut off, and the running release is not proven';
@@ -248,6 +251,7 @@ export function readBackup(output, { failed, stopped }) {
   let value = {}; try { value = JSON.parse(line); } catch { /* Told as unknown. */ }
   const codes = (Array.isArray(value.errors) ? value.errors : [value.error]).filter(code => typeof code === 'string' && /^[a-z_]{1,64}$/u.test(code)).slice(0, 8);
   return { failed, finishedAt: value.status === 'succeeded' ? Date.parse(value.finishedAt) : NaN, roomBeside: Number.isSafeInteger(value.roomBeside) && value.roomBeside >= 0 ? value.roomBeside : null, codes: stopped ? [stopped] : codes.length ? codes : ['unknown'],
+    newestSetAt: Date.parse(value.newestSetAt),
     lastSetExpiresAt: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(value.lastSetExpiresAt) ? value.lastSetExpiresAt : value.lastSetExpiresAt === null ? null : undefined };
 }
 

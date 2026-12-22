@@ -70,6 +70,15 @@ def packed(pages=1, content=4096):
     return gzip.compress(head + bytes(content - len(head)))
 
 
+def database(text="", schema=42, mark=tool.LIVE_MARK):
+    """The start of a database file, with a text in place of its content."""
+    return b"SQLite format 3\0" + bytes(44) + schema.to_bytes(4, "big") + bytes(4) + mark.to_bytes(4, "big") + bytes(28) + text.encode()
+
+
+def text_of(path):
+    return path.read_bytes().removeprefix(database()).decode()
+
+
 class DeployTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="justup-host-"))
@@ -80,6 +89,7 @@ class DeployTest(unittest.TestCase):
         # As on a server: a public address of each kind beside addresses that every unit denies already.
         self.addresses = {"lo": ["127.0.0.1", "::1"], "eth0": ["203.0.113.7", "2001:db8::7", "fe80::1"], "docker0": ["172.17.0.1"], "empty": []}
         self.probe = lambda command, targets: {name: "EPERM" for name in targets}
+        self.prepared, self.creates = database("prepared"), True
         self.mails, self.mail_failure, self.on_mail = [], None, lambda command: None
         self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
@@ -111,6 +121,12 @@ class DeployTest(unittest.TestCase):
                 raise self.mail_failure
             self.mails.append(stdin)
             return ""
+        if "--create-database" in command:
+            if isinstance(self.answer, BaseException):
+                raise self.answer
+            (self.volume / "state/preview.sqlite").write_bytes(self.prepared)
+            (self.volume / "journal/deletion-journal.jsonl").write_text("new")
+            return '{"database":"created"}\n'
         if command[0] == "systemd-run":
             answer = self.billing if "server/restored-billing.mjs" in command else self.answer
             if isinstance(answer, BaseException):
@@ -127,7 +143,7 @@ class DeployTest(unittest.TestCase):
                 self.seen = sorted(str(path.relative_to(work)) for path in work.rglob("*") if path.is_file())
                 (work / "ready").mkdir()
                 for name in self.ready:
-                    (work / "ready" / name).write_text("prepared")
+                    (work / "ready" / name).write_bytes(self.prepared if name == "preview.sqlite" else b"prepared")
             return json.dumps(answer)
         if command[0] == "fallocate":
             os.truncate(command[3], int(command[2]))
@@ -144,8 +160,8 @@ class DeployTest(unittest.TestCase):
         return "active\n"
 
     def uncompared(self):
-        database = self.volume / "state/preview.sqlite"
-        return not self.compared and database.exists() and database.read_text() == "prepared"
+        path = self.volume / "state/preview.sqlite"
+        return not self.compared and path.exists() and text_of(path) == "prepared"
 
     def version(self, slot):
         if self.version_error:
@@ -163,7 +179,12 @@ class DeployTest(unittest.TestCase):
         directory = Path(tempfile.mkdtemp(prefix="release-", dir=self.root))
         with tarfile.open(archive) as opened:
             opened.extractall(directory, filter="data")
-        return self.host.install(str(directory), build)
+        result = self.host.install(str(directory), build)
+        self.extracted = (str(directory), build)
+        path = self.volume / "state/preview.sqlite"
+        if self.creates and not path.exists():
+            path.write_bytes(database())
+        return result
 
     def deploy(self, index=0, **options):
         archive, build = RELEASES[index]
@@ -191,8 +212,8 @@ class DeployTest(unittest.TestCase):
         """A deployed release with a live database, a set of the day and the latest journal."""
         self.install()
         self.deploy(0, config=CONFIG if sells else NOT_SELLING)
-        for name, content in {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"}.items():
-            (self.volume / ("journal" if name.endswith(".jsonl") else "state") / name).write_text(content)
+        for name, content in {"preview.sqlite": database("live"), "preview.sqlite-wal": b"live log", "deletion-journal.jsonl": b"live journal"}.items():
+            (self.volume / ("journal" if name.endswith(".jsonl") else "state") / name).write_bytes(content)
         for directory, names in {SET: tuple(tool.SET_FILES), "journal": ("manifest.json", "manifest.sig", "deletion-journal.jsonl")}.items():
             (self.volume / "backups" / directory).mkdir()
             for name in names:
@@ -213,7 +234,7 @@ class DeployTest(unittest.TestCase):
         return str(refused.exception)
 
     def state(self):
-        return {path.name: path.read_text() for directory in ("state", "journal") for path in (self.volume / directory).iterdir()}
+        return {path.name: text_of(path) for directory in ("state", "journal") for path in (self.volume / directory).iterdir()}
 
     def slots(self):
         return sorted(path.name for path in (self.root / "srv/justup_preview/releases").iterdir())
@@ -805,7 +826,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((self.volume / "state/preview.sqlite").stat().st_mode & 0o777, 0o660)
         self.assertEqual((self.volume / "journal/deletion-journal.jsonl").stat().st_mode & 0o777, 0o640)
         aside, = (path for path in (self.volume / "backups").iterdir() if path.name.startswith("replaced-"))
-        self.assertEqual({path.name: path.read_text() for path in aside.iterdir()}, {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"})
+        self.assertEqual({path.name: text_of(path) for path in aside.iterdir()}, {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"})
         self.assertEqual(list((self.volume / "restore").iterdir()), [])
         verbs = [command[1] if command[0] == "systemctl" else command[0] for command in self.commands]
         self.assertEqual([verb for verb in verbs if verb not in ("reset-failed", "is-active", "openssl", "ip")], ["disable", "stop", "systemd-run", "systemd-run", "enable", "start", "start"])
@@ -921,7 +942,7 @@ class DeployTest(unittest.TestCase):
                 broken = lambda: self.state()["preview.sqlite"] == "broken"
                 works = self.host.version
                 self.host.version = lambda slot: self.fail() if broken() else works(slot)
-                (self.volume / "state/preview.sqlite").write_text("broken")
+                (self.volume / "state/preview.sqlite").write_bytes(database("broken"))
                 if unfinished:
                     self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
                     with self.assertRaisesRegex(tool.Refused, "set_damaged. The old database is in place, but Justup did not become healthy.*Restore a backup"):
@@ -966,9 +987,181 @@ class DeployTest(unittest.TestCase):
     def test_nothing_starts_without_a_database(self):
         self.with_backup()
         self.host.application = lambda *words, **options: (self.volume / "state/preview.sqlite").unlink()
-        with self.assertRaisesRegex(tool.Refused, "needs an operator"):
+        with self.assertRaisesRegex(tool.Refused, "present database is refused too.*database_missing.*Justup is stopped"):
             self.ask(f"restore {SET} {SET}")
         self.assertFalse([command for command in self.commands if command[:2] == ("systemctl", "start")])
+
+    def not_live(self):
+        """Every state of the file that is not a live database of the releases, with its word."""
+        path = self.volume / "state/preview.sqlite"
+        def link():
+            (self.volume / "elsewhere").write_bytes(database())
+            path.symlink_to(self.volume / "elsewhere")
+        writing = lambda content: lambda: path.write_bytes(content)
+        for cause, make in (("missing", lambda: None), ("empty", writing(b"")), ("unreadable", writing(b"x" * 200)), ("unreadable", writing(database()[:99])), ("unreadable", link),
+                            ("other_release", writing(database(schema=41, mark=0))), ("not_live", writing(database(mark=0)))):
+            path.unlink(missing_ok=True)
+            make()
+            yield f"database_{cause}"
+        path.unlink()
+
+    def test_no_release_replaces_another_on_a_database_that_is_not_live(self):
+        self.install()
+        self.deploy(0)
+        self.deploy(1)
+        links = (self.host.link("current"), self.host.link("previous"))
+        self.commands.clear()
+        for cause in self.not_live():
+            for request in (lambda: self.deploy(0), self.back, lambda: self.ask("check-billing"), lambda: self.host.start_old_database(tool.Refused("The restore did nothing"))):
+                with self.subTest(cause), self.assertRaisesRegex(tool.Refused, rf"\({cause}\)"):
+                    request()
+            self.assertEqual(self.ask("status")["database"], cause)
+        self.assertEqual((self.host.link("current"), self.host.link("previous")), links)
+        self.assertEqual([command for command in self.commands if command[0] == "systemctl" and command[1] != "is-active"], [])
+        (self.volume / "state/preview.sqlite").write_bytes(database())
+        self.assertEqual(self.deploy(0)["database"], "live")
+
+    def test_a_release_with_another_schema_is_compared_with_the_file(self):
+        self.install()
+        self.deploy(0)
+        before = self.host.link("current")
+        with self.assertRaisesRegex(tool.Refused, "database_other_release.*Send a release with that schema"):
+            self.deploy_kind("raised")
+        self.assertEqual((self.host.link("current"), len(self.slots())), (before, 1))
+        # The file decides, not the release before.
+        (self.volume / "state/preview.sqlite").write_bytes(database(schema=43))
+        self.deploy_kind("raised")
+        with self.assertRaisesRegex(tool.Refused, "database_other_release"):
+            self.back()
+        # The number is part of the build ID.
+        manifest = json.loads((self.host.link("current") / "release.json").read_text())
+        for value in (42, "43", True, None):
+            with self.subTest(value), self.assertRaisesRegex(tool.Refused, "does not match"):
+                tool.read_manifest(json.dumps({**manifest, "schemaVersion": value}).encode(), manifest["buildId"])
+
+    def test_root_creates_the_first_database_once(self):
+        self.creates = False
+        self.install()
+        create = lambda: tool.handle(self.host, ["create-database", *self.extracted], "", None)
+        with self.assertRaisesRegex(tool.Refused, "database_missing.*create-database"):
+            self.deploy(0)
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output="", stderr='a private name\n{"event":"database_refused","error":"database_exists"}\n')
+        with self.assertRaisesRegex(tool.Refused, "^No database was created: database_exists$"):
+            create()
+        self.answer, self.prepared = None, database(mark=0)
+        with self.assertRaisesRegex(tool.Refused, "new database is refused.*database_not_live"):
+            create()
+        paths = [self.volume / name for name in ("state/preview.sqlite", "journal/deletion-journal.jsonl")]
+        for path in paths:
+            path.unlink()
+        self.prepared = database()
+        self.commands.clear()
+        self.assertEqual(create(), {"database": "created"})
+        program, = (command for command in self.commands if command[0] == "systemd-run")
+        for value in ("User=justup-preview-api", "PrivateNetwork=yes", "ReadWritePaths=/srv/justup_preview/state /srv/justup_preview/journal"):
+            self.assertIn(f"--property={value}", program)
+        self.assertRegex(program[-3], "^/srv/justup_preview/releases/[^/]+/runtime/bin/node$")
+        self.assertEqual((self.slots(), self.started()), ([], []))
+        for path in paths:
+            path.unlink()
+        for path in (*paths, self.volume / "state/preview.sqlite-wal", self.volume / "state/preview.sqlite-shm"):
+            path.write_text("there")
+            with self.subTest(path.name), self.assertRaisesRegex(tool.Refused, "database_exists"):
+                create()
+            self.assertEqual(path.read_text(), "there")
+            path.unlink()
+        create()
+        self.deploy(0)
+        # A database that was lost later comes back with a restore.
+        paths[0].unlink()
+        with self.assertRaisesRegex(tool.Refused, "comes back with a restore"):
+            create()
+
+    def test_a_changed_release_runs_nothing_as_a_service_user(self):
+        self.creates = False
+        self.install()
+        path = Path(self.extracted[0]) / "app/server/main.mjs"
+        path.write_text(path.read_text().replace("release", "RELEASE"))
+        self.commands.clear()
+        for words in (("create-database",), ("restore-opened", "a" * 64)):
+            with self.subTest(words), self.assertRaisesRegex(tool.Refused, "differs from its manifest: app/server/main.mjs"):
+                tool.handle(self.host, [*words, *self.extracted], "", None)
+        self.assertEqual(([command for command in self.commands if command[0] == "systemd-run"], self.slots()), ([], []))
+
+    def lost_host(self):
+        """A new host with an opened backup of the lost one, before any deployment."""
+        self.creates = False
+        self.install()
+        self.stripe, self.ready = "unknown", ("preview.sqlite", "deletion-journal.jsonl")
+        for directory, names in {"set": tuple(tool.SET_FILES), "journal": ("manifest.json", "manifest.sig", "deletion-journal.jsonl")}.items():
+            (self.volume / "restore" / directory).mkdir(parents=True, exist_ok=True)
+            for name in names:
+                (self.volume / "restore" / directory / name).write_bytes(packed() if name.endswith(".gz") else b"copied")
+        self.commands.clear()
+        return lambda *release: tool.handle(self.host, ["restore-opened", "a" * 64, *release], "", None)
+
+    def test_a_lost_host_comes_back_without_opening_an_empty_site(self):
+        for sells in (True, False):
+            with self.subTest(sells=sells):
+                self.setUp()
+                restore = self.lost_host()
+                with self.assertRaisesRegex(tool.Refused, "give restore-opened the extracted release"):
+                    restore()
+                result = restore(*self.extracted)
+                self.assertRegex(result["next"], "Deploy this release.*or skip-billing if nobody ever paid")
+                self.assertEqual((self.state(), self.slots(), self.started()), ({"preview.sqlite": "prepared", "deletion-journal.jsonl": "prepared"}, [], []))
+                self.assertEqual(self.ask("status")["restoreUnfinished"], True)
+                with self.assertRaisesRegex(tool.Refused, "There is no release"):
+                    self.ask("check-billing")
+                # A second installation does not let a restart of the host start anything.
+                extracted = self.extracted
+                self.commands.clear()
+                self.install()
+                self.assertFalse([command for command in self.commands if command[1] == "enable" and tool.SERVICES[0] in command])
+                with self.assertRaisesRegex(tool.Refused, "not new"):
+                    tool.handle(self.host, ["create-database", *extracted], "", None)
+                self.commands.clear()
+                self.deploy(0, config=CONFIG if sells else NOT_SELLING)
+                self.assertEqual((self.started(), self.ask("status")["database"]), ([], "live"))
+                self.billing = {"restoredBilling": "checked" if sells else "skipped"}
+                self.ask("check-billing" if sells else "skip-billing")
+                status = self.ask("status")
+                self.assertEqual((status["current"]["buildId"], status["previous"], status["activating"], status["restoreUnfinished"]), (RELEASES[0][1], None, False, False))
+                self.assertIn(tool.SERVICES, self.started())
+                with self.assertRaisesRegex(tool.Refused, "leave out the extracted one"):
+                    restore(*extracted)
+
+    def test_a_backup_with_customers_needs_the_key_on_a_new_host_too(self):
+        restore = self.lost_host()
+        self.stripe = "found"
+        self.assertIn("so the configuration needs the key", restore(*self.extracted)["next"])
+        self.deploy(0, config=NOT_SELLING)
+        with self.assertRaisesRegex(tool.Refused, "people may have paid"):
+            self.ask("skip-billing")
+        self.assertEqual(self.started(), [])
+
+    def test_a_restore_that_fails_on_a_new_host_leaves_it_new(self):
+        restore = self.lost_host()
+        works, application = self.answer, self.host.application
+        self.host.application = lambda *words, **options: {"stripe": "unknown"} if words[0] == "find-stripe" else application(*words, **options)
+        for self.answer, self.prepared, message in ((subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}'), database("prepared"), "set_damaged"),
+                                                    (works, database("prepared", mark=0), "prepared database is refused.*database_not_live")):
+            with self.subTest(message), self.assertRaisesRegex(tool.Refused, message):
+                restore(*self.extracted)
+            self.assertEqual((self.ask("status")["restoreUnfinished"], self.state(), self.slots(), self.started()), (False, {}, [], []))
+            self.assertTrue((self.volume / "restore/set").is_dir())
+        self.prepared = database("prepared")
+        restore(*self.extracted)
+
+    def test_a_release_that_does_not_start_on_a_restored_host_is_followed_by_a_deployment(self):
+        self.lost_host()(*self.extracted)
+        self.deploy(0)
+        self.broken.add(RELEASES[0][1])
+        with self.assertRaisesRegex(tool.Refused, "there is none to return to"):
+            self.ask("check-billing")
+        self.assertEqual((self.host.link("current"), self.ask("status")["restoreUnfinished"]), (None, False))
+        # The comparison is recorded in the database.
+        self.assertEqual(self.deploy(1)["current"]["buildId"], RELEASES[1][1])
 
     def test_a_restored_site_stays_stopped_until_stripe_was_compared(self):
         self.answer = {"status": "succeeded", "set": SET, "journal": "copy", "journalCopiedAt": "2026-01-01T01:20:00.000Z", "journalLastEntryAt": None}
