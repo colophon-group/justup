@@ -1,10 +1,13 @@
 // Host contracts: unit confinement, systemd's own checks where available, and the deployment command.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { describeRelease, packRelease } from '../release/release.mjs';
 import { describeNotices } from '../../server/policy-proof.mjs';
@@ -29,10 +32,11 @@ test('every service has its own user, a memory limit, the shared slice and the s
   const users = services.map(([, text]) => /^User=(.+)$/mu.exec(text)[1]);
   assert.equal(new Set(users).size, services.length);
   for (const [name, text] of services) {
-    for (const line of ['Slice=justup-preview.slice', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateDevices=yes',
+    for (const line of ['NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateDevices=yes',
       'LogNamespace=justup', 'ProtectProc=invisible', 'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes', 'SystemCallFilter=@system-service', 'LimitCORE=0']) {
       assert.ok(text.split('\n').includes(line), `${name}: ${line}`);
     }
+    assert.match(text, /^Slice=justup-preview(?:-background)?\.slice$/mu, name);
     assert.match(text, /^MemoryMax=\d+M$/mu, name);
     assert.match(text, /^TemporaryFileSystem=\/tmp:size=\d+M/mu, name);
     assert.match(text, /\/var\/tmp:size=\d+M|^BindPaths=\/srv\/justup_preview\/tmp\/[a-z]+:\/var\/tmp$/mu, name);
@@ -46,9 +50,57 @@ test('services wait for a release, and repeated failures are retried ever more r
   for (const [name, text] of services.filter(([, body]) => /^Restart=/mu.test(body))) {
     for (const line of ['RestartSec=5s', 'RestartSteps=6', 'RestartMaxDelaySec=10min']) assert.ok(text.split('\n').includes(line), `${name}: ${line}`);
   }
+  // When the slice is full, the kernel stops the ingest first, and the API and the tunnel last. No value is negative: that
+  // would let a service outside the slice be stopped in place of Justup.
+  const adjust = name => Number(/^OOMScoreAdjust=(-?\d+)$/mu.exec(units.get(name))?.[1] ?? 0);
+  assert.deepEqual(services.map(([name]) => name).sort((a, b) => adjust(b) - adjust(a)).slice(0, 4),
+    ['justup-ingest.service', 'justup-backup.service', 'justup-alert.service', 'justup-preview-runner.service']);
+  for (const name of ['justup-preview-api.service', 'justup-preview-tunnel.service']) assert.equal(adjust(name), 0, name);
+  assert.doesNotMatch(units.get('justup-preview.slice'), /^MemoryHigh=/mu);
+  // The ingest and the backup have a quota below that of the parent slice, so they cannot use all of it.
+  const quota = name => Number(/^CPUQuota=(\d+)%$/mu.exec(units.get(name))?.[1]), background = 'justup-preview-background.slice';
+  assert.deepEqual(services.filter(([, text]) => text.includes(`\nSlice=${background}\n`)).map(([name]) => name).sort(), ['justup-backup.service', 'justup-ingest.service']);
+  assert.ok(quota(background) < quota('justup-preview.slice'));
+  assert.match(units.get(background), /^CPUWeight=10$/mu);
+  for (const [name, text] of services) assert.doesNotMatch(text, /^CPU(?:Quota|Weight)=/mu, name);
   // A dash makes justup.slice the parent, and siblings compete by the parent's weight.
   assert.match(units.get('justup.slice'), /^CPUWeight=10$/mu);
   assert.match(units.get('justup.slice'), /^IOWeight=10$/mu);
+});
+
+// The unit's own words before its program, with another directory and wait.
+const turn = (name, directory, wait) => {
+  const [program, ...words] = /^ExecStart=(.+? )\/srv\/justup_preview\/current\//mu.exec(units.get(name))[1].trim().split(' ');
+  return [program, words.map(word => word === '/srv/justup_preview/state' ? directory : word.replace(/^--wait=\d+$/u, `--wait=${wait}`))];
+};
+
+test('the ingest and the backup take turns, and each waits longer than the other may run', () => {
+  const limits = name => {
+    const number = pattern => Number(pattern.exec(units.get(name))[1]), wait = number(/--wait=(\d+) /u) / 60;
+    return { wait, run: number(/^TimeoutStartSec=(\d+)min$/mu) - wait };
+  };
+  const ingest = limits('justup-ingest.service'), backup = limits('justup-backup.service');
+  assert.deepEqual([ingest.run, backup.run], [60, 40]);
+  assert.ok(ingest.wait > backup.run && backup.wait > ingest.run);
+  for (const name of ['justup-ingest.service', 'justup-backup.service']) assert.deepEqual(turn(name, 'here', 1), ['/usr/bin/flock', ['--no-fork', '--conflict-exit-code=75', '--wait=1', 'here']]);
+});
+
+test('the lock keeps the second run waiting until the first has ended', { skip: existsSync('/usr/bin/flock') ? false : 'flock is not available' }, async t => {
+  const directory = await temporary(t), run = (name, wait, script) => { const [program, words] = turn(name, directory, wait); return [program, [...words, process.execPath, '-e', script]]; };
+  const first = spawn(...run('justup-ingest.service', 60, "console.log('has it'); process.stdin.on('end', () => console.log(Date.now())).resume()"), { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => first.kill());
+  let ended = '', started = '';
+  first.stdout.on('data', chunk => { ended += chunk; });
+  await once(first.stdout, 'data');
+  assert.equal(spawnSync(...run('justup-backup.service', 0, '')).status, 75);
+  const second = spawn(...run('justup-backup.service', 60, 'console.log(Date.now())'), { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => second.kill());
+  second.stdout.on('data', chunk => { started += chunk; });
+  await sleep(500);
+  assert.equal(started, '');
+  first.stdin.end();
+  await Promise.all([once(first, 'close'), once(second, 'close')]);
+  assert.ok(Number(started) >= Number(ended.split('\n')[1]));
 });
 
 test('logs leave within seven days: one-day files, deleted at six days', async () => {

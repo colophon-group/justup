@@ -17,6 +17,7 @@ import { bindRunnerConfig } from '../../server/runner-adapter.mjs';
 import { POLICY_PROOF } from '../release/build.mjs';
 import { verifyRelease } from '../release/release.mjs';
 import { alertConfigFromEnv } from './alert.mjs';
+import { backupSettings } from './backup.mjs';
 import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } from './settings.mjs';
 
 const USAGE = 'Usage: node deploy/host/config.mjs write <extracted-release> <new-directory>/config | check <extracted-release> <directory>/config | guide';
@@ -126,6 +127,7 @@ async function refusedFile(values, unit, release) {
     },
     [RUNNER]: () => bindRunnerConfig(JSON.parse(files.get(RUNNER)), { JUSTUP_SOURCE_COMMIT: release.sourceSha, JUSTUP_BUILD_ID: release.buildId }),
     'alert.env': () => alertConfigFromEnv(environment(files.get('alert.env'))),
+    'backup.env': () => backupSettings(environment(files.get('backup.env'))),
     'ingest.env': () => ingestConfigFromEnv(environment(files.get('ingest.env'))),
   };
   for (const [file, start] of Object.entries(starts)) try { await start(); } catch { return file; }
