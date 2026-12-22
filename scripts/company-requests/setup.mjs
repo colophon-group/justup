@@ -3,7 +3,7 @@
 import {lstatSync,readSync,realpathSync} from 'node:fs';
 import {dirname,isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {DatabaseSync} from 'node:sqlite';
+import {connectDatabase} from '../../server/database.mjs';
 import {assertCurrentSchema} from '../../server/schema.mjs';
 import {canonicalCompanyId} from '../../server/company-identities.mjs';
 import {createAccessReader} from '../../server/entitlements.mjs';
@@ -53,9 +53,9 @@ export function companySetupCommand({env=process.env,args=process.argv.slice(2),
   for(const suffix of ['-wal','-shm'])protectedFile(path+suffix,[fileMode],{shared,optional:true});
   const priorUmask=process.umask(shared?0o007:0o077);let db;
   try {
-    db=new DatabaseSync(path,{readOnly});
+    db=connectDatabase(path,{readOnly});
     const opened=protectedFile(path,[fileMode],{shared});if(opened.dev!==original.dev||opened.ino!==original.ino)unavailable();
-    assertCurrentSchema(db);db.exec('PRAGMA busy_timeout=5000');
+    assertCurrentSchema(db);
     db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');
     try {
       const progress=createCompanyProgress({db,now,canonicalCompanyId:id=>canonicalCompanyId(db,id),accessForAccount:createAccessReader({db,now})});
