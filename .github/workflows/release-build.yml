@@ -30,7 +30,7 @@ jobs:
       - name: Build the release from the exact commit
         env:
           UNMERGED: ${{ github.event_name == 'pull_request' && '--unmerged' || '' }}
-        run: node deploy/release/build.mjs $UNMERGED "$GITHUB_SHA" "$RUNNER_TEMP/release" > "$RUNNER_TEMP/build.json"
+        run: node deploy/release/build.mjs ${UNMERGED:+"$UNMERGED"} "$GITHUB_SHA" "$RUNNER_TEMP/release" > "$RUNNER_TEMP/build.json"
       - name: Verify the extracted release
         run: |
           mkdir "$RUNNER_TEMP/extracted"
