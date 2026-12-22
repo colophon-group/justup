@@ -23,7 +23,7 @@ read_when: You need a first picture of the code before changing a feature.
 | `web/src/` | Browser app: `app/` layout and routes, `api/` validated client and SSE, `features/` (search, account, companies, news), `i18n/`, `public/` server rendering and Worker entry, `shared/`, `styles/`. See [web](../web/README.md). |
 | `web/policies/` | Privacy and Terms notice content and their static generator. |
 | `server/` | API, runner, model adapters and domain modules, each with an adjacent `*.test.mjs`. Entry `main.mjs`, feature composition `composition.mjs`. See [server](../server/README.md). |
-| `server/data/` | The table of places and the list kept by hand beside it ([places](places.md)). |
+| `server/data/` | The table of places, the list kept by hand beside it, and the ordinary words that are also places ([places](places.md)). |
 | `server/evals/` | Model evaluation cases and scoring ([evals](../server/evals/README.md)). |
 | `server/model-schemas/` | JSON schemas for model output. |
 | `scripts/` | CI selector, test runners, frontend artifact tools ([scripts](../scripts/README.md)). |

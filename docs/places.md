@@ -5,19 +5,20 @@ read_when: Changing how places are looked up or named, or adding a metro area, a
 
 # Places
 
-`server/data/places.tsv` holds the places that Jobseek's postings can name: 252 countries, 3,862 regions, 33,403 cities and 9
-groups of countries such as EMEA and DACH, and 31 areas of our own: Europe and the larger metro areas, such as `area:bay-area`. Countries,
+`server/data/places.tsv` holds the places that Jobseek's postings can name: 250 countries, 3,862 regions, 33,403 cities and 9
+groups of countries such as EMEA and DACH, and 53 areas of our own: continents and other parts of the world, parts of countries
+such as Romandie, and the larger metro areas, such as `area:bay-area`. Countries,
 regions and cities have their GeoNames ID, groups the IDs 1 to 9 that Jobseek gives them. `server/places.mjs` reads the
 table.
 
 | Column | Holds |
 | --- | --- |
 | `id`, `parent` | A city's parent is its region or its country, a region's its country. |
-| `type`, `population` | `country`, `region`, `city`, `group` or `area`. Regions have no population. |
+| `type`, `population` | `country`, `region`, `city`, `group` or `area`. A region counts the people of its cities, without the listed districts of a city. |
 | `en`, `de`, `fr`, `it`, `es` | The name to show. One that equals the English name is empty. |
-| `other` | More names in these languages, separated by <code>&#124;</code>. |
-| `code` | The postal abbreviation of a US state or a Canadian province. |
-| `members` | The countries of a group, the places of an area, the districts of a city. |
+| `other` | More names in these languages, and for most of Europe in the country's own ("Praha"), separated by <code>&#124;</code>. |
+| `code` | Postal abbreviations: US states, Canadian provinces, Swiss cantons, and the Italian provinces of a region. |
+| `members` | The countries and groups of a group, the places of an area, the districts of a city, and the region of a city that is a state, such as Berlin. |
 
 ## Look-ups
 
@@ -31,43 +32,68 @@ first look-up by name, so a process that needs only parents and codes does not p
 | `parents(id)`, `countryCode(id)` | The region and the country; the ISO 3166-1 code of the country. |
 | `label(id, locale)` | "Zurich, Switzerland". The region stands between them only if the country has another city of that name. |
 | `find(text)` | `{ids, total}`: the places a name can mean, at most six of `total`. |
-| `mentioned(text)` | The runs of one to five words in a text that name a place, at most 24, as `{name, label, type}`. |
-| `expand(ids)` | The IDs a search for these places covers: members are added, and an area is replaced by its members. |
+| `mentioned(text)` | The runs of one to five words in a text that name a place, at most 24, as `{name, places: [{label, type}]}`. |
+| `expand(ids)` | The IDs a search for these places covers: members and their members are added, and an area is replaced by its members. |
 
 Names are compared without case, accents and punctuation, and "Koeln" equals "Köln". `find` applies these rules in order:
 
 1. The whole text is a name.
 2. Otherwise each part after a comma or in brackets has to name the region or the country around the first part: "London,
    Ontario", "London (Canada)", "Portland, OR". Codes count only here.
-3. A group wins over any place of the same name: APAC is not the town in Uganda.
+3. A group or an area leaves out every region and city of its name: APAC is not the town in Uganda. "America" is both the
+   Americas and the United States.
 4. Of places inside each other, a country wins over its parts and a city over its region and its districts. "Zurich" is the
-   city, "Canton of Zurich" the region.
-5. A country or city with at least five times the population of the next one wins, unless a region has the same name.
-6. Otherwise all of them, countries first, then regions, then cities by population: Georgia, Valencia, Springfield.
+   city, "Canton of Zurich" the region. A city also wins over a smaller region of its name in its country: Kyiv.
+5. A region or city is left out if another place is at least five times its size. Two limits:
+   - The main name is the English one. A place is never left out of its main name because of a place that has it only as another
+     name: "León" is also the city in Spain, "Valence" also the one in France.
+   - A region leaves out no city: "Washington" is the state and the capital.
+6. All that remain, largest first: Georgia, Valencia, Springfield.
 
-A mention is only a hint: "Reading" and "Nice" are words as well as cities. Worldwide has no members, so a search for it covers
-only postings that say so.
+A town with the name of a much larger one is found only with its region or country: "Portland, Maine", "London, Ontario".
+
+`mentioned` puts the strongest names first: groups and areas, then by size. A word of `server/data/ordinary-words.json`, such as
+"can", "time" or "nice", counts only if it has a capital letter inside a sentence or follows "in", "near", "nach", "bei", "à"
+or "en", and comes after all other names. A name of one or two letters needs capitals, except "uk" and "eu". A mention is
+only a hint, never a filter by itself. Worldwide has no members, so a search for it covers only postings that say so.
+
+## What areas and districts cover
+
+An area holds exactly the places in its list; nothing is computed from a distance. A place the table does not have, mostly towns
+below 15,000 people, is in no metro area.
+
+- Europe is the EU, DACH and the Nordics, and these countries and territories by name: all members of the EU, Albania, Andorra,
+  Belarus, Bosnia and Herzegovina, the Faroe Islands, Gibraltar, Guernsey, Iceland, the Isle of Man, Jersey, Kosovo,
+  Liechtenstein, Moldova, Monaco, Montenegro, North Macedonia, Norway, Russia, San Marino, Serbia, Svalbard and Jan Mayen,
+  Switzerland, Ukraine, the United Kingdom, Vatican City and Åland. Türkiye and the Caucasus are in Asia.
+- "Greater London" is the city with its districts; "London area" is the wide circle around it. The Ruhr area ends before Düsseldorf,
+  Wuppertal and Krefeld, and Washington before the suburbs of Baltimore.
+- Romandie and the German-speaking, eastern and central parts of Switzerland are whole cantons, so bilingual ones are not divided.
+- Only the 20 cities in `districts` have their districts listed. In any other city a posting that names only a district is not found by
+  a search for the city.
 
 ## The list kept by hand
 
 `server/data/place-additions.json` is read by the script only:
 
 - `names`: more names for a place ("NRW"). `dropped`: names the source gives a place and we do not use. `spanish`: the Spanish
-  name to show where the source has several, because it does not mark one. `codes`: codes of states and provinces.
+  name to show where the source has several, because it does not mark one. `codes`: abbreviations, several separated by a space.
+- `languages`: for a country, the languages besides the five whose names are taken. `removed`: states that no longer exist.
+- `groups`: groups inside a group. `cityStates`: a city and the region that is the same place.
 - `districts`: cities whose districts the source lists as cities. All cities within `radiusKm` in the same region are districts,
   except those in `without`, which are towns of their own.
-- `areas`: `center` and `radiusKm`, or `members`. A name that a place already has is refused.
+- `areas`: `members` as an ID and, for the reader, the name. A name that a country, a group or another area has is refused.
 
 ## Renewal
 
 ```sh
-node scripts/places.mjs --from <directory>
+node scripts/places.mjs --from <directory> --exported <YYYY-MM-DD>
 ```
 
 The directory holds `location.csv`, `location_name.csv` and `location_macro_member.csv`, exported with a header from Jobseek's
-tables of the same names. The export is not in the repository. The script also needs it when only the hand-kept list changes.
+tables of the same names on that date. The export is not in the repository. The script also needs it when only the hand-kept list changes.
 The same input gives the same bytes, and the first lines name the SHA-256 of each input. IDs in the present table stay, even if
-the source no longer has them, because saved searches hold them. The script refuses duplicate IDs, unknown parents, loops, and
+the source no longer has them, because saved searches hold them; only those in `removed` leave. The script refuses duplicate IDs, unknown parents, loops, and
 regions and cities without a country.
 
 ## Licence
