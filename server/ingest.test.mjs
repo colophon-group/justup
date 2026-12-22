@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openStore, admissibleJob, DAY_MS, MAX_SWEEP_JOBS } from './store.mjs';
+import { openStore, DAY_MS, MAX_SWEEP_JOBS } from './store.mjs';
 import { createFeed } from './feed.mjs';
 import { runIngest, createSourceClient, htmlText, normalizeDocument, ingestConfigFromEnv, IngestFailure, SOURCE_FIELDS, PAGE_SIZE, DEFAULT_SOURCE, COMMIT_MARGIN_MS } from './ingest.mjs';
 import { advertisedLimit, retryAfterMs } from './source-rate.mjs';
@@ -94,15 +94,39 @@ test('a later sweep updates, closes and withdraws postings and describes only ne
   assert.equal(JSON.parse(all.data_json).title, 'Principal Engineer');
 });
 
+test('a sweep of an unchanged window writes its run and nothing else, and a changed one writes the changes', async (t) => {
+  const f = setup(t, { count: PAGE_SIZE + 50 });
+  Object.assign(f.source.jobs[7], { title: 'Ingénieur « données » \u{1F680} \\ "A/B"', salary_min: 1e21, salary_max: 0.1, location_names: ['Zürich'] });
+  await f.run();
+  // Writes to the application database, as SQLite's update hook would see them: a changed row has a new image.
+  const rows = () => new Map(['justup_jobs', 'justup_companies'].flatMap((table) => f.store.db.prepare(`SELECT * FROM ${table}`).all().map((row) => [`${table}:${row.id}`, JSON.stringify(row)])));
+  f.store.db.exec(`CREATE TEMP TABLE written(id TEXT);${['INSERT', 'UPDATE', 'DELETE'].flatMap((event) => ['justup_jobs', 'justup_companies']
+    .map((table) => `CREATE TEMP TRIGGER ${table}_${event} AFTER ${event} ON main.${table} BEGIN INSERT INTO written VALUES(${event === 'DELETE' ? 'OLD' : 'NEW'}.id); END;`)).join('')}`);
+  const written = () => { const ids = f.store.db.prepare('SELECT id FROM written ORDER BY id').all().map((row) => row.id); f.store.db.exec('DELETE FROM written'); return ids; };
+  const before = rows();
+  f.advance(3_600_000);
+  for (const job of f.source.jobs) job.last_seen_at = f.now() / 1000;
+  const unchanged = await f.run();
+  assert.deepEqual([unchanged.seen, unchanged.new, unchanged.updated, unchanged.closed], [PAGE_SIZE + 50, 0, 0, 0]);
+  assert.deepEqual(written(), []); assert.deepEqual(rows(), before);
+  assert.equal(f.store.latestSweep().newest_source_at, f.now() - unchanged.durationMs, 'the source still moved');
+  f.advance(3_600_000);
+  f.source.jobs[3].title = 'Renamed'; f.source.jobs[4].is_active = false; f.source.jobs.splice(5, 1);
+  const changed = await f.run();
+  assert.deepEqual([changed.new, changed.updated, changed.closed], [0, 1, 1]);
+  // The closure is withdrawn, then closed; the vanished posting is withdrawn.
+  assert.deepEqual(written(), ['job-0003', 'job-0004', 'job-0004', 'job-0005']);
+});
+
 test('a failure mid-sweep commits nothing, records the failure class and logs it', async (t) => {
   const f = setup(t, { count: PAGE_SIZE + 3 });
   await f.run();
-  const before = f.store.db.prepare('SELECT id,verified_at,data_json FROM justup_jobs ORDER BY id').all();
+  const before = f.store.db.prepare('SELECT * FROM justup_jobs ORDER BY id').all();
   f.advance(3_600_000);
   f.source.jobs[0].title = 'Changed while failing';
   f.source.fail = (kind, call, search) => kind === 'search' && search.page === 2 ? new Response('busy', { status: 503 }) : null;
   await assert.rejects(f.run(), (error) => error instanceof IngestFailure && error.code === 'source_unavailable');
-  assert.deepEqual(f.store.db.prepare('SELECT id,verified_at,data_json FROM justup_jobs ORDER BY id').all(), before);
+  assert.deepEqual(f.store.db.prepare('SELECT * FROM justup_jobs ORDER BY id').all(), before);
   assert.deepEqual({ ...f.lines.at(-1), durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'failed', error: 'source_unavailable', found: PAGE_SIZE + 3, durationMs: undefined, hosts: undefined });
   assert.equal(f.lines.at(-1).hosts.search.retries, 2);
   assert.equal(f.store.latestRun().status, 'failed'); assert.equal(f.store.latestRun().error, 'source_unavailable');
@@ -119,7 +143,7 @@ test('a failure inside the SQLite transaction rolls the whole run back', async (
   });
   await assert.rejects(f.run(), { code: 'internal_error' });
   t.mock.restoreAll();
-  for (const table of ['justup_jobs', 'job_source_identities']) assert.equal(f.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
+  for (const table of ['justup_jobs', 'justup_companies']) assert.equal(f.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
   assert.equal(f.store.latestRun().error, 'internal_error');
   assert.equal(f.feed.coverage().stale, true);
 });
@@ -368,7 +392,7 @@ test('documents outside the allowlist, window or eligibility are dropped and tex
   }
 });
 
-test('posting-language tags pass to the store as strings, and the asset keeps the source locale', () => {
+test('posting-language tags pass to the store as strings, and the asset keeps the source locale', (t) => {
   const window = [AT - 14 * DAY_MS, AT];
   const tags = locales => normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales }), iso(AT), ...window).locales;
   assert.deepEqual(tags(['de_CH', 42, null, 'x'.repeat(201), 'iw']), ['de_CH', 'iw']);
@@ -376,7 +400,8 @@ test('posting-language tags pass to the store as strings, and the asset keeps th
   // Values the store would reject are dropped here, so the posting itself is kept.
   const job = normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['de', '', ' ', 'a\u0001b'] }), iso(AT), ...window);
   assert.deepEqual(job.locales, ['de']);
-  assert.equal(admissibleJob({ ...job, description: 'Text' }, AT, AT), true);
+  const store = openStore(); t.after(() => store.close());
+  assert.deepEqual(store.beginSweep(AT).stage([job]), { added: 1, rejected: 0 });
   // The description asset is still addressed with the source's own locale string.
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none', 'de_CH', 'en'] }), iso(AT), ...window).assetLocale, 'de_CH');
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none'] }), iso(AT), ...window).assetLocale, 'en');

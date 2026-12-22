@@ -18,7 +18,7 @@ Each run is one process:
    search host. The run refuses a key for any host, scheme or port other than `JUSTUP_INGEST_SEARCH_ORIGIN`
    (default `https://typesense.colophon-group.org`). The key is renewed after five minutes or on a 401/403 and
    never written anywhere.
-2. **Sweep.** It pages through collection `job_posting` with `POST /multi_search`, query `*`, 250 per page,
+2. **Sweep.** Each page is staged as it arrives ([staging](#staging-and-commit)). It pages through collection `job_posting` with `POST /multi_search`, query `*`, 250 per page,
    sorted `first_seen_at:desc`, filtered to `is_active:=true && has_content:=true && tdm_reserved:!=true` and
    `first_seen_at` from 14 days before the run start through the run start. The upper bound is fixed at the start,
    so postings that arrive during the run do not shift later pages. The run stops at the first page with fewer
@@ -44,11 +44,33 @@ Each run is one process:
    is retried by the next run, a missing one (404 or 410) after a day; an oversized, non-UTF-8 or malformed one is
    final. A posting without a description is still listed but cannot be used for model matching. A stored
    description is not fetched again: the search document carries no description version or update time.
-6. **Commit.** Everything is written in one SQLite transaction (`store.importSnapshot`). Either the whole run is
-   committed or nothing is.
+6. **Commit.** The staged sweep is compared with the store and the differences are written in one SQLite
+   transaction. Either the whole run is committed or nothing is.
 
 Every request has a 20-second timeout and no redirects. A JSON response is limited to 8 MiB and a description to
 512 KiB.
+
+## Staging and commit
+
+`store.beginSweep` stages a sweep in SQLite temporary tables: postings page by page, closures, and description text
+as it is fetched. Memory therefore holds one page of postings, the descriptions being read, the IDs still to describe
+and the swept company IDs, whatever the size of the window. The temporary tables live in a file outside the
+application database that SQLite deletes when the process ends (in `SQLITE_TMPDIR`, or `/var/tmp`). Staging takes no
+lock on the application database and writes nothing to it.
+
+`commit` finds the differences before it opens the write transaction, then writes only:
+
+- new postings, postings whose listing fields changed, and postings with a new description observation;
+- postings that became listed or stopped being listed;
+- closures and reservations;
+- companies that are new, renamed or have a newer posting;
+- the run record, and the deletions described under [Store](#store).
+
+A posting that did not change is not written, so observation times are not stored per posting: the run record holds
+when the sweep started and ended and the newest source time it saw. A run that started before another run committed is
+refused with `stale_import`.
+
+`store.importSnapshot` takes one complete sweep as a value through the same path; the local seed and tests use it.
 
 ## Request rate
 
@@ -95,7 +117,7 @@ The run prints one JSON line. On success:
 (Printed on one line.)
 
 `found` is the source's count for the window, `seen` the postings stored as listed, `new` those not stored before,
-`updated` those whose listing fields changed or that reopened, `closed` the closures and reservations recorded,
+`updated` those whose listing fields or description text changed or that reopened, `closed` the closures and reservations recorded,
 `failed` the descriptions that could not be read plus records withheld as invalid, and `deferred` the descriptions
 left for a later run. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).
@@ -149,18 +171,24 @@ Otherwise the feed and searches pause with coverage `stale:true` and state `impo
 `verifiedAt` is the end of the last successful run. Fresh coverage has state `limited_coverage` when the run
 stored fewer postings than the source found, or did not record the source count ([API](api.md)).
 
-A job is eligible while it is active, unreserved, first observed within 14 days, and returned by the last
-successful run. A job missing from that run loses visibility without a closure date; it returns when a later run
+A job is eligible while it is listed and was first observed within 14 days. It is listed when it is active,
+unreserved and returned by the last successful run. A job missing from that run loses visibility without a closure date; it returns when a later run
 sees it again. Visitors see jobs 48 hours to 14 days old; full-access accounts see all eligible jobs.
 
 ## Store
 
-`justup_jobs` holds each job's listing fields, evidence and description text. `job_source_identities` keeps each
-posting's source company, first observation and latest lifecycle (active, reserved) even after the job row is
-pruned, so a closure cannot be undone by an older observation. A record whose first observation differs from
-what was recorded earlier is withheld and counted as failed; a changed source company is applied. A
-`last_seen_at` later than the run's observation is recorded as the observation time. Job rows first observed more
-than 30 days ago and run records older than 30 days are deleted at the end of each successful run.
+`justup_jobs` holds one row per posting of the 14-day window: its lifecycle (`active`, `reserved`,
+`closed_observed_at`), whether it is `listed`, its listing fields, evidence and description text. A `CHECK` keeps a
+listed row active and unreserved, so readers filter on `listed=1` alone; two partial indexes cover the listed rows by
+first observation and by company. A record whose first observation differs from the stored one is withheld, loses
+visibility and is counted as failed; a changed source company is applied. A `last_seen_at` later than the run's
+observation counts as the observation time.
+
+`justup_companies` holds each source company's ID, name, slug and the first observation of its newest posting. The
+company catalogue and pages read it, so a company outlives its postings.
+
+Each successful run deletes postings first observed before its window, companies without a posting first observed in
+the last 30 days, and run records older than 30 days.
 
 Each successful run gets a new generation ID. Feed cursors (`GET /jobs`, company positions) are keyset cursors on
 `(first observed, id)`, so a run does not invalidate them; they still expire after 10 minutes and are bound to the

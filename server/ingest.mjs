@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { openStore, admissibleJob, SOURCE_WINDOW_MS, MAX_BODY_BYTES, MAX_SWEEP_JOBS } from './store.mjs';
+import { openStore, SOURCE_WINDOW_MS, MAX_BODY_BYTES, MAX_SWEEP_JOBS } from './store.mjs';
 import { validateCompanyIdentities } from './company-identities.mjs';
 import { MAX_POSTING_TAGS } from './language-tags.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
@@ -192,6 +192,9 @@ function safeUrl(value) {
   } catch { return null; }
 }
 
+const NO_DESCRIPTION = Object.freeze({ source: 'jobseek_public', normalizationVersion: 1, bodyFetchedAt: null, bodyUrl: null,
+  bodySha256: null, textSha256: null, bodyBytes: 0, truncated: false, bodyError: null });
+
 // One search document as a store record without a description, or null when
 // it is not an active, unreserved posting with content inside the window.
 export function normalizeDocument(input, fetchedAt, windowStart, windowEnd) {
@@ -234,8 +237,7 @@ export function normalizeDocument(input, fetchedAt, windowStart, windowEnd) {
     experience: { min: experienceMin != null && experienceMin <= 99 ? experienceMin : null,
       max: openEnded || experienceMax == null || experienceMax > 99 ? null : experienceMax, openEnded },
     bodyText: null,
-    evidence: { source: 'jobseek_public', metadataFetchedAt: fetchedAt, bodyFetchedAt: null, bodyUrl: null, bodySha256: null,
-      textSha256: null, normalizationVersion: 1, bodyBytes: 0, truncated: false, aiEligible: false, bodyError: null },
+    evidence: { ...NO_DESCRIPTION, metadataFetchedAt: fetchedAt },
   };
 }
 
@@ -355,50 +357,50 @@ async function eachLimited(items, limit, work) {
   }));
 }
 
-// Fetch and reduce one description into the job's evidence. Returns the text
-// bytes stored, whether the read failed, or that the cutoff deferred it.
+// Fetch and reduce one description. Returns the record to stage and whether
+// the read failed, or that the cutoff deferred it.
 async function describe(client, job, now, until) {
   const read = await client.body(job.id, job.assetLocale, { until });
   if (read.deferred) return { deferred: true };
-  const evidence = job.evidence;
+  const evidence = { ...NO_DESCRIPTION, bodyUrl: read.url };
   if (read.error) {
     // An oversized description is final and a missing one is retried after a
     // day (both are observations); an unavailable one is retried next run.
     const observed = read.error === 'body_too_large' || read.error === 'body_missing';
-    Object.assign(evidence, { bodyError: read.error, truncated: read.error === 'body_too_large',
-      bodyFetchedAt: observed ? iso(now()) : null, bodyUrl: read.url });
-    return { bytes: 0, failed: read.error !== 'body_too_large' };
+    return { record: { evidence: { ...evidence, bodyError: read.error, truncated: read.error === 'body_too_large',
+      bodyFetchedAt: observed ? iso(now()) : null } }, failed: read.error !== 'body_too_large' };
   }
-  Object.assign(evidence, { bodyFetchedAt: iso(now()), bodyUrl: read.url, bodyBytes: read.bytes.length,
+  Object.assign(evidence, { bodyFetchedAt: iso(now()), bodyBytes: read.bytes.length,
     bodySha256: createHash('sha256').update(read.bytes).digest('hex') });
   let html;
   try { html = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes); }
-  catch { evidence.bodyError = 'body_invalid_utf8'; return { bytes: 0 }; }
+  catch { return { record: { evidence: { ...evidence, bodyError: 'body_invalid_utf8' } } }; }
   let bodyText;
-  try { bodyText = htmlText(html) || null; } catch { evidence.bodyError = 'body_invalid_html'; return { bytes: 0 }; }
-  if (!bodyText) return { bytes: 0 };
-  job.bodyText = bodyText;
-  Object.assign(evidence, { textSha256: createHash('sha256').update(bodyText).digest('hex'), aiEligible: [...bodyText].length >= 200 });
-  return { bytes: Buffer.byteLength(bodyText) };
+  try { bodyText = htmlText(html) || null; } catch { return { record: { evidence: { ...evidence, bodyError: 'body_invalid_html' } } }; }
+  return { record: { bodyText, evidence: { ...evidence, textSha256: bodyText && createHash('sha256').update(bodyText).digest('hex') } } };
 }
 
-// One run: sweep the window, look up open jobs the sweep missed, describe new
-// jobs within the body budget, then commit everything in one transaction.
+// One run: stage the window page by page, look up open jobs the sweep missed,
+// describe new jobs within the body budget, then commit the difference in one
+// transaction. Postings and descriptions stay on disk: memory holds a page of
+// them, the IDs still to describe and the swept company IDs.
 export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes = DEFAULT_BODY_BUDGET_BYTES,
   maxBodyRequests = DEFAULT_MAX_BODY_REQUESTS, deadlineMs = DEFAULT_RUN_DEADLINE_MS, bodyConcurrency = 4, log = () => {} }) {
   const startedAt = now();
   // Requests stop at the cutoff, which leaves COMMIT_MARGIN_MS of the deadline for the commit.
   const until = startedAt + deadlineMs - COMMIT_MARGIN_MS;
-  let deferred = 0, rejected = 0, found = null;
+  let deferred = 0, rejected = 0, found = null, sweep = null;
   try {
     const windowStart = startedAt - SOURCE_WINDOW_MS;
-    const state = store.ingestState({ windowStart, missingBefore: startedAt - MISSING_BODY_RETRY_MS });
+    sweep = store.beginSweep(startedAt);
+    const stage = (docs, fetchedAt) => {
+      rejected += sweep.stage(docs.map((raw) => normalizeDocument(raw, fetchedAt, windowStart, startedAt)).filter(Boolean)).rejected;
+    };
     const base = { collection: 'job_posting', q: '*', query_by: 'title', include_fields: SOURCE_FIELDS.join(',') };
     // The upper bound is pinned to the start, so arrivals during the sweep do
     // not shift later pages. Jobs that close mid-sweep can shift a page; the
     // lookup of open jobs below finds any known job a page skipped.
     const filter = `is_active:=true && has_content:=true && tdm_reserved:!=true && first_seen_at:>=${Math.ceil(windowStart / 1000)} && first_seen_at:<=${Math.floor(startedAt / 1000)}`;
-    const jobs = new Map();
     let received = 0;
     for (let page = 1; ; page++) {
       const result = await client.query({ ...base, filter_by: filter, sort_by: 'first_seen_at:desc', per_page: PAGE_SIZE, page }, { until });
@@ -409,10 +411,7 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
         if (found > MAX_SWEEP_JOBS) throw new IngestFailure('sweep_too_large');
       }
       const fetchedAt = iso(now()), docs = documents(result, PAGE_SIZE);
-      for (const raw of docs) {
-        const job = normalizeDocument(raw, fetchedAt, windowStart, startedAt);
-        if (job && !jobs.has(job.id)) jobs.set(job.id, job);
-      }
+      stage(docs, fetchedAt);
       received += docs.received;
       if (docs.received < PAGE_SIZE) break;
       if (page * PAGE_SIZE >= MAX_SWEEP_JOBS) throw new IngestFailure('sweep_too_large');
@@ -420,59 +419,52 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
     // Postings closing mid-sweep shift pages a little; far fewer hits than
     // `found` means pages were lost, and an incomplete sweep would hide jobs.
     if (found - received > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL)) throw new IngestFailure('sweep_incomplete');
-    const absent = [...state.openIds].filter((id) => !jobs.has(id) && IDENTIFIER.test(id));
-    const observations = [];
-    for (let start = 0; start < absent.length; start += LOOKUP_BATCH) {
-      const batch = absent.slice(start, start + LOOKUP_BATCH), wanted = new Set(batch);
+    for (let after = ''; ;) {
+      const absent = sweep.absentOpen(after, LOOKUP_BATCH);
+      if (!absent.length) break;
+      after = absent.at(-1);
+      const batch = absent.filter((id) => IDENTIFIER.test(id)), wanted = new Set(batch), closures = [], open = [];
+      if (!batch.length) continue;
       const result = await client.query({ ...base, filter_by: idFilter(batch), per_page: PAGE_SIZE }, { until });
       const observedAt = iso(now());
       for (const raw of documents(result, PAGE_SIZE)) {
         if (!wanted.delete(raw.id)) continue;
         if (raw.tdm_reserved === true || raw.is_active === false) {
-          observations.push({ id: raw.id, active: raw.is_active !== false, reserved: raw.tdm_reserved === true, observedAt });
-        } else {
-          const job = normalizeDocument(raw, observedAt, windowStart, startedAt);
-          if (job) jobs.set(job.id, job);
-        }
+          closures.push({ id: raw.id, active: raw.is_active !== false, reserved: raw.tdm_reserved === true, observedAt });
+        } else open.push(raw);
       }
+      stage(open, observedAt);
+      sweep.close(closures);
     }
     // Every swept company is read from the source's company index: its website
     // gives the official host. A failed lookup fails the run.
-    const companies = new Map(), ambiguous = new Set();
-    const companyIds = [...new Set([...jobs.values()].map((job) => job.companyId))];
-    for (let start = 0; start < companyIds.length; start += COMPANY_BATCH) {
-      const batch = companyIds.slice(start, start + COMPANY_BATCH), wanted = new Set(batch);
-      const rows = documents(await client.query({ collection: 'company', q: '*', query_by: 'name', filter_by: idFilter(batch),
+    const swept = sweep.companies(), companyIdentities = [];
+    for (let start = 0; start < swept.length; start += COMPANY_BATCH) {
+      const batch = swept.slice(start, start + COMPANY_BATCH), websites = new Map();
+      const rows = documents(await client.query({ collection: 'company', q: '*', query_by: 'name', filter_by: idFilter(batch.map((company) => company.companyId)),
         include_fields: 'id,website', per_page: batch.length }, { until }), batch.length);
-      for (const row of rows) {
-        if (!wanted.has(row.id)) continue;
-        if (companies.has(row.id)) ambiguous.add(row.id);
-        companies.set(row.id, row);
+      // A company the index returns twice has no known website.
+      for (const row of rows) websites.set(row.id, websites.has(row.id) ? null : row.website);
+      for (const { companyId, identified } of batch) {
+        const domain = identified ? null : officialDomain(websites.get(companyId));
+        if (!domain) continue;
+        try { companyIdentities.push(...validateCompanyIdentities([{ companyId, officialDomain: domain }])); } catch { /* Not an official host. */ }
       }
     }
-    for (const id of ambiguous) companies.delete(id);
-    const companyIdentities = [];
-    for (const companyId of new Set([...jobs.values()].map((job) => job.companyId))) {
-      const domain = state.identifiedCompanies.has(companyId) ? null : officialDomain(companies.get(companyId)?.website);
-      if (!domain) continue;
-      try { companyIdentities.push(...validateCompanyIdentities([{ companyId, officialDomain: domain }])); } catch { /* Not an official host. */ }
-    }
-    const undescribed = [...jobs.values()].filter((job) => !state.describedIds.has(job.id));
     // Descriptions are optional: the rest are deferred at the budget, the
     // cutoff, or after a run of consecutive failures (the host is struggling).
-    let budget = bodyBudgetBytes, requests = maxBodyRequests, failures = 0;
-    await eachLimited(undescribed, bodyConcurrency, async (job) => {
-      if (budget <= 0 || requests <= 0 || failures >= MAX_CONSECUTIVE_BODY_FAILURES || now() >= until) { deferred++; return; }
-      requests--;
+    const undescribed = sweep.undescribed({ missingBefore: startedAt - MISSING_BODY_RETRY_MS, limit: maxBodyRequests });
+    deferred = undescribed.total - undescribed.jobs.length;
+    let budget = bodyBudgetBytes, failures = 0;
+    await eachLimited(undescribed.jobs, bodyConcurrency, async (job) => {
+      if (budget <= 0 || failures >= MAX_CONSECUTIVE_BODY_FAILURES || now() >= until) { deferred++; return; }
       const outcome = await describe(client, job, now, until);
       if (outcome.deferred) { deferred++; return; }
       failures = outcome.failed ? failures + 1 : 0;
-      budget -= outcome.bytes;
+      budget -= Buffer.byteLength(outcome.record.bodyText ?? '');
+      sweep.describe(job.id, outcome.record);
     });
-    const verifiedAt = now();
-    const admitted = [...jobs.values()].filter((job) => admissibleJob(job, startedAt, verifiedAt) || (rejected++, false));
-    const result = store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(startedAt), verifiedAt: iso(verifiedAt), found,
-      jobs: admitted, observations, companyIdentities });
+    const result = sweep.commit({ verifiedAt: now(), found, companyIdentities });
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
       closed: result.closed, failed: result.failed + rejected, deferred, durationMs: now() - startedAt,
       hosts: client.stats() };
@@ -484,7 +476,7 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
     try { store.recordFailedRun({ startedAt, finishedAt, error: code, found }); } catch { /* The log line still reports the failure. */ }
     log({ event: 'ingest', status: 'failed', error: code, found, durationMs: finishedAt - startedAt, hosts: client.stats() });
     throw error instanceof IngestFailure ? error : Object.assign(new IngestFailure(code), { cause: error });
-  }
+  } finally { sweep?.discard(); }
 }
 
 function httpsOrigin(env, suffix, fallback, { path = false } = {}) {

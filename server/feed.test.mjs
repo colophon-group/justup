@@ -80,15 +80,12 @@ test('thresholds are configuration and stay bounded', (t) => {
 });
 test('a listing missing from the latest sweep loses visibility without a closure and returns when seen again', (t) => {
   const { s, feed, add, advance } = setup(t);
-  const source = () => s.db.prepare("SELECT first_seen_at,active,reserved FROM job_source_identities WHERE id='omitted'").get();
   add([['omitted', 3], ['kept', 4]]);
-  const original = source();
   assert.deepEqual(feed.list().items.map(row => row.id), ['omitted', 'kept']);
   advance(60_000); add([['kept', 4]], AT + 60_000);
   assert.deepEqual(feed.list({ viewer }).items.map(row => row.id), ['kept']);
-  assert.deepEqual(source(), original);
-  const listing = s.db.prepare("SELECT active,closed_observed_at FROM justup_jobs WHERE id='omitted'").get();
-  assert.deepEqual({ ...listing }, { active: 1, closed_observed_at: null });
+  const listing = s.db.prepare("SELECT first_seen_at,active,listed,closed_observed_at FROM justup_jobs WHERE id='omitted'").get();
+  assert.deepEqual({ ...listing }, { first_seen_at: AT - 3 * DAY_MS, active: 1, listed: 0, closed_observed_at: null });
   advance(60_000); add([['omitted', 3], ['kept', 4]], AT + 120_000);
   assert.deepEqual(feed.list().items.map(row => row.id), ['omitted', 'kept']);
 });
@@ -192,8 +189,8 @@ test('signed-in accounts without full access receive only the guest slice', (t) 
 test('private latest cohort shares source gates and excludes the exact visible cutoff',t=>{
   const {s,feed,add,advance}=setup(t);add([['new',1],['boundary',2],['older',3]]);
   assert.deepEqual(feed.restrictedLatestJobs().map(j=>j.id),['new']);
-  s.db.prepare("UPDATE justup_jobs SET reserved=1 WHERE id='new'").run();assert.deepEqual(feed.restrictedLatestJobs(),[]);
-  s.db.prepare("UPDATE justup_jobs SET reserved=0 WHERE id='new'").run();advance(DAY_MS);assert.deepEqual(feed.restrictedLatestJobs(),[]);assert.equal(feed.coverage().stale,true);
+  s.db.prepare("UPDATE justup_jobs SET reserved=1,listed=0 WHERE id='new'").run();assert.deepEqual(feed.restrictedLatestJobs(),[]);
+  s.db.prepare("UPDATE justup_jobs SET reserved=0,listed=1 WHERE id='new'").run();advance(DAY_MS);assert.deepEqual(feed.restrictedLatestJobs(),[]);assert.equal(feed.coverage().stale,true);
 });
 
 test('company positions preserve access, continuation scope and stale feed behavior', t => {
