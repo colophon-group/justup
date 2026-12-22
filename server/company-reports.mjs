@@ -141,7 +141,7 @@ function point(snapshot, scopes, start, end) {
 }
 
 export function createCompanyReports({ db, feed, now = Date.now } = {}) {
-  if (!db || !feed?.eligibleJobs || !feed?.company || typeof now !== 'function') throw new TypeError('Invalid company report configuration.');
+  if (!db || !feed?.companyJobs || !feed?.company || typeof now !== 'function') throw new TypeError('Invalid company report configuration.');
   function history(companyId, at) {
     const unavailable = { monitoringSince: null, provenance: null, freshness: 'unavailable',
       sourceChecks: { state: 'unavailable', items: [] },
@@ -177,7 +177,7 @@ export function createCompanyReports({ db, feed, now = Date.now } = {}) {
   }
   function report(id) {
     const company = feed.company(id), at = now();
-    const coverage = feed.coverage(), jobs = feed.eligibleJobs().filter(job => job.companyId === company.id), recorded = history(company.id, at);
+    const coverage = feed.coverage(), jobs = feed.companyJobs(company.id), recorded = history(company.id, at);
     // Every eligible job was returned by the last successful sweep.
     const sweep = jobs.length ? feed.ingestStatus().lastSuccess : null;
     return { companyId: company.id, asOf: iso(at),
