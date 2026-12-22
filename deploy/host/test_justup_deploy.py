@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -55,7 +56,7 @@ class DeployTest(unittest.TestCase):
         self.commands, self.broken, self.free, self.ticks = [], set(), 20 * 1000**3, 0
         self.old_logs, self.dead_units, self.version_error, self.mounted, self.accepted = "", set(), None, False, None
         self.ingest_log, self.answer, self.billing, self.ready = "", {"event": "restore", "status": "succeeded"}, {"restoredBilling": "checked"}, ("preview.sqlite",)
-        self.compared, self.stripe, self.violations = True, "none", []
+        self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
         self.addCleanup(lambda violations: self.assertEqual(violations, []), self.violations)
         (self.root / "etc/systemd/system").mkdir(parents=True)
@@ -81,6 +82,8 @@ class DeployTest(unittest.TestCase):
                 raise answer
             if "server/restored-billing.mjs" in command:
                 self.compared = True
+            if "stripe-customers" in command:
+                return json.dumps({"stripe": self.customers})
             if "find-stripe" in command:
                 return json.dumps({"stripe": self.stripe})
             if "restore" in command:
@@ -720,6 +723,83 @@ class DeployTest(unittest.TestCase):
                     self.assertEqual([path.name for path in (self.volume / "backups").iterdir() if path.name.startswith("replaced-")], [])
         self.assertGreater(step, 5)
 
+    def test_a_signal_during_the_swap_leaves_the_restored_database_closed(self):
+        def stop(number, frame):
+            raise tool.Interrupted(number)
+
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, stop))
+        for pending in (False, True):
+            with self.subTest(pending=pending):
+                self.setUp()
+                self.failed_comparison() if pending else self.with_backup()
+                synced = self.host.sync
+
+                def signalled(path):
+                    if path.name == "state":
+                        os.kill(os.getpid(), signal.SIGTERM)
+                    synced(path)
+
+                self.host.sync = signalled
+                with self.assertRaises(tool.Interrupted):
+                    self.ask(f"restore {SET} {SET}")
+                self.host.sync = synced
+                self.assertEqual((self.state()["preview.sqlite"], self.started(), self.ask("status")["restoreUnfinished"]), ("prepared", [], True))
+                self.assertFalse([command for command in self.commands if command[1] == "enable"])
+                self.assertTrue(self.outcomes()[-2][1].startswith("database replaced: "))
+                self.assertEqual(self.ask("check-billing"), self.billing)
+                self.assertEqual((self.started()[-1], self.ask("status")["restoreUnfinished"]), (tool.SERVICES, False))
+
+    def test_a_restore_is_the_way_out_of_a_database_that_no_release_runs_on(self):
+        for index, unfinished in ((0, False), (1, False), (1, True)):
+            with self.subTest(index=index, unfinished=unfinished):
+                self.setUp()
+                self.with_backup()
+                proven = self.host.link("current")
+                broken = lambda: self.state()["preview.sqlite"] == "broken"
+                works = self.host.version
+                self.host.version = lambda slot: self.fail() if broken() else works(slot)
+                (self.volume / "state/preview.sqlite").write_text("broken")
+                if unfinished:
+                    self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
+                    with self.assertRaisesRegex(tool.Refused, "set_damaged. The old database is in place, but Justup did not become healthy.*Restore a backup"):
+                        self.ask(f"restore {SET} {SET}")
+                    self.answer = {"event": "restore", "status": "succeeded"}
+                    self.deploy(index, config=SELLING)
+                    with self.assertRaisesRegex(tool.Refused, "Neither the release"):
+                        self.ask("check-billing")
+                else:
+                    with self.assertRaisesRegex(tool.Refused, "Neither the release"):
+                        self.deploy(index, config=SELLING)
+                self.assertTrue(self.host.activating())
+                self.ask(f"restore {SET} {SET}")
+                status = self.ask("status")
+                self.assertEqual((self.state()["preview.sqlite"], status["current"]["slot"], status["activating"], status["restoreUnfinished"], self.started()[-1]),
+                                 ("prepared", proven.name, False, False, tool.SERVICES))
+
+    def test_a_restore_after_an_activation_that_was_cut_off_proves_its_release(self):
+        self.with_backup()
+        proven = self.host.link("current")
+        self.deploy(1, config=SELLING)
+        deployed = self.host.link("current")
+        # The host lost its power while the second release was starting.
+        self.host.set_activating(True)
+        self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.host.link("current"), self.host.link("previous"), self.host.activating()), (deployed, proven, False))
+        self.host.set_activating(True)
+        self.broken = {RELEASES[1][1]}
+        with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.host.link("current"), self.ask("status")["restoreUnfinished"]), (proven, False))
+
+    def test_no_release_that_a_restore_needs_makes_room_for_another(self):
+        self.failed_comparison()
+        proven = self.host.link("current")
+        self.deploy(1)
+        self.host.free = lambda path: 20 * 1000**3 if path == self.root else 0
+        with self.assertRaisesRegex(tool.Refused, "too little free space"):
+            self.deploy(1)
+        self.assertEqual(self.host.link("previous"), proven)
+
     def test_nothing_starts_without_a_database(self):
         self.with_backup()
         self.host.application = lambda *words, **options: (self.volume / "state/preview.sqlite").unlink()
@@ -809,15 +889,69 @@ class DeployTest(unittest.TestCase):
     def test_an_operator_says_that_nobody_paid_when_nothing_shows_it(self):
         self.with_backup(sells=False)
         self.stripe = "unknown"
+        restore = lambda: self.ask(f"restore {SET} {SET}")
         with self.assertRaisesRegex(tool.Refused, "If nobody ever paid, send skip-billing"):
-            self.ask(f"restore {SET} {SET}")
+            restore()
+        # Now the present database is the restored one, and shows nothing about who paid since.
+        self.stripe = "none"
+        with self.assertRaisesRegex(tool.Refused, "If nobody ever paid, send skip-billing"):
+            restore()
+        self.billing = self.failure("stripe_key_missing")
+        with self.assertRaisesRegex(tool.Refused, "If nobody ever paid, send skip-billing"):
+            self.ask("check-billing")
+        self.billing = {"restoredBilling": "skipped"}
+        self.customers = "found"
+        with self.assertRaisesRegex(tool.Refused, "has customers of Stripe"):
+            self.ask("skip-billing")
         self.assertEqual(self.started(), [])
+        self.customers = "none"
         self.ask("skip-billing")
         self.assertIn(tool.SERVICES, self.started())
-        self.setUp()
+
+    def test_a_site_that_sold_is_never_opened_without_the_comparison(self):
         self.failed_comparison()
-        with self.assertRaisesRegex(tool.Refused, "has a Stripe key, so send check-billing"):
+        with self.assertRaisesRegex(tool.Refused, "send check-billing"):
             self.ask("skip-billing")
+        # Neither a configuration without the key nor another restore changes that.
+        self.deploy(1)
+        with self.assertRaisesRegex(tool.Refused, "had a Stripe key when it was restored"):
+            self.ask("skip-billing")
+        with self.assertRaisesRegex(tool.Refused, "people may have paid.*Deploy a configuration with the key"):
+            self.ask(f"restore {SET} {SET}")
+        with self.assertRaisesRegex(tool.Refused, "had a Stripe key when it was restored"):
+            self.ask("skip-billing")
+        self.billing = self.failure("stripe_key_missing")
+        with self.assertRaises(tool.Refused) as refused:
+            self.ask("check-billing")
+        self.assertNotIn("skip-billing", str(refused.exception))
+        self.assertEqual(self.started(), [])
+        self.billing = {"restoredBilling": "checked"}
+        self.deploy(1, config=SELLING)
+        self.ask("check-billing")
+        self.assertIn(tool.SERVICES, self.started())
+
+    def test_a_restore_without_customers_that_was_cut_off_ends_by_the_same_request(self):
+        self.with_backup(sells=False)
+        self.billing = subprocess.CalledProcessError(1, ("systemd-run",), output="")
+        with self.assertRaisesRegex(tool.Refused, "could not be recorded"):
+            self.ask(f"restore {SET} {SET}")
+        self.billing = {"restoredBilling": "skipped"}
+        self.assertEqual(self.ask("check-billing"), self.billing)
+        self.assertEqual(self.commands[[command[0] for command in self.commands].index("systemd-run")][-3], "find-stripe")
+        self.assertFalse(self.ask("status")["restoreUnfinished"])
+
+    def test_a_comparison_without_an_open_restore_says_so(self):
+        self.with_backup()
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as note:
+            self.assertEqual(self.ask("check-billing"), self.billing)
+        self.assertIn("no restore is open", note.getvalue())
+        self.billing = self.failure("not_restored")
+        with self.assertRaisesRegex(tool.Refused, "never restored; nothing was done"):
+            self.ask("check-billing")
+        self.billing = self.failure("stripe_unavailable")
+        with self.assertRaisesRegex(tool.Refused, "nothing was stopped"):
+            self.ask("check-billing")
+        self.assertEqual(self.started(), [])
 
     def test_a_service_that_does_not_stop_ends_the_restore_and_everything_runs_again(self):
         self.with_backup()
@@ -915,10 +1049,20 @@ class DeployTest(unittest.TestCase):
         self.ingest_log = 'plain\n{"event":"ingest","status":"failed","error":"timeout"}\n'
         with self.assertRaisesRegex(tool.Refused, "was not refused"):
             self.ask("accept-drop 1000 700")
-        self.ingest_log = '{"event":"ingest","status":"failed","error":"sweep_incomplete","found":700,"refused":{"stored":1000,"received":700}}\n'
+        malformed = {"stored": 1000, "received": 700, "malformed": 700, "missing": 0, "redated": 0}
+        line = lambda refused: json.dumps({"event": "ingest", "status": "failed", "error": "sweep_incomplete", "found": 700, "refused": refused}) + "\n"
+        for refused in (malformed, {**malformed, "missing": "700"}, {**malformed, "missing": True}, {"stored": 1000, "received": 700}):
+            self.ingest_log = line(refused)
+            with self.assertRaisesRegex(tool.Refused, "no drop to accept"):
+                self.ask("accept-drop 1000 700")
+        refused = {"stored": 1000, "received": 700, "malformed": 0, "missing": 300, "redated": 5}
+        self.ingest_log = line(refused)
         with self.assertRaisesRegex(tool.Refused, "1000 stored and 700 received"):
             self.ask("accept-drop 1000 650")
-        self.assertEqual(self.ask("accept-drop 1000 700")["refused"], {"stored": 1000, "received": 700})
+        result = self.ask("accept-drop 1000 700")
+        self.assertEqual((result["accepted"], result["refused"]), (305, refused))
+        number = self.volume / "accepted-drop.env"
+        self.assertEqual((number.read_text(), number.stat().st_mode & 0o777), ("JUSTUP_ACCEPTED_DROP=305\n", 0o600))
         self.assertEqual(self.commands[-1], ("systemctl", "start", "--no-block", tool.ACCEPT_DROP))
         self.assertTrue({f"--unit={tool.INGEST[1]}", f"--unit={tool.ACCEPT_DROP}"} <= set(self.commands[-2]))
         self.ingest_log += '{"event":"ingest","status":"succeeded","found":990}\n'
@@ -955,6 +1099,12 @@ class DeployTest(unittest.TestCase):
             tool.handle(self.host, ["purge"], "", None)
         added = [(entry["request"], entry["outcome"].split(":")[0]) for entry in lines()[before:]]
         self.assertEqual(added, [("logs api", "done"), ("status", "done"), (unknown[:200], "refused"), (f"restore {SET} 20260102T002000Z", "refused"), ("purge", "refused")])
+        # Only the end of a long log is read.
+        with open(self.volume / "audit.log", "a", encoding="ascii") as file:
+            file.write((json.dumps({"at": "", "request": "x" * 200, "outcome": "done"}) + "\n") * 6000)
+        with mock.patch.object(tool, "AUDIT_READ", 10_000):
+            self.assertLess(len(self.outcomes()), 50)
+        self.assertEqual(len(self.ask("logs audit 999")["lines"]), 999)
         # A status is also there when the volume is not.
         (self.root / "var/lib/justup-preview.disk").unlink()
         self.assertFalse(self.ask("status")["restoreUnfinished"])

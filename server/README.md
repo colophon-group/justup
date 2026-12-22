@@ -101,7 +101,7 @@ Restore in this order:
 2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`, or `0640` in shared storage. On the same host, keep the journal that is there. Without a journal that covers it, a backup cannot be restored.
 3. Copy the backup to a separate file and prepare it as the API user with the command below. Read `journalLastEntryAt` in its output: deletions after that time are not in the journal copy. The command cannot see how many there were; after losing the host they come back.
 4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
-5. Compare the database with Stripe: `node server/restored-billing.mjs --check`, with the environment and configuration of the queue runner, which holds the Stripe key. The API does not start before this has completed. Keep the output, and handle what it lists as described below.
+5. Compare the database with Stripe: `node server/restored-billing.mjs --check`, with the environment and configuration of the queue runner, which holds the Stripe key. Neither the API nor the queue runner starts before this has completed. Keep the output, and handle what it lists as described below.
 6. Start the API, the queue runner and the timers of the ingest and the backup.
 7. Look up each account named in a `restored_subscription_unresolved` line in Stripe. `justup_billing_restored` lists every account whose check has not succeeded, with the last failure. Its paid access stays paused until a check succeeds.
 

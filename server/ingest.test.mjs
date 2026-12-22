@@ -320,11 +320,17 @@ test('a sweep that loses a large share of the listed postings fails before any l
   answer(all.slice(0, 239)); await refused({ received: 239, missing: 61 });
   answer(all.slice(0, 240)); f.advance(60_000);
   assert.equal((await f.run({ maxBodyRequests: 1 })).withdrawn, 60); assert.equal(listed(), 240);
-  // An operator accepts a genuine drop for one run; the next run is guarded again.
-  answer(all.slice(0, 50)); f.advance(60_000);
-  assert.equal((await f.run({ maxBodyRequests: 1, acceptDrop: true })).seen, 50); assert.equal(listed(), 50);
+  // An operator accepts a genuine drop of a number of postings for one run. When the source then answers with far fewer,
+  // the run is refused as before.
+  for (const [count, acceptedDrop] of [[0, 190], [20, 190], [50, 100]]) {
+    answer(all.slice(0, count)); f.advance(60_000);
+    await assert.rejects(f.run({ acceptedDrop }), { code: 'sweep_incomplete' }); assert.equal(listed(), 240);
+  }
+  // A few more may close meanwhile. The next run is guarded again.
+  answer(all.slice(0, 48)); f.advance(60_000);
+  assert.equal((await f.run({ maxBodyRequests: 1, acceptedDrop: 190 })).seen, 48); assert.equal(listed(), 48);
   answer(all.slice(0, 10)); f.advance(60_000);
-  await assert.rejects(f.run(), { code: 'sweep_incomplete' }); assert.equal(listed(), 50);
+  await assert.rejects(f.run(), { code: 'sweep_incomplete' }); assert.equal(listed(), 48);
 });
 
 test('malformed postings are counted as failed, and a large share of them fails even an empty store', async (t) => {
@@ -334,7 +340,7 @@ test('malformed postings are counted as failed, and a large share of them fails 
   assert.deepEqual([summary.found, summary.seen, summary.failed], [100, 80, 20]);
   const g = setup(t, { count: 100 });
   for (const job of g.source.jobs.slice(0, 25)) delete job.company_name;
-  await assert.rejects(g.run({ acceptDrop: true }), { code: 'sweep_incomplete' });
+  await assert.rejects(g.run({ acceptedDrop: 100 }), { code: 'sweep_incomplete' });
   assert.equal(g.store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 0);
 });
 
@@ -497,8 +503,10 @@ test('the command exits non-zero and records the failure when the source cannot 
   const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: dbPath, JUSTUP_INGEST_KEY_URL: 'https://127.0.0.1:9/key',
     JUSTUP_INGEST_SEARCH_ORIGIN: 'https://127.0.0.1:9', JUSTUP_INGEST_ASSET_ORIGIN: 'https://127.0.0.1:9' };
   const command = fileURLToPath(new URL('./ingest.mjs', import.meta.url));
-  assert.match(spawnSync(process.execPath, [command, '--accept'], { env, encoding: 'utf8' }).stderr, /Usage: node server\/ingest\.mjs \[--accept-drop\]/);
-  const result = spawnSync(process.execPath, [command, '--accept-drop'], { env, encoding: 'utf8', timeout: 30_000 });
+  for (const args of [['--accept'], ['--accept-drop'], ['--accept-drop', ''], ['--accept-drop', '-1'], ['--accept-drop', '5', '6']]) {
+    assert.match(spawnSync(process.execPath, [command, ...args], { env, encoding: 'utf8' }).stderr, /Usage: node server\/ingest\.mjs \[--accept-drop <postings>\]/);
+  }
+  const result = spawnSync(process.execPath, [command, '--accept-drop', '100'], { env, encoding: 'utf8', timeout: 30_000 });
   assert.equal(result.status, 1);
   const line = JSON.parse(result.stdout.trim().split('\n').at(-1));
   assert.equal(line.status, 'failed'); assert.equal(line.error, 'source_unreachable');

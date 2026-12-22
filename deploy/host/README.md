@@ -260,7 +260,11 @@ database, also when there is one of that day.
 Before the services start, the database is compared with Stripe. Handle everything that `billing` lists in the answer as
 [Operate backups](../../server/README.md#operate-backups) says. Without sales the runner has no Stripe key. The restore then
 looks for customers of Stripe in the set and in the present database before it stops anything. With none, it opens the site
-without a comparison. When it finds one, it is refused: deploy a configuration with the key first.
+without a comparison. When it finds one, it is refused: deploy a configuration with the key first. Neither the API nor the
+runner starts on a restored database before the comparison is recorded in it.
+
+When the present database is broken, no release becomes healthy on it, and a deployment or a rollback ends with `activating`
+true. A restore works then too, and starts the release that proved healthy last or proves the one that is active.
 
 A restore that cannot end leaves Justup stopped, also after a restart of the host, and `restoreUnfinished` in `status` is
 true. The answer names the reason, and `logs audit` shows which set and journal are in place and the last deletion the
@@ -270,7 +274,9 @@ journal knows. Until the restore has ended, a deployment and a rollback only swi
   Stripe refused the key, deploy a configuration with a working one first.
 - When the present database was another one, lost or damaged, nothing shows whether somebody paid after the backup, and a
   host without a key asks: if nobody ever paid, send `skip-billing`. Otherwise deploy a configuration with the key and send
-  `check-billing`; people who paid would stay charged without access.
+  `check-billing`; people who paid would stay charged without access. `skip-billing` is refused in every other case, also
+  after the key was taken out of the configuration, and when the restored database has customers of Stripe. While a restore is
+  open, a second one on a host without a key never opens the site by itself.
 
 Compare the console of each model provider with the totals that `clear-halt` prints for its halt `restored_database`, and
 clear it by that reason. It replaces an earlier halt of the same provider that was in the backup.
@@ -368,8 +374,8 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 | `rollback <release>` | Activates the previous release with the configuration it was deployed with. The name is the `slot` that `status` prints for `previous`, because two releases can have one build ID and different configurations. Sent again, it changes nothing. |
 | `logs <service> [<lines>]` | Prints the last 200, or up to 999, log lines of `api`, `runner`, `tunnel`, `ingest`, `alert` or `backup`, or of `audit`. |
 | `restore <set> <set>` | [Restores](#restore) a backup of this host. |
-| `check-billing` | Finishes a restore that has left Justup stopped: compares the database with Stripe and starts the services. |
-| `skip-billing` | The same without a comparison. Refused when the runner has a Stripe key. |
+| `check-billing` | Finishes a restore that has left Justup stopped: compares the database with Stripe and starts the services. With no restore open it only compares again, and says so. |
+| `skip-billing` | The same without a comparison, when the restore could not find out whether anybody paid. Refused otherwise. |
 | `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers. |
 | `clear-halt <provider> <reason>` | Lets `anthropic` or `typesafe` work again after a [halt](../../docs/models.md#spend-limits). With another reason than the recorded one it clears nothing and prints the reason and the ledger's totals. |
 | `status` | Prints the releases, unit states, backups and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `restoreUnfinished` is true from the start of a restore until everything runs again. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |

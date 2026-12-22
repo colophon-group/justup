@@ -52,8 +52,10 @@ ssh justup-deploy@<host> logs ingest 20
 ssh justup-deploy@<host> accept-drop <stored> <received>
 ```
 
-It starts `justup-ingest-accept-drop.service`, which equals the ingest unit except for the flag `--accept-drop`, waits for
-a run in progress, and has no timer. `logs ingest` shows how the run ended.
+It starts `justup-ingest-accept-drop.service`, which equals the ingest unit except for `--accept-drop`, waits for
+a run in progress, and has no timer. The run may withdraw as many postings as the refused one would have, which
+`justup-deploy` writes to `/srv/justup_preview/accepted-drop.env` from its log line; the usual rule holds for the rest. So
+when the source answers with much less by then, the run is refused again. `logs ingest` shows how it ended.
 
 If the log line of the refused run shows mostly `redated` postings, do not use the flag: the source changed their first
 observation, and the flag would hide them for up to 16 days instead of relisting them.

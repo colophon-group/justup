@@ -65,8 +65,9 @@ The log line of a refused run has `refused`: the listed postings `stored`, the h
 is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
 This is checked before the lookups, so postings that really closed count as missing there; the commit checks the first
-rule again without them. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
-([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The flag does not lift the rule for malformed hits.
+rule again without them. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop <postings>`
+([units](../deploy/ingest/README.md#accept-a-genuine-drop)): so many listed postings may be `missing` or `redated`, and
+the rule holds for the rest of them. The flag does not lift the rule for malformed hits.
 It does not relist redated postings either: each stays hidden until its stored row is deleted, up to 16 days later.
 
 ## Staging and commit

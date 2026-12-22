@@ -24,7 +24,7 @@ function settle(db, state, now) {
   db.prepare('UPDATE justup_billing_restore SET state=?,updated_at=? WHERE id=1').run(state, now());
 }
 export function assertRestoredBillingSettled(db) {
-  if (restoreState(db)?.state === 'pending') throw new Error('Compare the restored database with Stripe before starting the API: node server/restored-billing.mjs --check');
+  if (restoreState(db)?.state === 'pending') throw new Error('Compare the restored database with Stripe before starting the API or the runner: node server/restored-billing.mjs --check');
 }
 export function skipRestoredBilling({ db, now = Date.now }) { transaction(db, () => settle(db, 'skipped', now)); }
 

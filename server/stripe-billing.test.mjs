@@ -12,7 +12,7 @@ import {checkRestoredBilling,restoredBillingCommand,skipRestoredBilling} from '.
 import {createAuth} from './auth.mjs';
 import {openStore} from './store.mjs';
 import {createRunner} from './runner.mjs';
-import {createBillingRunnerHooks} from './runner-adapter.mjs';
+import {composeRunnerDependencies,createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
@@ -596,6 +596,7 @@ test('a customer who paid after the backup is linked again and gets paid access'
   f.start();f.app.store.db.prepare('VACUUM INTO ?').run(restored);await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();assert.equal(access(),'paid');
   await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});
   await assert.rejects(createApplication({config:{...f.config,dbPath:restored},now:f.now}),/Compare the restored database with Stripe/);
+  await assert.rejects(composeRunnerDependencies({config:{dbPath:restored}}),/Compare the restored database with Stripe/);
   const store=openStore(restored);let result;
   try{
     // A failed read changes nothing and the API stays closed.
