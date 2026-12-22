@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { openStore, SOURCE_WINDOW_MS, MAX_BODY_BYTES, MAX_SWEEP_JOBS } from './store.mjs';
+import { openStore, largeShare, SOURCE_WINDOW_MS, MAX_BODY_BYTES, MAX_SWEEP_JOBS } from './store.mjs';
 import { validateCompanyIdentities } from './company-identities.mjs';
 import { MAX_POSTING_TAGS } from './language-tags.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
@@ -383,9 +383,10 @@ async function describe(client, job, now, until) {
 // One run: stage the window page by page, look up open jobs the sweep missed,
 // describe new jobs within the body budget, then commit the difference in one
 // transaction. Postings and descriptions stay on disk: memory holds a page of
-// them, the IDs still to describe and the swept company IDs.
+// them, the IDs still to describe and the swept company IDs. `acceptDrop` lets
+// one run withdraw a large share of the listed postings.
 export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes = DEFAULT_BODY_BUDGET_BYTES,
-  maxBodyRequests = DEFAULT_MAX_BODY_REQUESTS, deadlineMs = DEFAULT_RUN_DEADLINE_MS, bodyConcurrency = 4, log = () => {} }) {
+  maxBodyRequests = DEFAULT_MAX_BODY_REQUESTS, deadlineMs = DEFAULT_RUN_DEADLINE_MS, bodyConcurrency = 4, acceptDrop = false, log = () => {} }) {
   const startedAt = now();
   // Requests stop at the cutoff, which leaves COMMIT_MARGIN_MS of the deadline for the commit.
   const until = startedAt + deadlineMs - COMMIT_MARGIN_MS;
@@ -393,8 +394,11 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
   try {
     const windowStart = startedAt - SOURCE_WINDOW_MS;
     sweep = store.beginSweep(startedAt);
+    // Returns how many documents were usable postings.
     const stage = (docs, fetchedAt) => {
-      rejected += sweep.stage(docs.map((raw) => normalizeDocument(raw, fetchedAt, windowStart, startedAt)).filter(Boolean)).rejected;
+      const jobs = docs.map((raw) => normalizeDocument(raw, fetchedAt, windowStart, startedAt)).filter(Boolean);
+      rejected += sweep.stage(jobs).rejected;
+      return jobs.length;
     };
     const base = { collection: 'job_posting', q: '*', query_by: 'title', include_fields: SOURCE_FIELDS.join(',') };
     // The upper bound is pinned to the start, so arrivals during the sweep do
@@ -411,7 +415,9 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
         if (found > MAX_SWEEP_JOBS) throw new IngestFailure('sweep_too_large');
       }
       const fetchedAt = iso(now()), docs = documents(result, PAGE_SIZE);
-      stage(docs, fetchedAt);
+      // The filter admits only eligible postings, so a dropped hit is malformed.
+      const usable = stage(docs, fetchedAt);
+      rejected += docs.received - usable;
       received += docs.received;
       if (docs.received < PAGE_SIZE) break;
       if (page * PAGE_SIZE >= MAX_SWEEP_JOBS) throw new IngestFailure('sweep_too_large');
@@ -419,6 +425,9 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
     // Postings closing mid-sweep shift pages a little; far fewer hits than
     // `found` means pages were lost, and an incomplete sweep would hide jobs.
     if (found - received > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL)) throw new IngestFailure('sweep_incomplete');
+    if (largeShare(rejected, received)) throw new IngestFailure('sweep_incomplete');
+    // Checked before the lookups, which would ask for every missing posting.
+    if (!acceptDrop) sweep.assertComplete();
     for (let after = ''; ;) {
       const absent = sweep.absentOpen(after, LOOKUP_BATCH);
       if (!absent.length) break;
@@ -464,7 +473,7 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
       budget -= Buffer.byteLength(outcome.record.bodyText ?? '');
       sweep.describe(job.id, outcome.record);
     });
-    const result = sweep.commit({ verifiedAt: now(), found, companyIdentities });
+    const result = sweep.commit({ verifiedAt: now(), found, companyIdentities, acceptDrop });
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
       closed: result.closed, failed: result.failed + rejected, deferred, durationMs: now() - startedAt,
       hosts: client.stats() };
@@ -507,13 +516,15 @@ export function ingestConfigFromEnv(env = process.env) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const args = process.argv.slice(2), acceptDrop = args.includes('--accept-drop');
+  if (args.length > (acceptDrop ? 1 : 0)) throw new Error('Usage: node server/ingest.mjs [--accept-drop]');
   const config = ingestConfigFromEnv();
   if (!config.dbPath) throw new Error('Set an explicit JUSTUP_DB_PATH.');
   process.umask(config.sharedState ? 0o007 : 0o077);
   const store = openStore(config.dbPath, { sharedState: config.sharedState });
   try {
     await runIngest({ store, client: createSourceClient(config), bodyBudgetBytes: config.bodyBudgetBytes, maxBodyRequests: config.maxBodyRequests,
-      deadlineMs: config.deadlineMs,
+      deadlineMs: config.deadlineMs, acceptDrop,
       log: (line) => console.log(JSON.stringify(line)) });
   } catch { process.exitCode = 1; }
   finally { store.close(); }

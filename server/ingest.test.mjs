@@ -289,6 +289,43 @@ test('a malformed hit does not end paging early, and a sweep far short of `found
   assert.equal(f.store.latestRun().error, 'sweep_incomplete');
 });
 
+test('a sweep that loses a large share of the listed postings fails before any lookup and keeps the old window', async (t) => {
+  const f = setup(t, { count: 300 });
+  await f.run({ maxBodyRequests: 1 });
+  const listed = () => f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE listed=1').get().n;
+  const lookups = () => f.source.calls.search.filter(({ search }) => search.filter_by.startsWith('id:=')).length;
+  const all = [...f.source.jobs], answer = (jobs) => { f.source.jobs.splice(0, Infinity, ...jobs); };
+  const refused = async () => {
+    const before = lookups(); f.advance(60_000);
+    await assert.rejects(f.run(), { code: 'sweep_incomplete' });
+    assert.deepEqual([listed(), lookups(), f.store.latestRun().error, f.store.latestSweep().seen], [300, before, 'sweep_incomplete', 300]);
+  };
+  // The index answers with ten postings, with none, and with every company name missing.
+  answer(all.slice(0, 10)); await refused();
+  answer([]); await refused();
+  answer(all.map(({ company_name, ...job }) => job)); await refused();
+  // A fifth may go missing in one run; the bound counts from more than that.
+  answer(all.slice(0, 239)); await refused();
+  answer(all.slice(0, 240)); f.advance(60_000);
+  assert.equal((await f.run({ maxBodyRequests: 1 })).status, 'succeeded'); assert.equal(listed(), 240);
+  // An operator accepts a genuine drop for one run; the next run is guarded again.
+  answer(all.slice(0, 50)); f.advance(60_000);
+  assert.equal((await f.run({ maxBodyRequests: 1, acceptDrop: true })).seen, 50); assert.equal(listed(), 50);
+  answer(all.slice(0, 10)); f.advance(60_000);
+  await assert.rejects(f.run(), { code: 'sweep_incomplete' }); assert.equal(listed(), 50);
+});
+
+test('malformed postings are counted as failed, and a large share of them fails even an empty store', async (t) => {
+  const f = setup(t, { count: 100 });
+  for (const job of f.source.jobs.slice(0, 20)) delete job.company_name;
+  const summary = await f.run({ maxBodyRequests: 1 });
+  assert.deepEqual([summary.found, summary.seen, summary.failed], [100, 80, 20]);
+  const g = setup(t, { count: 100 });
+  for (const job of g.source.jobs.slice(0, 25)) delete job.company_name;
+  await assert.rejects(g.run({ acceptDrop: true }), { code: 'sweep_incomplete' });
+  assert.equal(g.store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 0);
+});
+
 test('the run deadline fails a sweep that cannot finish and records it, so health shows the failure', async (t) => {
   const f = setup(t, { count: PAGE_SIZE + 3 });
   await f.run();
@@ -447,7 +484,9 @@ test('the command exits non-zero and records the failure when the source cannot 
   // A closed loopback port: the connection is refused locally, nothing leaves the machine.
   const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: dbPath, JUSTUP_INGEST_KEY_URL: 'https://127.0.0.1:9/key',
     JUSTUP_INGEST_SEARCH_ORIGIN: 'https://127.0.0.1:9', JUSTUP_INGEST_ASSET_ORIGIN: 'https://127.0.0.1:9' };
-  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./ingest.mjs', import.meta.url))], { env, encoding: 'utf8', timeout: 30_000 });
+  const command = fileURLToPath(new URL('./ingest.mjs', import.meta.url));
+  assert.match(spawnSync(process.execPath, [command, '--accept'], { env, encoding: 'utf8' }).stderr, /Usage: node server\/ingest\.mjs \[--accept-drop\]/);
+  const result = spawnSync(process.execPath, [command, '--accept-drop'], { env, encoding: 'utf8', timeout: 30_000 });
   assert.equal(result.status, 1);
   const line = JSON.parse(result.stdout.trim().split('\n').at(-1));
   assert.equal(line.status, 'failed'); assert.equal(line.error, 'source_unreachable');

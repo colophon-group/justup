@@ -50,6 +50,19 @@ Each run is one process:
 Every request has a 20-second timeout and no redirects. A JSON response is limited to 8 MiB and a description to
 512 KiB.
 
+## Incomplete answers
+
+A run must not hide the feed because the source answered with a fraction of its postings. It fails with
+`sweep_incomplete`, keeps the stored window and lets coverage go stale ([Freshness](#freshness)) when, after the last
+page, either of these is at least 25 and more than 20%:
+
+- the listed postings of the window that the sweep did not return, out of all listed ones;
+- the hits that are malformed, for example without a company name, out of all hits received.
+
+This is checked before the lookups, so postings that really closed count as missing there; the commit checks the first
+rule again without them. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
+([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The flag does not lift the rule for malformed hits.
+
 ## Staging and commit
 
 `store.beginSweep` stages a sweep in SQLite temporary tables: postings page by page, closures, and description text
@@ -118,7 +131,7 @@ The run prints one JSON line. On success:
 
 `found` is the source's count for the window, `seen` the postings stored as listed, `new` those not stored before,
 `updated` those whose listing fields or description text changed or that reopened, `closed` the closures and reservations recorded,
-`failed` the descriptions that could not be read plus records withheld as invalid, and `deferred` the descriptions
+`failed` the descriptions that could not be read plus the malformed hits and records withheld as invalid, and `deferred` the descriptions
 left for a later run. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).
 On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"durationMs":…,"hosts":{…}}`,

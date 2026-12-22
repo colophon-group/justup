@@ -126,6 +126,8 @@ function applyStorageMode(path, mode, allowMissing = false) {
   if ((info.mode & 0o7777) !== mode) chmodSync(path, mode);
 }
 const RUN_ERROR = /^[a-z][a-z0-9_]{0,63}$/u;
+// Whether `part` of `total` is too large to be ordinary change: at least 25 and more than a fifth.
+export const largeShare = (part, total) => part >= 25 && part > total * 0.2;
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
@@ -238,6 +240,14 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     }
     // Stored open jobs of the window that are not staged, in ID order after `after`.
     const absentOpen = (after, limit) => absent.all(after, windowStart, limit).map((row) => row.id);
+    // A source that answers with a fraction of its postings must not hide the
+    // rest: fail when a large share of the listed window is neither staged nor
+    // reported closed.
+    function assertComplete() {
+      const { listed, missing } = db.prepare(`SELECT count(*) AS listed, count(*) FILTER (WHERE NOT EXISTS(SELECT 1 FROM swept_jobs s WHERE s.id=j.id)
+        AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id)) AS missing FROM justup_jobs j WHERE listed=1 AND first_seen_at>=?`).get(windowStart);
+      if (largeShare(missing, listed)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
+    }
     // Every staged company in sweep order, and whether its official host is recorded.
     const companies = () => db.prepare(`SELECT company_id AS companyId,
       EXISTS(SELECT 1 FROM justup_company_aliases a WHERE a.source_company_id=s.company_id) AS identified
@@ -253,10 +263,12 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     }
     // Write only what differs from the stored window. The comparison runs
     // before the transaction, so the write lock is held for the changes alone.
-    function commit({ verifiedAt, found = null, companyIdentities: identities = [] }) {
+    // `acceptDrop` commits a sweep that `assertComplete` refuses.
+    function commit({ verifiedAt, found = null, companyIdentities: identities = [], acceptDrop = false }) {
       if (!Number.isSafeInteger(verifiedAt) || verifiedAt < observedThrough || verifiedAt > Date.now() + 60_000
           || (found != null && (!Number.isSafeInteger(found) || found < 0))) throw problem('invalid_import');
       const companyIdentities = validateCompanyIdentities(identities);
+      if (!acceptDrop) assertComplete();
       db.exec(`-- Source discovery time is immutable: a record that changes it is withheld.
         CREATE TEMP TABLE sweep_changes AS SELECT s.id AS id, j.id IS NULL AS added,
             j.id IS NOT NULL AND (j.active=0 OR j.reserved=1 OR json_remove(j.data_json,'$.evidence')<>s.data_json
@@ -305,7 +317,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         return { generation, ...counts };
       });
     }
-    return { stage, describe, close, absentOpen, companies, undescribed, commit, discard: () => db.exec(DROP_STAGES) };
+    return { stage, describe, close, absentOpen, assertComplete, companies, undescribed, commit, discard: () => db.exec(DROP_STAGES) };
   }
   // One complete sweep given as a single value. A malformed record rejects it.
   function importSnapshot(snapshot) {
