@@ -160,7 +160,7 @@ test('a refused database and a much smaller set are told with what they mean', a
   const failed = error => { site.log = JSON.stringify({ event: 'backup', status: 'failed', error, errors: [error], lastSetExpiresAt: '2026-01-06T22:20:00.000Z' }); };
   Object.assign(backup, { active: 'failed', sub: 'failed', status: 1 });
   failed('database_missing');
-  assert.match((await site.look())[0].text, /\(database_missing\)\. The last set that can be restored is deleted/u);
+  assert.match((await site.look())[0].text, /\(database_missing\)\. Do not restart, create or delete anything\. Read "When the database is lost or refused" in the host guide first\. The last set that can be restored is deleted/u);
   failed('set_much_smaller');
   assert.match((await site.look())[0].text, /less than half as large as the one before\. Look whether accounts are missing/u);
 });
