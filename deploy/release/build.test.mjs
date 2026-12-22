@@ -1,7 +1,7 @@
 // The release is built from this checkout's commit with stand-in downloads and web bytes; no network.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFile, chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -9,12 +9,13 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARCHIVE, ENTRY_POINTS, POLICY_PROOF, RUNTIMES, buildRelease, fetchPinned } from './build.mjs';
+import { ARCHIVE, ENTRY_POINTS, POLICY_PROOF, buildRelease, fetchPinned } from './build.mjs';
 import { verifyRelease } from './release.mjs';
 import { noticePath } from '../../server/policy-proof.mjs';
 import { POLICY_LOCALES, policyState, validatePolicyConfig } from '../../server/policies.mjs';
 
 process.umask(0o022);
+const RUNTIMES = JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
 const cwd = fileURLToPath(new URL('../../', import.meta.url));
 const git = (...args) => execFileSync('git', args, { cwd }).toString().trim();
 const elf = Buffer.alloc(64); elf.writeUInt32BE(0x7f454c46, 0); elf.writeUInt16LE(0xb7, 18);
@@ -39,6 +40,8 @@ async function standIn(executable) {
 }
 const notice = path => `${path}<meta name="justup-policy-version" content="synthetic-1"><meta name="justup-policy-reviewed" content="true">`;
 async function buildWeb(source, output) {
+  // The web build runs the code of npm packages, so it comes before the rest of the release.
+  assert.deepEqual(await readdir(join(output, '..')), []);
   await mkdir(join(output, 'assets'), { recursive: true });
   for (const locale of POLICY_LOCALES) for (const kind of ['privacy', 'usage']) await writeFile(join(output, 'assets', noticePath(kind, locale)), notice(noticePath(kind, locale)));
   await writeFile(join(output, 'assets/index.html'), '<h1>Justup</h1>');
@@ -53,7 +56,8 @@ async function extract(archive) {
 before(async () => {
   temporary = await realpath(await mkdtemp(join(tmpdir(), 'justup-release-test-')));
   sha = git('rev-parse', 'HEAD');
-  options = { cwd, download: await standIn(elf), buildWeb };
+  // Most tests are about the content, so they also run in a shallow or edited checkout.
+  options = { cwd, check: () => {}, download: await standIn(elf), buildWeb };
   built = await buildRelease(sha, join(temporary, 'one'), options);
   extracted = await extract(built.archive);
 });
@@ -161,7 +165,7 @@ test('the build ships what an entry point reaches and refuses references it cann
   const build = async (name, source) => {
     await writeFile(join(repository, 'server/main.mjs'), source);
     run('add', '-A'); run('commit', '-qm', name);
-    return buildRelease(run('rev-parse', 'HEAD'), join(temporary, `reach-${name}`), { ...options, cwd: repository, entryPoints: ['server/main.mjs'] });
+    return buildRelease(run('rev-parse', 'HEAD'), join(temporary, `reach-${name}`), { ...options, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs'] });
   };
   await writeFile(join(repository, 'server/lazy.mjs'), 'export const data = new URL("./data.json", import.meta.url);');
   await writeFile(join(repository, 'server/data.json'), '{}');
@@ -173,6 +177,62 @@ test('the build ships what an entry point reaches and refuses references it cann
   await assert.rejects(build('missing-data', "export const data = new URL('./absent.json', import.meta.url);"), /absent\.json, named by server\/main\.mjs/u);
   await assert.rejects(build('computed', 'export const load = name => import(name);'), /Computed module or data path/u);
   await assert.rejects(build('package', "export const load = () => import('react');"), /package that is not shipped: react/u);
+});
+
+test('only a clean checkout of a commit on main is built, or of another commit when that is said', async () => {
+  const repository = join(temporary, 'source');
+  await mkdir(join(repository, 'server'), { recursive: true });
+  await mkdir(join(repository, 'deploy/host'), { recursive: true });
+  await writeFile(join(repository, 'deploy/host/settings.mjs'), 'export const shippedSettings = () => ({});');
+  const run = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], { cwd: repository }).toString().trim();
+  const commit = async text => { await writeFile(join(repository, 'server/main.mjs'), text); run('add', '-A'); run('commit', '-qm', 'change'); return run('rev-parse', 'HEAD'); };
+  run('init', '-q');
+  const first = await commit('// 1'), second = await commit('// 2');
+  let count = 0;
+  const build = (source, more = {}) => buildRelease(source, join(temporary, `source-${++count}`), { ...options, check: undefined, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs'], ...more });
+  await assert.rejects(build(second), /not on origin\/main/u, 'without origin/main');
+  run('update-ref', 'refs/remotes/origin/main', first);
+  await assert.rejects(build(second), /not on origin\/main/u);
+  const marked = await build(second, { unmerged: true }), unmerged = await extract(marked.archive);
+  assert.equal(marked.onMain, false);
+  assert.equal((await verifyRelease(unmerged)).unmerged, true);
+  const manifest = JSON.parse(await readFile(join(unmerged, 'release.json'), 'utf8')); delete manifest.unmerged;
+  await writeFile(join(unmerged, 'release.json'), JSON.stringify(manifest));
+  await assert.rejects(verifyRelease(unmerged), /build ID differs/u, 'the mark is taken off');
+  run('update-ref', 'refs/remotes/origin/main', second);
+  const merged = await build(second);
+  assert.equal(merged.onMain, true);
+  assert.notEqual(merged.buildId, marked.buildId);
+  assert.equal('unmerged' in await verifyRelease(await extract(merged.archive)), false);
+  await writeFile(join(repository, 'untracked'), '');
+  await build(second);
+  for (const more of [{}, { unmerged: true }]) {
+    await assert.rejects(build(first, more), /Check out the named commit/u);
+    await writeFile(join(repository, 'server/main.mjs'), '// edited');
+    await assert.rejects(build(second, more), /Tracked files differ/u);
+    run('add', '-A');
+    await assert.rejects(build(second, more), /Tracked files differ/u, 'staged');
+    run('reset', '-q', '--hard');
+  }
+  run('checkout', '-q', first);
+  assert.equal((await build(first)).onMain, true, 'an older commit on main');
+});
+
+test('a failed web build shows what the compiler said, apart from the result', async () => {
+  const repository = join(temporary, 'broken-web'), name = 'broken-web', compilerError = 'app.ts(3,5): error TS2322';
+  const files = {
+    'package.json': JSON.stringify({ name, version: '1.0.0', scripts: { build: 'node web/build.mjs' } }),
+    'package-lock.json': JSON.stringify({ name, version: '1.0.0', lockfileVersion: 3, packages: { '': { name, version: '1.0.0' } } }),
+    'web/index.html': '', 'web/build.mjs': `console.log(${JSON.stringify(compilerError)}); process.exitCode = 2;`, 'deploy/frontend/worker.mjs': '',
+  };
+  for (const [path, text] of Object.entries(files)) { await mkdir(join(repository, path, '..'), { recursive: true }); await writeFile(join(repository, path), text); }
+  const run = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], { cwd: repository }).toString().trim();
+  run('init', '-q'); run('add', '-A'); run('commit', '-qm', 'fixture');
+  const { status, stdout, stderr } = spawnSync(process.execPath, [join(cwd, 'scripts/frontend-prepare.mjs'), run('rev-parse', 'HEAD'), join(temporary, 'broken-output')], { cwd: repository, encoding: 'utf8' });
+  assert.notEqual(status, 0);
+  assert.equal(stdout, '');
+  // The compiler's own line; the stack trace quotes the command, not the message.
+  assert.ok(stderr.includes(compilerError), stderr);
 });
 
 test('a failed build leaves no output', async () => {

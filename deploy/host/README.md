@@ -75,8 +75,8 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    mkfs.ext4 -q /var/lib/justup-preview.disk
    ```
 
-2. Copy the archive to the host and compare it with the SHA-256 the [release build](../release/README.md) printed
-   on the operator's machine. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
+2. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the run
+   that built it. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
    archive as root.
 
    ```sh
@@ -196,10 +196,32 @@ page and what the code reads differ, or when the list names other files than the
 
 ## Deploy
 
-The archive an operator builds from a commit on `main` is the authoritative build, and its build ID is the one to
-deploy. Build it only when the `Release build` check of that commit is green. CI uploads no archive, because
-artifacts of this public repository would publish the bundled third-party programs; its run shows that the commit
-builds. The host checks every file against the build ID, so what the operator built is what runs.
+### Get the release
+
+The `Release build` workflow builds each commit on `main` without any credential and keeps the archive for 30 days.
+Do not build a release on a machine that holds the deployment key: the build runs the code of npm packages.
+
+```sh
+gh run list --workflow release-build.yml --event push --branch main --commit <commit>
+gh run view <run-id> --web
+gh run download <run-id> --name justup-release --dir <new-directory>
+shasum -a 256 <new-directory>/justup-release.tar.gz
+```
+
+The run has to be green. The checksum has to be the `archiveSha256` in its summary, and `buildId` there is the build ID
+to deploy. The host checks every file against it.
+
+GitHub deletes the archive after 30 days and refuses to
+[re-run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) a workflow after
+the same time. Build the commit again with a new run, whose title names the commit, and go on with that run. Its build
+ID can be another one.
+
+```sh
+gh workflow run release-build.yml --ref main -f commit=<commit>
+gh run list --workflow release-build.yml --event workflow_dispatch --branch main
+```
+
+### Send it
 
 Put the [configuration](#configuration) in `config/` beside `justup-release.tar.gz`.
 

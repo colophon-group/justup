@@ -306,7 +306,7 @@ def is_draft(pr: dict) -> bool:
 
 
 def decide(needs: dict, draft: bool) -> str:
-    """Accept only a successful plan of a ready pull request whose selected jobs all succeeded; raise for every other outcome.
+    """Accept only a ready pull request whose plan, release build and selected jobs all succeeded; raise for every other outcome.
 
     The run has to be planned for a ready pull request, and the pull request has to be ready now. A re-run keeps its
     first event, so either alone would let the quick checks of a draft, or a run from before it became one, count.
@@ -325,7 +325,9 @@ def decide(needs: dict, draft: bool) -> str:
     expected, result = "success" if jobs else "skipped", needs["suites"]["result"]
     if result != expected:
         raise ValueError(f"The suite jobs ended in {result}; expected {expected} for: {', '.join(jobs) or 'no jobs'}.")
-    return f"Every selected job succeeded: {', '.join(jobs)}." if jobs else "No job was needed: guides and templates only."
+    if needs["release"]["result"] != "success":
+        raise ValueError(f"The release build ended in {needs['release']['result']}.")
+    return f"The release build and every selected job succeeded: {', '.join(jobs)}." if jobs else "The release build succeeded; no suite was needed: guides and templates only."
 
 
 def decide_pr(event_path: Path) -> None:
@@ -431,9 +433,10 @@ def selftest_browser_jobs() -> None:
 
 
 def selftest_decision() -> None:
-    def needs(plan: str, suites: str, jobs: str | None, ready: str | None = "true") -> dict:
+    def needs(plan: str, suites: str, jobs: str | None, ready: str | None = "true", release: str = "success") -> dict:
         outputs = {name: value for name, value in (("jobs", jobs), ("ready", ready)) if value is not None}
-        return {"plan": {"result": plan, "outputs": outputs}, "suites": {"result": suites, "outputs": {}}}
+        return {"plan": {"result": plan, "outputs": outputs}, "suites": {"result": suites, "outputs": {}},
+                "release": {"result": release, "outputs": {}}}
 
     selected = json.dumps([NODE_JOB, *BROWSER_JOBS])
     outcomes = ("success", "failure", "cancelled", "skipped")
@@ -441,6 +444,9 @@ def selftest_decision() -> None:
                 if accepts(needs(plan, suites, jobs))]
     # A docs-only change selects no job, and then the skipped matrix is the only good outcome.
     assert accepted == [("success", "success", selected), ("success", "skipped", "[]")]
+    for release in outcomes[1:]:
+        rejects(decide, needs("success", "success", selected, release=release), False)
+        rejects(decide, needs("success", "skipped", "[]", release=release), False)
     for jobs in (None, "", "null", "{}", '["unregistered"]'):
         for suites in outcomes:
             rejects(decide, needs("success", suites, jobs), False)
@@ -469,6 +475,7 @@ def selftest_drafts() -> None:
     assert f"\n    if: ${{{{ always() && !({OTHER_LABEL}) }}}}\n" in decision
     assert f"\n    if: ${{{{ !({OTHER_LABEL}) }}}}\n" in workflow
     assert f"${{{{ ({OTHER_LABEL}) && format('-{{0}}', github.run_id) || '' }}}}\n  cancel-in-progress: true\n" in workflow
+    assert "\n    if: needs.plan.outputs.ready == 'true'\n    uses: ./.github/workflows/release-build.yml\n" in workflow
     for event in ("opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "labeled"):
         assert f"\n      - {event}\n" in workflow, event
 

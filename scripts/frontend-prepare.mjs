@@ -90,7 +90,9 @@ export async function prepare(source, output, cwd = process.cwd()) {
     for (const { name, bytes } of inputs) { await mkdir(resolve(snapshot, name, '..'), { recursive: true }); await writeFile(join(snapshot, name), bytes); }
     const emptyNpmConfig = join(scratch, 'user.npmrc'), emptyGlobalConfig = join(scratch, 'global.npmrc');
     await writeFile(emptyNpmConfig, ''); await writeFile(emptyGlobalConfig, '');
-    const options = { cwd: snapshot, env: buildEnvironment(scratch, emptyNpmConfig, emptyGlobalConfig), maxBuffer: 8 * 1024 * 1024, timeout: 180000 };
+    const options = { cwd: snapshot, env: buildEnvironment(scratch, emptyNpmConfig, emptyGlobalConfig), timeout: 180000,
+      // The compilers report on standard output, which is this program's result. Their messages belong in the log.
+      stdio: ['ignore', process.stderr.fd, process.stderr.fd] };
     // Candidate code runs here. The caller must use a credential-free, unprivileged builder;
     // a temporary directory and environment filtering are not an operating-system sandbox.
     execFileSync('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], options);
