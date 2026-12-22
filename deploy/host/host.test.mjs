@@ -5,6 +5,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -109,6 +110,38 @@ test('logs leave within seven days: one-day files, deleted at six days', async (
 test('the login rule allows one command without arguments', async () => {
   const rule = await readFile(join(here, 'justup-deploy.sudoers'), 'utf8');
   assert.match(rule, /^justup-deploy ALL=\(root\) NOPASSWD: \/usr\/local\/sbin\/justup-deploy ""$/mu);
+});
+
+// The proof needs the CI machine: its systemd, and leave to start units as root.
+const isRunner = process.platform === 'linux' && process.env.CI === 'true';
+test('the API answers but opens no connection, and the tunnel reaches nothing on the host but the API', { skip: isRunner ? false : 'only the CI machine starts units' }, async t => {
+  const directory = await temporary(t), main = fileURLToPath(new URL('../../server/main.mjs', import.meta.url)), id = `justup-test-${process.pid}`;
+  const NETWORK = /^(?:RestrictAddressFamilies|IPAddress(?:Allow|Deny)|SystemCall(?:Filter|ErrorNumber|Architectures))=/u;
+  const start = (unit, name, options, command) => ['-n', 'systemd-run', '--quiet', '--collect', `--unit=${unit}`, `--uid=${process.getuid()}`, ...options,
+    ...units.get(name).split('\n').filter(line => NETWORK.test(line)).map(line => `--property=${line}`), ...command];
+  const [, host] = /^Environment=JUSTUP_HOST=(.+)$/mu.exec(units.get('justup-preview-api.service')), secret = 'A'.repeat(43);
+  const other = createServer(socket => socket.on('error', () => {}).end()).listen(0, '127.0.0.1');
+  t.after(() => other.close());
+  await once(other, 'listening');
+  const env = { JUSTUP_DB_PATH: join(directory, 'preview.sqlite'), JUSTUP_ORIGIN: 'http://127.0.0.1:8787', JUSTUP_ALLOW_LOCAL_HTTP: 'true', JUSTUP_TRUSTED_INGRESS_SECRET: secret, JUSTUP_HOST: host, JUSTUP_PORT: '18787' };
+  t.after(() => spawnSync('sudo', ['-n', 'systemctl', 'stop', `${id}-api.service`]));
+  execFileSync('sudo', start(`${id}-api`, 'justup-preview-api.service', Object.entries(env).map(([key, value]) => `--setenv=${key}=${value}`), [process.execPath, main]));
+  let answer;
+  for (let tries = 0; !answer && tries < 60; tries++) {
+    await sleep(500);
+    answer = await fetch(`http://${host}:18787/api/v1/version`, { headers: { 'X-Justup-Ingress': secret, 'X-Justup-Client-IP': '127.0.0.1' }, signal: AbortSignal.timeout(2000) }).catch(() => null);
+  }
+  assert.equal(answer?.status, 200, 'The API answers under its own restrictions');
+  await answer.body.cancel();
+
+  const PROBE = `const [host, port] = process.argv.slice(1), socket = require('node:net').connect({ host, port: Number(port), timeout: 3000 });
+    const say = word => { console.log(word); process.exit(0); };
+    socket.on('connect', () => say('connected')).on('timeout', () => say('no answer')).on('error', error => say(error.code));`;
+  const probe = (name, address, port) => execFileSync('sudo', start(`${id}-probe`, name, ['--pipe', '--wait'], [process.execPath, '-e', PROBE, address, String(port)]), { encoding: 'utf8', timeout: 30_000 }).trim();
+  const { port } = other.address(), api = 'justup-preview-api.service', tunnel = 'justup-preview-tunnel.service';
+  for (const target of [[host, 18787], ['127.0.0.1', port]]) assert.equal(probe(api, ...target), 'EPERM', `API to ${target}`);
+  assert.equal(probe(tunnel, host, 18787), 'connected');
+  assert.notEqual(probe(tunnel, '127.0.0.1', port), 'connected');
 });
 
 test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? false : 'systemd-analyze is not available' }, async t => {

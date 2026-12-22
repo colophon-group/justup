@@ -30,6 +30,14 @@ test('feature deletion and tasks compose synchronously inside the auth transacti
   assert.equal(application.tasks.get('a', task.id), null);
   assert.equal(application.store.db.prepare('SELECT count(*) AS n FROM feature_private').get().n, 0);
 });
+test('the server listens on loopback only', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'justup-application-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const host of ['0.0.0.0', '192.168.0.1', '::1', 'localhost', '127.example']) {
+    const env = { PATH: process.env.PATH, ...INGRESS, JUSTUP_DB_PATH: join(dir, 'application.sqlite'), JUSTUP_ORIGIN: 'https://preview.example', JUSTUP_HOST: host };
+    const refused = spawnSync(process.execPath, ['server/main.mjs'], { env, encoding: 'utf8', timeout: 20_000 });
+    assert.match(refused.stderr, /JUSTUP_HOST must be a loopback address/, host); assert.notEqual(refused.status, 0, host);
+  }
+});
 test('persistent application files are private and env flags are explicit', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-application-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'private', 'application.sqlite');

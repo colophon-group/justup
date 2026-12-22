@@ -230,7 +230,7 @@ class Host:
     """The host's file system and service manager. Tests give it a temporary root and a recording runner."""
 
     def __init__(self, root="/", run=None, version=None, health=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90,
-                 api="http://127.0.0.1:8787", request_seconds=5):
+                 api="http://127.0.87.1:8787", request_seconds=5):
         self.root = Path(root)
         self._run = run or (lambda *command, stdin="", seconds=180: subprocess.run(command, check=True, capture_output=True, text=True, timeout=seconds, input=stdin).stdout)
         self.version = version or (lambda slot: self.request(slot, "version"))

@@ -10,9 +10,9 @@ swap) and its files stay on a fixed-size volume at `/srv/justup_preview`.
 
 | Unit | Runs | Network |
 | --- | --- | --- |
-| `justup-preview-api.service` | The API on `127.0.0.1:8787` | Loopback only |
+| `justup-preview-api.service` | The API on `127.0.87.1:8787` | Answers local callers, opens no connections |
 | `justup-preview-runner.service` | The task runner, with the provider keys | Public addresses and the local DNS stub |
-| `justup-preview-tunnel.service` | `cloudflared`, which forwards the tunnel to the API | Public addresses and loopback |
+| `justup-preview-tunnel.service` | `cloudflared`, which forwards the tunnel to the API | Public addresses, the API's address and the DNS resolver |
 | `justup-ingest.service`, `.timer` | The [job ingest](../ingest/README.md) | Public addresses and the local DNS stub |
 | `justup-alert.service`, `.timer` | The [operator mail](#operator-mail) | Public addresses and the local DNS stub |
 | `justup-backup.service`, `.timer` | The [backup](#backups) | Public addresses and the local DNS stub |

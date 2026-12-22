@@ -42,7 +42,7 @@ node deploy/frontend/site.mjs rollback <version-id>
 
 - `check` needs no credential. It names every missing DNS record: the address of the API hostname, and SPF, MX,
   DKIM and DMARC for sign-in mail. The API hostname is a public hostname of the Cloudflare tunnel, added in the
-  Cloudflare dashboard for `http://127.0.0.1:8787`. The command never changes a tunnel.
+  Cloudflare dashboard for `http://127.0.87.1:8787`. The command never changes a tunnel.
 - `deploy` runs the same check first. It verifies the [release](../release/README.md) against the build ID, which
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
   record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.

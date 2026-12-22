@@ -2,6 +2,7 @@
 // and build configuration; import createApplication to add reviewed feature services.
 import { createServer } from 'node:http';
 import { mkdirSync, lstatSync, realpathSync } from 'node:fs';
+import { isIPv4 } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openStore } from './store.mjs';
@@ -181,7 +182,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       report: (event) => console.error(JSON.stringify(event)) });
     const port = Number(runtimeEnv(process.env, 'PORT') ?? 8787);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid application port.');
-    application.server.listen(port, '127.0.0.1');
+    const host = runtimeEnv(process.env, 'HOST') ?? '127.0.0.1';
+    if (!isIPv4(host) || !host.startsWith('127.')) throw new Error('JUSTUP_HOST must be a loopback address (127.0.0.0/8).');
+    application.server.listen(port, host);
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { application.close().then(() => process.exit(0)); });
   } else throw new Error('Usage: node server/main.mjs [--prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
 }

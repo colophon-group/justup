@@ -1,4 +1,5 @@
-# The connector of the Cloudflare tunnel. It forwards to the API on loopback and has no access to application data.
+# The connector of the Cloudflare tunnel. On the host it reaches only the API's address and the DNS
+# resolver, whatever route is set at Cloudflare, and it has no access to application data.
 [Unit]
 Description=Justup tunnel connector
 After=network-online.target
@@ -27,7 +28,8 @@ TasksMax=32
 LimitNOFILE=4096
 MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-IPAddressDeny=link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressAllow=127.0.87.1/32 127.0.0.53/32
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
 UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=
