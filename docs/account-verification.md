@@ -27,7 +27,7 @@ Safe errors include `verification_unavailable` (503), `verification_invalid` (40
 
 ## Runtime and limits
 
-The API has no outbound provider key or internet egress. `JUSTUP_EMAIL_VERIFICATION_ENABLED=true` enables new send requests only when the exact-build, recent queue heartbeat also reports `emailVerification:true`. An absent flag is disabled. An already delivered code remains confirmable during queue/model unavailability; current API enablement, locale policy, private-generation and original-session checks still apply. The capability describes new-send availability, so a browser should preserve a `sent` challenge even when that capability becomes false. Queue delivery rechecks its current processing proof, lease and original live session before and after the provider wait; the existing processing proof has a bounded revocation window described in [processing admission](processing-admission.md).
+The API has no outbound provider key or internet egress. `JUSTUP_EMAIL_VERIFICATION_ENABLED=true` enables new send requests only when the exact-build, recent queue heartbeat also reports `emailVerification:true`. An absent flag is disabled. An already delivered code remains confirmable during queue/model unavailability; current API enablement, locale policy and original-session checks still apply. The capability describes new-send availability, so a browser should preserve a `sent` challenge even when that capability becomes false. Queue delivery rechecks its current processing proof, lease and original live session before and after the provider wait; the existing processing proof has a bounded revocation window described in [processing admission](processing-admission.md).
 
 The existing protected queue JSON accepts an optional `emailVerification` object. It is absent, exactly `{enabled:false}`, or exactly `{enabled:true,apiKey,verificationKey,maxDaily,maxMonthly}`. The API reads only its boolean enable flag.
 
@@ -52,7 +52,7 @@ Delivery uses fixed, code-only templates in the admitted request locale: English
 | Queue task | Challenge ID, locale and policy key only; no recipient/code/subject/provider response. Existing owner deletion and bounded 30-day task retention apply. |
 | Usage and key identity | Aggregate attempted-send day/month counters, plus one global key fingerprint. Neither identifies a mailbox or proves a former claim. Counters are bounded by routine queue cleanup. |
 
-API cleanup runs at startup, ordinary verification reads/writes and the existing one-minute maintenance tick. Recipient scrubbing, proof consumption and personal row deletion use the existing deletion barrier so old backups cannot restore removed bytes. Physical removal has no elapsed-time guarantee while the API is stopped. Restore preparation clears all outstanding challenges as it invalidates every session; it preserves verified account identity and existing period deadlines in the deletion-safe restored database.
+API cleanup runs at startup, ordinary verification reads/writes and the existing one-minute maintenance tick. A backup can hold a recipient until the backup expires. Physical removal has no elapsed-time guarantee while the API is stopped. Restore preparation clears all outstanding challenges as it invalidates every session; it preserves verified account identity and existing period deadlines in the deletion-safe restored database.
 
 Resend receives the recipient, a fixed subject and the code-bearing message. Local deletion cannot erase a delivered message or the provider's copy.
 

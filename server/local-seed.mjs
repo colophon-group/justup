@@ -221,8 +221,6 @@ export async function seedLocalStore({ root = LOCAL_ROOT, now = Date.now } = {})
   const paths = localPaths(root), at = now();
   rmSync(paths.directory, { recursive: true, force: true });
   mkdirSync(paths.directory, { recursive: true, mode: 0o700 });
-  mkdirSync(paths.backupDir, { mode: 0o700 });
-  writeFileSync(paths.privateGenerationPath, `${randomUUID()}\n`, { mode: 0o600 });
   const keys = newLocalKeys();
   writeFileSync(paths.keysPath, JSON.stringify(keys), { mode: 0o600 });
   const config = await localConfig({ root, keys }), mail = [];

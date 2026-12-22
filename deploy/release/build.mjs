@@ -17,8 +17,6 @@ export const ENTRY_POINTS = [
   'server/main.mjs', 'server/runner.mjs', 'server/ingest.mjs',
   // Operator commands on the application database.
   'server/product-records-cli.mjs', 'scripts/company-requests/setup.mjs', 'scripts/hiring-wire/enqueue.mjs', 'scripts/hiring-wire/check-snapshot.mjs',
-  // Qualifies the JEV provider with the runner's key, limits and database; it refuses to run anywhere but the host.
-  'server/evals/jev-qualification-cli.mjs',
 ];
 
 async function place(root, path, bytes, mode = 0o644) {

@@ -205,8 +205,10 @@ sees it again. Visitors see jobs 48 hours to 14 days old; full-access accounts s
 
 `justup_jobs` holds one row per posting first observed since UTC midnight 16 days ago, so the last 14 whole UTC days
 can be counted, closed postings included. The feed shows only the last 14 days. A row holds the posting's lifecycle
-(`active`, `reserved`, `closed_observed_at`), whether it is `listed`, and its listing fields. A `CHECK` keeps a listed row active and unreserved, so readers filter on `listed=1` alone. A partial index
-covers the listed rows by first observation, and a full one covers every row by company.
+(`active`, `reserved`, `closed_observed_at`), whether it is `listed`, and its listing fields. A `CHECK` keeps a
+listed row active and unreserved, so readers filter on `listed=1` alone. A partial index covers the listed rows by
+first observation, and a full one covers every row by company. Feed pages, company pages, company reports and checks
+of single postings read through these indexes and the primary key.
 
 A record whose first observation differs from the stored one is withheld, loses visibility and is counted as failed; a
 changed source company is applied. A `last_seen_at` later than the run's observation counts as the observation time.

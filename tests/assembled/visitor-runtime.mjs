@@ -63,8 +63,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   const load = name => import(pathToFileURL(join(source, 'server', name)).href);
   const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { fakeDescriptions } = await load('jev-fake.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { localInterpretation } = await load('local-providers.mjs');
   const origin = `https://127.0.0.1:${process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204}`;
-  const generation = join(dir, 'private-generation'), backups = join(dir, 'backups'), status = join(dir, 'runner-status.json');
-  mkdirSync(backups); writeFileSync(generation, '00000000-0000-4000-8000-000000000000\n', {mode:0o600});
+  const status = join(dir, 'runner-status.json');
   let available = true, matchingAvailable = typeof classify === 'function', modelCalls = 0, busy = false, loss = null;
   const holds = [];
   const calls = [], modelInputs = [];
@@ -78,7 +77,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
   })) };
   const heartbeat = () => writeFileSync(status, JSON.stringify({ schemaVersion: 1, identity: 'assembled-local-queue', sourceCommit: API_COMMIT, buildIdentity: 'assembled-local', ready: true, updatedAt: new Date(now()).toISOString(), classifierVersion, capabilities: { search: available, companyRequests: knownCompanyRequests, aiMatching: matchingAvailable } }), { mode: 0o640 });
   heartbeat(); heartbeatTimer = setInterval(heartbeat, 5000);
-  app = await createConfiguredApplication({ now, config: { dbPath: join(dir, 'state.sqlite'), privateGenerationPath: generation, backupDir: backups,
+  app = await createConfiguredApplication({ now, config: { dbPath: join(dir, 'state.sqlite'),
     servicesEnabled: true, sourceCommit: API_COMMIT, buildIdentity: 'assembled-local', runnerStatusPath: status,
     allowedOrigin: origin, trustedIngressSecret: ingressSecret, requiresInvitation: false, policiesReviewed: true, policyVersion: 'synthetic-reviewed', privacyUrl: origin + '/privacy.html', usageUrl: origin + '/usage.html',
     policyLocales, policyAssetProof,
