@@ -40,7 +40,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
   const freeWeeks=createFreeWeekRecords({db:store.db,config,now,report});services.push(freeWeeks);
-  services.push(createPersonCheck({config,now,report,browserSecret:email=>auth.browserSecret(email)}));
+  services.push(createPersonCheck({config,now,report,browsersOf:email=>auth.browsersOf(email)}));
   const terms=createTermsAcceptance({db:store.db,config,now});
   const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,terms,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});

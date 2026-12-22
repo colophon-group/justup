@@ -51,7 +51,8 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
       id TEXT PRIMARY KEY,
       email TEXT NOT NULL UNIQUE,
       created_at INTEGER NOT NULL,
-      browser_secret BLOB NOT NULL DEFAULT (randomblob(16))
+      browser_secret BLOB NOT NULL DEFAULT (randomblob(16)),
+      browsers_known_from INTEGER NOT NULL DEFAULT 0
     ) STRICT;
     CREATE TABLE IF NOT EXISTS auth_sessions (
       token_hash BLOB PRIMARY KEY,
@@ -66,21 +67,25 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   const entitlements = createEntitlements({ db, now, freeWeeks, billingEventVerifier, onAccessTransition });
   const byEmail = db.prepare('SELECT * FROM auth_accounts WHERE email = ?');
   const accountEmail = db.prepare('SELECT email FROM auth_accounts WHERE id = ?');
-  const secretOfBrowsers = db.prepare('SELECT browser_secret FROM auth_accounts WHERE email = ?');
-  const renewBrowserSecret = db.prepare('UPDATE auth_accounts SET browser_secret = randomblob(16) WHERE id = ?');
+  const knownBrowsers = db.prepare('SELECT browser_secret AS secret, browsers_known_from AS knownFrom FROM auth_accounts WHERE email = ?');
+  const forgetEarlierBrowsers = db.prepare('UPDATE auth_accounts SET browsers_known_from = max(browsers_known_from, ?) WHERE id = ?');
   const renewAllBrowserSecrets = db.prepare('UPDATE auth_accounts SET browser_secret = randomblob(16)');
   const sessionRow = db.prepare(`
-    SELECT a.id, a.email, s.expires_at
+    SELECT a.id, a.email, s.created_at, s.expires_at
     FROM auth_sessions s JOIN auth_accounts a ON a.id = s.account_id
     WHERE s.token_hash = ? AND s.expires_at > ?
   `);
   const insertSession = db.prepare(`
     INSERT INTO auth_sessions (token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)
   `);
+  const earliestStart = db.prepare(`SELECT max(browsers_known_from,
+    coalesce((SELECT max(created_at) + 1 FROM auth_sessions WHERE account_id = auth_accounts.id), 0)) AS at FROM auth_accounts WHERE id = ?`);
   const removeSession = db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?');
   const removeExpired = db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?');
   const removeAllSessions = db.prepare('DELETE FROM auth_sessions');
   const removeAccountSessions = db.prepare('DELETE FROM auth_sessions WHERE account_id = ?');
+  const removeEarlierSessions = db.prepare('DELETE FROM auth_sessions WHERE account_id = ? AND created_at < ?');
+  const otherSession = db.prepare('SELECT 1 FROM auth_sessions WHERE account_id = ? AND token_hash <> ? AND expires_at > ? LIMIT 1');
   const removeAccount = db.prepare('DELETE FROM auth_accounts WHERE id = ?');
   const insertAccount = db.prepare('INSERT INTO auth_accounts (id, email, created_at) VALUES (?, ?, ?)');
 
@@ -109,8 +114,11 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     const expiresAt = timestamp + sessionTtlMs;
     if (!Number.isSafeInteger(expiresAt) || expiresAt > MAX_TIMESTAMP) throw new TypeError('Invalid session deadline.');
     removeExpired.run(timestamp);
-    insertSession.run(digest(token), account.id, timestamp, expiresAt);
-    return { account: publicAccount(account), token, expiresAt };
+    // Later than every other session of the account, also in the same millisecond or after the clock was set back:
+    // logoutOthers goes by this order. And not before the time from which its known-browser cookie counts.
+    const createdAt = Math.max(timestamp, earliestStart.get(account.id).at);
+    insertSession.run(digest(token), account.id, createdAt, expiresAt);
+    return { account: publicAccount(account), token, createdAt, expiresAt };
   }
 
   function authenticatedCallback(callback, accountId) {
@@ -172,12 +180,23 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     return hash ? removeSession.run(hash).changes === 1 : false;
   }
 
-  // Goes into the known-browser cookies of the account with this address (known-browser.mjs).
-  const browserSecret = email => secretOfBrowsers.get(email)?.browser_secret ?? null;
+  // What the known-browser cookies of the account with this address depend on (known-browser.mjs).
+  const browsersOf = email => knownBrowsers.get(email) ?? null;
 
-  // No browser is known for this account any more, so a request for a sign-in code needs the person check again. For
-  // whatever ends the account's sessions elsewhere, in the same transaction; a browser that stays gets a new cookie.
-  function forgetKnownBrowsers(accountId) { renewBrowserSecret.run(accountId); }
+  // Ends the sessions of the account that began before this one, and the codes requested before it. A later
+  // sign-in proved the address again, so an older session, which may be stolen, cannot end it or its code.
+  // For the same reason it makes only the browsers unknown that signed in before it. `codeToken` is this browser's own
+  // code request, which stays: after the clock was set back it can look older. Returns whether no other session is left.
+  function logoutOthers(token, codeToken) {
+    return transaction(() => {
+      const hash = tokenHash(token), current = hash && sessionRow.get(hash, now());
+      if (!current) throw failure('unauthenticated');
+      removeEarlierSessions.run(current.id, current.created_at);
+      clearSignInChallenges(db, current.email, { before: current.created_at, keep: codeToken });
+      forgetEarlierBrowsers.run(current.created_at, current.id);
+      return !otherSession.get(current.id, hash, now());
+    });
+  }
 
   // Feature deletion runs in this hook and may throw to abort the whole SQL transaction.
   function deleteStoredAccount(accountId) {
@@ -231,8 +250,8 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     return { sessionsDeleted: removeAllSessions.run().changes };
   }
 
-  return { acceptPolicy, signIn, session, logout, deleteAccount, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
-    browserSecret, forgetKnownBrowsers,
+  return { acceptPolicy, signIn, session, logout, logoutOthers, deleteAccount, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
+    browsersOf,
     accessForAccount: entitlements.accessForAccount,
     applyBillingEvent: entitlements.applyBillingEvent };
 }

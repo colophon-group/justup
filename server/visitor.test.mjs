@@ -47,7 +47,7 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
   const app=await createApplication({now:()=>time,config,
     authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:()=>{},acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
       session:token=>{const id=sessions.get(token),a=accounts.get(id);return a?{account:{id:a.id,email:a.email},expiresAt:time+DAY,access:a.access}:null;},
-      browserSecret:()=>null,
+      browsersOf:()=>null,
       signIn({email},{consume,afterAuthenticated}) {const a=[...accounts.values()].find(account=>account.email===email);const token=randomBytes(32).toString('base64url');db.exec('BEGIN IMMEDIATE');try{consume();sessions.set(token,a.id);const result={token,account:a,expiresAt:time+DAY};afterAuthenticated({db,accountId:a.id});if(failNextHandoff){failNextHandoff=false;throw Object.assign(new Error('safe'),{code:'dependency_unavailable',status:503});}db.exec('COMMIT');return {...result,created:false};}catch(error){db.exec('ROLLBACK');sessions.delete(token);throw error;}},
       logout:token=>sessions.delete(token),
       deleteAccount:(token,{consume})=>{const id=sessions.get(token);db.exec('BEGIN IMMEDIATE');try{consume();deleteAccountData(id);accounts.delete(id);sessions.delete(token);db.exec('COMMIT');return {deleted:true};}catch(e){db.exec('ROLLBACK');throw e;}},

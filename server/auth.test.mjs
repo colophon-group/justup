@@ -74,6 +74,33 @@ test('logout revokes only its own session and repeated or invalid logout is harm
   for (const token of [first.token, undefined, null, '', 'invalid', 'x'.repeat(43), {}, 1]) assert.equal(auth.session(token), null);
 });
 
+test('a session ends only what began before it, and says whether another one is left', t => {
+  const { auth, count, signIn, setTime } = fixture(t);
+  const stranger = signIn('stranger@example.test'), stolen = signIn(), twin = signIn();
+  setTime(START + 1000); const here = signIn();
+  for (let attempt = 0; attempt < 2; attempt++) assert.equal(auth.logoutOthers(stolen.token), false);
+  assert.ok(auth.session(here.token)); assert.ok(auth.session(twin.token));
+  assert.equal(auth.logoutOthers(here.token), true);
+  for (const { token } of [stolen, twin]) assert.equal(auth.session(token), null);
+  for (const token of [stolen.token, undefined, 'invalid']) assert.throws(() => auth.logoutOthers(token), { code: 'unauthenticated', status: 401 });
+  assert.equal(auth.logoutOthers(here.token), true, 'nothing left to end');
+  assert.ok(auth.session(here.token)); assert.ok(auth.session(stranger.token)); assert.equal(count('auth_sessions'), 2);
+  setTime(here.expiresAt);
+  assert.throws(() => auth.logoutOthers(here.token), { code: 'unauthenticated' });
+});
+
+test('the latest sign-in is the latest session, in the same millisecond and after the clock was set back', t => {
+  const { auth, signIn, setTime } = fixture(t), sessions = [signIn(), signIn()];
+  setTime(START - 60_000); const back = signIn(); sessions.push(back, signIn());
+  assert.equal(back.expiresAt, START - 60_000 + THIRTY_DAYS, 'the lifetime counts from the clock');
+  const last = sessions.pop();
+  for (const { token } of sessions) { assert.equal(auth.logoutOthers(token), false); assert.ok(auth.session(last.token)); }
+  assert.equal(auth.logoutOthers(last.token), true);
+  for (const { token } of sessions) assert.equal(auth.session(token), null);
+  // Without any session left, the time from which browsers are known still counts.
+  auth.logout(last.token); setTime(START - 120_000); assert.equal(signIn().createdAt, auth.browsersOf(EMAIL).knownFrom);
+});
+
 test('any failing step of a sign-in leaves no account, session, revocation or transfer behind', t => {
   const { auth, db, count, signIn } = fixture(t);
   db.exec('CREATE TABLE transfers (account_id TEXT NOT NULL) STRICT');

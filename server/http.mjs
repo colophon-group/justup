@@ -111,7 +111,7 @@ function createBodyPlaces() {
 // The fixed words of the API's paths. Anything else in a path is written as ':id' to the log.
 const PATH_WORDS = new Set(['access', 'activate', 'account', 'billing', 'checkout', 'manage', 'reconcile', 'operations', 'companies', 'priority', 'deletion-code', 'confirm',
   'auth', 'code', 'stripe', 'webhook', 'positions', 'report', 'company-requests', 'accept', 'follows', 'health', 'version', 'hiring-wire', 'editions', 'jobs',
-  'preferences', 'search-options', 'searches', 'results', 'shown', 'options', 'session', 'logout', 'tasks', 'viewed', 'visitor', 'workspace', 'events', 'recovered-drafts']);
+  'preferences', 'search-options', 'searches', 'results', 'shown', 'options', 'session', 'logout', 'logout-others', 'tasks', 'viewed', 'visitor', 'workspace', 'events', 'recovered-drafts']);
 const routePattern = (method, path) => `${method} /${path.split('/').slice(1, 7).map((part) => PATH_WORDS.has(part) ? part : ':id').join('/')}`;
 
 export function createHandler({ auth, feed, tasks, db, services = [], config = {}, policyConfig=config, now = Date.now, logger = () => {} }) {
@@ -151,8 +151,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const cookie = (name, value, expiresAt) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${insecure ? '' : '; Secure'}; Max-Age=${Math.max(0, Math.floor((expiresAt - now()) / 1000))}`;
   const readPlaced = createBodyPlaces(), readWebhook = createWebhookReader(config.webhookBodyMs ?? WEBHOOK_BODY_MS);
   // Makes this browser known for the account: `cookies` for the reply. An account that is being deleted leaves no trace.
-  function rememberBrowser(account) {
-    const known = billing?.deletionConfirmed(account.id) ? null : personCheck?.known.issue(account.email) ?? null;
+  function rememberBrowser({ account, createdAt }) {
+    const known = billing?.deletionConfirmed(account.id) ? null : personCheck?.known.issue(account.email, createdAt) ?? null;
     return { token: known?.token, cookies: known ? [cookie(knownCookie, known.token, known.expiresAt)] : [] };
   }
   const limit = createRateLimiter({ ceilings: config.rateLimits, keyOf: digest, now });
@@ -240,6 +240,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         body = await readPlaced(viewer?.account.id??clientSite(network),READER_BODIES,()=>Object.assign(problem('rate_limit',429),{retryAfter:5}),
           ()=>readBody(req,method==='PATCH'&&['/workspace','/visitor/workspace'].includes(path)?65_536:maxBodyBytes));
         if(body.presentationLocale!==undefined&&body.presentationLocale!==interfaceLocale)throw problem('invalid_input');
+        // Reading the body takes as long as the sender likes. A session that ended meanwhile changes nothing any more.
+        if(viewer&&!authRoute&&!auth.session(sessionToken))throw problem('unauthenticated',401);
       }
       if (method === 'GET' && path === '/session') {
         let visitor=null;
@@ -295,22 +297,21 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const result = auth.signIn(proof, { consume: proof.consume, beforeCreate: () => limit(network, 'signup'), previousToken: sessionToken, afterAuthenticated });
         const signedIn=auth.session(result.token);
         if(result.created)try{productRecords?.observe({ownerId:signedIn.account.id,event:'account_registered',key:'registration',viewer:signedIn,locale:interfaceLocale,outcome:'accepted'});}catch{}
-        const known = rememberBrowser(signedIn.account);
+        const known = rememberBrowser(result);
         res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known.cookies,
           ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
         return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known.token,check:browser.check}),visitorHandoff});
       }
       // Signing out and deleting the account stay possible while processing is closed.
-      if(viewer&&mutation&&method!=='DELETE'&&!['/session/logout','/account/deletion-code'].includes(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
+      if(viewer&&mutation&&method!=='DELETE'&&!['/session/logout','/session/logout-others','/account/deletion-code'].includes(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
       if(billing&&path.startsWith('/account/billing')){
         if(!viewer)throw problem('unauthenticated',401);
         const result=await billing.handleBilling({method,path,url,body,accountId:viewer.account.id,sessionHash:sessionHash(sessionToken),interfaceLocale});
         return finish(result.status,result.body);
       }
       if (method === 'POST' && path === '/session/logout') {
-        // Body consumption yields: a competing logout may already have revoked
-        // this session. Only its first live transition may publish cookies.
-        if(!auth.session(sessionToken))throw problem('unauthenticated',401);
+        // Another process may have revoked this session since it was checked.
+        // Only its first live transition may publish cookies.
         if(auth.logout(sessionToken)===false)throw problem('unauthenticated',401);
         const seed=randomBytes(32).toString('base64url');
         const hint=visitorService?visitorHint(seed):null;
@@ -318,6 +319,10 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         // then retain this pair rather than racing to publish independent seeds.
         res.setHeader('Set-Cookie',[cookie(cookieName,'',now()),cookie(csrfCookie,seed,now()+3_600_000),cookie(visitorCookie,hint??'',hint==null?now():now()+86_400_000)]);
         return finish(200, { loggedOut: true });
+      }
+      if (method === 'POST' && path === '/session/logout-others') {
+        if (Object.keys(body).length) throw problem('invalid_input');
+        return finish(200, { othersLoggedOut: auth.logoutOthers(sessionToken, parsedCookies[codeCookie]) });
       }
       if (method === 'POST' && path === '/account/deletion-code') {
         const { personCheck: checkToken, ...rest } = body;

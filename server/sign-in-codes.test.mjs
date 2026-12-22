@@ -561,6 +561,90 @@ test('deletion needs a fresh code for that purpose and revokes sessions and outs
   for (const table of ['auth_accounts', 'auth_sessions', 'justup_sign_in_challenges']) assert.equal(s.count(table), 0, table);
 });
 
+test('signing out other devices ends the sessions and codes from before this sign-in, and keeps this browser with its own code', async t => {
+  const s = await setup(t), here = s.browser(), lost = s.browser('198.51.100.4'), pending = s.browser('198.51.100.5'), stranger = s.browser('198.51.100.6');
+  await lost.signIn(); await stranger.signIn('stranger@example.test');
+  await pending.session(); await pending.request(); const read = await s.mailbox.codeFor(EMAIL);
+  s.advance(1000); await here.signIn();
+  await here.call('POST', '/account/deletion-code', {}); const own = await s.mailbox.codeFor(EMAIL);
+  assert.equal((await here.call('POST', '/session/logout-others', { all: true })).code, 'invalid_input');
+  assert.equal((await lost.session()).body.user.email, EMAIL);
+  const ended = await here.call('POST', '/session/logout-others', {});
+  assert.equal(ended.status, 200); assert.deepEqual(ended.body, { othersLoggedOut: true }); assert.deepEqual(ended.cookies, []);
+  assert.equal((await lost.call('POST', '/session/logout-others', {})).code, 'unauthenticated');
+  assert.equal((await lost.session()).body.user, null);
+  assert.equal((await pending.confirm(read)).code, 'code_expired');
+  assert.equal((await stranger.session()).body.user.email, 'stranger@example.test');
+  assert.equal((await here.session()).body.user.email, EMAIL);
+  assert.deepEqual((await here.call('DELETE', '/account', { code: own })).body, { deleted: true });
+});
+
+test('an older session cannot end a newer one or keep the owner from signing in', async t => {
+  const s = await setup(t), stolen = s.browser('198.51.100.4'), owner = s.browser(), end = () => stolen.call('POST', '/session/logout-others', {});
+  await stolen.signIn(); s.advance(1000);
+  await owner.session(); await owner.request(); const code = await s.mailbox.codeFor(EMAIL);
+  for (let attempt = 0; attempt < 5; attempt++) assert.deepEqual((await end()).body, { othersLoggedOut: true });
+  assert.equal((await owner.confirm(code)).status, 200);
+  for (let attempt = 0; attempt < 5; attempt++) assert.deepEqual((await end()).body, { othersLoggedOut: false });
+  assert.equal((await owner.session()).body.user.email, EMAIL);
+  s.advance(1000); assert.deepEqual((await owner.call('POST', '/session/logout-others', {})).body, { othersLoggedOut: true });
+  assert.equal((await stolen.session()).body.user, null);
+});
+
+test('signing out other devices makes the browsers unknown that signed in before this one', async t => {
+  const s = await setup(t), signedOut = s.browser('198.51.100.5'), earlier = s.browser('198.51.100.4'), here = s.browser();
+  const end = async browser => (await browser.call('POST', '/session/logout-others', {})).body.othersLoggedOut;
+  // Without a check only a known browser gets a code.
+  const unchecked = async browser => { await browser.session(); return (await browser.requestUnchecked()).code ?? 'accepted'; };
+  await signedOut.signIn(); await signedOut.call('POST', '/session/logout', {});
+  // Not at a full second: the cookie of the calling browser counts all the same.
+  s.advance(1400); await earlier.signIn(); s.advance(1400); await here.signIn();
+  for (let attempt = 0; attempt < 3; attempt++) assert.equal(await end(earlier), false);
+  assert.equal(await unchecked(signedOut), 'person_check_required');
+  for (const browser of [earlier, here]) assert.equal(await unchecked(browser), 'accepted');
+  assert.equal(await end(here), true);
+  s.advance(HOUR);
+  // The forgotten ones cannot use up the codes of the known ones, with a check or without: this browser gets all five of the hour.
+  for (const browser of [earlier, signedOut]) for (let i = 0; i < 3; i++) { assert.equal(await unchecked(browser), 'person_check_required'); assert.equal((await browser.request()).status, 202); }
+  for (let i = 0; i < 5; i++) assert.equal(await unchecked(here), 'accepted');
+  assert.equal(await unchecked(here), 'person_check_required');
+});
+
+test('a stolen session cannot shut out the owner who is signed out everywhere', async t => {
+  const s = await setup(t), stolen = s.browser('198.51.100.4'), second = s.browser('198.51.100.5'), owner = s.browser();
+  // The thief has the session cookie, not the one of the known browser.
+  await stolen.signIn(); stolen.jar.delete('__Host-justup_known'); s.advance(1000); await owner.signIn(); await owner.call('POST', '/session/logout', {}); await owner.session(); await second.session();
+  // It is the only session left, and two networks use up what the mailbox gets for unknown browsers.
+  for (let hour = 0; hour < 3; hour++) {
+    assert.deepEqual((await stolen.call('POST', '/session/logout-others', {})).body, { othersLoggedOut: true });
+    for (const browser of [stolen, second]) for (let i = 0; i < 5; i++) await browser.request();
+    s.advance(HOUR);
+  }
+  const other = s.browser('198.51.100.6'); await other.session(); assert.equal((await other.request()).code, 'rate_limit');
+  assert.equal((await owner.requestUnchecked()).status, 202); assert.equal((await owner.confirm(await s.mailbox.codeFor(EMAIL))).status, 200);
+});
+
+test('after the clock was set back a new sign-in still counts: its browser is known and its own code stays', async t => {
+  const s = await setup(t), other = s.browser('198.51.100.4'), here = s.browser(), end = () => here.call('POST', '/session/logout-others', {});
+  await other.signIn(); s.advance(1400); await here.signIn(); assert.deepEqual((await end()).body, { othersLoggedOut: true });
+  await here.call('POST', '/session/logout', {}); s.advance(-HOUR);
+  assert.equal((await here.signIn()).status, 200); assert.equal((await here.requestUnchecked()).status, 202);
+  await other.session(); assert.equal((await other.requestUnchecked()).code, 'person_check_required');
+  await here.requestDeletionUnchecked(); const own = await s.mailbox.codeFor(EMAIL);
+  assert.deepEqual((await end()).body, { othersLoggedOut: true });
+  assert.deepEqual((await here.call('DELETE', '/account', { code: own })).body, { deleted: true });
+});
+
+test('signing out other devices needs a session and its CSRF token and counts as an account write', async t => {
+  const s = await setup(t, { config: { rateLimits: { mutation: 3 } } }), here = s.browser(), guest = s.browser('198.51.100.4');
+  await here.signIn(); await guest.session();
+  assert.equal((await guest.call('POST', '/session/logout-others', {})).code, 'unauthenticated');
+  const url = `http://127.0.0.1:${s.app.server.address().port}/api/v1/session/logout-others`, Cookie = [...here.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+  const forged = await fetch(url, { method: 'POST', body: '{}', headers: { Cookie, Origin: ORIGIN, 'X-CSRF-Token': 'x'.repeat(43), 'Content-Type': 'application/json', 'X-Justup-Ingress': INGRESS, 'X-Justup-Client-IP': '192.0.2.1' } });
+  assert.equal(forged.status, 403);
+  for (const status of [200, 200, 429]) assert.equal((await here.call('POST', '/session/logout-others', {})).status, status);
+});
+
 test('no address, code, cookie or challenge identity reaches logs, errors or URLs', async t => {
   const s = await setup(t), b = s.browser(); await b.session(); const sent = await b.request(), code = await s.mailbox.codeFor(EMAIL), { mail_id: mailId } = s.db.prepare('SELECT mail_id FROM justup_sign_in_challenges').get();
   const denied = await b.confirm(wrong(code)), token = b.jar.get('__Host-justup_code');

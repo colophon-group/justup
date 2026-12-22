@@ -1312,6 +1312,21 @@ export const messages = {
     "Disconnessione…",
     "Cerrando sesión…"
   ],
+  "Sign out other devices": ["Andere Geräte abmelden", "Déconnecter les autres appareils", "Disconnetti gli altri dispositivi", "Cerrar sesión en otros dispositivos"],
+  "Signing out other devices…": ["Andere Geräte werden abgemeldet…", "Déconnexion des autres appareils…", "Disconnessione degli altri dispositivi…", "Cerrando sesión en otros dispositivos…"],
+  "Other devices are signed out.": ["Andere Geräte sind abgemeldet.", "Les autres appareils sont déconnectés.", "Gli altri dispositivi sono disconnessi.", "Se ha cerrado la sesión en los demás dispositivos."],
+  "A more recent sign-in is active on another device. Log out and sign in again here, then sign out other devices.": [
+    "Auf einem anderen Gerät ist eine neuere Anmeldung aktiv. Melde dich hier ab und wieder an und melde dann die anderen Geräte ab.",
+    "Une connexion plus récente est active sur un autre appareil. Déconnectez-vous et reconnectez-vous ici, puis déconnectez les autres appareils.",
+    "Su un altro dispositivo è attivo un accesso più recente. Esci e accedi di nuovo qui, poi disconnetti gli altri dispositivi.",
+    "Hay un inicio de sesión más reciente en otro dispositivo. Cierra la sesión y vuelve a entrar aquí; después, cierra la sesión en los demás dispositivos."
+  ],
+  "If you think this browser’s own sign-in was copied, log out here too.": [
+    "Wenn du glaubst, dass die Anmeldung dieses Browsers selbst kopiert wurde, melde dich auch hier ab.",
+    "Si vous pensez que la connexion de ce navigateur a elle-même été copiée, déconnectez-vous ici aussi.",
+    "Se pensi che l’accesso di questo stesso browser sia stato copiato, esci anche qui.",
+    "Si crees que se ha copiado el inicio de sesión de este mismo navegador, cierra la sesión también aquí."
+  ],
   "Deleting your account…": [
     "Dein Konto wird gelöscht…",
     "Suppression de votre compte…",

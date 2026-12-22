@@ -83,6 +83,24 @@ test('follows filter real saved results; unfollow refreshes revisions without ch
     expect(runtime.modelCalls()).toBe(1);
   } finally { await device.close(); }
 });
+test('signing out other devices ends the session in another browser and keeps every tab of this one', async ({ page, context, browser }) => {
+  const device = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const other = await device.newPage(); await other.goto(runtime.origin); await login(other);
+    await page.goto(runtime.origin); await login(page);
+    const tab = await context.newPage(); await tab.goto(runtime.origin); await expect(tab.locator('#account-open .account-initials')).toBeVisible();
+    await page.bringToFront(); await page.locator('#account-open').click();
+    const button = page.getByRole('button', { name: 'Sign out other devices', exact: true });
+    await button.focus(); await page.keyboard.press('Enter');
+    await expect(page.getByRole('status').filter({ hasText: 'Other devices are signed out.' })).toBeVisible(); await expect(button).toBeFocused();
+    // The other browser learns it from its next request: saving what is typed there.
+    await other.locator('#query').fill('Typed on the other device');
+    await expect(other.locator('#header-sign-in')).toBeVisible(); await expect(other.locator('#query')).toHaveValue('');
+    expect((await (await other.request.get(`${runtime.origin}/api/v1/session`)).json()).user).toBeNull();
+    for (const kept of [page, tab]) { await kept.reload(); await expect(kept.locator('#account-open .account-initials')).toBeVisible(); await expect(kept.locator('#header-sign-in')).toBeHidden(); }
+    await expect(page.locator('#query')).toHaveValue('');
+  } finally { await device.close(); }
+});
 test('lost follow and option acknowledgements reconcile committed state without retrying writes or interpretation', async ({ page }) => {
   await page.goto(runtime.origin); await login(page); await company(page);
   runtime.loseNext('PATCH', '/follows/assembled');
