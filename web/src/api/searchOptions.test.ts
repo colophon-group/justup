@@ -22,7 +22,7 @@ test('catalogue validates explicit semantics and real identifiers without a lang
 test('visitor/account paths send options and preserve revision/follow scope with same-origin transport', async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
   const client = new ApiClient({ fetch: async (url, init) => { calls.push({ url: String(url), ...(init ? { init } : {}) }); return Response.json(String(url).endsWith('search-options') ? catalogue : { search }); } });
-  client.setSession({ user: { id: 'owner', username: 'reader' }, csrfToken: 'synthetic' } as Session);
+  client.setSession({ user: { id: 'owner', email: 'reader@example.test' }, csrfToken: 'synthetic' } as Session);
   for (const scope of ['visitor', 'account'] as const) {
     const prefix = scope === 'visitor' ? '/api/v1/visitor' : '/api/v1';
     await client.getSearchOptions(undefined, scope);

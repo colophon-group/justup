@@ -23,6 +23,7 @@ read_when: You need a first picture of the code before changing a feature.
 | `web/src/` | Browser app: `app/` layout and routes, `api/` validated client and SSE, `features/` (search, account, companies, news), `i18n/`, `public/` server rendering and Worker entry, `shared/`, `styles/`. See [web](../web/README.md). |
 | `web/policies/` | Privacy and Terms notice content and their static generator. |
 | `server/` | API, runner, model adapters and domain modules, each with an adjacent `*.test.mjs`. Entry `main.mjs`, feature composition `composition.mjs`. See [server](../server/README.md). |
+| `shared/` | Modules that both the server and the browser import ([shared modules](../shared/README.md)). |
 | `server/evals/` | Model evaluation cases and scoring ([evals](../server/evals/README.md)). |
 | `server/model-schemas/` | JSON schemas for model output. |
 | `scripts/` | CI selector, test runners, frontend artifact tools ([scripts](../scripts/README.md)). |
@@ -78,7 +79,7 @@ without any provider. The runner receives its providers from the caller instead 
   discovery finds the typed name on an `example.com` host and an evidence fetcher that serves that host a
   page naming the company, so every request resolves through the real resolution checks and spend ledger;
 - the fake JEV client of `server/jev-fake.mjs` for the AI filter, behind the ordinary spend ledger;
-- a mail client that prints verification codes to the console in place of Resend.
+- a mail client that prints sign-in and deletion codes to the console in place of Resend.
 
 Billing is off: there is no Stripe configuration, and the seeded paid account's month is a billing event
 written to the entitlement ledger. The deployed runner cannot select these stand-ins: its configuration

@@ -113,7 +113,10 @@ export async function renderPublicDocument(request: Request, env: Record<string,
       else {
         const value = record(response.value);
         const company = decodeCompany(value.company ?? value);
-        if (company.id !== route.id) throw new Error('Mismatched public company');
+        if (company.id !== route.id) {
+          if (value.movedFrom !== route.id) throw new Error('Mismatched public company');
+          return new Response(null, { status: 308, headers: { Location: new URL(canonicalPath({ ...route, id: company.id }), env.PUBLIC_ORIGIN).href } });
+        }
         initial.company = publicCompany(company);
         // Optional report evidence cannot suppress the independently valid company identity.
         try {

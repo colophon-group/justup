@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
+import { CLASSIFIER_VERSION, createJevClient, JEV_MAX_CANDIDATES, JEV_MAX_BILL_NANODOLLARS, JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, JEV_MODEL, JEV_PROVIDER, planJevBatch, parseJevResponse, readJevApiKey, readJevLimits } from './jev.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 
@@ -40,7 +40,7 @@ test('startup refuses a monthly limit that leaves less than the largest bill bel
   // the largest reservation, (28,000 bytes × 2 + 1,024) tokens.
   assert.equal(JEV_MAX_BILL_NANODOLLARS, 2_752_512);
   assert.equal(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS, 4_997_247_488);
-  assert(planJevBatch('Four day week', Array.from({ length: 24 }, (_, i) => job(`max-${i}`, 'x'.repeat(4000)))).reservation.inputTokens * 42 <= JEV_MAX_BILL_NANODOLLARS);
+  assert(planJevBatch('Four day week', Array.from({ length: JEV_MAX_CANDIDATES }, (_, i) => job(`max-${i}`, 'x'.repeat(4000)))).reservation.inputTokens * 42 <= JEV_MAX_BILL_NANODOLLARS);
   for (const value of [String(JEV_MAX_MONTHLY_LIMIT_NANODOLLARS + 1), '4999999999', '5000000000', '90000000000'])
     assert.throws(() => readJevLimits({ JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: value }), /below 5 USD/);
   for (const value of ['', '0', '-1', '1.5', '4.5e9']) assert.throws(() => readJevLimits({ JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS: value }), /Invalid runtime/);
@@ -169,10 +169,11 @@ test('an exhausted limit or subject cap refuses before any network access', asyn
 
 test('adaptive plans obey candidate/byte/token bounds and never truncate weak evidence', () => {
   const small = Array.from({ length: 100 }, (_, i) => job(`small-${i}`));
-  for (const size of [5, 12, 24]) {
+  for (const size of [5, JEV_MAX_CANDIDATES]) {
     const plan = planJevBatch('Four day week', small, { maxCandidates: size });
     assert.equal(plan.selected.length, size); assert(plan.requestBytes <= 28_000); assert(plan.reservation.inputTokens <= 60_000);
   }
+  assert.throws(() => planJevBatch('Four day week', small, { maxCandidates: JEV_MAX_CANDIDATES + 1 }), { code: 'invalid_request' });
   const large = planJevBatch('Four day week', [job('oversized', 'x'.repeat(20_000)), job('good')]);
   assert.deepEqual(large.skipped, ['oversized']); assert.deepEqual(large.selected.map((j) => j.id), ['good']);
   assert.equal(planJevBatch('Four day week', [{ ...job(), evidence: { aiEligible: true, truncated: true } }]).selected.length, 0);
@@ -213,7 +214,7 @@ test('the classifier version is the hash of the prompt, the batch layout and the
     return (await import(`data:text/javascript;base64,${Buffer.from(source.replace(from, to)).toString('base64')}`)).CLASSIFIER_VERSION; };
   return Promise.all([['Do not infer missing facts.', 'Infer missing facts.'], ['do not guess.', 'guess.'], ['Apply `rules` to this job.', 'Apply `rules`.'],
     ['title: job.title, companyName: job.companyName', 'companyName: job.companyName, title: job.title'], ['minimumProbability: 0.9', 'minimumProbability: 0.8'],
-    ['minimumConfidence: 0.85', 'minimumConfidence: 0.8'], ['MAX_CANDIDATES = 24', 'MAX_CANDIDATES = 23'], ['MAX_REQUEST_BYTES = 28_000', 'MAX_REQUEST_BYTES = 27_000'],
+    ['minimumConfidence: 0.85', 'minimumConfidence: 0.8'], ['JEV_MAX_CANDIDATES = 9', 'JEV_MAX_CANDIDATES = 8'], ['MAX_REQUEST_BYTES = 28_000', 'MAX_REQUEST_BYTES = 27_000'],
     ['MAX_QUESTION_BYTES = 14_000', 'MAX_QUESTION_BYTES = 13_999'], ['MAX_INPUT_TOKENS = 60_000', 'MAX_INPUT_TOKENS = 59_999'],
     // What reaches the model: cuts, case, accents, line endings and white space of the posting and the condition.
     ['descriptionText: job.bodyText', 'descriptionText: job.bodyText.slice(0, 13_000)'], ['descriptionText: job.bodyText', 'descriptionText: job.bodyText.toLowerCase()'],

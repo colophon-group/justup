@@ -3,22 +3,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { decodeHiringWire } from "./decode.ts";
 // @ts-expect-error The browser fixtures are untyped JavaScript shared with Playwright.
-import { editorialWireEdition, serverWireEdition } from "../../../tests/browser/hiring-wire-fixture.mjs";
+import { variedWireEdition, wireEdition } from "../../../tests/browser/hiring-wire-fixture.mjs";
 
 type Raw = { state: "published"; edition: Record<string, any> & { items: Record<string, any>[] } };
-const published = (): Raw => serverWireEdition();
-const editorial = (): Raw => editorialWireEdition();
-// The decoder ignores the service's generated English sentence.
-const withoutHeadline = (raw: Raw) => ({ ...raw, edition: { ...raw.edition, items: raw.edition.items.map(({ headline: _, ...item }) => item) } });
+const published = (): Raw => wireEdition();
+const editorial = (): Raw => variedWireEdition();
 test("public editions retain published comparison facts and honest unavailable state", () => {
   const raw = published(), value = decodeHiringWire(raw);
   assert.equal(value.state, "published");
-  assert.deepEqual(value, withoutHeadline(raw));
-  assert.equal(value.edition?.items[0]?.headlines, undefined);
-  assert.equal(value.edition?.items[0]?.activity.daily, undefined);
+  assert.deepEqual(value, raw);
   assert.deepEqual(decodeHiringWire({ state: "unavailable", edition: null }), { state: "unavailable", edition: null });
   const zero = published();
-  zero.edition.items[0]!.activity = { current: 3, previous: 0, change: 3, percentageChange: null };
+  zero.edition.items[0]!.activity = { current: 3, previous: 0, change: 3, percentageChange: null, daily: [0, 0, 3, 0, 0, 0, 0] };
   assert.equal(decodeHiringWire(zero).edition?.items[0]?.activity.percentageChange, null);
   const homepage = published();
   homepage.edition.items[0]!.company.url = "https://example.com/about/company/";
@@ -30,7 +26,7 @@ test("malformed news dates, identities, URLs and inconsistent numbers never rend
     (v: Raw) => { v.edition.id = "2026-02-30"; },
     (v: Raw) => { v.edition.publishedAt = "not-a-date"; },
     (v: Raw) => { v.edition.snapshotAt = "2026-10-25T00:00:00.000Z"; },
-    (v: Raw) => { v.edition.expiresAt = "2026-11-03T00:00:00.000Z"; },
+    (v: Raw) => { v.edition.expiresAt = "2026-11-02T00:00:00.000Z"; },
     (v: Raw) => { v.edition.expiresAt = "not-a-deadline"; },
     (v: Raw) => { v.edition.items[0]!.company.id = "../private"; },
     (v: Raw) => { v.edition.items[0]!.company.url = "javascript:alert(1)"; },
@@ -54,19 +50,11 @@ test("malformed news dates, identities, URLs and inconsistent numbers never rend
 
 test("an editorial edition keeps the phrase in every language and the seven daily counts", () => {
   const raw = editorial(), value = decodeHiringWire(raw);
-  assert.deepEqual(value, withoutHeadline(raw));
+  assert.deepEqual(value, raw);
   for (const [index, item] of raw.edition.items.entries()) {
     assert.deepEqual(value.edition?.items[index]?.headlines, item.headlines);
     assert.deepEqual(value.edition?.items[index]?.activity.daily, item.activity.daily);
   }
-  const phraseOnly = editorial();
-  delete phraseOnly.edition.items[0]!.activity.daily;
-  assert.equal(decodeHiringWire(phraseOnly).edition?.items[0]?.activity.daily, undefined);
-  assert.equal(decodeHiringWire(phraseOnly).edition?.items[0]?.headlines?.de, "Stellenaktivität nimmt zu");
-  const seriesOnly = editorial();
-  delete seriesOnly.edition.items[0]!.headlines;
-  assert.equal(decodeHiringWire(seriesOnly).edition?.items[0]?.headlines, undefined);
-  assert.equal(decodeHiringWire(seriesOnly).edition?.items[0]?.activity.daily?.length, 7);
 });
 test("editorial phrases carry no figures or markup and daily counts must add up to the week", () => {
   const mutations: ((v: Raw) => void)[] = [
@@ -77,6 +65,9 @@ test("editorial phrases carry no figures or markup and daily counts must add up 
     v => { v.edition.items[0]!.activity.daily = [-1, 5, 3, 5, 4, 7, 8]; },
     v => { v.edition.items[0]!.activity.daily = [3, 4, 3, 5, 4, 6, null]; },
     v => { v.edition.items[0]!.activity.daily = null; },
+    v => { delete v.edition.items[0]!.activity.daily; },
+    v => { delete v.edition.items[0]!.headlines; },
+    v => { v.edition.items[0]!.headlines.de = "Fünfzig neue Stellen"; },
     v => { v.edition.items[0]!.headlines = "Listing activity picks up"; },
     v => { v.edition.items[0]!.headlines = null; },
     v => { delete v.edition.items[0]!.headlines.it; },

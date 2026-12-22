@@ -63,10 +63,9 @@ async function fixture(temporary) {
   const git = (...args) => execFileSync('git', args, { cwd: repository, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
   git('init', '-q'); git('config', 'user.name', 'Fixture'); git('config', 'user.email', 'fixture@example.test');
   await mkdir(join(repository, 'web/public'), { recursive: true }); await mkdir(join(repository, 'deploy/frontend'), { recursive: true });
-  await mkdir(join(repository, 'server'));
-  for (const name of ['geonames-country-codes.mjs', 'geonames-country-codes.d.mts']) {
-    await writeFile(join(repository, 'server', name), await readFile(new URL(`server/${name}`, root)));
-  }
+  await mkdir(join(repository, 'server')); await mkdir(join(repository, 'shared'));
+  await writeFile(join(repository, 'shared/example.mjs'), 'export const shared = true;');
+  await writeFile(join(repository, 'shared/example.d.mts'), 'export const shared: boolean;');
   await writeFile(join(repository, 'server/unrelated.mjs'), 'throw new Error("Unrelated server file");');
   await writeFile(join(repository, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', private: true, scripts: { build: 'node web/build-fixture.mjs' } }));
   await writeFile(join(repository, 'package-lock.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'fixture', version: '1.0.0' } } }));
@@ -74,14 +73,14 @@ async function fixture(temporary) {
   for (const name of ['privacy.html', 'usage.html']) await writeFile(join(repository, 'web/public', name), '<h1>Policy</h1>');
   await writeFile(join(repository, 'web/build-fixture.mjs'), `
     import {mkdirSync,copyFileSync,writeFileSync,existsSync} from 'node:fs';
-    import {isKnownCountryCode} from '../server/geonames-country-codes.mjs';
-    if (!existsSync('server/geonames-country-codes.d.mts') || existsSync('server/unrelated.mjs')) throw new Error('Wrong staged build inputs');
+    import {shared} from '../shared/example.mjs';
+    if (!existsSync('shared/example.d.mts') || existsSync('server/unrelated.mjs')) throw new Error('Wrong staged build inputs');
     mkdirSync('web/dist/assets',{recursive:true});
     mkdirSync('web/worker-dist',{recursive:true});
     copyFileSync('deploy/frontend/worker.mjs','web/worker-dist/worker.mjs');
     copyFileSync('web/index.html','web/dist/index.html');
     for(const name of ['privacy.html','usage.html']) copyFileSync('web/public/'+name,'web/dist/'+name);
-    writeFileSync('web/dist/assets/app.fixture.js',JSON.stringify({privateBuildValue:process.env.VITE_PRIVATE_CANARY??null, knownCountry:isKnownCountryCode('CH')}));
+    writeFileSync('web/dist/assets/app.fixture.js',JSON.stringify({privateBuildValue:process.env.VITE_PRIVATE_CANARY??null, shared}));
     writeFileSync('web/dist/assets/app.fixture.css','body { color: black; }');
     writeFileSync('web/dist/assets/lazy.fixture.js','export const deferred = true;');
   `);
@@ -89,6 +88,17 @@ async function fixture(temporary) {
   git('add', '.'); git('commit', '-qm', 'Fixture');
   return { repository, git, sha: git('rev-parse', 'HEAD') };
 }
+
+test('a failing build reports what the build printed', async () => {
+  const temporary = await mkdtemp(join(tmpdir(), 'justup-frontend-failure-'));
+  try {
+    const { repository, git } = await fixture(temporary);
+    await writeFile(join(repository, 'web/build-fixture.mjs'), "console.log('Printed before failing'); throw new Error('Missing build input');");
+    git('commit', '-qam', 'Break the build');
+    await assert.rejects(prepare(git('rev-parse', 'HEAD'), join(temporary, 'artifact'), repository),
+      ({ message }) => /^npm run build failed \(exit code \d+\)/.test(message) && message.includes('Printed before failing') && message.includes('Missing build input'));
+  } finally { await rm(temporary, { recursive: true, force: true }); }
+});
 
 test('artifact builds committed source, ignores dirty input and filters operator environment before retaining exact bytes', async () => {
   const temporary = await mkdtemp(join(tmpdir(), 'justup-frontend-'));
@@ -102,7 +112,7 @@ test('artifact builds committed source, ignores dirty input and filters operator
     const release = await prepare(sha, first, repository);
     assert.deepEqual(await prepare(sha, second, repository), release);
     assert.equal(await readFile(join(first, 'assets/index.html'), 'utf8'), committedIndex);
-    assert.deepEqual(JSON.parse(await readFile(join(first, 'assets/assets/app.fixture.js'), 'utf8')), { privateBuildValue: null, knownCountry: true });
+    assert.deepEqual(JSON.parse(await readFile(join(first, 'assets/assets/app.fixture.js'), 'utf8')), { privateBuildValue: null, shared: true });
     assert.equal(release.assets.length, 6);
     await assert.rejects(prepare(sha, first, repository), /must not exist/);
     await assert.rejects(prepare('HEAD', join(temporary, 'bad'), repository), /exact/);

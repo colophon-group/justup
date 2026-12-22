@@ -1,6 +1,6 @@
 ---
 summary: Bounded operator entry points for the weekly Hiring Wire task and history validation.
-read_when: Operating the shared runner's weekly task, validating its authoritative export or maintaining its editorial tools.
+read_when: Operating the shared runner's weekly task, or validating its authoritative export.
 ---
 
 # Hiring Wire commands
@@ -11,7 +11,7 @@ These commands run without model credentials. They never start a provider, insta
 
 The existing shared runner owns the fixed Monday 00:00 UTC tick through its
 `beforeClaim` integration hook. It persists one period across restarts and gives
-dependency unavailability at most three automatic attempts with 15-minute and
+a period at most three automatic attempts with 15-minute and
 two-hour backoff. This CLI is a manual/operator entry point to the same enqueue
 helper. No separate timer or daemon invokes it. The runner claims every other
 kind first and pauses in-flight Wire when other work arrives, only after its
@@ -19,10 +19,11 @@ cancelled request has settled, using the same global lease. The command does
 not establish authoritative coverage, qualify a model, activate automation or grant
 model access to this database.
 
+See [the integration contract](../../docs/hiring-wire-integration.md)
+for protected configuration and recovery.
+
 `node scripts/hiring-wire/check-snapshot.mjs /absolute/reviewed-snapshot.json --period 2026-11-02T00:00:00.000Z` validates a bounded source projection and prints aggregate counts and a hash. It does not import, publish or echo source identifiers. A valid file still needs the reviewed authoritative producer; syntax validation cannot establish source trust.
 
 `node scripts/hiring-wire/check-snapshot.mjs --artifact --source-version jobseek-coverage-v2 --period 2026-11-02T00:00:00.000Z < "$private_producer_wrapper"` validates the exact Jobseek wrapper, its inner hash and the compiled period. It does not install the file: the runner reads the wrapper from the protected `sourceCoverage` directory described in [the integration contract](../../docs/hiring-wire-integration.md#protected-configuration).
-
-The durable selection script is a small declarative recipe in `hiring_wire_tool_versions`. The model reads, replaces and executes it through the exported narrow tools in `server/hiring-wire-editorial.mjs`. It controls shortlist filtering, sorting, the item budget and avoidance of recent selections. Arbitrary JavaScript, commands, paths and URLs are rejected. Each edition saves the exact recipe revision and content; the newest 32 working revisions remain available. Source changes use normal repository review, while bounded recipe updates form the editorial workspace.
 
 The server suite recursively discovers the Wire tests, including the CLI contract, with `node scripts/test-server.mjs`. Synthetic fixtures are test-only and cannot become shipped editions. No new package or permanent service is used.

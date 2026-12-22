@@ -29,6 +29,15 @@ export function accessDate(value: string, locale: InterfaceLocale): string {
   return new Date(value).toLocaleDateString(formattingLocale(locale), { day: 'numeric', month: 'long', year: 'numeric' });
 }
 
+/** What deleting the account does to a subscription, or null without one. */
+export function deletionEndsSubscription(session: Session | null, locale: InterfaceLocale): string | null {
+  if (!session?.access.subscribed) return null;
+  const state = accessState(session);
+  return state.kind === 'plus' && state.until
+    ? translate(locale, 'Your subscription ends at once. Paid access until {date} is lost.', { date: accessDate(state.until, locale) })
+    : translate(locale, 'Your subscription ends at once.');
+}
+
 export function accessText(state: AccessState, locale: InterfaceLocale): { heading: string | null; body: string | null } {
   const t = translate.bind(null, locale);
   const dated = (key: 'Full access until {date}.' | 'Renews on {date}.' | 'Access continues until {date}.', until: string | null) =>
