@@ -17,6 +17,8 @@ import { draftKey, hasUnsavedTab } from "./workspace.ts";
 /** What the page around the workspace may ask of it, about saving and about a visitor this workspace may have retired. */
 export interface WorkspaceBridge {
   flush: (signal?: AbortSignal) => Promise<void>;
+  /** Texts on this page that are missing from the stored copy. */
+  unsavedTexts: () => string[];
   mayRetireVisitor: () => boolean;
   visitorRefused: () => boolean;
   visitorRetired: () => void;
@@ -62,9 +64,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired });
+    onPersistenceReady({ flush: workspace.flush, unsavedTexts: workspace.unsavedTexts, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired]);
+  }, [onPersistenceReady, workspace.flush, workspace.unsavedTexts, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),

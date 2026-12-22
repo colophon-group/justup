@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef } from "react";
 import type { ReactNode, RefObject } from "react";
+import { ReleaseNotice } from "./ReleaseNotice.tsx";
 import { focusWhenLost } from "./useFocusAfterRemoval.ts";
 
 // Suspension removes the native modal layer while preserving the caller's dialog intent.
@@ -73,6 +74,8 @@ export function Dialog({
       }}
     >
       {children}
+      {/* An open dialog covers the page's own notice. */}
+      {open ? <ReleaseNotice /> : null}
     </dialog>
   );
 }
