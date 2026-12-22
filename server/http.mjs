@@ -26,6 +26,7 @@ const SAFE_ERRORS = new Map([
   ['billing_pending','Your last request is still being processed. Please try again in a moment.'],
   ['billing_conflict','Your plan has changed. Reload the page and try again.'],
   ['billing_payment_due','Your last payment failed. Update your payment method to get full access back.'],
+  ['billing_subscription_ended','Your subscription has ended. Choose a plan to continue.'],
   ['billing_termination_pending','Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.'],
   ['billing_termination_unavailable','Your subscription could not be stopped yet. Your account has not been deleted.'],
   ['billing_operator_reconciliation_required','We need to check your subscription first. Your account has not been deleted.'],
@@ -163,10 +164,12 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const interfaceLocale=requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:viewer?readingPreferences?.preferences(viewer.account.id).interfaceLocale??null:undefined});
       let guestToken = parsedCookies[csrfCookie] ?? randomBytes(32).toString('base64url');
       const visitorToken=parsedCookies[visitorCookie]??null;
-      const visitorRoute=Boolean(visitorService)&&/^\/visitor\/(?:searches(?:\/[^/]+(?:\/(?:confirm|results|options))?)?|search-options|tasks\/[^/]+|workspace(?:\/recovered-drafts\/[^/]+)?|viewed|session)$/.test(path);
+      const visitorRoute=Boolean(visitorService)&&/^\/visitor\/(?:searches(?:\/[^/]+(?:\/(?:confirm|results(?:\/shown)?|options))?)?|search-options|tasks\/[^/]+|workspace(?:\/recovered-drafts\/[^/]+)?|viewed|session)$/.test(path);
       const authRoute = method === 'POST' && ['/auth/code', '/auth/session'].includes(path);
       const mutation = method !== 'GET';
-      category = authRoute ? 'auth' : mutation ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
+      // Asking which shown rows still match changes nothing. It is a POST only because its list is too long for an address.
+      const shownRows = method === 'POST' && /^(?:\/visitor)?\/searches\/[^/]+\/results\/shown$/.test(path);
+      category = authRoute ? 'auth' : mutation && !shownRows ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
       if (category !== 'health') limit(network, category);
       let body;
       if (mutation) {
@@ -327,7 +330,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           return principal;
         };
         readAuthority();
-        liveResults.openStream({req,res,readAuthority,searchId,revision,authorityKey:digest(`${anonymous?'visitor':'session'}:${anonymous?visitorToken:token}:${admittedPolicy}`),
+        liveResults.openStream({req,res,readAuthority,searchId,revision,networkKey:digest(clientSite(network)),authorityKey:digest(`${anonymous?'visitor':'session'}:${anonymous?visitorToken:token}:${admittedPolicy}`),
           lastEventId:req.headers['last-event-id']??null});
         return;
       }

@@ -80,6 +80,7 @@ export function SearchWorkspace({
     else workspace.select(id);
   };
   const inputRef = useRef<HTMLTextAreaElement>(null),
+    keepSearchButton = useRef<HTMLButtonElement>(null),
     focusAfterDelete = useRef(false);
   useLayoutEffect(() => {
     if (!active) { setPendingDelete(null); setPendingDiscard(null); }
@@ -215,7 +216,7 @@ export function SearchWorkspace({
                       workspace.beginEditing();
                       setFocused(true);
                     }}
-                    onBlur={() => { setFocused(false); void workspace.flush().catch(() => {}); }}
+                    onBlur={() => { setFocused(false); workspace.saveOnLeave(); }}
                     onKeyDown={(event) => {
                       if (
                         event.key === "Enter" &&
@@ -269,21 +270,21 @@ export function SearchWorkspace({
                 ? t("Search interpretation is unavailable right now. Your accepted searches remain available.")
                 : "")}
             {workspace.accountSuggested ? <button id="visitor-sign-in" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t('Sign in to continue')}</button> : null}
-            {state.proposal ? (
+            {workspace.proposal ? (
               <>
                 <strong>{t("This search needs your decision.")}</strong>
                 <p>
-                  {state.proposal.message ||
+                  {workspace.proposal.message ||
                     t("Some requirements cannot be applied.")}
                 </p>
-                {state.proposal.requirements
+                {workspace.proposal.requirements
                   .filter((item) => item.handling === "unsatisfied")
                   .map((item, index) => (
                     <p key={item.id ?? index}>
                       {item.text}: {item.reason || t("not supported")}
                     </p>
                   ))}
-                {state.proposal.warnings.map((warning, index) => (
+                {workspace.proposal.warnings.map((warning, index) => (
                   <SearchWarning
                     key={index}
                     warning={warning}
@@ -314,7 +315,7 @@ export function SearchWorkspace({
               </div>)}
             </div> : null}
             <details><summary>{t('Review the saved copy')}</summary>{Object.entries(workspace.conflict.remote.state.drafts).map(([id, text]) => <p key={id} style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{text || t("Empty draft")}</p>)}</details>
-            <div className="dialog-actions"><button className="button outline" id="keep-local-drafts" disabled={workspace.deletedSearchDrafts.length > 0} onClick={() => workspace.resolveConflict("local")}>{t('Keep my edits')}</button><button className="text-link" id="use-saved-drafts" onClick={() => workspace.resolveConflict("saved")}>{t('Use saved copy and discard these edits')}</button></div>
+            <div className="dialog-actions"><button className="button outline" id="keep-local-drafts" disabled={workspace.loading || workspace.deletedSearchDrafts.length > 0} onClick={() => workspace.resolveConflict("local")}>{t('Keep my edits')}</button><button className="text-link" id="use-saved-drafts" disabled={workspace.loading} onClick={() => workspace.resolveConflict("saved")}>{t('Use saved copy and discard these edits')}</button></div>
           </section> : null}
           {workspace.recoveredDrafts.length ? <details className="helper" id="recovered-drafts"><summary>{t(workspace.recoveredDrafts.length === 1 ? "{count} saved draft" : "{count} saved drafts", { count: workspace.recoveredDrafts.length.toLocaleString(locale) })}</summary>
             {workspace.recoveredDrafts.map(draft => <div key={draft.id} data-recovered-draft={draft.id}>
@@ -379,6 +380,7 @@ export function SearchWorkspace({
         }}
         labelledBy="delete-search-title"
         describedBy="delete-search-description"
+        initialFocus={keepSearchButton}
       >
         <div className="dialog-heading">
           <span className="eyebrow">{t("YOUR SEARCHES")}</span>
@@ -399,8 +401,8 @@ export function SearchWorkspace({
         </p>
         <div className="dialog-actions">
           <button
+            ref={keepSearchButton}
             className="button outline"
-            autoFocus
             onClick={() => setPendingDelete(null)}
           >{t("Keep search")}</button>
           <button

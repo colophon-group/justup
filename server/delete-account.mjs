@@ -4,9 +4,9 @@
 import { realpathSync, lstatSync } from 'node:fs';
 import { text } from 'node:stream/consumers';
 import { pathToFileURL } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
 import { normalizedEmail } from './account-provider-clients.mjs';
 import { runtimeEnv } from './config.mjs';
+import { connectDatabase } from './database.mjs';
 
 const USAGE = 'Usage: node server/delete-account.mjs --find < address | --delete <account ID>';
 
@@ -39,7 +39,7 @@ async function command([mode, accountId, ...rest]) {
   if (mode === '--find' && accountId === undefined) {
     const path = runtimeEnv(process.env, 'DB_PATH');
     if (!path || !lstatSync(path).isFile()) throw new Error('Set explicit JUSTUP_DB_PATH to the live application database file.');
-    const db = new DatabaseSync(path, { readOnly: true });
+    const db = connectDatabase(path, { readOnly: true });
     try { return findAccount({ db, address: await text(process.stdin) }) ?? { accountId: null }; } finally { db.close(); }
   }
   if (mode !== '--delete' || !/^[a-f0-9-]{36}$/.test(accountId ?? '') || rest.length) throw new Error(USAGE);

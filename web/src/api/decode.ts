@@ -656,7 +656,7 @@ function hostedUrl(value: unknown): string | null {
 }
 export function decodeBillingOperation(value: unknown): BillingOperation {
   const o = record(record(value, "billing operation").operation, "billing operation");
-  const kinds = ["checkout", "portal", "reconcile", "terminate"] as const, statuses = ["pending", "ready", "failed"] as const;
+  const kinds = ["checkout", "portal", "reconcile", "cancel_renewal", "resume_renewal", "terminate"] as const, statuses = ["pending", "ready", "failed"] as const;
   const kind = kinds.find(entry => entry === o.kind) ?? fail("billing operation kind");
   const status = statuses.find(entry => entry === o.status) ?? fail("billing operation status");
   const error = o.error == null ? null : record(o.error, "billing error");
@@ -699,6 +699,10 @@ export function decodeSession(value: unknown): Session {
       legacy: access.legacy === undefined ? false : flag(access.legacy, "welcome period"),
       billingEnabled: flag(access.billingEnabled, "billing status"),
       ...(access.until === undefined ? {} : { until: access.until === null ? null : date(access.until) }),
+      ...(access.plan === undefined ? {} : { plan: access.plan === null || access.plan === 'weekly' || access.plan === 'monthly' ? access.plan : fail('plan') }),
+      ...(access.renewalStopped === undefined ? {} : { renewalStopped: flag(access.renewalStopped, 'renewal') }),
+      ...(access.cancelling === undefined ? {} : { cancelling: flag(access.cancelling, 'cancellation') }),
+      ...(access.billedUntil === undefined ? {} : { billedUntil: access.billedUntil === null ? null : date(access.billedUntil) }),
       ...(access.paymentDue === undefined ? {} : { paymentDue: flag(access.paymentDue, "payment status") }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),
@@ -847,6 +851,7 @@ export function decodeCompanyRequest(value: unknown): CompanyRequest {
   return {
     id: text(o.id, "request identity"),
     input: text(o.input, "request input"),
+    ...optionalText(o, "inputWebsite"),
     status: status as CompanyRequest["status"],
     candidate: o.candidate == null ? null : decodeCompany(o.candidate),
     previewRevision:
@@ -869,7 +874,7 @@ export function decodeTask(value: unknown): Task {
   const o = record(value, "task"),
     status = text(o.status, "task status");
   if (
-    !["pending", "running", "succeeded", "warning", "failed"].includes(status)
+    !["pending", "running", "succeeded", "warning", "failed", "cancelled"].includes(status)
   )
     fail("task status");
   let result: TaskResult | null = null;
@@ -884,10 +889,14 @@ export function decodeTask(value: unknown): Task {
           ? { proposal: decodeProposal(r.proposal) }
           : { request: decodeCompanyRequest(r.request) };
   }
+  // Another change of the same search ended this check: it was cancelled, or its result belongs to a past revision.
+  if (status === "cancelled" || (status === "succeeded" || status === "warning") && o.result == null && o.error == null)
+    return { id: text(o.id, "task identity"), kind: text(o.kind, "task kind"), status: "failed", result: null,
+      error: { code: "task_superseded", message: "Your earlier check was interrupted. Submit this text when you want to try again.", retryable: true } };
   const error = o.error == null ? null : record(o.error, "task failure");
   if (
     (status === "succeeded" || status === "warning") &&
-    (result === null || error !== null)
+    error !== null
   )
     fail("task completion");
   if (status === "failed" && (result !== null || error === null))
@@ -928,8 +937,6 @@ export function decodeRequestSubmission(value: unknown): RequestSubmission {
 }
 export const decodeSearchList = (value: unknown): Search[] =>
   list(record(value).items, decodeSearch, "search list");
-export const decodeCompanyList = (value: unknown): Company[] =>
-  list(record(value).items, decodeCompany, "company list");
 export const decodeRequestList = (value: unknown): CompanyRequest[] =>
   list(record(value).items, decodeCompanyRequest, "request list");
 

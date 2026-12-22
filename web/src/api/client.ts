@@ -22,8 +22,8 @@ import {
   decodeWorkspace,
   record,
 } from "./decode.ts";
-import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
-import { liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
+import type { AccountCatalogueView, BillingPlan, RenewalChange, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
+import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sameReader } from './sessionOwner.ts';
 export class ApiError extends Error {
   readonly status: number;
@@ -426,10 +426,11 @@ export class ApiClient {
     cursor?: string | null,
     signal?: AbortSignal,
     scope: SearchScope = "account",
+    limit = 12,
   ) {
     const query = new URLSearchParams({
       revision: String(revision),
-      limit: "12",
+      limit: String(limit),
     });
     if (cursor) query.set("cursor", cursor);
     return this.request(
@@ -437,6 +438,12 @@ export class ApiClient {
       decodeResults,
       { signal },
     );
+  }
+  /** Which of these shown rows are still results of the search. */
+  getMatchingRows(searchId: string, revision: number, ids: readonly string[], signal: AbortSignal, scope: SearchScope) {
+    return this.request(`${searchPath(scope)}/${id(searchId)}/results/shown`, value => decodeShownRows(value, searchId, revision, ids), {
+      method: "POST", body: { revision, ids }, signal,
+    });
   }
   getFollows(signal?: AbortSignal) {
     return this.request('/follows', decodeFollows, { signal });
@@ -544,9 +551,13 @@ export class ApiClient {
   startCheckout(plan: BillingPlan, requestKey: string, signal?: AbortSignal) {
     return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey }, signal });
   }
-  /** Asks for the hosted Stripe billing portal, where a subscriber cancels renewal at the end of the period. */
+  /** Asks for the hosted Stripe billing portal, where a subscriber updates the card and finds the invoices. */
   openBillingPortal(requestKey: string, signal?: AbortSignal) {
     return this.request("/account/billing/manage", decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
+  }
+  /** Stops the renewal of the subscription or takes that back. Once the operation is ready, re-read the session. */
+  changeRenewal(change: RenewalChange, requestKey: string, signal?: AbortSignal) {
+    return this.request(`/account/billing/${change}-renewal`, decodeBillingOperation, { method: "POST", body: { requestKey }, signal });
   }
   /** Asks the server to compare its record of the subscription with Stripe's; then re-read the session. */
   reconcileBilling(requestKey: string, signal?: AbortSignal) {

@@ -100,7 +100,8 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
               <span className="eyebrow" id="settings-access-title">{t("Your access")}</span>
               {access.heading ? <h2 id="access-plan">{access.heading}</h2> : null}
               {access.body ? <p id="account-access">{access.body}</p> : null}
-              <a className="button dark" id="access-plans" href={pageHref('membership', locale)} onClick={() => onDialogChange(null)}>{t(state.kind === 'plus' || state.kind === 'payment-due' ? 'Manage plan ↗' : 'Explore Plus ↗')}</a>
+              {session?.access.cancelling ? <p id="access-cancelling">{t('Your cancellation is not confirmed yet. We keep trying until it is.')}</p> : null}
+              <a className="button dark" id="access-plans" href={pageHref('membership', locale)} onClick={() => onDialogChange(null)}>{t(state.kind === 'plus' || state.kind === 'payment-due' || session?.access.subscribed ? 'Manage plan ↗' : 'Explore Plus ↗')}</a>
             </section>
           </div>
           <div>
