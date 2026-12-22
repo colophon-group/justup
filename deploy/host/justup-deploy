@@ -93,6 +93,25 @@ RESTORE_SECONDS = 30 * 60
 TEMPORARY = {"api": "justup-preview-api", "runner": "justup-preview-runner", "ingest": "justup-ingest"}
 # A stalled upload must not hold the lock against a rollback.
 IDLE_SECONDS, UPLOAD_SECONDS = 60, 900
+# Every setting the units use, and the ones of them that can open more of the host.
+UNIT_SETTINGS = frozenset("""
+    AccuracySec After AmbientCapabilities BindPaths CPUQuota CPUWeight CapabilityBoundingSet ConditionPathExists Description
+    Environment EnvironmentFile ExecStart Group IOWeight IPAddressAllow IPAddressDeny InaccessiblePaths LimitCORE LimitNOFILE
+    LoadCredential LockPersonality LogNamespace MemoryDenyWriteExecute MemoryMax MemorySwapMax NoNewPrivileges OOMScoreAdjust
+    OnBootSec OnCalendar OnFailure OnUnitInactiveSec Options Persistent PrivateDevices ProcSubset ProtectClock
+    ProtectControlGroups ProtectHome ProtectHostname ProtectKernelLogs ProtectKernelModules ProtectKernelTunables ProtectProc
+    ProtectSystem RandomizedDelaySec ReadOnlyPaths ReadWritePaths RequiresMountsFor Restart RestartMaxDelaySec RestartSec
+    RestartSteps RestrictAddressFamilies RestrictNamespaces RestrictRealtime RestrictSUIDSGID Slice StandardError
+    StandardOutput SupplementaryGroups SystemCallArchitectures SystemCallErrorNumber SystemCallFilter TasksMax
+    TemporaryFileSystem TimeoutStartSec TimeoutStopSec Type UMask Unit User WantedBy Wants What Where WorkingDirectory
+""".split())
+INSIDE = rf"{VOLUME}(?:/(?!\.\.?(?:[/: ]|$))[A-Za-z0-9._-]+)+"
+GRANTS = {
+    "AmbientCapabilities": "", "CapabilityBoundingSet": "", "Group": "justup-[a-z-]+",
+    "SupplementaryGroups": "justup-preview-state|systemd-journal", "LoadCredential": "signing-key:/etc/justup/backup-signing[.]pem",
+    "BindPaths": f"{INSIDE}:/var/tmp", "EnvironmentFile": INSIDE, "ReadWritePaths": f"{INSIDE}(?: {INSIDE})*",
+    "What": "/var/lib/justup-preview[.]disk", "Where": VOLUME,
+}
 # Targets a Justup unit may name besides Justup units.
 TARGETS = frozenset(("network-online.target", "multi-user.target", "timers.target"))
 # Signs every backup, so that a restore can tell a copy of this host from another one.
@@ -190,20 +209,32 @@ def entries(stream):
 
 
 def check_unit(name: str, text: str) -> None:
-    """Refuse a unit that is not Justup's, or that names, starts or orders against another service."""
+    """Refuse a unit that is not Justup's, that names, starts or orders against another service, or that opens more of the host.
+
+    It reads a line as systemd does, which ignores spaces around a setting's name and value, and refuses what it does not know.
+    """
     if name not in UNITS:
         raise Refused(f"Not a Justup unit: {name}")
-    lines = [line for line in text.splitlines() if line and not line.startswith("#")]
-    for line in lines:
-        key, _, value = line.partition("=")
+    if re.search(r"[^\n -~]|\\", text):
+        raise Refused(f"{name} may contain only plain characters, and no backslash, which joins lines")
+    settings = []
+    for line in filter(None, map(str.strip, text.split("\n"))):
+        if line[0] in "#;" or re.fullmatch(r"\[[A-Z][a-z]+\]", line):
+            continue
+        key, _, value = map(str.strip, line.partition("="))
+        settings.append((key, value))
+        if key not in UNIT_SETTINGS:
+            raise Refused(f"{name} has a setting that no Justup unit uses: {key}")
+        if key in GRANTS and not re.fullmatch(GRANTS[key], value):
+            raise Refused(f"{name} opens more of the host: {key}")
         if key.startswith("Exec") and not (key == "ExecStart" and TURN.sub("", value).startswith(f"{VOLUME}/current/")):
             raise Refused(f"{name} runs something outside the release: {key}")
         for word in re.findall(r"[\w@.:-]+\.(?:service|socket|target|slice|timer|mount|path|scope)\b", line):
             if word not in UNITS | TARGETS:
                 raise Refused(f"{name} names another unit: {word}")
     if name.endswith(".service"):
-        users = [line for line in lines if line.startswith("User=")]
-        if len(users) != 1 or not re.fullmatch(r"User=justup-[a-z-]+", users[0]) or [line for line in lines if line.startswith("Slice=")] not in [[f"Slice={name}"] for name in SLICES] or "LogNamespace=justup" not in lines:
+        users, slices, logs = ([value for key, value in settings if key == wanted] for wanted in ("User", "Slice", "LogNamespace"))
+        if len(users) != 1 or not re.fullmatch(r"justup-[a-z-]+", users[0]) or len(slices) != 1 or slices[0] not in SLICES or logs != ["justup"]:
             raise Refused(f"{name} needs its own Justup user, a Justup slice and the Justup log namespace")
 
 

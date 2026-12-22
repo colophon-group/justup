@@ -639,6 +639,13 @@ class DeployTest(unittest.TestCase):
                 tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{change}"))
         with self.assertRaisesRegex(tool.Refused, "own Justup user"):
             tool.check_unit("justup-preview-api.service", api.replace("User=justup-preview-api", "User=root"))
+        # systemd ignores the spaces, takes the last user, and joins a line that ends with a backslash to the next one.
+        for change in ("  ExecStart=/bin/sh", "User = root", "\tUser=root", "SupplementaryGroups=docker", "SupplementaryGroups = justup-preview-state docker",
+                       "BindPaths=/etc:/var/tmp", "BindPaths=/srv/justup_preview/tmp/api:/etc", "ReadWritePaths=/srv/justup_preview/state /etc", "ReadWritePaths=/srv/justup_preview/../../etc",
+                       "EnvironmentFile=-/etc/environment", "AmbientCapabilities=CAP_NET_ADMIN", "BindReadOnlyPaths=/root", "TTYPath=/dev/tty1", "# note \\\nUser=root", "\u00a0User=root", "[Install]\nAlias=docker.service"):
+            with self.subTest(change), self.assertRaises(tool.Refused):
+                tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{change}"))
+        tool.check_unit("justup-preview-api.service", api.replace("User=", "  User = "))
         backup = (HERE / "justup-backup.service").read_text()
         tool.check_unit("justup-backup.service", backup)
         for change in (("/srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node", "/srv/justup_preview/state /bin/sh"), ("/srv/justup_preview/state /srv", "/run/lock /srv")):
