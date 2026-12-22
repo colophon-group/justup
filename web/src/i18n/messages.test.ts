@@ -149,9 +149,7 @@ const departures: Partial<Record<MessageKey, Partial<Record<Translated, string>>
   'listings report pay': { fr: correction, es: correction },
   'Where the demand is.': { de: correction },
   'The pay on paper.': { es: correction },
-  'We’re preparing the first company report.': { de: correction },
   'Updates are delayed. Comparisons resume when coverage returns.': { de: correction, es: correction },
-  'The company is in the catalogue. Its hiring history starts when we begin checking the career pages.': { es: correction },
   'Cancel renewal at any time': { de: correction },
   'Sign in to request priority for this company.': { es: correction },
   'Every company we monitor. On the record.': { de: correction, fr: correction, es: correction },
@@ -171,7 +169,6 @@ const departures: Partial<Record<MessageKey, Partial<Record<Translated, string>>
   'Priority for your company requests': { fr: correction },
   'Try your edition free for a week. No card required.': { de: correction, es: correction },
   'No automatic charge at the end of your free period.': { de: 'As "Free period ended".', es: correction },
-  'Its company profile is ready. Next, we’ll start checking its career page for jobs.': { fr: 'The design says that the jobs are checked, not looked for.', es: '"Monitorizar" is what Justup does; "revisar" reads as an approval.' },
   'Jobs will appear once we start checking the company’s career page.': { es: 'As "Its company profile is ready."' },
 };
 

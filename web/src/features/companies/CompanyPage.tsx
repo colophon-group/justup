@@ -14,14 +14,14 @@ import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, 
 import { CompanyGlobe } from './CompanyGlobe';
 import { CompanyPositions } from './CompanyPositions.tsx';
 
-function ReportPending() {
+function ReportPending({ beingAdded }: { beingAdded: boolean }) {
   const { t } = useInterfaceLocale();
   return <section className="report-pending" aria-labelledby="report-pending-title">
     <span className="report-pending-mark" aria-hidden="true">↗</span>
     <div>
       <span className="eyebrow">{t('ON OUR RADAR')}</span>
-      <h2 id="report-pending-title">{t('First report incoming.')}</h2>
-      <p>{t('The company is in the catalogue. Its hiring history starts when we begin checking the career pages.')}</p>
+      <h2 id="report-pending-title">{t('No report yet.')}</h2>
+      <p>{beingAdded ? `${t('For now, only people who requested this company can see it.')} ` : ''}{t('Its hiring history starts when we begin checking the career pages.')}</p>
     </div>
   </section>;
 }
@@ -35,7 +35,7 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
     <div>
       <span className="eyebrow">{t('ON THE RECORD')}</span>
       <h2 id="report-record-title">{t('Check the sources.')}</h2>
-      <p>{t(pending ? 'We’re preparing the first company report.' : 'Every figure starts with a company career page.')}</p>
+      <p>{t(pending ? 'There is no report for this company yet.' : 'Every figure starts with a company career page.')}</p>
     </div>
     <div className="report-record-sources">
       {links.length ? <div className="tracked-sources">
@@ -114,13 +114,13 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
             onSignIn={!signedIn && onSignIn ? () => onSignIn('Follow companies and keep them in your edition.') : undefined} />
           {positionsReady && !pending ? <a className="button dark" href="#positions">{t('See positions')} <span aria-hidden="true">↗</span></a> : null}
         </div>
-        {pending ? <span className="report-since">{t('First report incoming')}</span>
+        {pending ? <span className="report-since">{t('No report yet')}</span>
           : coveredFrom ? <span className="report-since">{t('On record since')}{' '}<time dateTime={coveredFrom}>{reportDate(coveredFrom, locale)}</time></span> : null}
       </div>
     </header>
     <FollowNotice follows={follows} />
     {reportRead === 'loading' ? <p className="report-loading" role="status"><span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Opening the company report…')}</span></p> : null}
-    {pending ? <ReportPending /> : <>
+    {pending ? <ReportPending beingAdded={beingAdded} /> : <>
       {companyReport?.listingActivity ? <HiringOverTime activity={companyReport.listingActivity} stale={companyReport.reportState === 'stale'} /> : null}
       {companyReport && hasMetrics(companyReport) ? <ReportMetrics report={companyReport} /> : null}
       {companyReport?.hiringRoles || companyReport?.roleSalaries ? <div className="report-analysis-grid">

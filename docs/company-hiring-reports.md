@@ -237,7 +237,7 @@ them, and a report without them decodes as before.
   previous week;
 - whole weekly totals.
 
-The "Last 14 days" metric is the sum of the two 7-day totals.
+The "LAST 14 DAYS" metric is the sum of the two 7-day totals. Without `listingActivity` it is left out.
 
 `tests/browser/company-report-fixture.mjs` has synthetic full, pending, stale,
 short-history and source-only reports, an available sample with no listing, unavailable samples,

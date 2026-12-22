@@ -62,7 +62,7 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
     {unavailable ? <><p role="status">{t('Positions are temporarily unavailable.')}</p>
       <button className="text-link" onClick={() => setRequest({cursor:null})}>{t('Try again')}</button></> : null}
     {state === 'ready' && page?.continuation.state === 'exhausted' && !page.items.length
-      ? <p>{t('No positions in the current sample.')}</p> : null}
+      ? <p>{t('No recent positions.')}</p> : null}
     {state === 'idle' ? <button className="text-link" onClick={() => {
       history.replaceState(history.state,'','#positions');
       setRequest({cursor:null});

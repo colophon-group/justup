@@ -112,7 +112,7 @@ test('sample reports name role families in the interface language and stay reada
     await expect.poll(() => page.evaluate(readHead)).toEqual(httpMetadata);
     await expect(page.locator('.report-role-row').first()).toContainText(software);
     await expect(page.locator('.report-role-row').last()).toContainText(data);
-    await expect(page.locator('.report-metric').nth(1)).toContainText('5 / 6');
+    await expect(page.locator('.report-metric').nth(0)).toContainText('5 / 6');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
   expect(errors).toEqual([]);
@@ -208,7 +208,7 @@ test('a requester opens a company being added, also after a reload; signed out i
     expect((await open()).status()).toBe(404);
     await expect(page.getByRole('heading', { name: 'Quillmoss', exact: true })).toBeVisible();
     await expect(page.locator('.report-facts')).toHaveText('Being added');
-    await expect(page.getByRole('heading', { name: 'First report incoming.' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'No report yet.' })).toContainText('For now, only people who requested this company can see it. Its hiring history starts');
     await expect(page.locator('#positions')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
   }

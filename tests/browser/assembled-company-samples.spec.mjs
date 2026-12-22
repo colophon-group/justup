@@ -32,9 +32,11 @@ async function expectSamples(page) {
   await expect(roles.locator('.report-coverage')).toHaveText('3 labelled · 3 unlabelled');
   await expect(roles.locator('.report-levels li')).toHaveText(['2.5–4 years 17%', 'From 5 years 17%']);
   const metrics = page.getByRole('region', { name: 'Listing snapshot' });
-  await expect(metrics.locator('.report-metric').nth(1)).toContainText('83%');
-  await expect(metrics.locator('.report-metric').nth(1)).toContainText('5 / 6 listings report pay');
-  await expect(metrics.locator('.report-metric').nth(2)).toContainText('33%');
+  // The API sends no daily counts, so the figure for the last 14 days is left out.
+  await expect(metrics.locator('.report-metric')).toHaveCount(3);
+  await expect(metrics.locator('.report-metric').nth(0)).toContainText('83%');
+  await expect(metrics.locator('.report-metric').nth(0)).toContainText('5 / 6 listings report pay');
+  await expect(metrics.locator('.report-metric').nth(1)).toContainText('33%');
   const listings = page.getByRole('region', { name: 'Worth a closer look.' });
   await expect(listings.locator('.report-workplace-key li')).toHaveText(['Remote 33%', 'Hybrid 17%', 'On-site 0%']);
   await expect(listings).toContainText('A listing can report more than one workplace mode.');
@@ -65,7 +67,7 @@ test('stale and absent real sample evidence omit numerical sections while retain
   const context = await browser.newContext({ javaScriptEnabled: false, ignoreHTTPSErrors: true }); const page = await context.newPage();
   await page.goto(runtime.origin + '/companies/assembled');
   await expect(page.getByRole('heading', { name: 'Assembled Company', exact: true })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Where the demand is.' })).toContainText('No recent sample');
+  await expect(page.getByRole('region', { name: 'Where the demand is.' })).toContainText('No recent data');
   await expect(page.locator('#company-page')).not.toContainText(/Software Engineering|USD 90,000|listings report pay|Historical hiring data is not available/);
   await context.close();
 });

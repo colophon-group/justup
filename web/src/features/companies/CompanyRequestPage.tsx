@@ -98,7 +98,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
     : request.reason === 'official_website_needed' ? t("Enter the company’s official website, with https://. Links to application portals don’t work here.")
     : request.reason === 'websites_conflict' ? t("These links lead to different websites. Which one is the company’s official website?")
     : request.clarification || t('Which company did you mean?');
-  const added = request?.status === 'accepted' ? t("{company} is in the catalogue.", { company: candidate?.name ?? request.input }) : '';
+  const added = request?.status === 'accepted' ? t(isBeingAdded(candidate) ? "{company} is being added." : "{company} is in the catalogue.", { company: candidate?.name ?? request.input }) : '';
   const outcome = added || (question ? `${t("A little more to go on.")} ${question}` : unresolved ? `${t("No confirmed match.")} ${unresolved}`
     : request?.status === 'candidate' && candidate ? `${t(listedId ? "Already in our catalogue" : "Company found")}: ${candidate.name}` : '');
   const website = safeSourceUrl(candidate?.websiteUrl);
@@ -108,7 +108,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
     <div className="section-heading"><h1>{t("WANTED")}</h1><span className="eyebrow">{t("Request a company")}</span></div>
     <div className="request-layout">
       <aside><p className="request-lead">{t("Your next role could be")}<br />{t("at a company we don’t")}<br />{t("know about. Yet.")}</p>
-        <ol className="request-steps"><li id="step-find" className={stage === 'find' ? 'active' : ''}><span>01</span>{" "}{t("Send us a lead")}</li><li id="step-confirm" className={stage === 'confirm' ? 'active' : ''}><span>02</span>{" "}{t("Confirm it’s the one")}</li><li id="step-add" className={stage === 'add' ? 'active' : ''}><span>03</span>{" "}{t("We start adding it")}</li></ol>
+        <ol className="request-steps"><li id="step-find" className={stage === 'find' ? 'active' : ''}><span>01</span>{" "}{t("Send us a lead")}</li><li id="step-confirm" className={stage === 'confirm' ? 'active' : ''}><span>02</span>{" "}{t("Confirm it’s the one")}</li><li id="step-add" className={stage === 'add' ? 'active' : ''}><span>03</span>{" "}{t("We add it")}</li></ol>
         <p className="request-note">{t("Plus members get priority.")}<br />{t("Help grow the edition.")}</p>
       </aside>
       <div id="request-content" ref={content}>
@@ -159,7 +159,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
         </> : request.status === 'accepted' ? <>
           <p className="success-stamp" aria-hidden="true">{t("On the list.")}</p>
           <h2 data-step-focus tabIndex={-1} className="success-copy">{added}</h2>
-          {isBeingAdded(candidate) ? <p>{t("Its company profile is ready. Next, we’ll start checking its career page for jobs.")}</p> : null}
+          {isBeingAdded(candidate) ? <p>{t("We review requests one by one.")}{" "}{t("For now, only people who requested this company can see it.")}</p> : null}
           {status ? <div className="candidate"><span className={`status ${status.tone}`}>{status.label}</span>
             {request.priority ? <p className="status-note">{request.priority === 'premium' ? `${t("Plus priority")} · ${t("Your request gets priority.")}` : t("Standard request")}</p> : null}</div> : null}
           <div className="candidate-actions">{addedId ? <a className="button dark" href={pageHref("company", locale, addedId)}>{t("See the company ↗")}</a> : null}

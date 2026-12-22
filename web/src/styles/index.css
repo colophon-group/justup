@@ -340,7 +340,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .report-crosshair circle { fill: var(--paper); stroke: var(--ink); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .report-gap-label { font: 11px var(--mono); fill: var(--muted); }
 .report-chart-caption { display: flex; justify-content: space-between; gap: 15px; margin-top: 6px; font-size: 10px; line-height: 1.6; opacity: .8; }
-.report-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 31px; padding: 23px 0 24px; border-block: 1px solid var(--ink); }
+.report-metrics { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin-top: 31px; padding: 23px 0 24px; border-block: 1px solid var(--ink); }
 .report-metric { display: flex; flex-direction: column; gap: 9px; padding-left: 26px; border-left: 1px solid var(--rule); }
 .report-metric:first-child { padding-left: 0; border-left: 0; }
 .report-metric > .eyebrow { font-size: 9px; letter-spacing: .6px; }
@@ -494,7 +494,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
   .report-chart .report-axis { font-size: 15px; }
   .report-chart .report-gap-label { font-size: 14px; }
   .report-chart-caption { gap: 12px; margin-top: 2px; font-size: 8px; }
-  .report-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 24px; margin-top: 24px; padding: 22px 0; }
+  .report-metrics { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 24px; margin-top: 24px; padding: 22px 0; }
   .report-metric { gap: 7px; padding-left: 19px; }
   .report-metric:nth-child(3) { padding-left: 0; border-left: 0; }
   .report-metric > .eyebrow { font-size: 8px; }

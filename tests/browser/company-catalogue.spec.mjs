@@ -316,7 +316,7 @@ for (const fullAccess of [true, false]) {
     if (fullAccess) {
       await expect(page.locator('#request-content')).toContainText('Plus priority · Your request gets priority.');
       // The company may have jobs already, so nothing is said about when they will appear.
-      await expect(page.locator('#request-content')).not.toContainText(/Next, we’ll start|Jobs will appear/u);
+      await expect(page.locator('#request-content')).not.toContainText(/We review requests|Jobs will appear/u);
     }
     else await expect(page).toHaveURL(/#membership$/u);
     expect(calls.some(call => call.key.endsWith('/accept'))).toBe(fullAccess);
@@ -340,8 +340,9 @@ test('a confirmed request ends on the list, keeps its three steps in columns on 
   await expect(page.getByRole('heading', { name: 'Test Library' })).toBeFocused();
   await page.getByRole('button', { name: 'Yes, that’s the one ↗' }).click();
   await expect(page.locator('.success-stamp')).toHaveText('On the list.');
-  await expect(page.getByRole('heading', { name: 'Meridian is in the catalogue.' })).toBeFocused();
-  await expect(page.locator('#request-status')).toHaveText('Meridian is in the catalogue.');
+  await expect(page.getByRole('heading', { name: 'Meridian is being added.' })).toBeFocused();
+  await expect(page.locator('#request-status')).toHaveText('Meridian is being added.');
+  await expect(page.locator('#request-content')).toContainText('We review requests one by one. For now, only people who requested this company can see it.');
   await expect(page.locator('#request-content')).toContainText('Jobs will appear once we start checking the company’s career page.');
   await expect(page.locator('#request-content .status')).toHaveText('Being added');
   await expect(page.locator('#request-content .status-note')).toHaveText('Standard request');
