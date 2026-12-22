@@ -1,6 +1,6 @@
 // Company catalogue: views, count, status rows, follow, priority, empty states and tail at desktop and 390px.
 import { expect, test } from '@playwright/test';
-import { enterSignInCode, requestSignInCode, signInWithCode } from './sign-in.mjs';
+import { enterSignInCode, requestSignInCode, signInWithCode, watchConfirmations } from './sign-in.mjs';
 import { pendingCompanyReport } from './company-report-fixture.mjs';
 import { access, company, companyRequest, mockApi, session, task } from './api-fixture.mjs';
 
@@ -325,6 +325,48 @@ test('Prioritize pressed signed out is carried out once after the sign-in and sa
   expect(changes().map(call => call.key)).toEqual(['POST /account/companies/meridian/priority']);
 });
 
+// The account's saved language differs from the page's, so the page reads its session again right after the sign-in.
+const inGerman = { next: reader({ capabilities: { ...capabilities, preferences: true } }),
+  'GET /preferences': { accountId: 'reader', revision: 1, interfaceLocale: 'de', supportedInterfaceLocales: ['en', 'de', 'fr', 'it', 'es'], defaultInterfaceLocale: 'en', resolvedInterfaceLocale: 'de' } };
+for (const [name, held, answer] of [
+  ['the list of requests', 'GET /company-requests', { items: [accepted('meridian', 'standard')] }],
+  ['the priority request', 'POST /account/companies/meridian/priority', { request: accepted('meridian', 'premium') }],
+  ['the follow', 'PATCH /follows/library', { accountId: 'reader', revision: 2, items: ['northline', 'library'].map(companyId => ({ companyId, followedAt: now })), invalidatedSearchIds: [] }],
+]) test(`a session check that cancels ${name} after the sign-in does not lose what was pressed`, async ({ page }) => {
+  const follow = held.startsWith('PATCH'), write = !held.startsWith('GET');
+  let calls = [], first = true, release; const cancelled = new Promise(resolve => { release = resolve; });
+  const count = key => calls.filter(call => call.key === key).length;
+  const api = await visitorApi(page, { ...inGerman,
+    // The saved language arrives while the held request is under way.
+    'GET /preferences': async () => { await expect.poll(() => count(held)).toBeGreaterThan(0); return inGerman['GET /preferences']; },
+    [held]: async () => { if (first) { first = false; await cancelled; } return answer; } });
+  calls = api.calls;
+  await (follow ? followButton(page, 'library', 'Follow Test Library') : followButton(page, 'meridian', 'Request higher priority for Meridian')).click();
+  await signInWithCode(page);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+  await expect(confirmation(page)).toHaveText(follow ? 'Du bist angemeldet. Du folgst Test Library.' : 'Du bist angemeldet. Priorität für Meridian angefragt.');
+  release();
+  // The cancelled write never reached the server here, so it is sent once more, and only once.
+  expect(api.changes()).toHaveLength(write ? 2 : 1);
+});
+
+test('a priority request made while the one from before the sign-in waits replaces it', async ({ page }) => {
+  let release; const list = new Promise(resolve => { release = resolve; });
+  const waiting = { ...library, coverage: { state: 'requested' }, setup: { state: 'queued', updatedAt: now } };
+  const { changes } = await visitorApi(page, { 'GET /companies': { items: [meridian, northline, waiting], nextCursor: null },
+    'GET /company-requests': async () => { await list; return { items: [accepted('meridian', 'standard')] }; },
+    'POST /account/companies/library/priority': { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } } });
+  await followButton(page, 'meridian', 'Request higher priority for Meridian').click();
+  await signInWithCode(page); await expect(page.locator('#account-open .account-initials')).toBeVisible();
+  await followButton(page, 'library', 'Request higher priority for Test Library').click();
+  await expect(confirmation(page)).toHaveText(plainSignIn);
+  await expect(page.locator('.follow-notice')).not.toBeEmpty();
+  release();
+  await expect(page.getByRole('group', { name: 'Company filters' }).getByRole('button', { name: 'Requested (1)' })).toBeVisible();
+  await page.waitForTimeout(200); // Time for a second request to arrive, if there were one.
+  expect(changes().map(call => call.key)).toEqual(['POST /account/companies/library/priority']);
+});
+
 test('Prioritize pressed signed out by an account without that access says so and asks for nothing', async ({ page }) => {
   const { changes } = await visitorApi(page, { next: reader({ access: access.freePeriodEnded }) });
   await followButton(page, 'meridian', 'Request higher priority for Meridian').click();
@@ -369,11 +411,12 @@ test('a Follow pressed signed out is never carried out for another account', asy
   const other = { id: 'other', email: 'other@example.test' };
   const { calls, changes } = await visitorApi(page, { next: reader({ user: other }), 'GET /follows': { accountId: 'other', revision: 0, items: [], invalidatedSearchIds: [] } });
   await followButton(page, 'library', 'Follow Test Library').click();
+  const shown = await watchConfirmations(page);
   await signInWithCode(page);
   await expect(page.locator('#account-open .account-initials')).toHaveText('OT');
   await expect.poll(() => calls.some(call => call.key === 'GET /follows')).toBe(true);
   await expect(followButton(page, 'library', 'Follow Test Library')).not.toHaveAttribute('aria-disabled', 'true');
-  await expect(confirmation(page)).toBeEmpty();
+  expect(await shown()).toEqual([]);
   expect(changes()).toHaveLength(0);
 });
 

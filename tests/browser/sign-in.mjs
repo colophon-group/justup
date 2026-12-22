@@ -14,6 +14,14 @@ export async function signInWithCode(page, { email, code = CODE } = {}) {
   await requestSignInCode(page, email);
   await enterSignInCode(page, typeof code === 'function' ? await code(email) : code);
 }
+// Every confirmation shown from now on. An empty region alone proves little: a message leaves it after a few seconds.
+export async function watchConfirmations(page) {
+  await page.evaluate(() => {
+    const region = document.querySelector('#confirmation'), shown = window.shownConfirmations = [];
+    new MutationObserver(() => { if (region.textContent) shown.push(region.textContent); }).observe(region, { childList: true, subtree: true, characterData: true });
+  });
+  return () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.shownConfirmations)))));
+}
 // In the open deletion dialog.
 export async function requestDeletionCode(page) {
   await page.locator('#confirm-delete-account').click(); await page.locator('#delete-code').waitFor();

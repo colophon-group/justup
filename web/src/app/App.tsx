@@ -338,7 +338,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const requestsView = route.page === 'companies' || reportCompany && canPrioritize(catalogueStatus(reportCompany, locale, null)) ? place : null;
   // The server follows a company when it accepts a priority request for it.
   const requests = useRequestedCompanies(client, session, requestsView, follows.retry);
-  const proveAddress = useSignedIn({ session, asked: askedAction, signInOpen: dialog === 'sign-in', place, follows, requests });
+  const proveAddress = useSignedIn({ client, session, asked: askedAction, place, follows, requests });
   const signedIn = useCallback(async (email: string) => {
     proveAddress(email);
     setDialog(null);

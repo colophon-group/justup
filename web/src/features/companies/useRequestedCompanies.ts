@@ -16,7 +16,7 @@ export interface RequestedCompanies {
   loaded: boolean;
   /** Changes whenever the request list is read again or a priority request is confirmed. */
   generation: number;
-  /** A new read of the request list is in flight; until it lands, `items` may be out of date. */
+  /** A new read of the request list is in flight or waits for a session check; until it lands, `items` may be out of date. */
   refreshing: boolean;
   /** The company whose priority request is in flight. */
   pending: string | null;
@@ -50,19 +50,32 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
   const [error, setError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const currentOwner = useRef(owner); currentOwner.current = owner;
-  const inFlight = useRef<AbortController | null>(null);
+  const inFlight = useRef<AbortController | null>(null), reading = useRef<AbortController | null>(null);
+  // A session check cancels a read or a priority request under way, and the server may have recorded the request.
+  // The list is read again once the session is confirmed.
+  const interrupted = useRef(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    inFlight.current?.abort(); setPending(null); setError('');
+    const stop = client.onSessionSuspended(() => {
+      if (!reading.current && !inFlight.current) return;
+      reading.current?.abort(); reading.current = null;
+      interrupted.current = true; setRefreshing(true);
+    });
+    const resume = client.onSessionResumed(() => { if (interrupted.current) setAttempt(value => value + 1); });
+    return () => { stop(); resume(); };
+  }, [client]);
+  useEffect(() => {
+    inFlight.current?.abort(); setPending(null); setError(''); interrupted.current = false;
     if (!available || !owner || view === null) { setRefreshing(false); return; }
-    const controller = new AbortController();
+    const controller = new AbortController(); reading.current = controller;
     setRefreshing(true);
     client.listCompanyRequests(controller.signal).then(items => {
       if (!controller.signal.aborted && currentOwner.current === owner) setState(previous => ({ owner, items: accepted(items), listed: true, generation: (previous?.generation ?? 0) + 1 }));
     }).catch(failure => {
       if (!controller.signal.aborted && !isAbortError(failure)) setError('Company requests are unavailable right now. Please try again later.');
-    }).finally(() => { if (!controller.signal.aborted) setRefreshing(false); });
-    return () => controller.abort();
-  }, [view, available, client, owner]);
+    }).finally(() => { if (!controller.signal.aborted) { reading.current = null; setRefreshing(false); } });
+    return () => { controller.abort(); if (reading.current === controller) reading.current = null; };
+  }, [view, available, client, owner, attempt]);
   useEffect(() => () => inFlight.current?.abort(), []);
   const prioritize = useCallback(async (companyId: string): Promise<boolean> => {
     if (!available || !owner || inFlight.current) return false;

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { CODE, enterDeletionCode, enterSignInCode, requestDeletionCode, requestSignInCode, signInWithCode } from './sign-in.mjs';
+import { CODE, enterDeletionCode, enterSignInCode, requestDeletionCode, requestSignInCode, signInWithCode, watchConfirmations } from './sign-in.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { mockApi, search, job, session, company, completed, task, proposal, companyRequest, capture, access } from './api-fixture.mjs';
@@ -403,9 +403,10 @@ test('a session of another account is not confirmed as this sign-in', async ({ p
   await mockApi(page, { 'GET /session': () => session({ user, csrfToken: user ? 'account-csrf' : 'test-only-csrf' }),
     'POST /auth/session': () => { user = { id: 'other', email: 'other@example.test' }; return {}; } });
   await page.goto('/'); await page.locator('#header-sign-in').click();
+  const shown = await watchConfirmations(page);
   await signInWithCode(page);
   await expect(page.locator('#account-open .account-initials')).toHaveText('OT');
-  await expect(page.locator('#confirmation')).toBeEmpty();
+  expect(await shown()).toEqual([]);
 });
 
 test('closing a pending sign-in dialog prevents its late completion from refreshing account state', async ({ page }) => {
