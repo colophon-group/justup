@@ -4,6 +4,8 @@ import { readBuild, readHealth } from '../frontend/health.mjs';
 
 const MINUTE_MS = 60_000, DAY_MS = 24 * 60 * MINUTE_MS;
 export const TRIES = 4, MAX_IMPORT_AGE_MS = 6 * 60 * MINUTE_MS, MAX_DAILY = 3;
+// A mail refused this often gives way to the next thing to tell.
+const MAX_REFUSALS = 3;
 export const PROBLEMS = {
   site: { name: 'No answer from the site', text: 'The site does not answer: the public page or the health address fails. The host, its network, the tunnel or the site Worker can be the cause.' },
   service: { name: 'Service not ready', text: 'The site answers, but the service behind it is not ready: the API or the runner is away, or a part that the API checks fails, such as the deletion journal, a cleanup or a model provider. The health address says which.' },
@@ -17,8 +19,8 @@ ${Object.values(PROBLEMS).map(({ text }) => `- ${text}`).join('\n')}
 `;
 const UNRECORDED = `A problem of the site is over, but the outside check cannot write that to its memory. A new outage may not be told until its memory works again.
 `;
-// `builds` holds the build ID that was told last, or the first one ever seen, and those that came after it.
-const EMPTY = { open: {}, builds: [], waiting: null, sent: { day: null, count: 0 }, heldOn: null };
+// `build` holds the ID that was told last, or the first one ever seen, the newest one and how often it changed between them.
+const EMPTY = { open: {}, build: null, waiting: null, sent: { day: null, count: 0 }, heldOn: null };
 
 const dayOf = at => new Date(at).toISOString().slice(0, 10);
 const minutes = at => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -52,38 +54,44 @@ async function look(origin, request, now, wait) {
   }
 }
 
-const changeOf = builds => `The build ID that the site reports changed from ${builds[0]} to ${builds.slice(1).join(', then to ')}. This repeats what the site says of itself and does not prove what runs there. If you started no deployment and no rollback, someone else may have.`;
+const changeOf = ({ told, newest, changes }) => `The build ID that the site reports changed from ${told} to ${newest}${changes > 1 ? `, with ${changes - 1} other${changes > 2 ? 's' : ''} between` : ''}. This repeats what the site says of itself and does not prove what runs there. If you started no deployment and no rollback, someone else may have.`;
 
 // A site that is down or names no build has not changed.
-function noteBuild(state, build) {
-  return build && build !== state.builds.at(-1) ? { ...state, builds: [...state.builds, build] } : state;
+function noteBuild(state, id) {
+  const { build } = state;
+  if (!id || id === build?.newest) return state;
+  return { ...state, build: build ? { ...build, newest: id, changes: build.changes + 1 } : { told: id, newest: id, changes: 0 } };
 }
 
 // Compares with what was told. Returns the same state, or a new one with the mail that tells the difference.
 function decide(state, { problems, unknown }, at) {
-  const today = dayOf(at);
-  if (state.heldOn === today) return state;
+  const today = dayOf(at), { waiting } = state, sent = state.sent.day === today ? state.sent.count : 0;
+  // Its text and what it told stay as they are while a mail waits, so that a repeated one arrives once.
+  if (waiting ? waiting.refusals < MAX_REFUSALS : state.heldOn === today) return state;
   const open = {};
   for (const key of Object.keys(PROBLEMS)) {
     if (problems.includes(key)) open[key] = state.open[key] ?? at;
     else if (unknown.includes(key) && state.open[key]) open[key] = state.open[key];
   }
-  const started = Object.keys(open).filter(key => !state.open[key]), ended = Object.keys(state.open).filter(key => !open[key]), changed = state.builds.length > 1;
-  if (!state.heldOn && !started.length && !ended.length && !changed) return state;
+  const started = Object.keys(open).filter(key => !state.open[key]), ended = Object.keys(state.open).filter(key => !open[key]);
+  // A new build alone uses no mail that a problem of the same day may need.
+  const changed = state.build?.changes > 0, news = started.length || ended.length || changed && !sent;
+  if (!news && (waiting || !state.heldOn)) return state;
 
-  let subject, parts;
-  if (state.heldOn) {
+  // What a lost mail told of a build was not told.
+  const build = waiting?.build ? { ...state.build, told: waiting.build.told, changes: waiting.build.changes + state.build.changes } : state.build, tells = build?.changes > 0 ? build : null;
+  let subject = [started.length ? 'a problem started' : ended.length && 'a problem ended', tells && 'the build changed'].filter(Boolean).join(', '), parts;
+  if (waiting || state.heldOn) {
     const wrong = Object.entries(open).map(([key, since]) => `${PROBLEMS[key].text} Seen since ${minutes(since)}.`);
-    subject = 'mails go on';
-    parts = [`No more mails were sent on ${state.heldOn}, because the daily limit was reached.`, ...wrong.length ? ['Wrong now:', ...wrong] : ['Nothing is wrong now.']];
-  } else {
-    subject = [started.length ? 'a problem started' : ended.length && 'a problem ended', changed && 'the build changed'].filter(Boolean).join(', ');
-    parts = [...started.map(key => `${PROBLEMS[key].text} Seen at ${minutes(at)}.`), ...ended.map(key => `${PROBLEMS[key].name}: this is over. It was first seen at ${minutes(state.open[key])}.`)];
-  }
-  if (changed) parts.push(`${changeOf(state.builds)} Seen at ${minutes(at)}.`);
-  const last = (state.sent.day === today ? state.sent.count : 0) >= MAX_DAILY - 1;
+    if (!waiting) subject = 'mails go on';
+    parts = [waiting ? `The mail "${waiting.subject}" of ${minutes(Date.parse(waiting.key))} was not accepted and is not sent again.` : `No more mails were sent on ${state.heldOn}, because the daily limit was reached.`,
+      ...wrong.length ? ['Wrong now:', ...wrong] : ['Nothing is wrong now.']];
+  } else parts = [...started.map(key => `${PROBLEMS[key].text} Seen at ${minutes(at)}.`), ...ended.map(key => `${PROBLEMS[key].name}: this is over. It was first seen at ${minutes(state.open[key])}.`)];
+  const last = sent >= MAX_DAILY - 1;
+  if (tells) parts.push(changeOf(tells));
   if (last) parts.push(`This is the last mail today: the limit of ${MAX_DAILY} a day is reached. The first look after ${minutes(midnightAfter(at))} tells what is wrong then.`);
-  return { ...state, open, builds: state.builds.slice(-1), heldOn: last ? today : null, waiting: { key: new Date(at).toISOString(), subject, text: `${parts.join('\n\n')}\n` } };
+  return { ...state, open, build: build && { told: build.newest, newest: build.newest, changes: 0 }, heldOn: last ? today : null,
+    waiting: { key: new Date(at).toISOString(), subject, text: `${parts.join('\n\n')}\n`, refusals: 0, build: tells } };
 }
 
 async function mailId(key) {
@@ -101,7 +109,7 @@ export async function check({ origin, request, now, wait, store, send }) {
   };
   const save = async next => { try { await store.write(next); state = next; } catch { remembers = false; } };
   const deliver = async () => {
-    if (!await post(state.waiting)) return;
+    if (!await post(state.waiting)) { await save({ ...state, waiting: { ...state.waiting, refusals: state.waiting.refusals + 1 } }); return; }
     const day = dayOf(now());
     await save({ ...state, waiting: null, sent: { day, count: state.sent.day === day ? state.sent.count + 1 : 1 } });
   };
@@ -109,18 +117,18 @@ export async function check({ origin, request, now, wait, store, send }) {
   try { state = await store.read() ?? EMPTY; } catch { remembers = false; }
   if (state.waiting) await deliver();
   const seen = await look(origin, request, now, wait);
-  const noted = noteBuild(state, seen.problems.includes('site') ? null : await readBuild(origin, request).catch(() => null));
-  // While a mail waits, its text and what it told stay as they are. The next one tells what changed since.
+  const build = seen.problems.includes('site') ? null : await readBuild(origin, request).catch(() => null);
   if (remembers) {
-    const next = noted.waiting ? noted : decide(noted, seen, now()), decided = next.waiting !== state.waiting;
-    if (next !== state) { await save(next); if (remembers && decided) await deliver(); }
+    const { waiting } = state, next = decide(noteBuild(state, build), seen, now());
+    if (next !== state) { await save(next); if (remembers && state.waiting !== waiting) await deliver(); }
   }
   // Without a record of the end the problem still counts as told, so the next one like it would stay silent.
   const mayMail = !remembers && state.heldOn !== dayOf(now());
   const unrecorded = Object.keys(state.open).some(key => !seen.problems.includes(key) && !seen.unknown.includes(key));
   if (mayMail && unrecorded) await post({ key: `${dayOf(now())}/end-not-recorded`, subject: 'a problem ended', text: UNRECORDED });
-  if (mayMail && noted.builds.length > 1) {
-    await post({ key: `${dayOf(now())}/build-not-recorded`, subject: 'the build changed', text: `${changeOf(noted.builds)}\n\nThe outside check cannot write this to its memory and repeats it every day until it can.\n` });
+  const unread = noteBuild(state, build).build;
+  if (mayMail && unread?.newest !== state.build?.newest && unread.changes) {
+    await post({ key: `${dayOf(now())}/build-not-recorded`, subject: 'the build changed', text: `${changeOf(unread)}\n\nThe outside check cannot write this to its memory and repeats it every day until it can.\n` });
   }
   // Resend delivers it once under the day's key. What is known to have been told, and a day without mails left, need none.
   if (mayMail && seen.problems.some(key => !state.open[key])) {

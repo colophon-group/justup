@@ -28,7 +28,7 @@ function world({ at = NOON } = {}) {
     },
     async send(mail) {
       w.posts.push(mail);
-      if (!w.accepts) throw new Error('refused');
+      if (typeof w.accepts === 'function' ? !w.accepts(mail) : !w.accepts) throw new Error('refused');
       assert.match(mail.id, /^[a-f0-9]{64}$/u);
       const known = w.inbox.find(({ id, at: first }) => id === mail.id && w.at - first < 24 * HOUR);
       if (known) assert.equal(mail.text, known.text, 'one id, one text'); else w.inbox.push({ ...mail, at: w.at });
@@ -46,7 +46,7 @@ const STARTED = 'a problem started', ENDED = 'a problem ended';
 
 test('the first run ever sends nothing for a healthy site and one mail for a missing one', async () => {
   const well = world(); await well.look();
-  assert.deepEqual([well.inbox.length, well.tries, well.state.builds, well.state.waiting], [0, 1, [well.build], null]);
+  assert.deepEqual([well.inbox.length, well.tries, well.state.build.told, well.state.waiting], [0, 1, well.build, null]);
   const missing = world(); missing.down(); await missing.look();
   assert.deepEqual([missing.subjects, missing.tries], [[STARTED], 4]);
   assert.match(missing.inbox[0].text, /^The site does not answer.* Seen at 2026-01-01 12:03 UTC\.\n$/u);
@@ -198,8 +198,8 @@ test('a new build ID is told once with the old and the new one', async () => {
   const w = world(); await w.watch(NOON + HOUR); assert.equal(w.inbox.length, 0);
   w.build = B; await w.watch(NOON + 3 * HOUR);
   assert.deepEqual(w.subjects, [CHANGED]);
-  assert.match(w.inbox[0].text, new RegExp(`^The build ID that the site reports changed from ${A} to ${B}\\. This repeats what the site says of itself and does not prove .* Seen at 2026-01-01 13:00 UTC\\.\n$`, 'u'));
-  w.build = A; await w.look(); assert.match(w.inbox[1].text, new RegExp(`from ${B} to ${A}\\.`, 'u'));
+  assert.match(w.inbox[0].text, new RegExp(`^The build ID that the site reports changed from ${A} to ${B}\\. This repeats what the site says of itself and does not prove .*\n$`, 'u'));
+  w.at = NOON + 13 * HOUR; w.build = A; await w.look(); assert.match(w.inbox[1].text, new RegExp(`from ${B} to ${A}\\.`, 'u'));
 });
 
 test('a site that is down or names no build has not changed, and a build that comes back with it is told', async () => {
@@ -207,27 +207,61 @@ test('a site that is down or names no build has not changed, and a build that co
   for (const version of [() => { throw new Error('unreachable'); }, () => new Response('gone', { status: 502 }), ...[null, {}, { buildIdentity: null }, { buildIdentity: '' }, { buildIdentity: 'soon' }].map(body => () => Response.json(body))]) {
     w.version = version; await w.look(); w.at += 5 * MINUTE;
   }
-  assert.deepEqual([w.inbox.length, w.state.builds], [0, [A]]);
+  assert.deepEqual([w.inbox.length, w.state.build], [0, { told: A, newest: A, changes: 0 }]);
   w.version = () => Response.json({ buildIdentity: w.build });
   w.down(); await w.look(); w.at += 5 * MINUTE;
-  w.build = B; await w.look(); w.at += 5 * MINUTE; assert.deepEqual([w.subjects, w.state.builds], [[STARTED], [A]]);
+  w.build = B; await w.look(); w.at += 5 * MINUTE; assert.deepEqual([w.subjects, w.state.build.newest], [[STARTED], A]);
   w.up(); await w.look();
   assert.deepEqual(w.subjects, [STARTED, `${ENDED}, ${CHANGED}`]);
 });
 
-test('builds that change on a day without mails left, or while a mail waits, are all told later', async () => {
-  const spent = world();
-  for (const step of ['down', 'up', 'down', 'up']) { spent[step](); await spent.look(); spent.at += 5 * MINUTE; }
-  for (const build of [B, A]) { spent.build = build; await spent.look(); spent.at += 5 * MINUTE; }
-  assert.equal(spent.inbox.length, 3);
-  await spent.watch(NOON + 14 * HOUR);
-  assert.equal(spent.inbox.length, 4); assert.match(spent.inbox[3].text, new RegExp(`Nothing is wrong now\\.\n\nThe build ID .* from ${A} to ${B}, then to ${A}\\.`, 'u'));
+test('builds never use up the mails that a problem of the same day needs', async () => {
+  const w = world(); await w.look(); w.at += 5 * MINUTE;
+  for (const build of [B, C, A]) { w.build = build; await w.watch(w.at + HOUR); }
+  assert.deepEqual(w.subjects, [CHANGED]);
+  w.down(); await w.look(); w.at += 5 * MINUTE;
+  assert.deepEqual(w.subjects, [CHANGED, `${STARTED}, ${CHANGED}`]);
+  assert.match(w.inbox[1].text, new RegExp(`^The site does not answer.*from ${B} to ${A}, with 1 other between\\.`, 'su'));
+  w.up(); await w.look(); assert.match(w.subjects[2], new RegExp(`^${ENDED}`, 'u'));
+});
 
-  const w = world(); await w.look(); w.at += 5 * MINUTE; w.accepts = false;
-  for (const build of [B, C]) { w.build = build; await w.look(); w.at += 5 * MINUTE; }
-  assert.deepEqual([w.posts.length, w.state.builds], [2, [B, C]]);
-  w.accepts = true; await w.look();
-  assert.deepEqual(w.inbox.map(({ text }) => /from (\w)\w+ to (\w)/u.exec(text).slice(1).join('')), ['ab', 'bc']);
+test('a build that waits is told at the first look of the next day', async () => {
+  for (const steps of [['down', 'up'], ['down', 'up', 'down', 'up']]) {
+    const w = world(); for (const step of steps) { w[step](); await w.look(); w.at += 5 * MINUTE; }
+    const before = w.inbox.length; w.build = B; await w.watch(Date.parse('2026-01-02T00:00:00Z')); assert.equal(w.inbox.length, before);
+    await w.watch(NOON + 14 * HOUR); assert.equal(w.inbox.length, before + 1); assert.match(w.inbox.at(-1).text, new RegExp(`from ${A} to ${B}\\.`, 'u'));
+  }
+});
+
+test('hundreds of builds stay one short text, and the outage after them is told', async () => {
+  const w = world(); w.accepts = mail => mail.text.length <= 8192;
+  for (let n = 0; n <= 300; n++) { w.build = n.toString(16).padStart(64, '0'); await w.look(); w.at += 5 * MINUTE; }
+  assert.ok(w.inbox.length <= 3); w.down(); await w.look();
+  assert.match(w.subjects.at(-1), new RegExp(`^${STARTED}`, 'u'));
+  assert.ok(w.posts.every(({ text }) => text.length < 2500)); assert.ok(JSON.stringify(w.state).length < 4000);
+});
+
+test('a mail that is refused for good gives way to the next one, which says so and repeats what it told', async () => {
+  const w = world(); await w.look(); w.at += 5 * MINUTE;
+  const bad = mail => !mail.text.startsWith('The build ID'); w.accepts = bad;
+  w.build = B; await w.watch(w.at + HOUR);
+  assert.equal(w.inbox.length, 0); assert.equal(new Set(w.posts.map(({ text }) => text)).size, 1);
+  w.down(); await w.look(); w.at += 5 * MINUTE;
+  assert.deepEqual(w.subjects, [`${STARTED}, ${CHANGED}`]);
+  assert.match(w.inbox[0].text, new RegExp(`^The mail "${CHANGED}" of 2026-01-01 12:05 UTC was not accepted and is not sent again\\.\n\nWrong now:\n\nThe site does not answer.*from ${A} to ${B}\\.`, 'su'));
+  w.up(); await w.look(); assert.deepEqual(w.subjects.slice(1), [ENDED]);
+
+  // Also when the refused one was the last of its day.
+  const spent = world(); for (const step of ['down', 'up']) { spent[step](); await spent.look(); spent.at += 5 * MINUTE; }
+  spent.accepts = mail => !mail.text.startsWith('No import'); spent.importedAt = spent.at - 7 * HOUR; await spent.watch(spent.at + HOUR);
+  assert.equal(spent.inbox.length, 2); spent.down(); await spent.look();
+  assert.equal(spent.inbox.length, 3); assert.match(spent.inbox[2].text, /Wrong now:\n\nThe site does not answer/u);
+});
+
+test('a mail that went out is not told again when the note of it fails', async () => {
+  const w = world(); await w.look(); w.at += 5 * MINUTE;
+  w.build = B; w.writes = state => state.waiting !== null; await w.look();
+  assert.deepEqual([w.posts.length, w.subjects], [1, [CHANGED]]);
 });
 
 test('a change that cannot be recorded is told once a day, and nothing is claimed without the last ID', async () => {

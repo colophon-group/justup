@@ -22,17 +22,20 @@ minutes after it dies.
 - `look.mjs` holds the rules, `worker.mjs` the schedule handler and the Durable Object that keeps what was told, and
   `outside-check.mjs` the commands. [`health.mjs`](../frontend/health.mjs) reads the health answer, and
   `server/alert-mail.mjs` sends the mail.
-- The mail about a build names the old and the new ID. Each deployment and rollback of the host sends one; without either,
+- The mail about a build names the old and the new ID. Each deployment and rollback of the host is told; without either,
   someone else may have changed what runs. It repeats what the site says of itself, so it does not prove what runs there.
-  A site that is down or names no build has not changed.
-- It sends at most 3 mails a UTC day; the third says so, and the next day begins with the state and every build since.
+  A site that is down or names no build has not changed. On a day that had a mail, it waits for the next mail about a
+  problem or for the next day, so that builds do not use up the mails. It then names the last ID told, the newest one and
+  how many came between.
+- It sends at most 3 mails a UTC day; the third says so, and the next day begins with the state.
   They count toward `JUSTUP_MAIL_ALERT_RESERVE_DAILY` and `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` of the [host](../host/settings.md): 3 and 93.
 - When its memory fails, it sends one mail a day that covers every problem, and does not tell when they end. A site that is
   well gets no mail then, and a new build stays untold while the memory cannot be read. If it can read its memory but not
   write that a problem ended, one mail a day says so while the site is well: a new outage may then stay untold. A new build
   that it cannot write is told once a day. Only a memory that fails on a day that already had mails can
   bring more than three.
-- A mail that Resend does not take is sent again at the next look, and Resend delivers a repeated one once.
+- A mail that Resend does not take is sent again at the next look, and Resend delivers a repeated one once. After three
+  refusals the next thing to tell replaces it, with everything that is wrong then.
 - It cannot tell that Cloudflare or Resend is down, that its own schedule stopped, or that search, sign-in or payment
   fails. Cloudflare lists each run under the Worker's cron events; a run whose mail or memory failed is an error there. Its log gives the
   status Resend answered: 401 or 403 for a key that does not work, 429 for a used-up quota.
