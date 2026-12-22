@@ -494,7 +494,7 @@ test('one mark that keeps failing does not stop the others made before the works
 test('visitor expiry clears old rows and offers a fresh-session reconnect without forcing account sign-in', async ({ page }) => {
   let expired = false;
   const calls = await mockApi(page, {
-    'GET /session': () => guest(), 'GET /visitor/searches': () => ({ items: expired ? [] : [search()] }),
+    'GET /session': () => expired ? { ...guest(), visitor: null } : guest(), 'GET /visitor/searches': () => ({ items: expired ? [] : [search()] }),
     'GET /visitor/workspace': () => expired ? empty() : { ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: {} } },
     'PATCH /visitor/workspace': call => ({ ...empty(), revision: call.body.expectedRevision + 1, state: { activeSearchId: call.body.activeSearchId, drafts: call.body.drafts } }),
     'GET /visitor/searches/search-1/results': () => {

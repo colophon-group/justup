@@ -89,7 +89,7 @@ for (const from of ['results', 'catalogue']) test(`going back from a company to 
   await page.goto(from === 'results' ? '/' : '/companies');
   const rows = page.locator(from === 'results' ? '[data-job]' : '#company-list [data-company]');
   await expect.poll(async () => { await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)); return rows.count(); }, { timeout: 20_000 }).toBe(20);
-  const link = rows.nth(14).locator('a[href="/companies/company-14"]').first();
+  const link = rows.locator('a[href="/companies/company-14"]').first();
   await press(link); await expect(page).toHaveURL(/company-14$/u); await expect(page.locator('#main')).toBeFocused();
   await page.goBack();
   await expect(link).toBeFocused(); await expect(link).toBeInViewport();
@@ -173,7 +173,7 @@ for (const dialog of ['languages', 'delete']) test(`a dialog closed after a sess
   let reads = 0;
   await mockApi(page, { 'GET /session': () => { reads++; return session(); }, 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() });
   await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
-  const opener = dialog === 'languages' ? page.locator('#posting-languages') : page.getByRole('button', { name: /^Delete search/u }).first();
+  const opener = dialog === 'languages' ? page.locator('#posting-languages') : page.getByRole('button', { name: 'Delete Library desk', exact: true });
   const opened = page.locator('dialog[open]'), before = reads;
   await press(opener); await expect(opened).toBeVisible();
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
