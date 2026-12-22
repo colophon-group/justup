@@ -30,11 +30,11 @@ test('one call reads aggregates only and returns a metric and five phrases per i
   assert.deepEqual(Object.keys(sent).sort(),['candidates','metrics','week']);
   for(const restricted of ['restricted-','internal-board','Earlier','Fixture','fixture-company','https://'])assert.equal(JSON.stringify(sent).includes(restricted),false,restricted);
 });
-test('figures, the company name, a false metric, unknown candidates and extra fields are rejected',async t=>{
+test('figures, a phrase without its claim, a false metric, unknown candidates and extra fields are rejected',async t=>{
   const answers={
     figure:item=>({...item,headlines:{...item.headlines,de:'Stellen legen um 35 zu'}}),
     'other digits':item=>({...item,headlines:{...item.headlines,fr:'Annonces en hausse de ٣'}}),
-    name:item=>({...item,headlines:{...item.headlines,en:'Fixture Engineering picks up'}}),
+    'no claim':item=>({...item,headlines:{...item.headlines,en:'New listings on the board'}}),
     'missing language':item=>({...item,headlines:{en:item.headlines.en}}),
     'false metric':item=>({...item,metric:'decrease'}),
     'unknown candidate':item=>({...item,factId:'0'.repeat(32)}),

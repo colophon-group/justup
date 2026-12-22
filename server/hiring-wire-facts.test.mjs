@@ -117,7 +117,11 @@ test('most_listings needs one leader that no other company, suppressed or not, c
   assert.equal(leads((scope,listings)=>{newBoard(scope);listings(2);}),true);
   assert.equal(leads((scope,listings)=>{newBoard(scope);listings(4);}),false);
   // Not observed for part of the week: its count is unknown.
-  for(const alter of [scope=>{scope.trackedSince='2026-10-28T00:00:00.000Z';},scope=>{scope.lastVerifiedAt=null;},scope=>{scope.coverage[0].state='interrupted';},scope=>{scope.coverage=[];}])assert.equal(leads(alter),false);
+  for(const alter of [scope=>{scope.trackedSince='2026-10-28T00:00:00.000Z';},scope=>{scope.lastVerifiedAt=null;},scope=>{scope.coverage[0].state='interrupted';},scope=>{scope.coverage=[];},
+    // Complete to Tuesday, and again from Friday.
+    scope=>{const [{start,end}]=scope.coverage;scope.coverage=[{start,end:'2026-10-27T00:00:00.000Z',state:'complete'},{start:'2026-10-30T00:00:00.000Z',end,state:'complete'}];}])assert.equal(leads(alter),false);
+  // A gap in the week before leaves the current week's count known.
+  assert.equal(leads(scope=>{const [{start,end}]=scope.coverage;scope.coverage=[{start,end:'2026-10-21T00:00:00.000Z',state:'complete'},{start:'2026-10-23T00:00:00.000Z',end,state:'complete'}];}),true);
 });
 test('candidates hold the largest changes and the busiest steady companies, never an inactive one',()=>{
   const fact=(id,current,change)=>({company:{id},current,change,metrics:current||change?['steady']:[]});

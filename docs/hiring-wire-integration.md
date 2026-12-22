@@ -68,7 +68,8 @@ aborts the editorial signal and awaits the handler's cancellation cleanup before
 performing a lease-token compare-and-set pause. The same task and frozen period
 resume after foreground work. A pause is not an attempt, so preemption never
 makes the task fail; only claims that end in a failure count toward its bound.
-Each paused call may already have cost money, so an edition is limited to
+Each paused call may already have cost money, so a paused edition waits ten
+minutes before it can be claimed again, and is limited to
 [five editorial calls](hiring-wire.md#the-editorial-call) in all.
 A completed, cancelled, deleted, expired or replaced lease
 cannot be resurrected by a late pause. Publication checks the abort signal and

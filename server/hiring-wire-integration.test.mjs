@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createTasks } from './tasks.mjs';
+import { createTasks,WIRE_PAUSE_MS } from './tasks.mjs';
 import { createRunner } from './runner.mjs';
 import { createHiringWireApi,createHiringWireRunner,hiringWirePeriodEnd } from './hiring-wire-integration.mjs';
 import { SOURCE_COVERAGE_VERSION } from './source-coverage.mjs';
@@ -230,7 +230,8 @@ test('preempted weekly editorial settles, publishes nothing, then resumes the sa
   assert.equal(s.tasks.get('__hiring_wire__',wireId).status,'pending');assert.equal(published(api).state,'unavailable');
   assert.equal(s.db.prepare('SELECT error_code FROM hiring_wire_executions').get().error_code,'task_preempted');
   await runner.runOnce();assert.equal(s.tasks.get('account',foreground.id).status,'succeeded');
-  await runner.runOnce();assert.equal(published(api).state,'published');assert.equal(fake.calls(),2);
+  await runner.runOnce();assert.equal(fake.calls(),1,'the preempted edition waits');
+  s.setNow(AT+WIRE_PAUSE_MS);await runner.runOnce();assert.equal(published(api).state,'published');assert.equal(fake.calls(),2);
   assert.equal(s.db.prepare("SELECT count(*) n FROM justup_tasks WHERE kind='hiring_wire'").get().n,1);
 });
 test('a Wire task whose runner died is recovered after its lease and published',async t=>{

@@ -2,7 +2,7 @@
 // can establish comparable coverage; a current listing snapshot cannot do so.
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
-import { claimsHold, namesCompany } from './hiring-wire-claims.mjs';
+import { claimsHold } from './hiring-wire-claims.mjs';
 import { WIRE_LOCALES, isWireHeadlines } from './hiring-wire-phrase.mjs';
 
 export const WIRE_FACT_VERSION = 'hiring-wire-facts-v2';
@@ -96,9 +96,10 @@ export function compileWireSnapshot(input, {periodEnd, now = Date.now()} = {}) {
       cursor = b;
     }
     if (cursor !== end) reason ??= 'insufficient_history';
-    // Whether the current week alone was observed in full.
-    const weekObserved = verified!==null && tracked <= end-WEEK && verified >= end && cursor === end
-      && scope.coverage.every(interval=>interval.state==='complete' || iso(interval.end)<=end-WEEK);
+    // Whether complete intervals cover the current week, in order and without a gap.
+    let covered = end-WEEK;
+    for (const interval of scope.coverage) if (interval.state==='complete' && iso(interval.start) <= covered) covered = Math.max(covered,iso(interval.end));
+    const weekObserved = verified!==null && tracked <= end-WEEK && verified >= end && covered === end;
     scopes.set(scope.id, {...scope, eligible:reason===null, weekObserved});
     if (reason) suppressed.push({scopeId:scope.id,reason});
   }
@@ -181,15 +182,14 @@ export function wireCandidates(facts) {
 export function validateWireSelection(data, facts) {
   bounded(data,16_384); exact(data,['items']);
   if (!Array.isArray(data.items) || data.items.length < 1 || data.items.length > WIRE_PUBLIC_BOUNDS.items) throw wireError('invalid_output');
-  const seen=new Set(), names=wireCandidates(facts).map(fact=>fact.company.name);
+  const seen=new Set();
   const items=data.items.map(item=>{
     exact(item,['factId','metric','headlines']);
     const fact=facts.find(f=>f.id===item.factId);
     if (!fact || seen.has(fact.id) || !fact.metrics.includes(item.metric)) throw wireError('invalid_output');
     seen.add(fact.id);
-    return {item,claim:{direction:directionOf(fact),metrics:fact.metrics}};
-  }).filter(({item,claim})=>isWireHeadlines(item.headlines) && WIRE_LOCALES.every(locale=>
-    claimsHold(item.headlines[locale],locale,claim) && !names.some(name=>namesCompany(item.headlines[locale],name))));
+    return {item,claim:{metric:item.metric,metrics:fact.metrics,direction:directionOf(fact)}};
+  }).filter(({item,claim})=>isWireHeadlines(item.headlines) && WIRE_LOCALES.every(locale=>claimsHold(item.headlines[locale],locale,claim)));
   if (items.length < Math.min(3,data.items.length)) throw wireError('invalid_output');
   // Typographic apostrophes, as in the rest of the interface.
   return {items:items.map(({item})=>({factId:item.factId,metric:item.metric,headlines:Object.fromEntries(WIRE_LOCALES.map(locale=>[locale,item.headlines[locale].replaceAll('\'','’')]))}))};

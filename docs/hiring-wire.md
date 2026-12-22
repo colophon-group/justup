@@ -72,7 +72,7 @@ Each fact lists the metrics that are true for it (`WIRE_METRICS`):
 | `every_day` | Every day of the week had a listing |
 
 `most_listings` compares against every company in the snapshot, suppressed scopes included. A tie withholds it, and so
-does any other company with a scope that was not observed for the whole current week, because its count is unknown.
+does any other company with a scope that has a gap in the current week, because its count is unknown.
 
 `wireCandidates` offers the editorial at most 64 companies: the 48 largest changes and the 16 busiest companies.
 
@@ -87,17 +87,16 @@ six distinct companies, for each one of its own metrics, and a phrase in every i
 `validateWireSelection` rejects the whole answer for an unknown or repeated candidate, a metric that is not true for
 it, or any other field, so a model never supplies a figure or a link: `renderWireItems` takes every number from the
 facts. An item with a missing or rejected phrase is left out. The answer stands while at least three items remain, or
-all of a smaller selection. A phrase must pass three checks in its language:
+all of a smaller selection. A phrase must pass two checks in its language:
 
 - **No figure** (`server/hiring-wire-phrase.mjs`, which the browser decoder applies too): 1 to 80 characters, only
   Latin letters, spaces, apostrophes, commas and hyphens, and no number, ordinal, multiple, fraction or percentage in
   words. Articles that also mean "one" are allowed.
 - **No claim the figures contradict** (`server/hiring-wire-claims.mjs`): no hires, staff, layoffs, company growth or
   records; no time relative to the reader ("this week", a weekday), because an edition can stay up for a second week;
-  words for up, down and steady only when the strip shows that direction; and "the most", "every day" and "a single
-  day" only for companies with that metric.
-- **No company name**: not that of any candidate, compared as whole words without regard to case or punctuation. A
-  candidate named with an ordinary word therefore rules that word out of every phrase.
+  words for up, down and steady only when the strip shows that direction; and "the most", "every day", "a single day"
+  and a return after a pause only for companies with that metric. A phrase must also make the claim of its own metric,
+  such as a word for up under `increase`, so wording the lists do not know is left out, good phrases included.
 
 The checks are word lists. They catch known wording and cannot prove a phrase true; the
 [live evaluation](../server/evals/README.md) prints the phrases for a reader to judge.

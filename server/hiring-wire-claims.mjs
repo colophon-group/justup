@@ -38,14 +38,14 @@ const CLAIMS = {
     es: '(?:el|la|los|las|lo)_más (?:el|la|los|las)_mayor* tablón_más a_la_cabeza lider* más_que_*',
   },
   down: {
-    en: 'fewer less fall* fell drop* declin* decreas* down downturn lower* slow* dip dips dipped quieter calmer cool* ease* easing shrink* shrank slump* slid* retreat* weak* reduc* thin(?:s|ned|ning|ner) taper* tail_off tails_off subsid*',
-    de: 'weniger* sink* sank* gesunken *rückgang* zurück* abnahme* nimmt_ab nehmen_ab lässt_nach lassen_nach nachlass* fällt fallen* ruhigere* wird_ruhiger werden_ruhiger geringer* niedriger* abwärts* *verlangsam* minus abflau* flaut_ab flauen_ab flauer* langsamer* abkühl* *schwäch* reduzier*',
-    fr: 'plus_(?:calme|lent|faible|bas|basse|rare|tranquille)s? moins baiss* recul* diminu* ralenti* repli* chut* tomb* faibli* rédui* réduc* décl*',
-    it: 'più_(?:tranquill|calm|lent|bass|debol|rar|fiacc)* meno cal[oai] calano diminu* diminuzione scend* sces* rallent* ribass* flession* ridu* frena* in_calo',
-    es: 'más_(?:tranquil|calmad|lent|baj|débil|floj|escas)* menos baj[aeo]n? bajada* ca(?:e|en|er|ída|ídas) descen* disminu* ralent* reduc* retroce* desaceler* afloj*',
+    en: 'fewer less fall* fell drop* declin* decreas* down downturn lower* slow* dip dips dipped quieter calmer cool* ease* easing shrink* shrank slump* slid* retreat* weak* reduc* thin(?:s|ned|ning|ner) taper* tail_off tails_off subsid* dry dries dried drying tumbl* plung* plummet* sag* sink* sank sunk collaps* evaporat* vanish* dwindl* fad(?:e|es|ed|ing) stall* wan(?:e|es|ed|ing) ebb* contract*',
+    de: 'weniger* sink* sank* gesunken *rückgang* zurück* abnahme* nimmt_ab nehmen_ab lässt_nach lassen_nach nachlass* fällt fallen* ruhigere* wird_ruhiger werden_ruhiger geringer* niedriger* abwärts* *verlangsam* minus abflau* flaut_ab flauen_ab flauer* langsamer* abkühl* *schwäch* reduzier* *schrumpf* versieg* einbruch* *brech*_ein bricht_ein brechen_ein *stürz* *sturz* *schwind* stock(?:t|en) bröckel* dünner*',
+    fr: 'plus_(?:calme|lent|faible|bas|basse|rare|tranquille)s? moins baiss* recul* diminu* ralenti* repli* chut* tomb* faibli* rédui* réduc* décl* effondr* tari* fond fondent rétréci* plong* dégringol* essouffl* dispar* s_épuis*',
+    it: 'più_(?:tranquill|calm|lent|bass|debol|rar|fiacc)* meno cal[oai] calano diminu* diminuzione scend* sces* rallent* ribass* flession* ridu* frena* in_calo croll* prosciug* precipit* assottigl* svan* esaur* contra(?:e|gg)*',
+    es: 'más_(?:tranquil|calmad|lent|baj|débil|floj|escas)* menos baj[aeo]n? bajada* ca(?:e|en|er|ída|ídas) descen* disminu* ralent* reduc* retroce* desaceler* afloj* desplom* hund* sec(?:a|an|ó)? agot* encog* desvanec* mengu* merm* contra(?:e|en|cción)',
   },
   up: {
-    en: 'more rise* rising rose up upturn* uptick* increas* higher climb* jump* surg* soar* grow* grew gain* pick(?:s|ing|ed)?_up acceler* busier livelier boost* rebound* swell* ramp*',
+    en: 'more rise* rising rose up upturn* uptick* increas* higher climb* jump* surg* soar* grow* grew gain* pick(?:s|ing|ed)?_up acceler* busier livelier boost* rebound* swell* ramp* boom* take_off takes_off heat_up heats_up',
     de: 'mehr *steig* *stieg* *anstieg* zunahme* zunehm* nimmt_zu nehmen_zu zuwachs* erhöh* höher* wächst wachs* aufwärts* aufschwung* zieht_an ziehen_an lebhafter* belebt* legt_zu legen_zu plus',
     fr: 'plus davantage hausse* augment* progress* mont(?:e|ent|ée|ées) accél* accroi* bond bondi* grimp* rebond* gagn* s_anim* intensifi*',
     it: 'più aument* cresc* sal(?:e|gono|ita|ite) rialz* maggior* increment* acceler* balz* intensific* ripres* riprend*',
@@ -56,6 +56,9 @@ const CLAIMS = {
     de: 'stabil* gleich* unverändert* konstant* stetig* beständig* genauso ebenso',
     fr: 'stable* stabil* inchangé* constant* autant même*', it: 'stabil* invariat* costant* stess* ugual* altrettant*',
     es: 'estable* estabil* constant* igual* mism* mantien* sin_cambios tantas? tantos',
+  },
+  resumed: {
+    en: 'after again back return* resum* reappear* restart*', de: 'nach wieder* erneut* zurück', fr: 'après retour* repris* reprend* reprenn* revien* de_nouveau à_nouveau', it: 'dopo di_nuovo ritorn* torna* ricompa* riprend* ripres*', es: 'tras después de_nuevo otra_vez vuelv* regres* reanud* reapar*',
   },
   everyDay: {
     en: 'every_day each_day daily', de: 'jede[nmrs]?_tag* täglich* tagtäglich*', fr: 'chaque_jour tous_les_jours quotidien* jour_après_jour', it: 'ogni_giorno tutti_i_giorni quotidian* giornalier*', es: 'cada_día todos_los_días diari* a_diario',
@@ -68,24 +71,27 @@ const patterns = (words) => Object.fromEntries(WIRE_LOCALES.map((locale) => [loc
 const banned = patterns(BANNED);
 const claims = Object.entries(CLAIMS).map(([name, words]) => [name, patterns(words)]);
 
-// Compares whole words, so letter case and punctuation make no difference.
-export const namesCompany = (phrase, company) => {
-  const name = wireWords(company);
-  return name !== '' && ` ${wireWords(phrase)} `.includes(` ${name} `);
+// The claims of which each metric's phrase must make one, so that wording the
+// lists do not know cannot stand on its own.
+const REQUIRED = {
+  increase: ['up'], decrease: ['down'], steady: ['steady'], new_activity: ['resumed'], most_listings: ['most', 'majority'], one_day: ['oneDay'], every_day: ['everyDay'],
 };
-// direction: 1, 0 or -1, as the strip shows it; metrics: those true for the company.
-export function claimsHold(phrase, locale, { direction, metrics }) {
+// metric: the one the phrase is about; metrics: all those true for the company;
+// direction: 1, 0 or -1, as the strip shows it.
+export function claimsHold(phrase, locale, { metric, metrics, direction }) {
   let text = wireWords(phrase);
+  const found = new Set();
   if (banned[locale].test(text)) return false;
   const allowed = { up: direction > 0, down: direction < 0, steady: direction === 0, most: metrics.includes('most_listings'),
-    majority: metrics.includes('most_listings') || metrics.includes('one_day'), everyDay: metrics.includes('every_day'), oneDay: metrics.includes('one_day') };
+    majority: metrics.includes('most_listings') || metrics.includes('one_day'), resumed: metrics.includes('new_activity'), everyDay: metrics.includes('every_day'), oneDay: metrics.includes('one_day') };
   for (const [name, pattern] of claims) {
     // "the most" is the stronger claim, not a majority.
     if (name === 'majority' && locale === 'en' && / ?the most(?= |$)/u.test(text)) continue;
     while (pattern[locale].test(text)) {
       if (!allowed[name]) return false;
+      found.add(name);
       text = text.replace(pattern[locale], ' |');
     }
   }
-  return true;
+  return REQUIRED[metric].some((name) => found.has(name));
 }

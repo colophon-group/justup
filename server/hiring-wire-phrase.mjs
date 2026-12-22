@@ -23,12 +23,12 @@ const NUMBER_WORDS = {
     *(?:zehn|zwanzig|dreißig|dreissig|vierzig|fünfzig|fuenfzig|sechzig|siebzig|achtzig|neunzig|hundert|tausend|million|milliarde)*
     erste[rsnm]? erstmal* dritte* drittel* siebte* zweit* beide* dutzend* doppel* doppelt* *verdoppel* *verdreifach* *vervielfach* *vervierfach* mehrfach* vielfach*
     halb* hälfte* haelfte* viertel* prozent*`,
-  fr: `zéro deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize vingt* trente* quarante* cinquante* soixante*
+  fr: `zéro deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize vingt* trente* quarante* cinquante* soixante* septante* huitante* octante* nonante*
     cent cents centaine* mille milliers? million* milliard* (?:diz|douz|quinz)aine* premi(?:er|ère)s? seconde?s? *ième*
     double* doubl* tripl* quadrupl* multipli* moitié* demi* tiers quarts? paire* pourcent*`,
   it: `zero due tre quattro cinque sei sette otto nove dieci undici dodici tredici quattordici quindici sedici diciassette diciotto diciannove
     (?:venti|trenta|quaranta|cinquanta|sessanta|settanta|ottanta|novanta)* (?:vent|trent|quarant|cinquant|sessant|settant|ottant|novant)(?:uno|otto|ina|ine)
-    *cento centinai* mille *mila migliai* milion* miliard* prim[oaie] second[oaie] terz[oaie] quart[oaie] quint[oaie] sest[oaie] settim[oi] ottav[oaie] non[oi] decim[oaie]
+    *cento* centinai* mille* *mila migliai* (?:due|tre|quattro|cinque|sei|sette|otto|nove|dieci)mila* milion* miliard* prim[oaie] second[oaie] terz[oaie] quart[oaie] quint[oaie] sest[oaie] settim[oi] ottav[oaie] non[oi] decim[oaie]
     doppi* raddoppi* tripl* quadrupl* moltiplic* metà mezz[oaie] dozzin* decin* coppi[ae] entramb* percent*`,
   es: `cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieci* veint* treinta* cuarenta* cincuenta* sesenta* setenta* ochenta* noventa*
     cien ciento* *cient[oa]s quinient* mil miles millar* millón millones primer* segund[oa]s? tercer* tercio* cuart[oa]s? quint[oa]s? sext[oa]s? séptim* octav[oa]s? noven[oa]s? décim*
