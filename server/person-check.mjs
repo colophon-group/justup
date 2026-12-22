@@ -25,7 +25,7 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
   const reported = new Map(), spent = new Map();
   let fault = null;
   function tell(reason) {
-    fault = { reason, at: now() };
+    fault = { reason, at: now(), count: fault && now() - fault.at < HOUR_MS ? fault.count + 1 : 1 };
     if (now() - (reported.get(reason) ?? -Infinity) < HOUR_MS) return;
     reported.set(reason, now());
     try { report({ event: 'person_check_unavailable', reason }); } catch { /* Reporting cannot stop a request. */ }
@@ -63,9 +63,10 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
       if (!recognised) verify(check, token);
       return recognised;
     },
-    // Missing keys harm nobody while sign-in is closed. A fault counts until a check works again, at most an hour.
+    // Missing keys harm nobody while sign-in is closed. A fault counts from the second in a row, so that one slow answer
+    // raises no alarm, until a check works again, at most an hour.
     health(check, signInOpen) {
-      const reason = !check ? 'not_configured' : fault && now() - fault.at < HOUR_MS && fault.reason !== 'not_configured' ? fault.reason : null;
+      const reason = !check ? 'not_configured' : fault?.count > 1 && now() - fault.at < HOUR_MS && fault.reason !== 'not_configured' ? fault.reason : null;
       return { ok: !signInOpen || reason === null, reason };
     } };
 }

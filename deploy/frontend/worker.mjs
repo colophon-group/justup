@@ -110,6 +110,9 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
         if (apiOrigin === publicOrigin) throw new Error('Invalid upstream origin');
         for (const [key, value] of trustedIngressHeaders(request, env)) headers.set(key, value);
         const person = await checkPerson(request, url.pathname, env, fetchUpstream);
+        if (person.body === null) return response(JSON.stringify({ error: { code: 'invalid_json', message: 'Send a bounded JSON object.', requestId: crypto.randomUUID() } }), 400, { 'Content-Type': 'application/json' }, true);
+        // The length of what was read, whatever the sender claimed.
+        if (person.body) headers.set('Content-Length', String(person.body.byteLength));
         if (person.header) headers.set(PERSON_CHECK_HEADER, person.header);
         const target = new URL(apiOrigin);
         target.pathname = url.pathname;

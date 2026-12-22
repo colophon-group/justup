@@ -53,7 +53,8 @@ operator through Resend, from the same address as account mail.
   in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
   go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, failing maintenance, and a model provider
-  that is off until an operator clears it. The log names the part.
+  that is off until an operator clears it. The log names the part. Also a [person check](../../docs/auth.md#check-that-a-person-asks)
+  that does not work, for example with a wrong secret key: new browsers then get no sign-in code.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB.
 - At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The second
   half of them is kept for problems that were not told that day. The last one says that no more follow. The first mail of

@@ -71,7 +71,7 @@ function worker() {
 test('a deployment uploads code, hostname and ingress secret as one version', async t => {
   const { root, buildId } = await release(t), { calls, run } = recorder();
   const options = { env, run, resolver: dns(), request: cloudflare() };
-  assert.deepEqual(await deploySite(root, buildId, options), { worker: 'justup-preview', publicOrigin: 'https://preview.justup.work', sourceSha: commit('a'), personCheck: true });
+  assert.deepEqual(await deploySite(root, buildId, options), { worker: 'justup-preview', publicOrigin: 'https://preview.justup.work', sourceSha: commit('a'), personCheck: 'uploaded' });
   assert.equal(calls.length, 2);
   const [install, upload] = calls;
   assert.deepEqual(install.args, ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']);
@@ -108,7 +108,7 @@ test('the keys of the person check come together, and may be missing only while 
   };
   const none = { TURNSTILE_SITE_KEY: undefined, TURNSTILE_SECRET_KEY: '' };
   const { result, calls } = await deploy(none, false);
-  assert.equal(result.personCheck, false); assert.deepEqual(calls.at(-1).secrets, { API_INGRESS_SECRET: secret }); assert.deepEqual(asked, [['https://preview-origin.justup.work/api/v1/session', secret]]);
+  assert.equal(result.personCheck, 'unchanged'); assert.deepEqual(calls.at(-1).secrets, { API_INGRESS_SECRET: secret }); assert.deepEqual(asked, [['https://preview-origin.justup.work/api/v1/session', secret]]);
   await assert.rejects(deploy(none, true), /says that sign-in is open/u); await assert.rejects(deploy(none), /did not say that it is closed/u);
   for (const name of Object.keys(none)) await assert.rejects(deploy({ [name]: undefined }, false), new RegExp(`Set ${name} too`, 'u'));
   for (const change of [{ TURNSTILE_SITE_KEY: '1x00000000000000000000AA' }, { TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA' }, { TURNSTILE_SECRET_KEY: 'short' }]) {

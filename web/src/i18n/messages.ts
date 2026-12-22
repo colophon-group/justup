@@ -268,8 +268,8 @@ export const messages = {
     "Questa chiave di richiesta è già stata utilizzata.",
     "Esta clave de solicitud ya se ha utilizado."
   ],
-  "This feed changed. Reload it and try again.": [
-    "Diese Ergebnisliste hat sich geändert. Lade sie neu und versuche es erneut.",
+  "This list changed. Reload it and try again.": [
+    "Diese Liste hat sich geändert. Lade sie neu und versuche es erneut.",
     "Cette liste a changé. Rechargez-la et réessayez.",
     "Questo elenco è cambiato. Ricaricalo e riprova.",
     "Esta lista ha cambiado. Recárgala e inténtalo de nuevo."

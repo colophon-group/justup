@@ -44,6 +44,9 @@ test('a token works once', () => {
 test('a fault is told apart from a refusal, reported once an hour and shown by health until a check works', () => {
   const s = rules(), header = s.check.read(JSON.stringify({ siteKey: SITE_KEY })), fault = reason => s.admit('token', { token: digest('token'), success: false, fault: reason });
   assert.deepEqual(s.check.health(header, true), { ok: true, reason: null });
+  // One fault is no alarm, two in a row are.
+  assert.throws(() => fault('no_answer'), unavailable); assert.equal(s.check.health(header, true).ok, true); s.admit('between');
+  assert.throws(() => fault('no_answer'), unavailable); assert.equal(s.check.health(header, true).ok, true); s.events.splice(0); s.advance(HOUR_MS);
   for (const reason of ['no_answer', 'invalid-input-secret']) {
     assert.throws(() => fault(reason), unavailable); assert.throws(() => fault(reason), unavailable);
     assert.deepEqual(s.events.splice(0), [{ event: 'person_check_unavailable', reason }]); assert.deepEqual(s.check.health(header, true), { ok: false, reason });

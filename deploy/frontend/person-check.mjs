@@ -24,13 +24,25 @@ async function verdict(token, secret, ask) {
   return { ...about, success: false, fault: FAULTS.find(code => answer['error-codes']?.includes?.(code)) ?? null };
 }
 
+// The body, or null when it has more bytes than allowed. They are counted: a sender may leave out Content-Length or lie in it.
+async function readBody(request) {
+  const chunks = [], reader = request.body?.getReader(); let size = 0;
+  for (let part = await reader?.read(); part && !part.done; part = await reader.read()) {
+    size += part.value.byteLength;
+    if (size > MAX_BODY_BYTES) { reader.cancel().catch(() => {}); return null; }
+    chunks.push(part.value);
+  }
+  return new Uint8Array(await new Blob(chunks).arrayBuffer());
+}
+
 // Returns the header for the API, null without keys, and the body where it had to be read: a stream is read only once.
+// `body` is null when it is too large to be a request for a code.
 export async function checkPerson(request, path, env, ask) {
   const { TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: secret } = env;
   if (![siteKey, secret].every(key => typeof key === 'string' && KEY.test(key))) return { header: null };
-  const length = Number(request.headers.get('Content-Length') ?? NaN);
-  if (request.method !== 'POST' || path !== '/api/v1/auth/code' || !(length <= MAX_BODY_BYTES)) return { header: JSON.stringify({ siteKey }) };
-  const body = await request.arrayBuffer();
+  if (request.method !== 'POST' || path !== '/api/v1/auth/code') return { header: JSON.stringify({ siteKey }) };
+  const body = await readBody(request);
+  if (body === null) return { header: null, body };
   let token;
   try { token = JSON.parse(new TextDecoder().decode(body)).personCheck; } catch { /* The API refuses the body. */ }
   if (typeof token !== 'string' || !TOKEN.test(token)) return { header: JSON.stringify({ siteKey }), body };

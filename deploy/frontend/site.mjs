@@ -109,9 +109,10 @@ export async function deploySite(directory, buildId, { site = SITE, env = proces
     const { web, release: { sourceSha } } = await configuredWeb(directory, buildId, site, home);
     const secretsFile = join(home, 'secrets.json');
     await writeFile(secretsFile, JSON.stringify({ API_INGRESS_SECRET: secret, ...keys }), { flag: 'wx', mode: 0o600 });
+    // Cloudflare keeps the secrets that the file does not name, so without keys those of an earlier deployment stay.
     // Code and secrets are one version: they go live together, and a rollback returns them.
     wranglerIn(home, secrets, env, run)('deploy', '--config', join(web, 'wrangler.json'), '--secrets-file', secretsFile, '--message', versionMessage(sourceSha));
-    return { worker: site.worker, publicOrigin: site.publicOrigin, sourceSha, personCheck: keys !== null };
+    return { worker: site.worker, publicOrigin: site.publicOrigin, sourceSha, personCheck: keys ? 'uploaded' : 'unchanged' };
   });
 }
 
