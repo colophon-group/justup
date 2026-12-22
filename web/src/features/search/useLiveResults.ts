@@ -11,11 +11,19 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
   const scopeKey = `${key}:${active}:${enabled}`; currentScope.current = scopeKey;
   const callbacks = useRef({ receive, defer, flush, unavailable }); callbacks.current = { receive, defer, flush, unavailable };
   const resume = useRef({ key: '', id: null as string | null, recent: new Set<string>(), failures: 0, blocked: false, retry: 0 });
-  const [retry, setRetry] = useState(0), [status, setStatus] = useState<'connecting' | 'live' | 'paused' | 'full'>('paused');
+  const [retry, setRetry] = useState(0), [status, setStatus] = useState<'connecting' | 'live' | 'paused' | 'full'>('connecting');
+  // What the page says beside the status line, which may change every second: `steady` from the first snapshot through
+  // reconnects that succeed, `lost` when they keep failing or the server refuses, `back` when results arrive after that.
+  const [supply, setSupply] = useState<'none' | 'steady' | 'lost' | 'back'>('none');
+  // A planned reconnect or a pause made by the page itself keeps `live`; only a failed attempt changes it.
+  const setConnecting = () => setStatus(value => value === 'full' || value === 'live' ? value : 'connecting');
   // Every place for a stream is taken. The page is then an ordinary list, and the retries behind it say nothing.
-  const setUnlessFull = (next: 'connecting' | 'paused') => setStatus(value => value === 'full' ? value : next);
+  const setPaused = () => setStatus(value => value === 'full' ? value : 'paused');
   useEffect(() => {
-    if (resume.current.key !== key) resume.current = { key, id: null, recent: new Set(), failures: 0, blocked: false, retry };
+    if (resume.current.key !== key) {
+      resume.current = { key, id: null, recent: new Set(), failures: 0, blocked: false, retry };
+      setStatus(value => value === 'full' ? value : 'connecting'); setSupply('none');
+    }
     const state = resume.current;
     if (state.retry !== retry) { state.retry = retry; state.failures = 0; state.blocked = false; }
     let disposed = false, connection: AbortController | null = null, timer: ReturnType<typeof setTimeout> | undefined;
@@ -39,7 +47,7 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
     const stop = () => { connection?.abort(); connection = null; clearTimeout(timer); timer = undefined; };
     const connect = () => {
       if (!allowed() || connection || timer) return;
-      const request = new AbortController(); connection = request; setUnlessFull('connecting');
+      const request = new AbortController(); connection = request; setConnecting();
       let full = false;
       void client.streamResults(scope, searchId, revision, locale, resume.current.id, request.signal, frame => {
         if (request.signal.aborted || connection !== request || !allowed()) return;
@@ -49,13 +57,15 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
           if (resume.current.recent.has(frame.id)) return;
           resume.current.id = frame.id; resume.current.recent.add(frame.id);
           while (resume.current.recent.size > 64) resume.current.recent.delete(resume.current.recent.values().next().value!);
-          state.failures = 0; setStatus('live'); apply(event);
+          state.failures = 0; setStatus('live'); setSupply(value => value === 'lost' || value === 'back' ? 'back' : 'steady'); apply(event);
         } else if (frame.event === 'unavailable') {
           const reason = decodeLiveUnavailable(JSON.parse(frame.data));
-          if (reason !== 'reconnect') state.blocked = true;
-          setStatus('paused'); callbacks.current.unavailable(reason); request.abort();
+          if (reason !== 'reconnect') { state.blocked = true; setStatus('paused'); }
+          callbacks.current.unavailable(reason); request.abort();
         } else throw new Error('Unknown live event');
       }).catch(error => {
+        // The page ended this one itself after an `unavailable` frame.
+        if (request.signal.aborted) return;
         if (!disposed && connection === request && currentScope.current === scopeKey) {
           full = error instanceof ApiError && error.status === 429;
           setStatus(full ? 'full' : 'paused');
@@ -66,16 +76,17 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
       }).finally(() => {
         if (connection !== request) return;
         connection = null;
+        if (full) setSupply('none'); else if (state.blocked || state.failures >= 2) setSupply('lost');
         if (!allowed()) return;
         // Places become free again, so a full service is asked once a minute from then on.
-        if (++state.failures > 8 && !full) { state.blocked = true; setUnlessFull('paused'); return; }
+        if (++state.failures > 8 && !full) { state.blocked = true; setPaused(); return; }
         timer = setTimeout(() => { timer = undefined; connect(); }, state.failures > 8 ? 60_000 : state.failures * 1000);
       });
     };
     const update = () => {
       if (!canPublish()) { gesture = false; callbacks.current.defer(); }
       if (canPublish() && !gesture && settling === undefined) callbacks.current.flush();
-      if (allowed()) connect(); else { stop(); if (!disposed) setUnlessFull('paused'); }
+      if (allowed()) connect(); else { stop(); if (canPublish()) setPaused(); }
     };
     const interruptedGesture = () => { gesture = false; settle(); };
     const suspended = client.onSessionSuspended(update), resumed = client.onSessionResumed(update);
@@ -95,5 +106,5 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
       window.removeEventListener('pointerup', endGesture); window.removeEventListener('pointercancel', endGesture);
       disposed = true; stop(); suspended(); resumed(); observer.disconnect(); document.removeEventListener('visibilitychange', update); document.removeEventListener('toggle', update, true); };
   }, [client, key, searchId, revision, scope, locale, active, enabled, retry]);
-  return { status, reconnect: () => setRetry(value => value + 1) };
+  return { status, supply, reconnect: () => setRetry(value => value + 1) };
 }
