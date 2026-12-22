@@ -68,12 +68,13 @@ const KEPT_KINDS = new Set([CLEANUP_KIND, WIRE_KIND]);
 // four of five slots are a paid reader's company research. The other lanes take
 // turns in TURNS order, oldest task first within a lane, skipping empty lanes;
 // the Wire has its own turn. Each place keeps its position in the cycle and in
-// TURNS in its own stored row. The billing place alternates between work no reader asked for (termination,
-// scheduled checks) and the billing lane (checkout, portal, a reader's check).
+// TURNS in its own stored row. In the billing place two of every three slots are the billing lane (checkout,
+// portal, a reader's check), which a reader waits for, and the third is work no reader asked for (termination,
+// scheduled checks).
 const CYCLES = Object.freeze({
   reader: Object.freeze(['paid', 'paid', 'batch', 'paid', 'paid', 'other']),
   background: Object.freeze(['paid', 'paid', 'paid', 'paid', 'other']),
-  billing: Object.freeze(['system', 'asked']),
+  billing: Object.freeze(['asked', 'asked', 'system']),
 });
 const SLOT_SQL = {
   reader: { paid: "lane='paid'", batch: "lane='background' AND access='paid'" },

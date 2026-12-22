@@ -735,8 +735,8 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
     }finally{signals.delete(task);}
   }
   // Queues what is due longest: a check, or another attempt to stop billing for an account that is being deleted.
-  // One check at a time, so that a reader's search never waits behind more than one. An account that cannot be
-  // queued now steps back a minute, so that it never keeps the others waiting.
+  // One check at a time, so that checks never fill the runner's billing place ahead of a reader's checkout or
+  // portal page. An account that cannot be queued now steps back a minute, so that it never keeps the others waiting.
   function scheduleChecks() {
     if(!enabled)return;
     settleInterrupted(db,now(),unresolved);
