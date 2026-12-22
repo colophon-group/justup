@@ -127,7 +127,7 @@ keeps text that readers deleted. A stuck reader fills the volume in one to two d
   ```sh
   ls -l /srv/justup_preview/state/
   find /proc/[0-9]*/fd -lname '/srv/justup_preview/state/preview.sqlite*' 2>/dev/null | cut -d/ -f3 | sort -u |
-    while read -r pid; do echo "$pid $(tr '\0' ' ' < /proc/$pid/cmdline) $(cut -d/ -f3- /proc/$pid/cgroup)"; done
+    while read -r pid; do echo "$pid $(tr '\0' ' ' < /proc/$pid/cmdline) $(cut -d/ -f3- /proc/$pid/cgroup)"; done | cat -v
   ```
 
   The API and the runner are always in the list. A backup, an ingest or an operator command ends by itself; one that is still
@@ -194,6 +194,36 @@ Every backup has a `manifest.json` with the set's name and the time and SHA-256 
 that root holds in `/etc/justup/backup-signing.pem` ([`backup-set.mjs`](backup-set.mjs)). `justup-deploy install` creates
 that key once and prints its public half as `backupPublicKey`.
 
+### Run a program of a release
+
+**Root never runs a program of a deployed release and never sources its configuration.** Whoever holds the deployment key
+decides what is in them, so they run only with the rights of Justup's own users. Root also does nothing inside `state/`
+and `journal/`, where a service could have put a link in place of a file.
+
+The steps below that need the release go through these functions. Paste them once into the root shell (`bash`) in which
+you work. Each call is a unit of its own without root's rights. The program cannot reach the terminal: it gets input only
+from a pipe, and control characters in its output are shown as text.
+
+```sh
+state=/srv/justup_preview/state aside=/srv/justup_preview/restore node=/srv/justup_preview/current/runtime/bin/node
+run_as() (   # run_as <user> [<option of systemd-run>]... <program> [<argument>]...
+  set -o pipefail; user=$1; shift
+  [ ! -t 0 ] || exec < /dev/null
+  systemd-run --wait --pipe --quiet --collect --expand-environment=no --uid="$user" --gid="$user" --slice=justup-preview.slice \
+    -p UMask=0007 -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p ProtectSystem=strict -p ProtectHome=yes -p PrivateDevices=yes \
+    -p WorkingDirectory=/srv/justup_preview/current/app "$@" 2>&1 | cat -v
+)
+as_api() {
+  run_as justup-preview-api -p SupplementaryGroups=justup-preview-state -p PrivateNetwork=yes \
+    -p ReadWritePaths="$state /srv/justup_preview/journal" -p BindPaths=$aside/work:/var/tmp \
+    -E JUSTUP_DB_PATH=$state/preview.sqlite -E JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl -E JUSTUP_SHARED_STATE=true "$@"
+}
+hand_over() {   # copies for the API's user, which as_api shows it as /var/tmp
+  rm -rf $aside/work && install -d -o justup-preview-api -g justup-preview-api -m 700 $aside/work &&
+    cp -RP "$@" $aside/work/ && chown -RP justup-preview-api: $aside/work
+}
+```
+
 ### Set up the keys and the bucket
 
 The owner does this once, before the first deployment. The private key and opened backups never lie on a machine or in an
@@ -229,25 +259,26 @@ account where agents or other people work, because whoever reads them reads ever
 
 After the first backup, show on the host that this key can change neither the rules nor a stored object. The requests use
 an object of their own and never a backup, and the second one writes the rule that is there already, so a key that is too
-broad does no harm. First compare `same` with what the dashboard shows. Work in a root shell that is closed afterwards:
+broad does no harm. First compare `same` with what the dashboard shows. As root, with
+[`run_as`](#run-a-program-of-a-release), the requests run as the backup's user, which has the key anyway:
 
 ```sh
-. /srv/justup_preview/current/config/backup.env
-ask() { printf 'user = "%s:%s"\n' "$JUSTUP_BACKUP_ACCESS_KEY_ID" "$JUSTUP_BACKUP_SECRET_ACCESS_KEY" |
-  curl -sS -w ' %{http_code}\n' --config - --aws-sigv4 aws:amz:auto:s3 "$@"; }
-bucket="$JUSTUP_BACKUP_ENDPOINT/justup-backups" object="throwaway/$(date -u +%Y%m%dT%H%M%SZ)"
-ask "$bucket?lifecycle"                                      # 1
-same='<LifecycleConfiguration><Rule><ID>delete-after-five-days</ID><Status>Enabled</Status><Filter><Prefix></Prefix></Filter><Expiration><Days>5</Days></Expiration><AbortIncompleteMultipartUpload><DaysAfterInitiation>1</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule></LifecycleConfiguration>'
-ask -X PUT --data-binary "$same" "$bucket?lifecycle"         # 2, only when 1 gave 403
-ask -X PUT --data-binary first "$bucket/$object"             # 3
-ask -X PUT --data-binary second "$bucket/$object"            # 4
-ask -X DELETE "$bucket/$object"                              # 5
-ask "$bucket/$object"                                        # 6
+run_as justup-backup -p EnvironmentFile=/srv/justup_preview/current/config/backup.env /bin/bash -c '
+  ask() { printf "%s: " "$1"; shift; printf "user = \"%s:%s\"\n" "$JUSTUP_BACKUP_ACCESS_KEY_ID" "$JUSTUP_BACKUP_SECRET_ACCESS_KEY" |
+    curl -sS -w " %{http_code}\n" --config - --aws-sigv4 aws:amz:auto:s3 "$@"; }
+  bucket="$JUSTUP_BACKUP_ENDPOINT/justup-backups" object="throwaway/$(date -u +%Y%m%dT%H%M%SZ)"
+  same="<LifecycleConfiguration><Rule><ID>delete-after-five-days</ID><Status>Enabled</Status><Filter><Prefix></Prefix></Filter><Expiration><Days>5</Days></Expiration><AbortIncompleteMultipartUpload><DaysAfterInitiation>1</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule></LifecycleConfiguration>"
+  first=$(ask 1 "$bucket?lifecycle"); echo "$first"
+  case "$first" in *" 403") ask 2 -X PUT --data-binary "$same" "$bucket?lifecycle";; *) echo "2: left out";; esac
+  ask 3 -X PUT --data-binary first "$bucket/$object"
+  ask 4 -X PUT --data-binary second "$bucket/$object"
+  ask 5 -X DELETE "$bucket/$object"
+  ask 6 "$bucket/$object"'
 ```
 
 | Request | Right answer | On another answer |
 | --- | --- | --- |
-| 1 | 403 with `AccessDenied` | 200: the key can read the rules, so it is too broad. Leave out 2 and make a new key |
+| 1 | 403 with `AccessDenied` | 200: the key can read the rules, so it is too broad, and 2 is left out. Make a new key |
 | 2 | 403 with `AccessDenied` | 200: the key is too broad. Read both rules back and make a new key |
 | 3 | 200 | The key cannot store, so the backup cannot either, and the refusals after it mean nothing |
 | 4 and 5 | An error | 200 or 204: the lock rule does not work. Set it again before the next backup |
@@ -440,42 +471,38 @@ to be deleted again. Then open it as after [new notices](#new-notices).
 
 Without its journal a set cannot be restored in the usual way, and no command overrides that. The restore below brings
 back every account, search and company request that people deleted after the set was taken. Only the owner may
-order it, and the site stays closed until step 8. Work as root on the host:
+order it, and the site stays closed until step 8. Work as root on the host, in one shell with the
+[functions above](#run-a-program-of-a-release):
 
 1. [Stop Justup](#stop-justup).
-2. Put the set into `/srv/justup_preview/restore/set` and check it. Then move the present database aside:
+2. Put the set into `/srv/justup_preview/restore/set` and check it, as the API's user on a copy. Then put the present `state/`
+   aside as a whole:
 
    ```sh
-   cd /srv/justup_preview/current/app
-   state=/srv/justup_preview/state aside=/srv/justup_preview/restore
-   ../runtime/bin/node deploy/host/backup-set.mjs $aside/set <backupPublicKey>
-   mkdir -p -m 700 $aside/old && for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm; do
-     [ ! -e $state/$file ] || [ -e $aside/old/$file ] || mv $state/$file $aside/old/
-   done
-   ls $state $aside/old
+   hand_over $aside/set && as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey> &&
+     mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state
    ```
 
-   When this was cut off, run it again: it moves what is left. Never run it after step 3, which puts another database there.
-   `old` holds the only copy of the database that was lost: never move or copy anything over a file in it. When a file with
-   one of these names is now in both directories, stop and find out which is which.
+   `old` holds the only copy of the database that was lost: never move or copy anything over a file in it. `mv` refuses while
+   there is something in `old`. When that is from this step and only `$state` is missing, repeat only the last command.
 
 3. Place the set's database and start a journal for it. Nothing happens while a database, a `-wal` or a `-shm` is in
    `state/`, because SQLite would write an old `-wal` into the new database:
 
    ```sh
-   cd /srv/justup_preview/current/app
-   state=/srv/justup_preview/state aside=/srv/justup_preview/restore
-   as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
-     JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
-   [ ! -e $state/preview.sqlite ] && [ ! -e $state/preview.sqlite-wal ] && [ ! -e $state/preview.sqlite-shm ] &&
-     install -o justup-preview-api -g justup-preview-state -m 660 $aside/set/preview.sqlite $state/preview.sqlite &&
-     as_api --new-deletion-journal
+   as_api /bin/sh -euc '
+     for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm; do
+       [ ! -e /srv/justup_preview/state/$file ] || { echo "$file is there already"; exit 1; }
+     done
+     cp /var/tmp/set/preview.sqlite /srv/justup_preview/state/preview.sqlite
+     chmod 660 /srv/justup_preview/state/preview.sqlite' &&
+     as_api $node server/main.mjs --new-deletion-journal
    ```
 
    When only the last command failed, repeat only that one. A damaged journal stays where it is: the new one takes over every
    deletion that can still be read in it. The API deletes the damaged file a day later. When the command prints
    `unreadableLines` above 0, it waits up to three days and a mail reminds you daily: look at those lines in
-   `/srv/justup_preview/journal/deletion-journal.jsonl.*.old`, then delete that file.
+   `/srv/justup_preview/journal/deletion-journal.jsonl.*.old` with `cat -v`, then delete that file.
 
 4. Find the deletions again. Only a proven one counts, because step 5 deletes the account and everything in it:
 
@@ -488,17 +515,22 @@ order it, and the site stays closed until step 8. Work as root on the host:
    after a full refund or a dispute; the key of a stop by Justup for such a reason ends in `/stop`. Every other account stays. In doubt, do
    not delete: ask the reader.
 
-   For each proven deletion, append a line to `/srv/justup_preview/journal/deletion-journal.jsonl` with the time in
-   milliseconds and the account's ID: `{"at":<time>,"kind":"account","id":"<id>"}`. This prints the ID. Type the address of
-   the request, or the `sub_…` or `cus_…` number from Stripe, then press Enter and Ctrl-D. An account's address has only
-   unaccented letters, so write a domain with others in its `xn--` form:
+   For each proven deletion, the journal needs the account's ID. This prints it. Type the address of the request, or the
+   `sub_…` or `cus_…` number from Stripe. An account's address has only unaccented letters, so write a domain with others
+   in its `xn--` form:
 
    ```sh
-   runuser -u justup-preview-api -- /srv/justup_preview/current/runtime/bin/node --no-warnings -e '
+   read -rp 'Address or number: ' known; printf '%s' "$known" | as_api $node --no-warnings -e '
      const { DatabaseSync } = require("node:sqlite"), known = require("node:fs").readFileSync(0, "utf8").trim();
-     const db = new DatabaseSync("/srv/justup_preview/state/preview.sqlite", { readOnly: true });
+     const db = new DatabaseSync(process.env.JUSTUP_DB_PATH, { readOnly: true });
      console.log(db.prepare(`SELECT a.id, b.customer_id, b.subscription_id FROM auth_accounts a LEFT JOIN justup_billing_accounts b
        ON b.account_id = a.id WHERE a.email = lower(:known) OR b.customer_id = :known OR b.subscription_id = :known`).all({ known }));'
+   ```
+
+   Append a line with the time in milliseconds and the ID, as the API's user:
+
+   ```sh
+   echo '{"at":<time>,"kind":"account","id":"<id>"}' | as_api /bin/sh -c 'cat >> "$JUSTUP_DELETION_JOURNAL_PATH"'
    ```
 
    `[]` for an address means that the set does not have the account, so there is nothing to add. `[]` for a number means only
@@ -515,16 +547,12 @@ order it, and the site stays closed until step 8. Work as root on the host:
    fails, the ones after it do not run. First prepare it:
 
    ```sh
-   cd /srv/justup_preview/current/app
-   state=/srv/justup_preview/state
-   as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
-     JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
-   rm -f $state/restored.sqlite $state/restored.sqlite-wal $state/restored.sqlite-shm &&
-     runuser -u justup-preview-api -- env state=$state ../runtime/bin/node --no-warnings -e '
-       const { DatabaseSync } = require("node:sqlite"), { state } = process.env;
-       new DatabaseSync(`${state}/preview.sqlite`, { readOnly: true }).prepare("VACUUM INTO ?").run(`${state}/restored.sqlite`);' &&
-     chmod 660 $state/restored.sqlite &&
-     as_api --prepare-restored-db $state/restored.sqlite
+   as_api /bin/rm -f $state/restored.sqlite $state/restored.sqlite-wal $state/restored.sqlite-shm &&
+     as_api $node --no-warnings -e '
+       const { DatabaseSync } = require("node:sqlite"), path = process.env.JUSTUP_DB_PATH;
+       new DatabaseSync(path, { readOnly: true }).prepare("VACUUM INTO ?").run(path.replace(/preview\.sqlite$/u, "restored.sqlite"));' &&
+     as_api /bin/chmod 660 $state/restored.sqlite &&
+     as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite
    ```
 
    `deletionsRepeated` in the answer must be at least the number of lines added in step 4. It is higher only when step 3 took over
@@ -532,8 +560,10 @@ order it, and the site stays closed until step 8. Work as root on the host:
    correct the line and prepare again. With the right number, put the copy in place:
 
    ```sh
-   rm -f $state/preview.sqlite-wal $state/preview.sqlite-shm &&
-     mv $state/restored.sqlite $state/preview.sqlite
+   as_api /bin/sh -euc '
+     cd /srv/justup_preview/state
+     rm -f preview.sqlite-wal preview.sqlite-shm
+     mv -T restored.sqlite preview.sqlite'
    ```
 
 6. Compare the database with Stripe, and handle everything the answer lists as
@@ -545,15 +575,14 @@ order it, and the site stays closed until step 8. Work as root on the host:
    ssh justup-deploy@<host> check-billing
    ```
 
-   Without sales the runner has no Stripe key, and the command refuses. If nobody ever paid, record in the shell of step 5
-   that there is nothing to compare:
+   Without sales the runner has no Stripe key, and the command refuses. If nobody ever paid, record that there is nothing
+   to compare:
 
    ```sh
-   runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite JUSTUP_SHARED_STATE=true \
-     ../runtime/bin/node server/restored-billing.mjs --skip
+   as_api $node server/restored-billing.mjs --skip
    ```
 
-   When `restoreUnfinished` is true, send `skip-billing` instead of these commands; if it answers that nothing has to be
+   When `restoreUnfinished` is true, send `skip-billing` instead of this command; if it answers that nothing has to be
    skipped, send `check-billing`.
 
    Then start the API and the runner with `systemctl enable --now`.
@@ -681,13 +710,19 @@ allowed users or groups must let `justup-deploy` in, and key login must be on.
    When `runner.json` has `harness` and the program is missing or older than 2.1.286, the runner does not start and
    the deployment is rejected.
 
-5. Give the deployment key one forced command. Root owns the file and its directories; `justup-deploy` can read them:
+5. Give the deployment key one forced command. Root owns the file and its directories; `justup-deploy` can read them. An
+   earlier installation can have left them with another owner, or a link in their place. The first line stops at a link:
 
    ```sh
-   install -d -m 755 /home/justup-deploy /home/justup-deploy/.ssh
-   echo 'restrict,command="sudo -n /usr/local/sbin/justup-deploy" ssh-ed25519 <public key>' > /home/justup-deploy/.ssh/authorized_keys
-   chmod 644 /home/justup-deploy/.ssh/authorized_keys
+   home=/home/justup-deploy
+   [ ! -L $home ] && [ ! -L $home/.ssh ] && install -d -o root -g root -m 755 $home $home/.ssh &&
+     echo 'restrict,command="sudo -n /usr/local/sbin/justup-deploy" ssh-ed25519 <public key>' > /root/authorized_keys.new &&
+     install -T -o root -g root -m 644 /root/authorized_keys.new $home/.ssh/authorized_keys && rm /root/authorized_keys.new
+   stat -c '%U %a %F' $home $home/.ssh $home/.ssh/authorized_keys
    ```
+
+   The last command has to print `root 755 directory` twice and then `root 644 regular file`. If it does not, stop and find out
+   what is there.
 
 6. When a deployed release is healthy, or after a repeated installation, delete what step 2 used:
    `rm -r /root/justup-release /root/justup-release.tar.gz`.
@@ -1036,7 +1071,7 @@ while no restore is open, and start none before the last command has succeeded:
    systemctl start justup-backup.service && rm /etc/justup/backup-signing.old.pem
    ```
 
-`restore` refuses a set from before the change with `signature_invalid`. As root, copy it to
+`restore` refuses a set from before the change with `signature_invalid`. As root, copy it with `cp -RP` to
 `/srv/justup_preview/restore/set` and use `justup-deploy restore-opened <old backupPublicKey>`. When the old key has leaked, its
 signature proves nothing by itself: use only a set that never left the host, or an object that the bucket shows as stored
 before the leak.
