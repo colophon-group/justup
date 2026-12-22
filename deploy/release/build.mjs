@@ -12,6 +12,8 @@ import { describeRelease, packRelease } from './release.mjs';
 export const RUNTIMES = JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
 export const ARCHIVE = 'justup-release.tar.gz';
 const UNIT = /^deploy\/(?:[^/]+\/)+([^/]+\.(?:service|timer|slice|socket|mount))$/u;
+// Installed by root on the host: the deployment command, service users and login rule.
+const HOST_FILE = /^deploy\/host\/(justup[^/]*)$/u;
 // What runs on the host. The archive holds these modules, everything they reach and nothing else.
 export const ENTRY_POINTS = [
   'server/main.mjs', 'server/runner.mjs', 'server/ingest.mjs',
@@ -58,8 +60,9 @@ async function placeSource(root, git, sourceSha, entryPoints) {
     for (const next of name.endsWith('.mjs') ? references(name, bytes.toString()) : []) if (!reached.has(next)) reached.set(next, name);
   }
   for (const name of blobs.keys()) {
-    const unit = UNIT.exec(name);
+    const unit = UNIT.exec(name), file = unit ? null : HOST_FILE.exec(name);
     if (unit) await place(root, `units/${unit[1]}`, read(name));
+    if (file) await place(root, `host/${file[1]}`, read(name));
   }
 }
 

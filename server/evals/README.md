@@ -38,7 +38,7 @@ node server/evals/live-eval-cli.mjs matching [--ceiling-usd=0.3] [--development]
 | --- | --- | --- |
 | `intent` | The 30 cases of `intent-cases-v1.json` and the two repeats, each through `interpretQuery` (one call, the compiler, at most one repair) against a fixed catalogue, with default search options and an interface in the query's language, as a runner task sends them | Accuracy, unsafe acceptance, dropped requirements and p95 latency meet the thresholds in the case file |
 | `company` | The 18 cases of `company-cases-v1.json` and the two repeats through `resolveCompanyIdentity`: the Claude Code harness for discovery and the grounded decision, and the trusted fetcher for official pages | Accuracy, guessed ambiguous names, unverified candidates and p95 latency meet the thresholds in the case file |
-| `wire` | Three editorials over one synthetic week of nine companies, more than an edition holds; one company has the largest change and is neither the busiest nor first by name | Every edition is valid and names the company with the largest change |
+| `wire` | Three editorials over one synthetic week of nine companies, more than an edition holds; one company has the largest change and is neither the busiest nor first by name. Names hold punctuation, number words and an instruction, and two companies were in an earlier edition | Every edition passes the publication checks and names the company with the largest change. The report holds the phrases, and under `dropped` the items publication would leave out, for a reader to judge |
 
 A case fails on a filter value it does not ask for, a dropped requirement, an AI condition of the wrong
 polarity or with a word a filter already covers (`aiExcludes`), an AI condition or a warning it does not expect. A dropped requirement is an expected term no
@@ -83,9 +83,8 @@ at most 5 USD), so the adapter refuses the first request that would cross it and
 repository. It writes a file there before its first request and replaces it with the output at the end, passed or
 failed, so every run leaves a trace. The output is JSON, also on stdout: the verdict, each case's outcome, repeat consistency, p50 and p95
 latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. `modelCalls`
-counts calls to the model client: one per search interpretation attempt, and one per Wire editorial however
-many tool turns it takes, and one per company resolution that reached the model, whatever its stages and
-searches; the tokens cover every request. It holds no key,
+counts calls to the model client: one per search interpretation attempt, one per Wire editorial, and one per
+company resolution that reached the model, whatever its stages and searches; the tokens cover every request. It holds no key,
 request or header. The exit code is 0 only for `pass`, and for `measured` development runs.
 
 `--dry-run` uses the fake model client (`server/model-fake.mjs`) and, for `company`, the fake research of

@@ -105,7 +105,7 @@ test('request clarification and acceptance bind the exact preview revision', asy
   const calls = await mockApi(page, { 'POST /company-requests': () => ({ request: ++attempts === 1 ? companyRequest({ status: 'clarification', clarification: 'Which library?' }) : companyRequest({ id: 'request-2', input: 'Library, London', previewRevision: 4, candidate: { ...company, name: longName } }) }), 'POST /company-requests/request-2/accept': { request: companyRequest({ id: 'request-2', status: 'accepted', company }) } }); await page.goto('/#request'); await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
   await expect(page.getByText('Which library?', { exact: true })).toBeVisible(); await measureLayout('clarification'); await capture(page, 'desktop-request'); await page.locator('#company-clarification').fill('London'); await page.getByRole('button', { name: 'Continue ↗' }).click();
   await expect(page.getByRole('heading', { name: longName, exact: true })).toBeVisible(); await measureLayout('candidate');
-  await page.getByRole('button', { name: 'Yes, that’s the one ↗' }).click(); await expect(page.getByRole('heading', { name: 'On the record.' })).toBeVisible();
+  await page.getByRole('button', { name: 'Yes, that’s the one ↗' }).click(); await expect(page.getByRole('heading', { name: 'Test Library is in the catalogue.' })).toBeVisible();
   const accept = calls.find(call => call.key.endsWith('/accept')); expect(accept.body).toEqual({ candidateId: 'library', previewRevision: 4 }); expect(accept.headers['idempotency-key']).toBeTruthy(); expect(calls.find(call => call.key === 'POST /company-requests').body.input).toBe('Library');
 });
 
