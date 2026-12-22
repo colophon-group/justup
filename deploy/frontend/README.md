@@ -46,9 +46,9 @@ node deploy/frontend/site.mjs rollback [version-id]
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
   record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
 - `smoke` compares every served file with the release.
-- `rollback` returns to the newest version before the active one that holds another commit; a second rollback goes
-  one release further back. It looks at the last ten versions; name a version ID from the Cloudflare dashboard to
-  reach others. Roll the host back as well when the release changed the API.
+- `rollback` returns to the release that served before the active one, never to one that was itself rolled back; a
+  second rollback goes one release further back. It reads the last ten versions and deployments; name a version ID from
+  the Cloudflare dashboard to reach others. Roll the host back as well when the release changed the API.
 
 A version keeps the ingress secret it was uploaded with. Rolling back past a change of that secret closes the API,
 unless the host is rolled back to the same secret; after a leaked secret, deploy again instead.

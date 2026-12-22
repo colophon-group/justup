@@ -17,7 +17,7 @@ writes it from the two files below; run it with their paths to regenerate. The m
 | --- | --- | --- | --- |
 | [IANA Language Subtag Registry](https://www.iana.org/assignments/language-subtag-registry/language-subtag-registry) | `File-Date: 2026-11-30` | IANA and IETF dedicate their rights under CC0 1.0 ([licensing terms](https://www.iana.org/help/licensing-terms)); no warranty against third-party claims. | Codes and English names. |
 | [Library of Congress ISO 639-2 code list](https://www.loc.gov/standards/iso639-2/ISO-639-2_utf-8.txt) | downloaded 2026-12-10 | The Library of Congress, as ISO 639-2 Registration Authority, publishes the list for download and states no licence; only the bare codes, which are identifiers, are used, as search aliases. | Search aliases. |
-| ICU 78.1 with CLDR 48 locale data, as built into Node.js | the generating Node's ICU | Unicode License v3, notice below. | Native names. |
+| ICU 78.1 with CLDR 48 locale data, as built into Node.js | the generating Node's ICU | Unicode License v3, [notice](../../../licenses/bundled-data.txt). | Native names. |
 
 ## What is derived
 
@@ -52,48 +52,5 @@ code and the aliases, ignoring case and accents, and puts exact matches first.
 
 ## Unicode License v3
 
-The native names are CLDR data, used under this notice:
-
-```text
-UNICODE LICENSE V3
-
-COPYRIGHT AND PERMISSION NOTICE
-
-Copyright © 2016-2025 Unicode, Inc.
-
-NOTICE TO USER: Carefully read the following legal agreement. BY
-DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
-SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
-TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
-DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of data files and any associated documentation (the "Data Files") or
-software and any associated documentation (the "Software") to deal in the
-Data Files or Software without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute, and/or sell
-copies of the Data Files or Software, and to permit persons to whom the
-Data Files or Software are furnished to do so, provided that either (a)
-this copyright and permission notice appear with all copies of the Data
-Files or Software, or (b) this copyright and permission notice appear in
-associated Documentation.
-
-THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
-KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
-THIRD PARTY RIGHTS.
-
-IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
-BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
-OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
-WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
-ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
-FILES OR SOFTWARE.
-
-Except as contained in this notice, the name of a copyright holder shall
-not be used in advertising or otherwise to promote the sale, use or other
-dealings in these Data Files or Software without prior written
-authorization of the copyright holder.
-
-SPDX-License-Identifier: Unicode-3.0
-```
+The native names are CLDR data. The licence notice is in [bundled-data.txt](../../../licenses/bundled-data.txt), which the
+build adds to the public `/licenses.txt`.

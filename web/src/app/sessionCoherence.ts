@@ -25,6 +25,12 @@ export function expiredSessionSnapshot(session: Session, requestStarted = Date.n
     || session.access.fullAccess && session.access.until && Date.parse(session.access.until) <= at);
 }
 
+/** Whether a signed-in session ran out, rather than being ended by a sign-out. Both times come from the server. */
+export function accountSessionExpired(previous: Session | null, next: Session): boolean {
+  return Boolean(previous?.user && !next.user && previous.expiresAt
+    && Date.parse(previous.expiresAt) <= (next.serverTime ? Date.parse(next.serverTime) : Date.now()));
+}
+
 export function confirmsCredentialRecovery(session: Session, attemptedUsername: string | undefined, previous: Session | null = null): boolean {
   return Boolean(attemptedUsername && session.user?.username === attemptedUsername.trim().toLowerCase()
     && (previous?.user?.id !== session.user?.id || previous?.csrfToken !== session.csrfToken));
@@ -32,6 +38,19 @@ export function confirmsCredentialRecovery(session: Session, attemptedUsername: 
 
 export function keepsOwnedVisitorEditor(session: Session | null, expectedReclamation: boolean, ownershipUncertain: boolean): boolean {
   return Boolean(expectedReclamation && session && !session.user && session.capabilities.visitorSearch && !ownershipUncertain);
+}
+
+/**
+ * What the page does with the previous session's content until a session read succeeds.
+ * `open`: usable. `inert`: visible, but nothing on it can act. `hidden`: not shown either, because the content
+ * may belong to someone else or its session or access has ended.
+ */
+export type SessionBarrier = 'open' | 'inert' | 'hidden';
+export function sessionBarrier(previous: Session | null, { keepEditor, ownerInDoubt, requestStarted, now }: {
+  keepEditor: boolean; ownerInDoubt: boolean; requestStarted: number; now: number;
+}): SessionBarrier {
+  if (!previous || keepEditor) return 'open';
+  return ownerInDoubt || (sessionDeadlineRemaining(previous, requestStarted, now) ?? Infinity) <= 0 ? 'hidden' : 'inert';
 }
 
 export function openSessionSignals(invalidate: () => void): { notify: () => void; close: () => void } {

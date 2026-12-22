@@ -53,15 +53,17 @@ function recorder(answer = () => '') {
 
 // A made-up Worker: each deployment adds a version, and a rollback makes an existing one active.
 function worker() {
-  const versions = []; let active;
-  return { get active() { return active; }, deploy(letter) {
-    active = id(versions.length + 1);
-    versions.push({ id: active, metadata: { created_on: new Date(Date.UTC(2026, 0, 1, 0, versions.length)).toISOString() },
+  const versions = [], deployments = [];
+  const serve = (...ids) => deployments.push({ created_on: new Date(Date.UTC(2026, 0, 2, 0, deployments.length)).toISOString(), versions: ids.map(version_id => ({ version_id, percentage: 100 / ids.length })) });
+  return { get active() { return deployments.at(-1).versions[0].version_id; }, serve, deploy(letter) {
+    serve(id(versions.length + 1));
+    versions.push({ id: id(versions.length + 1), metadata: { created_on: new Date(Date.UTC(2026, 0, 1, 0, versions.length)).toISOString() },
       annotations: letter ? { 'workers/message': `Justup ${commit(letter)}` } : {} });
-  }, versions, answer(args) {
-    if (args[0] === 'deployments') return JSON.stringify({ versions: [{ version_id: active, percentage: 100 }] });
-    if (args[0] === 'versions') return JSON.stringify(versions);
-    if (args[0] === 'rollback') active = args[1];
+  }, versions, deployments, answer(args) {
+    // Wrangler lists the ten most recent ones.
+    if (args[0] === 'deployments') return JSON.stringify(deployments.slice(-10));
+    if (args[0] === 'versions') return JSON.stringify(versions.slice(-10));
+    if (args[0] === 'rollback') serve(args[1]);
     return '';
   } };
 }
@@ -151,10 +153,29 @@ test('a rollback reaches the release before, also after a repeated deployment, a
   assert.deepEqual(calls.at(-1).args.slice(0, 5), ['rollback', id(2), '--name', 'justup-preview', '--yes']);
   await rollbackSite(undefined, { env, run });
   assert.equal(site.active, id(1));
-  await assert.rejects(rollbackSite(undefined, { env, run }), /No earlier release/u);
+  await assert.rejects(rollbackSite(undefined, { env, run }), /no earlier release/u);
   assert.equal(site.active, id(1));
   site.deploy('d'); await rollbackSite(undefined, { env, run });
-  assert.equal(site.active, id(4), 'The newest release before the active one');
+  assert.equal(site.active, id(1), 'What served before, not the abandoned releases between');
+});
+
+test('a rollback never returns to a release that was rolled back', async () => {
+  const site = worker(), { run } = recorder(site.answer), back = () => rollbackSite(undefined, { env, run });
+  for (const letter of ['a', 'b', 'c']) site.deploy(letter);
+  await back(); assert.equal(site.active, id(2));
+  site.deploy('d');
+  await back(); assert.equal(site.active, id(2));
+  await back(); assert.equal(site.active, id(1));
+});
+
+test('a rollback goes no further than the history is sure', () => {
+  const site = worker();
+  for (const letter of ['a', 'b', 'c']) site.deploy(letter);
+  site.serve(id(2)); site.deploy('d');
+  assert.equal(previousVersion(site.versions, site.deployments.slice(2)), id(2), 'The list may begin at an abandoned release');
+  assert.throws(() => previousVersion(site.versions, site.deployments.slice(2, 4)), /no earlier release/u);
+  site.serve(id(1), id(4));
+  assert.throws(() => previousVersion(site.versions, site.deployments), /no earlier release/u, 'Two versions share the traffic');
 });
 
 test('a rollback takes a named version and guesses nothing', async () => {
@@ -162,9 +183,9 @@ test('a rollback takes a named version and guesses nothing', async () => {
   site.deploy('a'); site.deploy(); site.deploy('b');
   await rollbackSite(id(2), { env, run });
   assert.deepEqual(calls.map(({ args }) => args[0]), ['npm', 'rollback']);
-  assert.throws(() => previousVersion(site.versions, id(2)), /No earlier release/u, 'The active version names no commit');
-  assert.throws(() => previousVersion(site.versions, id(99)), /No earlier release/u, 'The active version is not listed');
-  assert.equal(previousVersion(site.versions.toReversed(), id(3)), id(1), 'A version without a commit is skipped');
+  assert.throws(() => previousVersion(site.versions, site.deployments), /no earlier release/u, 'The active version names no commit');
+  assert.throws(() => previousVersion([], site.deployments), /no earlier release/u, 'The active version is not listed');
+  assert.equal(previousVersion(site.versions.toReversed(), site.deployments.slice(0, 3).toReversed()), id(1), 'A version without a commit is skipped');
   await assert.rejects(rollbackSite('--name=murmur', { env, run }), /version ID is a UUID/u);
 });
 

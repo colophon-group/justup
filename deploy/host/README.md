@@ -160,7 +160,7 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | `runner.env` | Provider keys and limits of the runner. |
 | `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. Without `harness`, company research is off. With it, the value is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
 | `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
-| `ingest.env` | Optional `JUSTUP_INGEST_*` settings. |
+| `ingest.env` | `JUSTUP_INGEST_*` settings. A file with only a comment keeps the defaults. |
 
 The build identity is not a setting; `justup-deploy` takes it from the release. Configuration goes first in the
 stream, which is a plain `ustar` archive; extended headers are refused:

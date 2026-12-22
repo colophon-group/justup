@@ -2,12 +2,13 @@
 // Real SQLite and local files only; no provider, host or crawler execution.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,realpathSync,rmSync,writeFileSync,chmodSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,realpathSync,rmSync,chmodSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
 import {openStore} from './store.mjs';
+import {SCHEMA_VERSION} from './schema.mjs';
 import {createFeed} from './feed.mjs';
 import {createTasks} from './tasks.mjs';
 import {createEntitlements,createAccessReader} from './entitlements.mjs';
@@ -26,7 +27,7 @@ function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   let policy=true;
   const authority=(id,{allowUnavailable=false,locale}={})=>{const current=access(id);return current&&(allowUnavailable||policy&&locale==='fr')?{account:{id},access:current}:null;};
   const feed=createFeed({db,now:()=>clock}),tasks=createTasks({db,now:()=>clock}),reading=createReadingPreferencesService({db,feed,ownerAuthority:authority,now:()=>clock});
-  const companies=createCompanyService({db,feed,tasks,ownerAuthority:authority,readingPreferences:reading,now:()=>clock,beforePrivateDelete:()=>{},model:{resolveCompany(){assert.fail('Published-company priority never invokes a model.');}}});
+  const companies=createCompanyService({db,feed,tasks,ownerAuthority:authority,readingPreferences:reading,now:()=>clock,recordDeletion:()=>{},model:{resolveCompany(){assert.fail('Published-company priority never invokes a model.');}}});
   const progress=createCompanyProgress({db,now:()=>clock,canonicalCompanyId:feed.canonicalCompanyId,accessForAccount:access});
   const id=feed.publishCompany({name:'Shared Company',domain:'shared.example.org',websiteUrl:'https://shared.example.org/',evidenceUrls:['https://shared.example.org/about']});
   const otherId=feed.publishCompany({name:'Other Company',domain:'other.example.org',websiteUrl:'https://other.example.org/',evidenceUrls:['https://other.example.org/about']});
@@ -103,7 +104,7 @@ test('older accepted rows default to standard without inferring grants from curr
   for(let i=0;i<2;i++)createCompanyService({db:f.db,feed:f.feed,tasks:f.tasks});
   assert.equal((await f.accept()).setup.priority,'standard');
   assert.equal(f.db.prepare('SELECT acceptance_priority FROM justup_company_requests WHERE id=?').get(accepted.id).acceptance_priority,'standard');
-  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,2);
+  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);
   assert.throws(()=>f.db.prepare('UPDATE justup_company_requests SET acceptance_priority=? WHERE id=?').run('paid',accepted.id));
 });
 
@@ -212,9 +213,9 @@ test('shared website metadata keeps source-company priority separate from an ear
 
 test('operator CLI reads bounded private handoff and CAS progress only from protected current-epoch storage',async t=>{
   const directory=realpathSync(mkdtempSync(join(tmpdir(),'company-setup-')));t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  const path=join(directory,'application.sqlite'),generation=join(directory,'private-generation');writeFileSync(generation,'11111111-1111-1111-1111-111111111111\n',{mode:0o600});
+  const path=join(directory,'application.sqlite');
   const f=fixture(t,{path});await f.accept();f.paid('alice');await f.priority();
-  const env={JUSTUP_DB_PATH:path,JUSTUP_PRIVATE_GENERATION_PATH:generation},pending=()=>companySetupCommand({env,args:['pending','--limit','1'],now:()=>AT});
+  const env={JUSTUP_DB_PATH:path},pending=()=>companySetupCommand({env,args:['pending','--limit','1'],now:()=>AT});
   const first=pending();assert.equal(first.items.length,1);assert.equal(first.items[0].priority,'premium');assert.equal(first.truncated,false);
   assert.equal(JSON.stringify(first).includes('alice'),false);assert.equal(JSON.stringify(first).includes('bob'),false);
   const args=['update','--company',f.id,'--revision','1','--state','in_progress','--reason','source_validation_pending'];
@@ -224,18 +225,16 @@ test('operator CLI reads bounded private handoff and CAS progress only from prot
   chmodSync(path,0o644);assert.throws(pending);chmodSync(path,0o600);
   const link=join(directory,'link.sqlite');symlinkSync(path,link);assert.throws(()=>companySetupCommand({env:{...env,JUSTUP_DB_PATH:link},args:['pending']}));
   chmodSync(directory,0o755);assert.throws(pending);chmodSync(directory,0o700);
-  writeFileSync(generation+'.pending','foreign deletion marker',{mode:0o600});assert.throws(pending);rmSync(generation+'.pending');
-  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,2);
+  assert.equal(f.db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);
 });
 
-test('operator CLI admits the shared generation with read-only permissions for the state group', async t => {
+test('operator CLI works on shared storage for the state group', async t => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'company-setup-shared-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const path = join(directory, 'application.sqlite'), generation = join(directory, 'private-generation');
+  const path = join(directory, 'application.sqlite');
   chmodSync(directory, 0o2770);
   const priorMask = process.umask(0o007);
   try {
-    writeFileSync(generation, '11111111-1111-4111-8111-111111111111\n', { mode: 0o640 });
     const f = fixture(t, { path, sharedState: true });
     f.paid('alice'); await f.priority();
     const env = { JUSTUP_DB_PATH: path, JUSTUP_SHARED_STATE: 'true' };
@@ -243,8 +242,7 @@ test('operator CLI admits the shared generation with read-only permissions for t
     assert.equal(pending().items.length, 1);
     const args = ['update', '--company', f.id, '--revision', '1', '--state', 'in_progress', '--reason', 'source_validation_pending'];
     assert.equal(companySetupCommand({ env, args, now: () => AT }).revision, 2);
-    chmodSync(generation, 0o660); assert.throws(pending);
-    chmodSync(generation, 0o600); assert.equal(pending().items[0].state, 'in_progress');
+    assert.equal(pending().items[0].state, 'in_progress');
   } finally { process.umask(priorMask); }
 });
 
@@ -286,8 +284,7 @@ function sourceReceipt(companyId, boardId, revision, at, current=true, reason='n
 test('operator receipts bind complete board sets to exact requester scopes and outlive request deletion only as public evidence',async t=>{
   const directory=realpathSync(mkdtempSync(join(tmpdir(),'company-monitoring-')));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  const path=join(directory,'application.sqlite'), generation=join(directory,'private-generation');
-  writeFileSync(generation,randomUUID()+'\n',{mode:0o600});
+  const path=join(directory,'application.sqlite');
   const f=fixture(t,{path});
   const alice=await f.accept('alice',{scope:'Zurich engineering'}),bob=await f.accept('bob',{scope:'Geneva operations'});
   const sourceCompanyId=randomUUID(), first=randomUUID(), second=randomUUID(), revision=randomUUID();

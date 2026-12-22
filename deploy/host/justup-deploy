@@ -27,7 +27,6 @@ import subprocess
 import sys
 import time
 import urllib.request
-import uuid
 import zlib
 
 VOLUME = "/srv/justup_preview"
@@ -37,7 +36,7 @@ CONFIG_LIMIT = 64 * 1024
 MANIFEST_LIMIT = 1024**2
 # This program runs outside the Justup slice, so it limits its own memory.
 MEMORY_LIMIT = 256 * 1024**2
-CONFIG = {"api.env": True, "runner.env": True, "runner.json": True, "tunnel.env": True, "ingest.env": False}
+CONFIG = ("api.env", "runner.env", "runner.json", "tunnel.env", "ingest.env")
 SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
 MOUNT = "srv-justup_preview.mount"
@@ -357,7 +356,7 @@ class Host:
             raise Refused(f"The release archive differs from its manifest: {file['path']}")
 
     def place_config(self, slot: Path, config: dict, release: dict) -> None:
-        missing = [name for name, required in CONFIG.items() if required and name not in config]
+        missing = [name for name in CONFIG if name not in config]
         if missing:
             raise Refused(f"The request lacks configuration: {', '.join(missing)}")
         directory = slot / "config"
@@ -590,10 +589,9 @@ class Host:
         return {"installed": f"{VOLUME}/claude/claude", "version": CLAUDE["version"]}
 
     def prepare_volume(self) -> None:
-        api, state_group = self.account("justup-preview-api"), self.group("justup-preview-state")
         directories = [(self.volume, 0o755, 0, 0), (self.releases, 0o755, 0, 0), (self.volume / "tmp", 0o755, 0, 0),
                        (self.volume / "claude", 0o755, 0, 0),
-                       (self.volume / "state", 0o2770, 0, state_group), (self.volume / "backups", 0o700, *api)]
+                       (self.volume / "state", 0o2770, 0, self.group("justup-preview-state"))]
         directories += [(self.volume / "tmp" / name, 0o700, *self.account(user)) for name, user in TEMPORARY.items()]
         for path, mode, user, group in directories:
             path.mkdir(exist_ok=True)
@@ -604,23 +602,6 @@ class Host:
                 os.fchmod(descriptor, mode)
             finally:
                 os.close(descriptor)
-        self.create_generation(api[0], state_group)
-
-    def create_generation(self, user: int, group: int) -> None:
-        """The private-deletion generation of a new database. Services can write in this directory."""
-        directory = os.open(self.volume / "state", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            # A database without its generation file is a recovery case, not a first installation.
-            if {"private-generation", "preview.sqlite"} & set(os.listdir(directory)):
-                return
-            descriptor = os.open("private-generation", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-            with os.fdopen(descriptor, "w", encoding="ascii") as file:
-                file.write(f"{uuid.uuid4()}\n")
-                file.flush()
-                self.chown(descriptor, user, group)
-                os.fchmod(descriptor, 0o640)
-        finally:
-            os.close(directory)
 
     @staticmethod
     def account(name: str):
