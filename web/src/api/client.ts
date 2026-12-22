@@ -25,6 +25,7 @@ import {
 import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sameReader } from './sessionOwner.ts';
+import { release, type ReleaseWatch } from '../shared/release.ts';
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -81,7 +82,9 @@ interface ClientOptions {
   onGuestTokenRenewed?: (renewed: Pick<Session, "csrfToken" | "visitor">) => void;
   /** The session read for a new token names another account or visitor than this page, or no visitor any more. */
   onReaderChanged?: (next: Session) => void;
+  release?: Pick<ReleaseWatch, 'answered' | 'read' | 'unreadable'>;
 }
+const RELEASE_HEADER = 'X-Justup-Release';
 const ignored = (value: unknown): void => {
   if (value !== undefined) record(value, "acknowledgement");
 };
@@ -104,6 +107,7 @@ export class ApiClient {
   private readonly onAuthenticationChanged: (() => void) | undefined;
   private readonly onGuestTokenRenewed: ClientOptions["onGuestTokenRenewed"];
   private readonly onReaderChanged: ClientOptions["onReaderChanged"];
+  private readonly release: Pick<ReleaseWatch, 'answered' | 'read' | 'unreadable'>;
   constructor(options: ClientOptions = {}) {
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.onSessionExpired = options.onSessionExpired;
@@ -112,6 +116,7 @@ export class ApiClient {
     this.onAuthenticationChanged = options.onAuthenticationChanged;
     this.onGuestTokenRenewed = options.onGuestTokenRenewed;
     this.onReaderChanged = options.onReaderChanged;
+    this.release = options.release ?? release;
   }
   // Request-only route presentation; never persists a preference or changes a query.
   setExplicitRequestLocale(locale: InterfaceLocale | null): void {
@@ -251,6 +256,8 @@ export class ApiClient {
       if (options.signal?.aborted || stale())
         throw new DOMException("Request cancelled", "AbortError");
       timedOut();
+      const commit = response.headers.get(RELEASE_HEADER), request = `${method} ${path.split('?')[0]}`;
+      this.release.answered();
       let value: unknown;
       try {
         value = response.status === 204 ? undefined : await Promise.race([response.json(), cancellation]);
@@ -258,6 +265,7 @@ export class ApiClient {
         if (options.signal?.aborted || stale())
           throw new DOMException("Request cancelled", "AbortError");
         timedOut();
+        this.release.unreadable(commit, request);
         throw new ApiError(
           response.status,
           "invalid_response",
@@ -289,6 +297,8 @@ export class ApiClient {
           retryHeader && /^\d+$/.test(retryHeader)
             ? Number(retryHeader)
             : undefined;
+        // Another release may ask for this request in another form.
+        if (response.status === 400 && code === "invalid_input") this.release.unreadable(commit, request);
         const error = new ApiError(
           response.status,
           code,
@@ -313,7 +323,8 @@ export class ApiClient {
         }
         throw error;
       }
-      return decode(value);
+      try { const decoded = decode(value); this.release.read(request); return decoded; }
+      catch (error) { this.release.unreadable(commit, request); throw error; }
     } finally {
       this.privateRequests.delete(controller);
       controller.signal.removeEventListener('abort', cancel);
@@ -331,16 +342,21 @@ export class ApiClient {
     signal.addEventListener('abort', abort, { once: true });
     const headersDeadline = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const response = await this.fetcher(liveResultsPath(scope, searchId, revision, locale), {
+      const path = liveResultsPath(scope, searchId, revision, locale), request = `GET ${path.split('?')[0]}`;
+      const response = await this.fetcher(path, {
         credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'text/event-stream', ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}) }, signal: controller.signal,
       });
       clearTimeout(headersDeadline);
+      const commit = response.headers.get(RELEASE_HEADER);
+      this.release.answered();
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
         throw new ApiError(response.status, 'live_unavailable', 'Live results are unavailable. Check again to reconnect.');
       }
       await readLiveResults(response, controller.signal, frame => {
-        if (!controller.signal.aborted && !this.suspended && version === this.sessionVersion) receive(frame);
+        if (controller.signal.aborted || this.suspended || version !== this.sessionVersion) return;
+        try { receive(frame); this.release.read(request); }
+        catch (error) { this.release.unreadable(commit, request); throw error; }
       });
     } finally { clearTimeout(headersDeadline); signal.removeEventListener('abort', abort); this.privateRequests.delete(controller); }
   }

@@ -3,7 +3,7 @@ import { useRequestedCompanies } from "../features/companies/useRequestedCompani
 import { policyDocument } from "../i18n/policies.ts";
 import { useAccountLocale } from "../i18n/useAccountLocale.ts";
 import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
 import type { CompanyRequestPrefill, Session } from "../api/types.ts";
 import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
@@ -23,6 +23,7 @@ import wordmarkUrl from "./justup-wordmark.svg?inline";
 import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
+import { hasUnsavedChoices, PageEntriesContext, ReleaseNotice, type PageEntries } from '../shared/ReleaseNotice.tsx';
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { useSignedIn, type SignInAction } from './useSignedIn.ts';
 import { focusWhenLost, shown, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
@@ -81,6 +82,14 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const [companyPrefill, setCompanyPrefill] =
     useState<CompanyRequestPrefill | null>(null);
   const [unsentLead] = useState(() => new UnsentLead());
+  // Behind the hidden barrier the texts may belong to someone else.
+  const pageEntries = useMemo<PageEntries>(() => ({
+    save: async () => workspaceBridge.current?.flush(),
+    unsaved: () => {
+      const lead = unsentLead.unsaved(sessionRef.current?.user?.id ?? null), texts = [...workspaceBridge.current?.unsavedTexts() ?? [], ...lead.texts], hidden = barrier === 'hidden';
+      return { texts: hidden ? [] : texts, more: lead.more || hidden && texts.length > 0 || hasUnsavedChoices() };
+    },
+  }), [barrier, unsentLead]);
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
   const [catalogueView, setCatalogueView] = useState<CatalogueView | null>(null);
   const trackRequests = useCallback(() => setCatalogueView("requested"), []);
@@ -399,7 +408,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     void refreshSession();
   }, [locale, explicitRequestLocale, refreshSession]);
   return (
-    <DialogSuspension.Provider value={quarantined}>
+    <DialogSuspension.Provider value={quarantined}><PageEntriesContext.Provider value={pageEntries}>
       <a
         className="skip"
         href="#main"
@@ -449,6 +458,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         </div>
         <HiringWire client={client} connected={!!session} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
         <main ref={mainRef} id="main" tabIndex={-1}>
+          <div className="page-notices">
+          <ReleaseNotice id="release-notice" />
           <div
             id="service-notice"
             className="service-notice"
@@ -470,6 +481,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
                 }}
               >{t("Reconnect")}</button>
             ) : null}
+          </div>
           </div>
           <div id="session-private-surfaces" style={{ visibility: barrier === 'hidden' ? 'hidden' : undefined }} inert={quarantined || undefined} aria-busy={quarantined && connecting}>
           {interactive || route.page === "jobs" ? <SearchWorkspace
@@ -592,6 +604,6 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       >
         <span aria-hidden="true">↑</span>
       </button>
-    </DialogSuspension.Provider>
+    </PageEntriesContext.Provider></DialogSuspension.Provider>
   );
 }
