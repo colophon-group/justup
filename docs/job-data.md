@@ -137,7 +137,7 @@ and `JUSTUP_SHARED_STATE`. There is no page and no API for it. **A removal canno
 
    Paste it and press Enter and Ctrl-D. A posting is shown with its ID, title, company, address and dates, whether it is listed, and
    how many readers opened it. `postingsAtAddress` is the number of postings with exactly the same address. A company
-   is shown with its ID, name, website, the number of its postings and the newest 20. An address is found also with
+   is shown with its ID, the IDs it has at the source (`sourceCompanyIds`), name, website, the number of its postings and the newest 20. An address is found also with
    `http://`, a `#…` part, `utm_…` parameters or a slash at the end. **An empty answer proves nothing:** the employer may
    have changed the address, or we may show the job from another one. Then look the company up by name, or by a part of
    it. Accents count: `Zurich` does not find `Zürich`.
@@ -178,11 +178,12 @@ node server/remove-posting.mjs --keep-out company <ID> <ID>
 node server/remove-posting.mjs --keep-out address
 ```
 
-`--keep-out company` keeps out only the one source ID it is given. Repeat it for every ID in `sourceCompanyIds` of the
-original answer, so keep the answer to each removal with its request.
+One command keeps out one thing. To repeat `posting-and-address`, use both `--keep-out posting` and `--keep-out address`.
+To repeat `company`, use `--keep-out company` for every ID in `sourceCompanyIds`. So keep the answers of `--find` and
+`--remove` with the request.
 
 When the database does hold it, also under a slightly different address, the answer is `stored` with what it holds, and
-nothing is recorded. Use `--remove` then.
+nothing is recorded. If it is the same job, use `--remove`; otherwise use `--keep-out posting`.
 
 Removing a company takes all postings of every source it has, its known host and its catalogue entry, also one that
 was published for a [request](api.md#companies-and-identity-requests) and has no postings yet. Follows of it end.
@@ -197,22 +198,29 @@ posting whose ID, company or address was removed. The log line and the run recor
 the [drop guard](#incomplete-answers) does not take it for a loss. The [deletion
 journal](../server/README.md#private-deletion-and-recovery) has the removal too, so a restored backup repeats it.
 
-What you can truthfully tell the person who asked, after `posting-and-address`:
+What you can truthfully tell the person who asked. After `posting-and-address`:
 
 - "Justup no longer shows the posting, and our next imports will not bring it back." If its ID and its address
-  both change, nothing recognises it: it is shown, and has to be removed again. A removed company that appears at the source with a new
-  ID is let in with its new postings.
+  both change, nothing recognises it: it is shown, and has to be removed again.
 - "Copies remain in our backups for up to 7 days. If we have to use one, the removal is repeated."
-- "We keep the ID of the posting and a hash of its address, only to keep it out."
+- "In Justup's database and its deletion record we keep the ID of the posting and a hash of its address, only to keep
+  it out. We also keep your request and our record of what we removed, so that we can repeat the removal if data is
+  lost."
 - "The employer's own site and Jobseek may still show it."
 
-After `posting-only`, say this in place of the first and the third sentence:
+After `posting-only`, the first and the third sentence are:
 
 - "Justup no longer shows the posting. If the employer's site or our source lists the job again under a new number, it
   can reappear. Write to us then."
-- "We keep the ID of the posting, only to keep it out."
+- "In Justup's database and its deletion record we keep the ID of the posting, only to keep it out. We also keep your
+  request and our record of what we removed, so that we can repeat the removal if data is lost."
 
-After `company`, the third sentence is: "We keep the IDs of the company and of its postings, only to keep them out."
+After `company`, they are:
+
+- "Justup no longer shows the company or its postings, and new Hiring Wire editions leave it out. Editions already
+  published still name it. If our source lists the company under a new number, it can reappear. Write to us then."
+- "In Justup's database and its deletion record we keep the IDs of the company and of its postings, only to keep them
+  out. We also keep your request and our record of what we removed, so that we can repeat the removal if data is lost."
 
 Published [Hiring Wire](hiring-wire.md) editions name companies and numbers, never postings. New editions leave a
 removed company out. There is no command to withdraw a published edition or to take a company out of one. An edition leaves the start page after at most 14 days and stays

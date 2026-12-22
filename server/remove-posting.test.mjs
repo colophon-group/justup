@@ -293,6 +293,15 @@ test('what the database does not hold can be kept out before the next import bri
   assert.equal(count(f.db, 'justup_removals'), before);
 });
 
+test('an address with capitals or accents is kept out and found as the source writes it', async (t) => {
+  const f = await start(t), written = ['https://Jobs.Quillfeather.example/Büro', 'https://jobs.bücher.example/a?q=ü'];
+  f.source.jobs[4].source_url = written[0]; f.source.jobs[5].source_url = written[1];
+  const seen = await start(t); seen.source.jobs[4].source_url = written[0]; seen.source.jobs[5].source_url = written[1]; await seen.ingest();
+  assert.deepEqual(written.map((wanted) => find({ db: seen.db, wanted }).postings.map((shown) => shown.postingId)), [['job-4'], ['job-5']]);
+  for (const wanted of written) assert.equal(keepOut({ db: f.db, journal: f.journal, kind: 'address', wanted: ` ${wanted}\n`, now: f.now }).removal, 'done');
+  await f.ingest(); assert.deepEqual(ids(f.db, f.now), jobs(0, 1, 2, 3, 6, 7, 8));
+});
+
 test('looking up forgives how an address was copied, finds a company by name, and shows at most 20 postings', async (t) => {
   const f = await start(t, { count: 63 }); await f.ingest(); const look = (wanted) => find({ db: f.db, wanted }), address = f.source.jobs[4].source_url;
   for (const typed of [address, address.replace('https:', 'http:'), address.replace('https://', ''), `${address}/`, `${address}#apply`, `${address}?utm_source=mail&utm_medium=x`]) {
@@ -302,7 +311,7 @@ test('looking up forgives how an address was copied, finds a company by name, an
   f.source.jobs[7].source_url = 'https://jobs.quillfeather.example/apply?q=a%20b'; await f.ingest();
   for (const query of ['q=a%20b', 'q=a+b', 'q=a%20b&utm_x=1']) assert.deepEqual(look(`https://jobs.quillfeather.example/apply?${query}`).postings.map((shown) => shown.postingId), ['job-7'], query);
   assert.equal(look(`${address}?job=2`).postingsFound, 0, 'another parameter can name another job');
-  const byName = look('company 1'); assert.deepEqual([byName.companiesFound, byName.companies], [1, [{ companyId: 'c1', company: 'Company 1', website: 'https://www.quillfeather.example/', postings: 21, listed: 21 }]]);
+  const byName = look('company 1'); assert.deepEqual([byName.companiesFound, byName.companies], [1, [{ companyId: 'c1', sourceCompanyIds: ['c1'], company: 'Company 1', website: 'https://www.quillfeather.example/', postings: 21, listed: 21 }]]);
   assert.equal(look('company').companiesFound, 3); assert.deepEqual(look('nobody'), { companiesFound: 0, companies: [], removed: [] });
   const { company } = look('c1'); assert.deepEqual([company.postings, company.newestPostings.length], [21, 20]);
 });

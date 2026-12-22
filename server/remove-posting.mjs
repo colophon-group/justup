@@ -49,7 +49,7 @@ function company(db, id) {
   if (!name) return null;
   const host = db.prepare(`SELECT official_domain AS host FROM justup_company_aliases WHERE source_company_id IN ${LISTED} ORDER BY source_company_id=? DESC`).get(ids, main)?.host;
   const { postings, listed } = db.prepare(`SELECT count(*) AS postings,count(*) FILTER (WHERE listed=1) AS listed FROM justup_jobs WHERE company_id IN ${LISTED}`).get(ids);
-  return { companyId: main, company: name, website: host ? `https://${host}/` : requested?.websiteUrl ?? null, postings, listed };
+  return { companyId: main, sourceCompanyIds: sources, company: name, website: host ? `https://${host}/` : requested?.websiteUrl ?? null, postings, listed };
 }
 /** A company with its newest postings. */
 function companyWithPostings(db, id) {
@@ -78,7 +78,9 @@ function postingsNear(db, address) {
   return db.prepare("SELECT *,json_extract(data_json,'$.sourceUrl') AS address FROM justup_jobs WHERE instr(data_json,?) ORDER BY first_seen_at DESC,id").all(new URL(address).host)
     .filter((row) => looseAddress(row.address) === loose);
 }
+/** The address in the spelling in which the store keeps every address (`url` in store.mjs), or null. */
 function parseAddress(value) {
+  if (/[\t\r\n]/u.test(value)) return null;
   const typed = /^https?:\/\//iu.test(value) ? value : /^[^\s/]+\.[^\s/]+\/\S*$/u.test(value) ? `https://${value}` : null;
   try { return typed && new URL(typed).href; } catch { return null; }
 }
