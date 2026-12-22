@@ -12,20 +12,20 @@ import type { PublicDocumentState } from '../../public/metadata.ts';
 import type { Company, CompanyReport } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
 import { useFocusAfterRemoval } from '../../shared/useFocusAfterRemoval.ts';
-import { canPrioritize, catalogueStatus, companyCoverageLabel, isBeingAdded, listingsUpdated, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
+import { canPrioritize, catalogueStatus, coverageLabel, isBeingAdded, listingsUpdated, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
 import { HiringOverTime } from './HiringOverTime.tsx';
 import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics } from './ReportFigures.tsx';
 import { CompanyGlobe } from './CompanyGlobe';
 import { CompanyPositions } from './CompanyPositions.tsx';
 
-function ReportPending({ children }: { children: ReactNode }) {
+function ReportPending({ beingAdded, children }: { beingAdded: boolean; children: ReactNode }) {
   const { t } = useInterfaceLocale();
   return <section className="report-pending" aria-labelledby="report-pending-title">
     <span className="report-pending-mark" aria-hidden="true">↗</span>
     <div>
       <span className="eyebrow">{t('ON OUR RADAR')}</span>
-      <h2 id="report-pending-title">{t('First report incoming.')}</h2>
-      <p>{t('The company is in the catalogue. Its hiring history starts when we begin checking the career pages.')}</p>
+      <h2 id="report-pending-title">{t('No report yet.')}</h2>
+      <p>{beingAdded ? `${t('For now, only people who requested this company can see it.')} ` : ''}{t('Its hiring history starts when we begin checking the career pages.')}</p>
       {children}
     </div>
   </section>;
@@ -42,7 +42,7 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
     <div>
       <span className="eyebrow">{t('ON THE RECORD')}</span>
       <h2 id="report-record-title">{t('Check the sources.')}</h2>
-      <p>{t(pending ? 'We’re preparing the first company report.' : 'Every figure starts with a company career page.')}</p>
+      <p>{t(pending ? 'There is no report for this company yet.' : 'Every figure starts with a company career page.')}</p>
     </div>
     <div className="report-record-sources">
       {links.length ? <div className="tracked-sources">
@@ -62,8 +62,10 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
 
 export interface CompanyPageProps { follows?: FollowControl | undefined; requests: RequestedCompanies; client: ApiClient; id: string; fullAccess?: boolean; positionsReady?: boolean; monitoringClock?: MonitoringClock | null; initialCompany?: Company | undefined; initialReport?: CompanyReport | undefined; onDocumentState?: ((id: string, state: PublicDocumentState) => void) | undefined;
   /** Signed out, Follow is shown and opens sign-in. */
-  onSignIn?: AskToSignIn | undefined; signedIn?: boolean }
-export function CompanyPage({ client, id, fullAccess = false, positionsReady = false, monitoringClock = null, initialCompany, initialReport, onDocumentState, follows, requests, onSignIn, signedIn = false }: CompanyPageProps) {
+  onSignIn?: AskToSignIn | undefined; signedIn?: boolean;
+  /** False until the first session answer. */
+  sessionKnown: boolean }
+export function CompanyPage({ client, id, fullAccess = false, positionsReady = false, monitoringClock = null, initialCompany, initialReport, onDocumentState, follows, requests, onSignIn, signedIn = false, sessionKnown }: CompanyPageProps) {
   const { t, locale, notice } = useInterfaceLocale();
   const [company, setCompany] = useState<Company | null>(initialCompany ?? null);
   const [report, setReport] = useState<CompanyReport | null>(initialReport ?? null);
@@ -102,7 +104,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   const beingAdded = isBeingAdded(company);
   const pending = beingAdded || companyReport?.reportState === 'pending';
   const priority = (place: 'report-header' | 'report-pending') => pending && requests.mode && canPrioritize(catalogueStatus(company, locale, monitoringTime))
-    ? <PriorityControl place={place} company={company} requests={requests} mode={requests.mode} onSignIn={onSignIn} /> : null;
+    ? <PriorityControl place={place} company={company} requests={requests} mode={requests.mode} sessionKnown={sessionKnown} onSignIn={onSignIn} /> : null;
   const updated = listingsUpdated(company, locale);
   const coveredFrom = companyReport?.listingActivity?.coveredFrom;
   return <section id="company-page" className="page">
@@ -113,26 +115,26 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         <h1>{company.name}</h1>
         <div className="company-subtitle"><CompanyMark company={company} />{company.industry ? <span>{company.industry}</span> : null}</div>
         {company.description ? <p className="report-description">{company.description}</p> : null}
-        <div className="report-facts"><p>{companyCoverageLabel(company, locale, monitoringTime)}</p>
+        <div className="report-facts"><p>{coverageLabel(company.coverage?.state, locale)}</p>
           {updated ? <p>{updated}</p> : null}
           {company.setup?.updatedAt ? <p>{monitoringLabel(company.setup, locale, monitoringTime)}</p> : null}</div>
       </div>
       <div className="report-identity-aside">
         {companyReport?.fileNumber ? <span className="report-edition">{t('Company file')} / {String(companyReport.fileNumber).padStart(3, '0')}</span> : null}
         <div className="report-header-actions">
-          <FollowButton companyId={company.id} name={company.name} follows={follows}
+          <FollowButton companyId={company.id} name={company.name} follows={follows} sessionKnown={sessionKnown}
             onSignIn={signedIn ? undefined : onSignIn} />
           {priority('report-header')}
           {positionsReady && !pending ? <a className="button dark" href="#positions">{t('See positions')} <span aria-hidden="true">↗</span></a> : null}
         </div>
-        {pending ? <span className="report-since">{t('First report incoming')}</span>
+        {pending ? <span className="report-since">{t('No report yet')}</span>
           : coveredFrom ? <span className="report-since">{t('On record since')}{' '}<time dateTime={coveredFrom}>{reportDate(coveredFrom, locale)}</time></span> : null}
       </div>
     </header>
     <FollowNotice follows={follows} />
     {pending && requests.error ? <p role="status" className="follow-notice">{notice(requests.error)}</p> : null}
     {reportRead === 'loading' ? <p className="report-loading" role="status"><span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Opening the company report…')}</span></p> : null}
-    {pending ? <ReportPending>{priority('report-pending')}</ReportPending> : <>
+    {pending ? <ReportPending beingAdded={beingAdded}>{priority('report-pending')}</ReportPending> : <>
       {companyReport?.listingActivity ? <HiringOverTime activity={companyReport.listingActivity} stale={companyReport.reportState === 'stale'} /> : null}
       {companyReport && hasMetrics(companyReport) ? <ReportMetrics report={companyReport} /> : null}
       {companyReport?.hiringRoles || companyReport?.roleSalaries ? <div className="report-analysis-grid">
@@ -144,7 +146,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         {hasListingNotes(companyReport) ? <ListingNotes report={companyReport} /> : null}
       </div> : null}
     </>}
-    {positionsReady && !beingAdded ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} /> : null}
+    {positionsReady && !beingAdded ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} fullAccess={fullAccess} /> : null}
     <ReportRecord report={companyReport} pending={pending} failed={reportRead === 'failed' && !beingAdded} onRetry={() => setReportRetry(value => value + 1)} />
   </section>;
 }
