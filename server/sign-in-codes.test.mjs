@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { CODE_TTL_MS, createSignInCodes, createSignInMailer, prepareRestoredSignIn, validateSignInMailConfig } from './sign-in-codes.mjs';
 import { TEST_TOKEN } from './person-check.mjs';
+import { createMailServerCheck } from './mail-server.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, instantClock, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
@@ -73,7 +74,7 @@ test('a code works once: two simultaneous confirmations give one session', async
   assert.equal((await replay.confirm(code)).code, 'code_expired'); assert.equal(s.count('auth_sessions'), 1);
   // Two processes that both compared the same code correctly: one consumes it.
   const c = s.browser(); await c.session(); await c.request('two@example.test'); const second = await s.mailbox.codeFor('two@example.test');
-  const other = createSignInCodes({ db: s.db, now: s.now, config: SIGN_IN_CONFIG }), input = { token: c.jar.get('__Host-justup_code'), code: second, purpose: 'sign_in', network: 'n', limit: () => 1 };
+  const other = createSignInCodes({ db: s.db, now: s.now, config: SIGN_IN_CONFIG }), input = { token: c.jar.get('__Host-justup_code'), code: second, purpose: 'sign_in' };
   const proofs = [other.confirm(input), other.confirm(input)];
   assert.throws(() => proofs[0].consume(), /transaction/);
   s.app.store.transaction(() => proofs[0].consume());
@@ -92,14 +93,6 @@ test('five wrong attempts end a code, each stored before it is compared', async 
   s.db.prepare("UPDATE justup_sign_in_challenges SET code_hash=x'00'").run();
   assert.equal((await b.confirm(next)).status, 500);
   assert.equal(s.db.prepare('SELECT attempts FROM justup_sign_in_challenges').get().attempts, 1);
-});
-
-test('attempts are also limited per address across codes, and one network cannot use up another', async t => {
-  const s = await setup(t, { config: { rateLimits: { codeAttempt: 6 } } }), b = s.browser(); await b.session();
-  let limited = 0;
-  for (let round = 0; round < 2; round++) { await b.request(); const code = await s.mailbox.codeFor(EMAIL); for (let i = 0; i < 4; i++) if ((await b.confirm(wrong(code))).status === 429) limited++; }
-  assert.equal(limited, 2);
-  assert.equal((await s.browser('198.51.100.9').signIn()).status, 201);
 });
 
 test('a new code invalidates the old one and codes expire after ten minutes', async t => {
@@ -128,13 +121,13 @@ test('a code belongs to the requesting browser, its purpose and the stored addre
 });
 
 test('known, unknown and undeliverable addresses get the same answer', async t => {
-  const s = await setup(t, { mailbox: { client: { async sendCode(mail) { if (mail.email.startsWith('undeliverable')) throw new Error('rejected'); } } } });
+  const s = await setup(t, { mailbox: { acceptsMail: async domain => domain !== 'no-mail.test', client: { async sendCode(mail) { if (mail.email.startsWith('undeliverable')) throw new Error('rejected'); } } } });
   s.app.auth.signIn({ email: 'known@example.test' });
   const b = s.browser(); await b.session();
   const shape = reply => ({ status: reply.status, body: { ...reply.body, error: undefined }, code: reply.code, cookies: reply.cookies.map(value => value.replace(/=[A-Za-z0-9_-]{43};/, '=X;')), retryAfter: reply.retryAfter });
   const answers = {};
   // Six requests each: the refusal of the sixth is the same for all of them too.
-  for (const email of ['known@example.test', 'unknown@example.test', 'undeliverable@example.test']) { answers[email] = []; for (let i = 0; i < 6; i++) { answers[email].push(shape(await b.request(email))); await s.mailbox.mailer.sendPending(); } }
+  for (const email of ['known@example.test', 'unknown@example.test', 'undeliverable@example.test', 'reader@no-mail.test']) { answers[email] = []; for (let i = 0; i < 6; i++) { answers[email].push(shape(await b.request(email))); await s.mailbox.mailer.sendPending(); } }
   const [known, ...others] = Object.values(answers);
   assert.deepEqual(known.map(answer => answer.status), [202, 202, 202, 202, 202, 429]);
   for (const other of others) assert.deepEqual(other, known);
@@ -164,22 +157,56 @@ test('the answer never waits for the mail provider', async t => {
   assert.equal((await b.request('second@example.test')).status, 202); release(); await new Promise(resolve => setImmediate(resolve)); release(); await sending;
 });
 
-test('requests from other networks leave the owner of an address the whole allowance', async t => {
-  const s = await setup(t);
-  for (let network = 1; network <= 4; network++) { const attacker = s.browser(`198.51.100.${network}`); await attacker.session(); for (let i = 0; i < 6; i++) assert.equal((await attacker.request()).status, i < 5 ? 202 : 429); }
-  await s.mailbox.mailer.sendPending(); assert.equal(s.mailbox.mails.length, 4);
-  const owner = s.browser(); await owner.session();
-  for (let i = 0; i < 5; i++) { const before = s.mailbox.mails.length; assert.equal((await owner.request()).status, 202); await s.mailbox.mailer.sendPending(); assert.equal(s.mailbox.mails.length, before + 1, `request ${i + 1} is sent`); }
-  assert.equal((await owner.confirm(await s.mailbox.codeFor(EMAIL))).status, 201);
+test('one mailbox gets ten codes an hour and twenty a day from all unknown browsers, however its address is written', async t => {
+  const s = await setup(t); let site = 0;
+  const ask = async email => { const b = s.browser(`198.51.100.${++site}`); await b.session(); return b.request(email); };
+  const spellings = ['a.nna@gmail.com', 'anna+one@gmail.com', 'ANNA@googlemail.com'];
+  for (let i = 0; i < 10; i++) assert.equal((await ask(spellings[i % 3])).status, 202, `code ${i + 1}`);
+  s.advance(60_000);
+  for (const email of spellings) { const refused = await ask(email); assert.deepEqual([refused.status, refused.code, refused.retryAfter], [429, 'rate_limit', 3540]); assert.deepEqual(refused.cookies, []); }
+  assert.equal((await ask('other@gmail.com')).status, 202, 'another mailbox is not affected');
+  s.advance(3_540_000);
+  for (let i = 0; i < 10; i++) assert.equal((await ask(spellings[i % 3])).status, 202, `code ${i + 11}, after the stated wait`);
+  // Both the hour and the day are used up: the longer wait is the true one.
+  assert.equal((await ask(spellings[0])).retryAfter, 14 * 3600); s.advance(HOUR); assert.equal((await ask(spellings[0])).retryAfter, 13 * 3600);
+  s.advance(13 * HOUR); assert.equal((await ask(spellings[0])).status, 202);
+  await s.mailbox.mailer.sendPending(); assert.ok(s.mailbox.mails.every(mail => mail.email.endsWith('mail.com')));
 });
 
-test('past the network ceiling of an address, an additional network still gets one working code an hour', async t => {
-  const s = await setup(t, { config: { rateLimits: { codeAddressNetworks: 2 } } });
-  for (let network = 1; network <= 2; network++) { const other = s.browser(`198.51.100.${network}`); await other.session(); await other.request(); await other.request(); await s.mailbox.mailer.sendPending(); }
-  const owner = s.browser(); await owner.session(); assert.equal((await owner.request()).status, 202);
-  const code = await s.mailbox.codeFor(EMAIL), refused = await owner.request(); assert.equal(refused.status, 429); assert.equal(refused.retryAfter, 3600);
-  const admitted = s.browser('198.51.100.1'); await admitted.session(); assert.equal((await admitted.request()).status, 202, 'an admitted network keeps its allowance');
-  assert.equal((await owner.confirm(code)).status, 201);
+test('one site gets half of the codes of a mailbox, across all networks of its /48', async t => {
+  const s = await setup(t); let part = 0;
+  const ask = async () => { const b = s.browser(`2001:db8:7:${(++part).toString(16)}::1`); await b.session(); return b.request(); };
+  for (let hour = 0; hour < 2; hour++) { for (let i = 0; i < 5; i++) assert.equal((await ask()).status, 202); if (!hour) { assert.equal((await ask()).retryAfter, 3600); s.advance(HOUR); } }
+  s.advance(HOUR); assert.equal((await ask()).retryAfter, 13 * 3600);
+  const elsewhere = s.browser('198.51.100.9'); await elsewhere.session(); assert.equal((await elsewhere.request()).status, 202);
+});
+
+test('codes that others ask for hold up neither a browser known for the address nor the deletion of the account', async t => {
+  // The neighbours share the reader's network and use up its part of the day, too.
+  const s = await setup(t, { mailbox: { ...SMALL_PLAN, maxDaily: 104, maxMonthly: 1500 } }), reader = s.browser(); await reader.signIn();
+  for (const ip of ['192.0.2.1', '198.51.100.1', '198.51.100.2']) { const other = s.browser(ip); await other.session(); for (let i = 0; i < 5; i++) await other.request(); }
+  const neighbour = s.browser(); await neighbour.session(); for (let i = 0; i < 10; i++) await neighbour.request(`reader-${i}@example.test`);
+  const stranger = s.browser('198.51.100.7'); await stranger.session(); assert.equal((await stranger.request()).status, 429); assert.equal((await neighbour.request('new@example.test')).status, 429);
+  assert.equal((await reader.request()).status, 202); assert.equal((await reader.confirm(await s.mailbox.codeFor(EMAIL))).status, 200);
+  assert.equal((await reader.call('POST', '/account/deletion-code', {})).status, 202);
+  assert.equal((await reader.call('DELETE', '/account', { code: await s.mailbox.codeFor(EMAIL) })).status, 200);
+});
+
+test('a known browser has its own limit, only for its address, and an unknown one is told nothing about it', async t => {
+  const s = await setup(t), reader = s.browser(); await reader.signIn();
+  for (let hour = 0; hour < 2; hour++) { for (let i = 0; i < 5; i++) assert.equal((await reader.request()).status, 202); if (!hour) { assert.equal((await reader.request()).retryAfter, 3600); s.advance(HOUR); } }
+  s.advance(HOUR); assert.equal((await reader.request()).retryAfter, 13 * 3600);
+  // The reader's own requests leave the count of the others as it is, and the cookie does not help with another address.
+  const answers = {};
+  for (const email of [EMAIL, 'nobody@example.test']) for (let i = 0; i < 11; i++) { const other = s.browser(`198.51.100.${i + 1}`); await other.session(); const { status, code, body, retryAfter } = await other.request(email); (answers[email] ??= []).push({ status, code, message: body.error?.message, retryAfter }); }
+  assert.deepEqual(answers[EMAIL], answers['nobody@example.test']); assert.equal(answers[EMAIL].at(-1).status, 429); assert.equal(answers[EMAIL].filter(answer => answer.status === 202).length, 10);
+  assert.equal((await reader.request('nobody@example.test')).status, 429);
+});
+
+test('wrong entries of others leave the code of a reader on the same network working', async t => {
+  const s = await setup(t), reader = s.browser(), other = s.browser(); await reader.session(); await other.session(); await reader.request(); const code = await s.mailbox.codeFor(EMAIL);
+  for (let round = 0; round < 4; round++) { await other.request(); const theirs = await s.mailbox.codeFor(EMAIL); for (let i = 0; i < 5; i++) assert.equal((await other.confirm(wrong(theirs))).status, 400); }
+  assert.equal((await reader.confirm(code)).status, 201);
 });
 
 test('one network has an hourly limit and, across its whole /48, a twentieth of a day', async t => {
@@ -199,12 +226,14 @@ test('the daily count survives a restart as a keyed hash and is gone after the d
   const restarted = createSignInCodes({ db: s.db, now: s.now, config: SIGN_IN_CONFIG, mailReady: () => true }), limit = Object.assign(() => 1, { check() {} });
   const again = () => restarted.request({ purpose: 'sign_in', email: 'other@example.test', locale: 'en', network: '192.0.2.1', limit });
   assert.throws(again, { code: 'rate_limit', retryAfter: 15 * 3600 });
-  const [row] = s.db.prepare('SELECT * FROM justup_sign_in_network_usage').all(); assert.equal(row.network_hash.length, 32); assert.ok(!Buffer.from(row.network_hash).includes('192.0.2.1'));
-  s.advance(15 * HOUR); restarted.cleanup(); assert.equal(s.count('justup_sign_in_network_usage'), 0); again();
+  // One row for the network, and two for each address: the part of this site and all together.
+  const rows = s.db.prepare('SELECT * FROM justup_sign_in_day_usage').all(); assert.equal(rows.length, 1 + 2 * 9);
+  for (const row of rows) { assert.deepEqual(Object.keys(row), ['day', 'subject_hash', 'requests']); assert.equal(row.subject_hash.length, 32); for (const text of ['192.0.2.1', 'reader', 'example']) assert.ok(!Buffer.from(row.subject_hash).includes(text)); }
+  s.advance(15 * HOUR); restarted.cleanup(); assert.equal(s.count('justup_sign_in_day_usage'), 0); again();
 });
 
-test('entries before a code was drawn do not use up the attempts of the address', async t => {
-  const s = await setup(t, { config: { rateLimits: { codeAttempt: 1 } } }), b = s.browser(); await b.session(); await b.request();
+test('entries before the code was drawn leave it an attempt', async t => {
+  const s = await setup(t), b = s.browser(); await b.session(); await b.request();
   for (let i = 0; i < 4; i++) assert.equal((await b.confirm('12345678')).code, 'code_invalid');
   assert.equal((await b.confirm(await s.mailbox.codeFor(EMAIL))).status, 201);
 });
@@ -243,7 +272,6 @@ test('sign-in codes stop at their part, deletion codes go on, and neither touche
   await s.mailbox.mailer.sendPending(); await s.mailbox.mailer.sendPending();
   assert.deepEqual(events, [{ event: 'sign_in_mail_limit_near', period: '2026-12-22', sends: 36, limit: 38 }, { event: 'sign_in_mail_limit_reached', period: '2026-12-22', sends: 38, limit: 38 }]);
   s.advance(3_600_000); const deleting = s.browser('203.0.113.1'); for (const [name, value] of member.jar) deleting.jar.set(name, value); await deleting.session();
-  s.db.exec('DELETE FROM justup_sign_in_network_usage');
   assert.equal((await deleting.call('POST', '/account/deletion-code', {})).status, 202); const code = await s.mailbox.codeFor(EMAIL); assert.equal(s.mailbox.mails.at(-1).purpose, 'delete_account');
   assert.equal((await deleting.call('DELETE', '/account', { code })).status, 200);
   // The runner holds both boundaries by itself, whatever the API admitted.
@@ -326,10 +354,10 @@ test('confirmation issues a fresh session, revokes the previous one and clears g
 });
 
 // The mail loop alone, over queued rows.
-function mailLoop(t, sendCode, { rows = 1, time = instantClock() } = {}) {
+function mailLoop(t, sendCode, { rows = 1, time = instantClock(), acceptsMail } = {}) {
   const db = new DatabaseSync(':memory:'), events = []; t.after(() => db.close());
   const config = { codeKey: SIGN_IN_CONFIG.signInCodeKey, maxDaily: 1010, maxMonthly: 31_310, alertReserveDaily: 10, alertReserveMonthly: 310 };
-  const start = () => createSignInMailer({ db, now: () => START, config, client: { sendCode }, logger: event => events.push(event), ...time });
+  const start = () => createSignInMailer({ db, now: () => START, config, client: { sendCode }, acceptsMail, logger: event => events.push(event), ...time });
   const mailer = start(), codes = createSignInCodes({ db, now: () => START, config: SIGN_IN_CONFIG, mailReady: () => true }), limit = Object.assign(() => 1, { check() {} });
   for (let i = 0; i < rows; i++) codes.request({ purpose: 'sign_in', email: `reader-${i}@example.test`, locale: 'en', network: 'n', limit });
   return { db, mailer, start, events, time, states: () => db.prepare('SELECT state FROM justup_sign_in_challenges ORDER BY email').all().map(row => row.state) };
@@ -370,6 +398,25 @@ test('a restarted runner sends a new code for a request it was sending', async t
 test('a mail that never leaves is logged without its address', async t => {
   const loop = mailLoop(t, async () => { throw new Error('reader-0@example.test rejected'); });
   await loop.mailer.sendPending(); assert.deepEqual(loop.states(), ['failed']); assert.deepEqual(loop.events, [{ event: 'sign_in_mail_failed', reason: 'provider_unavailable' }]);
+});
+
+test('no mail goes to a domain without a mail server, and it does not count', async t => {
+  const sent = [], domains = []; let answer = async () => false;
+  const loop = mailLoop(t, async mail => { sent.push(mail); }, { acceptsMail: domain => { domains.push(domain); return answer(); } });
+  const usage = () => loop.db.prepare('SELECT sends FROM justup_sign_in_mail_usage').all().map(row => row.sends);
+  await loop.mailer.sendPending(); assert.deepEqual([sent.length, loop.states(), usage(), domains], [0, ['failed'], [0, 0], ['example.test']]);
+  assert.deepEqual(loop.events, [{ event: 'sign_in_mail_failed', reason: 'no_mail_server' }]);
+  // Without an answer from DNS the mail is sent.
+  loop.db.exec("UPDATE justup_sign_in_challenges SET state='queued'"); answer = async () => { throw Object.assign(new Error('example.test timed out'), { code: 'ETIMEOUT' }); };
+  await loop.mailer.sendPending(); assert.deepEqual([sent.length, loop.states(), usage()], [1, ['sent'], [1, 1]]); assert.deepEqual(loop.events.at(-1), { event: 'sign_in_mail_server_unknown', reason: 'ETIMEOUT' });
+});
+
+test('a domain has a mail server by its mail records or its own address', async () => {
+  const absent = code => { throw Object.assign(new Error('absent'), { code }); };
+  const check = ({ mx = 'ENODATA', a = 'ENODATA', aaaa = 'ENODATA' }) => { const read = value => async () => typeof value === 'string' ? absent(value) : value; return createMailServerCheck({ resolver: { resolveMx: read(mx), resolve4: read(a), resolve6: read(aaaa) } })('example.test'); };
+  for (const [records, expected] of [[{ mx: [{ exchange: 'mx.example.test', priority: 1 }] }, true], [{ mx: [{ exchange: '', priority: 0 }], a: ['192.0.2.1'] }, false], [{ a: ['192.0.2.1'] }, true], [{ aaaa: ['2001:db8::1'] }, true],
+    [{}, false], [{ mx: 'ENOTFOUND', a: 'ENOTFOUND', aaaa: 'ENOTFOUND' }, false]]) assert.equal(await check(records), expected, JSON.stringify(records));
+  for (const records of [{ mx: 'ESERVFAIL' }, { mx: 'ETIMEOUT' }, { a: 'ECONNREFUSED' }]) await assert.rejects(check(records));
 });
 
 test('deletion needs a fresh code for that purpose and revokes sessions and outstanding codes', async t => {

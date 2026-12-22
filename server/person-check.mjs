@@ -75,6 +75,11 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
     // What the page needs for the check, null while there is none. `required` is a hint: `admit` decides.
     page: knownToken => keys ? { siteKey: keys.siteKey, action: ACTION, required: !known.remembered(knownToken) } : null,
     // Returns when a code may be sent to this address on behalf of this browser. The refusals are the same for every
-    // address. A browser is only known for the address it signed in with, or one sign-in would open the way to any other.
-    async admit({ knownToken, email, token }) { if (!known.recognises(knownToken, email)) await verify(token); } };
+    // address. The result tells whether the browser is known for it.
+    // A browser is only known for the address it signed in with, or one sign-in would open the way to any other.
+    async admit({ knownToken, email, token }) {
+      const recognised = known.recognises(knownToken, email);
+      if (!recognised) await verify(token);
+      return recognised;
+    } };
 }

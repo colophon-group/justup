@@ -10,6 +10,7 @@ A person signs in with an email address and a one-time code sent to it. The firs
 | File | Owns |
 | --- | --- |
 | [`server/sign-in-codes.mjs`](../server/sign-in-codes.mjs) | Code requests and checks in the API; the code generator and mail loop in the runner. |
+| [`server/mail-server.mjs`](../server/mail-server.mjs) | Whether a domain can receive mail. |
 | [`server/person-check.mjs`](../server/person-check.mjs) | The check that a person asks for a sign-in code. |
 | [`server/known-browser.mjs`](../server/known-browser.mjs) | The cookie of a browser that has signed in before. |
 | [`server/auth.mjs`](../server/auth.mjs) | Accounts, policy acceptance, sessions and deletion. |
@@ -60,23 +61,25 @@ Every sign-in sets `__Host-justup_known` for 180 days. It holds its end and a ha
 
 ## Limits
 
-| Limit | Default | When reached |
-| --- | --- | --- |
-| Codes per address and network | 5 an hour | `429` |
-| Networks with that allowance per address | 20 an hour | A further network gets one code an hour, then `429` |
-| Codes per network, all addresses | 30 an hour for an IPv4 address or IPv6 /64; a [share of the day's codes](#configure-mail) for an IPv4 address or IPv6 /48 | `429` |
-| Code entries per address and network | 15 an hour | `429` |
-| New accounts per network | 10 an hour | `429` |
-| All sign-in codes | see the mail settings below | `codesEnabled` is false until the next UTC day or month |
+Code requests count in one of two ways. A **site** is an IPv4 address or an IPv6 /48, a **network** an IPv4 address or an IPv6 /64. A **mailbox** is an address without what follows `+`, for Gmail also without dots. It is used for counting only and never finds an account.
 
-Every `429` carries the true wait in `Retry-After`. It depends on requests only, never on whether an account exists. Unless the table says otherwise, a network is an IPv4 address or an IPv6 /64.
+| Who asks | Limit | An hour | A UTC day |
+| --- | --- | --- | --- |
+| A browser that is not known for the address | All such browsers together, to one mailbox | 10 | 20 |
+| | One site, to one mailbox | 5 | 10 |
+| | One network an hour and one site a day, all addresses | 30 | a [share of the day's codes](#configure-mail) |
+| A browser [known](#check-that-a-person-asks) for the address | All such browsers together, to that address | 5 | 10 |
+| A signed-in reader who deletes the account | The account | 5 | 10 |
 
-Requests from other networks do not use up an owner's allowance for an address. Two limits are accepted:
+A used-up limit answers `429 rate_limit` with the longest wait of all that are used up in `Retry-After`, and the page says when to try again. A refused request counts nowhere. The answer depends only on requests: it is the same whether an account exists, and it never mentions other browsers or that one is known.
 
-- Someone on the owner's own network can use up that network's allowance for the address, for at most an hour.
-- Guesses at one address from many networks are bounded only by the limit for all sign-in codes, because each guess needs a sent code and every code allows five. A stricter limit per address would let others lock the owner out.
+What others ask for with somebody's address therefore holds up neither a browser that has signed in with that address nor the deletion of the account. One limit is accepted: strangers can use up the twenty codes of a mailbox, so its owner cannot sign in on a new browser until the next day. The owner's neighbours can do the same for a new browser with the share of their site. The total of all sign-in codes applies to everybody.
 
-The daily count of a network is stored in `justup_sign_in_network_usage` under a hash keyed with the code key and the day. Cleanup deletes it after the UTC day ends, as the privacy notice says. The other per-network limits are counted in the API process ([`server/rate-limit.mjs`](../server/rate-limit.mjs)) and reset with it.
+Guesses need no limit of their own. A code allows five entries, so the limits above leave at most 150 guesses a day at the eight digits of one address.
+
+Other limits: 10 new accounts an hour per network, and the total of the [mail settings](#configure-mail), after which `codesEnabled` is false until the next UTC day or month.
+
+The daily counts are stored in `justup_sign_in_day_usage`, so a restart does not renew them. Each row has the day, a number and a hash of the site, mailbox, address or account, keyed with the code key and the day; it holds no address. Cleanup deletes it after the UTC day ends. The hourly counts are kept in the API process ([`server/rate-limit.mjs`](../server/rate-limit.mjs)) and reset with it.
 
 ## Configure mail
 
@@ -91,7 +94,7 @@ Each is a positive whole number, no daily number exceeds its monthly one, and ea
 
 - Code mails are the limits without the reserves. One day uses at most a tenth of the month's.
 - The last twentieth of the code mails is only for deletion codes, so an account can be deleted when sign-in codes have stopped.
-- One network can request a twentieth of a day's sign-in codes, but at least ten, and never more than a quarter. Deletion codes count towards it.
+- One network can request a twentieth of a day's sign-in codes, but at least ten, and never more than a quarter. Codes for known browsers and for deleting an account do not count towards it.
 
 What this gives for two plan sizes:
 
@@ -104,7 +107,9 @@ The runner stores the result at its start and the API reads it from there. When 
 
 The runner reports `signInCodes` in its heartbeat while it can send. Its mail loop is separate from the task queue, so a full queue or a paused model does not delay codes. It checks for queued codes every 500 ms and sends them on four workers, starting at most five requests a second; [Resend accepts ten a second per team](https://resend.com/docs/api-reference/rate-limit). A failed send is tried three times with the same code and Resend idempotency key. A throttled one waits as long as Resend asks and is tried again until the code expires. A runner that stops while sending draws a new code for the request when it starts. When a mail cannot be sent, the challenge is marked failed and the browser is not told.
 
-The runner logs JSON events without addresses: `sign_in_mail_limit_near` when 80% of the sign-in codes are used, `sign_in_mail_limit_reached` when all are, `sign_in_mail_quota_exhausted` when Resend refuses for its quota and `sign_in_mail_failed` for a mail that was given up. The limit events follow the state, so a lowered limit or a restart reports it again.
+Before it sends, the runner looks up the domain of the address ([`server/mail-server.mjs`](../server/mail-server.mjs)). A domain without a mail server gets no mail, because returned mail can make the provider stop the account. That is a domain without MX and address records, or one whose MX record says that it takes no mail. The request was answered like any other by then, and the mail does not count towards the day and month. If DNS gives no answer, the mail is sent. The API cannot do this: its service reaches neither DNS nor the internet.
+
+The runner logs JSON events without addresses: `sign_in_mail_limit_near` when 80% of the sign-in codes are used, `sign_in_mail_limit_reached` when all are, `sign_in_mail_quota_exhausted` when Resend refuses for its quota `sign_in_mail_server_unknown` when DNS gave no answer, and `sign_in_mail_failed` for a mail that was given up, with the reason `no_mail_server` when the domain has none. The limit events follow the state, so a lowered limit or a restart reports it again.
 
 Mail is plain text from `Justup <accounts@notify.justup.work>` in the request's language, with one fixed template per purpose. `npm run local` prints the code instead of sending it.
 

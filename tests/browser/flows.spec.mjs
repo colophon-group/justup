@@ -99,6 +99,15 @@ test('a refused sixth request says how long to wait and keeps the code step', as
   await page.locator('#sign-in-change-email').click(); await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
 });
 
+test('a refusal for the rest of the day names the time from which codes are sent again', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-22T09:00:00Z'));
+  await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/code': { httpStatus: 429, headers: { 'Retry-After': '54000' }, body: { error: { code: 'rate_limit', message: 'Synthetic limit.', requestId: 'synthetic' } } } });
+  await page.goto('/'); await page.locator('#header-sign-in').click();
+  await page.locator('#sign-in-email').fill('tester@example.test'); await page.locator('#auth-submit').click();
+  const time = await page.evaluate(() => new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short' }).format(new Date('2026-12-23T00:00:00Z')));
+  await expect(page.locator('#auth-status')).toHaveText(`We can’t send more codes right now. Codes are sent again from ${time}.`);
+});
+
 for (const done of [true, false]) test(`a deletion whose answer is lost ${done ? 'says that the account is gone, not that a session expired' : 'keeps the account and the code when it did not happen'}`, async ({ page }) => {
   let deleted = false;
   await mockApi(page, { ...saved, 'GET /session': () => session(deleted ? { user: null, csrfToken: 'guest-csrf' } : {}), 'DELETE /account': () => { deleted = done; return { abort: true }; } });

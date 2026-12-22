@@ -220,14 +220,14 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         res.setHeader('Set-Cookie', cookie(codeCookie, codeToken, expiresAt));
         return finish(202, { requested: true });
       };
-      const confirmCode = options => signInCodes.confirm({ ...options, token: parsedCookies[codeCookie], code: body.code, network, limit });
+      const confirmCode = options => signInCodes.confirm({ ...options, token: parsedCookies[codeCookie], code: body.code });
       if (path === '/auth/code' && authRoute) {
         const { personCheck: checkToken, ...asked } = body;
         if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
         const acceptance = auth.acceptPolicy(asked.acceptance);
         if (!personCheck) throw problem('dependency_unavailable', 503);
-        await personCheck.admit({ knownToken: browser.known, email: asked.email, token: checkToken });
-        return requestCode({ purpose: 'sign_in', email: asked.email, acceptance });
+        const known = await personCheck.admit({ knownToken: browser.known, email: asked.email, token: checkToken });
+        return requestCode({ purpose: 'sign_in', email: asked.email, acceptance, known });
       }
       if (authRoute) {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');

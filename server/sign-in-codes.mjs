@@ -5,8 +5,9 @@
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createResendClient, normalizedEmail } from './account-provider-clients.mjs';
+import { createResendClient, mailboxOf, normalizedEmail } from './account-provider-clients.mjs';
 import { clientSite } from './ingress.mjs';
+import { createMailServerCheck } from './mail-server.mjs';
 import { problem, transaction } from './store.mjs';
 
 export const CODE_TTL_MS = 600_000;
@@ -22,6 +23,9 @@ const smallPart = count => Math.max(1, Math.floor(count / SMALL_PART));
 // small mail plan ten, so that an office or a family can sign in, but never over a quarter.
 const NETWORK_FLOOR = 10, NETWORK_CEILING = 4;
 const networkPart = codes => Math.max(1, Math.min(Math.floor(codes / NETWORK_CEILING), Math.max(NETWORK_FLOOR, smallPart(codes))));
+// Code mails a day: to one mailbox for all browsers that are not known together, the part of it that one site can
+// request, and to the owner, from known browsers or for deleting the account. The hourly limits are in rate-limit.mjs.
+const MAILBOX_DAY = 20, SITE_DAY = 10, OWNER_DAY = 10;
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const codeHash = (key, mailId, code) => createHmac('sha256', key).update(`sign-in-code:${mailId}:${code}`).digest();
 const validKey = value => typeof value === 'string' && /^[\x21-\x7e]{32,512}$/.test(value);
@@ -40,8 +44,8 @@ function initialize(db) {
     CREATE TABLE IF NOT EXISTS justup_sign_in_mail_usage(period TEXT PRIMARY KEY, sends INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_sign_in_delivery(id INTEGER PRIMARY KEY CHECK(id=1), key_sha256 TEXT NOT NULL,
       daily INTEGER NOT NULL, monthly INTEGER NOT NULL, quota TEXT, quota_until INTEGER NOT NULL DEFAULT 0) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_sign_in_network_usage(day TEXT NOT NULL, network_hash BLOB NOT NULL, requests INTEGER NOT NULL,
-      PRIMARY KEY(day,network_hash)) STRICT;`);
+    CREATE TABLE IF NOT EXISTS justup_sign_in_day_usage(day TEXT NOT NULL, subject_hash BLOB NOT NULL, requests INTEGER NOT NULL,
+      PRIMARY KEY(day,subject_hash)) STRICT;`);
 }
 
 // Ends outstanding codes for one address.
@@ -97,32 +101,42 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   }
   const paused = purpose => pausedMail(db, now(), purpose, db.prepare("SELECT count(*) n FROM justup_sign_in_challenges WHERE state='queued' AND expires_at>?").get(now()).n);
   const available = () => configured() && paused('sign_in') === null;
-  // The daily count of a network is stored, so a restart does not renew it. The keyed
-  // hash holds the day too, so it cannot be followed from one day to the next.
-  function networkDay(network) {
-    const { day } = periods(now()), hash = createHmac('sha256', key).update(`sign-in-network:${day}:${clientSite(network)}`).digest();
-    const [{ limit }] = mailLimits(db, now());
+  // What a request counts against, each an hour and a day. The owner's requests have their own count, so that nobody
+  // else can use it up: a browser known for the address, or a signed-in reader who deletes the account.
+  function allowances({ purpose, email, accountId, network, known }) {
+    if (known || purpose === 'delete_account') return [{ category: 'codeOwner', subject: accountId ?? email, perDay: OWNER_DAY }];
+    const site = clientSite(network), mailbox = mailboxOf(email), [{ limit: codes }] = mailLimits(db, now());
+    return [{ category: 'code', subject: network, daySubject: site, perDay: networkPart(codes) },
+      { category: 'codeSite', subject: `${mailbox} ${site}`, perDay: SITE_DAY }, { category: 'codeMailbox', subject: mailbox, perDay: MAILBOX_DAY }];
+  }
+  // The daily counts are stored, so a restart does not renew them. The keyed hash holds the day too, so nobody can be
+  // followed from one day to the next.
+  function daily({ category, subject, daySubject = subject, perDay }) {
+    const { day } = periods(now()), hash = createHmac('sha256', key).update(`sign-in-day:${category}:${day}:${daySubject}`).digest();
     return { check() {
-      if ((db.prepare('SELECT requests FROM justup_sign_in_network_usage WHERE day=? AND network_hash=?').get(day, hash)?.requests ?? 0) >= networkPart(limit))
+      if ((db.prepare('SELECT requests FROM justup_sign_in_day_usage WHERE day=? AND subject_hash=?').get(day, hash)?.requests ?? 0) >= perDay)
         throw Object.assign(problem('rate_limit', 429), { retryAfter: Math.ceil((nextDay(now()) - now()) / 1000) });
-    }, count: () => db.prepare('INSERT INTO justup_sign_in_network_usage VALUES(?,?,1) ON CONFLICT DO UPDATE SET requests=requests+1').run(day, hash) };
+    }, count: () => db.prepare('INSERT INTO justup_sign_in_day_usage VALUES(?,?,1) ON CONFLICT DO UPDATE SET requests=requests+1').run(day, hash) };
+  }
+  // Refuses with the longest wait of all used-up counts, so that the wait it names is the true one. A refusal counts nowhere.
+  function countRequest(request, limit) {
+    const counts = allowances(request).map(allowance => ({ ...allowance, today: daily(allowance) })), refusals = [];
+    for (const { category, subject, today } of counts) for (const check of [() => limit.check(subject, category), today.check])
+      try { check(); } catch (error) { if (error.code !== 'rate_limit') throw error; refusals.push(error); }
+    if (refusals.length) throw refusals.reduce((longest, error) => error.retryAfter > longest.retryAfter ? error : longest);
+    for (const { category, subject, today } of counts) { limit(subject, category); today.count(); }
   }
   // Nothing here looks up an account, so the answer never says whether one exists.
   // A refused request leaves the browser's previous code as it is.
-  function request({ purpose, email, accountId = null, locale, acceptance = null, previousToken, network, limit }) {
+  // `known` is true for a browser that has signed in with this address before.
+  function request({ purpose, email, accountId = null, locale, acceptance = null, previousToken, network, known = false, limit }) {
     try { email = normalizedEmail(email); } catch { throw problem('email_invalid', 400); }
     if (!configured()) throw problem('dependency_unavailable', 503);
-    const pause = paused(purpose), today = networkDay(network);
+    const pause = paused(purpose);
     if (pause) throw Object.assign(problem('codes_paused', 503), { retryAfter: pause.at === null ? null : Math.ceil((pause.at - now()) / 1000) });
-    limit.check(network, 'code'); today.check();
-    const subject = `${email} ${network}`, first = limit(subject, 'codeAddress') === 1;
-    limit(network, 'code');
-    // Each network has its own allowance for an address, so other networks cannot
-    // use up the owner's. Past the ceiling an additional network gets one code an hour.
-    if (first) try { limit(email, 'codeAddressNetworks'); } catch { limit(subject, 'codeAddress', { all: true }); }
     const token = randomBytes(32).toString('base64url'), at = now();
     transaction(db, () => {
-      today.count();
+      countRequest({ purpose, email, accountId, network, known }, limit);
       if (previousToken) remove.run(sha256(previousToken));
       db.prepare(`INSERT INTO justup_sign_in_challenges(token_hash,mail_id,purpose,account_id,email,locale,acceptance_json,state,created_at,expires_at)
         VALUES(?,?,?,?,?,?,?,'queued',?,?)`).run(sha256(token), randomUUID(), purpose, accountId, email, locale, acceptance, at, at + CODE_TTL_MS);
@@ -132,13 +146,11 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   // Confirms a code for the browser holding `token`. The attempt is stored before
   // the comparison. The returned `consume` must run in the transaction that acts
   // on the code; it succeeds once.
-  function confirm({ token, code, purpose, accountId = null, network, limit }) {
+  function confirm({ token, code, purpose, accountId = null }) {
     const hash = token ? sha256(token) : '', row = live.get(hash, now(), MAX_ATTEMPTS);
     if (!row || row.purpose !== purpose || row.account_id !== accountId) throw problem('code_expired', 410);
     if (typeof code !== 'string' || !/^\d{8}$/.test(code)) throw problem('code_invalid', 400);
     if (key === undefined) throw problem('dependency_unavailable', 503);
-    // Entries before a code was drawn cannot be guesses, so they do not count here.
-    if (row.code_hash) limit(`${row.email} ${network}`, 'codeAttempt');
     if (db.prepare('UPDATE justup_sign_in_challenges SET attempts=attempts+1 WHERE token_hash=? AND attempts<?').run(hash, MAX_ATTEMPTS).changes !== 1) throw problem('code_expired', 410);
     const matches = timingSafeEqual(codeHash(key, row.mail_id, code), row.code_hash ?? randomBytes(32));
     if (!matches || !row.code_hash) throw problem('code_invalid', 400);
@@ -161,7 +173,7 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   return { signInCodes: true, available, resumesAt: () => configured() ? paused('sign_in')?.at ?? null : null, request, confirm, pending,
     cleanup() {
       db.prepare('DELETE FROM justup_sign_in_challenges WHERE expires_at<=?').run(now());
-      db.prepare('DELETE FROM justup_sign_in_network_usage WHERE day<>?').run(periods(now()).day);
+      db.prepare('DELETE FROM justup_sign_in_day_usage WHERE day<>?').run(periods(now()).day);
     } };
 }
 
@@ -186,8 +198,9 @@ export function validateSignInMailConfig(value, { clientInjected = false } = {})
 }
 
 // Runner side: sends queued codes, up to the sign-in part of the mail limits. `logger`
-// gets events without addresses. `wait` and `clock` are replaced only by tests.
-export function createSignInMailer({ db, config, now = Date.now, client, logger = () => {}, wait = delay, clock = () => performance.now() }) {
+// gets events without addresses. `acceptsMail` tells whether a domain has a mail server; an injected client sends
+// nothing, so it needs none. `wait` and `clock` are replaced only by tests.
+export function createSignInMailer({ db, config, now = Date.now, client, acceptsMail = client ? async () => true : createMailServerCheck(), logger = () => {}, wait = delay, clock = () => performance.now() }) {
   initialize(db);
   validateSignInMailConfig(config, { clientInjected: client !== undefined });
   const requeue = db.prepare("UPDATE justup_sign_in_challenges SET state='queued',mail_id=?,code_hash=NULL WHERE mail_id=?");
@@ -221,7 +234,7 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
     db.prepare("UPDATE justup_sign_in_challenges SET state='sending',code_hash=? WHERE mail_id=?").run(codeHash(config.codeKey, row.mail_id, code), row.mail_id);
     for (const period of [day, month]) db.prepare('INSERT INTO justup_sign_in_mail_usage VALUES(?,1) ON CONFLICT(period) DO UPDATE SET sends=sends+1').run(period);
     db.prepare('DELETE FROM justup_sign_in_mail_usage WHERE period<?').run(periods(now() - 62 * 86_400_000).month);
-    return { ...row, code };
+    return { ...row, code, counted: [day, month] };
   }) : null;
   // Starts requests one interval apart, and none while the provider asks to wait.
   let nextStart = 0;
@@ -237,9 +250,18 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
     db.prepare('UPDATE justup_sign_in_delivery SET quota=?,quota_until=? WHERE id=1').run(period, nextDay(now()));
     log({ event: 'sign_in_mail_quota_exhausted', period });
   }
-  async function deliver({ email, code, purpose, locale, mail_id: mailId, expires_at: expiresAt }) {
-    let sent = false, reason = 'code_expired';
-    for (let failures = 0, throttled = 0; !sent && failures <= RETRY_DELAYS_MS.length && throttled < MAX_THROTTLED && now() < expiresAt;) {
+  // Mail to a domain without a mail server comes back, and the provider stops accounts whose mail comes back. When DNS
+  // does not answer, the mail is sent.
+  async function hasMailServer(email) {
+    try { return await acceptsMail(email.slice(email.indexOf('@') + 1)); }
+    catch (error) { log({ event: 'sign_in_mail_server_unknown', reason: typeof error?.code === 'string' ? error.code : 'unknown' }); return true; }
+  }
+  async function deliver({ email, counted, code, purpose, locale, mail_id: mailId, expires_at: expiresAt }) {
+    const deliverable = await hasMailServer(email);
+    let sent = false, reason = deliverable ? 'code_expired' : 'no_mail_server';
+    // Nothing goes out, so the mail count gets its place back.
+    if (!deliverable) for (const period of counted) db.prepare('UPDATE justup_sign_in_mail_usage SET sends=max(0,sends-1) WHERE period=?').run(period);
+    for (let failures = 0, throttled = 0; deliverable && !sent && failures <= RETRY_DELAYS_MS.length && throttled < MAX_THROTTLED && now() < expiresAt;) {
       await pace();
       // Repeats carry the same idempotency key and code, so one mail arrives.
       try { await client.sendCode({ email, code, purpose, locale, mailId }); sent = true; }
