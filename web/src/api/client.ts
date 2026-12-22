@@ -23,7 +23,7 @@ import {
   record,
 } from "./decode.ts";
 import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
-import { liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
+import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sessionOwner } from './sessionOwner.ts';
 export class ApiError extends Error {
   readonly status: number;
@@ -398,6 +398,12 @@ export class ApiClient {
       decodeResults,
       { signal },
     );
+  }
+  /** Which of these shown rows are still results of the search. */
+  getMatchingRows(searchId: string, revision: number, ids: readonly string[], signal: AbortSignal, scope: SearchScope) {
+    return this.request(`${searchPath(scope)}/${id(searchId)}/results/shown`, value => decodeShownRows(value, searchId, revision, ids), {
+      method: "POST", body: { revision, ids }, signal,
+    });
   }
   getFollows(signal?: AbortSignal) {
     return this.request('/follows', decodeFollows, { signal });

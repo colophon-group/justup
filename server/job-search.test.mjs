@@ -1,7 +1,7 @@
 // The search tables answer every filter like the per-posting definition, and
 // sweeps keep them equal to tables built from nothing.
 // Loaded first: the module must not depend on another one having loaded it.
-import { countMatches, fold, searchPage } from './job-search.mjs';
+import { countMatches, fold, matchingIds, searchPage } from './job-search.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DAY_MS, openStore } from './store.mjs';
@@ -41,7 +41,10 @@ test('random filters give the postings, order, pages and counts of the filter de
       if (rows.length) position = { first: rows.at(-1).first_seen_at, id: rows.at(-1).id };
     } while (rows.length === limit);
     assert.deepEqual(ids, expected, label);
-    for (const { sql, rows: count } of recorded.reads()) { assert.ok(count <= limit); assert.deepEqual(postingAccess(store.db, sql), sql.includes('data_json') ? ['sqlite_autoindex_justup_jobs_1'] : [], sql); }
+    const asked = [...matches.slice(0, 40), ...jobs.slice(index % 50, index % 50 + 40)].map((job) => job.id).filter((id, at, all) => all.indexOf(id) === at);
+    assert.deepEqual([...matchingIds(recorded.db, filters, [...asked, 'unknown'], bounds(viewer, at))].sort(), asked.filter((id) => expected.includes(id)).sort(), label);
+    // A filter that can match nothing is answered without reading a posting.
+    for (const { sql, rows: count } of recorded.reads().filter(({ sql }) => !sql.endsWith('AND (0)'))) { assert.ok(count <= (sql.includes('LIMIT') ? limit : 80)); assert.deepEqual(postingAccess(store.db, sql), sql.includes('justup_jobs j') ? ['sqlite_autoindex_justup_jobs_1'] : [], sql); }
   }
   assert.ok(matched > cases.length / 2, `${matched} of ${cases.length} cases match postings`);
 });
@@ -52,6 +55,10 @@ test('a search page and count walk the narrow table in order whatever the statis
   const filters = { companyInclude: ['company-0', 'company-7'], companyExclude: ['company-3'], titleAny: ['engineer', 'ux'], locations: ['Germany'], workplaces: ['remote'], employmentTypes: ['full_time'], postingLanguages: ['de'], seniority: ['senior'] };
   searchPage(recorded.db, filters, { ...bounds(FULL, at), limit: 13 }); countMatches(recorded.db, filters, { after: at - 2 * DAY_MS, upper: at });
   const searches = recorded.reads().filter(({ sql }) => sql.includes('justup_job_feed')); assert.equal(searches.length, 2);
+  matchingIds(recorded.db, filters, ['job-1'], bounds(FULL, at));
+  const [{ sql: named }] = recorded.reads().filter(({ sql }) => sql.includes('justup_job_feed')), steps = store.db.prepare(`EXPLAIN QUERY PLAN ${named}`).all().map((step) => step.detail);
+  assert.ok(steps.some((step) => /^SEARCH f USING PRIMARY KEY \(first_seen_at=\? AND id=\?\)$/u.test(step)), steps.join('; '));
+  assert.deepEqual(postingAccess(store.db, named), ['sqlite_autoindex_justup_jobs_1']);
   for (const { sql } of searches) {
     const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => step.detail);
     assert.ok(plan.includes('SEARCH f USING PRIMARY KEY (first_seen_at>? AND first_seen_at<?)'), plan.join('; '));

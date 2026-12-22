@@ -38,7 +38,10 @@ export const precedes = (a, b) => a.first > b.first || a.first === b.first && a.
 export function createVerdicts({ db, now, generation }) {
   db.exec(`
     -- One number for each condition and classifier version, never reused. No owner here.
-    CREATE TABLE IF NOT EXISTS justup_match_conditions (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL UNIQUE) STRICT;
+    CREATE TABLE IF NOT EXISTS justup_match_conditions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL UNIQUE,
+      changes INTEGER NOT NULL DEFAULT 0 -- grows whenever verdicts are kept
+    ) STRICT;
     -- Stored in feed order, so a walk down the feed reads neighbouring verdicts.
     CREATE TABLE IF NOT EXISTS justup_match_verdicts (
       condition_id INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, job_id TEXT NOT NULL,
@@ -119,6 +122,13 @@ export function createVerdicts({ db, now, generation }) {
         WHERE v.condition_id=? AND v.decision='accepted' AND v.decision<>'rejected' ORDER BY v.first_seen_at LIMIT 1`).get(conditionId(search)).first;
       return walk(search, { ...range, lower: Math.max(range.lower, oldest) }, ['accepted'], options);
     },
+    /** Which of the postings `ids` are accepted. */
+    acceptedOf: (search, ids) => new Set(db.prepare(`SELECT f.id FROM justup_jobs j INDEXED BY sqlite_autoindex_justup_jobs_1
+      CROSS JOIN justup_job_feed f ON f.first_seen_at=j.first_seen_at AND f.id=j.id
+      JOIN justup_match_verdicts v ON v.condition_id=? AND v.first_seen_at=f.first_seen_at AND v.job_id=f.id AND v.evidence_key=f.evidence_key
+      WHERE j.id IN (SELECT value FROM json_each(?)) AND v.decision='accepted' AND v.expires_at>?`).all(conditionId(search), JSON.stringify(ids), now()).map((row) => row.id)),
+    /** A number that differs once verdicts of the condition were kept. */
+    changes: ({ conditionHash }) => db.prepare('SELECT changes FROM justup_match_conditions WHERE hash=?').get(conditionHash)?.changes ?? null,
     countAccepted: (search, range, options) => stored('count(*) AS n', search, range, 'accepted', options)[0].n,
     /** Whether any posting has a verdict. */
     anyDecided: (search, range) => db.prepare('SELECT 1 FROM justup_match_verdicts WHERE condition_id=? AND first_seen_at>=? AND first_seen_at<=? LIMIT 1')
@@ -149,6 +159,7 @@ export function createVerdicts({ db, now, generation }) {
       const insert = db.prepare(`INSERT INTO justup_match_verdicts VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET
         evidence_key=excluded.evidence_key,decision=excluded.decision,expires_at=excluded.expires_at`);
       for (const { first, id: jobId, evidenceKey, decision, keepMs = RETENTION_MS } of verdicts) insert.run(id, first, jobId, evidenceKey, decision, now() + keepMs);
+      db.prepare('UPDATE justup_match_conditions SET changes=changes+1 WHERE id=?').run(id);
       return verdicts.length;
     },
     /** Delete expired verdicts and those over the limit, by the expiry index. */

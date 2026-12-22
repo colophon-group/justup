@@ -267,7 +267,7 @@ test('followed-only and live results take nothing from a company that is still b
   assert.deepEqual(f.reading.follows('alice').items.map(item=>item.companyId),[companyId]);
   const search=await f.create({followedOnly:true,postingLanguages:[]}),revision=()=>f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision;
   const both=async()=>[(await f.route('GET',`/searches/${search.id}/results?revision=${revision()}`)).body,
-    (await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:revision(),viewer:f.ctx('GET','/searches').viewer})).searches[0]];
+    await f.intent.snapshot({ownerId:'alice',searchId:search.id,revision:revision(),viewer:f.ctx('GET','/searches').viewer})];
   const ids=answers=>answers.map(answer=>answer.items.map(item=>item.id));
   const before=await both();
   assert.deepEqual(ids(before),[[],[]]);assert.doesNotMatch(JSON.stringify(before),/New Company|newcompany/u);
@@ -338,29 +338,29 @@ test('versioned multilingual qualification cases preserve source queries and int
 });
 
 test('live snapshots share canonical filtering without cursors, scroll advancement or speculative refill and keep known matches above new unchecked work',async t=>{
-  const f=fixture(t,{model:()=>modelOutput({ai:true})}),search=await f.create();
-  const first=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});
-  assert.equal(first.searches[0].continuation.cursor,null);assert.equal(first.searches[0].reconciliation.complete,true);
+  const f=fixture(t,{model:()=>modelOutput({ai:true})}),search=await f.create();f.live=()=>f.intent.snapshot({ownerId:'alice',searchId:search.id,revision:1,viewer:f.ctx('GET','/searches').viewer});
+  const first=await f.live();
+  assert.equal(first.continuation.cursor,null);assert.equal(first.continuation.state,'pending');
   const taskCount=()=>f.db.prepare('SELECT count(*) n FROM justup_tasks').get().n;
-  const pendingCount=taskCount();await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(taskCount(),pendingCount);
-  await f.run('ai_match');const accepted=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});
-  assert.equal(accepted.searches[0].items.length,4);assert.equal(accepted.searches[0].reconciliation.complete,true);assert.equal(f.db.prepare('SELECT delivered_id FROM justup_match_work').get().delivered_id,null);
+  const pendingCount=taskCount();await f.live();assert.equal(taskCount(),pendingCount);
+  await f.run('ai_match');const accepted=await f.live();
+  assert.equal(accepted.items.length,4);assert.equal(f.db.prepare('SELECT delivered_id FROM justup_match_work').get().delivered_id,null);
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_search_cursors').get().n,0);
   const next=snapshot([['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]]),newJob=snapshot([['new','alpha',['en']]]).jobs[0];newJob.firstObserved=iso(AT-DAY_MS);next.jobs.push(newJob);f.store.importSnapshot(next);
-  const updated=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer}),state=updated.searches[0];
-  assert.notEqual(updated.generation,accepted.generation);assert.equal(updated.revisionKey,JSON.stringify([[search.id,1]]));assert.deepEqual(state.items,accepted.searches[0].items);assert.equal(state.ai.newerUnchecked,true);assert.equal(state.reconciliation.complete,true);assert.deepEqual(state.reconciliation.retainedItemIds,accepted.searches[0].items.map(j=>j.id));
-  const existingTasks=taskCount();await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(taskCount(),existingTasks);assert.equal(f.db.prepare('SELECT delivered_id FROM justup_match_work').get().delivered_id,null);
-  f.store.importSnapshot({...next,jobs:next.jobs.filter(j=>j.id!=='a-fr')});const closed=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(closed.searches[0].reconciliation.retainedItemIds.includes('a-fr'),false);
+  const older=accepted.items.map(j=>j.id),shown=ids=>f.route('POST',`/searches/${search.id}/results/shown`,{revision:1,ids}),updated=await f.live();
+  assert.deepEqual(updated.items,accepted.items);assert.equal(updated.continuation.state,'pending');assert.equal(updated.ai.newerUnchecked,true);
+  assert.deepEqual((await shown(['new',...older])).body.matching,older);
+  const existingTasks=taskCount();await f.live();assert.equal(taskCount(),existingTasks);assert.equal(f.db.prepare('SELECT delivered_id FROM justup_match_work').get().delivered_id,null);
+  next.jobs=next.jobs.filter(j=>j.id!=='a-fr');f.store.importSnapshot(next);assert.deepEqual((await shown(older)).body.matching,older.filter(id=>id!=='a-fr'));
 });
 
-test('an awaited live snapshot rejects revision, source membership and authority changes before returning public rows',async t=>{
+test('an awaited live snapshot rejects revision and authority changes before returning public rows',async t=>{
   const f=fixture(t,{model:()=>modelOutput({ai:true})}),search=await f.create();
-  let release;f.matching.page=()=>new Promise(resolve=>{release=()=>resolve({items:[],continuation:{position:null,state:'pending'},reconciliation:{complete:false,retainedItemIds:[]}});});
-  const viewer=f.ctx('GET','/searches').viewer;
-  let pending=f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer});await Promise.resolve();
+  let release;f.matching.page=()=>new Promise(resolve=>{release=()=>resolve({items:[],continuation:{position:null,state:'pending'}});});
+  const viewer=f.ctx('GET','/searches').viewer,live=revision=>f.intent.snapshot({ownerId:'alice',searchId:search.id,revision,viewer});
+  let pending=live(1);await Promise.resolve();
   await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:['en']});release();await assert.rejects(()=>pending,{status:409});
-  pending=f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer});await Promise.resolve();f.db.prepare("UPDATE justup_jobs SET active=0,listed=0 WHERE id='a-en'").run();release();await assert.rejects(()=>pending,{status:409});
-  pending=f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer});await Promise.resolve();f.owners.delete('alice');release();await assert.rejects(()=>pending,{status:409});
+  pending=live(2);await Promise.resolve();f.owners.delete('alice');release();await assert.rejects(()=>pending,{status:409});
 });
 
 test('real HTTP exposes account preferences and visitor languages with CSRF, handoff and account isolation',async t=>{

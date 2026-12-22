@@ -2,7 +2,7 @@
 // Models are deterministic fixtures; this suite makes no provider or edge calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { createApplication } from './main.mjs';
@@ -15,7 +15,7 @@ import { createLiveResultsService } from './live-results.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
-const DAY = 86_400_000, AT = Date.parse('2026-11-01T12:00:00Z'), ORIGIN = 'https://preview.example.org';
+const DAY = 86_400_000, AT = Date.parse('2026-11-01T12:00:00Z'), ORIGIN = 'https://preview.example.org', CSRF_SECRET = 'c'.repeat(64);
 const FILTERS = ['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
 const paid = { kind: 'paid', fullAccess: true, premium: false, until: null };
 function job(id, first = AT - 3 * DAY, title = 'Engineer') {
@@ -25,14 +25,14 @@ function job(id, first = AT - 3 * DAY, title = 'Engineer') {
     evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(AT).toISOString() } };
 }
 async function setup(t, options = {}) {
-  const { sweepTtlMs, visitorLimits, policyLocales, classifyDecision = () => 'accepted',
+  const { sweepTtlMs, rateLimits, visitorLimits, policyLocales, classifyDecision = () => 'accepted',
     policyAssetProof=syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'fixture'}),...transportOptions } = options;
   let time = AT, intent, matching, identity, visitor, live, providerAvailable = true;
   const accounts = new Map();
   const app = await createApplication({ now: () => time, config: { allowedOrigin: ORIGIN, policiesReviewed: true,
-    privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'fixture',
+    privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'fixture', csrfSecret: CSRF_SECRET,
     dbPath: ':memory:', sourceCommit: 'a'.repeat(40), buildIdentity: 'fixture-build',
-    requiresInvitation: false, visitor: visitorLimits, sweepTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
+    requiresInvitation: false, visitor: visitorLimits, sweepTtlMs, rateLimits, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
@@ -88,6 +88,13 @@ async function setup(t, options = {}) {
     return { res, next, close: () => controller.abort() };
   }
   async function work() { const task = app.tasks.claim({ workerId: 'fixture', kinds: ['ai_match'] }); assert(task); return matching.runTask(task); }
+  // What a browser sends to ask which of its rows still match.
+  async function shown(ids, { owner = 'a', searchId = `search-${owner}`, revision = 1, headers = {}, body = { revision, ids } } = {}) {
+    const { token } = accounts.get(owner), response = await fetch(`${base}/searches/${searchId}/results/shown`, { method: 'POST', body: JSON.stringify(body),
+      headers: { Cookie: `__Host-justup_session=${token}`, Origin: ORIGIN, 'Content-Type': 'application/json',
+        'X-CSRF-Token': createHmac('sha256', CSRF_SECRET).update(`session:${token}`).digest('base64url'), ...headers } });
+    return { status: response.status, body: await response.json() };
+  }
   async function results(cursor = null) {
     const query = new URLSearchParams({ revision: '1', limit: '50' });
     if (cursor) query.set('cursor', cursor);
@@ -97,7 +104,7 @@ async function setup(t, options = {}) {
     assert.equal(response.status, 200);
     return response.json();
   }
-  return { app, live, intent, matching, identity, visitor, importJobs, search, connect, work, results,
+  return { app, live, intent, matching, identity, visitor, importJobs, search, connect, work, results, shown,
     downgrade: owner => app.store.db.prepare("UPDATE access_subscriptions SET status='ended',paid_through_at=NULL WHERE account_id=?").run(accounts.get(owner).account.id),
     pauseProvider: () => { providerAvailable = false; },
     advance: ms => time += ms, logout: () => app.auth.invalidateAllSessions() };
@@ -154,21 +161,22 @@ test('AI snapshots show every known match, say when newer postings are unchecked
   // An older posting is decided first, for example by another search with this condition.
   s.app.store.db.prepare(`INSERT INTO justup_match_verdicts SELECT w.condition_id,f.first_seen_at,f.id,f.evidence_key,'accepted',?
     FROM justup_match_work w,justup_job_feed f WHERE w.cohort='visible' AND f.id='second'`).run(AT + DAY);
+  s.app.store.db.exec('UPDATE justup_match_conditions SET changes=changes+1');
   const late = await stream.next(); assert.deepEqual(ids(late), ['second']); assert.deepEqual([late.data.searches[0].continuation.state, late.data.searches[0].ai], ['pending', { status: 'matching', newerUnchecked: true }]);
   assert.equal(delivered(), null);
+  assert.deepEqual((await s.shown(['first', 'second'])).body.matching, ['second']);
   await s.work(); const resolved = await stream.next(); assert.deepEqual(ids(resolved), ['first','second']);
   assert(!JSON.stringify(resolved).includes('excluded')); assert.equal(delivered(), null);
   s.importJobs([job('newest', AT - 2 * DAY), job('first', AT - 3 * DAY), job('second', AT - 4 * DAY)]);
-  const refreshed = await stream.next(); assert.deepEqual(ids(refreshed), ['first', 'second']); assert.equal(refreshed.data.searches[0].ai.newerUnchecked, true); assert.ok(!JSON.stringify(refreshed).includes('newest'));
+  const refreshed = await stream.next(); assert.deepEqual(ids(refreshed), ['first', 'second']); assert.equal(refreshed.data.searches[0].ai.newerUnchecked, true); assert.ok(!JSON.stringify(refreshed).includes('"newest"'));
   assert.equal(refreshed.data.searches[0].continuation.state, 'pending');
-  assert.equal(refreshed.data.searches[0].reconciliation.complete, true);
-  assert.deepEqual(new Set(refreshed.data.searches[0].reconciliation.retainedItemIds), new Set(['first','second']));
+  assert.deepEqual((await s.shown(['newest', 'first', 'second'])).body.matching, ['first', 'second']);
   await s.work();
   const uncertain = await stream.next();
   assert.equal(uncertain.data.searches[0].continuation.state, 'exhausted');
   assert.deepEqual(uncertain.data.searches[0].ai, { status: 'insufficient_evidence', newerUnchecked: false });
   assert.deepEqual(ids(uncertain), ['first', 'second']);
-  assert.ok(!JSON.stringify(uncertain).includes('newest'));
+  assert.ok(!JSON.stringify(uncertain).includes('"newest"'));
 });
 
 test('a capped reconnect preserves settled uncertainty while leaving ordinary pagination intact', async t => {
@@ -199,7 +207,7 @@ test('a capped reconnect preserves settled uncertainty while leaving ordinary pa
   assert.equal(frame.data.reason, 'resumed');
   const snapshot = frame.data.searches[0];
   assert.deepEqual(ids(frame), delivered.slice(0, 96));
-  assert.deepEqual(snapshot.reconciliation, { complete: true, retainedItemIds: delivered });
+  assert.deepEqual((await s.shown(delivered)).body.matching, delivered);
   assert.deepEqual(snapshot.continuation, { state: 'open', cursor: null, retryAfterMs: null });
   assert.deepEqual(snapshot.ai, page.ai);
   assert.ok(!JSON.stringify(frame).includes('"uncertain"'));
@@ -271,7 +279,7 @@ test('slow consumers retain one bounded frame and release their connection after
   db.exec('CREATE TABLE justup_searches(id TEXT,owner_id TEXT,revision INTEGER,accepted_json TEXT)');
   db.exec("INSERT INTO justup_searches VALUES('search-a','a',1,'{}')");
   let reads = 0;
-  const live = createLiveResultsService({ db, feed: { generation: () => null }, intent: { snapshot() { reads++; return { searches: [], generation: null, revisionKey: '[]' }; } },
+  const live = createLiveResultsService({ db, feed: { generation: () => null, newestVisible: () => null }, intent: { snapshotKey: () => '', snapshot() { reads++; return {}; } },
     config: { liveResults: { pollMs: 10, drainMs: 20 } } }); t.after(() => live.close());
   const req = new EventEmitter(), res = new EventEmitter(); const writes = [];
   Object.assign(res, { writeHead() {}, flushHeaders() {}, write(frame) { writes.push(frame); return false; },
@@ -282,4 +290,73 @@ test('slow consumers retain one bounded frame and release their connection after
   try { await Promise.race([destroyed, new Promise((_, reject) => { timeout = setTimeout(() => reject(Error('Drain deadline did not close the stream')), 1000); })]); }
   finally { clearTimeout(timeout); }
   assert.equal(writes.length, 1); assert.equal(reads, 0); assert.equal(res.destroyed, true);
+});
+
+const tables = db => db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'justup_job_titles%' ORDER BY name").all()
+  .map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]);
+
+test('naming shown rows tells only which are still results and changes nothing', async t => {
+  const s = await setup(t); s.importJobs([job('latest', AT - DAY), job('shown'), job('closed'), job('other', AT - 3 * DAY, 'Designer')]);
+  s.search(); s.search('b', 'search-b'); s.downgrade('a');
+  s.importJobs([job('latest', AT - DAY), job('shown'), job('other', AT - 3 * DAY, 'Designer')], { observations: [{ id: 'closed', active: false, observedAt: new Date(AT).toISOString() }] });
+  const before = tables(s.app.store.db), answer = await s.shown(['shown']);
+  assert.deepEqual(answer, { status: 200, body: { searchId: 'search-a', revision: 1, matching: ['shown'] } });
+  // Withheld, closed, of another search, and invented: the same answer.
+  for (const id of ['latest', 'closed', 'other', 'invented']) assert.deepEqual(await s.shown([id]), { status: 200, body: { searchId: 'search-a', revision: 1, matching: [] } }, id);
+  assert.deepEqual((await s.shown(['latest', 'shown'], { owner: 'b' })).body.matching, ['latest', 'shown']);
+  assert.deepEqual((await s.shown(Array.from({ length: 200 }, (_, i) => i ? randomUUID() : 'shown'))).body.matching, ['shown']);
+  assert.deepEqual(tables(s.app.store.db), before);
+  for (const ids of [[], ['shown', 'shown'], Array.from({ length: 201 }, (_, i) => `job-${i}`), [''], ['x'.repeat(129)], [1], 'shown', undefined]) assert.equal((await s.shown(ids)).status, 400, JSON.stringify(ids)?.slice(0, 40));
+  assert.equal((await s.shown(['shown'], { body: { revision: 1, ids: ['shown'], extra: true } })).status, 400);
+  assert.equal((await s.shown(['shown'], { revision: 2 })).status, 409);
+  assert.equal((await s.shown(['shown'], { searchId: 'search-b' })).status, 404);
+  assert.equal((await s.shown(['shown'], { headers: { Origin: 'https://elsewhere.example' } })).status, 403);
+  assert.equal((await s.shown(['shown'], { headers: { 'X-CSRF-Token': 'x'.repeat(43) } })).status, 403);
+});
+
+test('naming shown rows counts as a read, not as a change, and outdated listings never empty the page', async t => {
+  const s = await setup(t, { sweepTtlMs: 1000, rateLimits: { mutation: 1, read: 5 } }); s.importJobs([job('shown')]); s.search();
+  for (let i = 0; i < 4; i++) assert.equal((await s.shown(['shown'])).status, 200);
+  s.advance(1001); assert.equal((await s.shown(['shown'])).status, 503); assert.equal((await s.shown(['shown'])).status, 429);
+});
+
+test('with an AI condition only rows accepted for their current text stay, and asking starts no check', async t => {
+  const s = await setup(t); s.importJobs([job('first'), job('second', AT - 4 * DAY)]); s.search('a', 'search-a', true);
+  const count = table => s.app.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+  assert.deepEqual((await s.shown(['first', 'second'])).body.matching, []); assert.equal(count('justup_match_work'), 0); assert.equal(count('justup_tasks'), 0);
+  const stream = await s.connect(); await stream.next(); await s.work();
+  assert.deepEqual((await s.shown(['second', 'first'])).body.matching, ['second', 'first']);
+  s.importJobs([job('first'), job('second', AT - 4 * DAY, 'Senior Engineer')]);
+  assert.deepEqual((await s.shown(['first', 'second'])).body.matching, ['first']);
+});
+
+test('a snapshot holds 96 rows however many match, and the hidden count of the newest two days', async t => {
+  const s = await setup(t); s.importJobs([...Array.from({ length: 300 }, (_, i) => job(`old-${String(i).padStart(3, '0')}`, AT - 3 * DAY - i * 1000)), ...Array.from({ length: 7 }, (_, i) => job(`latest-${i}`, AT - DAY - i))]);
+  s.search(); s.downgrade('a'); const stream = await s.connect(), event = await stream.next(), page = event.data.searches[0];
+  assert.deepEqual(ids(event), Array.from({ length: 96 }, (_, i) => `old-${String(i).padStart(3, '0')}`));
+  assert.deepEqual([page.continuation, page.hiddenMatches, page.ai], [{ cursor: null, state: 'open', retryAfterMs: null }, { status: 'exact', count: 7 }, { status: 'not_required' }]);
+  assert.match(event.data.basis, /^[0-9a-f]{64}$/); assert(!JSON.stringify(event).includes('latest-')); assert(!JSON.stringify(event).includes('old-096'));
+});
+
+test('an unrelated write recomputes nothing; a sweep and passing time do', async t => {
+  const s = await setup(t); s.importJobs([job('older'), job('nearly', AT - 2 * DAY + 30_000)]); s.search(); s.downgrade('a');
+  let reads = 0; const snapshot = s.intent.snapshot; s.intent.snapshot = request => { reads++; return snapshot(request); };
+  const stream = await s.connect(), first = await stream.next(); assert.deepEqual(ids(first), ['older']); assert.equal(reads, 1);
+  assert.equal(first.data.newestVisible, job('older').firstObserved, 'the withheld posting is not named');
+  s.app.store.db.prepare("UPDATE justup_searches SET updated_at=updated_at+1 WHERE owner_id<>'nobody'").run();
+  await new Promise(resolve => setTimeout(resolve, 150)); assert.equal(reads, 1);
+  // The posting becomes two days old: nothing is written, and the reader gets it within a minute.
+  s.advance(60_000); const aged = await stream.next(); assert.deepEqual(ids(aged), ['nearly', 'older']); assert.equal(aged.data.newestVisible, new Date(AT - 2 * DAY + 30_000).toISOString()); assert.equal(aged.data.basis, first.data.basis);
+  const at = new Date(AT + 60_000).toISOString();
+  s.importJobs([job('older'), job('nearly', AT - 2 * DAY + 30_000)].map(row => ({ ...row, lastObserved: at, evidence: { ...row.evidence, metadataFetchedAt: at, bodyFetchedAt: at } }))); const swept = await stream.next();
+  assert.deepEqual(ids(swept), ids(aged)); assert.notEqual(swept.data.basis, first.data.basis);
+});
+
+test('streams are limited for each network and leave places for accounts', async t => {
+  const s = await setup(t, { maxConnections: 3, maxVisitorConnections: 1, maxConnectionsPerNetwork: 3 }); s.importJobs([job('eligible')]); s.search(); s.search('b', 'search-b');
+  const visitor = (seed, searchId) => { const { token, principal } = s.identity.open(createHash('sha256').update(seed).digest('base64url')); s.search(principal.visitor.id, searchId); return { visitorToken: token, searchId }; };
+  assert.equal((await s.connect('a', visitor('one', 'visitor-one'))).res.status, 200); assert.equal((await s.connect('a', visitor('two', 'visitor-two'))).res.status, 429);
+  assert.equal((await s.connect('a')).res.status, 200); assert.equal((await s.connect('b')).res.status, 200); assert.equal((await s.connect('b')).res.status, 429);
+  const narrow = await setup(t, { maxConnectionsPerNetwork: 1 }); narrow.importJobs([job('eligible')]); narrow.search(); narrow.search('b', 'search-b');
+  assert.equal((await narrow.connect('a')).res.status, 200); assert.equal((await narrow.connect('b')).res.status, 429);
 });

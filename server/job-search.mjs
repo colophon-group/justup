@@ -141,3 +141,11 @@ export function countMatches(db, filters, { after, upper }) {
   const match = conditions(db, filters);
   return db.prepare(`SELECT count(*) AS n FROM justup_job_feed f WHERE f.first_seen_at>? AND f.first_seen_at<=?${match.sql}`).get(after, upper, ...match.values).n;
 }
+/** Which of the postings `ids` match and were first observed from `lower` through `upper`. */
+export function matchingIds(db, filters, ids, { lower, upper }) {
+  const match = conditions(db, filters);
+  return new Set(db.prepare(`SELECT f.id FROM justup_jobs j INDEXED BY sqlite_autoindex_justup_jobs_1
+    CROSS JOIN justup_job_feed f ON f.first_seen_at=j.first_seen_at AND f.id=j.id
+    WHERE j.id IN (SELECT value FROM json_each(?)) AND f.first_seen_at>=? AND f.first_seen_at<=?${match.sql}`)
+    .all(JSON.stringify(ids), lower, upper, ...match.values).map((row) => row.id));
+}

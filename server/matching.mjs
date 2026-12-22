@@ -212,13 +212,11 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     if (!Number.isInteger(limit) || limit < 1 || limit > (snapshot ? 96 : 50)) throw err('invalid_limit');
     const { viewer, search } = admit(request), coverage = feed.coverage(), range = rangeOf(viewer, 'visible');
     const envelope = { searchId: search.searchId, revision: search.revision, asOf: new Date(now()).toISOString(), coverage };
-    if (coverage.stale) return { ...envelope, items: [], continuation: { position, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'import_unavailable' },
-      ...(snapshot ? { reconciliation: { complete: false, retainedItemIds: [] } } : {}) };
-    const { rows, undecided, newerUnchecked, items, lacking, retained } = reading(() => {
+    if (coverage.stale) return { ...envelope, items: [], continuation: { position, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'import_unavailable' } };
+    const { rows, undecided, newerUnchecked, items, lacking } = reading(() => {
       const shown = shownRows(search, range, { after: position, limit });
       return { ...shown, items: shown.rows.slice(0, limit).map((row) => feed.publicJob(posting(row))),
-        lacking: !shown.undecided && verdicts.anyLacking(search, range),
-        retained: snapshot ? verdicts.accepted(search, range).map((row) => row.id) : null };
+        lacking: !shown.undecided && verdicts.anyLacking(search, range) };
     });
     const last = rows[Math.min(limit, rows.length) - 1] ?? null, work = readWork(search, 'visible', viewer, { snapshot, last });
     // How the checks stand, whatever this page holds.
@@ -228,8 +226,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       : { state: 'pending', status: 'matching', retryAfterMs: 1000 };
     const { state, retryAfterMs } = rows.length > limit ? { state: 'open', retryAfterMs: null } : checks;
     return { ...envelope, items, ai: { status: checks.status, newerUnchecked },
-      continuation: { position: state === 'exhausted' ? null : last ? { first: last.first, id: last.id } : position, state, retryAfterMs },
-      ...(snapshot ? { reconciliation: { complete: true, retainedItemIds: retained } } : {}) };
+      continuation: { position: state === 'exhausted' ? null : last ? { first: last.first, id: last.id } : position, state, retryAfterMs } };
   }
   /** How many accepted postings of the newest two days a reader without full access is not shown. */
   function hiddenCount({ snapshot = false, ...request }) {
@@ -244,6 +241,15 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       return { status: 'lower_bound', count };
     });
   }
+
+  /** What a live snapshot of this search depends on here. It changes with every kept verdict of the condition, every pause and its end. */
+  function progress(ownerId, searchId) {
+    const search = acceptedSearch(ownerId, searchId);
+    return { available: available(), verdicts: search && verdicts.changes(search),
+      work: db.prepare('SELECT cohort,revision,condition_id,pause_code,retry_at FROM justup_match_work WHERE owner_id=? AND search_id=? ORDER BY cohort').all(ownerId, searchId) };
+  }
+  /** Which of these postings are accepted under the condition for their current text. It starts no check. */
+  const acceptedIds = (condition, ids) => verdicts.acceptedOf({ conditionHash: conditionHash(canonicalCondition(condition), currentVersion()) }, ids);
 
   // Reads the descriptions of the first candidates, in feed order, until they
   // fill one provider request. Returns the plan for it, the candidates that cannot
@@ -378,7 +384,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     verdicts.copyLinks(from, to);
     deleteAccountData(from);
   }
-  return { available, page, hiddenCount, runTask, transferOwner, resetSearch, deleteSearchData, deleteAccountData, cleanup,
+  return { available, page, hiddenCount, progress, acceptedIds, runTask, transferOwner, resetSearch, deleteSearchData, deleteAccountData, cleanup,
     capabilities: () => ({ aiMatching: available() }), readiness: () => {
       const ready = available();
       return { ...provider?.readiness?.(), available: ready, reason: ready ? null : 'dependency_unavailable',

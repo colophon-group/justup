@@ -191,6 +191,8 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     if(!candidate.domain)throw problem('preview_conflict',409);
     return requests.join(candidate,ownerId);
   }
+  /** When the newest posting this reader may see was first observed, or null. */
+  const newestVisible = (viewer) => db.prepare(`SELECT first_seen_at AS at FROM justup_jobs WHERE ${SHOWN} ${ORDER} LIMIT 1`).get(bounds(viewer, now()))?.at ?? null;
   const companyPositions = (id, options) => list(options,company(id));
-  return { cursors, list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { cursors, list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, window: (viewer) => bounds(viewer, now()), newestVisible, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }

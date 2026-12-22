@@ -108,7 +108,8 @@ test('a full walk equals the filter definition followed by the verdicts, for ran
     const accepted = windowJobs(s.db, s.viewers.get('one'), START).filter(primaryFilter({ filters })).filter((job) => !short.has(job.id) && decision(job.title) === 'accepted');
     const expected = accepted.filter((job) => owner === 'one' || job.first <= START - 2 * DAY_MS).map((job) => job.id);
     assert.deepEqual(await s.walk({ owner, search: `search-${owner}`, limit: 1 + round % 9 }), expected, JSON.stringify(filters));
-    assert.deepEqual(s.page({ owner, search: `search-${owner}`, snapshot: true, limit: 96 }).reconciliation, { complete: true, retainedItemIds: expected });
+    assert.deepEqual(s.page({ owner, search: `search-${owner}`, snapshot: true, limit: 96 }).items.map((job) => job.id), expected.slice(0, 96));
+    assert.deepEqual([...s.service.acceptedIds(CONDITION, jobs.map((job) => job.id))].sort(), jobs.filter((job) => !short.has(job.id) && decision(job.title) === 'accepted' && s.checked.flat().includes(job.id)).map((job) => job.id).sort());
     let count;
     for (count = s.hidden({ owner, search: `search-${owner}` }); s.queued(); count = s.hidden({ owner, search: `search-${owner}` })) await s.run();
     assert.equal(count.count, accepted.length - expected.length);
@@ -337,7 +338,6 @@ test('an open idle tab gets new postings checked after a sweep, and a closed one
   const s = setup(t); const snapshot = () => s.page({ snapshot: true, limit: 96 });
   await s.walk(); s.advance(HOUR); s.sweep([posting(900, RECENT), ...postings(10)]);
   const waiting = snapshot(); assert.deepEqual(ids(waiting), postings(10).map((job) => job.id)); assert.equal(waiting.ai.newerUnchecked, true); assert.equal(s.queued(), 1); const work = () => ({ ...s.db.prepare('SELECT * FROM justup_match_work').get() });
-  assert.deepEqual(snapshot().reconciliation.retainedItemIds, postings(10).map((job) => job.id));
   await s.run(); assert.equal(snapshot().items.length, 11); assert.equal(work().delivered_id, id(9), 'a snapshot is no fetched page');
   const settled = work(); snapshot(); assert.deepEqual(work(), settled, 'an unchanged snapshot writes nothing');
   // Nobody reads any more: neither a queued task nor a snapshot of the same sweep spends.
