@@ -30,9 +30,20 @@ test('monitoring is shown only while its receipt is current on the server clock'
   assert.deepEqual(shown(company('imported_snapshot', monitoring), null), ['attention', 'Monitoring evidence unavailable', 'Updates paused']);
 });
 
-test('without a setup record the coverage state decides, and an imported snapshot makes no monitoring claim', () => {
+test('a lapsed monitoring record does not say that updates of an imported company are paused', () => {
+  const coverage = { state: 'imported_snapshot', verifiedAt: '2026-12-01T09:05:00.000Z' };
+  const expired = { ...company('imported_snapshot', monitoring), coverage };
+  assert.deepEqual(shown(expired, Date.parse(monitoring.expiresAt)), ['attention', 'Monitoring evidence unavailable', 'Listings updated 1 Dec, 09:05 UTC']);
+  assert.deepEqual(shown({ ...company('imported_snapshot', { state: 'blocked', updatedAt: '2026-12-01T00:00:00.000Z' }), coverage }), ['attention', 'Monitoring evidence unavailable', 'Listings updated 1 Dec, 09:05 UTC']);
+});
+
+test('without a setup record the coverage state decides, and an imported company says when its listings were updated, not that it is monitored', () => {
   const unrecorded: CompanySetup = { state: 'blocked', updatedAt: null };
-  assert.deepEqual(shown(company('imported_snapshot', unrecorded)), ['recorded', 'Imported snapshot', null]);
+  assert.deepEqual(shown(company('imported_snapshot', unrecorded)), ['recorded', 'In the company catalogue', null]);
+  const imported = { ...company('imported_snapshot', unrecorded), coverage: { state: 'imported_snapshot', verifiedAt: '2026-12-01T09:05:59.000Z' } };
+  assert.deepEqual(shown(imported), ['recorded', 'In the company catalogue', 'Listings updated 1 Dec, 09:05 UTC']);
+  assert.equal(catalogueStatus(imported, 'de', AT).note, 'Stellenanzeigen aktualisiert: 1. Dez., 09:05 UTC');
+  assert.deepEqual(shown({ ...imported, coverage: { ...imported.coverage, verifiedAt: null } }), ['recorded', 'In the company catalogue', null]);
   assert.deepEqual(shown(company('requested')), ['configuring', 'Identity requested · collection not confirmed', 'Jobs not available yet']);
   assert.deepEqual(shown(company('monitoring')), ['monitoring', 'Monitoring', 'Company career pages']);
   assert.deepEqual(shown(company(undefined)), ['recorded', 'Coverage not reported', null]);

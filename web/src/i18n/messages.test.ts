@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { messages, type MessageKey } from './messages.ts';
 
@@ -12,6 +12,21 @@ test('every message has a non-empty de, fr, it and es translation', () => {
     assert.equal(values.length, 4, key);
     for (const value of values) assert.ok(value.trim(), key);
   }
+});
+
+// Every use of a message is a whole quoted string: a typed key in the web application, or a notice the
+// server or the edge Worker sends and translateNotice looks up. A key that no source file quotes is unused.
+test('every message is used by the web application, the server or the edge Worker', () => {
+  const root = new URL('../../../', import.meta.url), catalogue = 'web/src/i18n/messages.ts';
+  const files = ['web/src/', 'server/', 'deploy/frontend/'].flatMap(directory => readdirSync(new URL(directory, root), { recursive: true, encoding: 'utf8' })
+    .filter(name => /\.(?:mjs|tsx?)$/u.test(name) && !/\.test\.(?:mjs|ts)$/u.test(name)).map(name => directory + name));
+  assert.ok(files.includes(catalogue));
+  const source = files.map(name => {
+    const text = readFileSync(new URL(name, root), 'utf8');
+    return name === catalogue ? text.slice(text.indexOf('} as const satisfies')) : text;
+  }).join('\n');
+  const quoted = (key: string) => ['"', "'", '`'].some(quote => source.includes(quote + key.replaceAll(quote, `\\${quote}`) + quote));
+  assert.deepEqual(entries.map(([key]) => key).filter(key => !quoted(key)), []);
 });
 
 // French addresses the reader as "vous". A French string fails if it has any of these "tu" forms:
