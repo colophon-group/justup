@@ -96,12 +96,13 @@ export function recordReads(db) {
 
 /**
  * The steps of `sql` that walk the whole posting window: a scan of the table,
- * or its feed-order index in a statement that no LIMIT stops.
+ * an index SQLite builds from it for one statement, or its feed-order index
+ * in a statement that no LIMIT stops.
  */
 export function windowScans(db, sql) {
   if (!/\bjustup_jobs\b/u.test(sql)) return [];
   const names = new Set(['justup_jobs', ...[...sql.matchAll(/\bjustup_jobs (?:AS )?([a-z])\b/gu)].map((match) => match[1])]);
   return db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => step.detail)
-    .filter((detail) => names.has(/^SCAN (\S+)/u.exec(detail)?.[1])
+    .filter((detail) => names.has(/^(?:SCAN (\S+)|SEARCH (\S+) USING AUTOMATIC )/u.exec(detail)?.slice(1).find(Boolean))
       || (!/\bLIMIT\b/u.test(sql) && /INDEX justup_jobs_(?:listed|order)\b/u.test(detail)));
 }
