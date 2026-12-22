@@ -2,7 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { company, mockApi, session } from './api-fixture.mjs';
+import { company, job, mockApi, session } from './api-fixture.mjs';
 import { emptySampleCompanyReport, fullCompanyReport, manyRolesCompanyReport, noAnnualSalaryCompanyReport, pendingCompanyReport,
   shortHistoryCompanyReport, staleCompanyReport, staleCoveredCompanyReport, unavailableSampleCompanyReport } from './company-report-fixture.mjs';
 
@@ -131,6 +131,39 @@ for (const viewport of [DESKTOP, PHONE]) {
       await expect(page.locator('#company-page')).not.toContainText(/Updates delayed|Comparison paused/);
       expect(await noOverflow(page)).toBe(true);
       await capture(page, `report-full-${width}`);
+      expect(errors).toEqual([]);
+    });
+
+    test('positions are feed rows without the employer, and paging adds each position once', async ({ page }) => {
+      await page.clock.setFixedTime(new Date('2026-11-01T12:00:00Z'));
+      const errors = []; page.on('pageerror', error => errors.push(error.message));
+      const paid = { ...job(1), salary: { min: 135000, max: 165000, currency: 'CHF', period: 'year' } };
+      await mockApi(page, { 'GET /session': session({ user: null }), 'GET /companies/library/report': fullCompanyReport('library'),
+        'GET /companies/library/positions': call => call.url.searchParams.has('cursor')
+          ? { items: [job(2), job(3)], continuation: { state: 'exhausted', cursor: null } }
+          : { items: [paid, job(2)], continuation: { state: 'open', cursor: 'next' } } });
+      const section = page.locator('#positions'), rows = section.locator('[data-job]');
+      for (const [locale, age, workplace, employment] of [['en', '1d', 'Remote', 'Full time'], ['de', '1 T', 'Remote', 'Vollzeit'],
+        ['fr', '1j', 'Télétravail', 'Temps plein'], ['it', '1g', 'Da remoto', 'Tempo pieno'], ['es', '1d', 'Remoto', 'Jornada completa']]) {
+        await page.goto(`${locale === 'en' ? '' : `/${locale}`}/companies/library#positions`);
+        await expect(rows).toHaveCount(2);
+        const row = rows.first();
+        await expect(row.locator('time')).toHaveText(age);
+        await expect(row.getByRole('heading', { level: 3 })).toHaveText('Librarian 1');
+        await expect(row.getByRole('link', { name: 'Librarian 1', exact: true })).toHaveAttribute('href', 'https://employer.test/careers/1');
+        await expect(row.locator('.job-facts > span')).toHaveText(['London', workplace, employment]);
+        await expect(row.locator('.job-salary')).toHaveText('CHF 135k–165k');
+        await expect(row.locator('.open-posting')).toHaveAttribute('href', 'https://employer.test/careers/1');
+        // The page already names the company, so no row links back to it.
+        await expect(section.locator('a[href*="/companies/"]')).toHaveCount(0);
+        expect(await noOverflow(page)).toBe(true);
+      }
+      await section.getByRole('button').click();
+      await expect(rows.getByRole('heading')).toHaveText(['Librarian 1', 'Librarian 2', 'Librarian 3']);
+      await expect(section.getByRole('button')).toHaveCount(0);
+      const [title, arrow] = await Promise.all(['.job-title', '.open-posting'].map(name => rows.first().locator(name).boundingBox()));
+      expect(arrow.x).toBeGreaterThanOrEqual(title.x + title.width);
+      await capture(page, `report-positions-${width}`);
       expect(errors).toEqual([]);
     });
 
