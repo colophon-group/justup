@@ -42,8 +42,12 @@ export const SETTINGS = [
   { name: 'JUSTUP_SIGN_IN_RESEND_API_KEY', in: ['runner.json:signInMail.apiKey'], secret: true, pattern: /^[\x21-\x7e]{8,512}$/u, example: 'example-mail-key', about: 'The Resend sending key.' },
   { name: 'JUSTUP_MAIL_MAX_DAILY', in: ['runner.json:signInMail.maxDaily'], type: 'integer', group: 'mail limits', example: '100', about: 'The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number.' },
   { name: 'JUSTUP_MAIL_MAX_MONTHLY', in: ['runner.json:signInMail.maxMonthly'], type: 'integer', group: 'mail limits', example: '3000', about: 'The mails a month that the Resend plan allows.' },
-  { name: 'JUSTUP_MAIL_ALERT_RESERVE_DAILY', in: ['runner.json:signInMail.alertReserveDaily'], type: 'integer', group: 'mail limits', example: '10', about: 'How many mails of a day are kept for operator alerts.' },
-  { name: 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', in: ['runner.json:signInMail.alertReserveMonthly'], type: 'integer', group: 'mail limits', example: '300', about: 'How many mails of a month are kept for operator alerts.' },
+  { name: 'JUSTUP_MAIL_ALERT_RESERVE_DAILY', in: ['runner.json:signInMail.alertReserveDaily'], type: 'integer', group: 'mail limits', example: '15', about: 'How many mails of a day are kept for operator alerts: at least `JUSTUP_ALERT_MAX_DAILY` and the 3 of the check that runs outside the host.' },
+  { name: 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', in: ['runner.json:signInMail.alertReserveMonthly'], type: 'integer', group: 'mail limits', example: '465', about: 'How many mails of a month are kept for operator alerts: at least 31 times what a day needs.' },
+  // Mail to the operator
+  { name: 'JUSTUP_ALERT_EMAIL', in: ['alert.env'], pattern: /^[^\s@]{1,64}@[^\s@]+\.[^\s@]+$/u, example: 'operator@site.example.test', about: 'The address that gets the operator mail.' },
+  { name: 'JUSTUP_ALERT_RESEND_API_KEY', in: ['alert.env'], secret: true, pattern: /^[\x21-\x7e]{8,512}$/u, example: 'example-alert-key', about: 'The Resend sending key of the operator mail.' },
+  { name: 'JUSTUP_ALERT_MAX_DAILY', in: ['alert.env'], type: 'integer', fallback: '6', about: 'The most mails a day about problems on the host, at least 2.' },
   // Billing
   { name: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', in: ['api.env', 'runner.json:stripeBilling.enabled'], type: 'boolean', example: 'true', about: 'Whether Stripe test billing is on.' },
   { name: 'JUSTUP_STRIPE_TEST_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, example: 'acct_example', about: 'The Stripe account (`acct_…`).' },
