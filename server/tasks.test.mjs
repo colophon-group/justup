@@ -454,3 +454,11 @@ test('billing work has its own place: with every reader lane full and a reader t
   assert.deepEqual(claimed.sort(), billing.map((task) => task.id).sort());
   assert.equal(tasks.get(running.ownerId, running.id).status, 'running');
 });
+test('the billing place claims two from the billing lane for each one of system work', (t) => {
+  const { tasks, advance } = setup(t);
+  for (const n of [1, 2, 3]) { advance(1); tasks.enqueue(input({ ownerId: `buyer-${n}`, kind: 'billing_checkout', requestKey: 'buy', payload: { operationId: `c${n}` }, admission: { networkKey: `shop-${n}`, access: 'open' } })); }
+  for (const n of [1, 2]) { advance(1); tasks.enqueue(input({ ownerId: `checked-${n}`, kind: 'billing_reconcile', requestKey: 'scheduled', payload: { operationId: `s${n}` }, ownerLimit: false })); }
+  const order = [];
+  for (let lease; (lease = tasks.claim({ workerId: 'worker', place: 'billing' }));) { order.push(lease.ownerId); tasks.complete(lease.id, lease.leaseToken, { status: 'succeeded', output: {} }); }
+  assert.deepEqual(order, ['buyer-1', 'buyer-2', 'checked-1', 'buyer-3', 'checked-2']);
+});
