@@ -656,7 +656,7 @@ function hostedUrl(value: unknown): string | null {
 }
 export function decodeBillingOperation(value: unknown): BillingOperation {
   const o = record(record(value, "billing operation").operation, "billing operation");
-  const kinds = ["checkout", "portal", "reconcile", "terminate"] as const, statuses = ["pending", "ready", "failed"] as const;
+  const kinds = ["checkout", "portal", "reconcile", "cancel_renewal", "resume_renewal", "terminate"] as const, statuses = ["pending", "ready", "failed"] as const;
   const kind = kinds.find(entry => entry === o.kind) ?? fail("billing operation kind");
   const status = statuses.find(entry => entry === o.status) ?? fail("billing operation status");
   const error = o.error == null ? null : record(o.error, "billing error");
@@ -699,6 +699,10 @@ export function decodeSession(value: unknown): Session {
       legacy: access.legacy === undefined ? false : flag(access.legacy, "welcome period"),
       billingEnabled: flag(access.billingEnabled, "billing status"),
       ...(access.until === undefined ? {} : { until: access.until === null ? null : date(access.until) }),
+      ...(access.plan === undefined ? {} : { plan: access.plan === null || access.plan === 'weekly' || access.plan === 'monthly' ? access.plan : fail('plan') }),
+      ...(access.renewalStopped === undefined ? {} : { renewalStopped: flag(access.renewalStopped, 'renewal') }),
+      ...(access.cancelling === undefined ? {} : { cancelling: flag(access.cancelling, 'cancellation') }),
+      ...(access.billedUntil === undefined ? {} : { billedUntil: access.billedUntil === null ? null : date(access.billedUntil) }),
       ...(access.paymentDue === undefined ? {} : { paymentDue: flag(access.paymentDue, "payment status") }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),

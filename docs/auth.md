@@ -11,6 +11,7 @@ A person signs in with an email address and a one-time code sent to it. The firs
 | --- | --- |
 | [`server/sign-in-codes.mjs`](../server/sign-in-codes.mjs) | Code requests and checks in the API; the code generator and mail loop in the runner. |
 | [`server/auth.mjs`](../server/auth.mjs) | Accounts, policy acceptance, sessions and deletion. |
+| [`server/delete-account.mjs`](../server/delete-account.mjs) | Deletion by an operator, for a person who asks by mail. |
 | [`server/http.mjs`](../server/http.mjs) | Routes, cookies, Origin and CSRF checks, request limits. |
 | [`server/account-provider-clients.mjs`](../server/account-provider-clients.mjs) | Address normalisation, mail templates and the Resend client. |
 
@@ -101,6 +102,75 @@ Signing out revokes one session. The reply also sets a fresh guest CSRF seed and
 
 Billing must stop first. While Stripe termination is pending the request answers `billing_termination_pending`, and the account and the code stay valid for a retry. Then one transaction rechecks the session, spends the code, revokes all sessions and outstanding codes for the address, runs every feature's synchronous deletion hook, and removes the acceptance and the account. The deletion is written to the [deletion journal](../server/README.md#private-deletion-and-recovery) in that transaction, before the private rows go. If the journal or any hook fails, everything rolls back, the code included.
 
+### Delete an account by mail
+
+The notices let a person ask for deletion by mail, for example after losing access to the app. `server/delete-account.mjs` takes the same path as `DELETE /account`: billing ends first, then the same transaction, hooks and journal entry. It needs no session and no code, so the operator has to know who is asking. The [host guide](../deploy/host/README.md#delete-an-account-by-mail) has the commands.
+
+1. Copy the address from the mail and run `--find` with it. It changes nothing and prints `{accountId,createdAt,subscriptions,rows}`, where `rows` counts the rows of each table that name the account. It prints no address and no content.
+2. If `accountId` is null, ask which address the person signed in with, and start again with the answer. Never say whether an address has an account.
+3. Do not trust the sender of the mail; it can be forged. Send the message below to the address you gave `--find`, as a new message and not as a reply. Make a new phrase for it with `openssl rand -hex 4`.
+4. Wait for an answer that asks for the deletion in the person's own words and contains the phrase. Count only what is written above the quoted message. An automatic reply is never an answer, also when it quotes the phrase: an absence note, a receipt, or a mail without a sentence of its own.
+5. Someone who no longer reads mail at that address cannot be identified this way. Do not delete on their word: whoever asks could be deleting someone else's account.
+6. Run `--delete`. Copy the address from the confirmed answer, never type it, and put the `accountId` of step 1 on the next line. The command refuses when they do not belong together.
+7. When it is `done`, answer the person that the account is deleted.
+
+Keep the address out of tickets, chats, file names and command arguments.
+
+Send the message in the language of the mail:
+
+> **Deletion of your Justup account**
+>
+> Somebody asked us to delete the Justup account that uses this address. If that was not you, ignore this message. Nothing will be deleted.
+>
+> If it was you: we delete the account, its searches and the companies you follow at once and for good. A subscription ends at once too, and the rest of the time you paid for is lost.
+>
+> To confirm, answer with a sentence in your own words that says that you want this, and add this phrase: PHRASE
+
+> **Löschung deines Justup-Kontos**
+>
+> Jemand hat uns gebeten, das Justup-Konto mit dieser Adresse zu löschen. Wenn du das nicht warst, ignoriere diese Nachricht. Dann wird nichts gelöscht.
+>
+> Wenn du es warst: Wir löschen das Konto, seine Suchen und die Unternehmen, denen du folgst, sofort und endgültig. Auch ein Abo endet sofort, und der Rest der bezahlten Zeit geht verloren.
+>
+> Zum Bestätigen antworte mit einem Satz in deinen eigenen Worten, dass du das möchtest, und füge diese Zeichenfolge hinzu: PHRASE
+
+> **Suppression de votre compte Justup**
+>
+> Quelqu’un nous a demandé de supprimer le compte Justup lié à cette adresse. Si ce n’était pas vous, ignorez ce message. Rien ne sera supprimé.
+>
+> Si c’était vous : nous supprimons le compte, ses recherches et les entreprises que vous suivez immédiatement et définitivement. Un abonnement prend fin immédiatement lui aussi, et le reste de la période payée est perdu.
+>
+> Pour confirmer, répondez par une phrase, avec vos propres mots, qui dit que vous le souhaitez, et ajoutez ce code : PHRASE
+
+> **Eliminazione del tuo account Justup**
+>
+> Qualcuno ci ha chiesto di eliminare l’account Justup con questo indirizzo. Se non sei stato tu, ignora questo messaggio. Non verrà eliminato nulla.
+>
+> Se sei stato tu: eliminiamo subito e definitivamente l’account, le sue ricerche e le aziende che segui. Anche un abbonamento termina subito, e il resto del periodo pagato va perso.
+>
+> Per confermare, rispondi con una frase, con parole tue, che dice che lo vuoi, e aggiungi questo codice: PHRASE
+
+> **Eliminación de tu cuenta de Justup**
+>
+> Alguien nos ha pedido que eliminemos la cuenta de Justup con esta dirección. Si no has sido tú, ignora este mensaje. No se eliminará nada.
+>
+> Si has sido tú: eliminamos la cuenta, sus búsquedas y las empresas que sigues de inmediato y para siempre. Una suscripción también termina de inmediato, y el resto del tiempo pagado se pierde.
+>
+> Para confirmar, responde con una frase, con tus propias palabras, que diga que lo quieres, y añade este código: PHRASE
+
+`--delete` works while the API runs. It prints one of these as `deletion`:
+
+| Value | Meaning |
+| --- | --- |
+| `done` | The account and its data are deleted, and the journal repeats that after a restore. |
+| `waiting_for_billing` | The account is closed. The queue ends its subscription, and the API then deletes the account by itself, normally within two minutes. Run `--find` again: `accountId` is null when it is done. |
+| `no_such_account` | Neither the address nor the ID has an account, for example because it is deleted already. |
+
+A subscription ends at once and nothing is refunded; a refund is made in Stripe.
+
+- `billing_termination_unavailable`: billing is switched off or the queue is not running, and the account stays as it is. Have the subscription cancelled in Stripe, so that nothing more is charged, tell the person that the deletion takes longer, and run `--delete` again once billing works.
+- Still `waiting_for_billing` after a day: the API writes `account_deletion_overdue` with the account ID to its log. The queue goes on trying at least once an hour. Cancel the customer's subscriptions in Stripe and look at the runner; the deletion finishes when Stripe confirms that nothing is left to charge.
+
 ## Cleanup and restore
 
 The API removes expired sessions and challenges at startup and once a minute. If cleanup fails, sign-in closes until it succeeds. Accounts have no age limit.
@@ -109,4 +179,4 @@ Preparing a restored database [repeats the deletions](../server/README.md#privat
 
 ## Tests
 
-Run `node --test server/sign-in-codes.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.
+Run `node --test server/sign-in-codes.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs server/delete-account.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.

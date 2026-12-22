@@ -166,7 +166,7 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     async listUnpaidInvoices(subscriptionId,options){requireId(subscriptionId,'sub');
       const lists=[];for(const status of ['open','draft'])lists.push(await listAll(`invoices?subscription=${subscriptionId}&status=${status}`,CUSTOMER_LIST,options));
       return {object:'list',has_more:lists.some(value=>value.has_more),data:lists.flatMap(value=>value.data).filter(invoice=>invoice.status==='open'||invoice.auto_advance!==false)};},
-    /** Lets the paid period run out without another charge, or (`renews`) takes that back. */
+    /** Lets the paid period run out without another charge, or (`renews`) takes that back, also an end that was set as a date. */
     async setRenewal(id,renews,options){requireId(id,'sub');const result=owned(await request(`subscriptions/${id}`,{...optionsFor(options,{cancel_at_period_end:String(!renews)}),method:'POST'}),'subscription',id);
       if(result.cancel_at_period_end!==!renews)throw failure();return result;},
     /** One customer's subscriptions that can still charge. */

@@ -78,9 +78,9 @@ The fixed feature composition adds bounded private journey/execution metadata an
 
 ## Private deletion and recovery
 
-Deleting something never touches a backup. `deletion-journal.mjs` records each deletion a person asks for in `deletion-journal.jsonl` beside the database, and preparing a restored database repeats them. An entry holds the kind (`account`, `search`, `company_request` or `recovered_draft`), the random ID of the row and the time; it holds no name, text or owner. An in-memory database has no journal.
+Deleting something never touches a backup. `deletion-journal.mjs` records each deletion a person asks for in `deletion-journal.jsonl` beside the database, and preparing a restored database repeats them. An entry holds the kind (`account`, `account_closing`, `search`, `company_request` or `recovered_draft`), the random ID of the row and the time; it holds no name, text or owner. An in-memory database has no journal.
 
-A deletion calls `recordDeletion(kind, id)` once, inside its write transaction and before its SQL deletes. The entry reaches the disk before the transaction can commit. When the journal cannot be written while the API runs, the deletion rolls back with 503 `deletion_unavailable` and everything else keeps working. `GET /health` then reports `deletionJournal: {ok: false}`, and the API writes `deletion_journal_failed` with the reason to stderr; maintenance checks the journal every minute. When the transaction rolls back after the entry was written, a `{"kept": id}` line cancels it; startup does the same for a crash between the two. Every service that owns a recorded kind exposes `replayDeletion: {[kind]: (id) => void}`, which deletes the row again without a session or owner. Search, request and draft deletions of a visitor are not recorded, and neither is `use` of a recovered draft, which moves text without erasing it.
+A deletion calls `recordDeletion(kind, id)` once, inside its write transaction and before its SQL deletes. The entry reaches the disk before the transaction can commit. When the journal cannot be written while the API runs, the deletion rolls back with 503 `deletion_unavailable` and everything else keeps working. `GET /health` then reports `deletionJournal: {ok: false}`, and the API writes `deletion_journal_failed` with the reason to stderr; maintenance checks the journal every minute. When the transaction rolls back after the entry was written, a `{"kept": id}` line cancels it; startup does the same for a crash between the two. Every service that owns a recorded kind exposes `replayDeletion: {[kind]: (id) => void}`, which deletes the row again without a session or owner. A deletion that has to wait for Stripe is recorded as `account_closing` when the reader confirms it; preparation closes the account again, and the queue and the API finish it after the restore. Search, request and draft deletions of a visitor are not recorded, and neither is `use` of a recovered draft, which moves text without erasing it.
 
 Deleted rows also leave the files. Every process and every command opens the database through `database.mjs`, which sets `secure_delete`: SQLite then overwrites deleted rows with zeros. Once a minute the API writes the write-ahead log into the database file and empties it, because the log still holds the older copies. That step waits for no other process: while a reader or a writer is in the way, the log keeps growing and the next minute tries again. After an hour without success the API writes `database_log_not_cut` with the time of the first failed try and the reason of the last one to stderr, and `database_log_cut` when it works again. The reason is `busy` for another reader or writer, or SQLite's result code, for example `sqlite_13` for a full disk. `/health` does not show it. Stopping the last process that has the database open empties the log too. Overwriting makes the log longer: deleting 30,000 postings wrote 161 MB of log, against 38 MB without it. Emptying a log of 620 MB blocked the API once for 2.2 seconds.
 
@@ -107,7 +107,7 @@ Restore in this order:
 2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`. On the same host, keep the journal that is there. Without a journal that covers it, a backup cannot be restored.
 3. Copy the backup to a separate file and prepare it as the API user with the command below. Read `journalLastEntryAt` in its output: deletions after that time are not in the journal copy. The command cannot see how many there were; after losing the host they come back.
 4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
-5. Compare the database with Stripe: `node server/restored-billing.mjs --check`, with the environment and configuration of the queue runner, which holds the Stripe key. The API does not start before this has completed. Keep the output, and handle what it lists as described below.
+5. Compare the database with Stripe: `node server/restored-billing.mjs --check`, with the environment and configuration of the queue runner, which holds the Stripe key. The API does not start before this has completed. Keep the output, and handle what it lists as described below. A cancellation of a renewal that was not confirmed when the backup was taken is sent to Stripe again after the start, even if the reader has resumed since.
 6. Start the API, the queue runner and the ingest timer.
 7. Look up each account named in a `billing_check_unresolved` line in Stripe. `check_failures` in `justup_billing_accounts` counts the failures since its last successful check. Its paid access stays paused until a check succeeds.
 
@@ -126,6 +126,14 @@ Where Stripe was never used, or to open the API without the comparison, record t
 A backup can be prepared only by a release with the same [schema epoch](../docs/schema.md). Restore an older one with the release that wrote it.
 
 Never start the API on a file that was not prepared. Startup does not refuse a backup when no deletion followed it, which is the common case: the API then runs with the old sessions and the old paid access. A backup taken within three minutes before a single later deletion is not refused either, because it looks like a crash before the commit, and the deleted record stays.
+
+### Cancel a renewal by hand
+
+While billing is closed, a reader's cancellation is stored and waits, and Stripe goes on charging. To cancel by hand, follow [When billing is closed](../docs/account-billing.md#when-billing-is-closed).
+
+### Delete an account on request by mail
+
+Follow [Delete an account by mail](../docs/auth.md#delete-an-account-by-mail).
 
 ### Recover the journal
 
