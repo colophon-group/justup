@@ -17,8 +17,9 @@ over HTTPS; every other host, port or method outside that origin gets 403.
 
 Cloudflare serves `/assets/*` and `/fonts/*` itself. That costs no Worker request, so these files also stay available when
 the plan's daily requests are used up. `frontend-configure.mjs` writes their headers into `_headers`: the security headers of the Worker,
-`noindex` in any case, and the time a browser may keep them. The smoke test compares the bytes and headers of each. A
-file that does not exist goes to the Worker, which answers 404.
+`noindex` in any case, and the time a browser may keep them. The smoke test compares the bytes and headers of each.
+Every other file is named in `run_worker_first`, so the Worker answers for it. A path without a file goes to the Worker too,
+which answers 404 and lets nobody keep that.
 
 The checks of the Worker do not apply to an existing file there. A former address and plain `http://` serve it
 instead of leading to the public origin, and Cloudflare's own answer to another method than `GET` or `HEAD` has none of these headers. The

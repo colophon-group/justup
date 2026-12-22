@@ -16,7 +16,10 @@ const PRIVATE_ROBOTS = 'noindex, nofollow, noarchive';
 // name and is revalidated on each load.
 const FIXED_FILES = { '/assets/*': 'public, max-age=31536000, immutable', '/fonts/*': 'no-cache' };
 const CDN_HEADERS = { 'CDN-Cache-Control': 'no-store', 'Cloudflare-CDN-Cache-Control': 'no-store' };
-export const WORKER_FIRST = ['/*', ...Object.keys(FIXED_FILES).map(pattern => `!${pattern}`)];
+// The paths for which Cloudflare asks this Worker although a file is there: every file that is not a fixed one. A path without
+// a file comes to the Worker anyway. The opposite, `/*` without the fixed ones, would answer a missing file with their headers,
+// and a browser would keep that 404 for a year.
+export const workerFirst = paths => ['/', ...paths.map(path => `/${path}`).filter(path => !fixedFileHeaders(path))];
 // What a browser gets with a fixed file, or null for a path that this Worker answers.
 export function fixedFileHeaders(path) {
   const pattern = Object.keys(FIXED_FILES).find(name => path.startsWith(name.slice(0, -1)));

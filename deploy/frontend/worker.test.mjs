@@ -1,7 +1,7 @@
 // Edge contract suite, owned by frontend hosting. Read for privacy, proxy and streaming regressions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WORKER_FIRST, createHandler, fixedFileHeaders, headersFile, httpsOrigin } from './worker.mjs';
+import { createHandler, fixedFileHeaders, headersFile, httpsOrigin, workerFirst } from './worker.mjs';
 const ingressSecret = 'A'.repeat(43);
 const clientAddress = '203.0.113.25';
 const publicOrigin = 'https://preview.justup.test';
@@ -31,7 +31,7 @@ test('public policies remain fetchable without a session or API configuration', 
 });
 
 test('fixed files are served without the Worker, with every header it would set and noindex in any case', () => {
-  assert.deepEqual(WORKER_FIRST, ['/*', '!/assets/*', '!/fonts/*']);
+  assert.deepEqual(workerFirst(['assets/a.js', 'fonts/a.woff2', 'icon.svg', 'index.html', 'privacy.de.html']), ['/', '/icon.svg', '/index.html', '/privacy.de.html']);
   const rules = Object.fromEntries(headersFile().trimEnd().split('\n\n').map(block => {
     const [pattern, ...lines] = block.split('\n');
     return [pattern, new Headers(lines.map(line => /^ {2}([\w-]+): (.+)$/u.exec(line).slice(1)))];

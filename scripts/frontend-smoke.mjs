@@ -105,6 +105,8 @@ export async function smoke(origin, artifact, fetchRemote = globalThis.fetch, ex
     // Cloudflare serves these without the Worker, by the rules of its own file.
     for (const [name, value] of Object.entries(fixedFileHeaders(`/${asset.path}`) ?? {})) assert.equal(result.headers.get(name), value, `Wrong ${name}: ${asset.path}`);
   }
+  // The headers of a fixed file must not come with its absence, or a browser remembers that.
+  assert.match((await get('/assets/not-in-this-release.js', 404)).headers.get('Cache-Control') ?? '', /no-store/, 'A missing file may be kept by browsers');
   for (const page of ['/privacy.html', '/usage.html', ...(apiDisabled ? [] : ['/companies'])]) await get(page);
   assert.equal(await (await get('/robots.txt')).text(), 'User-agent: *\nDisallow: /api/\nDisallow: /__release/\n', 'Wrong robots policy');
   // An earlier address leads to the same page here and serves nothing itself.
