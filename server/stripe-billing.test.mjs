@@ -593,7 +593,7 @@ test('restored subscriptions are checked again once wrong Stripe offers are corr
   const f=await fixture(t,{storage:{dbPath:join(directory,'app.sqlite')}}),access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;
   const useOffers=async value=>{for(const target of [f.config,f.queueConfig])target.stripeBilling={...target.stripeBilling,offers:value};await f.reopen();};
   f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();assert.equal(access(),'paid');
-  f.api.pauseRestoredSubscriptions();await useOffers({...offers,weekly:{...offers.weekly,priceId:'price_Wrong'}});
+  f.api.pauseRestoredSubscriptions();skipRestoredBilling({db:f.app.store.db});await useOffers({...offers,weekly:{...offers.weekly,priceId:'price_Wrong'}});
   f.api.cleanup();assert.equal((await f.work()).result.errorCode,'billing_configuration_mismatch');f.api.cleanup();assert.equal(access(),'pending');
   await useOffers(offers);f.advance(5*60_000);f.api.cleanup();
   assert.equal((await f.work()).result.status,'succeeded');assert.equal(access(),'paid');
