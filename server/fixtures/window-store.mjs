@@ -25,7 +25,7 @@ export function seededRandom(seed) {
 
 // Observation times fall on few distinct moments, including the exact 48-hour
 // and 14-day limits, so pages cut through postings with equal times.
-function generatedJobs(count, companies, random) {
+export function generatedJobs(count, companies, random) {
   const pick = (values) => values[Math.floor(random() * values.length)];
   const places = ['Berlin, Germany', 'Munich, Germany', 'Germany', 'Paris, France', 'Austin, United States', 'Reykjavik, Iceland', 'Remote', null];
   const titles = ['Senior Engineer', 'Data Engineer', 'UX Designer', 'Cook', 'Kubernetes Platform Lead', 'ＱＡ Analyst', 'Werkstudent "IT"', 'Glaciologist'];
@@ -45,6 +45,12 @@ function generatedJobs(count, companies, random) {
   });
 }
 
+/** One successful sweep at `at` that returns exactly `jobs`. */
+export function sweepWindow(store, jobs, at, observations = []) {
+  return store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), found: jobs.length,
+    jobs: jobs.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: iso(at) } })), observations });
+}
+
 /**
  * A store after two sweeps: the second no longer returns a tenth of the
  * postings and reports some of them closed. Six source companies are merged
@@ -52,12 +58,10 @@ function generatedJobs(count, companies, random) {
  */
 export function openWindowStore({ count = 1200, companies = 40, seed = 7 } = {}) {
   const store = openStore(), jobs = generatedJobs(count, companies, seededRandom(seed));
-  const sweep = (rows, at, observations = []) => store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), found: rows.length,
-    jobs: rows.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: iso(at) } })), observations });
-  sweep(jobs, WINDOW_AT);
+  sweepWindow(store, jobs, WINDOW_AT);
   const inWindow = jobs.filter((job) => Date.parse(job.firstObserved) >= WINDOW_AT + 60_000 - 14 * DAY_MS);
   const gone = inWindow.filter((_, index) => index % 10 === 3);
-  sweep(inWindow.filter((job) => !gone.includes(job)), WINDOW_AT + 60_000,
+  sweepWindow(store, inWindow.filter((job) => !gone.includes(job)), WINDOW_AT + 60_000,
     gone.filter((_, index) => index % 2 === 0).map((job) => ({ id: job.id, active: false, reserved: false, observedAt: iso(WINDOW_AT + 60_000) })));
   const alias = store.db.prepare('INSERT INTO justup_company_aliases VALUES(?,?,?,?)');
   for (let index = 0; index < 6; index++) alias.run(`company-${index}`, `company-${index - index % 2}`, `company-${index}.example`, WINDOW_AT);

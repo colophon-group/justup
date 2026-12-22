@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
+import { compactTitles, initializeJobSearch, SEARCH_STAGES, stageSearchChanges } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
 import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
@@ -135,7 +136,7 @@ export const largeShare = (part, total) => part >= 25 && part > total * 0.2;
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
-const DROP_STAGES = ['swept_jobs', 'swept_descriptions', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn']
+const DROP_STAGES = ['swept_jobs', 'swept_descriptions', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn', ...SEARCH_STAGES]
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join('');
 
 export function openStore(path = ':memory:', { sharedState = false } = {}) {
@@ -183,6 +184,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     PRAGMA user_version = ${SCHEMA_VERSION};
   `));
   initializeCompanyIdentities(db);
+  initializeJobSearch(db);
   const latestSweep = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const latestRun = () => db.prepare('SELECT * FROM justup_ingest_runs ORDER BY id DESC LIMIT 1').get() ?? null;
   // One sweep of the source window: stage records as they arrive, then commit
@@ -291,6 +293,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       const conflicts = one('SELECT count(*) AS n FROM swept_jobs s JOIN justup_jobs j ON j.id=s.id WHERE j.first_seen_at<>s.first_seen_at').n;
       const newestSourceAt = one('SELECT max(source_at) AS at FROM swept_jobs').at;
       const changes = one('SELECT count(*) FILTER (WHERE added) AS added, count(*) FILTER (WHERE updated) AS updated FROM sweep_changes');
+      const writeSearchChanges = stageAll(() => stageSearchChanges(db));
       const generation = randomUUID();
       return transaction(db, () => {
         // Sweeps are serial: one that overlaps a committed sweep compared
@@ -312,6 +315,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
           INSERT INTO justup_companies(id,name,slug,newest_posting_at) SELECT id,name,slug,newest_posting_at FROM swept_companies
             WHERE true ON CONFLICT(id) DO UPDATE SET name=excluded.name,slug=excluded.slug,newest_posting_at=max(newest_posting_at,excluded.newest_posting_at)
             WHERE name<>excluded.name OR slug IS NOT excluded.slug OR newest_posting_at<excluded.newest_posting_at;`);
+        writeSearchChanges();
         recordCompanyIdentities(db, companyIdentities, verifiedAt);
         db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed)
           VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
@@ -335,6 +339,14 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       return sweep.commit({ verifiedAt: timestamp(snapshot.verifiedAt), found: snapshot.found, companyIdentities: snapshot.companyIdentities });
     } finally { sweep.discard(); }
   }
+  // After the first successful run of a UTC day, merge the title index.
+  // Returns whether it did.
+  function compactSearch() {
+    const last = latestSweep();
+    if (!last || db.prepare("SELECT 1 FROM justup_ingest_runs WHERE status='succeeded' AND id<? AND finished_at>=?").get(last.id, Math.floor(last.finished_at / DAY_MS) * DAY_MS)) return false;
+    compactTitles(db);
+    return true;
+  }
   // A failed run, with the source's count for the window when the source reported one.
   function recordFailedRun({ startedAt, finishedAt, error, found = null }) {
     if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(finishedAt) || finishedAt < startedAt
@@ -343,5 +355,5 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error)
       VALUES ('failed',?,?,?,?)`).run(startedAt, finishedAt, found, error));
   }
-  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, recordFailedRun, close: () => db.close() };
+  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, close: () => db.close() };
 }
