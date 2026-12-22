@@ -45,7 +45,7 @@ line (posting languages and "Followed only") and a list of results.
   The first search of an empty workspace has no tab list.
 - **Results.** Rows show structured facts (title, company, locations, workplace, employment type, posting
   language, seniority, salary when reported) and age. Rows do not expand; opening one goes to the employer
-  and marks the posting as viewed, across searches and sessions.
+  and marks the posting as viewed, across searches, company pages and sessions.
 - **Scrolling.** Older matches are revealed one row at a time as the reader scrolls
   ([motion](motion-design.md)). "Looking for more matches" and "No more matches in the last 14 days" are
   distinct states.
