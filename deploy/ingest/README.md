@@ -35,7 +35,7 @@ The timer therefore stays off until root starts it, after the first deployment:
 
 ```sh
 justup-deploy start-ingest
-journalctl --namespace=justup -u justup-ingest.service -o cat -f
+journalctl --namespace=justup -u justup-ingest.service -o cat -f | cat -v
 ```
 
 The run is accepted when its last line says `"status":"succeeded"`. Do not deploy before that: a deployment stops the
