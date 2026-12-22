@@ -1,6 +1,6 @@
 # Places of job postings. Written by scripts/places.mjs; see docs/places.md. Do not edit.
 # Contains data from GeoNames, https://www.geonames.org/, licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/,
-# in the selection kept by Jobseek. Changed: names in five languages only, some names added or chosen, own groups and areas.
+# in the selection kept by Jobseek. Changed: names in five languages only, some names added, left out or chosen, own groups and areas.
 # This file is available under the same licence, without warranty of any kind.
 # Source: location.csv SHA-256 3e3be2e7acb32f5144c2e0ea215f56c771a7db1e13ec86fca19d9d29148051c8
 # Source: location_name.csv SHA-256 830d9d3ccfcff95159a00de04f36beb1ee072e56da362dec5d79886402005604

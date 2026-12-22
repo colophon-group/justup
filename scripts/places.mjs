@@ -97,7 +97,7 @@ export function buildPlaces({locations,names,members,additions,present='',source
   });
   return ['# Places of job postings. Written by scripts/places.mjs; see docs/places.md. Do not edit.',
     '# Contains data from GeoNames, https://www.geonames.org/, licensed under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/,',
-    '# in the selection kept by Jobseek. Changed: names in five languages only, some names added or chosen, own groups and areas.',
+    '# in the selection kept by Jobseek. Changed: names in five languages only, some names added, left out or chosen, own groups and areas.',
     '# This file is available under the same licence, without warranty of any kind.',
     ...sources.map(({name,sha256})=>`# Source: ${name} SHA-256 ${sha256}`),`# ${PLACE_COLUMNS.join('\t')}`,...rows,''].join('\n');
 }

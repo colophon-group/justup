@@ -8,7 +8,7 @@ export const PLACE_COLUMNS=['id','parent','type','population','en','de','fr','it
 export const PLACE_TYPES=['country','region','city','group','area'];
 /** An ambiguous name gives at most this many places. */
 export const MAX_MEANINGS=6;
-const [COUNTRY,REGION,CITY]=[0,1,2],LANGUAGES=['en','de','fr','it','es'],NAMES=4,OTHER=9,CODE=10,MEMBERS=11;
+const [COUNTRY,REGION,CITY,GROUP]=[0,1,2,3],LANGUAGES=['en','de','fr','it','es'],NAMES=4,OTHER=9,CODE=10,MEMBERS=11;
 const TAB=9,LINE=10,HASH=35,ROW_LIMIT=65_536,CLEARLY_LARGER=5;
 // Mentions: characters read of a query, words in one name, places returned.
 const MAX_QUERY=4_000,MAX_NAME_WORDS=5,MAX_MENTIONS=24;
@@ -81,6 +81,8 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
   }
   function meanings(text) {
     let rows=rowsNamed(text);if(!rows.length)rows=rowsQualified(text);if(rows.length<2)return rows;
+    // APAC is the group, not the town in Uganda.
+    const group=rows.find(row=>types[row]===GROUP);if(group!==undefined)return [group];
     // Of places inside each other, a country wins over its parts, and a city over its region and its own districts.
     const districts=new Set(rows.flatMap(row=>types[row]===CITY?membersOf(row):[])),outer=new Map(rows.map(row=>[row,ancestors(row)]));
     rows=rows.filter(row=>!(types[row]===REGION&&rows.some(other=>types[other]===CITY&&outer.get(other).includes(row)))
