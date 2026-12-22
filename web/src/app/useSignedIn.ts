@@ -11,13 +11,11 @@ import { useConfirmation } from '../shared/Confirmation.tsx';
 export interface SignInAction { kind: 'follow' | 'priority'; companyId: string; name: string }
 /** Opens the sign-in dialog with a reason, and with what to carry out after it. */
 export type AskToSignIn = (reason?: string, action?: SignInAction) => void;
-/** The action that opened the sign-in dialog, and the button it goes back to. Kept in this page's memory only. */
-export interface AskedAction { action: SignInAction; button: Element | null }
 
 interface Options {
   client: ApiClient;
   session: Session | null;
-  asked: RefObject<AskedAction | null>;
+  asked: RefObject<SignInAction | null>;
   /** The page the reader is on. Leaving it gives the action up, as opening the dialog anew does. */
   place: string;
   follows: FollowControl;
@@ -43,13 +41,11 @@ export function useSignedIn({ client, session, asked, place, follows, requests }
     setArrival(current => current && { ...current, action: null });
   }, [asked, place]);
   useLayoutEffect(() => {
-    const email = proved.current, before = asked.current;
+    const email = proved.current, action = asked.current;
     proved.current = null;
     if (email === null || !session?.user || !sameAddress(session.user.email, email)) return;
     asked.current = null; started.current = false;
-    setArrival({ owner: session.user.id, action: before?.action ?? null });
-    // The dialog could not give the focus back while the page behind it was hidden.
-    if (before?.button instanceof HTMLElement && document.activeElement === document.body) before.button.focus({ preventScroll: true });
+    setArrival({ owner: session.user.id, action });
   }, [asked, session]);
 
   useEffect(() => {

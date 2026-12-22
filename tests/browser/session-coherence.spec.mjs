@@ -512,3 +512,53 @@ for (const kind of ['session', 'visitor', 'access']) {
     noInterpretation(fixture.calls);
   });
 }
+
+const leadFields = page => [page.locator('#request-query'), page.locator('#request-scope')];
+async function typeLead(page, baseURL) {
+  await page.goto(new URL('/#request', baseURL).href);
+  const [input, scope] = leadFields(page);
+  await input.fill('Fjord Energy'); await scope.fill('The offshore wind division');
+}
+async function expectLead(page, kept) {
+  const [input, scope] = leadFields(page);
+  await expect(input).toHaveValue(kept ? 'Fjord Energy' : ''); await expect(scope).toHaveValue(kept ? 'The offshore wind division' : '');
+}
+
+for (const ending of ['deadline', 'refusal']) for (const account of ['alpha', 'beta'])
+  test(`a typed company request after a session ended by its ${ending} ${account === 'alpha' ? 'returns with the same account' : 'stays hidden from another account'}`, async ({ context, baseURL }) => {
+    const fixture = await sharedAccounts(context, baseURL, { deadlineKind: 'session' });
+    const [reader] = await openPages(context, baseURL, fixture);
+    await typeLead(reader, baseURL);
+    if (ending === 'deadline') {
+      fixture.state.now = fixture.state.deadline;
+      await returnToTab(reader);
+    } else {
+      await reader.getByRole('link', { name: 'Positions', exact: true }).click();
+      await context.clearCookies({ name: 'fixture_owner' });
+      await reader.locator('#refresh-results').click();
+    }
+    await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+    await expectLead(reader, false);
+    // The ended session's cookie must not name its account again once the deadline moves.
+    await context.clearCookies({ name: 'fixture_owner' });
+    fixture.state.deadline = fixture.state.now + 3_600_000;
+    await fillSignIn(reader, account);
+    await expect(reader.locator('#sign-in-dialog')).toBeHidden();
+    await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+    await expectLead(reader, account === 'alpha');
+  });
+
+test('a company request typed signed out stays when another tab signs in and goes when it signs out', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL, { owner: null });
+  const [reader, other] = await openPages(context, baseURL, fixture);
+  await typeLead(reader, baseURL);
+  await signIn(other, 'alpha');
+  await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+  await expectLead(reader, true);
+  await other.locator('#account-open').click(); await other.locator('#logout').click();
+  await expect(reader.locator('#header-sign-in')).toBeVisible();
+  await expectLead(reader, false);
+  await signIn(other, 'alpha');
+  await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+  await expectLead(reader, false);
+});

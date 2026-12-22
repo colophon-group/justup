@@ -4,9 +4,11 @@ import {isAbortError, type ApiClient} from '../../api/client.ts';
 import type {CompanyPositionsPage} from '../../api/types.ts';
 import {useInterfaceLocale} from '../../i18n/LocaleProvider.tsx';
 import {JobRow} from '../search/JobRow.tsx';
+import {useFocusAfterRemoval} from '../../shared/useFocusAfterRemoval.ts';
 
 export function CompanyPositions({client, companyId, viewed, onViewed}: {client:ApiClient; companyId:string; viewed:ReadonlySet<string>; onViewed?:((jobId:string) => void) | undefined}) {
   const {t} = useInterfaceLocale();
+  const keepFocus = useFocusAfterRemoval();
   const [request, setRequest] = useState<{cursor:string | null}>();
   const [page, setPage] = useState<CompanyPositionsPage>();
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle');
@@ -60,14 +62,15 @@ export function CompanyPositions({client, companyId, viewed, onViewed}: {client:
     {page?.items.length ? <div className="position-rows">{page.items.map(item =>
       <JobRow key={item.id} job={item} onCompanyPage viewed={viewed.has(item.id)} onViewed={onViewed} animated={false} reducedMotion />)}</div> : null}
     {unavailable ? <><p role="status">{t('Positions are temporarily unavailable.')}</p>
-      <button className="text-link" onClick={() => setRequest({cursor:null})}>{t('Try again')}</button></> : null}
+      <button className="text-link" onClick={event => {keepFocus(event,() => section.current);setRequest({cursor:null});}}>{t('Try again')}</button></> : null}
     {state === 'ready' && page?.continuation.state === 'exhausted' && !page.items.length
       ? <p>{t('No positions in the current sample.')}</p> : null}
-    {state === 'idle' ? <button className="text-link" onClick={() => {
+    {state === 'idle' ? <button className="text-link" onClick={event => {
+      keepFocus(event,() => section.current);
       history.replaceState(history.state,'','#positions');
       setRequest({cursor:null});
     }}>{t('View positions')}</button> : null}
     {page?.continuation.state === 'open' ? <button className="text-link" disabled={state === 'loading'}
-      onClick={() => setRequest({cursor:page.continuation.cursor})}>{t('More positions')}</button> : null}
+      onClick={event => {keepFocus(event,() => section.current);setRequest({cursor:page.continuation.cursor});}}>{t('More positions')}</button> : null}
   </section>;
 }

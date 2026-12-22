@@ -362,10 +362,12 @@ for (const first of ['company', 'session']) test(`priority pressed on a report s
       : { [priority]: async () => { if (held) { held = false; await ended; } else await answered.company; return { request: accepted('meridian', 'premium') }; } }) });
   calls = api.calls;
   for (const [name, path] of [['company', 'companies/meridian'], ['session', 'session']]) await page.route(`**/api/v1/${path}`, async route => {
-    if (!german) return route.fallback();
-    if (name !== first) await answered[first];
-    const response = page.waitForResponse(`**/api/v1/${path}`).catch(() => {}); await route.fallback(); await response;
-    await page.waitForTimeout(100); answers[name](); // The page has taken the answer in.
+    if (german) {
+      if (name !== first) await answered[first];
+      // The page takes the answer in before the other one goes out.
+      page.waitForResponse(`**/api/v1/${path}`).then(() => setTimeout(answers[name], 100), () => {});
+    }
+    return route.fallback();
   });
   await openReport(page, 'meridian');
   await page.getByRole('button', { name: 'Request priority', exact: true }).click();
