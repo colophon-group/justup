@@ -2,7 +2,7 @@
 // The first sign-in with an address creates its account.
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { type ApiClient, ApiError, isAbortError } from '../../api/client.ts';
-import type { Session } from '../../api/types.ts';
+import type { Session, TermsAcceptance } from '../../api/types.ts';
 import { localeName } from '../../i18n/locales.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
@@ -42,6 +42,8 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   const [code, setCode] = useState('');
   const [emailStep, setEmailStep] = useState(false);
   const [status, setStatus] = useState(NO_STATUS);
+  // What the reader accepted at the email step, beside the sentence and the links. The code step shows neither.
+  const [accepted, setAccepted] = useState<TermsAcceptance | null>(null);
   const interrupted = useRef(stepMarked());
   const emailInput = useRef<HTMLInputElement>(null);
   const { busy, begin, cancel } = useLatestAction();
@@ -65,21 +67,32 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   useEffect(() => { if (!interrupted.current) markStep(open && codeFor !== null); }, [open, codeFor]);
   useEffect(() => { if (open && !suspended && !busy && !codeFor && canRequest) emailInput.current?.focus(); }, [open, suspended, busy, codeFor, canRequest]);
 
-  async function requestCode(address: string, sent: string) {
-    if (busy || !canRequest || !usageVersion) return;
+  async function requestCode(address: string, acceptance: TermsAcceptance, sent: string) {
+    if (busy || !canRequest) return;
     const action = begin(); setStatus(progress('Sending the code…'));
     try {
-      // The request accepts exactly the notices shown beside the button.
-      await client.requestSignInCode({ email: address, acceptance: { usageVersion, locale, adultAndCapable: true } }, action.signal);
+      await client.requestSignInCode({ email: address, acceptance }, action.signal);
       if (!action.valid()) return;
+      setAccepted(acceptance);
       step.start(address); setEmailStep(false); setCode(''); setStatus(progress(sent));
     } catch (error) {
       if (!action.valid() || isAbortError(error)) return;
+      if (error instanceof ApiError && error.code === 'terms_acceptance_required') { await onSessionRefresh(); showCurrentTerms(); return; }
       // A refusal leaves the code sent before working, so return to its step.
       if (error instanceof ApiError && ['rate_limit', 'codes_paused'].includes(error.code) && step.address && sameAddress(address.toLowerCase(), step.address)) setEmailStep(false);
       setStatus(codeStatus(error));
     }
     finally { action.finish(); }
+  }
+  function showCurrentTerms() { setEmailStep(true); setCode(''); setStatus(progress('Accept the current Terms to continue.')); }
+  function requestFirstCode() {
+    // The request accepts exactly the notices shown beside the button.
+    if (usageVersion) void requestCode(email.trim(), { usageVersion, locale, adultAndCapable: true }, '');
+  }
+  function requestNewCode() {
+    if (!sentTo || !accepted) { setEmailStep(true); return; }
+    if (accepted.usageVersion === usageVersion && accepted.locale === locale) void requestCode(sentTo, accepted, 'New code sent.');
+    else showCurrentTerms();
   }
   async function confirm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -102,7 +115,11 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
         // Still here: nobody was signed in, and the entered code can be sent again.
         // After a sign-in the dialog closes, which clears this.
         setStatus(codeStatus(error));
-      } else if (action.valid() && !isAbortError(error)) setStatus(codeStatus(error));
+      } else if (action.valid() && !isAbortError(error)) {
+        // The code also expires when the notices change: read which ones are current.
+        if (error instanceof ApiError && error.code === 'code_expired') await onSessionRefresh();
+        setStatus(codeStatus(error));
+      }
     } finally { action.finish(); }
   }
 
@@ -117,13 +134,13 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
       </form>
       <p className="small-print">{t("The email comes from Justup. The code expires in 10 minutes.")}{" "}{t("Didn’t get it? Check your spam folder.")}</p>
       <div className="account-actions">
-        <button id="sign-in-resend" className="text-link" disabled={busy || !canRequest} onClick={() => { if (sentTo) void requestCode(sentTo, 'New code sent.'); else setEmailStep(true); }}>{t("Send a new code")}</button>
+        <button id="sign-in-resend" className="text-link" disabled={busy || !canRequest} onClick={requestNewCode}>{t("Send a new code")}</button>
         <button id="sign-in-change-email" className="text-link" disabled={busy} onClick={() => { setEmailStep(true); setCode(''); setStatus(NO_STATUS); }}>{t("Use a different email")}</button>
       </div>
     </> : <>
       <h2 id="sign-in-title">{t("Your edition awaits.")}</h2>
       <p id="sign-in-reason">{notice(reason)}</p>
-      <form id="sign-in-form" hidden={!canRequest} onSubmit={event => { event.preventDefault(); void requestCode(email.trim(), ''); }}>
+      <form id="sign-in-form" hidden={!canRequest} onSubmit={event => { event.preventDefault(); requestFirstCode(); }}>
         <label htmlFor="sign-in-email">{t("Email address")}</label><input ref={emailInput} id="sign-in-email" name="email" type="email" placeholder="you@example.com" autoComplete="email" required readOnly={busy} aria-invalid={status.refused} aria-describedby="auth-status" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
         <p id="registration-age-notice" className="small-print">{t("By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.")}</p>
         <button id="auth-submit" className="button dark" disabled={busy}>{t("Continue ↗")}</button>

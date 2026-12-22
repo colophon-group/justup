@@ -29,8 +29,11 @@ export function createTermsAcceptance({ db, config = {}, now = Date.now }) {
     if (!scope.reviewed) throw problem('policy_unavailable', 503);
     return declaration.usageVersion === scope.version ? JSON.stringify(scope) : null;
   }
-  /** Whether these notices are still the ones shown. */
-  const current = notices => JSON.stringify(policyScopes(config)[JSON.parse(notices).locale]) === notices;
+  /** Whether these are still the current notices: the same version and the same texts, whichever release serves them. */
+  function current(notices) {
+    const shown = JSON.parse(notices), scope = policyScopes(config)[shown.locale];
+    return scope.reviewed && ['version', 'privacySha256', 'usageSha256'].every(name => scope.assetProof[name] === shown.assetProof[name]);
+  }
   /** Records an acceptance inside the caller's transaction. The first one of a version stays as it is. */
   function record(accountId, notices) {
     const scope = JSON.parse(notices);

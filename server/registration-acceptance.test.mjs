@@ -56,13 +56,16 @@ async function fixture(t, extra = {}) {
 test('a code request requires affirmative current-version adult/capacity acceptance and stores nothing otherwise', async t => {
   const f = await fixture(t);
   for (const declaration of [undefined, null, {}, { ...acceptance(), adultAndCapable: false },
-    { ...acceptance(), adultAndCapable: 'true' }, { ...acceptance(), usageVersion: 'older' },
+    { ...acceptance(), adultAndCapable: 'true' },
     { ...acceptance(), locale: 'de' }, { ...acceptance(), dateOfBirth: '2000-01-01' }]) {
     const result = await f.signIn('reader@example.test', declaration);
     assert.equal(result.status, 400);
     assert.equal(result.body.error.code, 'invalid_input');
     for (const table of ['auth_accounts', 'auth_sessions', 'justup_sign_in_challenges']) assert.equal(f.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 0);
   }
+  const stale = await f.signIn('reader@example.test', { ...acceptance(), usageVersion: 'older' });
+  assert.deepEqual([stale.status, stale.body.error.code], [409, 'terms_acceptance_required']);
+  assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_sign_in_challenges').get().n, 0);
   await f.mailbox.mailer.sendPending(); assert.equal(f.mailbox.mails.length, 0);
 });
 
@@ -106,7 +109,7 @@ test('a later sign-in adds the acceptance of a new version and keeps the first o
   assert.equal((await f.signIn(email, acceptance('de'), { locale: 'de' })).status, 200);
   assert.deepEqual(rows(), [first], 'the same version again changes nothing');
   for (const entry of [...Object.values(f.config.policyLocales), ...Object.values(f.config.policyAssetProof.locales)]) entry.version = next;
-  assert.equal((await f.signIn(email, acceptance())).status, 400, 'the old version is no longer accepted');
+  assert.equal((await f.signIn(email, acceptance())).status, 409, 'the old version is no longer accepted');
   assert.equal((await f.signIn(email, { ...acceptance('fr'), usageVersion: next }, { locale: 'fr' })).status, 200);
   assert.deepEqual(rows()[0], first);
   assert.deepEqual(rows().map(row => [row.usage_version, row.locale]), [[VERSION, 'en'], [next, 'fr']]);
@@ -121,6 +124,14 @@ test('notices replaced between the code request and its confirmation ask for a n
   for (const table of ['auth_accounts', 'auth_sessions', 'auth_terms_acceptances']) {
     assert.equal(f.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n, 0);
   }
+});
+
+test('a release that keeps the notices keeps the codes that are waiting', async t => {
+  const f = await fixture(t);
+  const result = await f.signIn('reader@example.test', acceptance(), { beforeConfirm: () => {
+    f.config.sourceCommit = f.config.policyAssetProof.sourceCommit = 'd'.repeat(40); f.config.policyAssetProof.assetsSha256 = 'e'.repeat(64);
+  } });
+  assert.equal(result.status, 201);
 });
 
 test('a failed synchronous handoff rolls back the account, acceptance and session together', async t => {

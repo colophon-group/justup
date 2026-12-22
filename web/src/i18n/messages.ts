@@ -1299,7 +1299,7 @@ export const messages = {
     "Eliminando tu cuenta…"
   ],
   "By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.": [
-    "Wenn du fortfährst, stimmst du den Nutzungsbedingungen zu und bestätigst, dass du mindestens 18 Jahre alt bist und das rechtswirksam tun kannst.",
+    "Wenn du fortfährst, stimmst du den Nutzungsbedingungen zu und bestätigst, dass du mindestens 18 Jahre alt bist und ihnen rechtswirksam zustimmen kannst.",
     "En continuant, vous acceptez les conditions d’utilisation et confirmez avoir au moins 18 ans et pouvoir légalement les accepter.",
     "Continuando, accetti le condizioni d’uso e confermi di avere almeno 18 anni e di poterle accettare legalmente.",
     "Al continuar, aceptas las condiciones de uso y confirmas que tienes al menos 18 años y que puedes aceptarlas legalmente."

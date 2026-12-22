@@ -12,6 +12,7 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ERROR_DETAILS = {
   invalid_input: [400, 'Invalid account input.'],
   code_expired: [410, 'The code has expired.'],
+  terms_acceptance_required: [409, 'Accept the current Terms to continue.'],
   unauthenticated: [401, 'Sign in to continue.'],
 };
 
@@ -81,7 +82,7 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   // exact notices it refers to, for signIn to record.
   function acceptPolicy(declaration) {
     const notices = terms.declared(declaration);
-    if (!notices) throw failure('invalid_input');
+    if (!notices) throw failure('terms_acceptance_required');
     return notices;
   }
 

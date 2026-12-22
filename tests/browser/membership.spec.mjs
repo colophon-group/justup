@@ -171,6 +171,17 @@ for (const width of [1411, 390]) {
       expect(second.body).toEqual({ plan: 'monthly', requestKey: first.body.requestKey, acceptance: { usageVersion: 'test-v1', locale: 'en', adultAndCapable: true } });
     });
 
+    test('the declaration fits the page in German, its longest language', async ({ page }) => {
+      const german = { ...account(access.paidEnded), policies: { locale: 'de', reviewedLocale: 'de', fallback: false, reviewed: true, version: 'test-v1', privacyUrl: '/privacy.de.html', usageUrl: '/usage.de.html' } };
+      await mockApi(page, { 'GET /session': german, 'POST /account/billing/checkout': { status: 409, body: { error: { code: 'terms_acceptance_required', message: 'Accept the current Terms to continue.' } } } });
+      await page.goto('/de/#membership');
+      await page.getByRole('button', { name: 'Mit Plus weiter ↗', exact: true }).click();
+      await expect(page.locator('#membership-status')).toHaveText('Stimme den aktuellen Nutzungsbedingungen zu, um fortzufahren.');
+      await expect(page.locator('#membership-terms')).toContainText('ihnen rechtswirksam zustimmen kannst. Nutzungsbedingungen lesen');
+      expect(await page.evaluate(() => [document.documentElement, document.querySelector('#membership-terms'), document.querySelector('#membership-status')]
+        .every(node => node.scrollWidth <= node.clientWidth))).toBe(true);
+    });
+
     test('coming back from Stripe has the payment checked, then shows the access the server confirms', async ({ page }) => {
       const id = '6b7c8d9e-0f1a-4b2c-8d4e-5f6a7b8c9d0e';
       let current = account(access.freePeriodEnded), release;
