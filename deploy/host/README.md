@@ -59,7 +59,8 @@ operator through Resend, from the same address as account mail.
 What it found and told is kept in `/srv/justup_preview/alert/state.json`, so a restart of the host repeats nothing. While
 no mail can be sent, every look tries again and `justup-alert.service` is `failed` in `status`; then one mail tells what is
 wrong by that time. When the state itself cannot be read or stored, for example on a full volume, a mail lists everything
-that is wrong, up to six times a day and at most half as often as the daily limit allows.
+that is wrong, up to six times a day and at most half as often as the daily limit allows. These mails are not counted in the
+lost state, so on the day it breaks the host can send its daily limit and half as many again: 9 mails instead of 6.
 Backups are not watched, because no unit makes them.
 
 ## justup-deploy
