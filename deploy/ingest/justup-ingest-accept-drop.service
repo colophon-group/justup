@@ -1,0 +1,69 @@
+# One sweep that may withdraw more listings than usual. Only the operator command accept-drop starts it, for one run.
+# Everything but the names, this order and the accepted number equals justup-ingest.service.
+[Unit]
+Description=Justup job ingest that accepts a drop
+After=network-online.target justup-ingest.service
+Wants=network-online.target
+RequiresMountsFor=/srv/justup_preview
+ConditionPathExists=/srv/justup_preview/current
+OnFailure=justup-alert.service
+
+[Service]
+Type=oneshot
+User=justup-ingest
+Group=justup-ingest
+SupplementaryGroups=justup-preview-state
+Slice=justup-preview-background.slice
+WorkingDirectory=/srv/justup_preview/current/app
+Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
+Environment=JUSTUP_SHARED_STATE=true
+# Required: a missing file must stop the run instead of leaving it with its defaults.
+EnvironmentFile=/srv/justup_preview/current/config/ingest.env
+# How many postings the operator accepted. justup-deploy writes it as root, and it comes last, so no configuration overrides it.
+EnvironmentFile=/srv/justup_preview/accepted-drop.env
+# Never beside a backup: justup-backup.service has the reason. A backup should end within 40 minutes, so a longer wait fails.
+ExecStart=/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=2700 /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop ${JUSTUP_ACCEPTED_DROP}
+# Also after a run that failed: a start by hand must not use the number again.
+ExecStopPost=+/usr/bin/rm -f /srv/justup_preview/accepted-drop.env
+# 45 minutes to wait and 60 to run. The run ends itself at JUSTUP_INGEST_DEADLINE_MS, counted from the end of the wait.
+TimeoutStartSec=105min
+# The first to be stopped when the slice is full: the next run repeats the work.
+MemoryMax=512M
+OOMScoreAdjust=1000
+UMask=0007
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+# Temporary files stay off the root disk: a small /tmp in memory, SQLite's /var/tmp on the volume.
+TemporaryFileSystem=/tmp:size=32M,mode=1777,nosuid,nodev
+BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp
+ReadWritePaths=/srv/justup_preview/state
+ReadOnlyPaths=/srv/justup_preview/current
+InaccessiblePaths=-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home
+# Public HTTPS only: no loopback services and no private network.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+# The local DNS stub (systemd-resolved) stays reachable so source hosts resolve.
+IPAddressAllow=127.0.0.53/32
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+ProtectProc=invisible
+ProcSubset=pid
+LimitCORE=0
+LimitNOFILE=256
+LogNamespace=justup
+StandardOutput=journal
+StandardError=journal

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { openStore, largeShare, EMPLOYMENT_TYPES, SOURCE_WINDOW_MS, MAX_BODY_BYTES, MAX_SWEEP_JOBS } from './store.mjs';
+import { openStore, largeDrop, largeShare, EMPLOYMENT_TYPES, SOURCE_WINDOW_MS, MAX_BODY_BYTES, MAX_SWEEP_JOBS } from './store.mjs';
 import { validateCompanyIdentities } from './company-identities.mjs';
 import { MAX_POSTING_TAGS } from './language-tags.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
@@ -382,10 +382,10 @@ async function describe(client, job, now, until) {
 // One run: stage the window page by page, look up open jobs the sweep missed,
 // describe new jobs within the body budget, then commit the difference in one
 // transaction. Postings and descriptions stay on disk: memory holds a page of
-// them, the IDs still to describe and the swept company IDs. `acceptDrop` lets
-// one run withdraw a large share of the listed postings.
+// them, the IDs still to describe and the swept company IDs. `acceptedDrop` is
+// how many listed postings this run may withdraw beside the usual share.
 export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes = DEFAULT_BODY_BUDGET_BYTES,
-  maxBodyRequests = DEFAULT_MAX_BODY_REQUESTS, deadlineMs = DEFAULT_RUN_DEADLINE_MS, bodyConcurrency = 4, acceptDrop = false, log = () => {} }) {
+  maxBodyRequests = DEFAULT_MAX_BODY_REQUESTS, deadlineMs = DEFAULT_RUN_DEADLINE_MS, bodyConcurrency = 4, acceptedDrop = 0, log = () => {} }) {
   const startedAt = now();
   // Requests stop at the cutoff, which leaves COMMIT_MARGIN_MS of the deadline for the commit.
   const until = startedAt + deadlineMs - COMMIT_MARGIN_MS;
@@ -426,7 +426,7 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
     // comes before the lookups, which would ask for every missing posting.
     const { listed, missing, redated } = sweep.absence();
     if (found - received > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL) || largeShare(rejected, received)
-        || (!acceptDrop && largeShare(missing + redated, listed))) {
+        || largeDrop(missing + redated, listed, acceptedDrop)) {
       refused = { stored: listed, received, malformed: rejected, missing, redated };
       throw new IngestFailure('sweep_incomplete');
     }
@@ -475,7 +475,7 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
       budget -= Buffer.byteLength(outcome.record.bodyText ?? '');
       sweep.describe(job.id, outcome.record);
     });
-    const result = sweep.commit({ verifiedAt: now(), found, companyIdentities, acceptDrop });
+    const result = sweep.commit({ verifiedAt: now(), found, companyIdentities, acceptedDrop });
     // The sweep is committed: a title index left unmerged only slows searches.
     let compacted;
     try { compacted = store.compactSearch(); } catch { compacted = 'failed'; }
@@ -521,15 +521,15 @@ export function ingestConfigFromEnv(env = process.env) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const args = process.argv.slice(2), acceptDrop = args.includes('--accept-drop');
-  if (args.length > (acceptDrop ? 1 : 0)) throw new Error('Usage: node server/ingest.mjs [--accept-drop]');
+  const args = process.argv.slice(2), acceptedDrop = Number(args[1] ?? 0);
+  if (args.length && (args.length !== 2 || args[0] !== '--accept-drop' || !/^[1-9]\d{0,8}$/u.test(args[1]))) throw new Error('Usage: node server/ingest.mjs [--accept-drop <postings>]');
   const config = ingestConfigFromEnv();
   if (!config.dbPath) throw new Error('Set an explicit JUSTUP_DB_PATH.');
   process.umask(config.sharedState ? 0o007 : 0o077);
   const store = openStore(config.dbPath, { sharedState: config.sharedState });
   try {
     await runIngest({ store, client: createSourceClient(config), bodyBudgetBytes: config.bodyBudgetBytes, maxBodyRequests: config.maxBodyRequests,
-      deadlineMs: config.deadlineMs, acceptDrop,
+      deadlineMs: config.deadlineMs, acceptedDrop,
       log: (line) => console.log(JSON.stringify(line)) });
   } catch { process.exitCode = 1; }
   finally { store.close(); }

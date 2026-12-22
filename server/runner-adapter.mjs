@@ -124,9 +124,11 @@ export async function createRunnerDependencies(){
 // evidence fetcher) and fake JEV client over the runner's ledger, and its console
 // mail client.
 export async function composeRunnerDependencies({config,jevLimits,modelLimits,modelClient,companyResearch,jevClient,mailClient}){
-  const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs')]);
+  const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader},{assertRestoredBillingSettled}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs'),import('./restored-billing.mjs')]);
   const store=openStore(config.dbPath,{sharedState:config.sharedState===true});let heartbeatTimer,cleanupTimer,mailTimer;
   try{
+    // The runner acts at Stripe by itself.
+    assertRestoredBillingSettled(store.db);
     const feed=createFeed({db:store.db,sweepTtlMs:config.sweepTtlMs,sourceTtlMs:config.sourceTtlMs}),tasks=createTasks({db:store.db});
     const identity=createVisitorIdentity({db:store.db,config:{dbPath:config.dbPath,sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity},accessForAccount:createAccessReader({db:store.db})});
     const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};

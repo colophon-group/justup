@@ -10,7 +10,10 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tarfile
@@ -20,6 +23,7 @@ import time
 import tracemalloc
 import unittest
 from unittest import mock
+import urllib.parse
 
 HERE = Path(__file__).resolve().parent
 BUILDS = {kind: (Path(archive), build, notices) for kind, (archive, build, notices) in json.loads(os.environ["JUSTUP_TEST_RELEASES"]).items()}
@@ -30,6 +34,7 @@ spec = importlib.util.spec_from_loader("justup_deploy", loader)
 tool = importlib.util.module_from_spec(spec)
 loader.exec_module(tool)
 
+SET = "20260101T002000Z"
 ORIGIN = "https://site.example.test"
 # Every switch on, as config.mjs writes it, with the notices of the first release approved.
 CONFIG = {name: content.encode() for name, content in json.loads(os.environ["JUSTUP_TEST_CONFIG"]).items()}
@@ -44,6 +49,10 @@ def replaced(file, old, new):
 def approving(kind):
     return replaced("api.env", BUILDS["first"][2], BUILDS[kind][2])
 
+SWITCH = "JUSTUP_STRIPE_TEST_BILLING_ENABLED"
+NOT_SELLING = {**replaced("api.env", f"{SWITCH}=true", f"{SWITCH}=false"),
+               "runner.json": json.dumps({key: value for key, value in json.loads(CONFIG["runner.json"]).items() if key != "stripeBilling"}).encode()}
+
 
 def request(archive, config=None, extra=()):
     output = io.BytesIO()
@@ -57,20 +66,33 @@ def request(archive, config=None, extra=()):
     return output
 
 
+def packed(pages=1, content=4096):
+    """A packed file that starts as a database of so many pages of 4096 bytes does."""
+    head = b"SQLite format 3\0" + (4096).to_bytes(2, "big") + bytes(10) + pages.to_bytes(4, "big")
+    return gzip.compress(head + bytes(content - len(head)))
+
+
 class DeployTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="justup-host-"))
         self.addCleanup(shutil.rmtree, self.root)
         self.commands, self.broken, self.free, self.ticks = [], set(), 20 * 1000**3, 0
-        self.old_logs, self.dead_units, self.version_error = "", set(), None
+        self.old_logs, self.dead_units, self.version_error, self.mounted, self.accepted = "", set(), None, False, None
+        self.ingest_log, self.answer, self.billing, self.ready = "", {"event": "restore", "status": "succeeded"}, {"restoredBilling": "checked"}, ("preview.sqlite",)
+        # As on a server: a public address of each kind beside addresses that every unit denies already.
+        self.addresses = {"lo": ["127.0.0.1", "::1"], "eth0": ["203.0.113.7", "2001:db8::7", "fe80::1"], "docker0": ["172.17.0.1"], "empty": []}
+        self.probe = lambda command, targets: {name: "EPERM" for name in targets}
+        self.mails, self.mail_failure, self.on_mail = [], None, lambda command: None
+        self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
+        # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
+        self.addCleanup(lambda violations: self.assertEqual(violations, []), self.violations)
         (self.root / "etc/systemd/system").mkdir(parents=True)
         (self.root / "var/lib").mkdir(parents=True)
-        (self.root / "var/lib/justup-preview.disk").touch()
         self.host = self.make_host()
 
     def make_host(self, **options):
-        host = tool.Host(root=self.root, run=self.run_command, version=self.version, free=lambda path: self.free,
-                         chown=lambda *args: None, mounted=lambda path: True, clock=self.clock, health_seconds=0, **options)
+        host = tool.Host(root=self.root, run=self.run_command, version=self.version, health=lambda slot: {"ingest": {"lastSuccess": self.accepted}}, free=lambda path: self.free,
+                         chown=lambda *args: None, mounted=lambda path: self.mounted or (self.root / "var/lib/justup-preview.disk").exists(), clock=self.clock, health_seconds=0, **options)
         host.group = lambda name: os.getgid()
         host.account = lambda name: (os.getuid(), os.getgid())
         return host
@@ -79,18 +101,60 @@ class DeployTest(unittest.TestCase):
         self.ticks += 1
         return datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(seconds=self.ticks)
 
-    def run_command(self, *command, stdin=""):
+    def run_command(self, *command, stdin="", seconds=180):
         self.commands.append(command)
+        if command[0] == "ip":
+            return json.dumps([{"ifname": name, "addr_info": [{"local": address} for address in addresses]} for name, addresses in self.addresses.items()])
+        if any(word.endswith("network-probe.mjs") for word in command):
+            return json.dumps(self.probe(command, json.loads(command[-1])))
+        if "deploy/host/alert.mjs" in command:
+            self.on_mail(command)
+            if self.mail_failure:
+                raise self.mail_failure
+            self.mails.append(stdin)
+            return ""
+        if command[0] == "systemd-run":
+            answer = self.billing if "server/restored-billing.mjs" in command else self.answer
+            if isinstance(answer, BaseException):
+                raise answer
+            if "server/restored-billing.mjs" in command:
+                self.compared = True
+            if "stripe-customers" in command:
+                return json.dumps({"stripe": self.customers})
+            if "find-stripe" in command:
+                return json.dumps({"stripe": self.stripe})
+            if "restore" in command:
+                self.compared = False
+                work = self.volume / "restore/work"
+                self.seen = sorted(str(path.relative_to(work)) for path in work.rglob("*") if path.is_file())
+                (work / "ready").mkdir()
+                for name in self.ready:
+                    (work / "ready" / name).write_text("prepared")
+            return json.dumps(answer)
+        if command[0] == "fallocate":
+            os.truncate(command[3], int(command[2]))
+            return ""
+        if command[0] == "openssl":
+            return subprocess.run(command, check=True, capture_output=True, text=True).stdout
         if command[0] == "journalctl":
-            return self.old_logs
+            return self.old_logs if "--until=-7days" in command else self.ingest_log
+        if command[1] in ("start", "restart", "enable") and tool.SERVICES[1] in command and self.uncompared():
+            self.violations.append(command)
         # Like the real one: several units are active when any one of them is.
         if command[1] == "is-active" and self.dead_units.issuperset(command[2:]):
             raise subprocess.CalledProcessError(3, command, output="inactive\n")
         return "active\n"
 
+    def uncompared(self):
+        database = self.volume / "state/preview.sqlite"
+        return not self.compared and database.exists() and database.read_text() == "prepared"
+
     def version(self, slot):
         if self.version_error:
             raise self.version_error
+        # The API refuses a restored database that was not compared with Stripe.
+        if self.uncompared():
+            raise ConnectionRefusedError
         release = json.loads((slot / "release.json").read_text())
         running = json.loads((self.host.link("current") / "release.json").read_text())
         self.assertEqual(release["buildId"], running["buildId"])
@@ -107,6 +171,52 @@ class DeployTest(unittest.TestCase):
         archive, build = RELEASES[index]
         return tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes(), **options))
 
+    def back(self):
+        return tool.handle(self.host, [], f"rollback {self.host.link('previous').name}", None)
+
+    def ask(self, words):
+        return tool.handle(self.host, [], words, None)
+
+    @property
+    def volume(self):
+        return self.root / "srv/justup_preview"
+
+    def outcomes(self):
+        entries = [(entry["request"], entry["outcome"]) for entry in map(json.loads, self.ask("logs audit")["lines"])]
+        return [entry for entry in entries if entry[0].split(" ")[0] not in ("status", "logs")]
+
+    @staticmethod
+    def failure(code):
+        return subprocess.CalledProcessError(1, ("systemd-run",), output=f'{{"restoredBilling":"failed","error":"{code}"}}\n', stderr="The comparison with Stripe failed: cus_secret")
+
+    def with_backup(self, sells=True):
+        """A deployed release with a live database, a set of the day and the latest journal."""
+        self.install()
+        self.deploy(0, config=CONFIG if sells else NOT_SELLING)
+        for name, content in {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"}.items():
+            (self.volume / ("journal" if name.endswith(".jsonl") else "state") / name).write_text(content)
+        for directory, names in {SET: tuple(tool.SET_FILES), "journal": ("manifest.json", "manifest.sig", "deletion-journal.jsonl")}.items():
+            (self.volume / "backups" / directory).mkdir()
+            for name in names:
+                (self.volume / "backups" / directory / name).write_bytes(packed() if name.endswith(".gz") else b"copied")
+        self.commands.clear()
+
+    def started(self):
+        return [command[2:] for command in self.commands if command[:2] in (("systemctl", "start"), ("systemctl", "restart"))]
+
+    def failed_comparison(self, code="stripe_refused"):
+        """A restore whose database is in place while the comparison failed."""
+        self.with_backup()
+        self.billing = self.failure(code)
+        with self.assertRaises(tool.Refused) as refused:
+            self.ask(f"restore {SET} {SET}")
+        self.billing = {"restoredBilling": "checked"}
+        self.commands.clear()
+        return str(refused.exception)
+
+    def state(self):
+        return {path.name: path.read_text() for directory in ("state", "journal") for path in (self.volume / directory).iterdir()}
+
     def slots(self):
         return sorted(path.name for path in (self.root / "srv/justup_preview/releases").iterdir())
 
@@ -118,7 +228,71 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((self.root / "usr/local/sbin/justup-deploy").stat().st_mode & 0o7777, 0o755)
         volume = self.root / "srv/justup_preview"
         self.assertEqual((volume / "state").stat().st_mode & 0o777, 0o770)
+        self.assertEqual((volume / "backups").stat().st_mode & 0o777, 0o700)
+        self.assertEqual((volume / "journal").stat().st_mode & 0o777, 0o750)
         self.assertEqual([command[2:] for command in self.commands if command[:2] == ("systemctl", "start")], [(tool.MOUNT,)])
+
+    def test_the_volume_is_created_once_and_only_when_the_disk_has_room(self):
+        self.mounted = True
+        with self.assertRaisesRegex(tool.Refused, "Something else is mounted"):
+            self.install()
+        self.mounted, self.free = False, 13 * 1000**3
+        with self.assertRaisesRegex(tool.Refused, "13.0 GB free; the Justup volume needs 13.6 GB"):
+            self.install()
+        self.assertEqual((self.commands, list((self.root / "var/lib").iterdir()), list((self.root / "etc/systemd/system").iterdir())), ([], [], []))
+        self.free = 20 * 1000**3
+        self.install()
+        self.free = 6 * 1000**3
+        self.install()
+        image = self.root / "var/lib/justup-preview.disk"
+        self.assertEqual([command[0] for command in self.commands if command[0] in ("fallocate", "mkfs.ext4")], ["fallocate", "mkfs.ext4"])
+        self.assertEqual((image.stat().st_size, image.stat().st_mode & 0o777), (tool.IMAGE_BYTES, 0o600))
+        os.truncate(image, 2 * 1024**3)
+        with self.assertRaisesRegex(tool.Refused, "earlier installation"):
+            self.install()
+
+    def test_the_key_that_signs_backups_is_created_once(self):
+        first, again = self.install()["backupPublicKey"], self.install()["backupPublicKey"]
+        self.assertRegex(first, "^[a-f0-9]{64}$")
+        self.assertEqual(again, first)
+        self.assertEqual((self.root / "etc/justup/backup-signing.pem").stat().st_mode & 0o777, 0o600)
+
+    def test_backups_start_only_when_root_says_which_database_this_is(self):
+        self.install()
+        with self.assertRaisesRegex(tool.Refused, "Deploy a release"):
+            tool.handle(self.host, ["start-backups", "new-installation"], "", None)
+        started = lambda: [command for command in self.commands if command[1] in ("start", "enable") and tool.BACKUP[0] in command]
+        self.deploy(0)
+        with self.assertRaisesRegex(tool.Refused, "first ingest run is accepted"):
+            tool.handle(self.host, ["start-backups", "new-installation"], "", None)
+        self.assertEqual(started(), [])
+        self.accepted = {"status": "succeeded"}
+        with self.assertRaisesRegex(tool.Refused, "Usage"):
+            tool.handle(self.host, ["start-backups", "yes"], "", None)
+        with self.assertRaisesRegex(tool.Refused, "Send one of"):
+            tool.handle(self.host, [], "start-backups restored", None)
+        tool.handle(self.host, ["start-backups", "new-installation"], "", None)
+        self.assertEqual(started(), [("systemctl", "enable", tool.BACKUP[0]), ("systemctl", "start", tool.BACKUP[0])])
+        self.commands.clear()
+        self.deploy(1)
+        self.install(1)
+        self.assertEqual([command[1] for command in started()], ["enable", "start", "enable"])
+
+    def test_the_first_ingest_waits_for_root_and_an_activation_starts_no_run(self):
+        self.install()
+        with self.assertRaisesRegex(tool.Refused, "Deploy a release"):
+            tool.handle(self.host, ["start-ingest"], "", None)
+        started = lambda: [command for command in self.commands if command[1] in ("start", "enable") and set(tool.INGEST) & set(command)]
+        self.deploy(0)
+        self.assertEqual(started(), [])
+        with self.assertRaisesRegex(tool.Refused, "Send one of"):
+            tool.handle(self.host, [], "start-ingest", None)
+        tool.handle(self.host, ["start-ingest"], "", None)
+        self.assertEqual(started(), [("systemctl", "enable", tool.INGEST[0]), ("systemctl", "start", tool.INGEST[0]), ("systemctl", "start", "--no-block", tool.INGEST[1])])
+        self.commands.clear()
+        self.deploy(1)
+        self.back()
+        self.assertEqual([command for command in started() if command[1] == "start"], [("systemctl", "start", tool.ALERT[0], tool.INGEST[0])] * 2)
 
     def test_install_refuses_an_earlier_installation_and_leaves_it(self):
         old = self.root / "etc/systemd/system/justup-preview-model.service"
@@ -150,20 +324,49 @@ class DeployTest(unittest.TestCase):
         self.install()
         self.deploy(0)
         self.deploy(1)
-        tool.handle(self.host, [], "rollback", None)
+        self.back()
         used = [command for command in self.commands if command[0] == "systemctl"]
         self.assertTrue(used)
         for command in used:
             self.assertLessEqual(set(command[2:]), tool.MANAGED)
-        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "visudo", "systemd-sysusers", "journalctl"})
+        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4"})
 
     def test_rollback_returns_to_the_previous_release(self):
         self.install()
         self.deploy(0)
         self.deploy(1)
-        status = tool.handle(self.host, [], "rollback", None)
+        status = self.back()
         self.assertEqual((status["current"]["buildId"], status["previous"]["buildId"]), (RELEASES[0][1], RELEASES[1][1]))
 
+    def test_a_rollback_sent_twice_stays_at_the_release_it_named(self):
+        self.install()
+        with self.assertRaisesRegex(tool.Refused, "no previous release"):
+            self.ask("rollback 20260101T000001Z-aaaaaaaaaaaa")
+        first = self.deploy(0)["current"]["slot"]
+        second = self.deploy(1)["current"]["slot"]
+        request = f"rollback {first}"
+        self.ask(request)
+        self.commands.clear()
+        status = self.ask(request)
+        self.assertEqual((status["current"]["slot"], status["previous"]["slot"]), (first, second))
+        self.assertEqual({command[1] for command in self.commands}, {"is-active"})
+        with self.assertRaisesRegex(tool.Refused, f"The previous release is {second}"):
+            self.ask("rollback 20260101T000001Z-aaaaaaaaaaaa")
+        # The same build with another configuration is another release.
+        self.deploy(0)
+        self.assertEqual(self.ask(request)["current"]["slot"], first)
+
+    def test_a_release_made_for_other_units_is_named_but_can_still_run(self):
+        self.install()
+        self.deploy(0)
+        self.assertEqual(self.ask("status")["current"]["differsFromInstalled"], [])
+        unit = self.volume / "releases" / self.host.link("current").name / "units/justup-preview-api.service"
+        unit.write_text(unit.read_text() + "# earlier\n")
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as note:
+            status = self.deploy(1)
+        self.assertIn("other versions of /etc/systemd/system/justup-preview-api.service", note.getvalue())
+        self.assertEqual(status["previous"]["differsFromInstalled"], ["/etc/systemd/system/justup-preview-api.service"])
+        self.back()
     def test_the_same_build_opens_after_a_closed_first_deployment_and_a_rollback_closes_it(self):
         self.install()
         closed = replaced("api.env", "JUSTUP_POLICIES_REVIEWED=true", "JUSTUP_POLICIES_REVIEWED=false")
@@ -173,7 +376,7 @@ class DeployTest(unittest.TestCase):
         status = self.deploy()
         self.assertEqual((status["current"]["buildId"], status["previous"]["buildId"]), (RELEASES[0][1], RELEASES[0][1]))
         self.assertEqual(reviewed(), "true")
-        tool.handle(self.host, [], "rollback", None)
+        self.back()
         self.assertEqual(reviewed(), "false")
 
     def test_an_unhealthy_release_gives_way_to_the_one_before(self):
@@ -191,7 +394,7 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "Justup is stopped"):
             self.deploy(0)
         self.assertIsNone(self.host.link("current"))
-        self.assertEqual(self.commands[-1], ("systemctl", "stop", *tool.INGEST, *tool.SERVICES))
+        self.assertEqual(self.commands[-1], ("systemctl", "stop", *tool.INGEST, tool.ACCEPT_DROP, *tool.SERVICES))
         self.assertFalse(self.host.activating())
         self.assertEqual(self.slots(), [])
 
@@ -290,7 +493,7 @@ class DeployTest(unittest.TestCase):
         self.deploy_kind("changed", config=approving("changed"))
         self.assertEqual(self.active_proof()["sourceCommit"], "c" * 40)
         self.assertNotEqual(self.active_proof()["locales"], first["locales"])
-        tool.handle(self.host, [], "rollback", None)
+        self.back()
         self.assertEqual(self.active_proof(), first)
 
     def test_a_missing_stale_or_foreign_proof_is_refused_before_anything_changes(self):
@@ -359,7 +562,7 @@ class DeployTest(unittest.TestCase):
                     self.host.status = lambda: None
                     crashed = False
                     try:
-                        self.deploy(1) if action == "deploy" else self.host.rollback()
+                        self.deploy(1) if action == "deploy" else self.back()
                     except Crash:
                         crashed = True
                     if not crashed:
@@ -471,7 +674,7 @@ class DeployTest(unittest.TestCase):
         host = tool.Host(root=self.root, api=f"http://127.0.0.1:{server.server_port}", request_seconds=0.3)
         started = time.monotonic()
         with self.assertRaises(TimeoutError):
-            host.request_version(slot)
+            host.request(slot, "version")
         self.assertLess(time.monotonic() - started, 3)
 
     def test_an_earlier_failure_does_not_hold_back_a_start(self):
@@ -551,11 +754,782 @@ class DeployTest(unittest.TestCase):
                 tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{change}"))
         with self.assertRaisesRegex(tool.Refused, "own Justup user"):
             tool.check_unit("justup-preview-api.service", api.replace("User=justup-preview-api", "User=root"))
+        # systemd ignores the spaces, takes the last user, and joins a line that ends with a backslash to the next one.
+        for change in ("  ExecStart=/bin/sh", "User = root", "\tUser=root", "SupplementaryGroups=docker", "SupplementaryGroups = justup-preview-state docker",
+                       "BindPaths=/etc:/var/tmp", "BindPaths=/srv/justup_preview/tmp/api:/etc", "ReadWritePaths=/srv/justup_preview/state /etc", "ReadWritePaths=/srv/justup_preview/../../etc",
+                       "EnvironmentFile=-/etc/environment", "AmbientCapabilities=CAP_NET_ADMIN", "BindReadOnlyPaths=/root", "TTYPath=/dev/tty1", "# note \\\nUser=root", "\u00a0User=root", "[Install]\nAlias=docker.service", "StandardOutput=file:/etc/passwd", "StandardError=append:/root/x", "NoNewPrivileges=no", "ProtectSystem=", "SystemCallFilter=", "SystemCallFilter=@mount", "IPAddressDeny=", "RestrictNamespaces=no", "InaccessiblePaths=",
+                       "ExecStart=/srv/justup_preview/current/runtime/bin/node other.mjs", "[Nothing]\nUser=root", "IPAddressAllow=any", "IPAddressAllow=127.0.0.1/32 0.0.0.0/0"):
+            with self.subTest(change), self.assertRaises(tool.Refused):
+                tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{change}"))
+        tool.check_unit("justup-preview-api.service", api.replace("User=", "  User = "))
+        # systemd ignores a setting in a section where it does not belong, and would start the service as root.
+        user = "User=justup-preview-api\n"
+        for section in ("Unit", "Install", "Nothing"):
+            text = api.replace(user, "") + f"[{section}]\n{user}"
+            with self.subTest(section), self.assertRaisesRegex(tool.Refused, rf"User in \[{section}\]"):
+                tool.check_unit("justup-preview-api.service", text)
+        for text, message in ((user + api, r"User in \[None\]"), (api.replace(user, ""), "own Justup user"), (re.sub("ExecStart=.*\n", "", api), "exactly one program"),
+                              # systemd reads what follows a semicolon as a second command.
+                              (re.sub("(?m)^(ExecStart=.*)$", r"\1 ; /bin/sh -c id", api), "outside the release"),
+                              (api.replace("ExecStart=/srv/justup_preview/current/", "ExecStart=/srv/justup_preview/current/../../../bin/"), "outside the release"),
+                              (api.replace("-/run/docker.sock ", ""), "must hide")):
+            with self.subTest(message), self.assertRaisesRegex(tool.Refused, message):
+                tool.check_unit("justup-preview-api.service", text)
+        for path in [path for directory in (HERE, HERE / "../ingest") for path in directory.glob("*.service")]:
+            for key in {**tool.HARDENING, **tool.HARDENING_OF.get(path.name, {})}:
+                with self.subTest(f"{path.name} without {key}"), self.assertRaises(tool.Refused):
+                    tool.check_unit(path.name, re.sub(rf"(?m)^{key}=.*\n", "", path.read_text()))
+        mount = (HERE / tool.MOUNT).read_text()
+        with self.assertRaisesRegex(tool.Refused, "opens more"):
+            tool.check_unit(tool.MOUNT, mount.replace("nodev,nosuid,", ""))
+        for text in (re.sub("Options=.*\n", "", mount), re.sub("(Options=.*\n)", r"\1\1", mount)):
+            with self.assertRaisesRegex(tool.Refused, "mount options once"):
+                tool.check_unit(tool.MOUNT, text)
+        accepting = (HERE / "../ingest" / tool.ACCEPT_DROP).read_text()
+        tool.check_unit(tool.ACCEPT_DROP, accepting)
+        with self.assertRaisesRegex(tool.Refused, "outside the release"):
+            tool.check_unit(tool.ACCEPT_DROP, accepting.replace("rm -f /srv/justup_preview/accepted-drop.env", "rm -rf /srv"))
+        with self.assertRaisesRegex(tool.Refused, "outside the release"):
+            tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{tool.DROP_ENDED}"))
+        backup = (HERE / "justup-backup.service").read_text()
+        tool.check_unit("justup-backup.service", backup)
+        for change in (("/srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node", "/srv/justup_preview/state /bin/sh"), ("/srv/justup_preview/state /srv", "/run/lock /srv")):
+            with self.subTest(change), self.assertRaisesRegex(tool.Refused, "outside the release"):
+                tool.check_unit("justup-backup.service", backup.replace(*change))
         with self.assertRaisesRegex(tool.Refused, "Not a Justup unit"):
             tool.check_unit("cloudflared.service", api)
 
+    def test_a_restore_works_on_copies_and_keeps_what_it_replaces(self):
+        self.with_backup()
+        (self.volume / ".backups-started").touch()
+        self.assertEqual(self.ask("status")["backups"], [SET])
+        self.commands.clear()
+        self.ready = ("preview.sqlite", "deletion-journal.jsonl")
+        result = self.ask(f"restore {SET} {SET}")
+        self.assertEqual(result["billing"], self.billing)
+        self.assertEqual(self.seen, sorted([*(f"set/{name}" for name in tool.SET_FILES), "journal/deletion-journal.jsonl", "journal/manifest.json", "journal/manifest.sig"]))
+        self.assertEqual(self.state(), {"preview.sqlite": "prepared", "deletion-journal.jsonl": "prepared"})
+        self.assertEqual((self.volume / "state/preview.sqlite").stat().st_mode & 0o777, 0o660)
+        self.assertEqual((self.volume / "journal/deletion-journal.jsonl").stat().st_mode & 0o777, 0o640)
+        aside, = (path for path in (self.volume / "backups").iterdir() if path.name.startswith("replaced-"))
+        self.assertEqual({path.name: path.read_text() for path in aside.iterdir()}, {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"})
+        self.assertEqual(list((self.volume / "restore").iterdir()), [])
+        verbs = [command[1] if command[0] == "systemctl" else command[0] for command in self.commands]
+        self.assertEqual([verb for verb in verbs if verb not in ("reset-failed", "is-active", "openssl", "ip")], ["disable", "stop", "systemd-run", "systemd-run", "enable", "start", "start"])
+        self.assertEqual(set(self.commands[verbs.index("stop")][2:]), {*tool.SERVICES, *tool.INGEST, tool.ACCEPT_DROP, *tool.BACKUP})
+        self.assertIn(("systemctl", "start", tool.BACKUP[0]), self.commands)
+        program, billing = (command for command in self.commands if command[0] == "systemd-run")
+        self.assertEqual(program[-4:-1], ("deploy/host/operator.mjs", "restore", SET))
+        self.assertRegex(program[-1], "^[a-f0-9]{64}$")
+        for value in ("User=justup-preview-api", "PrivateNetwork=yes", "ProtectSystem=strict", "NoNewPrivileges=yes", "CapabilityBoundingSet=", f"BindPaths={tool.VOLUME}/restore/work:/var/tmp"):
+            self.assertIn(f"--property={value}", program)
+        self.assertIn("--property=User=justup-preview-runner", billing)
+        self.assertEqual([entry for entry in self.outcomes() if entry[0].endswith(f"{SET} {SET}")], [(f"restore {SET} {SET}", "started"), (f"restore {SET} {SET}", "done")])
+        self.assertEqual((self.volume / "audit.log").stat().st_mode & 0o777, 0o600)
+
+    def test_the_size_of_a_database_is_never_guessed(self):
+        self.with_backup()
+        file = self.volume / "backups" / SET / "preview.sqlite.gz"
+        size = lambda: tool.unpacked_size(io.BytesIO(file.read_bytes()), file.stat().st_size)
+        self.assertEqual(size(), 4096)
+        # The end of the file is the same for one page and for one page and 4 GiB.
+        file.write_bytes(packed(2**20 + 1))
+        self.assertEqual(size(), 4 * 1024**3 + 4096)
+        self.free = 4 * 1024**3
+        with self.assertRaisesRegex(tool.Refused, "free"):
+            self.ask(f"restore {SET} {SET}")
+        for content in (packed(2), gzip.compress(b"copied"), b"copied", b""):
+            file.write_bytes(content)
+            with self.subTest(content[:8]), self.assertRaisesRegex(tool.Refused, "cannot be told; nothing was stopped"):
+                self.ask(f"restore {SET} {SET}")
+        self.assertNotIn("stop", [command[1] for command in self.commands])
+
+    def test_a_refused_restore_starts_the_old_database_again(self):
+        self.with_backup()
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"event":"operator","status":"failed","error":"journal_missing"}\n')
+        before = self.state()
+        with self.assertRaisesRegex(tool.Refused, "journal_missing"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual(self.state(), before)
+        self.assertEqual([command[2:] for command in self.commands if command[:2] == ("systemctl", "start")], [tool.SERVICES])
+        self.assertEqual(self.outcomes()[-1][1], "refused: restore failed: journal_missing")
+
+    def test_an_interrupted_restore_stops_its_unit_before_starting_again(self):
+        self.with_backup()
+        self.answer = tool.Interrupted(15)
+        with self.assertRaises(tool.Interrupted):
+            self.ask(f"restore {SET} {SET}")
+        after = self.commands[[command[0] for command in self.commands].index("systemd-run") + 1:]
+        self.assertEqual(after[0], ("systemctl", "stop", tool.OPERATOR))
+        self.assertIn(("systemctl", "start", *tool.SERVICES), after)
+
+    def test_an_error_at_any_step_of_the_swap_moves_everything_back(self):
+        for step in range(1, 12):
+            with self.subTest(step):
+                self.setUp()
+                self.with_backup()
+                self.ready = ("preview.sqlite", "deletion-journal.jsonl")
+                before, remaining = self.state(), [step]
+
+                def failing(call):
+                    def attempt(*args, **options):
+                        remaining[0] -= 1
+                        if remaining[0] == 0:
+                            raise OSError(5, "synthetic")
+                        return call(*args, **options)
+                    return attempt
+
+                swap = self.host.swap_database
+                def swapping(ready):
+                    with mock.patch.object(tool.os, "link", failing(os.link)), mock.patch.object(tool.os, "replace", failing(os.replace)), mock.patch.object(self.host, "sync", failing(self.host.sync)):
+                        swap(ready)
+
+                self.host.swap_database = swapping
+                try:
+                    self.ask(f"restore {SET} {SET}")
+                    break
+                except OSError:
+                    self.assertEqual(self.state(), before)
+                    self.assertEqual([path.name for path in (self.volume / "backups").iterdir() if path.name.startswith("replaced-")], [])
+        self.assertGreater(step, 5)
+
+    def test_a_signal_during_the_swap_leaves_the_restored_database_closed(self):
+        def stop(number, frame):
+            raise tool.Interrupted(number)
+
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, stop))
+        for pending in (False, True):
+            with self.subTest(pending=pending):
+                self.setUp()
+                self.failed_comparison() if pending else self.with_backup()
+                synced = self.host.sync
+
+                def signalled(path):
+                    if path.name == "state":
+                        os.kill(os.getpid(), signal.SIGTERM)
+                    synced(path)
+
+                self.host.sync = signalled
+                with self.assertRaises(tool.Interrupted):
+                    self.ask(f"restore {SET} {SET}")
+                self.host.sync = synced
+                self.assertEqual((self.state()["preview.sqlite"], self.started(), self.ask("status")["restoreUnfinished"]), ("prepared", [], True))
+                self.assertFalse([command for command in self.commands if command[1] == "enable"])
+                self.assertTrue(self.outcomes()[-2][1].startswith("database replaced: "))
+                self.assertEqual(self.ask("check-billing"), self.billing)
+                self.assertEqual((self.started()[-1], self.ask("status")["restoreUnfinished"]), (tool.SERVICES, False))
+
+    def test_a_restore_is_the_way_out_of_a_database_that_no_release_runs_on(self):
+        for index, unfinished in ((0, False), (1, False), (1, True)):
+            with self.subTest(index=index, unfinished=unfinished):
+                self.setUp()
+                self.with_backup()
+                proven = self.host.link("current")
+                broken = lambda: self.state()["preview.sqlite"] == "broken"
+                works = self.host.version
+                self.host.version = lambda slot: self.fail() if broken() else works(slot)
+                (self.volume / "state/preview.sqlite").write_text("broken")
+                if unfinished:
+                    self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
+                    with self.assertRaisesRegex(tool.Refused, "set_damaged. The old database is in place, but Justup did not become healthy.*Restore a backup"):
+                        self.ask(f"restore {SET} {SET}")
+                    self.answer = {"event": "restore", "status": "succeeded"}
+                    self.deploy(index)
+                    with self.assertRaisesRegex(tool.Refused, "Neither the release"):
+                        self.ask("check-billing")
+                else:
+                    with self.assertRaisesRegex(tool.Refused, "Neither the release"):
+                        self.deploy(index)
+                self.assertTrue(self.host.activating())
+                self.ask(f"restore {SET} {SET}")
+                status = self.ask("status")
+                self.assertEqual((self.state()["preview.sqlite"], status["current"]["slot"], status["activating"], status["restoreUnfinished"], self.started()[-1]),
+                                 ("prepared", proven.name, False, False, tool.SERVICES))
+
+    def test_a_restore_after_an_activation_that_was_cut_off_proves_its_release(self):
+        self.with_backup()
+        proven = self.host.link("current")
+        self.deploy(1)
+        deployed = self.host.link("current")
+        # The host lost its power while the second release was starting.
+        self.host.set_activating(True)
+        self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.host.link("current"), self.host.link("previous"), self.host.activating()), (deployed, proven, False))
+        self.host.set_activating(True)
+        self.broken = {RELEASES[1][1]}
+        with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.host.link("current"), self.ask("status")["restoreUnfinished"]), (proven, False))
+
+    def test_no_release_that_a_restore_needs_makes_room_for_another(self):
+        self.failed_comparison()
+        proven = self.host.link("current")
+        self.deploy(1)
+        self.host.free = lambda path: 20 * 1000**3 if path == self.root else 0
+        with self.assertRaisesRegex(tool.Refused, "too little free space"):
+            self.deploy(1)
+        self.assertEqual(self.host.link("previous"), proven)
+
+    def test_nothing_starts_without_a_database(self):
+        self.with_backup()
+        self.host.application = lambda *words, **options: (self.volume / "state/preview.sqlite").unlink()
+        with self.assertRaisesRegex(tool.Refused, "needs an operator"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertFalse([command for command in self.commands if command[:2] == ("systemctl", "start")])
+
+    def test_a_restored_site_stays_stopped_until_stripe_was_compared(self):
+        self.answer = {"status": "succeeded", "set": SET, "journal": "copy", "journalCopiedAt": "2026-01-01T01:20:00.000Z", "journalLastEntryAt": None}
+        said = self.failed_comparison()
+        self.assertIn("the key is wrong or lacks a right", said)
+        self.assertNotIn("cus_secret", said)
+        self.assertEqual(self.state()["preview.sqlite"], "prepared")
+        self.assertIn((f"restore {SET}", f"database replaced: set {SET}, journal copy, journalCopiedAt 2026-01-01T01:20:00.000Z, journalLastEntryAt None"), self.outcomes())
+        self.assertTrue(self.ask("status")["restoreUnfinished"])
+        # Nothing else starts it: not a new installation of the units, an ingest, or another restore that is refused.
+        self.install()
+        for words in ("accept-drop 10 5", "clear-halt anthropic provider_auth"):
+            with self.assertRaisesRegex(tool.Refused, "A restore has not ended"):
+                self.ask(words)
+        for words in ("start-ingest", "start-backups restored"):
+            with self.assertRaisesRegex(tool.Refused, "A restore has not ended"):
+                tool.handle(self.host, words.split(), "", None)
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
+        with self.assertRaisesRegex(tool.Refused, "^restore failed: set_damaged$"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual([names for names in self.started() if names != (tool.MOUNT,)], [])
+        self.assertFalse([command for command in self.commands if command[1] == "enable" and tool.SERVICES[0] in command])
+        self.assertEqual(self.ask("check-billing"), self.billing)
+        self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
+        self.assertEqual(self.started()[-1], tool.SERVICES)
+        self.assertFalse(self.ask("status")["restoreUnfinished"])
+
+    def test_a_deployment_can_bring_the_key_that_the_comparison_needs(self):
+        self.failed_comparison()
+        proven = self.host.link("current")
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as note:
+            for index in (1, 1):
+                status = self.deploy(index)
+        self.assertIn("nothing was started", note.getvalue())
+        self.assertEqual((status["previous"]["slot"], status["restoreUnfinished"], self.started()), (proven.name, True, []))
+        deployed = self.host.link("current")
+        self.ask("check-billing")
+        self.assertEqual((self.host.link("current"), self.host.link("previous"), self.host.activating()), (deployed, proven, False))
+        self.assertIn(tool.SERVICES, self.started())
+        self.assertEqual(self.commands[-1][1], "start")
+
+    def test_a_release_that_was_only_switched_to_still_has_to_prove_itself(self):
+        self.failed_comparison()
+        proven = self.host.link("current")
+        self.deploy(1)
+        self.broken = {RELEASES[1][1]}
+        with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
+            self.ask("check-billing")
+        self.assertEqual((self.host.link("current"), self.ask("status")["restoreUnfinished"]), (proven, False))
+        # A rollback before the comparison only switches too.
+        self.setUp()
+        self.failed_comparison()
+        proven = self.host.link("current")
+        self.deploy(1)
+        self.back()
+        self.assertEqual((self.host.link("current"), self.host.link("previous"), self.started()), (proven, None, []))
+        self.ask("check-billing")
+        self.assertIn(tool.SERVICES, self.started())
+
+    def test_a_host_without_sales_opens_by_itself_when_nobody_can_have_paid(self):
+        self.with_backup(sells=False)
+        self.billing = {"restoredBilling": "skipped"}
+        self.assertEqual(self.ask(f"restore {SET} {SET}")["billing"], self.billing)
+        looked, restored, skipped = (command for command in self.commands if command[0] == "systemd-run")
+        self.assertEqual((looked[-3:-1], skipped[-2:]), (("find-stripe", SET), ("server/restored-billing.mjs", "--skip")))
+        self.assertEqual([command[1] for command in self.commands[:self.commands.index(looked)] if command[1] in ("disable", "stop")], [])
+        for value in ("User=justup-preview-api", "PrivateNetwork=yes", f"Environment=JUSTUP_DB_PATH={tool.VOLUME}/state/preview.sqlite JUSTUP_SHARED_STATE=true"):
+            self.assertIn(f"--property={value}", skipped)
+        self.assertEqual((self.started()[-1], self.ask("status")["restoreUnfinished"]), (tool.SERVICES, False))
+        with self.assertRaisesRegex(tool.Refused, "No restored database waits"):
+            self.ask("skip-billing")
+
+    def test_a_host_without_a_key_is_not_restored_over_customers(self):
+        self.with_backup(sells=False)
+        self.stripe = "found"
+        with self.assertRaisesRegex(tool.Refused, "nothing was stopped"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.state()["preview.sqlite"], self.ask("status")["restoreUnfinished"]), ("live", False))
+        self.assertFalse([command for command in self.commands if command[1] in ("disable", "stop")])
+
+    def test_an_operator_says_that_nobody_paid_when_nothing_shows_it(self):
+        self.with_backup(sells=False)
+        self.stripe = "unknown"
+        restore = lambda: self.ask(f"restore {SET} {SET}")
+        with self.assertRaisesRegex(tool.Refused, "If nobody ever paid, send skip-billing"):
+            restore()
+        # Now the present database is the restored one, and shows nothing about who paid since.
+        self.stripe = "none"
+        with self.assertRaisesRegex(tool.Refused, "If nobody ever paid, send skip-billing"):
+            restore()
+        self.billing = self.failure("stripe_key_missing")
+        with self.assertRaisesRegex(tool.Refused, "If nobody ever paid, send skip-billing"):
+            self.ask("check-billing")
+        self.billing = {"restoredBilling": "skipped"}
+        self.customers = "found"
+        with self.assertRaisesRegex(tool.Refused, "has customers of Stripe"):
+            self.ask("skip-billing")
+        self.assertEqual(self.started(), [])
+        self.customers = "none"
+        self.ask("skip-billing")
+        self.assertIn(tool.SERVICES, self.started())
+
+    def test_a_site_that_sold_is_never_opened_without_the_comparison(self):
+        self.failed_comparison()
+        with self.assertRaisesRegex(tool.Refused, "send check-billing"):
+            self.ask("skip-billing")
+        # Neither a configuration without the key nor another restore changes that.
+        self.deploy(1, config=NOT_SELLING)
+        with self.assertRaisesRegex(tool.Refused, "had a Stripe key when it was restored"):
+            self.ask("skip-billing")
+        with self.assertRaisesRegex(tool.Refused, "people may have paid.*Deploy a configuration with the key"):
+            self.ask(f"restore {SET} {SET}")
+        with self.assertRaisesRegex(tool.Refused, "had a Stripe key when it was restored"):
+            self.ask("skip-billing")
+        self.billing = self.failure("stripe_key_missing")
+        with self.assertRaises(tool.Refused) as refused:
+            self.ask("check-billing")
+        self.assertNotIn("skip-billing", str(refused.exception))
+        self.assertEqual(self.started(), [])
+        self.billing = {"restoredBilling": "checked"}
+        self.deploy(1)
+        self.ask("check-billing")
+        self.assertIn(tool.SERVICES, self.started())
+
+    def test_a_release_without_the_key_over_one_that_sold_does_not_open_the_site_uncompared(self):
+        for stripe, message in (("unknown", "had a Stripe key when it was restored"), ("none", "No restored database waits")):
+            with self.subTest(stripe):
+                self.setUp()
+                self.with_backup()
+                self.deploy(1, config=NOT_SELLING)
+                self.stripe, self.billing = stripe, self.failure("stripe_key_missing") if stripe == "unknown" else {"restoredBilling": "skipped"}
+                if stripe == "unknown":
+                    with self.assertRaisesRegex(tool.Refused, "people may have paid while it had one, so Justup stays stopped"):
+                        self.ask(f"restore {SET} {SET}")
+                else:
+                    # The database can be read and has no customers, so nobody paid.
+                    self.ask(f"restore {SET} {SET}")
+                with self.assertRaisesRegex(tool.Refused, message):
+                    self.ask("skip-billing")
+
+    def test_a_restore_without_customers_that_was_cut_off_ends_by_the_same_request(self):
+        self.with_backup(sells=False)
+        self.billing = subprocess.CalledProcessError(1, ("systemd-run",), output="")
+        with self.assertRaisesRegex(tool.Refused, "could not be recorded"):
+            self.ask(f"restore {SET} {SET}")
+        self.billing = {"restoredBilling": "skipped"}
+        self.assertEqual(self.ask("check-billing"), self.billing)
+        self.assertEqual(self.commands[[command[0] for command in self.commands].index("systemd-run")][-3], "find-stripe")
+        self.assertFalse(self.ask("status")["restoreUnfinished"])
+
+    def test_a_comparison_without_an_open_restore_says_so(self):
+        self.with_backup()
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as note:
+            self.assertEqual(self.ask("check-billing"), self.billing)
+        self.assertIn("no restore is open", note.getvalue())
+        self.billing = self.failure("not_restored")
+        with self.assertRaisesRegex(tool.Refused, "never restored; nothing was done"):
+            self.ask("check-billing")
+        self.billing = self.failure("stripe_unavailable")
+        with self.assertRaisesRegex(tool.Refused, "nothing was stopped"):
+            self.ask("check-billing")
+        self.assertEqual(self.started(), [])
+
+    def test_a_service_that_does_not_stop_ends_the_restore_and_everything_runs_again(self):
+        self.with_backup()
+        systemctl = self.host.systemctl
+        def failing(verb, *units, **options):
+            if verb == "stop" and tool.SERVICES[0] in units:
+                raise subprocess.TimeoutExpired(("systemctl",), 180)
+            return systemctl(verb, *units, **options)
+        self.host.systemctl = failing
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.ask(f"restore {SET} {SET}")
+        self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
+        self.assertEqual((self.started(), self.ask("status")["restoreUnfinished"]), ([tool.SERVICES], False))
+
+    def test_a_restore_that_a_power_loss_cut_off_is_finished_by_request(self):
+        self.with_backup()
+        class PowerLoss(BaseException):
+            pass
+
+        # Nothing after the loss runs, so no step of the program can undo anything.
+        self.host.application = mock.Mock(side_effect=PowerLoss)
+        self.host.start_old_database = lambda *args: None
+        with self.assertRaises(PowerLoss):
+            self.ask(f"restore {SET} {SET}")
+        self.host = self.make_host()
+        self.assertTrue(self.ask("status")["restoreUnfinished"])
+        self.assertEqual(self.started(), [])
+        # The old database is in place and was never restored, so there is nothing to compare.
+        self.billing = self.failure("not_restored")
+        self.assertEqual(self.ask("check-billing"), {"restoredBilling": "not_restored"})
+        self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
+        self.assertEqual((self.started(), self.ask("status")["restoreUnfinished"]), ([tool.SERVICES], False))
+
+    def test_check_billing_can_repeat_an_end_that_was_cut_off(self):
+        self.failed_comparison()
+        proven = self.host.link("current")
+        self.deploy(1)
+        self.version_error = ConnectionRefusedError()
+        with self.assertRaisesRegex(tool.Refused, "Neither the release"):
+            self.ask("check-billing")
+        status = self.ask("status")
+        self.assertEqual((status["activating"], status["restoreUnfinished"]), (True, True))
+        self.version_error = None
+        self.ask("check-billing")
+        status = self.ask("status")
+        self.assertEqual((status["current"]["slot"], status["previous"], status["activating"], status["restoreUnfinished"]), (proven.name, None, False, False))
+
+    def test_a_restore_is_refused_before_anything_stops(self):
+        self.with_backup()
+        manifest = self.volume / "backups" / SET / "manifest.json"
+        def replace_with_link():
+            manifest.unlink()
+            manifest.symlink_to("/etc/passwd")
+
+        for words, message, change in (
+                (f"restore {SET} 20260102T002000Z", "names differ", None), ("restore 20260102T002000Z 20260102T002000Z", "no such backup", None),
+                (f"restore {SET}", "Send one of", None), ("restore replaced replaced", "Send one of", None), ("restore upload upload", "Send one of", None),
+                (f"restore {SET} {SET}", "too little free space", lambda: setattr(self, "free", 1000)), (f"restore {SET} {SET}", "cannot be read", replace_with_link)):
+            if change:
+                change()
+            with self.subTest(words), self.assertRaisesRegex(tool.Refused, message):
+                self.ask(words)
+            self.free = 20 * 1000**3
+        unit = self.root / "etc/systemd/system/justup-preview-api.service"
+        unit.write_text(unit.read_text() + "# newer\n")
+        with self.assertRaisesRegex(tool.Refused, "deploy first"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertFalse([command for command in self.commands if command[1] == "stop"])
+
+    def test_a_restore_asks_for_the_unpacked_database_once(self):
+        self.with_backup()
+        # Only the start and the end of the file are read, so it can claim a size.
+        (self.volume / "backups" / SET / "preview.sqlite.gz").write_bytes(packed(2**19)[:-4] + (2**31).to_bytes(4, "little"))
+        self.free = 2**31 + 512 * 1024**2 - 1
+        with self.assertRaisesRegex(tool.Refused, "too little free space.*nothing was stopped"):
+            self.ask(f"restore {SET} {SET}")
+        self.free += 1
+        self.ask(f"restore {SET} {SET}")
+        self.assertEqual(self.state()["preview.sqlite"], "prepared")
+
+    def test_only_root_restores_a_backup_of_another_host(self):
+        self.with_backup()
+        with self.assertRaisesRegex(tool.Refused, "Send one of"):
+            self.ask(f"restore-opened {'a' * 64}")
+        with self.assertRaisesRegex(tool.Refused, "no such backup"):
+            tool.handle(self.host, ["restore-opened", "a" * 64], "", None)
+        shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
+        tool.handle(self.host, ["restore-opened", "a" * 64], "", None)
+        program = next(command for command in self.commands if command[0] == "systemd-run")
+        self.assertEqual(program[-3:], ("restore", "opened", "a" * 64))
+        # The opened files do not wait for the comparison.
+        shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
+        self.billing = subprocess.CalledProcessError(1, ("systemd-run",), output="cus_secret")
+        with self.assertRaisesRegex(tool.Refused, "Stripe failed: internal error"):
+            tool.handle(self.host, ["restore-opened", "a" * 64], "", None)
+        self.assertEqual(list((self.volume / "restore").iterdir()), [])
+        self.billing = {"restoredBilling": "checked"}
+        self.ask("check-billing")
+        shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
+        tool.handle(self.host, ["restore-opened", "a" * 64], "", None)
+        self.assertEqual(list((self.volume / "restore").iterdir()), [])
+        self.assertEqual(self.outcomes()[-1], (f"restore-opened {'a' * 64}", "done"))
+
+    def test_a_drop_is_accepted_only_after_a_run_refused_for_it(self):
+        self.with_backup()
+        self.ingest_log = 'plain\n{"event":"ingest","status":"failed","error":"timeout"}\n'
+        with self.assertRaisesRegex(tool.Refused, "was not refused"):
+            self.ask("accept-drop 1000 700")
+        malformed = {"stored": 1000, "received": 700, "malformed": 700, "missing": 0, "redated": 0}
+        line = lambda refused: json.dumps({"event": "ingest", "status": "failed", "error": "sweep_incomplete", "found": 700, "refused": refused}) + "\n"
+        for refused in (malformed, {**malformed, "missing": "700"}, {**malformed, "missing": True}, {"stored": 1000, "received": 700}):
+            self.ingest_log = line(refused)
+            with self.assertRaisesRegex(tool.Refused, "no drop to accept"):
+                self.ask("accept-drop 1000 700")
+        refused = {"stored": 1000, "received": 700, "malformed": 0, "missing": 300, "redated": 5}
+        self.ingest_log = line(refused)
+        with self.assertRaisesRegex(tool.Refused, "1000 stored and 700 received"):
+            self.ask("accept-drop 1000 650")
+        result = self.ask("accept-drop 1000 700")
+        self.assertEqual((result["accepted"], result["refused"]), (305, refused))
+        number = self.volume / "accepted-drop.env"
+        self.assertEqual((number.read_text(), number.stat().st_mode & 0o777), ("JUSTUP_ACCEPTED_DROP=305\n", 0o600))
+        self.assertEqual(self.commands[-1], ("systemctl", "start", "--no-block", tool.ACCEPT_DROP))
+        self.assertTrue({f"--unit={tool.INGEST[1]}", f"--unit={tool.ACCEPT_DROP}"} <= set(self.commands[-2]))
+        self.ingest_log += '{"event":"ingest","status":"succeeded","found":990}\n'
+        with self.assertRaisesRegex(tool.Refused, "was not refused"):
+            self.ask("accept-drop 1000 700")
+
+    def test_a_halt_is_cleared_by_provider_and_reason(self):
+        self.with_backup()
+        self.answer = {"event": "clear_halt", "cleared": True}
+        self.assertEqual(self.ask("clear-halt anthropic provider_auth"), self.answer)
+        self.assertEqual(self.commands[-1][-3:], ("clear-halt", "anthropic", "provider_auth"))
+
+    def test_logs_name_a_justup_service_and_hide_what_visitors_asked_for(self):
+        self.with_backup()
+        self.ingest_log = "one\ntwo GET https://justup.work/api/v1/jobs?q=private more\n"
+        self.assertEqual(self.ask("logs ingest 50")["lines"], self.ingest_log.splitlines())
+        self.assertEqual(self.commands[-1], ("journalctl", "--namespace=justup", "--unit=justup-ingest.service", f"--unit={tool.ACCEPT_DROP}", "--lines=50",
+                                             "--output=short-iso", "--no-pager", "--quiet"))
+        self.assertEqual(self.ask("logs tunnel"), {"lines": ["one", "two GET https://justup.work/api/v1/jobs"]})
+        for words in ("logs docker", "logs api 5000", "logs api -f", "logs"):
+            with self.subTest(words), self.assertRaisesRegex(tool.Refused, "Send one of"):
+                self.ask(words)
+
+    def test_the_operator_hears_of_a_change_before_the_new_release_runs(self):
+        self.install()
+        self.deploy(0)
+        old, commits = self.host.link("current"), [json.loads(tarfile.open(archive).extractfile("release.json").read())["sourceSha"] for archive, _ in RELEASES]
+        # The first release of a host has nobody else to report it.
+        self.assertEqual(len(self.mails), 1)
+        self.assertIn(f"switching from nothing to build {RELEASES[0][1]}", self.mails[0])
+        self.mails.clear()
+        seen = []
+        self.on_mail = lambda command: seen.append((self.host.link("current").name, command))
+        self.deploy(1)
+        started, ended = self.mails
+        self.assertIn(f"switching from build {RELEASES[0][1]} of commit {commits[0]}, which says it was built from main to build {RELEASES[1][1]} of commit {commits[1]}", started)
+        self.assertRegex(ended, rf"^2026-01-01T[0-9:]+Z deploy {RELEASES[1][1]}: done\n$")
+        self.assertEqual(seen[0][0], old.name, "The first mail left before the switch")
+        # Both use the code and the settings that were there before.
+        for _, command in seen:
+            self.assertIn(f"/srv/justup_preview/releases/{old.name}/runtime/bin/node", command)
+            for value in (f"EnvironmentFile=/srv/justup_preview/releases/{old.name}/config/alert.env", f"WorkingDirectory=/srv/justup_preview/releases/{old.name}/app", "User=justup-alert"):
+                self.assertIn(f"--property={value}", command)
+            self.assertFalse([word for word in command if "/current" in word or "SupplementaryGroups" in word or "ReadWritePaths" in word])
+        self.back()
+        self.assertIn(f"to build {RELEASES[0][1]}", self.mails[2])
+        self.assertRegex(self.mails[3], r": done\n$")
+
+    def test_after_a_cut_the_last_good_release_reports(self):
+        self.install()
+        self.deploy(0)
+        good, self.on_mail = self.host.link("current").name, lambda command: seen.append(command)
+        self.host.set_activating(True)
+        self.host.set_link("previous", self.host.link("current"))
+        unproven = self.host.releases / "20260101T000000Z-aaaaaaaaaaaa"
+        shutil.copytree(self.host.link("current"), unproven)
+        self.host.set_link("current", unproven)
+        seen = []
+        self.back()
+        self.assertTrue(seen)
+        for command in seen:
+            self.assertIn(f"/srv/justup_preview/releases/{good}/runtime/bin/node", command)
+
+    def test_an_unhealthy_release_is_named_in_the_mail(self):
+        self.install()
+        self.deploy(0)
+        self.mails.clear()
+        self.broken = {RELEASES[1][1]}
+        with self.assertRaises(tool.Refused):
+            self.deploy(1)
+        self.assertIn("refused: The release did not become healthy; the one before it runs again", self.mails[-1])
+
+    def test_refused_requests_are_mailed_without_their_words_and_leave_mails_for_a_change(self):
+        self.install()
+        self.deploy(0)
+        self.mails.clear()
+        for words in ("deploy call +1 555 now", f"deploy {'a' * 64}", "rollback x", *["deploy"] * 20):
+            with self.assertRaises(tool.Refused):
+                tool.handle(self.host, [], words, request(b"", extra=[("visit example.org", b"")]))
+        self.assertEqual(len(self.mails), tool.REFUSAL_MAX_DAILY - 1)
+        self.assertIn("a malformed deploy request: refused: ", self.mails[0])
+        self.assertIn(f"deploy {'a' * 64}: refused: ", self.mails[1])
+        self.assertNotRegex("".join(self.mails), "555|example.org")
+        # What is refused later waits for the change, which it cannot push out.
+        self.deploy(1)
+        self.assertRegex(self.mails[3], r"^20 more lines are only in the audit log\.\n(.*\n)?.*switching from")
+        self.assertIn("last mail about deployments today", self.mails[4])
+        self.back()
+        self.assertEqual(len(self.mails), 5)
+        self.clock = lambda: datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)
+        self.host.clock = self.clock
+        self.deploy(1)
+        self.assertRegex(self.mails[5], r"rollback .*switching from[^$]*rollback .*: done\n[^$]*switching from")
+
+    def test_a_mail_that_fails_stops_no_change_and_is_made_up_for(self):
+        self.install()
+        self.deploy(0)
+        self.mails.clear()
+        self.mail_failure = subprocess.CalledProcessError(1, ("systemd-run",))
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as note:
+            self.deploy(1)
+        self.assertIn("could not be sent", note.getvalue())
+        self.assertEqual(self.outcomes()[-1], ("operator mail", "failed: CalledProcessError"))
+        self.mail_failure = None
+        self.back()
+        self.assertRegex(self.mails[0], rf"deploy {RELEASES[1][1]}: switching from[^$]*deploy {RELEASES[1][1]}: done\n[^$]*rollback .*switching from")
+
+    def test_install_denies_the_addresses_of_the_host_to_every_unit_with_internet_access(self):
+        self.install()
+        system = self.root / "etc/systemd/system"
+        public = {name for name in tool.UNITS if "IPAddressDeny=" in (system / name).read_text() and "IPAddressDeny=any" not in (system / name).read_text()}
+        self.assertEqual(public, set(tool.PUBLIC_UNITS))
+        for name in public:
+            path = system / f"{name}.d" / tool.OWN_ADDRESSES
+            self.assertRegex(path.read_text(), r"^# .*\n\[Service\]\nIPAddressDeny=2001:db8::7 203\.0\.113\.7\n$")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        self.install()
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as note:
+            self.deploy(0)
+            self.assertEqual(note.getvalue(), "")
+            self.addresses["eth0"] = ["203.0.113.8"]
+            self.deploy(1)
+        self.assertIn("addresses of the host have changed", note.getvalue())
+        # The mail left with the present address denied.
+        sent = next(command for command in reversed(self.commands) if "deploy/host/alert.mjs" in command)
+        self.assertTrue({"--property=IPAddressDeny=localhost", "--property=IPAddressDeny=203.0.113.8"} <= set(sent))
+        self.addresses = {"lo": ["127.0.0.1"]}
+        self.install()
+        self.assertNotIn("IPAddressDeny", (system / f"{tool.SERVICES[2]}.d" / tool.OWN_ADDRESSES).read_text())
+        # Without the addresses nothing is installed or deployed.
+        for failure in (FileNotFoundError(2, "ip"), subprocess.CalledProcessError(1, ("ip",)), "no JSON", '[{"addr_info": null}]'):
+            run, before = self.host._run, (self.host.link("current"), self.slots())
+            def broken(command, *rest, **options):
+                if command == "ip" and isinstance(failure, str):
+                    return failure
+                if command == "ip":
+                    raise failure
+                self.assertNotIn(rest[:1], (("stop",), ("restart",), ("daemon-reload",)))
+                return run(command, *rest, **options)
+            with mock.patch.object(self.host, "_run", broken):
+                for work in (self.install, lambda: self.deploy(0)):
+                    with self.subTest(repr(failure)), self.assertRaisesRegex(tool.Refused, "own addresses are unknown.*iproute2"):
+                        work()
+            self.assertEqual((self.host.link("current"), self.slots()), before)
+        # A file that somebody else put there can take limits away.
+        (system / f"{tool.SERVICES[2]}.d/override.conf").write_text("[Service]\nIPAddressDeny=\n")
+        with self.assertRaisesRegex(tool.Refused, "earlier Justup installation.*justup-preview-tunnel.service.d"):
+            self.install()
+
+    @unittest.skipUnless(os.environ.get("JUSTUP_TEST_NODE"), "only the CI machine starts units")
+    def test_systemd_takes_every_sandbox_and_the_network_check_passes_for_real(self):
+        def real(command, *program):
+            place = next((index for index, word in enumerate(command) if index and not word.startswith("--")), len(command))
+            return subprocess.run(["sudo", "-n", *command[:place], *(program or command[place:])], capture_output=True, text=True, timeout=60)
+
+        self.with_backup()
+        self.deploy(1)
+        self.ready = ("preview.sqlite", "deletion-journal.jsonl")
+        self.ask(f"restore {SET} {SET}")
+        self.answer = {"cleared": True}
+        self.ask("clear-halt anthropic restored_database")
+        sandboxes = {tuple(word for word in command if word.startswith("--")): command for command in self.commands if command[0] == "systemd-run"}
+        self.assertGreater(len(sandboxes), 3)
+        settings = self.root / "settings.env"
+        settings.write_text("JUSTUP_SYNTHETIC=1\n")
+        log = lambda: subprocess.run(["sudo", "-n", "journalctl", "--no-pager", "--lines=20", f"--unit={tool.OPERATOR}"], capture_output=True, text=True).stdout
+        for command in sandboxes.values():
+            # A unit whose settings file is missing would end with 1, as systemd-run does for a property that systemd does not take. The
+            # users and directories of the host are not here either, which ends the unit with a code from 200.
+            done = real([f"--property=EnvironmentFile={settings}" if word.startswith("--property=EnvironmentFile=") else word for word in command], "/usr/bin/true")
+            with self.subTest(command[-3:]):
+                self.assertTrue(done.returncode == 0 or done.returncode >= 200, f"{done.returncode}: {done.stderr}\n{log()}")
+        program = self.root / "network-probe.mjs"
+        shutil.copy(HERE / "network-probe.mjs", program)
+        recorded = self.host._run
+        def run(*command, **options):
+            if command[0] == "ip":
+                return subprocess.run(command, capture_output=True, text=True, check=True).stdout
+            if not any(word.endswith("network-probe.mjs") for word in command):
+                return recorded(*command, **options)
+            done = real([f"--property=User={os.getuid()}" if word.startswith("--property=User=") else word for word in command[:-3]], os.environ["JUSTUP_TEST_NODE"], str(program), command[-1])
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout
+        api = urllib.parse.urlsplit(self.host.api)
+        with mock.patch.object(self.host, "_run", run), socket.create_server((api.hostname, api.port)):
+            results = tool.handle(self.host, ["check-network"], "", None)
+        self.assertEqual([name for name, result in results[tool.SERVICES[2]].items() if result == "reached"], ["api"])
+        self.assertNotIn("reached", results[tool.SERVICES[0]].values())
+
+    def test_the_network_check_says_what_the_limits_let_through(self):
+        self.install()
+        self.deploy(0)
+        # Addresses that this machine can listen on.
+        self.host.own_addresses = lambda: ["127.0.0.1"]
+        check = lambda: tool.handle(self.host, ["check-network"], "", None)
+        open_to_tunnel = {"api"}
+        self.probe = lambda command, targets: {name: "reached" if "--property=User=justup-preview-tunnel" in command and name in open_to_tunnel else "EPERM" for name in targets}
+        self.commands.clear()
+        self.assertEqual(set(check()), {tool.SERVICES[0], tool.SERVICES[2]})
+        api, tunnel = [command for command in self.commands if command[0] == "systemd-run"]
+        self.assertIn("--property=SystemCallFilter=~connect sendto sendmsg sendmmsg io_uring_setup io_uring_enter io_uring_register", api)
+        for value in ("IPAddressAllow=127.0.87.1/32", "IPAddressAllow=127.0.0.53/32", "IPAddressDeny=localhost", "IPAddressDeny=2001:db8::7", "IPAddressDeny=203.0.113.7"):
+            self.assertIn(f"--property={value}", tunnel)
+        self.assertTrue(any(word.startswith("--property=InaccessiblePaths=") and "-/run/dbus " in word for word in tunnel))
+        for names, message in (({"api", "systemBus"}, "tunnel.service reaches systemBus"), (set(), "tunnel.service does not reach api")):
+            open_to_tunnel = names
+            with self.assertRaisesRegex(tool.Refused, message):
+                check()
+
+    def test_a_release_that_was_not_built_from_main_is_named_in_the_mail(self):
+        self.install()
+        self.deploy(0)
+        self.deploy_kind("unmerged", config=approving("unmerged"))
+        self.assertIn(f"to build {BUILDS['unmerged'][1]} of commit {'1' * 40}, NOT built from main", self.mails[1])
+        # The mark is part of the ID, so it cannot be taken off.
+        manifest = json.loads((self.host.link("current") / "release.json").read_text())
+        del manifest["unmerged"]
+        with self.assertRaisesRegex(tool.Refused, "does not match"):
+            tool.read_manifest(json.dumps(manifest).encode(), BUILDS["unmerged"][1])
+
+    def test_a_torn_line_of_the_log_stops_no_mail(self):
+        self.install()
+        self.deploy(0)
+        self.mails.clear()
+        with open(self.volume / "audit.log", "ab") as file:
+            file.write(b'[]\n"x"\n{"at":1,"request":"deploy","outcome":"done"}\n\xff\n' + bytes(64) + b'{"at":"2026-01-01T')
+        self.deploy(1)
+        self.assertEqual(len(self.mails), 2)
+        for mail in self.mails:
+            self.assertIn("5 lines of the audit log cannot be read", mail)
+        shown = self.ask("logs audit")["lines"]
+        self.assertIn("?" * 64 + '{"at":"2026-01-01T', shown)
+        self.assertTrue(all(line and line.isascii() and line.isprintable() for line in shown))
+        self.assertRegex(self.mails[0], rf"^2026-01-01T[0-9:]+Z deploy {RELEASES[1][1]}: started\n.*switching from")
+
+    def test_every_request_leaves_a_line(self):
+        self.with_backup()
+        lines = lambda: [json.loads(line) for line in (self.volume / "audit.log").read_text().splitlines()]
+        before, unknown = len(lines()), "restart\nnow " + "x" * 300
+        for words in ("logs api", "status", unknown, f"restore {SET} 20260102T002000Z"):
+            try:
+                self.ask(words)
+            except tool.Refused:
+                pass
+        with self.assertRaises(tool.Refused):
+            tool.handle(self.host, ["purge"], "", None)
+        added = [(entry["request"], entry["outcome"].split(":")[0]) for entry in lines()[before:]]
+        self.assertEqual(added, [("logs api", "done"), ("status", "done"), (unknown[:200], "refused"), (f"restore {SET} 20260102T002000Z", "refused"), ("purge", "refused")])
+        # Only the end of a long log is read.
+        with open(self.volume / "audit.log", "a", encoding="ascii") as file:
+            file.write((json.dumps({"at": "", "request": "x" * 200, "outcome": "done"}) + "\n") * 6000)
+        with mock.patch.object(tool, "AUDIT_READ", 10_000):
+            self.assertLess(len(self.outcomes()), 50)
+        self.assertEqual(len(self.ask("logs audit 999")["lines"]), 999)
+        # A status is also there when the volume is not.
+        (self.root / "var/lib/justup-preview.disk").unlink()
+        self.assertFalse(self.ask("status")["restoreUnfinished"])
+
+    def test_a_request_beside_another_leaves_a_line(self):
+        host = mock.Mock()
+        with mock.patch.object(tool, "Host", return_value=host), mock.patch.object(tool.os, "geteuid", return_value=0), mock.patch.object(tool.os, "umask"), \
+                mock.patch.object(tool.resource, "setrlimit"), mock.patch.object(tool.signal, "signal"), mock.patch.object(tool.fcntl, "flock", side_effect=BlockingIOError), \
+                mock.patch.object(tool, "open", mock.mock_open(), create=True), mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "check-billing"}), \
+                mock.patch.object(sys, "argv", ["justup-deploy"]), mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(tool.main(), 1)
+        host.note.assert_called_once_with("check-billing", "refused: another justup-deploy is running")
+
     def test_a_remote_request_cannot_install_or_pass_other_commands(self):
-        for words in ("", "install /tmp/x " + "a" * 64, "status; id", "deploy", "rollback now", "deploy ABC"):
+        for words in ("", "install /tmp/x " + "a" * 64, "status; id", "deploy", "rollback", "rollback now", "deploy ABC", "status\n", "logs api\n",
+                      "clear-halt anthropic provider_auth --help", "clear-halt --db provider_auth", "restore ../state ../state", "accept-drop justup-ingest justup-ingest", "accept-drop -1 5"):
             with self.subTest(words), self.assertRaisesRegex(tool.Refused, "Send one of"):
                 tool.handle(self.host, [], words, None)
 

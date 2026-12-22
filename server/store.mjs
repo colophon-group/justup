@@ -134,6 +134,9 @@ function applyStorageMode(path, mode, allowMissing = false) {
 const RUN_ERROR = /^[a-z][a-z0-9_]{0,63}$/u;
 // Whether `part` of `total` is too large to be ordinary change: at least 25 and more than a fifth.
 export const largeShare = (part, total) => part >= 25 && part > total * 0.2;
+// Whether a sweep would withdraw too many of the listed postings. An operator can accept a number of them for one run;
+// the rule then holds for the rest, as it would in the run after it.
+export const largeDrop = (withdrawn, listed, accepted) => largeShare(withdrawn - accepted, listed - accepted);
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
@@ -271,13 +274,13 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // Write only what differs from the stored window. The comparison runs
     // before the transaction, so the write lock is held for the changes alone.
     // A source that answers with a fraction of its postings must not hide the
-    // rest, so a large absence is refused unless `acceptDrop` is set.
-    function commit({ verifiedAt, found = null, companyIdentities: identities = [], acceptDrop = false }) {
+    // rest, so a large absence is refused beyond the `acceptedDrop` postings.
+    function commit({ verifiedAt, found = null, companyIdentities: identities = [], acceptedDrop = 0 }) {
       if (!Number.isSafeInteger(verifiedAt) || verifiedAt < observedThrough || verifiedAt > Date.now() + 60_000
           || (found != null && (!Number.isSafeInteger(found) || found < 0))) throw problem('invalid_import');
       const companyIdentities = validateCompanyIdentities(identities);
       const { listed, missing, redated } = absence(), withdrawn = missing + redated;
-      if (!acceptDrop && largeShare(withdrawn, listed)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
+      if (largeDrop(withdrawn, listed, acceptedDrop)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
       db.exec(`-- Source discovery time is immutable: a record that changes it is withheld.
         CREATE TEMP TABLE sweep_changes AS SELECT s.id AS id, j.id IS NULL AS added,
             j.id IS NOT NULL AND (j.active=0 OR j.reserved=1 OR json_remove(j.data_json,'$.evidence')<>s.data_json

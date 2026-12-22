@@ -35,12 +35,13 @@ leaves no output directory. When npm or a compiler fails, its output goes to sta
 | `host/` | The [host files](../host/README.md) that root installs: `justup-deploy`, service users and the login rule. |
 | `runtime/` | Node for linux-arm64 and its licence. |
 | `cloudflared/` | `cloudflared` for linux-arm64 and its licence. |
+| `age/` | `age` for linux-arm64, which encrypts backups, and its licence. |
 | `policy-proof.json` | The commit, the digest of the web assets, and the version and SHA-256 of every notice. The [host](../host/README.md#deploy) gives it to the API. The build refuses a missing or unapproved notice. |
 | `settings.json` | The names of the [host settings](../host/settings.md) of this commit, and which are required. |
 | `release.json` | Source commit and tree, runtime versions, and the mode, size and SHA-256 of every file. |
 
 `ENTRY_POINTS` in `build.mjs` lists what runs on the host: the API, the runner,
-the ingest, and the operator commands for [company setup](../../scripts/company-requests/README.md), the
+the ingest, the [operator mail](../host/README.md#operator-mail), the [backup](../host/README.md#backups), and the operator commands for [company setup](../../scripts/company-requests/README.md), the
 [Hiring Wire](../../scripts/hiring-wire/README.md) and [product records](../../docs/product-records.md). Tests,
 fixtures, fakes, evaluations and the local launcher are not shipped.
 
@@ -68,5 +69,6 @@ node deploy/release/release.mjs <empty-directory>
 
 `runtimes.json` names the version, address and SHA-256 of each download. The build refuses other bytes and
 executables that are not linux-arm64. To update one, take the checksum from the publisher:
-`https://nodejs.org/dist/v<version>/SHASUMS256.txt` for Node, the GitHub release notes for `cloudflared`.
+`https://nodejs.org/dist/v<version>/SHASUMS256.txt` for Node, the GitHub release
+notes for `cloudflared`, the asset digests of the GitHub release for `age`.
 The bundled Node is the version CI tests with; `build.test.mjs` fails when they differ.

@@ -55,7 +55,10 @@ test('usage above the reservation is recorded and halts the provider until an op
   assert.throws(() => s.reserve(1), { code: 'budget_halted' });
   s.advance(40 * 86_400_000);
   assert.throws(() => s.reserve(1), { code: 'budget_halted' }, 'a new day or month does not clear a halt');
-  s.db.prepare("DELETE FROM justup_model_spend_halts WHERE provider='typesafe'").run();
+  assert.deepEqual([s.ledger.clearHalt('typesafe', 'provider_auth')].map(({ cleared, reason }) => ({ cleared, reason })), [{ cleared: false, reason: 'usage_overrun' }]);
+  assert.throws(() => s.reserve(1), { code: 'budget_halted' }, 'another reason clears nothing');
+  assert.equal(s.ledger.clearHalt('typesafe', 'usage_overrun').cleared, true);
+  assert.equal(s.ledger.clearHalt('typesafe', 'usage_overrun').reason, null);
   assert.equal(s.ledger.status('typesafe').available, true);
 });
 

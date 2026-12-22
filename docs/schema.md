@@ -28,5 +28,5 @@ made after it, so preparation also records a `restored_database` halt for every 
 `anthropic`). The AI filter, search and Hiring Wire stay off until an operator has compared each provider's
 console with the ledger and cleared its halt ([matching](matching.md#provider-client-and-spend-ledger),
 [model tasks](models.md#the-claude-adapter)). The command's output lists the halted providers
-as `spendHalted`. The deletion journal it reads lies beside the live database
+as `spendHalted`. It reads the deletion journal of the live database
 ([private deletion and recovery](../server/README.md#private-deletion-and-recovery)).

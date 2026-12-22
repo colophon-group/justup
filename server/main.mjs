@@ -2,6 +2,7 @@
 // and build configuration; import createApplication to add reviewed feature services.
 import { createServer } from 'node:http';
 import { mkdirSync, lstatSync, realpathSync } from 'node:fs';
+import { isIPv4 } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openStore } from './store.mjs';
@@ -60,7 +61,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   const store = openStore(path, { sharedState: config.sharedState === true });
   try {
     assertRestoredBillingSettled(store.db);
-    const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, report });
+    const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path, { path: config.deletionJournalPath, sharedState: config.sharedState === true }), now, report });
     let maintenanceReady=false;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenanceReady, report });
@@ -83,7 +84,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();
     const handler = createHandler({ auth, feed, tasks, db: store.db, services,
       policyConfig:config,
-      config: { ...config, authMaintenanceReady: () => maintenanceReady, deletionJournalOk: journal.ok }, now, logger });
+      config: { ...config, authMaintenanceReady: () => maintenanceReady, deletionJournalState: journal.state }, now, logger });
     const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 16_384 }, handler);
     server.keepAliveTimeout = 5000;
     server.maxRequestsPerSocket = 100;
@@ -125,16 +126,18 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     for (const service of services) service.cleanup?.();
     // The spend ledger is now as old as the backup. Paid providers stay off until an
     // operator has compared each provider's console with the ledger and cleared the halt.
+    // A halt inside the backup must not hide that.
     const ledger = createSpendLedger({ db: store.db });
-    for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database');
+    for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database', { replace: true });
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
       spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }
 }
+const storageFromEnv = env => ({ dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), deletionJournalPath: runtimeEnv(env, 'DELETION_JOURNAL_PATH') });
 export function configFromEnv(env = process.env) {
   return validatePolicyConfig(validateTrustedIngressConfig({
     servicesEnabled: booleanEnv(env, 'SERVICES_ENABLED'), runnerStatusPath: runtimeEnv(env, 'RUNNER_STATUS_PATH'),
-    dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
+    ...storageFromEnv(env), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
     allowInsecureLocalhost: booleanEnv(env, 'ALLOW_LOCAL_HTTP'),
     sessionTtlMs: integerEnv(env, 'SESSION_TTL_MS'), signInCodeKey: runtimeEnv(env, 'SIGN_IN_CODE_KEY'),
     privacyUrl: runtimeEnv(env, 'PRIVACY_URL'), usageUrl: runtimeEnv(env, 'USAGE_URL'), policyVersion: runtimeEnv(env, 'POLICY_VERSION'),
@@ -153,21 +156,22 @@ export function configFromEnv(env = process.env) {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const args = process.argv.slice(2);
   if (args[0] === '--prepare-restored-db' && args.length === 2) {
-    // Preparation reads only the live path (to refuse it and to find the deletion journal
-    // beside it) and the state mode, never the serving configuration or its secrets.
-    const livePath = runtimeEnv(process.env, 'DB_PATH');
-    process.umask(booleanEnv(process.env, 'SHARED_STATE') ? 0o007 : 0o077);
+    // Preparation reads only the live path (to refuse it), the deletion journal's and the
+    // state mode, never the serving configuration or its secrets.
+    const { dbPath: livePath, sharedState, deletionJournalPath: path } = storageFromEnv(process.env);
+    process.umask(sharedState ? 0o007 : 0o077);
     if (!livePath) throw new Error('Set explicit JUSTUP_DB_PATH.');
     const restored = resolve(args[1]);
     if (restored === resolve(livePath) || !lstatSync(restored).isFile() || lstatSync(restored).isSymbolicLink()) throw new Error('Use a separate restored application database file.');
-    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(livePath) })));
+    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(livePath, { path, sharedState }) })));
   } else if (args[0] === '--new-deletion-journal' && args.length === 1) {
-    const livePath = runtimeEnv(process.env, 'DB_PATH'), sharedState = booleanEnv(process.env, 'SHARED_STATE') === true;
+    const { dbPath: livePath, sharedState, deletionJournalPath: path } = storageFromEnv(process.env);
     process.umask(sharedState ? 0o007 : 0o077);
     if (!livePath || !lstatSync(livePath).isFile()) throw new Error('Set explicit JUSTUP_DB_PATH to the live application database file.');
-    const store = openStore(livePath, { sharedState });
-    try { startNewDeletionJournal({ db: store.db, path: deletionJournalPath(livePath) }); } finally { store.close(); }
-    console.log(JSON.stringify({ deletionJournal: 'new', earlierBackupsCovered: false }));
+    const journalPath = deletionJournalPath(livePath, { path, sharedState }), store = openStore(livePath, { sharedState });
+    let result;
+    try { result = startNewDeletionJournal({ db: store.db, path: journalPath }); } finally { store.close(); }
+    console.log(JSON.stringify({ deletionJournal: 'new', ...result, earlierBackupsCovered: false }));
   } else if (args.length === 0) {
     const config = configFromEnv();
     process.umask(config.sharedState ? 0o007 : 0o077);
@@ -176,7 +180,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       report: (event) => console.error(JSON.stringify(event)) });
     const port = Number(runtimeEnv(process.env, 'PORT') ?? 8787);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid application port.');
-    application.server.listen(port, '127.0.0.1');
+    const host = runtimeEnv(process.env, 'HOST') ?? '127.0.0.1';
+    if (!isIPv4(host) || !host.startsWith('127.')) throw new Error('JUSTUP_HOST must be a loopback address (127.0.0.0/8).');
+    application.server.listen(port, host);
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { application.close().then(() => process.exit(0)); });
   } else throw new Error('Usage: node server/main.mjs [--prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
 }
