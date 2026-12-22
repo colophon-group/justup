@@ -103,7 +103,8 @@ export function exampleSettings(origin, { noticesSha256, locales }) {
     ['JUSTUP_ORIGIN', origin], ['JUSTUP_NOTICES_SHA256', noticesSha256], ['JUSTUP_POLICY_LOCALES', JSON.stringify(approved)]]);
 }
 
-function apiConfig(values, files, unit, { buildId, sourceSha, proof: { noticesSha256, ...proof } }) {
+// The API's configuration on a host, from the content of the files and the environment of its unit.
+export function apiConfig(values, files, unit, { buildId, sourceSha, proof: { noticesSha256, ...proof } }) {
   return configFromEnv({ ...unit, ...environment(files.get('api.env')), JUSTUP_SOURCE_COMMIT: sourceSha, JUSTUP_BUILD_ID: buildId,
     JUSTUP_POLICY_ASSET_PROOF: JSON.stringify({ origin: values.get('JUSTUP_ORIGIN'), ...proof }) });
 }
