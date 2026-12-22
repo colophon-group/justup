@@ -1,6 +1,7 @@
 // One owner-scoped CAS writer saves drafts without letting delayed replies replace current typing.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
+import { flushSync } from "react-dom";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import type { SavedWorkspaceState, Search, SearchScope, WorkspaceSnapshot } from "../../api/types.ts";
@@ -101,11 +102,16 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       // unresolved-request footprint that is still needed for same-key retry.
       const saved = rebaseStored && !clashes
         ? mergeWorkspaceEdits(projected, local, mergeWorkspaceEdits(initialStored, projected, remote.state)) : remote.state;
-      noteSnapshot(remote); base.current = remote.state; ready.current = true;
-      apply({ type: "restored", searches: canonical.searches, saved, preserveLocal: rebaseStored ? clashes : edited, defaultSelection: remote.revision === 0, authoritative: canonical.authoritative });
-      invalidatedSearch.current = null;
       const held = clashes ? { remote, searches, base: questionBase ?? remote.state } : null;
-      heldConflict.current = held; setConflict(held); setSyncError("");
+      base.current = remote.state; ready.current = true;
+      invalidatedSearch.current = null; heldConflict.current = held;
+      // Drawn at once: a field focused between the change and its drawing would still show the old
+      // text, and the reader's typing would be added to the stored text instead of replacing it.
+      flushSync(() => {
+        noteSnapshot(remote);
+        apply({ type: "restored", searches: canonical.searches, saved, preserveLocal: rebaseStored ? clashes : edited, defaultSelection: remote.revision === 0, authoritative: canonical.authoritative });
+        setConflict(held); setSyncError("");
+      });
     } catch (error) {
       if (valid(generation) && !isAbortError(error)) setSyncError(`Saved workspace unavailable. ${errorText(error)}`);
     } finally { if (valid(generation)) setLoading(false); }
