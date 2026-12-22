@@ -1,6 +1,7 @@
 // Which file the product may open as its database. A live database says so in its
 // header: createDatabase and a finished restore set the mark, and every program
-// checks it before SQLite opens the file. Read when adding a program that opens it.
+// checks it before SQLite opens the file. No other file opens a database. Read when
+// adding a program that needs one.
 import { closeSync, constants, lstatSync, openSync, readSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -35,10 +36,17 @@ export function checkDatabase(path, { live = true } = {}) {
   if (schema !== SCHEMA_VERSION) throw refusal('database_other_release');
   if (live && mark !== LIVE_MARK) throw refusal('database_not_live');
 }
+function open(location, options) {
+  const db = new DatabaseSync(location, { ...options, timeout: 5000 });
+  // Overwrites deleted rows with zeros. The setting belongs to the connection, so each one needs it.
+  try { db.exec('PRAGMA secure_delete = ON'); return db; } catch (error) { db.close(); throw error; }
+}
+// One in memory, or the empty file that createDatabase fills.
+export const newDatabase = path => open(path);
 export function connectDatabase(path, { live = true, readOnly = false } = {}) {
   checkDatabase(path, { live });
   // These modes never create a file, also when it disappears after the check.
-  const db = new DatabaseSync(`${pathToFileURL(resolve(path)).href}?mode=${readOnly ? 'ro' : 'rw'}`, { readOnly, timeout: 5000 });
+  const db = open(`${pathToFileURL(resolve(path)).href}?mode=${readOnly ? 'ro' : 'rw'}`, { readOnly });
   try { assertCurrentSchema(db); return db; } catch (error) { db.close(); throw error; }
 }
 

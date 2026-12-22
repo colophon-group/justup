@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -87,6 +87,23 @@ test('every program refuses a database that is not live with one line, and leave
       assert.deepEqual(picture(home), before, program);
     }
   });
+});
+
+test('every connection overwrites what it deletes', t => {
+  const path = join(folder(t), NAME); createDatabase(path);
+  const first = connectDatabase(path); first.exec("CREATE TABLE probe(text TEXT); INSERT INTO probe VALUES('deleted by a command')"); first.close();
+  assert.ok(readFileSync(path).includes('deleted by a command'));
+  const second = connectDatabase(path); second.exec('DELETE FROM probe'); second.close();
+  assert.equal(readFileSync(path).includes('deleted by a command'), false);
+  const reader = connectDatabase(path, { readOnly: true });
+  assert.throws(() => reader.exec("INSERT INTO probe VALUES('x')"), /readonly/); reader.close();
+});
+
+test('no other file opens a database file', () => {
+  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'server', 'scripts', 'deploy'], { cwd: ROOT, encoding: 'utf8' }).split('\n')
+    .filter(file => /\.(mjs|js|ts)$/u.test(file) && !/\.test\.mjs$/u.test(file));
+  // A database in memory holds nothing that has to leave a file.
+  assert.deepEqual(files.filter(file => /new DatabaseSync\((?!':memory:'\))/u.test(readFileSync(join(ROOT, file), 'utf8'))), ['server/database.mjs']);
 });
 
 test('a database in a file nobody may read is refused', { skip: process.getuid() === 0 }, t => {

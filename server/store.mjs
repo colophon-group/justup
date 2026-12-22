@@ -2,14 +2,13 @@
 // the sweep format, migrations or freshness/source-identity rules.
 import { lstatSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
 import { compactTitles, dropSearchStages, initializeJobSearch, stageSearchChanges } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
 import { SCHEMA_VERSION } from './schema.mjs';
-import { checkDatabase, connectDatabase, truncateLog } from './database.mjs';
+import { checkDatabase, connectDatabase, newDatabase, truncateLog } from './database.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
 export const SOURCE_WINDOW_MS = 14 * DAY_MS;
@@ -155,11 +154,10 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
         || (sharedState && ((directory.mode & 0o7777) !== 0o2770 || process.umask() !== 0o007))) throw new Error('Shared application storage requires a setgid 02770 directory and umask 0007.');
     for (const name of [path, ...sidecars]) applyStorageMode(name, mode, true);
   }
-  const db = existing ? connectDatabase(path, { live }) : new DatabaseSync(path, { timeout: 5000 });
+  const db = existing ? connectDatabase(path, { live }) : newDatabase(path);
   try {
     if (file) applyStorageMode(path, mode);
-    // secure_delete overwrites deleted rows with zeros; truncateLog removes their older copies from the log.
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
     if (file) for (const name of sidecars) applyStorageMode(name, mode, true);
   } catch (error) {
     db.close();
