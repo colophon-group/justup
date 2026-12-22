@@ -890,6 +890,7 @@ class Host:
 
     def deploy(self, expected: str, stream) -> dict:
         self.check_ready()
+        self.end_early_restore()
         self.check_logs()
         slot = self.receive(stream, expected)
         try:
@@ -915,6 +916,7 @@ class Host:
         have the same build ID and another configuration, so the name is that of the release on the volume."""
         # The disk floor protects against new files; a rollback writes none.
         self.check_mounted()
+        self.end_early_restore()
         current, previous = self.link("current"), self.link("previous")
 
         def activate(slot):
@@ -1205,6 +1207,12 @@ class Host:
                     (self.volume / RESTORING).unlink()
                 raise
         (self.volume / RESTORING).unlink()
+
+    def end_early_restore(self) -> None:
+        """A restore that was cut off before it stopped anything has left copies of every account. This request holds the lock, so
+        that restore no longer runs."""
+        if self.restore_mark() and not self.restoring():
+            self.finish_restore()
 
     def start_all(self, slot: Path) -> None:
         self.reset_failures()
