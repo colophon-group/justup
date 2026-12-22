@@ -1,6 +1,6 @@
 // Same-browser account ownership contracts. The shared fixture reads a real context cookie on every request.
 import { expect, test } from '@playwright/test';
-import { completed, job, search, session, task } from './api-fixture.mjs';
+import { access, completed, job, search, session, task } from './api-fixture.mjs';
 
 const START = Date.parse('2026-11-01T12:00:00.000Z');
 const names = { alpha: 'Alpha', beta: 'Beta', visitor: 'Visitor' };
@@ -33,16 +33,18 @@ async function sharedAccounts(context, baseURL, options = {}) {
     if (owner && !deleted.has(owner) && !(state.deadlineKind === 'session' && state.now >= state.deadline)) return owner;
     return state.deadlineKind === 'visitor' && state.now < state.deadline ? 'visitor' : null;
   };
+  const accessOf = owner => {
+    if (!owner || owner === 'visitor') return access.visitor;
+    if (state.deadlineKind !== 'access') return { ...access.plus, until: null };
+    return state.now < state.deadline ? { ...access.plus, until: new Date(state.deadline).toISOString() } : access.paidEnded;
+  };
   const dto = owner => session({
     user: owner && owner !== 'visitor' ? { id: owner, username: names[owner] } : null,
     visitor: owner === 'visitor' ? { expiresAt: new Date(state.deadline).toISOString() } : null,
     serverTime: new Date(state.now).toISOString(),
     expiresAt: owner && owner !== 'visitor' ? new Date(state.deadlineKind === 'session' ? state.deadline : START + 3_600_000).toISOString() : null,
     csrfToken: `csrf-${owner || 'guest'}`,
-    access: { kind: owner && owner !== 'visitor' ? 'account' : 'guest',
-      fullAccess: Boolean(owner && owner !== 'visitor' && !(state.deadlineKind === 'access' && state.now >= state.deadline)),
-      billingEnabled: false, until: state.deadlineKind === 'access' && state.now < state.deadline ? new Date(state.deadline).toISOString() : null,
-      description: state.deadlineKind === 'access' && state.now >= state.deadline ? 'Your paid period has ended.' : 'Current access.' },
+    access: accessOf(owner),
     capabilities: { search: true, visitorSearch: owner === 'visitor', companyRequests: false, follows: false, viewed: false, preferences: false, sse: false },
     authentication: { method: 'username_password', loginEnabled: true, registrationEnabled: true, requiresInvitation: false, reason: null },
   });
@@ -487,7 +489,7 @@ for (const kind of ['session', 'visitor', 'access']) {
     await reader.clock.runFor(1);
     if (kind === 'access') {
       await reader.locator('#account-open').click();
-      await expect(reader.locator('#account-access')).toHaveText('Your paid period has ended.');
+      await expect(reader.locator('#account-access')).toHaveText('Paid access has ended.');
       await expect(reader.locator('#account-name')).toHaveText('Alpha');
       await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
     } else {
