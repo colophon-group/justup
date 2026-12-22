@@ -286,7 +286,8 @@ test('official host metadata does not silently expand a requested-company follow
   const followed=f.follow('source-uuid',true,1);assert.equal(followed.items.length,2);
   const result=(await f.route('GET',`/searches/${search.id}/results?revision=2`)).body;assert.deepEqual(result.items.map(j=>[j.id,j.company.id]),[['new-role','source-uuid']]);
   assert.equal(f.db.prepare('SELECT company_id FROM job_source_identities WHERE id=?').get('new-role').company_id,'source-uuid');assert.equal(JSON.parse(f.db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get('new-role').data_json).companyId,'source-uuid');
-  assert(f.intent.compilerCapabilities().values.companies.some(c=>c.id===publicId));assert(f.intent.compilerCapabilities().values.companies.some(c=>c.id==='source-uuid'));
+  // Both are called New Company: the name stays with the imported one, so a filter on it is unambiguous.
+  assert.deepEqual(f.intent.compilerCapabilities().values.companies.filter(c=>[publicId,'source-uuid'].includes(c.id)).map(c=>c.id),['source-uuid']);
   const unfollow=f.follow('source-uuid',false,2);assert.deepEqual(unfollow.items.map(item=>item.companyId),[publicId]);
   await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'});assert.deepEqual(f.reading.follows('alice').items.map(item=>item.companyId),[publicId]);
   const wrong=structuredClone(imported);wrong.companyIdentities[0].officialDomain='different-company.com';assert.throws(()=>f.store.importSnapshot(wrong),{status:409});assert.equal(f.feed.company('source-uuid').id,'source-uuid');
