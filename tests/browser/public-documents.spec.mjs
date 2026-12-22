@@ -74,6 +74,7 @@ test('catalogue continuation keeps buffered rows and reports stale cursors witho
 });
 
 test('a company that comes again after a rename keeps its first row and paging goes on', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1100 });
   await page.goto('/companies');
   const rows = page.locator('#company-list [data-company]');
   const held = await rows.first().getAttribute('data-company');
