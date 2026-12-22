@@ -56,7 +56,10 @@ for (const plus of SETS) {
         assert.ok(html.includes("Route d&#39;Oron 5, 1010 Lausanne, Switzerland"));
         assert.equal([...html.matchAll(new RegExp(`href="${policySearchPath(locale)}"`, "g"))].length, 3);
         assert.ok(html.includes(`href="mailto:${CONTACT}"`));
-        assert.doesNotMatch(html, /<script|<iframe|<form|\{\{|https?:\/\//i);
+        // The only address outside Justup is Cloudflare's own notice about the check before a sign-in code.
+        const outside = `<a href="${FACTS.turnstileNotice}">${FACTS.turnstileNotice}</a>`;
+        assert.equal(html.split(outside).length - 1, kind === "privacy" ? 1 : 0);
+        assert.doesNotMatch(html.replace(outside, ""), /<script|<iframe|<form|\{\{|https?:\/\//i);
         assert.match(html, /<link rel="stylesheet" href="\/policies.css">/);
         assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/justup-icon.svg">/);
         assert.match(html, /<a class="policy-brand" [^>]*aria-label="[^"]+"><img src="\/justup-wordmark.svg" alt=""/);
