@@ -209,7 +209,8 @@ but billing is off: to stop selling, keep billing on and set the switch to `fals
 deployment before the sale, so that the release before the opening can serve subscribers too.
 
 The database keeps the opening date in `justup_plus_opening`, and `plus-sales.mjs` owns it. Only the API writes it, in one
-transaction at startup; API and runner read it whenever they decide access.
+transaction at startup; API and runner read it whenever they decide access. Its columns `selling` and `mail_held` are for a mail
+about the opening. No such mail is sent, and both stay 0.
 
 - Plus has opened when the date has passed with Plus on sale, or when somebody has begun to buy. From then on the date stays.
 - Before that, a coming date in the setting replaces the stored one, and removing the setting removes it.
