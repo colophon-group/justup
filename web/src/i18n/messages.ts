@@ -52,18 +52,6 @@ export const messages = {
   "{count} new matching position added.": ["{count} neue passende Stelle hinzugefügt.", "{count} nouvelle offre correspondante ajoutée.", "{count} nuova posizione corrispondente aggiunta.", "Se añadió {count} nueva oferta coincidente."],
   "{count} new matching positions added.": ["{count} neue passende Stellen hinzugefügt.", "{count} nouvelles offres correspondantes ajoutées.", "{count} nuove posizioni corrispondenti aggiunte.", "Se añadieron {count} nuevas ofertas coincidentes."],
   "{count} new ↑": ["{count} neu ↑", "Nouveautés : {count} ↑", "Novità: {count} ↑", "Novedades: {count} ↑"],
-  "{current} newly observed listing, compared with {previous} the previous week": [
-    "{current} neu erfasste Stellenanzeige, gegenüber {previous} in der Vorwoche",
-    "{current} nouvelle offre repérée, contre {previous} la semaine précédente",
-    "{current} nuovo annuncio rilevato, rispetto a {previous} la settimana precedente",
-    "{current} nueva oferta detectada, frente a {previous} la semana anterior"
-  ],
-  "{current} newly observed listings, compared with {previous} the previous week": [
-    "{current} neu erfasste Stellenanzeigen, gegenüber {previous} in der Vorwoche",
-    "{current} nouvelles offres repérées, contre {previous} la semaine précédente",
-    "{current} nuovi annunci rilevati, rispetto a {previous} la settimana precedente",
-    "{current} nuevas ofertas detectadas, frente a {previous} la semana anterior"
-  ],
   "Last checked": ["Zuletzt geprüft", "Dernière vérification", "Ultima verifica", "Última comprobación"],
   "A listing can report more than one workplace mode.": ["Eine Anzeige kann mehrere Arbeitsmodelle nennen.", "Une offre peut indiquer plusieurs modes de travail.", "Un annuncio può indicare più modalità di lavoro.", "Una oferta puede indicar varias modalidades de trabajo."],
   "{labelled} labelled · {unknown} unlabelled": ["{labelled} zugeordnet · {unknown} ohne Zuordnung", "{labelled} catégorisées · {unknown} sans catégorie", "{labelled} con categoria · {unknown} senza categoria", "{labelled} con categoría · {unknown} sin categoría"],
@@ -108,8 +96,8 @@ export const messages = {
   "Reconnect before changing saved searches.": ["Verbinde dich erneut, bevor du gespeicherte Suchen änderst.", "Reconnectez-vous avant de modifier les recherches enregistrées.", "Riconnettiti prima di modificare le ricerche salvate.", "Vuelve a conectarte antes de modificar las búsquedas guardadas."],
   "Search storage is unavailable. Reconnect before signing in to keep this draft.": ["Der Suchspeicher ist nicht verfügbar. Verbinde dich vor der Anmeldung erneut, um diesen Entwurf zu behalten.", "Le stockage des recherches est indisponible. Reconnectez-vous avant de vous connecter au compte pour conserver ce brouillon.", "L’archivio delle ricerche non è disponibile. Riconnettiti prima di accedere per conservare questa bozza.", "El almacenamiento de búsquedas no está disponible. Vuelve a conectarte antes de iniciar sesión para conservar este borrador."],
   "Company updates": ["Unternehmensmeldungen", "Actualités des entreprises", "Aggiornamenti dalle aziende", "Noticias de empresas"],
-  "Newly observed listings: {previous} previous week, {current} current week": ["Neu erfasste Stellenanzeigen: {previous} in der Vorwoche, {current} in der aktuellen Woche", "Nouvelles offres repérées : {previous} la semaine précédente, {current} cette semaine", "Nuovi annunci rilevati: {previous} la settimana precedente, {current} questa settimana", "Nuevas ofertas detectadas: {previous} la semana anterior, {current} esta semana"],
-  "Newly observed listings changed {change}; {previous} previous week, {current} current week": ["Änderung neu erfasster Stellenanzeigen: {change}; {previous} in der Vorwoche, {current} in der aktuellen Woche", "Évolution des nouvelles offres repérées : {change} ; {previous} la semaine précédente, {current} cette semaine", "Variazione dei nuovi annunci rilevati: {change}; {previous} la settimana precedente, {current} questa settimana", "Cambio en las nuevas ofertas detectadas: {change}; {previous} la semana anterior, {current} esta semana"],
+  "Newly observed listings, {period}: {current}; week before: {previous}": ["Neu erfasste Stellenanzeigen, {period}: {current}; Vorwoche: {previous}", "Nouvelles offres repérées, {period} : {current} ; semaine précédente : {previous}", "Nuovi annunci rilevati, {period}: {current}; settimana precedente: {previous}", "Nuevas ofertas detectadas, {period}: {current}; semana anterior: {previous}"],
+  "Newly observed listings changed {change}, {period}: {current}; week before: {previous}": ["Änderung neu erfasster Stellenanzeigen: {change}, {period}: {current}; Vorwoche: {previous}", "Évolution des nouvelles offres repérées : {change}, {period} : {current} ; semaine précédente : {previous}", "Variazione dei nuovi annunci rilevati: {change}, {period}: {current}; settimana precedente: {previous}", "Cambio en las nuevas ofertas detectadas: {change}, {period}: {current}; semana anterior: {previous}"],
   "This is unavailable right now. Try again later.": [
     "Das ist gerade nicht verfügbar. Versuche es später erneut.",
     "Cette fonction est momentanément indisponible. Réessayez plus tard.",

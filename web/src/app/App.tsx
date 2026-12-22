@@ -372,7 +372,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             </span>
           </span>
         </div>
-        <HiringWire client={client} connected={!!session} generation={epoch} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
+        <HiringWire client={client} connected={!!session} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
         <main ref={mainRef} id="main" tabIndex={-1}>
           <div
             id="service-notice"

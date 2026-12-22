@@ -120,7 +120,8 @@ def classify(path: str) -> str:
         return "tooling"
     if path.startswith(("web/", "tests/browser/", "src/public/")):
         return "web"
-    if path in {"server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts"}:
+    if path in {"server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts",
+                "server/hiring-wire-phrase.mjs", "server/hiring-wire-phrase.d.mts"}:
         return "shared"
     if path.startswith("server/"):
         return "server"
@@ -505,7 +506,8 @@ def selftest() -> None:
     for path in ("server/auth.mjs", "server/store.mjs", "server/feed.mjs", "server/company-reports.mjs"):
         assert select([path], False)[0] == ("build", "web", "deployment", "server", "assembled")
     assert select(["server/auth.mjs", "deploy/frontend/worker.mjs"], False)[0] == ("build", "web", "deployment", "server", "browser")
-    for path in ("server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts"):
+    for path in ("server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts",
+                 "server/hiring-wire-phrase.mjs", "server/hiring-wire-phrase.d.mts"):
         assert select([path], False)[0] == FULL_SUITES
     for suites in IMPACT.values():
         if "deployment" in suites:
