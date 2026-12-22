@@ -34,6 +34,8 @@ function deletedSearchDrafts(conflict: Conflict, local: Workspace) {
     drafts.set(local.selectedId, local.searches.find(search => search.id === local.selectedId)?.query ?? "");
   return [...drafts].map(([id, text]) => ({ id, text, title: local.searches.find(search => search.id === id)?.title || null }));
 }
+// Every flush repeats marks that failed. More at once would use up the reader's own requests.
+const VIEWED_PER_FLUSH = 5;
 const fingerprint = (state: SavedWorkspaceState) => JSON.stringify({
   activeSearchId: state.activeSearchId,
   drafts: Object.fromEntries(Object.entries(state.drafts).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
@@ -90,7 +92,9 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       const projected = storedView(local, recoveredCreate.current);
       const edited = preserveCurrent || started !== serial.current || fingerprint(local) !== fingerprint(base.current);
       const canonical = reconcileInvalidatedSearch(current.current, searches, invalidatedSearch.current);
-      const clashes = canonical.orphaned || (rebaseStored
+      // A question about two copies waits for the reader's answer while they still differ.
+      const unanswered = !!heldConflict.current && Object.entries(projected.drafts).some(([id, text]) => remote.state.drafts[id] !== undefined && remote.state.drafts[id] !== text);
+      const clashes = canonical.orphaned || unanswered || (rebaseStored
         ? [...new Set([...Object.keys(projected.drafts), ...Object.keys(remote.state.drafts), ...Object.keys(initialStored.drafts)])]
           .some(id => projected.drafts[id] !== initialStored.drafts[id] && remote.state.drafts[id] !== initialStored.drafts[id] && projected.drafts[id] !== remote.state.drafts[id])
           || projected.activeSearchId !== initialStored.activeSearchId && remote.state.activeSearchId !== initialStored.activeSearchId && projected.activeSearchId !== remote.state.activeSearchId
@@ -173,7 +177,8 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
           setViewError("This position is no longer available to sync.");
           return;
         }
-        else pendingViewed.current.set(jobId, null);
+        // Behind the others, so that a mark that keeps failing does not hold them back.
+        pendingViewed.current.delete(jobId); pendingViewed.current.set(jobId, null);
       }
       throw error;
     });
@@ -275,7 +280,11 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     // flush. Save the latest edits once more, rather than sending credentials
     // with a draft still waiting behind that request.
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) await save();
-    for (const jobId of pendingViewed.current.keys()) await sendViewed(jobId);
+    // Marks travel with the drafts so that sign-in moves them too. One that fails
+    // stays pending with its own notice and never holds back the caller.
+    const waiting = [...pendingViewed.current].filter(([, running]) => !running).slice(0, VIEWED_PER_FLUSH);
+    const running = [...pendingViewed.current].filter(([, request]) => request);
+    await Promise.all([...running, ...waiting].map(([jobId]) => sendViewed(jobId).catch(() => {})));
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) throw new Error("Your latest edits are still being saved. Please try again.");
   }, [save, sendViewed, project, refreshOwnedDeletion]);

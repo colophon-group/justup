@@ -43,21 +43,23 @@ export function readRunnerObservation({config={},now=Date.now,expectedOwner}={})
     if(status?.schemaVersion!==1||status.sourceCommit!==config.sourceCommit||status.buildIdentity!==config.buildIdentity||typeof status.identity!=='string'||!/^[A-Za-z0-9_.:-]{1,128}$/.test(status.identity)||typeof status.ready!=='boolean'||typeof status.updatedAt!=='string')return null;
     const at=Date.parse(status.updatedAt),ageMs=now()-at;if(!Number.isSafeInteger(ageMs)||ageMs< -1000)return null;
     const classifierVersion=status.classifierVersion??null;if(classifierVersion!==null&&(typeof classifierVersion!=='string'||!classifierVersion||classifierVersion.length>200))return null;
+    // The paid providers the runner has a client for; null from a runner that does not say.
+    const paidProviders=status.paidProviders??null;if(paidProviders!==null&&(!Array.isArray(paidProviders)||paidProviders.length>10||paidProviders.some(name=>typeof name!=='string'||!/^[a-z0-9_-]{1,64}$/.test(name))))return null;
     const c=status.capabilities;if(!c||!['aiMatching','companyRequests','search'].every(key=>typeof c[key]==='boolean')||Object.keys(c).some(key=>!['aiMatching','companyRequests','search','signInCodes','stripeBilling'].includes(key))||Object.values(c).some(v=>typeof v!=='boolean'))return null;
     return {ready:status.ready&&ageMs<=30_000,identity:status.identity,sourceCommit:status.sourceCommit,buildIdentity:status.buildIdentity,
-      lastHeartbeat:status.updatedAt,ageMs:Math.max(0,ageMs),classifierVersion,
+      lastHeartbeat:status.updatedAt,ageMs:Math.max(0,ageMs),classifierVersion,paidProviders,
       // AI matching is available only with the version the runner executes.
       capabilities:status.ready&&ageMs<=30_000?{...c,aiMatching:c.aiMatching&&classifierVersion!==null}:disabled()};
   }catch{return null;}
 }
 export function readRunnerStatus(options){
   const observation=readRunnerObservation(options);
-  if(!observation||observation.ageMs>30_000)return {ready:false,identity:null,sourceCommit:null,buildIdentity:null,lastHeartbeat:null,classifierVersion:null,capabilities:disabled()};
+  if(!observation||observation.ageMs>30_000)return {ready:false,identity:null,sourceCommit:null,buildIdentity:null,lastHeartbeat:null,classifierVersion:null,paidProviders:null,capabilities:disabled()};
   const {ageMs,...status}=observation;
   return status;
 }
 export function createApiReadiness({config={},now=Date.now}={}){
-  return ()=>{const {capabilities,classifierVersion,...runner}=readRunnerStatus({config,now});return {ready:runner.ready,runner,capabilities};};
+  return ()=>{const {capabilities,classifierVersion,paidProviders,...runner}=readRunnerStatus({config,now});return {ready:runner.ready,runner,capabilities};};
 }
 export function createApiServices(deps){
   const {config={},now=Date.now}=deps;
@@ -69,7 +71,7 @@ export function createApiServices(deps){
   // without reading any provider configuration from the caller.
   for(const key of ['policyVersion','policiesReviewed','policyLocales','policyFallbacks','policyAssetProof','privacyUrl','usageUrl','allowedOrigin','allowInsecureLocalhost'])Object.defineProperty(identityConfig,key,{enumerable:true,get:()=>config[key]});
   const identity=createVisitorIdentity({...deps,config:identityConfig});
-  const records=createProductRecords({...deps,ownerAuthority:identity.principal});
+  const records=createProductRecords({...deps,ownerAuthority:identity.principal,deferred:true});
   deps={...deps,records};
   const ownership={ownerAuthority:identity.principal,visitorIdentity:identity,taskAdmission:identity.admitMatching};
   const readingPreferences=createReadingPreferencesService({...deps,ownerAuthority:identity.principal});

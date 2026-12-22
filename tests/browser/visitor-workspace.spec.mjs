@@ -241,6 +241,29 @@ for (const lost of [false, true]) test(`creating a search ${lost ? 'whose answer
   await expect(page.locator('#query')).toHaveValue('Garden elsewhere'); expect(state.read().state.drafts['search-1']).toBe('Library draft');
 });
 
+test('a draft conflict waits for an answer however often the reader looks at the other tab', async ({ page }) => {
+  await page.clock.install();
+  const state = stored({ ...empty(), revision: 1, state: { activeSearchId: null, drafts: { new: 'Original stored draft' } } });
+  let changed = false;
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/workspace': state.read,
+    'PATCH /visitor/workspace': call => {
+      if (!changed) { changed = true; state.replace({ ...empty(), revision: 2, state: { activeSearchId: null, drafts: { new: 'Nurse in Bern' } } }); }
+      return state.save(call);
+    },
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Original stored draft');
+  await page.locator('#query').fill('Nurse in Basel'); await page.clock.runFor(6000); await expect(page.locator('#workspace-conflict')).toBeVisible();
+  const saves = () => calls.filter(call => call.key === 'PATCH /visitor/workspace').length, before = saves();
+  for (let visit = 0; visit < 3; visit++) {
+    const answered = page.waitForResponse(response => response.url().endsWith('/visitor/workspace') && response.request().method() === 'GET');
+    await page.evaluate(() => window.dispatchEvent(new Event('pageshow'))); await answered;
+    await expect(page.locator('#workspace-conflict')).toBeVisible(); await expect(page.locator('#query')).toHaveValue('Nurse in Basel');
+  }
+  await page.clock.runFor(6000); expect(saves()).toBe(before); expect(state.read().state.drafts.new).toBe('Nurse in Bern');
+  await page.locator('#keep-local-drafts').click(); await page.clock.runFor(6000); await expect.poll(() => state.read().state.drafts.new).toBe('Nurse in Basel');
+});
+
 test('search handoff preserves a visitor company lead without starting discovery', async ({ page }) => {
   let signedIn = false;
   const calls = await mockApi(page, {
@@ -401,6 +424,24 @@ test('source navigation stays native when viewed sync fails, then retry persists
   await expect.poll(() => attempts).toBe(2); await expect(page.locator('#workspace-sync-status')).toBeEmpty();
   await page.reload(); await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('[data-job="job-1"]')).toHaveClass(/viewed/);
   expect(calls.filter(call => call.key === 'POST /visitor/viewed')).toHaveLength(2);
+});
+
+test('a viewed mark that keeps failing does not hold back deleting a search', async ({ page, context }) => {
+  let deleted = false, attempts = 0;
+  await context.route('https://employer.test/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
+  await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': () => ({ items: deleted ? [] : [search()] }),
+    'GET /visitor/workspace': () => deleted ? empty() : { ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: {} } },
+    'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
+    'POST /visitor/viewed': () => { attempts++; return { status: 429, body: { error: { code: 'task_limit', message: 'The task limit has been reached.' } } }; },
+    'DELETE /visitor/searches/search-1': () => { deleted = true; return { deleted: true }; },
+  });
+  await page.goto('/'); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  const opened = page.waitForEvent('popup'); await page.locator('[data-job="job-1"] .posting-link').click(); await (await opened).close(); await page.bringToFront();
+  await expect(page.locator('#workspace-sync-status')).toContainText('not synced yet');
+  await page.getByRole('button', { name: 'Delete Library desk' }).click(); await page.locator('#confirm-delete-search').click();
+  await expect(page.getByRole('tab', { name: 'Library desk' })).toHaveCount(0);
+  expect(deleted).toBe(true); expect(attempts).toBeGreaterThan(1);
 });
 
 test('visitor expiry clears old rows and offers a fresh-session reconnect without forcing account sign-in', async ({ page }) => {
