@@ -8,7 +8,6 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
@@ -329,25 +328,18 @@ test('the drill of the guide starts the API on an opened backup that knows a buy
   createStripeBillingApi({ db: site.store.db });
   site.store.db.exec("INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES('buyer','reference','en','policy')");
   site.now = Date.now(); await site.run();
-  const checkout = fileURLToPath(new URL('../../', import.meta.url)), main = join(checkout, 'server/main.mjs'), [steps] = block('Drill', '--prepare-restored-db').split('node server/main.mjs &');
+  const checkout = fileURLToPath(new URL('../../', import.meta.url));
+  mkdirSync(opened, { mode: 0o700 });
+  renameSync(site.open(site.keys('sets').at(-1)), join(opened, 'set')); renameSync(site.open(site.keys('journals').at(-1)), join(opened, 'journal'));
   const run = date => {
-    rmSync(opened, { recursive: true, force: true }); mkdirSync(opened, { mode: 0o700 });
-    renameSync(site.open(site.keys('sets').at(-1)), join(opened, 'set')); renameSync(site.open(site.keys('journals').at(-1)), join(opened, 'journal'));
-    const script = steps.replace('<backupPublicKey>', HOST).replace('<plusOpenedAt>', date).replace(/^( *)node (\S+)/gmu, `$1'${process.execPath}' '${checkout}$2'`);
-    return spawnSync('bash', ['-c', `umask 077\n${script}\nstatus=$?; echo; '${process.execPath}' -p 'JSON.stringify(process.env)'; exit $status`], { cwd: site.volume, env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1' }, encoding: 'utf8' });
+    const script = block('Drill', '--prepare-restored-db').replace('<backupPublicKey>', HOST).replace('<plusOpenedAt>', date).replace('127.0.0.1:8787', `127.0.0.1:${port}`)
+      .replace(/^( *)node (\S+)/gmu, `$1'${process.execPath}' '${checkout}$2'`);
+    return spawnSync('bash', ['-c', `umask 077\n${script}`], { cwd: site.volume, env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', JUSTUP_PORT: String(port) }, encoding: 'utf8', timeout: 60_000 });
   };
   const refused = run('never'); assert.notEqual(refused.status, 0); assert.match(refused.stderr, /holds billing accounts/u);
-  assert.ok(!existsSync(join(drill, DATABASE)));
-  const prepared = run('2026-01-02T08:00:00Z'); assert.equal(prepared.status, 0, prepared.stderr);
-  const env = { ...JSON.parse(prepared.stdout.trim().split('\n').at(-1)), JUSTUP_PORT: String(port) };
-  const api = spawn(process.execPath, [main], { env, stdio: 'ignore' }), ended = once(api, 'exit');
-  t.after(async () => { api.kill('SIGTERM'); await ended; });
-  let health;
-  for (let attempt = 0; !health && attempt < 100; attempt++) {
-    try { health = await (await fetch(`http://127.0.0.1:${port}/api/v1/health`, { headers: { 'X-Justup-Ingress': 'A'.repeat(43), 'X-Justup-Client-IP': '127.0.0.1' } })).json(); }
-    catch { await sleep(100); }
-  }
-  assert.deepEqual(health?.deletionJournal, { ok: true });
+  assert.doesNotMatch(refused.stdout, /deletionJournal/u); assert.ok(!existsSync(join(drill, DATABASE)));
+  const answered = run('2026-01-02T08:00:00Z'); assert.match(answered.stdout, /"deletionJournal":\{"ok":true\}/u, answered.stderr);
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/api/v1/health`), 'the drill leaves no API running');
 });
 
 test('a failed upload fails the run, and the next one sends the same set', async t => {

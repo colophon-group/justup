@@ -265,26 +265,36 @@ above, into `opened/set` and `opened/journal`, and starts the API on them. `back
 synthetic data:
 
 ```sh
-mkdir opened/drill
-export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=https://drill.example
-export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
-export JUSTUP_STRIPE_TEST_BILLING_ENABLED=true JUSTUP_STRIPE_TEST_ACCOUNT_ID=acct_drill JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID=bpc_drill
-export JUSTUP_STRIPE_TEST_WEBHOOK_SECRET=whsec_$(printf 'A%.0s' $(seq 16))
-export JUSTUP_STRIPE_TEST_OFFERS='{"weekly":{"priceId":"price_week","currency":"usd","amount":300},"monthly":{"priceId":"price_month","currency":"usd","amount":1000}}'
-node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
-cp opened/journal/deletion-journal.jsonl opened/drill/
-cp opened/set/preview.sqlite opened/drill/restored.sqlite
-node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite --plus-opened-at <plusOpenedAt> &&
-  mv opened/drill/restored.sqlite opened/drill/preview.sqlite &&
+(
+  set -e
+  export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=https://drill.example
+  export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
+  export JUSTUP_STRIPE_TEST_BILLING_ENABLED=true JUSTUP_STRIPE_TEST_ACCOUNT_ID=acct_drill JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID=bpc_drill
+  export JUSTUP_STRIPE_TEST_WEBHOOK_SECRET=whsec_$(printf 'A%.0s' $(seq 16))
+  export JUSTUP_STRIPE_TEST_OFFERS='{"weekly":{"priceId":"price_week","currency":"usd","amount":300},"monthly":{"priceId":"price_month","currency":"usd","amount":1000}}'
+  rm -rf opened/drill
+  mkdir opened/drill
+  node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
+  cp opened/journal/deletion-journal.jsonl opened/drill/
+  cp opened/set/preview.sqlite opened/drill/restored.sqlite
+  node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite --plus-opened-at <plusOpenedAt>
+  mv opened/drill/restored.sqlite opened/drill/preview.sqlite
   node server/restored-billing.mjs --skip
-node server/main.mjs &
-curl -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-IP: 127.0.0.1' http://127.0.0.1:8787/api/v1/health
-kill %1 && rm -r opened
+  node server/main.mjs &
+  curl --retry 10 --retry-delay 1 --retry-connrefused -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-IP: 127.0.0.1' \
+    http://127.0.0.1:8787/api/v1/health || :
+  kill $!
+)
 ```
 
 `<plusOpenedAt>` is when Plus opened, as in [step 4 of a restore](#restore). The billing settings are invented: the API does not
-start without any when somebody in the backup has begun to buy, and it asks Stripe for nothing. The drill has worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people: delete `opened` and the
-downloaded objects at once.
+start without any when somebody in the backup has begun to buy, and it asks Stripe for nothing. The drill ends at the first
+command that fails, before the API starts, and can be repeated. It has worked when the answer has
+`"deletionJournal":{"ok":true}`. The files hold the data of real people: delete `opened` and the downloaded objects at once.
+
+```sh
+rm -r opened
+```
 
 ### Restore
 
