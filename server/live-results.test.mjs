@@ -33,7 +33,7 @@ async function setup(t, options = {}) {
   const app = await createApplication({ now: () => time, config: { allowedOrigin: ORIGIN, policiesReviewed: true,
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'fixture',
     dbPath: ':memory:', sourceCommit: 'a'.repeat(40), buildIdentity: 'fixture-build',
-    requiresInvitation: false, visitor: visitorLimits, sweepTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
+    visitor: visitorLimits, sweepTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
@@ -45,7 +45,7 @@ async function setup(t, options = {}) {
       return [intent, matching, visitor, live];
     }] });
   for (const name of ['a','b']) {
-    const created = await app.auth.register({ username: `fixture-${name}`, password: 'Synthetic-password-123!' });
+    const created = app.auth.signIn({ email: `fixture-${name}@example.test` });
     accounts.set(name, created);
     app.store.db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'active','monthly',?,0)").run(`fixture-${name}`, created.account.id, AT + DAY);
   }

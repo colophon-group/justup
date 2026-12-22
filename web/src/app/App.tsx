@@ -5,7 +5,8 @@ import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
 import type { CompanyRequestPrefill, Session } from "../api/types.ts";
-import { AccountButton, AccountControls, DEFAULT_SIGN_IN_REASON } from "../features/account/AccountControls.tsx";
+import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
+import { DEFAULT_SIGN_IN_REASON } from "../features/account/SignInDialog.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
@@ -126,7 +127,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setConnecting(false);
     setNotice("Your visitor search session expired. Reconnect to start a new search.");
   };
-  const refreshSession = useCallback(async (expectedReclamation = false, recoveryUsername?: string) => {
+  /** Resolves with the session it confirmed, or null when the read failed or a newer one replaced it. */
+  const refreshSession = useCallback(async (expectedReclamation = false, recoveryEmail?: string): Promise<Session | null> => {
     const generation = ++requestGeneration.current;
     sessionRequest.current?.abort();
     const previous = sessionRef.current;
@@ -134,7 +136,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     if (previous && !keepVisitorEditor) ownershipUncertain.current = true;
     const localAuthentication = ownAuthentication.current;
     ownAuthentication.current = false;
-    if (recoveryUsername) ownerInDoubt.current = true;
+    if (recoveryEmail) ownerInDoubt.current = true;
     networkReturned.current = false;
     const nextBarrier = sessionBarrier(previous, { keepEditor: keepVisitorEditor, ownerInDoubt: ownerInDoubt.current, requestStarted: sessionStartedRef.current, now: Date.now() });
     if (previous && !keepVisitorEditor && !heldFocus.current) {
@@ -152,15 +154,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     try {
       const superseded = () => generation !== requestGeneration.current || controller.signal.aborted;
       let next = await client.getSession(controller.signal);
-      if (superseded()) return;
+      if (superseded()) return null;
       // The deadline passed while the answer travelled, but not yet on the server. Read once more when it has.
       const left = sessionDeadlineRemaining(next, started.wall, started.wall) ?? 0;
       if (left > 0 && expiredSessionSnapshot(next, started.wall)) {
         await new Promise(resolve => setTimeout(resolve, left));
-        if (superseded()) return;
+        if (superseded()) return null;
         started = { wall: Date.now(), monotonic: performance.now() };
         next = await client.getSession(controller.signal);
-        if (superseded()) return;
+        if (superseded()) return null;
       }
       if (expiredSessionSnapshot(next, started.wall)) {
         if (nextBarrier === 'inert') setBarrier('hidden');
@@ -177,7 +179,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       // and CSRF seed. Preserve that local editor only for this owned renewal.
       const reclaimedVisitor = keepVisitorEditor && previous && !previous.user && !next.user && next.visitor === null;
       const sameGuestBootstrap = previous && !previous.user && !next.user && !previous.visitor && next.visitor && previous.csrfToken === next.csrfToken;
-      const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryUsername, previous);
+      const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryEmail, previous);
       if (previous && !previous.user && next.user && (localAuthentication || recoveredAuthentication)) {
         heldFocus.current = null;
         // Search handoff must reload the merged server workspace, while a
@@ -203,6 +205,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       ownerInDoubt.current = false;
       setNotice("");
       if (recoveredAuthentication) signalBus.current?.notify();
+      return next;
     } catch (error) {
       if (generation === requestGeneration.current && !isAbortError(error)) {
         setSessionCheckFailed(true);
@@ -210,11 +213,12 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         // The network came back while this read was already under way.
         if (networkReturned.current) void refreshSession();
       }
+      return null;
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
   }, [client, openSignIn]);
-  const recoverAuthentication = useCallback((username: string) => refreshSession(false, username), [refreshSession]);
+  const recoverAuthentication = useCallback(async (email: string) => { await refreshSession(false, email); }, [refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   useLayoutEffect(() => {
     if (quarantined || !heldFocus.current) return;

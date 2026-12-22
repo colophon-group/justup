@@ -7,9 +7,9 @@ import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapsh
 
 const AT = Date.parse('2026-11-01T12:00:00Z');
 const iso = (offset: number) => new Date(AT + offset).toISOString();
-const wire = () => ({ user: { id: 'one', username: 'reader' }, csrfToken: 'test-csrf', serverTime: iso(0), expiresAt: iso(60_000),
+const wire = () => ({ user: { id: 'one', email: 'reader@example.test' }, csrfToken: 'test-csrf', serverTime: iso(0), expiresAt: iso(60_000),
   access: { kind: 'paid', fullAccess: true, billingEnabled: false, until: iso(30_000) }, capabilities: {},
-  authentication: { method: 'username_password', loginEnabled: false, registrationEnabled: false, reason: null },
+  authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: null, pendingCode: null, codesResumeAt: null },
   policies: { locale: 'en', reviewedLocale: null, fallback: false, reviewed: false, version: null, privacyUrl: null, usageUrl: null } });
 
 test('nearest deadline follows server time and includes the complete request elapsed time', () => {
@@ -47,14 +47,16 @@ test('same-account token rotation preserves ownership but equal-expiry replaceme
   assert.notEqual(sessionOwner({ ...visitor, visitor: null }), sessionOwner({ ...visitor, visitor: null, csrfToken: 'different-guest' }));
 });
 
-test('a lost credential acknowledgement is local only when the authoritative username matches', () => {
+test('a lost credential acknowledgement is local only when the authoritative address matches', () => {
   const session = decodeSession(wire());
-  assert.equal(confirmsCredentialRecovery(session, ' READER '), true);
-  assert.equal(confirmsCredentialRecovery(session, 'another-account'), false);
-  assert.equal(confirmsCredentialRecovery({ ...session, user: null }, 'reader'), false);
+  assert.equal(confirmsCredentialRecovery(session, ' READER@Example.test '), true);
+  assert.equal(confirmsCredentialRecovery(session, 'another@example.test'), false);
+  assert.equal(confirmsCredentialRecovery(session, 'r…@example.test'), true);
+  for (const other of ['a…@example.test', 'r…@example.org', '…']) assert.equal(confirmsCredentialRecovery(session, other), false);
+  assert.equal(confirmsCredentialRecovery({ ...session, user: null }, 'reader@example.test'), false);
   assert.equal(confirmsCredentialRecovery(session, undefined), false);
-  assert.equal(confirmsCredentialRecovery(session, 'reader', session), false);
-  assert.equal(confirmsCredentialRecovery({ ...session, csrfToken: 'rotated' }, 'reader', session), true);
+  assert.equal(confirmsCredentialRecovery(session, 'reader@example.test', session), false);
+  assert.equal(confirmsCredentialRecovery({ ...session, csrfToken: 'rotated' }, 'reader@example.test', session), true);
 });
 
 test('only an owned visitor renewal keeps editing available, never an external identity barrier', () => {
