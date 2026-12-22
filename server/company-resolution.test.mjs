@@ -366,3 +366,18 @@ test('attributes are split as in HTML: after a quoted value or a slash, and an u
     assert.equal(result, outcome, markup);
   }
 });
+
+test('a page filled with combining marks is cut before normalization and reported as truncated', async () => {
+  const head = '<title>Acme</title><h1>Acme</h1>Official Acme company website. ', marks = Math.floor((COMPANY_EVIDENCE_MAX_BYTES - 1024) / 4);
+  // Two classes of marks: normalization has to reorder every pair.
+  for (const body of [`${head}<p>${'\u0315'.repeat(marks)}${'\u0316'.repeat(marks)}</p>`, `${head}<h1>${'\u0316\u0315'.repeat(marks)}</h1>`]) {
+    const prompts = [], started = performance.now();
+    const outcome = await resolveCompanyIdentity(companyTask(), { fetchPage: async (url) => page(url, body),
+      executeStage: async (args) => { prompts.push(args.prompt); return { data: companyCandidate(), usage, toolCalls: 0 }; } })
+      .then((result) => result.data.status, (error) => error.code);
+    assert.equal(outcome, 'candidate');
+    assert.ok(performance.now() - started < 3000, `took ${Math.round(performance.now() - started)} ms`);
+    assert.match(prompts.at(-1), /"truncated":true/);
+    assert.ok(!/\\ud[89ab]/iu.test(prompts.at(-1)), 'no half surrogate pair reaches the prompt');
+  }
+});

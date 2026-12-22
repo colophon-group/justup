@@ -55,6 +55,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     id TEXT PRIMARY KEY, provider TEXT NOT NULL, day INTEGER NOT NULL, workload TEXT NOT NULL,
     scope TEXT, scope_key TEXT, amount_nano INTEGER NOT NULL, created_at INTEGER NOT NULL,
     pooled INTEGER NOT NULL DEFAULT 0 CHECK(pooled IN (0,1))) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_model_spend_reservations_owner ON justup_model_spend_reservations(scope_key) WHERE scope_key IS NOT NULL;
     CREATE TABLE IF NOT EXISTS justup_model_spend_halts (
     provider TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;`);
   // Reservations made before the visitor pool existed charged no pool.
@@ -158,7 +159,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
   }
   // Runs inside the caller's deletion transaction. App rows have no identity and stay.
   function deleteOwner(ownerId) {
-    db.prepare(`DELETE FROM justup_model_spend WHERE scope IN ('visitor','account') AND scope_key=?`).run(ownerId);
+    db.prepare(`DELETE FROM justup_model_spend WHERE scope<>'app' AND scope IN ('visitor','account') AND scope_key=?`).run(ownerId);
     // The pooled flag stays, so a settling visitor reservation still updates the anonymous pool row.
     db.prepare('UPDATE justup_model_spend_reservations SET scope_key=NULL WHERE scope_key=?').run(ownerId);
   }
