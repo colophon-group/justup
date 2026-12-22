@@ -10,14 +10,14 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
   const currentScope = useRef('');
   const scopeKey = `${key}:${active}:${enabled}`; currentScope.current = scopeKey;
   const callbacks = useRef({ receive, defer, flush, unavailable }); callbacks.current = { receive, defer, flush, unavailable };
-  const resume = useRef({ key: '', id: null as string | null, recent: new Set<string>(), failures: 0, blocked: false, retry: 0 });
+  const resume = useRef({ key: '', id: null as string | null, recent: new Set<string>(), failures: 0, refusals: 0, blocked: false, retry: 0 });
   const [retry, setRetry] = useState(0), [status, setStatus] = useState<'connecting' | 'live' | 'paused' | 'full'>('paused');
   // Every place for a stream is taken. The page is then an ordinary list, and the retries behind it say nothing.
   const setUnlessFull = (next: 'connecting' | 'paused') => setStatus(value => value === 'full' ? value : next);
   useEffect(() => {
-    if (resume.current.key !== key) resume.current = { key, id: null, recent: new Set(), failures: 0, blocked: false, retry };
+    if (resume.current.key !== key) resume.current = { key, id: null, recent: new Set(), failures: 0, refusals: 0, blocked: false, retry };
     const state = resume.current;
-    if (state.retry !== retry) { state.retry = retry; state.failures = 0; state.blocked = false; }
+    if (state.retry !== retry) { state.retry = retry; state.failures = 0; state.refusals = 0; state.blocked = false; }
     let disposed = false, connection: AbortController | null = null, timer: ReturnType<typeof setTimeout> | undefined;
     let gesture = false, settling: ReturnType<typeof setTimeout> | undefined;
     const apply = (event: LiveSnapshot) => {
@@ -49,7 +49,7 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
           if (resume.current.recent.has(frame.id)) return;
           resume.current.id = frame.id; resume.current.recent.add(frame.id);
           while (resume.current.recent.size > 64) resume.current.recent.delete(resume.current.recent.values().next().value!);
-          state.failures = 0; setStatus('live'); apply(event);
+          state.failures = 0; state.refusals = 0; setStatus('live'); apply(event);
         } else if (frame.event === 'unavailable') {
           const reason = decodeLiveUnavailable(JSON.parse(frame.data));
           if (reason !== 'reconnect') state.blocked = true;
@@ -67,9 +67,11 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
         if (connection !== request) return;
         connection = null;
         if (!allowed()) return;
-        // Places become free again, so a full service is asked once a minute from then on.
-        if (++state.failures > 8 && !full) { state.blocked = true; setUnlessFull('paused'); return; }
-        timer = setTimeout(() => { timer = undefined; connect(); }, state.failures > 8 ? 60_000 : state.failures * 1000);
+        // A full service and a lost connection are counted apart. Places become free again,
+        // so a full one is asked once a minute in the end; lost connections stop the retries.
+        const attempt = full ? ++state.refusals : ++state.failures;
+        if (attempt > 8 && !full) { state.blocked = true; setUnlessFull('paused'); return; }
+        timer = setTimeout(() => { timer = undefined; connect(); }, attempt > 8 ? 60_000 : attempt * 1000);
       });
     };
     const update = () => {
