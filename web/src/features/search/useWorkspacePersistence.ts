@@ -364,7 +364,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     const generation = guard.current.generation;
     await saving.current?.catch(() => {});
     if (!valid(generation) || !ready.current) return;
-    reading.current = read(undefined, true, base.current); await reading.current;
+    reading.current = read(undefined, true, heldConflict.current?.base ?? base.current); await reading.current;
   }, [read]);
   const refreshAfterCreate = async (creation?: { id: string; submitted: string }, unresolvedSubmitted?: string) => {
     const generation = guard.current.generation;
