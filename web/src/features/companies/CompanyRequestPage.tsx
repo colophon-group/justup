@@ -74,7 +74,8 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   // A question about the link itself is answered with another one, which replaces the lead.
   const replacesLead = request?.status === 'clarification' && request.reason !== undefined;
   const detailsLimit = replacesLead ? LEAD_LIMIT : Math.max(0, LEAD_LIMIT - (request?.input.length ?? 0) - DETAILS_JOIN.length);
-  // Signing in comes before a request. While nobody can sign in, the page says so before a lead is written.
+  // Signing in comes before a request. While sign-in is closed, the page says so before a lead is written.
+  // Paused codes do not close it: the sign-in dialog says when codes are sent again, and the lead stays here.
   const signInClosed = !!session && !session.user && !session.authentication.loginEnabled;
   const canSubmit = !signInClosed && (!session?.user || session.capabilities.companyRequests === true);
   function act(action: () => unknown) { moveFocus.current = true; void action(); }

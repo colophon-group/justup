@@ -150,7 +150,6 @@ const departures: Partial<Record<MessageKey, Partial<Record<Translated, string>>
   'listings report pay': { fr: correction, es: correction },
   'Where the demand is.': { de: correction },
   'The pay on paper.': { es: correction },
-  'Updates are delayed. Comparisons resume when coverage returns.': { de: correction, es: correction },
   'Cancel renewal at any time': { de: correction },
   'Sign in to request priority for this company.': { es: correction },
   'Every company we monitor. On the record.': { de: correction, fr: correction, es: correction },
