@@ -3,7 +3,7 @@
 // leaves in `ready/` in place.
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { connectDatabase } from '../../server/database.mjs';
 import { deletionsToReplay } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { DATABASE, JOURNAL, PACKED, journalIdentity, readManifest, reading, unpackDatabase } from './backup-set.mjs';
@@ -17,7 +17,7 @@ const covers = (path, journal) => { try { reading(path, db => deletionsToReplay(
 function liveIdentity(path) {
   if (!existsSync(path)) return null;
   // Closing the last connection also moves the end of its log into the file.
-  try { const db = new DatabaseSync(path); try { db.prepare('SELECT count(*) FROM sqlite_schema').get(); } finally { db.close(); } return journalIdentity(path); } catch { return null; }
+  try { const db = connectDatabase(path); try { db.prepare('SELECT count(*) FROM sqlite_schema').get(); } finally { db.close(); } return journalIdentity(path); } catch { return null; }
 }
 
 // The identity in the first line of a journal, or null when that line cannot be read.

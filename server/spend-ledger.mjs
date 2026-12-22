@@ -152,7 +152,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
       return { overrun };
     });
   }
-  // Stops a provider until an operator clears it; the first reason is kept.
+  // Stops a provider until an operator clears it.
   // The first reason stays, except when `replace` says that the new one asks for more.
   function halt(provider, reason, { replace = false } = {}) {
     if (typeof provider !== 'string' || typeof reason !== 'string' || !/^[a-z_]{1,40}$/u.test(reason)) throw new SpendError('invalid_request');
@@ -168,6 +168,9 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
         todayNanodollars: spent(provider, 'app', '', today), monthNanodollars: spent(provider, 'app', '', monthStart(today)) };
     });
   }
+  // What an operator has to look at. A reason is a code, never an amount or an owner.
+  const halts = () => db.prepare('SELECT provider,reason,created_at FROM justup_model_spend_halts ORDER BY provider').all()
+    .map((row) => ({ provider: row.provider, reason: row.reason, since: new Date(row.created_at).toISOString() }));
   // Runs inside the caller's deletion transaction. App rows have no identity and stay.
   function deleteOwner(ownerId) {
     db.prepare(`DELETE FROM justup_model_spend WHERE scope<>'app' AND scope IN ('visitor','account') AND scope_key=?`).run(ownerId);
@@ -179,5 +182,5 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     db.prepare('DELETE FROM justup_model_spend WHERE day<?').run(oldest);
     db.prepare('DELETE FROM justup_model_spend_reservations WHERE day<?').run(oldest);
   }
-  return { status, check, reserve, settle, halt, clearHalt, deleteOwner, cleanup };
+  return { status, check, reserve, settle, halt, halts, clearHalt, deleteOwner, cleanup };
 }

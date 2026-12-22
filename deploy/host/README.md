@@ -347,36 +347,55 @@ After losing the host:
 
 Without its journal a set cannot be restored in the usual way, and no command overrides that. The restore below brings
 back every account, search and company request that people deleted after the set was taken. Only the owner may
-order it, and the site stays closed until step 7. Work as root on the host:
+order it, and the site stays closed until step 8. Work as root on the host:
 
 1. [Stop Justup](#stop-justup).
-2. Put the set into `/srv/justup_preview/restore/set` and check it. Put the present database aside. Then place the set's
-   database and start a journal for it. A damaged journal stays where it is: the new one takes over every deletion that can
-   still be read in it. The API deletes the damaged file a day later. When the command prints `unreadableLines` above 0, it
-   waits up to three days and a mail reminds you daily: look at those lines in
-   `/srv/justup_preview/journal/deletion-journal.jsonl.*.old`, then delete that file:
+2. Put the set into `/srv/justup_preview/restore/set` and check it. Then move the present database aside:
 
    ```sh
    cd /srv/justup_preview/current/app
    state=/srv/justup_preview/state aside=/srv/justup_preview/restore
    ../runtime/bin/node deploy/host/backup-set.mjs $aside/set <backupPublicKey>
-   install -d -m 700 $aside/old
-   for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm; do
+   mkdir -m 700 $aside/old && for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm; do
      [ ! -e $state/$file ] || mv $state/$file $aside/old/
    done
-   install -o justup-preview-api -g justup-preview-state -m 660 $aside/set/preview.sqlite $state/preview.sqlite
-   as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
-     JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
-   as_api --new-deletion-journal
    ```
 
-3. Find the deletions again. Stripe lists the subscriptions that ended since the set was taken, and the support mailbox
-   holds written requests. For each one, append a line to `/srv/justup_preview/journal/deletion-journal.jsonl` with the time in
-   milliseconds and the ID from the table `auth_accounts`: `{"at":<time>,"kind":"account","id":"<id>"}`. Other
-   deletions cannot be found. The owner decides before the site opens how the people with an account are told that
-   something they deleted may be back.
+   When `mkdir` says that `old` exists, this was done before and nothing is moved. `old` then holds the only copy of the
+   database that was lost: never move or copy anything over a file in it.
 
-4. Prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in place:
+3. Place the set's database and start a journal for it. Nothing happens while a database is in `state/`:
+
+   ```sh
+   as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
+     JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
+   [ ! -e $state/preview.sqlite ] &&
+     install -o justup-preview-api -g justup-preview-state -m 660 $aside/set/preview.sqlite $state/preview.sqlite &&
+     as_api --new-deletion-journal
+   ```
+
+   When only the last command failed, repeat only that one. A damaged journal stays where it is: the new one takes over every
+   deletion that can still be read in it. The API deletes the damaged file a day later. When the command prints
+   `unreadableLines` above 0, it waits up to three days and a mail reminds you daily: look at those lines in
+   `/srv/justup_preview/journal/deletion-journal.jsonl.*.old`, then delete that file.
+
+4. Find the deletions again. Only a proven one counts, because step 5 deletes the account and everything in it:
+
+   - a written request in the support mailbox, or
+   - a subscription that Justup cancelled for a deletion. In Stripe, open the `customer.subscription.deleted` events since the
+     set was taken. `request.idempotency_key` of such an event ends in `/cancel:<subscription>`. Stripe
+     [gives out events](https://docs.stripe.com/api/events) for 30 days.
+
+   A subscription that ended is no proof by itself. It also ends when the reader cancelled it, when a renewal stays unpaid, and
+   after a full refund or a dispute; the key of a stop by Justup for such a reason ends in `/stop`. Every other account stays. In doubt, do
+   not delete: ask the reader.
+
+   For each proven deletion, append a line to `/srv/justup_preview/journal/deletion-journal.jsonl` with the time in
+   milliseconds and the account's ID: `{"at":<time>,"kind":"account","id":"<id>"}`. The ID is in the table `auth_accounts`, and beside
+   the subscription in `justup_billing_accounts`. Other deletions cannot be found. The owner decides before the site opens how
+   the people with an account are told that something they deleted may be back.
+
+5. Prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in place:
 
    ```sh
    install -o justup-preview-api -g justup-preview-state -m 660 $state/preview.sqlite $state/restored.sqlite
@@ -385,7 +404,7 @@ order it, and the site stays closed until step 7. Work as root on the host:
    mv $state/restored.sqlite $state/preview.sqlite
    ```
 
-5. Compare the database with Stripe, as the runner's user with its settings, and handle everything it lists. The API does
+6. Compare the database with Stripe, as the runner's user with its settings, and handle everything it lists. The API does
    not start before this has completed:
 
    ```sh
@@ -399,11 +418,11 @@ order it, and the site stays closed until step 7. Work as root on the host:
    compare, as the API's user: `as_api` with `server/restored-billing.mjs --skip` in place of `server/main.mjs`.
 
    Then start the API and the runner with `systemctl enable --now`.
-6. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
+7. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
    `systemctl start justup-backup.service`.
-7. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
+8. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
    `justup-deploy start-backups restored`.
-8. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
+9. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
    files on the owner's machine.
 
 ## justup-deploy

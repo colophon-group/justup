@@ -4,10 +4,10 @@
 import { createHash, createPublicKey, sign as signBytes, verify } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip, createGzip } from 'node:zlib';
+import { connectDatabase } from '../../server/database.mjs';
 import { DELETION_RETENTION_MS, deletionsToReplay } from '../../server/deletion-journal.mjs';
 import { SCHEMA_VERSION, assertCurrentSchema } from '../../server/schema.mjs';
 
@@ -17,7 +17,7 @@ const CLOCK_SKEW_MS = 5 * 60_000, SPKI_ED25519 = Buffer.from('302a300506032b6570
 const refuse = (code, detail) => { throw Object.assign(new Error('The backup is refused.'), { code, detail }); };
 
 export function sync(path) { const descriptor = openSync(path, 'r'); try { fsyncSync(descriptor); } finally { closeSync(descriptor); } }
-export function reading(path, work) { const db = new DatabaseSync(path, { readOnly: true }); try { return work(db); } finally { db.close(); } }
+export function reading(path, work) { const db = connectDatabase(path, { readOnly: true }); try { return work(db); } finally { db.close(); } }
 
 function sha256(path) {
   if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return null;
