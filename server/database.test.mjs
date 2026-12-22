@@ -133,7 +133,7 @@ test('two creations at once give one live database with its own journal, and a s
   const store = openStore(path); openDeletionJournal({ db: store.db, path: deletionJournalPath(path) }); store.close();
   const before = picture(home);
   assert.deepEqual(await run(create, path, side), refused('database_exists')); assert.deepEqual(picture(home), before);
-  for (const part of ['', '-wal', '-shm', 'journal']) {
+  for (const part of ['', '-wal', '-shm', '-journal', 'journal']) {
     const other = join(folder(t), NAME), file = part === 'journal' ? deletionJournalPath(other) : other + part;
     writeFileSync(file, '');
     assert.throws(() => createDatabase(other), { code: part === 'journal' ? 'database_journal_left' : 'database_exists' }, part);
@@ -167,7 +167,7 @@ test('a copy is live only when its preparation has finished', async t => {
     await assert.rejects(createApplication({ config: config(copy) }), { code: 'database_not_live' });
     // It is never continued: the preparation starts again from the backup.
     await assert.rejects(prepareRestoredDatabase({ dbPath: copy, journalPath: deletionJournalPath(path) }), { code: 'database_half_prepared' });
-    assert.throws(() => openStore(copy, { state: 'copy' }), { code: 'database_half_prepared' });
+    for (const state of ['copy', 'any']) assert.throws(() => openStore(copy, { state }), { code: 'database_half_prepared' });
     rmSync(copy); copyFileSync(kept[copy], copy);
     await prepareRestoredDatabase({ dbPath: copy, journalPath: deletionJournalPath(path) });
     assert.deepEqual(header(copy), { schema: SCHEMA_VERSION, mark: LIVE_MARK });
@@ -177,11 +177,11 @@ test('a copy is live only when its preparation has finished', async t => {
 
 test('a log of another database beside a copy is refused and kept', async t => {
   const side = folder(t), live = join(side, NAME), home = join(side, 'copies'), copy = join(home, 'restored.sqlite'); createDatabase(live); mkdirSync(home, { mode: 0o700 });
-  for (const end of ['-wal', '-shm']) {
-    backUp(live, copy); writeFileSync(copy + end, 'old log', { mode: 0o600 }); writeFileSync(deletionJournalPath(copy), 'journal');
+  for (const end of ['-wal', '-shm', '-journal']) for (const mark of [0, LIVE_MARK]) {
+    backUp(live, copy); sql(copy, `PRAGMA application_id = ${mark}`); writeFileSync(copy + end, 'old log', { mode: 0o600 }); writeFileSync(deletionJournalPath(copy), 'journal');
     const before = picture(home);
     assert.deepEqual(await run(['server/main.mjs', '--prepare-restored-db', copy], live, side), refused('database_has_old_wal'));
-    assert.deepEqual(await run(PROGRAMS['new journal'], copy, side), refused('database_has_old_wal'));
+    if (!mark) assert.deepEqual(await run(PROGRAMS['new journal'], copy, side), refused('database_has_old_wal'));
     assert.deepEqual(picture(home), before);
     rmSync(home, { recursive: true }); mkdirSync(home, { mode: 0o700 });
   }
@@ -195,10 +195,22 @@ test('a log beside a new or prepared database that has none is refused, and its 
   assert.ok(existsSync(`${path}-wal`)); openStore(path).close(); store.close();
 });
 
+test('a live database undoes its own cut-off write', t => {
+  const home = folder(t), path = join(home, NAME), kept = join(home, 'kept'); createDatabase(path);
+  // The state after a kill in the middle of a write: a changed file, and the journal that undoes the change.
+  const db = new DatabaseSync(path); db.exec('CREATE TABLE probe(text TEXT)'); db.exec('PRAGMA cache_size = 1; PRAGMA cache_spill = 1; BEGIN');
+  for (let i = 0; i < 400; i++) db.prepare('INSERT INTO probe VALUES(?)').run('x'.repeat(4000));
+  copyFileSync(path, kept); copyFileSync(`${path}-journal`, `${kept}-journal`); db.exec('ROLLBACK'); db.close();
+  copyFileSync(kept, path); copyFileSync(`${kept}-journal`, `${path}-journal`);
+  const store = openStore(path);
+  assert.equal(store.db.prepare('SELECT count(*) AS count FROM probe').get().count, 0);
+  assert.equal(store.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok'); store.close();
+});
+
 test('a new journal never replaces a readable one', t => {
   const home = folder(t), live = join(home, NAME), copies = join(home, 'copies'), copy = join(copies, 'restored.sqlite'), journal = deletionJournalPath(copy);
   createDatabase(live); mkdirSync(copies); backUp(live, copy);
-  const renew = () => { const store = openStore(copy, { state: 'copy' }); try { startNewDeletionJournal({ db: store.db, path: journal }); } finally { store.close(); } };
+  const renew = () => { const store = openStore(copy, { state: 'any' }); try { startNewDeletionJournal({ db: store.db, path: journal }); } finally { store.close(); } };
   // Another journal than the one the backup knows, with a deletion that the backup may still hold.
   const lines = `${JSON.stringify({ journal: 'another', since: 1 })}\n${JSON.stringify({ at: 2, kind: 'account', id: 'someone' })}\n`; writeFileSync(journal, lines);
   assert.throws(renew, /readable deletion journal/);
@@ -236,7 +248,7 @@ test('a live database without a note of its journal does not adopt one, and a ne
   assert.deepEqual(await run(PROGRAMS.API, path, folder(t)), refused('database_no_journal_note')); assert.equal(readFileSync(journal, 'utf8'), before);
   renameSync(journal, join(home, 'aside')); await assert.rejects(start(), { code: 'database_no_journal_note' }); assert.equal(existsSync(journal), false);
   // The journal that is there may belong to another database, so the operator moves it away.
-  const renew = () => { const store = openStore(path, { state: 'copy' }); try { startNewDeletionJournal({ db: store.db, path: journal }); } finally { store.close(); } };
+  const renew = () => { const store = openStore(path, { state: 'any' }); try { startNewDeletionJournal({ db: store.db, path: journal }); } finally { store.close(); } };
   renew(); assert.equal(header(path).mark, LIVE_MARK); await (await start()).close();
   sql(path, 'PRAGMA application_id = 0'); rmSync(journal);
   renew(); assert.equal(header(path).mark, 0); await assert.rejects(start(), { code: 'database_not_live' });

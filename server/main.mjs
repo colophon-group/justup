@@ -194,7 +194,7 @@ async function command(args) {
     process.umask(sharedState ? 0o007 : 0o077);
     if (!dbPath) throw new Error('Set explicit JUSTUP_DB_PATH.');
     // It also runs on a backup before its preparation, and leaves the live mark as it is.
-    const store = openStore(dbPath, { sharedState, state: 'copy' });
+    const store = openStore(dbPath, { sharedState, state: 'any' });
     try { startNewDeletionJournal({ db: store.db, path: deletionJournalPath(dbPath) }); } finally { store.close(); }
     console.log(JSON.stringify({ deletionJournal: 'new', earlierBackupsCovered: false }));
   } else if (args.length === 0) {
