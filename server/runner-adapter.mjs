@@ -53,9 +53,11 @@ export function runnerIdentity(env=process.env){
   if(!/^[a-f0-9]{40}$/.test(sourceCommit??'')||!/^[a-f0-9]{64}$/.test(buildIdentity??''))throw new Error('Runner build identity is unavailable.');
   return {sourceCommit,buildIdentity};
 }
+// Every key runner.json may have.
+export const RUNNER_KEYS=Object.freeze(['dbPath','sharedState','runnerStatusPath','anthropic','harness','jev','matching','sweepTtlMs','sourceTtlMs','hiringWire','sourceCoverage','emailVerification','stripeBilling']);
 export function bindRunnerConfig(config,env=process.env){
   const identity=runnerIdentity(env);
-  if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!['dbPath','sharedState','runnerStatusPath','anthropic','harness','jev','matching','sweepTtlMs','sourceTtlMs','hiringWire','sourceCoverage','emailVerification','stripeBilling'].includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev)||!validModelClientConfiguration(config.anthropic)||!validHarnessConfiguration(config.harness))throw new Error('Runner configuration is unavailable.');
+  if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(k=>!RUNNER_KEYS.includes(k))||typeof config.dbPath!=='string'||!isAbsolute(config.dbPath)||!isAbsolute(runnerStatusPath(config))||!validWireConfiguration(config.hiringWire)||!validSourceCoverage(config.sourceCoverage)||!validJevConfiguration(config.jev)||!validModelClientConfiguration(config.anthropic)||!validHarnessConfiguration(config.harness))throw new Error('Runner configuration is unavailable.');
   validateEmailVerificationConfig(config.emailVerification);
   validateStripeBillingConfig(config.stripeBilling);
   // The launcher's environment, never operator JSON, names the build.
