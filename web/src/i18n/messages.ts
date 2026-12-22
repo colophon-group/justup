@@ -1981,6 +1981,8 @@ export const messages = {
   "listing reports pay": ["Stelle mit Gehaltsangabe", "offre avec salaire indiqué", "annuncio con stipendio", "oferta con salario"],
   "listings report pay": ["Stellen mit Gehaltsangabe", "offres avec salaire indiqué", "annunci con stipendio", "ofertas con salario"],
   "No recent data": ["Keine aktuellen Daten", "Pas de données récentes", "Nessun dato recente", "Sin datos recientes"],
+  "Fewer than {minimum} recent listings.": ["Weniger als {minimum} aktuelle Stellen.", "Moins de {minimum} offres récentes.", "Meno di {minimum} annunci recenti.", "Menos de {minimum} ofertas recientes."],
+  "Fewer than {minimum} recent listings. Full access shows this breakdown.": ["Weniger als {minimum} aktuelle Stellen. Mit vollem Zugang siehst du diese Aufschlüsselung.", "Moins de {minimum} offres récentes. L’accès complet affiche cette répartition.", "Meno di {minimum} annunci recenti. L’accesso completo mostra questa ripartizione.", "Menos de {minimum} ofertas recientes. El acceso completo muestra este desglose."],
   "REMOTE ROLES": ["REMOTE-STELLEN", "POSTES À DISTANCE", "POSIZIONI DA REMOTO", "PUESTOS EN REMOTO"],
   "of recent listings": ["der aktuellen Stellen", "des offres récentes", "degli annunci recenti", "de las ofertas recientes"],
   "HIRING IN": ["STELLEN IN", "POSTES DANS", "OFFERTE IN", "OFERTAS EN"],
