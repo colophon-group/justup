@@ -615,12 +615,6 @@ export const messages = {
     "La verifica non è riuscita. Riprova.",
     "La comprobación ha fallado. Inténtalo de nuevo."
   ],
-  "The check is still pending. Retry to resume the same task.": [
-    "Die Prüfung läuft noch. Versuche es erneut, um dieselbe Aufgabe fortzusetzen.",
-    "La vérification est en attente. Réessayez pour reprendre la même tâche.",
-    "La verifica è ancora in attesa. Riprova per riprendere la stessa attività.",
-    "La comprobación sigue pendiente. Inténtalo de nuevo para reanudar la misma tarea."
-  ],
   "Try again after {seconds} seconds.": [
     "Versuche es nach {seconds} Sekunden erneut.",
     "Réessayez dans {seconds} secondes.",

@@ -49,7 +49,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     return value;
   }
   const currentVersion = () => readOnlyProvider ? runnerVersion() ?? lastRunnerVersion : provider?.classifierVersion ?? CLASSIFIER_VERSION;
-  // An AI filter task is not preempted, so its 30 s bound is also how long it can keep a paid search waiting.
+  // AI filter batches run in the runner's reader place, so their 30 s bound is also how long one can keep a paid search waiting.
   const batchSize = config.matching?.batchSize ?? 24, workMs = config.matching?.workMs ?? 30_000;
   // Accepted rows kept checked ahead of what the reader has fetched: one page by default.
   const lookahead = config.matching?.lookahead ?? 12;

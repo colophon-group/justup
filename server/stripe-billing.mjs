@@ -144,7 +144,8 @@ function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,pol
 
 // Checks of restored subscriptions: how many may wait in the queue together, when a
 // failed one is tried again, and how many failures in a row the operator hears of.
-const RESTORED_BATCH=32,RESTORED_RETRY_MS=5*60_000,RESTORED_REPORT_AFTER=3;
+// Restored checks share the system lane with webhook reconciliation, so they take at most four places.
+const RESTORED_BATCH=4,RESTORED_RETRY_MS=5*60_000,RESTORED_REPORT_AFTER=3;
 const RESTORED="kind='reconcile' AND session_hash IS NULL AND event_id IS NULL AND request_key LIKE 'restored:%'";
 // Trying again cannot change these; the operator has to look at the account in Stripe.
 const RESTORED_UNRESOLVED=['billing_evidence_invalid','billing_operator_reconciliation_required'];
@@ -226,7 +227,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
         try{insertOperation(db,tasks,{owner,kind:'reconcile',key:`restored:${randomUUID()}`,inputHash:hash('restored'),locale:binding.locale,policyKey:policy.key,
           configHash:configurationHash(settings),resourceKind:binding.subscription_id?'subscription':'customer',resourceId:binding.subscription_id??binding.customer_id},now);
           db.exec('RELEASE restored_subscription');active++;
-        }catch(error){db.exec('ROLLBACK TO restored_subscription; RELEASE restored_subscription');if(!['rate_limit','task_limit'].includes(error.code))throw error;}
+        }catch(error){db.exec('ROLLBACK TO restored_subscription; RELEASE restored_subscription');if(!['rate_limit',...QUEUE_FULL].includes(error.code))throw error;}
       }
     });
     for(const event of unresolved)try{report(event);}catch{ /* Reporting cannot stop maintenance. */ }

@@ -30,32 +30,42 @@ const RETRYABLE_TASK_ERRORS = new Set(['dependency_unavailable', 'provider_unava
 const TERMINAL = new Set(['succeeded', 'warning', 'failed', 'cancelled']);
 const KIND = /^[a-z][a-z0-9_.-]{0,63}$/;
 const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';
-// Long background work: it yields when a paid reader's task waits, and returns to the queue.
+// The runner works two tasks side by side, one in each place, so a lookup never
+// holds up a search: the background place runs company research and the Wire,
+// the reader place every other kind. Neither is interrupted.
 export const BACKGROUND_KINDS = Object.freeze(['company_resolution', WIRE_KIND]);
+export const PLACES = Object.freeze(['reader', 'background']);
+const BACKGROUND_SQL = `kind IN ('company_resolution','${WIRE_KIND}')`;
+const PLACE_SQL = { reader: `NOT ${BACKGROUND_SQL}`, background: BACKGROUND_SQL };
 const CLEANUP_KIND = 'billing_terminate';
 // Billing receipts are evidence until billing absorbs them, so an owner's receipt
 // limit never removes them; the 30-day sweep still does, except for termination.
 const EVIDENCE = "kind LIKE 'billing\\_%' ESCAPE '\\'";
 const ACTIVE = "status IN ('pending','running')";
 // Active places are split into lanes, so no kind of work takes another's places:
-// system work (account termination, billing reconciliation, the Hiring Wire),
-// checkout and portal requests, reader background work (company research, AI
-// filter batches; backgroundPaid more places in that lane only paid access uses),
-// and other reader work by access: paid, free week, everyone else.
-export const DEFAULT_LANES = Object.freeze({ system: 4, billing: 4, background: 24, backgroundPaid: 8, paid: 16, trial: 16, open: 24 });
+// system work (account termination, the Hiring Wire, reconciliation that no
+// reader asked for; SYSTEM_KEPT places only for termination and the Wire),
+// billing work readers ask for (checkout, portal, reconciliation), reader
+// background work (company research, AI filter batches; backgroundPaid more places
+// in that lane only paid access uses), and other reader work by access: paid,
+// free week, everyone else.
+export const DEFAULT_LANES = Object.freeze({ system: 8, billing: 4, background: 24, backgroundPaid: 8, paid: 16, trial: 12, open: 24 });
+const SYSTEM_KEPT = 2;
 // Lanes split by network: one network holds at most a third of the places.
 const NETWORK_LANES = new Set(['billing', 'background', 'trial', 'open']);
 // Lanes where a network holding nothing displaces another network's waiting task.
 const DISPLACING_LANES = new Set(['background', 'trial', 'open']);
 const READER_BACKGROUND_KINDS = new Set(['company_resolution', 'ai_match']);
-const SYSTEM_KINDS = new Set([CLEANUP_KIND, 'billing_reconcile', WIRE_KIND]);
-// A waiting paid task is claimed first, until PAID_RUN paid claims in a row have
-// passed over other waiting work; then the other lanes get one claim. The other
-// lanes take turns in TURNS order, oldest task first within a lane, skipping
-// empty lanes; the Wire has its own turn. Both counters live in one stored row.
+const KEPT_KINDS = new Set([CLEANUP_KIND, WIRE_KIND]);
+// In each place, a waiting paid task is claimed first, until PAID_RUN paid claims
+// in a row have passed over other waiting work; then the other lanes get one
+// claim. The other lanes take turns in TURNS order, oldest task first within a
+// lane, skipping empty lanes; the Wire has its own turn. Each place keeps its
+// position and its count of paid claims in a row in its own stored row.
 const PAID_RUN = 4;
+const PAID_SQL = "access='paid' AND lane IN ('paid','background')";
 const TURNS = Object.freeze(['system', 'billing', 'trial', 'open', 'background', 'wire']);
-const TURN_FILTER = { system: "lane='system' AND kind<>'hiring_wire'", wire: "kind='hiring_wire'" };
+const TURN_FILTER = { system: "lane='system' AND kind<>'hiring_wire'", background: "lane='background' AND access IS NOT 'paid'", wire: "kind='hiring_wire'" };
 const ownLimit = () => Object.assign(problem('task_limit', 429, 'The task limit has been reached.'), { retryAfter: 60 });
 const queueBusy = (kind) => { const code = busyCode(kind); return Object.assign(problem(code, 429, QUEUE_BUSY_MESSAGES[code]), { retryAfter: 60 }); };
 // The network a lane share counts: an IPv4 address, or the /48 of an IPv6 /64,
@@ -94,9 +104,9 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
   const columns = new Set(db.prepare('PRAGMA table_info(justup_tasks)').all().map((column) => column.name));
   for (const [column, definition] of [['lane', "TEXT NOT NULL DEFAULT 'system'"], ['network_key', 'TEXT'], ['access', 'TEXT']])
     if (!columns.has(column)) db.exec(`ALTER TABLE justup_tasks ADD COLUMN ${column} ${definition}`);
-  // The next other-lane turn and the paid claims in a row that passed over other work.
-  // Kept apart from task rows, which owners can delete.
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_task_turn (id INTEGER PRIMARY KEY CHECK(id=1),
+  // Per place: the next other-lane turn and the paid claims in a row that passed
+  // over other work. Kept apart from task rows, which owners can delete.
+  db.exec(`CREATE TABLE IF NOT EXISTS justup_task_turn (place TEXT PRIMARY KEY CHECK(place IN ('reader','background')),
     position INTEGER NOT NULL CHECK(position >= 0), paid_run INTEGER NOT NULL CHECK(paid_run >= 0)) STRICT`);
   // Called in the same transaction as each terminal failure of their kind, with
   // {id, ownerId, kind, errorCode}, however the task failed: by its handler, by
@@ -131,8 +141,8 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
         || (kind === WIRE_KIND) !== (ownerId === WIRE_OWNER)
         || admission !== null && (typeof admission !== 'object' || !['paid', 'trial', 'open'].includes(admission.access))) throw problem('invalid_input');
     const json = boundedJson(payload, 16_384);
-    const lane = SYSTEM_KINDS.has(kind) ? 'system' : kind.startsWith('billing_') ? 'billing' : READER_BACKGROUND_KINDS.has(kind) ? 'background'
-      : admission === null ? 'system' : admission.access;
+    const lane = KEPT_KINDS.has(kind) || admission === null ? 'system' : kind.startsWith('billing_') ? 'billing'
+      : READER_BACKGROUND_KINDS.has(kind) ? 'background' : admission.access;
     const network = NETWORK_LANES.has(lane) ? checkedNetworkKey(admission?.networkKey ?? null) : null, access = admission?.access ?? null;
     const work=() => {
       const existing = db.prepare('SELECT * FROM justup_tasks WHERE owner_id=? AND kind=? AND request_key=?').get(ownerId, kind, requestKey);
@@ -174,7 +184,11 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
   function admit(kind, lane, network, access) {
     const count = (where, ...values) => db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${ACTIVE} AND lane=? AND ${where}`).get(lane, ...values).n;
     const size = lanes[lane];
-    if (!NETWORK_LANES.has(lane)) { if (count('1') >= size) throw queueBusy(kind); return; }
+    if (!NETWORK_LANES.has(lane)) {
+      const kept = lane === 'system' && !KEPT_KINDS.has(kind) ? Math.min(SYSTEM_KEPT, size - 1) : 0;
+      if (count('1') >= size || (kept && count(`kind NOT IN ('${CLEANUP_KIND}','${WIRE_KIND}')`) >= size - kept)) throw queueBusy(kind);
+      return;
+    }
     const paid = access === 'paid', reserved = lane === 'background' ? lanes.backgroundPaid : 0;
     const held = reserved ? count("network_key=? AND access IS NOT 'paid'", network) : count('network_key=?', network);
     const paidHeld = reserved ? count("access='paid'") : 0;
@@ -197,18 +211,22 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
     failed(exhausted.map(({ id }) => db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(id)).filter((row) => row?.status === 'failed'));
   }
   function recover() { return transaction(db, recoverWithinTransaction); }
-  function claim({ workerId, kinds = null, leaseMs = 60_000 } = {}) {
-    if (typeof workerId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(workerId)
+  // Claims the next task of a place, or null while that place already runs one.
+  // Without a place, kinds that are all background kinds name the background place.
+  function claim({ workerId, kinds = null, leaseMs = 60_000,
+    place = kinds?.length && kinds.every((kind) => BACKGROUND_KINDS.includes(kind)) ? 'background' : 'reader' } = {}) {
+    if (typeof workerId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(workerId) || !PLACES.includes(place)
         || !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 300_000
         || (kinds != null && (!Array.isArray(kinds) || kinds.length > 32 || kinds.some((k) => !KIND.test(k))))) throw problem('invalid_input');
     return transaction(db, () => {
       recoverWithinTransaction();
-      if (db.prepare("SELECT 1 FROM justup_tasks WHERE status='running' LIMIT 1").get()) return null;
-      const filter = kinds == null ? '' : kinds.length ? `AND kind IN (${kinds.map(() => '?').join(',')})` : 'AND 0';
+      const within = PLACE_SQL[place];
+      if (db.prepare(`SELECT 1 FROM justup_tasks WHERE status='running' AND ${within} LIMIT 1`).get()) return null;
+      const filter = `AND ${within} ${kinds == null ? '' : kinds.length ? `AND kind IN (${kinds.map(() => '?').join(',')})` : 'AND 0'}`;
       const oldest = (where, ...values) => db.prepare(`SELECT id FROM justup_tasks WHERE status='pending' AND ${where} ${filter} ORDER BY created_at,id LIMIT 1`)
         .get(...values, ...(kinds ?? []));
-      const state = db.prepare('SELECT position, paid_run AS paidRun FROM justup_task_turn WHERE id=1').get() ?? { position: 0, paidRun: 0 };
-      const paid = oldest("lane='paid'");
+      const state = db.prepare('SELECT position, paid_run AS paidRun FROM justup_task_turn WHERE place=?').get(place) ?? { position: 0, paidRun: 0 };
+      const paid = oldest(PAID_SQL);
       let row = null, { position, paidRun } = state;
       if (!paid || paidRun >= PAID_RUN) for (let step = 0; step < TURNS.length && !row; step++) {
         const turn = TURNS[(state.position + step) % TURNS.length];
@@ -217,11 +235,11 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
       }
       if (!row && paid) {
         row = paid;
-        const others = db.prepare(`SELECT 1 FROM justup_tasks WHERE status='pending' AND lane<>'paid' ${filter} LIMIT 1`).get(...(kinds ?? []));
+        const others = db.prepare(`SELECT 1 FROM justup_tasks WHERE status='pending' AND NOT (${PAID_SQL}) ${filter} LIMIT 1`).get(...(kinds ?? []));
         paidRun = others ? Math.min(paidRun + 1, PAID_RUN) : 0;
       }
       if (!row) return null;
-      db.prepare('INSERT INTO justup_task_turn VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET position=excluded.position,paid_run=excluded.paid_run').run(position, paidRun);
+      db.prepare('INSERT INTO justup_task_turn VALUES(?,?,?) ON CONFLICT(place) DO UPDATE SET position=excluded.position,paid_run=excluded.paid_run').run(place, position, paidRun);
       db.prepare("UPDATE justup_tasks SET status='running',worker_id=?,lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE id=?")
         .run(workerId, randomUUID(), now() + leaseMs, now(), row.id);
       return byId(row.id);
@@ -242,18 +260,6 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
       return changed;
     };
     return db.isTransaction ? work() : transaction(db, work);
-  }
-  // Whether this running background task should yield: a paid reader's task waits.
-  function waitingAhead(task) {
-    return BACKGROUND_KINDS.includes(task.kind) && !!db.prepare("SELECT 1 FROM justup_tasks WHERE status='pending' AND lane='paid' LIMIT 1").get();
-  }
-  // Called after the runner has awaited the cancelled background task. It goes
-  // back to the queue unchanged; a preemption is not an attempt.
-  function pauseBackground(id, leaseToken) {
-    return db.prepare(`UPDATE justup_tasks SET status='pending',error_code=NULL,attempts=max(attempts-1,0),
-      output_json=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?
-      WHERE id=? AND kind IN (${BACKGROUND_KINDS.map(() => '?').join(',')}) AND status='running' AND lease_token=? AND lease_until>?`)
-      .run(now(),id,...BACKGROUND_KINDS,leaseToken,now()).changes === 1;
   }
   // These helpers deliberately do not open transactions: auth and feature deletion
   // compose them inside their existing transaction, making late completions inert.
@@ -297,5 +303,5 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
       result: completed ? result : null,
       error: failed ? { code: SAFE_TASK_ERRORS.has(task.errorCode) ? task.errorCode : 'task_failed', message: TASK_ERROR_MESSAGES[task.errorCode] ?? 'This task could not finish.', retryable: RETRYABLE_TASK_ERRORS.has(task.errorCode) } : null };
   }
-  return { enqueue, get, claim, heartbeat, complete, recover, onTerminalFailure, waitingAhead, pauseBackground, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
+  return { enqueue, get, claim, heartbeat, complete, recover, onTerminalFailure, cancel, cancelOwner, deleteOwner, delete: deleteTask, releaseCleanupReceipt, publicView };
 }

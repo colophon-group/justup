@@ -214,32 +214,27 @@ test('configuration pins source version and rejects extra keys or caller-selecte
     await assert.rejects(createHiringWireRunner({...s,hiringWire:model,sourceCoverage,...extra}),TypeError);
   }
 });
-test('preempted weekly editorial settles, publishes nothing, then resumes the same task after foreground work',async t=>{
-  const s=state(t);let started,turn=0,settled=false;
+test('a weekly editorial runs beside a paid search and is not interrupted by it',async t=>{
+  const s=state(t);let started,finish;
   const active=new Promise(resolve=>started=resolve);
   const fake=fakes({decide:async(context,{signal})=>{
-    if(++turn===1) {
-      started();await new Promise((_,reject)=>signal.addEventListener('abort',()=>{settled=true;reject(Error('aborted'));},{once:true}));
-    }
+    started();await new Promise(resolve=>finish=resolve);assert.equal(signal.aborted,false);
     return {snapshotId:context.snapshot.id,items:[{factId:context.facts[0].id,angle:'increase'}]};
   }});
   const {wire,api}=await composition(s,fake),runner=createRunner({tasks:s.tasks,beforeClaim:wire.beforeClaim,pollMs:10,handlers:{
-    hiring_wire:wire.runTask,search_intent:()=>{assert.equal(settled,true);return {status:'succeeded'};}
+    hiring_wire:wire.runTask,search_intent:()=>({status:'succeeded'})
   }});
-  const pending=runner.runOnce();await active;
-  const wireId=s.db.prepare("SELECT id FROM justup_tasks WHERE kind='hiring_wire'").get().id;
+  const pending=runner.runPlace('background');await active;
   const foreground=s.tasks.enqueue({ownerId:'account',kind:'search_intent',requestKey:'interactive',admission:{networkKey:'k',access:'paid'},payload:{}});
-  await pending;
-  assert.equal(s.tasks.get('__hiring_wire__',wireId).status,'pending');assert.equal(published(api).state,'unavailable');
-  assert.equal(s.db.prepare('SELECT error_code FROM hiring_wire_executions').get().error_code,'task_preempted');
-  await runner.runOnce();assert.equal(s.tasks.get('account',foreground.id).status,'succeeded');
-  await runner.runOnce();assert.equal(published(api).state,'published');assert.equal(fake.calls(),2);
+  assert.equal(await runner.runPlace('reader'),true);assert.equal(s.tasks.get('account',foreground.id).status,'succeeded');
+  finish();assert.equal(await pending,true);
+  assert.equal(published(api).state,'published');assert.equal(fake.calls(),1);
   assert.equal(s.db.prepare("SELECT count(*) n FROM justup_tasks WHERE kind='hiring_wire'").get().n,1);
 });
 test('a Wire task whose runner died is recovered after its lease and published',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'wire-expired-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const path=join(directory,'queue.sqlite'),s=state(t,{path}),fake=fakes(),{wire}=await composition(s,fake);
-  await wire.beforeClaim();const held=s.tasks.claim({workerId:'died',leaseMs:1000});
+  await wire.beforeClaim();const held=s.tasks.claim({workerId:'died',leaseMs:1000,place:'background'});
   s.db.close();
   const restarted=state(t,{path,at:AT+60_000}),next=await composition(restarted,fake);
   assert.equal(await next.runner.runOnce(),true);

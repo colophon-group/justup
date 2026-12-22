@@ -384,7 +384,9 @@ test('a full system lane keeps billing closed and its single termination reserva
   const f=await fixture(t);f.start();await f.work();
   const active=f.app.tasks.enqueue({ownerId:f.owner.account.id,kind:'synthetic_foreground',requestKey:'active',payload:{}});
   const claim=f.app.tasks.claim({workerId:'active-worker',kinds:['synthetic_foreground'],leaseMs:90_000});assert.equal(claim.id,active.id);
-  for(let index=0;index<DEFAULT_LANES.system-1;index++)f.app.tasks.enqueue({ownerId:`synthetic-owner-${index}`,kind:'synthetic_foreground',requestKey:`capacity-${index}`,payload:{}});
+  // Other system work takes all but the two places kept for termination and the Wire; two Wire tasks take those.
+  for(let index=0;index<DEFAULT_LANES.system-3;index++)f.app.tasks.enqueue({ownerId:`synthetic-owner-${index}`,kind:'synthetic_foreground',requestKey:`capacity-${index}`,payload:{}});
+  for(const week of ['one','two'])f.app.tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:`week-${week}`,payload:{}});
   assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM justup_tasks WHERE status IN ('pending','running')").get().n,DEFAULT_LANES.system);
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
   const reserved=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get();assert.equal(reserved.task_id,null);
@@ -544,10 +546,10 @@ test('restored subscriptions enter the queue in bounded batches and closing acco
   }
   assert.equal(f.api.pauseRestoredSubscriptions(),39);
   const count=table=>db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
-  f.api.cleanup();assert.equal(count('justup_billing_operations'),32);assert.equal(count('justup_billing_restored'),38);
-  f.api.cleanup();assert.equal(count('justup_billing_operations'),32);assert.equal(count('justup_billing_restored'),38);
-  db.exec("UPDATE justup_billing_operations SET status='ready'");f.api.cleanup();assert.equal(count('justup_billing_operations'),6);assert.equal(count('justup_billing_restored'),6);
-  assert.equal(count('justup_tasks'),6);
+  f.api.cleanup();assert.equal(count('justup_billing_operations'),4);assert.equal(count('justup_billing_restored'),38);
+  f.api.cleanup();assert.equal(count('justup_billing_operations'),4);assert.equal(count('justup_billing_restored'),38);
+  db.exec("UPDATE justup_billing_operations SET status='ready'");f.api.cleanup();assert.equal(count('justup_billing_operations'),4);assert.equal(count('justup_billing_restored'),34);
+  assert.equal(count('justup_tasks'),4);
 });
 
 for(const recovery of ['startup','beforeClaim','observed','committed'])test(`terminal completion ${recovery} is released only by protected API cleanup`,async t=>{
