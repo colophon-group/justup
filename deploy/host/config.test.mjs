@@ -18,7 +18,7 @@ import { bindRunnerConfig, RUNNER_KEYS } from '../../server/runner-adapter.mjs';
 import { describeRelease } from '../release/release.mjs';
 import { alertConfigFromEnv } from './alert.mjs';
 import { backupSettings } from './backup.mjs';
-import { checkConfig, exampleSettings, unitEnvironment, Unfit, writeConfig } from './config.mjs';
+import { CHANGE_MAX_DAILY, checkConfig, exampleSettings, unitEnvironment, Unfit, writeConfig } from './config.mjs';
 import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } from './settings.mjs';
 
 process.umask(0o022);
@@ -55,9 +55,10 @@ function readBy(env, ...readers) {
 }
 
 test('everything a unit sets is read by its program', async () => {
-  // The program reads the port itself, after its configuration.
-  assert.match(await readFile(new URL('../../server/main.mjs', import.meta.url), 'utf8'), /runtimeEnv\(process\.env, 'PORT'\)/u);
-  const read = { 'justup-preview-api.service': readBy(FULL, configFromEnv).add('JUSTUP_PORT'), '../ingest/justup-ingest.service': readBy({}, ingestConfigFromEnv), 'justup-preview-runner.service': new Set() };
+  // The program reads the address and the port itself, after its configuration.
+  const program = await readFile(new URL('../../server/main.mjs', import.meta.url), 'utf8');
+  for (const name of ['HOST', 'PORT']) assert.ok(program.includes(`runtimeEnv(process.env, '${name}')`), name);
+  const read = { 'justup-preview-api.service': readBy(FULL, configFromEnv).add('JUSTUP_PORT').add('JUSTUP_HOST'), '../ingest/justup-ingest.service': readBy({}, ingestConfigFromEnv), 'justup-preview-runner.service': new Set() };
   for (const [unit, names] of Object.entries(read)) assert.deepEqual(Object.keys(await unitEnvironment(unit)).filter(name => !names.has(name)), [], unit);
 });
 
@@ -68,7 +69,8 @@ test('the list holds exactly the files the units load', async () => {
     if (!name.endsWith('.service')) continue;
     const unit = await readFile(new URL(`${directory}${name}`, import.meta.url), 'utf8');
     for (const [, path] of unit.matchAll(/^EnvironmentFile=(.*)$/gmu)) {
-      if (path === '/srv/justup_preview/current/identity.env') continue;
+      // justup-deploy writes these two.
+      if (['/srv/justup_preview/current/identity.env', '/srv/justup_preview/accepted-drop.env'].includes(path)) continue;
       const file = /^\/srv\/justup_preview\/current\/config\/([a-z]+\.env)$/u.exec(path)?.[1];
       assert.ok(file, `${name}: ${path}`);
       loaded.add(file);
@@ -203,9 +205,10 @@ test('the mail limits are judged together, so any plan fits', async () => {
 
 test('the reserve holds every mail that is not a sign-in code', async () => {
   const problems = async change => (await problemsOf(writeConfig(release, await place(), { env: { ...FULL, ...change }, ...options }))).map(problem => problem.split(',')[0]);
-  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '9', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '279' }), []);
-  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '8', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '278' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 9', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 279']);
-  assert.deepEqual(await problems({ JUSTUP_ALERT_MAX_DAILY: '13' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 16', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 496']);
+  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '15', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '465' }), []);
+  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '14', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '464' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 15', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 465']);
+  assert.deepEqual(await problems({ JUSTUP_ALERT_MAX_DAILY: '7' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 16', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 496']);
+  assert.match(await readFile(new URL('./justup-deploy', import.meta.url), 'utf8'), new RegExp(`^CHANGE_MAX_DAILY, .* = ${CHANGE_MAX_DAILY}, `, 'mu'));
 });
 
 test('the AI filter needs a recorded evaluation pass, and only when it is on', async () => {

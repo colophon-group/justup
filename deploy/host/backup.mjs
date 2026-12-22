@@ -16,8 +16,10 @@ export const KEPT_SETS = 7;
 // A copy leaves before it is seven days old. The next run can start almost two hours later, when this one or that one waits
 // for an ingest; after three hours without a backup the operator gets a mail.
 const HOUR_MS = 3_600_000, KEPT_MS = DELETION_RETENTION_MS - 3 * HOUR_MS, SENT = 'sent', JOURNAL_DIRECTORY = 'journal';
-// The next job sweep needs room beside the new set for its temporary tables: about 1 GB for 600,000 postings.
+// The next job sweep needs room beside the finished set for its temporary tables: about 1 GB for 600,000 postings.
 const RESERVE_BYTES = 256 * 1024 ** 2, SWEEP_BYTES = 1024 ** 3;
+// justup-deploy names them.
+const REPLACED = 'replaced-';
 const SET = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/u;
 export const setName = at => new Date(at).toISOString().replace(/[-:]|\.\d{3}/gu, '');
 const takenAt = name => Date.parse(name.replace(SET, '$1-$2-$3T$4:$5:$6Z'));
@@ -30,6 +32,8 @@ export function expire({ volume, now }) {
   // Sets of today, and of a later day after the clock jumped, do not push earlier ones out.
   const sets = listSets(backups).filter(set => recent(takenAt(set))), earlier = sets.filter(set => day(set) < day(setName(now)));
   const keep = new Set([...sets.filter(set => !earlier.includes(set)), ...earlier.slice(1 - KEPT_SETS)]);
+  // The databases that a restore replaced.
+  for (const name of readdirSync(backups)) if (name.startsWith(REPLACED) && recent(takenAt(name.slice(REPLACED.length)))) keep.add(name);
   if (recent(statSync(join(backups, JOURNAL_DIRECTORY), { throwIfNoEntry: false })?.mtimeMs ?? 0)) keep.add(JOURNAL_DIRECTORY);
   for (const name of readdirSync(backups)) if (!keep.has(name)) rmSync(join(backups, name), { recursive: true, force: true });
 }
@@ -61,13 +65,13 @@ function copyDatabase({ state, backups, name, clock, privateKey }) {
 
 // Checked against the state the database had just before the copy. Without a key the copy is unsigned; it stands beside the
 // last signed one until the next run.
-function copyJournal({ state, backups, clock, privateKey }) {
+function copyJournal({ state, journals, backups, clock, privateKey }) {
   return place(backups, privateKey ? JOURNAL_DIRECTORY : 'journal-unsigned', directory => reading(join(state, DATABASE), db => {
     const copy = join(directory, JOURNAL);
     db.exec('BEGIN');
     db.prepare('SELECT count(*) FROM sqlite_schema').get();
     const at = clock();
-    writeFileSync(copy, readFileSync(join(state, JOURNAL), { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK }), { mode: 0o600 });
+    writeFileSync(copy, readFileSync(join(journals, JOURNAL), { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK }), { mode: 0o600 });
     deletionsToReplay({ db, path: copy });
     sync(copy);
     if (privateKey) writeManifest(directory, { set: null, copied: { [JOURNAL]: at }, privateKey });
@@ -92,23 +96,28 @@ function addJournal({ backups, name, privateKey }) {
 const size = path => statSync(path, { throwIfNoEntry: false })?.size ?? 0;
 const setBytes = (backups, set) => size(join(backups, set, PACKED)) + size(join(backups, set, JOURNAL));
 const newestRestorable = backups => listSets(backups).findLast(set => existsSync(join(backups, set, JOURNAL)));
-// The copy and the compressed file, which can be as large, and the room for a sweep. What follows needs no more than that.
-const bytesForNewSet = state => 2 * (size(join(state, DATABASE)) + size(join(state, `${DATABASE}-wal`))) + SWEEP_BYTES + RESERVE_BYTES;
+const databaseBytes = state => size(join(state, DATABASE)) + size(join(state, `${DATABASE}-wal`));
+// The compressed file is at most 28 % of the copy, so half is ample. The copy is gone before a sweep can start, because the
+// two take turns. So the larger is needed of: the copy with its compressed file, and that file with a sweep.
+export const bytesForNewSet = database => Math.max(1.5 * database, 0.5 * database + SWEEP_BYTES) + RESERVE_BYTES;
 const freeBytes = path => { const { bavail, bsize } = statfsSync(path); return bavail * bsize; };
 const noRoom = () => Object.assign(new Error('The volume has too little free space.'), { code: 'backup_no_room' });
 
-// Deletes the oldest sets until a new one fits. The newest set that can be restored stays, and all do when that would not help.
+// Deletes sets until a new one fits: the oldest that were sent, then the oldest that never were. The newest set that can be
+// restored stays, and all do when that would not help. Returns whether one is gone that was never sent.
 function makeRoom({ state, backups, free }) {
-  const sets = listSets(backups), kept = newestRestorable(backups) ?? sets.at(-1), given = [];
-  let missing = bytesForNewSet(state) - free(backups);
-  for (const set of sets) if (missing > 0 && set !== kept) { given.push(set); missing -= setBytes(backups, set); }
+  const sets = listSets(backups), kept = newestRestorable(backups) ?? sets.at(-1), given = [], sent = set => existsSync(join(backups, set, SENT));
+  let missing = bytesForNewSet(databaseBytes(state)) - free(backups);
+  for (const set of [...sets.filter(sent), ...sets.filter(set => !sent(set))]) if (missing > 0 && set !== kept) { given.push(set); missing -= setBytes(backups, set); }
   if (missing > 0) throw noRoom();
+  const unsent = given.some(set => !sent(set));
   for (const set of given) rmSync(join(backups, set), { recursive: true, force: true });
+  return unsent;
 }
 
 // How many sets like the newest can stay while the next one is taken.
 function roomBeside({ state, backups, free }) {
-  const sets = listSets(backups), room = sets.reduce((sum, set) => sum + setBytes(backups, set), free(backups) - bytesForNewSet(state));
+  const sets = listSets(backups), room = sets.reduce((sum, set) => sum + setBytes(backups, set), free(backups) - bytesForNewSet(databaseBytes(state)));
   return Math.max(0, Math.min(KEPT_SETS - 1, Math.floor(room / (sets.length ? setBytes(backups, sets.at(-1)) : size(join(state, DATABASE)) || 1))));
 }
 
@@ -116,7 +125,7 @@ function roomBeside({ state, backups, free }) {
 // `put(key, file)`, which stores it. `signer()` returns the key that signs. A failure carries the step it happened in,
 // because its own message may name data. One failure does not stop the rest, above all not the journal.
 export async function backUp({ volume = VOLUME, clock = Date.now, connect, signer, free = freeBytes }) {
-  const now = clock(), state = join(volume, 'state'), backups = join(volume, 'backups'), name = setName(now), sealed = join(backups, '.sealed'), failures = [];
+  const now = clock(), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups'), name = setName(now), sealed = join(backups, '.sealed'), failures = [];
   const attempt = async (code, work) => {
     try { await work(); return true; } catch (cause) { failures.push(Object.assign(new Error('The backup failed.', { cause }), { code: cause.code === 'backup_no_room' ? cause.code : code })); return false; }
   };
@@ -140,14 +149,17 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
   };
 
   // Before the database, so that a run that is killed while it copies that has already sent the journal.
-  const copy = async () => await attempt('journal_copy_failed', () => copyJournal({ state, backups, clock, privateKey })) && privateKey !== null;
+  const copy = async () => await attempt('journal_copy_failed', () => copyJournal({ state, journals, backups, clock, privateKey })) && privateKey !== null;
   let copied = await copy();
   if (copied && remote) await attempt('journal_upload_failed', () => send(join(backups, JOURNAL_DIRECTORY), [JOURNAL], 'journals', identity()));
 
-  let newest = listSets(backups).find(set => day(set) === day(name)), taken = false;
+  // A set from before a restore does not hold the database of now.
+  const restoredAt = Math.max(0, ...readdirSync(backups).filter(entry => entry.startsWith(REPLACED)).map(entry => takenAt(entry.slice(REPLACED.length))));
+  let newest = listSets(backups).find(set => day(set) === day(name) && takenAt(set) > restoredAt), taken = false;
   if (!newest && privateKey) {
     taken = await attempt('backup_copy_failed', async () => {
-      makeRoom({ state, backups, free });
+      // The new set is made all the same, but the operator has to know.
+      if (makeRoom({ state, backups, free })) failures.push(Object.assign(new Error('A set was deleted that was never sent.'), { code: 'unsent_set_deleted' }));
       await copyDatabase({ state, backups, name, clock, privateKey });
     });
     if (taken) {

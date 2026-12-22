@@ -152,10 +152,21 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
       return { overrun };
     });
   }
-  // Stops a provider until an operator deletes the row; the first reason is kept.
-  function halt(provider, reason) {
+  // Stops a provider until an operator clears it.
+  // The first reason stays, except when `replace` says that the new one asks for more.
+  function halt(provider, reason, { replace = false } = {}) {
     if (typeof provider !== 'string' || typeof reason !== 'string' || !/^[a-z_]{1,40}$/u.test(reason)) throw new SpendError('invalid_request');
-    db.prepare('INSERT OR IGNORE INTO justup_model_spend_halts VALUES(?,?,?)').run(provider, reason, now());
+    db.prepare(`INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO justup_model_spend_halts VALUES(?,?,?)`).run(provider, reason, now());
+  }
+  // Clears a halt whose reason the operator names. Without a match it only reports, with what the ledger holds.
+  function clearHalt(provider, reason) {
+    return tx(db, () => {
+      const row = db.prepare('SELECT reason,created_at FROM justup_model_spend_halts WHERE provider=?').get(provider), today = utcDay(now());
+      const cleared = row !== undefined && row.reason === reason;
+      if (cleared) db.prepare('DELETE FROM justup_model_spend_halts WHERE provider=?').run(provider);
+      return { cleared, reason: row?.reason ?? null, haltedAt: row ? new Date(row.created_at).toISOString() : null,
+        todayNanodollars: spent(provider, 'app', '', today), monthNanodollars: spent(provider, 'app', '', monthStart(today)) };
+    });
   }
   // What an operator has to look at. A reason is a code, never an amount or an owner.
   const halts = () => db.prepare('SELECT provider,reason,created_at FROM justup_model_spend_halts ORDER BY provider').all()
@@ -171,5 +182,5 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
     db.prepare('DELETE FROM justup_model_spend WHERE day<?').run(oldest);
     db.prepare('DELETE FROM justup_model_spend_reservations WHERE day<?').run(oldest);
   }
-  return { status, check, reserve, settle, halt, halts, deleteOwner, cleanup };
+  return { status, check, reserve, settle, halt, halts, clearHalt, deleteOwner, cleanup };
 }

@@ -23,11 +23,7 @@ test('the timer starts the one-shot service that runs the ingest module', () => 
   assert.deepEqual(service.get('Type'), ['oneshot']);
   const [command] = service.get('ExecStart'), [directory] = service.get('WorkingDirectory');
   assert.equal(directory, '/srv/justup_preview/current/app');
-  assert.match(command, / --max-semi-space-size=4 server\/ingest\.mjs$/u);
-  // The guide's command for one run by hand starts the same program with the same memory. It waits for a backup without an end.
-  const guide = readFileSync(new URL('README.md', import.meta.url), 'utf8');
-  assert.ok(guide.includes(`/usr/bin/flock --no-fork /srv/justup_preview/state ${command.slice(command.indexOf('/srv/justup_preview/current/'))} --accept-drop`));
-  assert.ok(guide.includes(`-p MemoryMax=${service.get('MemoryMax')[0]} `));
+  assert.match(command, / --max-semi-space-size=4 server\/ingest\.mjs$/u); assert.deepEqual(service.get('MemoryMax'), ['512M']);
   assert.ok(existsSync(new URL('../../server/ingest.mjs', import.meta.url)));
   assert.ok(service.get('Environment').includes('JUSTUP_SHARED_STATE=true'));
 });
@@ -60,4 +56,19 @@ test('unit and guide name one configuration file, and the ingest does not start 
   const named = guide.match(/[^\s`=]*ingest\.env/gu);
   assert.ok(named.length > 0);
   assert.deepEqual([...new Set(named)], [path]);
+});
+
+test('the run that accepts a drop equals the ingest but for its names, its order and the accepted number, and has no timer', () => {
+  const lines = name => readFileSync(new URL(name, import.meta.url), 'utf8').split('\n').filter(line => !line.startsWith('#'));
+  const ingest = lines('justup-ingest.service'), accepting = lines('justup-ingest-accept-drop.service');
+  // Last, so that no deployed configuration overrides it.
+  const number = accepting.indexOf('EnvironmentFile=/srv/justup_preview/accepted-drop.env');
+  assert.equal(number, accepting.findLastIndex(line => line.startsWith('Environment')));
+  accepting.splice(number, 1);
+  // The number is gone after the run, however it ended.
+  accepting.splice(accepting.indexOf('ExecStopPost=+/usr/bin/rm -f /srv/justup_preview/accepted-drop.env'), 1);
+  assert.equal(accepting.length, ingest.length);
+  assert.deepEqual(accepting.filter((line, index) => line !== ingest[index]), ['Description=Justup job ingest that accepts a drop', 'After=network-online.target justup-ingest.service',
+    `${ingest.find(line => line.startsWith('ExecStart='))} --accept-drop \${JUSTUP_ACCEPTED_DROP}`]);
+  assert.ok(!existsSync(new URL('justup-ingest-accept-drop.timer', import.meta.url)));
 });

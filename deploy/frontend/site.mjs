@@ -31,7 +31,7 @@ export async function missingRecords(site, resolver) {
   const text = async name => (await resolver.resolveTxt(name).catch(absent)).map(parts => parts.join(''));
   const origin = new URL(site.apiOrigin).hostname;
   if (!(await resolver.resolve4(origin).catch(absent)).length) {
-    missing.push(`${origin}: no address. Add it as the public hostname of the tunnel ${site.worker} in the Cloudflare dashboard, for http://127.0.0.1:8787.`);
+    missing.push(`${origin}: no address. Add it as the public hostname of the tunnel ${site.worker} in the Cloudflare dashboard, for http://127.0.87.1:8787.`);
   }
   if (!(await text(bounceDomain)).some(value => /^v=spf1 .*include:amazonses\.com/u.test(value))) missing.push(`${bounceDomain}: no SPF record (TXT) for mail from ${domain}.`);
   if (!(await resolver.resolveMx(bounceDomain).catch(absent)).length) missing.push(`${bounceDomain}: no MX record for bounced mail.`);

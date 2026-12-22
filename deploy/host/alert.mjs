@@ -12,7 +12,7 @@ import { SOURCE_FIELDS } from '../../server/source-contract.mjs';
 import { readHealth, readSignInCodes } from '../frontend/health.mjs';
 
 const VOLUME = '/srv/justup_preview';
-const SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
+const ASIDE = 'damaged deletion journal', SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
 const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', API = 'justup-preview-api.service', RUNNER = 'justup-preview-runner.service', BILLING_LOG = 'the log of Stripe events';
 const BACKUP = 'justup-backup.service', BACKUP_TIMER = 'justup-backup.timer', ROOM = 'room for backups';
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
@@ -154,6 +154,9 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   else if (!health.ready) found.site = 'is not ready';
   for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
 
+  // Told by mail as soon as it exists, and as over when it is gone.
+  if (!health) leave(ASIDE); else if (health.journalSetAsideUntil) found[ASIDE] = `lies aside. It names deleted records and is deleted at ${minutes(health.journalSetAsideUntil)}. The new one holds what could be read of it${health.journalUnreadable ? `, but not ${health.journalUnreadable} unreadable lines: look at them and delete the file as soon as you can` : ''}. The earlier backups cannot be restored with that: delete them and take a new one`;
+
   // Only a sweep accepted after the problem started or came back ends it: neither a run in progress nor a restarted host does.
   // The API judges the age of the listings, which also grows while the source stands still. A run in progress may be about to
   // renew them, so that alone starts no problem before it ends; the time limit of its unit bounds the wait.
@@ -195,7 +198,7 @@ function note(previous, seen, now, logLine) {
     if (ingest.told.length) ingest.reminder = `${INGEST} still has no accepted sweep, or the source stands still, after 12 hours.`;
   }
   if (problems[BACKUP] && seen.backup) problems[BACKUP].note = lastSet(seen.backup.lastSetExpiresAt);
-  for (const name of [BACKUP, BACKUP_TIMER]) {
+  for (const name of [BACKUP, BACKUP_TIMER, ASIDE]) {
     const problem = problems[name];
     if (problem?.told.length && problem.wellSince === undefined && now - problem.toldAt >= DAY_MS) problem.reminder = `${name} still ${problem.summary}.${problem.note ?? ''}`;
   }
@@ -257,7 +260,8 @@ export function safeLogLine(output) {
   const counts = (value, names) => Object.fromEntries(names.filter(name => count(value?.[name])).map(name => [name, value[name]]));
   for (const line of output.trimEnd().split('\n').reverse()) {
     let value; try { value = JSON.parse(line); } catch { continue; }
-    if (value === null || typeof value !== 'object') continue;
+    // A sweep also writes lines while it goes on; how it ended says more.
+    if (value === null || typeof value !== 'object' || value.event === 'ingest' && !['succeeded', 'failed'].includes(value.status)) continue;
     const safe = {};
     for (const key of ['event', 'status', 'error', 'code']) if (code(value[key])) safe[key] = value[key];
     if (value.refused && typeof value.refused === 'object') safe.refused = counts(value.refused, ['stored', 'expected', 'received', 'distinct', 'malformed', 'missing', 'redated']);
@@ -325,6 +329,16 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
   writeState(path, due.after);
 }
 
+// Sends what justup-deploy, which alone can read the audit log, says of a deployment or rollback. It keeps no state here: the
+// audit log says what was told. The mail has the same id in every try, so it arrives once.
+export async function tellChange(text, { send, wait = () => sleep(3_000) }) {
+  if (!/^[\x20-\x7e\n]{1,7000}$/u.test(text) || !text.trim()) throw new Error('Not a line of the audit log.');
+  const mail = compose('Justup: a deployment or rollback', `${text.trimEnd()}\n\nIf this was not you, someone else has the deployment key: remove it from the host, and look at what runs there.\n`);
+  for (let left = 3; ; await wait()) {
+    try { return await send(mail); } catch (error) { if (!--left) throw error; }
+  }
+}
+
 export function run(command, ...args) {
   return execFileSync(command, args, { encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 }
@@ -352,8 +366,9 @@ export function alertConfigFromEnv(env) {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const { maxDaily, ...account } = alertConfigFromEnv(process.env);
-    const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8'));
-    await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send: mail => sendAlert({ ...account, ...mail }) });
+    const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8')), send = mail => sendAlert({ ...account, ...mail });
+    if (process.argv[2] === 'change') await tellChange(readFileSync(0, 'utf8'), { send });
+    else await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send });
   } catch (error) {
     console.error(JSON.stringify({ event: 'alert', status: 'failed', error: error.code ?? 'internal_error' }));
     process.exitCode = 1;

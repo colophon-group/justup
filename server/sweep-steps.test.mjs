@@ -108,9 +108,9 @@ function importer(t, jobs, start) {
   const store = openStore(); t.after(() => store.close());
   let at = start; const source = createFakeSource({ jobs }), lines = [];
   const client = createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, sleep: async (ms) => { at += ms; }, now: () => at, timeoutMs: 1000 });
-  async function run({ ends = Infinity, acceptDrop = false } = {}) {
+  async function run({ ends = Infinity, acceptedDrop = 0 } = {}) {
     let pauses = 0;
-    const result = await runIngest({ store, client, acceptDrop, now: () => at, log: (line) => lines.push(line), sleep: async () => { if (++pauses >= ends) throw Object.assign(new Error('ended'), { code: 'ended_early' }); } })
+    const result = await runIngest({ store, client, acceptedDrop, now: () => at, log: (line) => lines.push(line), sleep: async () => { if (++pauses >= ends) throw Object.assign(new Error('ended'), { code: 'ended_early' }); } })
       .then((summary) => summary.seen, (error) => error.code);
     return { result, pauses };
   }
@@ -160,9 +160,9 @@ test('an accepted loss whose run ends early is recorded by the repeat with the f
     assert.equal((await f.run()).result, 1000);
     assert.equal((await next(left)).result, 'sweep_incomplete');
     // Some or all of its closures are written; the record is not.
-    assert.equal((await next(left, { acceptDrop: true, ends })).result, 'ended_early');
+    assert.equal((await next(left, { acceptedDrop: 1000 - left, ends })).result, 'ended_early');
     assert.ok(f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE active=0').get().n >= 200);
-    assert.equal((await next(left, { acceptDrop: true })).result, left);
+    assert.equal((await next(left, { acceptedDrop: 1000 - left })).result, left);
     assert.equal(f.store.latestSweep().drop_accepted, 1, `${left} left, ended after step ${ends}`);
     // Both are within the limits of a day that starts at the accepted run.
     for (const later of [left - 10, Math.round(left * 0.85)]) assert.equal((await next(later)).result, later);

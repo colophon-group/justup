@@ -215,9 +215,9 @@ const idFilter = (ids) => `id:=[${ids.map((id) => `\`${id}\``).join(',')}]`;
 
 // One run: stage the window page by page, look up open jobs the sweep missed
 // and companies without a known host, then commit the difference in one
-// transaction. Memory holds one page and the IDs and hosts of those companies. `acceptDrop`
-// lets one run withdraw a large share of the listed postings. `maxJobs` is below the store's own cap only in tests.
-export async function runIngest({ store, client, now = Date.now, deadlineMs = DEFAULT_RUN_DEADLINE_MS, acceptDrop = false, maxJobs = MAX_SWEEP_JOBS, log = () => {}, sleep = delay }) {
+// transaction. Memory holds one page and the IDs and hosts of those companies. `acceptedDrop`
+// is how many postings one run may lose beside the usual share. `maxJobs` is below the store's own cap only in tests.
+export async function runIngest({ store, client, now = Date.now, deadlineMs = DEFAULT_RUN_DEADLINE_MS, acceptedDrop = 0, maxJobs = MAX_SWEEP_JOBS, log = () => {}, sleep = delay }) {
   const startedAt = now();
   // Requests stop at the cutoff, which leaves COMMIT_MARGIN_MS of the deadline for the commit.
   const until = startedAt + deadlineMs - COMMIT_MARGIN_MS;
@@ -275,7 +275,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     // pages a little; far fewer distinct postings than `found` means pages were
     // lost or repeated. This comes before the lookups, which would ask for every
     // missing posting.
-    const { listed, missing, redated, expected, large } = sweep.absence();
+    const { listed, missing, redated, expected, large } = sweep.absence(acceptedDrop);
     const refuse = (code) => {
       refused = { stored: listed, expected, received, distinct, malformed, missing, redated };
       throw new SourceFailure(code);
@@ -289,7 +289,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     if (problems.some(([, { missing = 0 }]) => largeShare(missing, received))) refuse('source_field_missing');
     if (problems.some(([field, { type = 0, length = 0 }]) => largeShare(type + length, carriers[field]))) refuse('source_field_changed');
     if (found - distinct - malformed > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL) || largeShare(malformed, received)
-        || (!acceptDrop && large)) refuse('sweep_incomplete');
+        || large) refuse('sweep_incomplete');
     // The source deletes a closed posting, so one that a complete lookup does not return has
     // closed. The control IDs tell that from an index that answers with nothing.
     const controls = sweep.oldestStaged(LOOKUP_CONTROLS);
@@ -340,7 +340,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
       companyLookupError = error.code;
     }
     const answerMs = client.answerMs();
-    const result = await paced(sweep.write({ verifiedAt: now(), found, answerMs, companyIdentities, companiesUnread, acceptDrop }), sleep);
+    const result = await paced(sweep.write({ verifiedAt: now(), found, answerMs, companyIdentities, companiesUnread, acceptedDrop }), sleep);
     // The sweep is stored: a title index left unmerged only slows searches.
     let compacted;
     try { compacted = await paced(store.compactSearch(), sleep); } catch { compacted = 'failed'; }
@@ -374,14 +374,14 @@ export function ingestConfigFromEnv(env = process.env) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const args = process.argv.slice(2), acceptDrop = args.includes('--accept-drop');
-  if (args.length > (acceptDrop ? 1 : 0)) throw new Error('Usage: node server/ingest.mjs [--accept-drop]');
+  const args = process.argv.slice(2), acceptedDrop = Number(args[1] ?? 0);
+  if (args.length && (args.length !== 2 || args[0] !== '--accept-drop' || !/^[1-9]\d{0,8}$/u.test(args[1]))) throw new Error('Usage: node server/ingest.mjs [--accept-drop <postings>]');
   const config = ingestConfigFromEnv();
   if (!config.dbPath) throw new Error('Set an explicit JUSTUP_DB_PATH.');
   process.umask(config.sharedState ? 0o007 : 0o077);
   const store = openStore(config.dbPath, { sharedState: config.sharedState });
   try {
-    await runIngest({ store, client: createSourceClient(config), deadlineMs: config.deadlineMs, acceptDrop,
+    await runIngest({ store, client: createSourceClient(config), deadlineMs: config.deadlineMs, acceptedDrop,
       log: (line) => console.log(JSON.stringify(line)) });
   } catch { process.exitCode = 1; }
   finally { store.close(); }

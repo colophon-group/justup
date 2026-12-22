@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
-import { KEPT_SETS, backUp, backupSettings, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
+import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
 import { DATABASE, JOURNAL, PACKED, checkSet, packDatabase, readManifest, reading, unpackDatabase, writeManifest } from './backup-set.mjs';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, start = Date.parse('2026-01-10T00:20:00Z');
@@ -25,9 +25,9 @@ const HOST = hex(publicKey);
 // A running application's database and journal, a bucket that keeps a copy of each packed directory and refuses to
 // overwrite one, and a clock.
 function host(t) {
-  const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-backup-test-'))), state = join(volume, 'state'), backups = join(volume, 'backups');
-  mkdirSync(state); mkdirSync(backups);
-  const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE));
+  const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-backup-test-'))), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups');
+  for (const directory of [state, journals, backups]) mkdirSync(directory);
+  const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE), { path: join(journals, JOURNAL), sharedState: true });
   const self = {
     store,
     volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, free: 2 ** 40, settings: true, key: privateKey,
@@ -290,7 +290,7 @@ test('the journal is sent whatever else fails, and the run reports every failure
 test('old sets make room for a new one, but the newest that can be restored stays', async t => {
   const site = host(t), aside = join(site.volume, 'aside'), database = join(site.state, DATABASE);
   const size = path => statSync(path, { throwIfNoEntry: false })?.size ?? 0, stored = name => size(join(site.backups, name, PACKED)) + size(join(site.backups, name, JOURNAL));
-  const needed = () => 2 * (size(database) + size(`${database}-wal`)) + 1280 * 1024 ** 2;
+  const needed = () => bytesForNewSet(size(database) + size(`${database}-wal`));
   for (let day = 0; day < 4; day++, site.now += DAY) await site.run();
   const [first, , third, fourth] = site.sets();
   // One byte more than the oldest set gives: the two oldest go.
@@ -308,10 +308,32 @@ test('old sets make room for a new one, but the newest that can be restored stay
   assert.deepEqual(site.sets(), [good, setName(site.now)]);
   renameSync(aside, site.journalPath);
 
+  // A set that was never sent goes last, although it is the older one, and then the operator hears of it.
+  site.now += DAY; site.free = 2 ** 40; site.offline = true;
+  await assert.rejects(site.run(), { codes: ['journal_upload_failed', 'backup_upload_failed'] });
+  const unsent = setName(site.now);
+  site.offline = false; site.now += DAY; await site.run();
+  const sent = setName(site.now);
+  site.now += DAY; await site.run();
+  for (const set of site.sets()) if (set < unsent) rmSync(join(site.backups, set), { recursive: true });
+  site.now += DAY; site.free = needed() - stored(sent); await site.run();
+  assert.deepEqual([site.sets().includes(unsent), site.sets().includes(sent)], [true, false]);
+  site.now += DAY; site.free = needed() - site.sets().slice(0, 2).reduce((sum, name) => sum + stored(name), 0);
+  await assert.rejects(site.run(), { codes: ['unsent_set_deleted'] });
+  assert.deepEqual([site.sets().includes(unsent), site.sets().at(-1)], [false, setName(site.now)]);
+
   site.now += DAY; site.free = 0;
   const before = site.sets(), live = readFileSync(database);
   await assert.rejects(site.run(), { code: 'backup_no_room' });
   assert.deepEqual([site.sets(), readFileSync(database)], [before, live], 'Nothing is given up when that would not be enough');
+});
+
+test('a database of 2 GiB fits beside its newest set on the volume', () => {
+  const MIB = 1024 ** 2;
+  // What is free of the 8 GiB beside the releases, Claude Code, the database and one set.
+  assert.ok(bytesForNewSet(2048 * MIB) <= 4130 * MIB);
+  // A small database still leaves room for the next sweep.
+  assert.ok(bytesForNewSet(100 * MIB) >= 1024 * MIB);
 });
 
 test('after the clock jumped, the set just taken is the one that is sent', async t => {
