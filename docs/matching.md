@@ -67,7 +67,7 @@ module's `taskResult` deliberately returns no raw task output to the browser.
 
 Register `deleteAccountData(ownerId)` with the auth deletion transaction. The
 intent service calls `deleteSearchData(ownerId,searchId)` from its deletion
-transaction after the shared private-deletion barrier, and `resetSearch` after an
+transaction, after the deletion is recorded, and `resetSearch` after an
 option or follow change, which keeps links and verdicts. These synchronous hooks
 open no nested transaction. Deletion removes matching tasks, work rows, the
 owner's links, verdicts no other search links, and the owner's spend rows.
@@ -75,8 +75,7 @@ App-wide spend remains without an identity, so deletion does not return spend.
 
 Run `cleanup()` at startup and at least once per minute to enforce retention
 and prune old spend rows; page reads also invoke cleanup. The service exposes this
-hook but does not start another scheduler. The isolated database's backup and
-restore generation barrier is owned by the core/auth composition.
+hook but does not start another scheduler.
 
 ## Provider client and spend ledger
 
@@ -190,8 +189,8 @@ context limits under the estimator; the real benchmark must validate its margin.
 Missing, weak, truncated and oversized evidence resolves to insufficient evidence
 without a confident acceptance. Evidence is never cut down silently to fit.
 An answer needs at least 0.9 selected-option probability and 0.85 confidence for
-accept/reject; otherwise it becomes insufficient evidence. This provisional
-policy is versioned and has not been calibrated on real model output.
+accept/reject; otherwise it becomes insufficient evidence. The
+thresholds are part of the classifier version.
 
 ## Reading, checking and retention
 
@@ -263,29 +262,29 @@ evidence/version invalidation, cancellation and private deletion. Concurrent
 reservations from separate SQLite connections never pass a limit. API-role tests
 also prove trusted-heartbeat queueing without credentials, an independent
 execution denial with no HTTP, and deletion of owner spend rows by the keyless
-API while app rows survive. Local results do not qualify a deployed provider.
+API while app rows survive.
 
-The manually reviewed synthetic development/held-out cases are in
-`server/evals/matching-cases-v1.json`. They include explicit positive, explicit
-negative, missing-evidence and embedded-instruction examples. Tests feed their
-expected labels through the fake protocol. They verify the harness and policy,
-and do not measure model accuracy.
+## Qualification
 
-No real-provider latency, token cost, acceptance rate or accuracy has
-been measured. Before public sharing, the runner's key and verified pricing must
-enable a bounded benchmark. The protected held-out command
-runs the six held-out cases three times through the ordinary JEV protocol. It
-groups cases by residual condition and makes at most six sequential calls without
-retries. The fixed synthetic excerpts share neutral context to meet the ordinary
-minimum evidence length. The report retains per-case decisions and variation,
-sample sizes, latency, reported token usage, known cost and reservations for
-completed calls. Its calls count against the app-wide JEV limits, with no owner.
-Its interruption field describes an unsuccessful attempt. Passing requires
-completed repeats, at least one accepted positive,
-perfect acceptance precision and no false acceptance on ambiguous cases. An
-interruption or universal abstention cannot qualify the provider.
+The live filter starts only with a recorded pass of its own version. `CLASSIFIER_VERSION` is the model, a hash of
+sample request batches with the planner's limits and the thresholds, and the version of the description text. A change
+to the rules, criteria, question layout, limits, thresholds or handling of the condition and posting text therefore
+changes it. The number of postings per request is fixed with it and is no operator setting; `matching` in the
+configuration takes `workMs` and `lookahead` only. The text version (`evidence-v1`) is the one part raised by hand, with
+the HTML conversion in `server/ingest.mjs`.
+
+`server/jev-qualification.json` holds the pass: classifier version, hash of the held-out cases, commit, date, number of
+calls, cost, and the counts of each round per posting language. `null` means that no run has passed. With `jev`
+configured, the runner stops at startup when the pass is missing, incomplete, below the mark or of another version, and
+its log says which of the two: "The live AI filter has no recorded evaluation pass." or "The recorded evaluation pass of
+the AI filter is invalid or for another version." `server/jev-qualification.mjs` holds the mark and this check. The same
+check runs in `server/evals/matching-eval.test.mjs`, there with the hash of the cases. That test is skipped with "NOT
+QUALIFIED" while no pass is recorded.
+
+`node server/evals/live-eval-cli.mjs matching --record` measures the filter and writes the file after a pass. The
+[evaluation guide](../server/evals/README.md#the-ai-filter) has the cases, the pass mark and the limits. It is not a
+measurement of real postings: the cases are synthetic.
 
 Also measure actual-slice acceptance, throughput,
 p50/p95 latency, priced usage, ready-buffer starvation and failure recovery.
-Agree numeric responsiveness and spending ceilings from that evidence. A model
-or prompt change requires a version change and rerunning those evaluations.
+Agree numeric responsiveness and spending ceilings from that evidence.

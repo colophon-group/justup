@@ -1,11 +1,12 @@
 // The search tables answer every filter like the per-posting definition, and
 // sweeps keep them equal to tables built from nothing.
+// Loaded first: the module must not depend on another one having loaded it.
+import { countMatches, fold, searchPage } from './job-search.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DAY_MS, openStore } from './store.mjs';
 import { primaryFilter } from './intent.mjs';
 import { evidenceKey } from './jev.mjs';
-import { countMatches, fold, searchPage } from './job-search.mjs';
 import { generatedJobs, misleadStatistics, openWindowStore, postingAccess, READERS, recordReads, seededRandom, sweepWindow, windowJobs, WINDOW_AT } from './fixtures/window-store.mjs';
 
 const HOUR = 3_600_000, FULL = READERS.full, GUEST = READERS.guest;

@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
-import { compactTitles, initializeJobSearch, SEARCH_STAGES, stageSearchChanges } from './job-search.mjs';
+import { compactTitles, dropSearchStages, initializeJobSearch, stageSearchChanges } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
 import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
@@ -137,7 +137,7 @@ export const largeShare = (part, total) => part >= 25 && part > total * 0.2;
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
-const DROP_STAGES = ['swept_jobs', 'swept_descriptions', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn', ...SEARCH_STAGES]
+const DROP_STAGES = ['swept_jobs', 'swept_descriptions', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn']
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join('');
 
 export function openStore(path = ':memory:', { sharedState = false } = {}) {
@@ -190,11 +190,12 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
   const latestRun = () => db.prepare('SELECT * FROM justup_ingest_runs ORDER BY id DESC LIMIT 1').get() ?? null;
   // One sweep of the source window: stage records as they arrive, then commit
   // the difference to the stored window. Nothing is visible before the commit.
+  const discard = () => { db.exec(DROP_STAGES); dropSearchStages(db); };
   // A new sweep replaces an unfinished one of the same store.
   function beginSweep(startedAt) {
     if (!Number.isSafeInteger(startedAt)) throw problem('invalid_import');
-    db.exec(`${DROP_STAGES}
-      CREATE TEMP TABLE swept_jobs (position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, company_id TEXT NOT NULL,
+    discard();
+    db.exec(`CREATE TEMP TABLE swept_jobs (position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, company_id TEXT NOT NULL,
         first_seen_at INTEGER NOT NULL, source_at INTEGER NOT NULL, asset_locale TEXT, data_json TEXT NOT NULL) STRICT;
       CREATE TEMP TABLE swept_descriptions (id TEXT PRIMARY KEY, evidence_hash TEXT, evidence_json TEXT NOT NULL,
         failed INTEGER NOT NULL, body_text TEXT) STRICT;
@@ -327,7 +328,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         return { generation, ...counts, withdrawn };
       });
     }
-    return { stage, describe, close, absentOpen, absence, companies, undescribed, commit, discard: () => db.exec(DROP_STAGES) };
+    return { stage, describe, close, absentOpen, absence, companies, undescribed, commit, discard };
   }
   // One complete sweep given as a single value. A malformed record rejects it.
   function importSnapshot(snapshot) {

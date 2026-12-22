@@ -76,7 +76,7 @@ Search creation and text refinement may pass an allowlisted `presentationLocale`
 
 ## Private retention and recovery
 
-Follows, explicit unfollows, preferences and search options survive sign-out, new sessions and database reopen. The account's deletion hook removes all of them synchronously in the existing account transaction, including options owned by its searches. Rollback retains the state. Search deletion removes its options; account deletion does not affect another owner's data. Restore continues to require the existing private-generation checks and restored-session invalidation; a retained snapshot cannot bypass deletion policy.
+Follows, explicit unfollows, preferences and search options survive sign-out, new sessions and database reopen. The account's deletion hook removes all of them synchronously in the existing account transaction, including options owned by its searches. Rollback retains the state. Search deletion removes its options; account deletion does not affect another owner's data. Preparing a restored backup repeats later account and search deletions and invalidates its sessions.
 
 Clients must bind pending requests to the captured account and search revision, ignore responses after account transitions, and reload affected searches after a follow change. The follow/preferences snapshots include the account ID for this fence. The server separately rechecks current persisted authority and revision before private writes, task commits and result delivery. Preference and follow mutations, including a company acceptance's automatic follow, use the resolved request locale for those authority checks; approval of that locale grants no approval to another language.
 

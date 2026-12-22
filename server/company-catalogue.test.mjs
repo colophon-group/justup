@@ -17,7 +17,7 @@ function fixture(t) {
   const feed=createFeed({db,now:()=>clock,cursorSecret:'catalogue-test-secret'.repeat(2)}),tasks=createTasks({db,now:()=>clock});
   const authority=id=>['alice','bob'].includes(id)?{account:{id},access:{fullAccess:false,premium:false}}:null;
   const reading=createReadingPreferencesService({db,feed,ownerAuthority:authority,now:()=>clock});
-  const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,ownerAuthority:authority,now:()=>clock,beforePrivateDelete:()=>{},model:{resolveCompany(){assert.fail('Known catalogue operations spend no inference.');}}});
+  const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,ownerAuthority:authority,now:()=>clock,recordDeletion:()=>{},model:{resolveCompany(){assert.fail('Known catalogue operations spend no inference.');}}});
   const ids=Array.from({length:60},(_,i)=>feed.publishCompany({name:`Company ${String(i).padStart(2,'0')}`,domain:`company${i}.example.org`,websiteUrl:`https://company${i}.example.org/`,evidenceUrls:[`https://company${i}.example.org/about`]}));
   const ctx=(method,path,body,owner='alice',extra={})=>({method,path:path.split('?')[0],url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:authority(owner),interfaceLocale:'fr',...extra});
   const page=(query='view=followed',owner='alice')=>companies.route(ctx('GET',`/account/companies?${query}`,undefined,owner));

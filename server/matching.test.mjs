@@ -41,7 +41,8 @@ function setup(t, { jobs = postings(10), decide = () => 'accepted', matching = {
     if (hold.until) { const { promise } = hold.until; await promise; }
     return result;
   } };
-  const service = createMatchingService({ db, feed, tasks, provider, ledger, config: { matching }, ownerAuthority, now });
+  const { batchSize, ...settings } = matching;
+  const service = createMatchingService({ db, feed, tasks, provider, ledger, config: { matching: settings }, batchSize, ownerAuthority, now });
   function sweep(next) { jobs = next; sweepWindow(store, jobs.map((job) => ({ ...job, lastObserved: new Date(time).toISOString() })), time); }
   // Store a new revision of a search, as the intent service does.
   function save({ owner = 'one', search = 'search-1', filters = {}, condition = CONDITION } = {}) {
@@ -264,6 +265,8 @@ test('checks stay one page of accepted rows ahead of the lowest row the reader f
     s.page({ limit: 5 }); assert.equal(s.queued(), 1); await ahead(); assert.equal(s.checked.length, expected + 1);
   }
   for (const matching of [{ lookahead: 11 }, { lookahead: 49 }, { lookahead: 12.5 }, { batchSize: 0 }, { workMs: 60_001 }]) assert.throws(() => setup(t, { matching }), /Invalid matching bounds/);
+  const { db, feed, tasks } = setup(t);
+  assert.throws(() => createMatchingService({ db, feed, tasks, config: { matching: { batchSize: 12 } } }), /Invalid matching bounds/, 'postings per request are no setting');
 });
 
 test('an open idle tab gets new postings checked after a sweep, and a closed one spends nothing after ten seconds', async (t) => {

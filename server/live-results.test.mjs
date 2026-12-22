@@ -2,12 +2,9 @@
 // Models are deterministic fixtures; this suite makes no provider or edge calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createApplication } from './main.mjs';
 import { createIntentService } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
@@ -29,17 +26,14 @@ function job(id, first = AT - 3 * DAY, title = 'Engineer') {
       bodyBytes: Buffer.byteLength(bodyText), normalizationVersion: 1, truncated: false, aiEligible: true } };
 }
 async function setup(t, options = {}) {
-  const { sweepTtlMs, visitorLimits, persistent = false, policyLocales, classifyDecision = () => 'accepted',
+  const { sweepTtlMs, visitorLimits, policyLocales, classifyDecision = () => 'accepted',
     policyAssetProof=syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'fixture'}),...transportOptions } = options;
-  const directory = persistent ? mkdtempSync(join(tmpdir(), 'justup-live-results-')) : null;
-  const storage = directory ? { dbPath: join(directory, 'store.sqlite'), privateGenerationPath: join(directory, 'private-generation'), backupDir: join(directory, 'backups') } : {};
-  if (directory) { mkdirSync(storage.backupDir, { mode: 0o700 }); writeFileSync(storage.privateGenerationPath, `${randomUUID()}\n`, { mode: 0o600 }); }
   let time = AT, intent, matching, identity, visitor, live, providerAvailable = true;
   const accounts = new Map();
   const app = await createApplication({ now: () => time, config: { allowedOrigin: ORIGIN, policiesReviewed: true,
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'fixture',
     dbPath: ':memory:', sourceCommit: 'a'.repeat(40), buildIdentity: 'fixture-build',
-    ...storage, requiresInvitation: false, visitor: visitorLimits, sweepTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
+    requiresInvitation: false, visitor: visitorLimits, sweepTtlMs, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
@@ -57,7 +51,7 @@ async function setup(t, options = {}) {
   }
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}/api/v1`;
-  t.after(async () => { app.server.closeAllConnections(); await app.close(); if (directory) rmSync(directory, { recursive: true, force: true }); });
+  t.after(async () => { app.server.closeAllConnections(); await app.close(); });
   function importJobs(jobs, extra = {}) { app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(time).toISOString(),
     verifiedAt: new Date(time).toISOString(), jobs, observations: [], ...extra }); }
   function search(owner = 'a', id = 'search-a', residual = false) {
@@ -105,7 +99,6 @@ async function setup(t, options = {}) {
     return response.json();
   }
   return { app, live, intent, matching, identity, visitor, importJobs, search, connect, work, results,
-    blockDeletion: () => writeFileSync(`${storage.privateGenerationPath}.pending`, 'fixture-pending', { mode: 0o600 }),
     downgrade: owner => app.store.db.prepare("UPDATE access_subscriptions SET status='ended',paid_through_at=NULL WHERE account_id=?").run(accounts.get(owner).account.id),
     pauseProvider: () => { providerAvailable = false; },
     advance: ms => time += ms, logout: () => app.auth.invalidateAllSessions() };
@@ -258,14 +251,6 @@ test('an unavailable classifier produces a paused active search without inventin
   const s = await setup(t); s.importJobs([job('eligible')]); s.search('a', 'search-a', true); s.pauseProvider();
   const stream = await s.connect(); const paused = await stream.next(); assert.deepEqual(ids(paused), []);
   assert.equal(paused.data.searches[0].continuation.state, 'paused'); assert.equal(paused.data.searches[0].ai.status, 'dependency_unavailable');
-});
-
-test('a newly pending private-deletion barrier stops an existing persistent HTTP stream before another listing write', async t => {
-  const s = await setup(t, { persistent: true }); s.importJobs([job('eligible')]); s.search();
-  const stream = await s.connect(); await stream.next(); s.blockDeletion();
-  assert.equal((await stream.next('unavailable')).data.reason, 'dependency_unavailable');
-  assert.equal((await s.connect()).res.status, 503);
-  assert.equal(s.app.store.db.isTransaction, false);
 });
 
 test('an active revision change closes the stream and cannot initialize work for inactive saved tabs', async t => {
