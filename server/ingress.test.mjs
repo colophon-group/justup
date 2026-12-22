@@ -91,7 +91,7 @@ test('invalid ingress is rejected before reading a raw webhook body; authenticat
 });
 
 test('authenticated addresses have separate caps on a shared keepalive socket and cannot be overridden', async t => {
-  const s = await setup(t, { rateLimits: { read: 1 } });
+  const s = await setup(t, { rateLimits: { readGuest: 1 } });
   const peers = [], sockets = new Set();
   s.application.server.on('request', req => { peers.push(req.socket.remoteAddress); sockets.add(req.socket); });
   const agent = new Agent({ keepAlive: true, maxSockets: 1 }); t.after(() => agent.destroy());
@@ -107,7 +107,7 @@ test('authenticated addresses have separate caps on a shared keepalive socket an
 });
 
 test('equivalent IPv6 and mapped IPv4 addresses share rate buckets', async t => {
-  const s = await setup(t, { rateLimits: { read: 1 } });
+  const s = await setup(t, { rateLimits: { readGuest: 1 } });
   assert.equal((await s.get('/session', ingress('2001:db8::a'))).status, 200);
   assert.equal((await s.get('/session', ingress('2001:0DB8:0:0:0:0:0:A'))).status, 429);
   assert.equal((await s.get('/session', ingress('192.0.2.5'))).status, 200);
@@ -115,7 +115,7 @@ test('equivalent IPv6 and mapped IPv4 addresses share rate buckets', async t => 
 });
 
 test('addresses in one IPv6 /64 share a rate bucket and other networks do not', async t => {
-  const s = await setup(t, { rateLimits: { read: 1 } });
+  const s = await setup(t, { rateLimits: { readGuest: 1 } });
   const status = async ip => (await s.get('/session', ingress(ip))).status;
   assert.equal(await status('2001:db8:0:1::a'), 200);
   assert.equal(await status('2001:db8:0:1:ffff:ffff:ffff:ffff'), 429);
@@ -124,14 +124,29 @@ test('addresses in one IPv6 /64 share a rate bucket and other networks do not', 
   assert.equal(await status('::2'), 429);
 });
 
+test('a signed-in reader keeps their own allowance while strangers at the same address use up theirs', async t => {
+  const s = await setup(t, { rateLimits: { read: 2, readGuest: 1 } }), signedIn = ip => ({ ...ingress(ip), Cookie: '__Host-justup_session=' + TOKEN });
+  assert.equal((await s.get()).status, 200); assert.equal((await s.get()).status, 429);
+  assert.equal((await s.get('/session', signedIn())).status, 200); assert.equal((await s.get('/session', signedIn('192.0.2.11'))).status, 200);
+  assert.equal((await s.get('/session', signedIn())).status, 429);
+  // A cookie that names no live session is nobody's.
+  assert.equal((await s.get('/session', { ...ingress(), Cookie: '__Host-justup_session=' + 'b'.repeat(43) })).status, 429);
+});
+
+test('all networks of one IPv6 /48 share a ceiling', async t => {
+  const s = await setup(t, { rateLimits: { readGuest: 1, readGuestSite: 2 } }), status = async ip => (await s.get('/session', ingress(ip))).status;
+  assert.deepEqual([await status('2001:db8:5:1::1'), await status('2001:db8:5:1::1'), await status('2001:db8:5:2::1'), await status('2001:db8:5:3::1'), await status('2001:db8:6:1::1')], [200, 429, 200, 429, 200]);
+});
+
 test('authentication and webhook mutation caps use the same authenticated client identity', async t => {
-  const s = await setup(t, { rateLimits: { auth: 1, mutation: 1 } });
-  for (const path of ['/auth/session', '/billing/stripe/webhook']) {
+  const s = await setup(t, { rateLimits: { mutationGuest: 1 } });
+  // Both count as changes, so each path uses its own addresses.
+  for (const [path, net] of [['/auth/session', '192.0.2'], ['/billing/stripe/webhook', '198.51.100']]) {
     const send = ip => fetch(s.base + '/api/v1' + path, { method: 'POST',
       headers: { ...ingress(ip), Origin: 'https://foreign.example', 'Content-Type': 'application/json' }, body: '{}' });
-    assert.equal((await send('192.0.2.1')).status, path === '/auth/session' ? 403 : 400);
-    assert.equal((await send('192.0.2.2')).status, path === '/auth/session' ? 403 : 400);
-    assert.equal((await send('192.0.2.1')).status, 429);
+    assert.equal((await send(`${net}.1`)).status, path === '/auth/session' ? 403 : 400);
+    assert.equal((await send(`${net}.2`)).status, path === '/auth/session' ? 403 : 400);
+    assert.equal((await send(`${net}.1`)).status, 429);
   }
   assert.equal(s.calls.acceptances, 0); assert.deepEqual(s.calls.webhooks, []);
 });
@@ -143,7 +158,7 @@ test('a configured secret makes every request prove the ingress', async t => {
 });
 
 test('explicit local mode ignores all claimed forwarding identities', async t => {
-  const s = await setup(t, { trustedIngressSecret: undefined, rateLimits: { read: 1 } });
+  const s = await setup(t, { trustedIngressSecret: undefined, rateLimits: { readGuest: 1 } });
   assert.equal((await s.get('/session', ingress('192.0.2.1'))).status, 200);
   assert.equal((await s.get('/session', { ...ingress('192.0.2.2'), 'CF-Connecting-IP': '203.0.113.9' })).status, 429);
 });

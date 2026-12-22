@@ -57,6 +57,14 @@ test('status codes distinguish missing companies from dependency failures and ma
   const unknown = await createPublicHandler(() => { throw new Error('Must not fetch'); })(request('/not-a-page'), environment());
   assert.equal(unknown.status, 404);
 });
+test('a page whose API read is refused by a rate limit is sent for the browser to load itself', async () => {
+  const handle = createPublicHandler(() => new Response('{}', { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '40' } }));
+  for (const path of ['/companies', '/companies/public-corp', '/de/companies/public-corp']) {
+    const response = await handle(request(path), environment('production')), html = await response.text();
+    assert.equal(response.status, 429); assert.equal(response.headers.get('Retry-After'), '40'); assert.match(response.headers.get('X-Robots-Tag'), /noindex/);
+    assert.match(html, /<div id="root"><\/div>/); assert.doesNotMatch(html, /public-bootstrap|Coverage temporarily unavailable/);
+  }
+});
 test('a company the API shows only to its requester is a missing page in server HTML, whatever cookie the reader sends', async () => {
   const handle = createPublicHandler((target, options) => new Headers(options.headers).has('cookie') ? json({ ...company, coverage: { state: 'being_added' } })
     : json({ error: { code: 'not_found', message: 'Not found.', requestId: 'r' } }, 404));

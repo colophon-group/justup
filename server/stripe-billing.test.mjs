@@ -374,7 +374,7 @@ test('HTTP webhook exception is exact and signed, ordinary billing still require
 });
 
 test('signed events are not counted against a network, and events without a customer are accepted and ignored',async t=>{
-  const f=await fixture(t,{storage:{rateLimits:{mutation:2}}});f.start();await f.work();f.paid();await new Promise(resolve=>f.app.server.listen(0,'127.0.0.1',resolve));
+  const f=await fixture(t,{storage:{rateLimits:{mutationGuest:2}}});f.start();await f.work();f.paid();await new Promise(resolve=>f.app.server.listen(0,'127.0.0.1',resolve));
   const send=async(notice,signature=notice.signature)=>(await fetch(`http://127.0.0.1:${f.app.server.address().port}/api/v1/billing/stripe/webhook`,{method:'POST',headers:{'Content-Type':'application/json','Stripe-Signature':signature},body:notice.body})).status;
   for(let index=0;index<5;index++)assert.equal(await send(f.notification(`evt_${index}`)),200);
   assert.equal(await send(f.notification('evt_Guest',{...f.state.charge,customer:null},'charge.refunded')),200);

@@ -114,7 +114,7 @@ answered 200. When such an event can mean that someone is charged without an acc
 the API writes `stripe_customer_unknown` with the Stripe customer ID to stderr, for the
 same customer again only after 30 days. Repeated, late and unordered events therefore cost at
 most one more check, and none of them changes access by itself. Signed events are not
-counted against the network request limit; anything else sent to the route is.
+counted against the request limit; anything else sent to the route is.
 
 ### When the state is checked
 

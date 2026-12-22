@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { stripeReturnUrl } from '../../server/stripe-billing-protocol.mjs';
-import { mockApi, search, completed, job, session } from './api-fixture.mjs';
+import { companyReportSample } from './company-report-fixture.mjs';
+import { mockApi, company, search, completed, job, session } from './api-fixture.mjs';
 const origin = `http://127.0.0.1:${process.env.JUSTUP_PUBLIC_TEST_PORT || 4207}`;
 test.use({ baseURL: origin, timezoneId: 'Pacific/Kiritimati' });
 test('public company reports and catalogue work without JavaScript', async ({ browser }) => {
@@ -23,6 +24,14 @@ test('public company reports and catalogue work without JavaScript', async ({ br
   await expect(page.locator('#company-page a[href="https://employer.test/careers"]')).toHaveCount(0);
   await page.goto(`${origin}/companies/missing`); await expect(page.getByRole('heading', { name: 'Page not found.' })).toBeVisible();
   await context.close();
+});
+test('a company page that the server may not read is loaded by the browser with its own cookies', async ({ page }) => {
+  const known = { ...company, id: 'refused', name: 'Test Refused' };
+  await mockApi(page, { 'GET /companies/refused': known, 'GET /companies/refused/report': companyReportSample('refused') });
+  const response = await page.goto('/companies/refused');
+  expect(response.status()).toBe(429); expect(response.headers()['retry-after']).toBe('40');
+  await expect(page.getByRole('heading', { name: 'Test Refused', exact: true })).toBeVisible();
+  await expect(page.getByText('Coverage temporarily unavailable')).toHaveCount(0);
 });
 test('the return from Stripe keeps its marker in every language, and no other query survives', async ({ request }) => {
   for (const locale of ['en', 'de', 'fr', 'it', 'es']) {

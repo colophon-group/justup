@@ -50,7 +50,8 @@ export function isAbortError(error: unknown): boolean {
 }
 function retryText(seconds: number | undefined): string {
   if (!seconds) return "";
-  return seconds > 3600 ? ` Try again after ${Math.ceil(seconds / 3600)} hours.` : ` Try again after ${seconds} seconds.`;
+  if (seconds > 3600) return ` Try again after ${Math.ceil(seconds / 3600)} hours.`;
+  return seconds > 120 ? ` Try again after ${Math.ceil(seconds / 60)} minutes.` : ` Try again after ${seconds} seconds.`;
 }
 export function errorText(error: unknown): string {
   if (error instanceof ApiError)

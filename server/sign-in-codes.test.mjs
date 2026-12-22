@@ -22,7 +22,7 @@ async function setup(t, { config = {}, mailbox: mailboxOptions = {} } = {}) {
   const app = await createApplication({ now, logger: event => logs.push(event), config: { dbPath: ':memory:', allowedOrigin: ORIGIN, sourceCommit: 'a'.repeat(40), buildIdentity: 'b'.repeat(64),
     policiesReviewed: true, policyVersion: 'v1', privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, trustedIngressSecret: INGRESS,
     policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit: 'a'.repeat(40), version: 'v1' }), ...SIGN_IN_CONFIG, ...config,
-    rateLimits: { auth: 1000, mutation: 1000, read: 1000, ...config.rateLimits } } });
+    rateLimits: { mutation: 1000, mutationGuest: 1000, mutationGuestSite: 1000, read: 1000, ...config.rateLimits } } });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   t.after(() => { app.server.closeAllConnections(); return app.close(); });
   const { db } = app.store, mailbox = createCodeMailbox({ db, now, ...mailboxOptions }), base = `http://127.0.0.1:${app.server.address().port}/api/v1`;
@@ -170,6 +170,15 @@ test('requests from other networks leave the owner of an address the whole allow
   const owner = s.browser(); await owner.session();
   for (let i = 0; i < 5; i++) { const before = s.mailbox.mails.length; assert.equal((await owner.request()).status, 202); await s.mailbox.mailer.sendPending(); assert.equal(s.mailbox.mails.length, before + 1, `request ${i + 1} is sent`); }
   assert.equal((await owner.confirm(await s.mailbox.codeFor(EMAIL))).status, 201);
+});
+
+test('empty sign-in requests of a neighbour do not keep a reader at the same address from signing in', async t => {
+  const s = await setup(t, { config: { rateLimits: { mutation: undefined, mutationGuest: undefined, mutationGuestSite: undefined } } }), neighbour = s.browser(), reader = s.browser();
+  for (let minute = 0; minute < 3; minute++) {
+    for (let index = 0; index < 60; index++) assert.equal((await neighbour.call('POST', '/auth/code', {})).status, 403);
+    assert.equal((await reader.signIn(`reader-${minute}@example.test`)).status, 201);
+    reader.jar.clear(); s.advance(60_001);
+  }
 });
 
 test('past the network ceiling of an address, an additional network still gets one working code an hour', async t => {

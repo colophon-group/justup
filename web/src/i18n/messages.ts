@@ -93,11 +93,11 @@ export const messages = {
   "This position is no longer available to sync.": ["Diese Stelle kann nicht mehr synchronisiert werden.", "Cette offre ne peut plus être synchronisée.", "Questa posizione non può più essere sincronizzata.", "Esta oferta ya no se puede sincronizar."],
   "Reconnect the saved workspace before continuing.": ["Verbinde den gespeicherten Arbeitsbereich erneut, bevor du fortfährst.", "Reconnectez l’espace enregistré avant de continuer.", "Riconnetti lo spazio salvato prima di continuare.", "Vuelve a conectar el espacio guardado antes de continuar."],
   "Review the draft conflict before continuing. Your unsaved text is still here.": ["Prüfe den Entwurfskonflikt, bevor du fortfährst. Dein ungespeicherter Text ist noch hier.", "Examinez le conflit de brouillons avant de continuer. Votre texte non enregistré est toujours ici.", "Esamina il conflitto tra bozze prima di continuare. Il testo non salvato è ancora qui.", "Revisa el conflicto de borradores antes de continuar. Tu texto sin guardar sigue aquí."],
+  "Your account already has an unsent draft. The text you just typed is still in the search field.": ["In deinem Konto liegt schon ein nicht abgeschickter Entwurf. Der Text, den du gerade eingegeben hast, steht noch im Suchfeld.", "Votre compte contient déjà un brouillon non envoyé. Le texte que vous venez de saisir est toujours dans le champ de recherche.", "Nel tuo account c’è già una bozza non inviata. Il testo che hai appena scritto è ancora nel campo di ricerca.", "Tu cuenta ya tiene un borrador sin enviar. El texto que acabas de escribir sigue en el campo de búsqueda."],
   "This workspace changed in another tab. Review both copies before saving.": ["Dieser Arbeitsbereich wurde in einem anderen Tab geändert. Prüfe beide Fassungen vor dem Speichern.", "Cet espace a changé dans un autre onglet. Examinez les deux versions avant d’enregistrer.", "Questo spazio è cambiato in un’altra scheda. Esamina entrambe le versioni prima di salvare.", "Este espacio cambió en otra pestaña. Revisa ambas copias antes de guardar."],
   "Your latest edits are still being saved. Please try again.": ["Deine neuesten Änderungen werden noch gespeichert. Bitte versuche es erneut.", "Vos dernières modifications sont encore en cours d’enregistrement. Réessayez.", "Le ultime modifiche sono ancora in fase di salvataggio. Riprova.", "Tus últimos cambios aún se están guardando. Inténtalo de nuevo."],
   "Checking the existing search…": ["Bestehende Suche wird geprüft…", "Vérification de la recherche existante…", "Verifica della ricerca esistente…", "Comprobando la búsqueda existente…"],
   "Reconnect before changing saved searches.": ["Verbinde dich erneut, bevor du gespeicherte Suchen änderst.", "Reconnectez-vous avant de modifier les recherches enregistrées.", "Riconnettiti prima di modificare le ricerche salvate.", "Vuelve a conectarte antes de modificar las búsquedas guardadas."],
-  "Search storage is unavailable. Reconnect before signing in to keep this draft.": ["Der Suchspeicher ist nicht verfügbar. Verbinde dich vor der Anmeldung erneut, um diesen Entwurf zu behalten.", "Le stockage des recherches est indisponible. Reconnectez-vous avant de vous connecter au compte pour conserver ce brouillon.", "L’archivio delle ricerche non è disponibile. Riconnettiti prima di accedere per conservare questa bozza.", "El almacenamiento de búsquedas no está disponible. Vuelve a conectarte antes de iniciar sesión para conservar este borrador."],
   "Company updates": ["Unternehmensmeldungen", "Actualités des entreprises", "Aggiornamenti dalle aziende", "Noticias de empresas"],
   "Newly observed listings, {period}: {current}; week before: {previous}": ["Neu erfasste Stellenanzeigen, {period}: {current}; Vorwoche: {previous}", "Nouvelles offres repérées, {period} : {current} ; semaine précédente : {previous}", "Nuovi annunci rilevati, {period}: {current}; settimana precedente: {previous}", "Nuevas ofertas detectadas, {period}: {current}; semana anterior: {previous}"],
   "Newly observed listings changed {change}, {period}: {current}; week before: {previous}": ["Änderung neu erfasster Stellenanzeigen: {change}, {period}: {current}; Vorwoche: {previous}", "Évolution des nouvelles offres repérées : {change}, {period} : {current} ; semaine précédente : {previous}", "Variazione dei nuovi annunci rilevati: {change}, {period}: {current}; settimana precedente: {previous}", "Cambio en las nuevas ofertas detectadas: {change}, {period}: {current}; semana anterior: {previous}"],
@@ -587,6 +587,12 @@ export const messages = {
     "Réessayez dans {seconds} secondes.",
     "Riprova tra {seconds} secondi.",
     "Inténtalo de nuevo dentro de {seconds} segundos."
+  ],
+  "Try again after {minutes} minutes.": [
+    "Versuche es nach {minutes} Minuten erneut.",
+    "Réessayez dans {minutes} minutes.",
+    "Riprova tra {minutes} minuti.",
+    "Inténtalo de nuevo dentro de {minutes} minutos."
   ],
   "Try again after {hours} hours.": [
     "Versuche es nach {hours} Stunden erneut.",
@@ -2137,10 +2143,11 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
   if (paused) return translate(locale, 'We can’t send more codes right now. Codes are sent again from {time}.', { time: new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeStyle: 'short' }).format(new Date(paused[1] ?? '')) });
   const wait = text.match(/^Too many tries\. Try again in (\d+) min\.$/u);
   if (wait) return translate(locale, 'Too many tries. Try again in {minutes} min.', { minutes: Number(wait[1]).toLocaleString(locale) });
-  const retry = text.match(/^(.*) Try again after (\d+) (seconds|hours)\.$/u);
+  const retry = text.match(/^(.*) Try again after (\d+) (seconds|minutes|hours)\.$/u);
   if (retry) {
     const count = Number(retry[2]).toLocaleString(locale);
-    const wait = retry[3] === 'hours' ? translate(locale, 'Try again after {hours} hours.', { hours: count }) : translate(locale, 'Try again after {seconds} seconds.', { seconds: count });
+    const wait = retry[3] === 'hours' ? translate(locale, 'Try again after {hours} hours.', { hours: count })
+      : retry[3] === 'minutes' ? translate(locale, 'Try again after {minutes} minutes.', { minutes: count }) : translate(locale, 'Try again after {seconds} seconds.', { seconds: count });
     return `${translateNotice(locale, retry[1] ?? '')} ${wait}`;
   }
   return text;

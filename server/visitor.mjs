@@ -118,11 +118,12 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     for(let batch;(batch=expired.all(at,CLEANUP_BATCH)).length;)visitorDeletion(()=>{for(const row of batch)deleteVisitor(row.id);});
     if(db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE expires_at<=? LIMIT 1').get(at))db.prepare('DELETE FROM justup_retired_visitor_tokens WHERE expires_at<=?').run(at);
   }
-  // A full table gives up its spent sign-in receipts first, then the visitor idle longest.
+  // A full table gives up its spent sign-in receipts first, then visitors without a search, then the others;
+  // within each group the one idle longest. A draft costs a stranger nothing, a search one of the limited model calls.
   function makeRoom() {
     while(db.prepare('SELECT count(*) AS n FROM justup_visitors').get().n>=identity.maxVisitors)
       deleteVisitor(db.prepare(`SELECT v.id FROM justup_visitors v LEFT JOIN justup_workspaces w ON w.owner_id=v.id
-        ORDER BY v.handed_to IS NULL,max(v.created_at,coalesce(w.updated_at,0),coalesce((SELECT max(s.updated_at) FROM justup_searches s WHERE s.owner_id=v.id),0)),v.id LIMIT 1`).get().id);
+        ORDER BY v.handed_to IS NULL,EXISTS(SELECT 1 FROM justup_searches s WHERE s.owner_id=v.id),max(v.created_at,coalesce(w.updated_at,0),coalesce((SELECT max(s.updated_at) FROM justup_searches s WHERE s.owner_id=v.id),0)),v.id LIMIT 1`).get().id);
   }
   const allocating=options=>({...options,beforeAllocate(){options.beforeAllocate?.();makeRoom();}});
   function semanticallyEmpty(owner) {
@@ -333,7 +334,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
   }
   return {identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,deleteAccountData,
     replayDeletion:{recovered_draft(id){db.prepare('DELETE FROM justup_recovered_drafts WHERE id=?').run(id);}},emptyWorkspace,bootstrapWorkspace,searchCreated,searchDeleted,
-    currentSession(token,options){cleanup();return identity.fromToken(token,options);},sessionExists:token=>identity.fromToken(token,{allowUnavailable:true})!==null,
+    currentSession(token,options){cleanup();return identity.fromToken(token,options);},readerId:token=>identity.fromToken(token,{allowUnavailable:true})?.visitor.id??null,
     tokenRetired:token=>identity.tokenRetired(token),admitCreation:body=>intent.admitVisitorCreation(body),refreshAvailability:()=>identity.refreshAvailability(),
     discardEmptySession(token){const current=identity.fromToken(token,{allowUnavailable:true});if(current)reclaimEmptyVisitor(current.visitor.id);},
     openSession(token,options){cleanup();return identity.open(token,allocating(options));},

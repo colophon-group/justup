@@ -20,7 +20,7 @@ const acceptance = (locale = 'en') => ({ usageVersion: VERSION, locale, adultAnd
 async function fixture(t, extra = {}) {
   const config = { dbPath: ':memory:', allowedOrigin: ORIGIN, ...SIGN_IN_CONFIG,
     sourceCommit: 'a'.repeat(40), buildIdentity: 'b'.repeat(64), policiesReviewed: true,
-    policyVersion: VERSION, csrfSecret: 'c'.repeat(32), rateLimits: { auth: 100, code: 100, mutation: 100 },
+    policyVersion: VERSION, csrfSecret: 'c'.repeat(32), rateLimits: { code: 100, mutation: 100 },
     policyLocales: Object.fromEntries(POLICY_LOCALES.map(locale => {
       const suffix = locale === 'en' ? '' : `.${locale}`;
       return [locale, { privacyUrl: `${ORIGIN}/privacy${suffix}.html`, usageUrl: `${ORIGIN}/usage${suffix}.html`, version: VERSION, reviewed: true }];
@@ -67,7 +67,7 @@ test('a code request requires affirmative current-version adult/capacity accepta
 });
 
 test('sign-up is limited per network by the hour; refused declarations do not count and sign-in stays open', async t => {
-  const f = await fixture(t, { config: { rateLimits: { auth: 100, code: 100, signup: 2 } } });
+  const f = await fixture(t, { config: { rateLimits: { code: 100, signup: 2 } } });
   for (let index = 0; index < 3; index++) assert.equal((await f.signIn('reader-one@example.test')).status, 400);
   for (const name of ['reader-one', 'reader-two']) assert.equal((await f.signIn(`${name}@example.test`, acceptance())).status, 201);
   const refused = await f.signIn('reader-three@example.test', acceptance());

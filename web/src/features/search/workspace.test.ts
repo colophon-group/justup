@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { currentProposal, emptyWorkspace, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch } from "./workspace.ts";
+import { currentProposal, emptyWorkspace, hasUnsavedTab, queryText, workspaceReducer, mergeWorkspaceEdits, savedWorkspace, reconcileInvalidatedSearch, unsavedEdits, withoutClashes } from "./workspace.ts";
 import { ageText, metadataText, salaryText, workplaceKind } from "./format.ts";
 import type { Search } from "../../api/types.ts";
 const search = (id = "s", revision = 1, query = "Library jobs"): Search => ({
@@ -343,6 +343,17 @@ test("deleting the selected search selects the neighbouring tab", () => {
   const only = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a")] });
   assert.equal(workspaceReducer(only, { type: "deleted", id: "a" }).selectedId, null);
 });
+test("unsaved edits are the drafts that differ from the stored copy, and a workspace can open with them", () => {
+  const stored = { activeSearchId: "one", drafts: { one: "Library jobs", two: "Museum jobs" } };
+  assert.equal(unsavedEdits(stored, { ...stored, drafts: { ...stored.drafts, new: "" } }), null);
+  assert.equal(unsavedEdits(stored, { activeSearchId: null, drafts: stored.drafts }), null);
+  const unsaved = unsavedEdits(stored, { activeSearchId: "one", drafts: { ...stored.drafts, one: "Library jobs by day", new: "Archive jobs" } });
+  assert.deepEqual(unsaved, { activeSearchId: "one", drafts: { one: "Library jobs by day", new: "Archive jobs" } });
+  const opened = workspaceReducer(emptyWorkspace(unsaved), { type: "restored", searches: [search("one", 1)], saved: stored, preserveLocal: true });
+  assert.equal(opened.selectedId, "one");
+  assert.equal(queryText(opened), "Library jobs by day");
+  assert.equal(opened.drafts.new, "Archive jobs");
+});
 const question = (id: string, query = "Visa support", expectedRevision = 1) => ({ proposalId: `p-${id}`, searchId: id, expectedRevision, query, title: "Library", requirements: [], warnings: [] });
 test("a search that waits for a decision shows its question whenever its tab is opened", () => {
   let state = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b")] });
@@ -395,4 +406,8 @@ test("a submission that is answered after its tab was left is recorded without o
   assert.equal(finished.searches[2]?.revision, 1); assert.equal(finished.drafts.c, undefined);
   const asked = workspaceReducer(recorded, { type: "proposal", proposal: question("a") });
   assert.equal(asked.busy, true); assert.equal(currentProposal(asked), null);
+});
+test("the base of a question after a first read leaves out only the drafts that clash", () => {
+  const stored = { activeSearchId: "a", drafts: { a: "Garden jobs", new: "From the laptop", b: "Same" } };
+  assert.deepEqual(withoutClashes(stored, { activeSearchId: null, drafts: { new: "From the phone", b: "Same" } }), { activeSearchId: "a", drafts: { a: "Garden jobs", b: "Same" } });
 });

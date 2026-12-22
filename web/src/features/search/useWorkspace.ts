@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
 import { pollTask, SEARCH_CHECK, TaskFailure } from "../../api/tasks.ts";
-import type { Search, SearchOptions, SearchScope, SearchSubmission, Session, TaskResult } from "../../api/types.ts";
+import type { SavedWorkspaceState, Search, SearchOptions, SearchScope, SearchSubmission, Session, TaskResult } from "../../api/types.ts";
 import {
   currentProposal,
   draftKey,
@@ -27,10 +27,11 @@ export function useWorkspace(
   client: ApiClient,
   session: Session | null,
   onVisitorRebootstrap: () => Promise<void>,
+  unsaved: SavedWorkspaceState | null,
 ) {
   const [state, dispatch] = useReducer(
     workspaceReducer,
-    undefined,
+    unsaved,
     emptyWorkspace,
   );
   const current = useRef(state);
@@ -77,7 +78,7 @@ export function useWorkspace(
   }, []);
   const userId = session?.user?.id;
   const scope: SearchScope | null = session?.user ? "account" : session?.capabilities.visitorSearch ? "visitor" : null;
-  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, state, current, serial, apply });
+  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, state, current, serial, apply, opensUnsaved: unsaved !== null });
   useEffect(() => {
     const stop = client.onSessionSuspended(() => {
       // Cancel the poll's wait as well as any current GET. Its recorded task
@@ -407,11 +408,6 @@ export function useWorkspace(
       if (shown) enterTab();
     });
   };
-  const flushForAuthentication = useCallback(async (signal?: AbortSignal) => {
-    if (!scope && queryText(current.current).trim())
-      throw new Error("Search storage is unavailable. Reconnect before signing in to keep this draft.");
-    await persistence.flush(signal);
-  }, [scope, persistence.flush]);
   const selected = selectedSearch(state);
   useEffect(() => {
     const taskId = selected?.draft?.taskId;
@@ -420,7 +416,6 @@ export function useWorkspace(
   }, [client, selected?.id, selected?.revision, selected?.draft?.taskId, selected?.proposal, persistence.loading, resume, resumption, optionsSaving]);
   return {
     ...persistence,
-    flush: flushForAuthentication,
     recover: async (draftId: string, action: "use" | "discard") => {
       leaveTab(); apply({ type: "busy", value: false });
       const recovered = await persistence.recover(draftId, action);
