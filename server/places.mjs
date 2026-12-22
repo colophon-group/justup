@@ -17,6 +17,8 @@ const LETTERS={ß:'ss',ø:'o',æ:'ae',œ:'oe',ł:'l',đ:'d',ð:'d',þ:'th',ı:'i
 // Words after which a place is likely. Italian and Spanish "a" is not here, because it is also the English article.
 // Then the codes that readers also write small.
 const PLACE_PREPOSITIONS=new Set(['in','near','nach','bei','à','en']),LOWER_CASE_CODES=new Set(['uk','eu']);
+// A shorter name begins too many other words, and a longer ending is no form of the name.
+const INFLECTED_LETTERS=4,MAX_INFLECTION=20;
 // "Jobs in Italien" is the country. "En italien" is the language, so "en" is not here.
 const COUNTRY_PREPOSITIONS=new Set(['in','nach']);
 const ORDINARY_WORDS=new Set(JSON.parse(readFileSync(new URL('./data/ordinary-words.json',import.meta.url),'utf8')));
@@ -214,14 +216,31 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     const country=rowsOf(form).some(row=>types[row]===COUNTRY&&LANGUAGES.some(locale=>foldPlaceName(nameOf(row,locale))===form));
     return !country||!(capital(text,words,at)||follows(words,at,COUNTRY_PREPOSITIONS));
   }
-  /** How surely a text holds a name as whole words: 2, or 1 when it is also a language, or 0. */
+  /** Whether a folded text has a word that begins with the name and is no place: "Berliner", "europaweit", "Latin American", but not "Indiana" for India. */
+  function inflects(said,form) {
+    if(form.length-form.lastIndexOf(' ')-1<INFLECTED_LETTERS)return false;
+    for(let at=said.indexOf(` ${form}`);at!==-1;at=said.indexOf(` ${form}`,at+1)){
+      const word=said.slice(at+1,said.indexOf(' ',at+1+form.length));let place=word===form||word.length>form.length+MAX_INFLECTION;
+      // Nor "Nigerian" for Niger: another name is the longer beginning.
+      for(let end=form.length+1;end<=word.length&&!place;end++)place=[word.slice(0,end),word.slice(word.lastIndexOf(' ')+1,end)].some(name=>rowsOf(name).length>0);
+      if(!place)return true;
+    }
+    return false;
+  }
+  /** How surely a text holds a folded name as whole words. A code of two letters in small letters is one only after "in": "jobs in us". */
+  function holds(words,said,form) {
+    if(form.length<2||!said.includes(` ${form} `))return 0;
+    if(form.length>2||LOWER_CASE_CODES.has(form)||words.some(([word])=>word===form.toUpperCase()))return 2;
+    const before=at=>words[at]?.[0].toLowerCase();
+    return words.some(([word],at)=>foldPlaceName(word)===form&&(before(at-1)==='in'||before(at-1)==='the'&&before(at-2)==='in'))?2:1;
+  }
+  /** How surely a text names a place by this name: 2, or 1 when the word is also a language or only begins with the name, or 0. */
   function names(text,name) {
-    const form=foldPlaceName(name);
-    if(form.length<2||!` ${foldPlaceName(text)} `.includes(` ${form} `))return 0;
-    if(form.length===2&&!LOWER_CASE_CODES.has(form)&&!wordsOf(text).some(([word])=>word===form.toUpperCase()))return 0;
-    if(!languageNames().has(form)||form.includes(' '))return 2;
-    const words=wordsOf(text);
-    return words.every(([word],at)=>foldPlaceName(word)!==form||isSpoken(form,text,words,at))?1:2;
+    const form=foldPlaceName(name),said=` ${foldPlaceName(text)} `,words=wordsOf(text),held=holds(words,said,form);
+    if(!held)return form&&inflects(said,form)?1:0;
+    if(held<2||!languageNames().has(form)||form.includes(' '))return held;
+    // A capital is not enough here: "Commercial, Italien courant" is the language.
+    return words.some(([word],at)=>foldPlaceName(word)===form&&follows(words,at,COUNTRY_PREPOSITIONS)&&!isSpoken(form,text,words,at))?2:1;
   }
   /**
    * The names of places in a text, each with what it can mean, strongest first: ordinary words last, then by size. A word
@@ -254,8 +273,8 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
    */
   function states(text,value,id) {
     const row=rowOf(id);if(row===-1)return 0;
-    const said=` ${foldPlaceName(text)} `,words=new Set(text.match(/[\p{L}\p{N}]+/gu));
-    const says=form=>form.length<3&&!LOWER_CASE_CODES.has(form)?words.has(form.toUpperCase()):said.includes(` ${form} `);
+    const said=` ${foldPlaceName(text)} `,all=wordsOf(text),words=new Set(all.map(([word])=>word)),says=form=>holds(all,said,form);
+    const inflected=place=>namesOf(place).some(name=>forms(name).some(form=>inflects(said,form)));
     /** The words of the text that are an adjective of this country. */
     const adjectives=place=>types[place]!==COUNTRY?[]:(ADJECTIVES[isoOf(place)]??[]).flatMap(stem=>{
       const found=[];
@@ -270,11 +289,14 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     const [name,...around]=value.split(/[,()]/).map(part=>part.trim()).filter(part=>part&&!REGION_WORDS.has(foldPlaceName(part)));
     if(!around.length){
       const found=adjectives(row);
-      return !found.length?0:found.some(word=>!ORDINARY_WORDS.has(word)&&!isLanguage(isoOf(row),word,said))?2:1;
+      return !found.length?Number(inflected(row)):found.some(word=>!ORDINARY_WORDS.has(word)&&!isLanguage(isoOf(row),word,said))?2:1;
     }
-    const inner=[foldPlaceName(name),...spoken(row)].filter(says);if(!inner.length)return 0;
+    const inner=[foldPlaceName(name),...spoken(row)].filter(says);
     const outer=around.map(part=>ancestors(row).filter(place=>answersTo(place,part)).flatMap(place=>[...words.has(part)?[foldPlaceName(part)]:[],...spoken(place),...adjectives(place)]));
-    if(outer.some(found=>!found.length))return 0;
+    // A part that is only the beginning of a word, or a code that may be the word "us", leaves the place in doubt.
+    const doubtful=found=>found.every(form=>says(form)===1);
+    if(!inner.length&&!inflected(row)||outer.some((found,at)=>!found.length&&!ancestors(row).some(place=>answersTo(place,around[at])&&inflected(place))))return 0;
+    if(!inner.length||outer.some(doubtful))return 1;
     const alone=meanings(name);if(alone.length===1&&alone[0]===row)return 2;
     // "London in Canada", but not "London or in Canada".
     return inner.some(one=>outer.flat().some(other=>said.split(` ${one} `).slice(1).some(rest=>{

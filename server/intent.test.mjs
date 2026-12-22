@@ -130,6 +130,13 @@ test('a language that shares its name with a place limits no search without a qu
   }
   assert.ok(inPlace('Career for a woman',['Oman']).diagnostics.some(d=>d.code==='unimplemented_primary_requirement'));
 });
+test('a word that begins with a place, a small-written code and a language with the name of a country all ask the reader',()=>{
+  for(const [text,value] of [['Berliner Startup','Berlin'],['European startups','Europe'],['Latin American sales','Latin America'],['europaweit','Europa'],['deutschlandweit','Germany'],['remote us','US'],['Contact us','US'],['Commercial, Italien courant','Italien']]){
+    const {value:compiled}=inPlace(text,[value]);assert.deepEqual(compiled?.warnings.map(({code})=>code),['ambiguous_place'],text);
+  }
+  for(const [text,value] of [['jobs in us','US'],['Jobs in Italien','Italien']])assert.deepEqual(inPlace(text,[value]).value.warnings,[],text);
+  for(const [text,value] of [['Career for a woman','Oman'],['Indiana jobs','India']])assert.ok(inPlace(text,[value]).diagnostics.some(d=>d.code==='unimplemented_primary_requirement'),text);
+});
 test('words that may not mean the place are searched and asked about once',()=>{
   for(const [text,value,id] of [['German-speaking sales manager','Germany','2921044'],['polish the UI','Poland','798544'],['Jobs in London or in Canada','London, Canada','6058560'],['Canadian jobs, London only','London, Canada','6058560']]){
     const {value:compiled}=inPlace(text,[value]);assert.deepEqual(compiled.configuration.filters.locations,[id]);

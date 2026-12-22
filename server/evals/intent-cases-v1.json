@@ -22,7 +22,7 @@
     {"id": "remote-eu", "query": "Remote, EU", "expected": {"filters": {"workplaces": ["remote"], "locations": ["4"]}, "terms": ["remote", "eu"]}},
     {"id": "anywhere-in-switzerland", "query": "Data engineer anywhere in Switzerland", "expected": {"filters": {"titleAny": ["data engineer"], "locations": ["2658434"]}, "terms": ["data engineer", "switzerland"]}},
     {"id": "german-speaking-zurich", "query": "German-speaking sales manager in Zurich", "aiAvailable": true, "expected": {"filters": {"titleAny": ["sales manager"], "locations": ["2657896"]}, "terms": ["german", "sales manager", "zurich"], "ai": ["german"], "aiExcludes": ["zurich"]}},
-    {"id": "canadian-jobs", "query": "Canadian jobs", "expected": {"filters": {"locations": ["6251999"]}, "terms": ["canadian"]}},
+    {"id": "canadian-jobs", "query": "Canadian jobs", "expected": {"filters": {"locations": ["6251999"]}, "terms": ["canad"]}},
     {"id": "german-postings", "query": "Jobs posted in German", "expected": {"filters": {"postingLanguages": ["de"]}, "terms": ["german"]}},
     {"id": "english-postings", "query": "Jobs posted in English", "expected": {"filters": {"postingLanguages": ["en"]}, "terms": ["english"]}},
     {"id": "full-time", "query": "Full-time jobs", "expected": {"filters": {"employmentTypes": ["full-time"]}, "terms": ["full-time"]}},
