@@ -70,12 +70,14 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   const stored = useRef<WorkspaceSnapshot | null>(null), base = useRef<SavedWorkspaceState>({ activeSearchId: null, drafts: {} });
   const invalidatedSearch = useRef<{ id: string; revision: number } | null>(null);
   const heldConflict = useRef<Conflict | null>(null), ready = useRef(false);
+  const readUnderWay = useRef(false);
   const reading = useRef<Promise<void> | null>(null), saving = useRef<Promise<void> | null>(null);
   const sendingViewed = useRef(new Map<string, Promise<boolean>>());
   // A signed-out reader has nothing on the server before the first draft or search. A position opened
   // earlier, on a company's page, is marked in the page and sent once there is a workspace to hold it.
-  // Worked out when asked, because a save can have just created the workspace.
-  const owns = useCallback((): boolean => scope === "account" || scope === "visitor" && (current.current.searches.length > 0
+  // Worked out when asked, because a save can have just created the workspace. A search that the server
+  // no longer has, kept here for review, holds nothing: a mark sent for it would end the session.
+  const owns = useCallback((): boolean => scope === "account" || scope === "visitor" && (current.current.searches.some(search => search.id !== invalidatedSearch.current?.id)
     || (stored.current ? stored.current.revision > 0 || stored.current.viewed.length > 0 || stored.current.recoveredDrafts.length > 0 : hasVisitor)), [scope, hasVisitor, current]);
   const owned = owns();
   const lastSaveAt = useRef(0);
@@ -129,7 +131,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     const generation = guard.current.generation, signal = guard.current.controller.signal;
     const started = serial.current;
     let initialStored = rebaseStored ?? base.current, questionBase = rebaseStored ?? knownBase();
-    setLoading(true); ready.current = false;
+    setLoading(true); ready.current = false; readUnderWay.current = true;
     try {
       const [searches, remote] = await Promise.all([client.listSearches(signal, scope), client.getWorkspace(scope, signal)]);
       if (!valid(generation)) return;
@@ -167,7 +169,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
         setViewError("");
       }
       const held = clashes ? { remote, searches, base: questionBase ?? remote.state } : null;
-      base.current = remote.state; ready.current = true;
+      base.current = remote.state; ready.current = true; readUnderWay.current = false;
       heldConflict.current = held;
       // A deleted search under review stays noted, so that reading again keeps the review.
       if (canonical.orphaned) invalidatedSearch.current = invalidated;
@@ -181,7 +183,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       });
     } catch (error) {
       if (valid(generation) && !isAbortError(error)) setSyncError(`Saved workspace unavailable. ${errorText(error)}`);
-    } finally { if (valid(generation)) setLoading(false); }
+    } finally { if (valid(generation)) { readUnderWay.current = false; setLoading(false); } }
   }, [client, scope, owner, current, serial, apply, noteSnapshot, noteDeletion, forgetSearch, textOf]);
   useEffect(() => {
     const controller = new AbortController(), generation = guard.current.generation + 1;
@@ -259,7 +261,8 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   }), [client, scope, continueWorkspace]);
   /** Answers whether the mark is settled and never rejects: one that fails stays unsent with a notice. */
   const sendViewed = useCallback((jobId: string): Promise<boolean> => {
-    if (!scope || !owns()) return Promise.resolve(false);
+    // While a visitor's workspace is read again, the known one may be retired. The mark goes out after the read.
+    if (!scope || scope === "visitor" && readUnderWay.current || !owns()) return Promise.resolve(false);
     const running = sendingViewed.current.get(jobId);
     if (running) return running;
     const generation = guard.current.generation, signal = guard.current.controller.signal;
