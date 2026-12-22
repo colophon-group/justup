@@ -302,21 +302,24 @@ synthetic data:
 
 ```sh
 mkdir opened/drill
-export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=http://127.0.0.1:8787 JUSTUP_ALLOW_LOCAL_HTTP=true
+export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=https://drill.example
 export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
+export JUSTUP_STRIPE_TEST_BILLING_ENABLED=true JUSTUP_STRIPE_TEST_ACCOUNT_ID=acct_drill JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID=bpc_drill
+export JUSTUP_STRIPE_TEST_WEBHOOK_SECRET=whsec_$(printf 'A%.0s' $(seq 16))
+export JUSTUP_STRIPE_TEST_OFFERS='{"weekly":{"priceId":"price_week","currency":"usd","amount":300},"monthly":{"priceId":"price_month","currency":"usd","amount":1000}}'
 node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
 cp opened/journal/deletion-journal.jsonl opened/drill/
 cp opened/set/preview.sqlite opened/drill/restored.sqlite
-node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite --plus-opened-at <plusOpenedAt>
-mv opened/drill/restored.sqlite opened/drill/preview.sqlite
-node server/restored-billing.mjs --skip
+node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite --plus-opened-at <plusOpenedAt> &&
+  mv opened/drill/restored.sqlite opened/drill/preview.sqlite &&
+  node server/restored-billing.mjs --skip
 node server/main.mjs &
 curl -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-IP: 127.0.0.1' http://127.0.0.1:8787/api/v1/health
 kill %1 && rm -r opened
 ```
 
-`<plusOpenedAt>` is when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as `2026-01-15T08:00:00Z`, or `never` when it has not opened yet, also when the opening is planned. The drill has
-worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people: delete `opened` and the
+`<plusOpenedAt>` is when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as `2026-01-15T08:00:00Z`, or `never` when it has not opened yet, also when the opening is planned. The billing settings are invented: the API does not
+start without any when somebody in the backup has begun to buy, and it asks Stripe for nothing. The drill has worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people: delete `opened` and the
 downloaded objects at once.
 
 ### Restore
@@ -537,8 +540,8 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
      as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite --plus-opened-at <plusOpenedAt>
    ```
 
-   `deletionsRepeated` in the answer must be the number after `In the set:` in step 4. With another number do not go on: the
-   database in `state/` is unchanged, so look at the lines again and prepare again. With the right number, put the copy in place:
+   `deletionsRepeated` in the answer must be the number after `In the set:` in step 4. With another number, or when the date is
+   refused, do not go on: the database in `state/` is unchanged, so repeat only this command. With the right number, put the copy in place:
 
    ```sh
    : ${state:?} ${aside:?} && stopped && as_api /bin/sh -euc '
@@ -613,73 +616,7 @@ start Justup with the old database as in [Stop Justup](#stop-justup) once its jo
 attempt begins with the check of the set, and with stopping Justup if it was started meanwhile. Without a new attempt,
 delete `refused-<UTC time>` and `set` in `restore/` within seven days of the set's time.
 
-<<<<<<< HEAD
 The next attempt takes over the deletions that step 4 of this one has written to the journal, so do not look for them again.
-=======
-### When the journal is lost everywhere
-
-Without its journal a set cannot be restored in the usual way, and no command overrides that. The restore below brings
-back every account, search and company request that people deleted after the set was taken. Only the owner may
-order it, and the site stays closed until step 7. Work as root on the host, in one shell with the
-[functions above](#run-a-program-of-a-release):
-
-1. [Stop Justup](#stop-justup).
-2. Put the set into `/srv/justup_preview/restore/set` as in step 3 [above](#restore), and check it. Go on only when the `set` it
-   prints is the one you chose:
-
-   ```sh
-   : ${state:?} ${aside:?} && rm -f $aside/checked && hand_over $aside/set &&
-     as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey> && echo lost > $aside/checked
-   ```
-
-   Put the present `state/` aside as a whole. Then place the set's database in a new one and start a journal for it:
-
-   ```sh
-   : ${state:?} ${aside:?} && stopped && [ "$(cat $aside/checked)" = lost ] && rm $aside/checked &&
-     mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state && as_api /bin/sh -euc '
-     cp /var/tmp/set/preview.sqlite /srv/justup_preview/state/preview.sqlite
-     chmod 660 /srv/justup_preview/state/preview.sqlite
-     ../runtime/bin/node server/main.mjs --new-deletion-journal'
-   ```
-
-   When this fails, [undo it](#undo-an-unfinished-restore) before you try again. The same undo works until step 4 has
-   succeeded.
-
-3. Find the deletions again. Stripe lists the subscriptions that ended since the set was taken, and the support mailbox
-   holds written requests. For each one, append a line to the journal with the time in
-   milliseconds and the ID from the table `auth_accounts`, as the API's user:
-
-   ```sh
-   echo '{"at":<time>,"kind":"account","id":"<id>"}' | as_api /bin/sh -c 'cat >> /srv/justup_preview/state/deletion-journal.jsonl'
-   ```
-
-   Other deletions cannot be found. The owner decides before the site opens how the people with an account are told that
-   something they deleted may be back.
-
-4. Prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in place. `<plusOpenedAt>` is
-   when Plus opened, as in step 4 [above](#restore):
-
-   ```sh
-   : ${state:?} ${aside:?} && stopped && as_api /bin/sh -euc '
-     rm -f /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/restored.sqlite-wal /srv/justup_preview/state/restored.sqlite-shm
-     cp /srv/justup_preview/state/preview.sqlite /srv/justup_preview/state/restored.sqlite
-     chmod 660 /srv/justup_preview/state/restored.sqlite
-     ../runtime/bin/node server/main.mjs --prepare-restored-db /srv/justup_preview/state/restored.sqlite --plus-opened-at <plusOpenedAt>
-     rm -f /srv/justup_preview/state/preview.sqlite-wal /srv/justup_preview/state/preview.sqlite-shm
-     mv -T /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/preview.sqlite' &&
-     rm -rf $aside/work/set && { [ ! -d $aside/old ] || mv -T $aside/old $aside/replaced-$(date -u +%Y%m%dT%H%M%SZ); }
-   ```
-
-5. Compare the database with Stripe as in step 5 [above](#restore), and handle everything it lists, or record with `--skip`
-   that nobody ever paid. Then start the API and the runner with `systemctl enable --now`.
-6. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
-   `systemctl start justup-backup.service`. Never restore a set or a journal from before the new journal: it brings back accounts
-   deleted since. The bucket keeps such copies for up to five days.
-7. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
-   `justup-deploy start-backups restored`. The first import can need an operator, as after step 5 [above](#restore).
-8. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
-   files on the owner's machine.
->>>>>>> 331b5373 (Start the free week with the account, and sell Plus only while it is on sale (#364))
 
 ## justup-deploy
 
