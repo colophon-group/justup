@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ApiClient, ApiError, errorText } from "./client.ts";
 import { decodeSession, decodeTask, decodeJob } from "./decode.ts";
+import type { Session } from "./types.ts";
 import { pollTask } from "./tasks.ts";
 const session = () =>
   decodeSession({
@@ -180,7 +181,7 @@ test("cancelling a response body preserves AbortError instead of becoming a cont
     (error) => error instanceof Error && error.name === "AbortError",
   );
 });
-test("task states reject mixed results/errors and unfinished successful envelopes", () => {
+test("task states reject failures without a reason and mixed results/errors", () => {
   const task = {
     id: "t",
     kind: "search_intent",
@@ -191,7 +192,7 @@ test("task states reject mixed results/errors and unfinished successful envelope
   assert.equal(decodeTask(task).status, "pending");
   for (const value of [
     { ...task, status: "failed" },
-    { ...task, status: "succeeded" },
+    { ...task, status: "succeeded", error: { code: "failed", message: "Failed.", retryable: false } },
     { ...task, result: { search: {} } },
   ])
     assert.throws(() => decodeTask(value));
@@ -376,11 +377,12 @@ test("a request refused again after the renewal is reported and not sent a third
 test("a renewal never sends the request for another reader, for an account or for another refusal", async () => {
   const visitor = (id: string) => ({ visitor: { id, expiresAt: "2026-12-22T12:00:00.000Z" } }), one = "visitor-1", other = "visitor-2";
   for (const [mine, next] of [[{}, { user: { id: "new", email: "new@example.test" } }], [visitor(one), { visitor: null }], [visitor(one), visitor(other)]] as [object, Partial<ReturnType<typeof session>>][]) {
-    const server = lapsed(() => next); let changed = 0, renewed = 0;
-    const client = new ApiClient({ fetch: server.fetcher, onReaderChanged: () => changed++, onGuestTokenRenewed: () => renewed++ });
+    const server = lapsed(() => next), changed: Session[] = []; let renewed = 0;
+    const client = new ApiClient({ fetch: server.fetcher, onReaderChanged: found => changed.push(found), onGuestTokenRenewed: () => renewed++ });
     client.setSession({ ...session(), ...mine });
     await assert.rejects(post(client, "/visitor/searches"), { name: "AbortError" });
-    assert.deepEqual([server.seen.length, changed, renewed], [1, 1, 0]);
+    assert.deepEqual([server.seen.length, changed.length, renewed], [1, 1, 0]);
+    assert.deepEqual([changed[0]?.user ?? null, changed[0]?.visitor ?? null], [next.user ?? null, next.visitor ?? null]);
   }
   const account = lapsed(), signedIn = new ApiClient({ fetch: account.fetcher });
   signedIn.setSession({ ...session(), user: { id: "reader", email: "reader@example.test" } });

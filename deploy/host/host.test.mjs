@@ -86,8 +86,8 @@ test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? 
 test('justup-deploy installs, activates, rolls back and refuses against a temporary root', async t => {
   const directory = await temporary(t), releases = {};
   let config;
-  // Two good releases with the same notices, one with changed notices, three with a proof that is not theirs, and one that is not on main.
-  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1' };
+  // Two good releases with the same notices, one with changed notices, and three with a proof that is not theirs.
+  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f' };
   for (const [kind, sha] of Object.entries(kinds)) {
     const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
     const served = page(kind === 'changed' ? 'new text' : 'text');
@@ -103,7 +103,7 @@ test('justup-deploy installs, activates, rolls back and refuses against a tempor
     await writeFile(join(root, 'app/server/main.mjs'), `// release ${sha}\n`);
     await mkdir(join(root, 'runtime/bin'), { recursive: true });
     await writeFile(join(root, 'runtime/bin/node'), 'x'.repeat(70_000)); await chmod(join(root, 'runtime/bin/node'), 0o755);
-    const release = await describeRelease(root, { sourceSha: sha.repeat(40), treeSha: sha.repeat(40), runtimes: { node: '1.0.0' }, unmerged: kind === 'unmerged' });
+    const release = await describeRelease(root, { sourceSha: sha.repeat(40), treeSha: sha.repeat(40), runtimes: { node: '1.0.0' } });
     const archive = join(directory, `${sha}.tar.gz`);
     await packRelease(root, archive);
     releases[kind] = [archive, release.buildId, proof.noticesSha256];

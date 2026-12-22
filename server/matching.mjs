@@ -156,18 +156,22 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   }
   // Keep MATCH_WINDOW candidates ahead of the first undecided one. The
   // membership hash fixes `eligible` for the scan's life, so positions agree.
+  // One call adds at most one window, so a scan whose verdicts are all stored
+  // needs several reads. Returns how many candidates are not in the scan yet.
   function extend(scan, eligible) {
     const inserted = db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=?').get(scan.id).n;
-    if (inserted >= eligible.length) return;
+    if (inserted >= eligible.length) return 0;
     const frontier = db.prepare('SELECT min(position) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n ?? inserted;
     const target = Math.min(eligible.length, frontier + MATCH_WINDOW);
     if (target > inserted) tx(db, () => addCandidates(scan, eligible.slice(inserted, target), inserted));
+    return eligible.length - Math.max(target, inserted);
   }
   function refresh(scan) {
-    for (const row of rows(scan.id)) if (row.decision == null) {
-      const decision = cached(scan, row);
-      if (decision) db.prepare('UPDATE justup_match_jobs SET decision=? WHERE scan_id=? AND position=?').run(decision, scan.id, row.position);
-    }
+    const stored = db.prepare(`SELECT j.position,j.cache_key,v.decision FROM justup_match_jobs j JOIN justup_match_verdicts v ON v.cache_key=j.cache_key
+      WHERE j.scan_id=? AND j.decision IS NULL AND v.classifier=? AND v.expires_at>?`).all(scan.id, scan.classifier, now());
+    if (!stored.length) return;
+    const decide = db.prepare('UPDATE justup_match_jobs SET decision=? WHERE scan_id=? AND position=?'), link = db.prepare('INSERT OR IGNORE INTO justup_match_verdict_links VALUES(?,?,?)');
+    tx(db, () => { for (const row of stored) { decide.run(row.decision, scan.id, row.position); link.run(scan.owner_id, scan.search_id, row.cache_key); } });
   }
   function readyCount(scan) {
     const pending = db.prepare('SELECT min(position) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n;
@@ -254,12 +258,12 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     }
     if(!searchLive(scan))throw err('revision_conflict',409);
     if(!snapshot){db.prepare('UPDATE justup_match_scans SET last_read_at=? WHERE id=?').run(now(),scan.id);scan=scanById(scan.id);}
-    extend(scan, eligible);
+    const outside = extend(scan, eligible);
     refresh(scan);
     if(hidden) {
       const current=new Map(currentJobs(scan,viewer).map(j=>[j.id,j]));
       const accepted=rows(scan.id).filter(r=>r.decision==='accepted'&&current.has(r.job_id)&&fingerprint(current.get(r.job_id))===r.evidence_hash).length;
-      const unresolved=rows(scan.id).some(r=>r.decision==null||r.decision==='insufficient_evidence');
+      const unresolved=outside>0||rows(scan.id).some(r=>r.decision==null||r.decision==='insufficient_evidence');
       if(!coverage.stale&&(!snapshot||createdScan))schedule(scan,viewer.interfaceLocale);
       return coverage.stale?{status:'unavailable',count:null}:!unresolved?{status:'exact',count:accepted}:accepted?{status:'lower_bound',count:accepted}:rows(scan.id).every(r=>r.decision==null)?{status:available()?'pending':'unavailable',count:null}:{status:'lower_bound',count:0};
     }
@@ -282,21 +286,22 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     scan = scanById(scan.id);
     if (!coverage.stale&&(!snapshot||createdScan)) schedule(scan,viewer.interfaceLocale);
     scan = scanById(scan.id);
-    const all = rows(scan.id), remaining = all.filter((r) => r.position >= next), pending = remaining.some((r) => r.decision == null);
+    const all = rows(scan.id), remaining = all.filter((r) => r.position >= next), pending = outside > 0 || remaining.some((r) => r.decision == null);
     // A capped snapshot can have more confirmed rows to deliver even when the
     // visible scan is settled. Hidden or replaced evidence never affects this.
     const settledStatus = () => all.some(row => row.decision === 'insufficient_evidence' && matchingJob(row))
       ? 'insufficient_evidence' : 'complete';
     let state, status, retryAfterMs = null;
     if (coverage.stale) { state = 'paused'; status = 'import_unavailable'; retryAfterMs = 5000; }
-    else if (!remaining.length) { state = 'exhausted'; status = settledStatus(); }
+    else if (!remaining.length && !outside) { state = 'exhausted'; status = settledStatus(); }
+    // Every candidate in the scan is settled, and the next read adds more.
+    else if (!remaining.length) { state = 'pending'; status = 'matching'; retryAfterMs = 1000; }
     else if (!pending || remaining[0].decision != null) { state = 'open'; status = snapshot && !pending ? settledStatus() : 'matching'; }
     else if (!available()) { state = 'paused'; status = 'dependency_unavailable'; retryAfterMs = 5000; }
     else if (scan.state === 'paused' && scan.retry_at > now()) { state = 'paused'; status = scan.pause_code; retryAfterMs = scan.retry_at - now(); }
     else { state = 'pending'; status = 'matching'; retryAfterMs = 1000; }
     return { searchId, revision, asOf: new Date(now()).toISOString(), items,
-      continuation: { cursor: snapshot||state === 'exhausted' ? null : cursorFor(scan.id, next), state, retryAfterMs }, ai: { status }, coverage,
-      ...(snapshot?{reconciliation:{complete:!coverage.stale,retainedItemIds:all.filter(row=>row.decision==='accepted'&&matchingJob(row)).map(row=>row.job_id)}}:{}) };
+      continuation: { cursor: snapshot||state === 'exhausted' ? null : cursorFor(scan.id, next), state, retryAfterMs }, ai: { status }, coverage };
   }
   function taskLive(task) {
     const actual = tasks.get(task.ownerId, task.id);
@@ -394,9 +399,22 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       return { status, output, committed: true };
     });
   }
+  /** What a live snapshot of this search depends on here: it changes with every added candidate, decision and pause. */
+  const progress = (ownerId, searchId) => ({ available: available(), scans: db.prepare(`SELECT id,state,pause_code,retry_at,
+    (SELECT count(*) FROM justup_match_jobs j WHERE j.scan_id=s.id) AS candidates,
+    (SELECT count(*) FROM justup_match_jobs j WHERE j.scan_id=s.id AND j.decision IS NULL) AS undecided
+    FROM justup_match_scans s WHERE owner_id=? AND search_id=? ORDER BY id`).all(ownerId, searchId) });
+  /** Which of these postings have an accepted verdict for their current text. It starts no check. */
+  function acceptedIds(condition, ids) {
+    const conditionHash = sha(canonicalCondition(condition)), version = currentVersion();
+    const accepted = db.prepare("SELECT 1 FROM justup_match_verdicts WHERE cache_key=? AND classifier=? AND decision='accepted' AND expires_at>?");
+    return new Set(db.prepare('SELECT id,data_json,body_text,evidence_hash FROM justup_jobs WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(ids))
+      .filter((row) => accepted.get(sha({ conditionHash, evidence: fingerprint({ ...JSON.parse(row.data_json), bodyText: row.body_text, evidenceHash: row.evidence_hash }), version }), version, now()))
+      .map((row) => row.id));
+  }
   const page=args=>pageInternal(args);
   const hiddenCount=args=>pageInternal({...args,cursor:null},true);
-  return { available, page, hiddenCount, snapshot:args=>pageInternal({...args,cursor:null,limit:96},false,true),snapshotHiddenCount:args=>pageInternal(args,true,true),runTask,transferOwner, deleteSearchData, deleteAccountData, cleanup,
+  return { available, page, hiddenCount, progress, acceptedIds, snapshot:args=>pageInternal({...args,cursor:null,limit:96},false,true),snapshotHiddenCount:args=>pageInternal(args,true,true),runTask,transferOwner, deleteSearchData, deleteAccountData, cleanup,
     capabilities: () => ({ aiMatching: available() }), readiness: () => {
       const ready = available();
       return { ...provider?.readiness?.(), available: ready, reason: ready ? null : 'dependency_unavailable',

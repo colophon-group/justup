@@ -1,9 +1,9 @@
 // Local operator-only reports and explicit reviewed-case curation. This CLI has
 // no HTTP endpoint, provider invocation, credential loader or private-row export.
-import { DatabaseSync } from 'node:sqlite';
 import { lstatSync,readFileSync,realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { connectDatabase } from './database.mjs';
 import { productReport } from './product-records.mjs';
 import { checkedCase,compareEvaluation,createEvaluationRecords,exportCases } from './evaluation-records.mjs';
 
@@ -16,7 +16,7 @@ function file(path) {
 export function runProductRecordsCli(args) {
   const [flag,path,command='report',...inputs]=args;
   if(flag!=='--db'||!isAbsolute(path??'')||realpathSync(path)!==path||!lstatSync(path).isFile()||!['report','cases-export','cases-import','compare'].includes(command)||inputs.length!==({report:0,'cases-export':0,'cases-import':1,compare:2}[command]))throw new Error('Use --db /existing/private.sqlite [report|cases-export|cases-import /reviewed.json|compare /baseline.json /candidate.json].');
-  const db=new DatabaseSync(path,{readOnly:command!=='cases-import'});
+  const db=connectDatabase(path,{readOnly:command!=='cases-import'});
   try {
     let result;
     if(command==='report')result=productReport({db});

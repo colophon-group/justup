@@ -43,7 +43,6 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`:
 | --- | --- |
 | `deploy <build-id>` | Reads `config/` and `justup-release.tar.gz` from standard input, checks every file, switches `current` and restarts Justup's services. |
 | `rollback` | Activates the previous release with the configuration it was deployed with. |
-| `open <build-id>` | Opens sign-in and search of the running release after new notices ([steps](#new-notices)). |
 | `status` | Prints the releases, unit states and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. |
 
 A deployment is refused when the root disk has less than 5 GB free, the volume is not mounted or lacks room, or
@@ -76,8 +75,8 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    mkfs.ext4 -q /var/lib/justup-preview.disk
    ```
 
-2. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the run
-   that built it. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
+2. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the job
+   `Build and verify release` that built it, not of another job of the run. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
    archive as root.
 
    ```sh
@@ -200,7 +199,8 @@ page and what the code reads differ, or when the list names other files than the
 ### Get the release
 
 The `Release build` workflow builds each commit on `main` without any credential and keeps the archive for 30 days.
-Do not build a release on a machine that holds the deployment key: the build runs the code of npm packages.
+Do not build a release on a machine that holds the deployment key: its web build runs the code of npm packages.
+On GitHub only the job `Build the web files` does; the archive is made by the job `Build and verify release`.
 
 ```sh
 gh run list --workflow release-build.yml --event push --branch main --commit <commit>
@@ -209,9 +209,8 @@ gh run download <run-id> --name justup-release --dir <new-directory>
 shasum -a 256 <new-directory>/justup-release.tar.gz
 ```
 
-The run has to be green, and `sourceSha` in its summary has to be the commit you want. The checksum has to be the
-`archiveSha256` there, and `buildId` is the build ID to deploy. The host checks every file against it, and refuses a
-release built from a commit that is not on `main`.
+The run has to be green. The checksum has to be the `archiveSha256` in the summary of the job `Build and verify release`,
+and `buildId` there is the build ID to deploy. Every job of a run can write a summary, so take it from no other. The host checks every file against it.
 
 GitHub deletes the archive after 30 days and refuses to
 [re-run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) a workflow after
@@ -245,44 +244,16 @@ ssh justup-deploy@<host> rollback
 `justup-deploy` compares the notices also while sign-in and search are closed, so their approval comes first:
 
 1. Read and approve the notices of the release, and set `JUSTUP_NOTICES_SHA256`.
-2. Deploy the release. The host keeps sign-in and search of a first release closed.
-3. Open it as after [new notices](#new-notices): deploy the site, compare what it serves, send `open`.
+2. Write two configurations into two directories. They differ only in `JUSTUP_POLICIES_REVIEWED`: `false` in the
+   closed one, `true` in the open one.
+3. Deploy the release with the closed configuration, then the [site](../frontend/README.md) of the same release. The
+   API answers, and sign-in and search stay closed.
+4. Check on the site that it serves the approved notices in all five languages.
+5. Open by deploying the same build again with the open configuration. A `rollback` right after it closes again.
+6. Run the [smoke test](../../scripts/README.md) after opening.
 
 The proof covers the notices in the release. The site serves them from its own [deployment](../frontend/README.md), so
 deploy the same release there.
-
-## New notices
-
-The site and the host are deployed one after the other. So that nobody is admitted under notices they cannot read, a
-release starts with sign-in and search closed when it is the first, when its notices differ from those of the last good
-release, or when that one was closed. Only `open` opens them: a deployment or rollback never does. `deploy`, `rollback`
-and `status` report `"open": true` or `false`. With unchanged notices an open site stays open, and there is nothing to
-do. While `JUSTUP_POLICIES_REVIEWED` is `false`, `open` is refused. To open:
-
-1. Deploy the [site](../frontend/README.md) from the same release, and run
-   `node deploy/frontend/site.mjs smoke release <build-id> closed`.
-2. Compare what the site serves with the release. The command reads both notices in all languages from the public
-   origin and names each one that is missing or has another text:
-
-   ```sh
-   node deploy/frontend/site.mjs notices release <build-id>
-   ```
-
-3. Only when it succeeds, send the request it prints. The API restarts and sign-in and search open:
-
-   ```sh
-   ssh justup-deploy@<host> open <build-id>
-   ```
-
-4. Run `node deploy/frontend/site.mjs smoke release <build-id> open`.
-
-A rollback past a [move of the site](../frontend/README.md#moving-the-site) brings the old address back, and
-every change is then refused. Go forward with a new release instead.
-
-A rollback has the same steps: `rollback` on the host, `site.mjs rollback <version-id>`, the comparison with the
-older extracted release, and `open` with its build ID. The host cannot see whether the comparison was run. An
-activation that fails returns to the release before it as that was, open or closed. When an activation was cut off,
-`open` is refused until a deployment or rollback is through; if the cut-off release was closed, the next one is too.
 
 `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.

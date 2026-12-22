@@ -200,7 +200,7 @@ test('a warned proposal keeps old results until its exact limitations are explic
   await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1); await submit(page, 'Library jobs with visa support');
   await expect(page.locator('#search-status')).toContainText('needs your decision'); expect(calls.some(call => call.key.endsWith('/confirm'))).toBe(false); await expect(page.locator('#feed')).toContainText('Librarian 1');
   await page.locator('#confirm-search-proposal').click(); await expect(page.locator('#search-status')).toContainText('temporarily unavailable'); await expect(page.locator('#feed')).toContainText('Librarian 1');
-  await page.locator('#confirm-search-proposal').click(); await expect(page.locator('#search-status')).toContainText('confirmed limitations');
+  await page.locator('#confirm-search-proposal').click(); await expect(page.locator('#search-status')).toContainText('confirmed limitations'); await expect(page.locator('#query')).toBeFocused();
   const attempts = calls.filter(call => call.key.endsWith('/confirm')); expect(attempts).toHaveLength(2); expect(attempts[0].body).toEqual({ proposalId: 'proposal-1', expectedRevision: 1 }); expect(attempts[1].body).toEqual(attempts[0].body); expect(attempts[1].headers['idempotency-key']).toBe(attempts[0].headers['idempotency-key']);
 });
 
@@ -264,7 +264,7 @@ test('a pending company task resumes after polling failure without a duplicate s
 });
 
 test('editing a warned query invalidates its old confirmation action', async ({ page }) => {
-  await mockApi(page, { ...saved, 'PATCH /searches/search-1': { search: search(), task: task('warning-task') }, 'GET /tasks/warning-task': task('warning-task', 'warning', { proposal: proposal({ message: 'Cannot check this.' }) }) });
+  await mockApi(page, { ...saved, 'PATCH /searches/search-1': { search: search(), task: task('warning-task') }, 'GET /tasks/warning-task': task('warning-task', 'warning', { proposal: proposal({ query: 'Warned request', message: 'Cannot check this.' }) }) });
   await page.goto('/');
   await expect(page.locator('[data-job]')).toHaveCount(1);
   await submit(page, 'Warned request');
@@ -399,7 +399,8 @@ test('settings can open deletion confirmation and Escape restores a useful accou
   await mockApi(page); await page.goto('/');
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await expect(page.locator('#settings-dialog')).toBeVisible(); await capture(page, 'desktop-settings');
   await page.getByRole('button', { name: 'Delete account', exact: true }).click();
-  await expect(page.locator('#delete-account-dialog')).toBeVisible(); await expect(page.locator('#settings-dialog')).not.toBeVisible(); await capture(page, 'desktop-delete-confirmation');
+  await expect(page.locator('#delete-account-dialog')).toBeVisible(); await expect(page.locator('#settings-dialog')).not.toBeVisible();
+  await expect(page.locator('#delete-account-dialog .dialog-actions').getByRole('button', { name: 'Keep account' })).toBeFocused(); await capture(page, 'desktop-delete-confirmation');
   await page.keyboard.press('Escape'); await expect(page.locator('#delete-account-dialog')).not.toBeVisible(); await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeFocused();
 });
 
