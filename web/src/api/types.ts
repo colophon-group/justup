@@ -188,8 +188,8 @@ type CompanyListingMix<Item> =
   | { state: "available"; sampleSize: number; labelledSampleSize: number; unknownSampleSize: number; items: Item[] };
 export type CompanyExperienceMix = CompanyListingMix<{ min: number | null; max: number | null; count: number }>;
 export type CompanyWorkplaceMix = CompanyListingMix<{ mode: "onsite" | "remote" | "hybrid"; count: number }>;
-/** The server's call: current, pending (no report yet, no numeric fields) or stale (updates delayed). */
-export type CompanyReportState = "current" | "pending" | "stale";
+/** The server's call: current or pending (no report yet, no numeric fields). `freshness` says whether listings are paused. */
+export type CompanyReportState = "current" | "pending";
 export interface CompanyListingActivity {
   /** UTC midnight that starts the first covered day of the company's history. */
   coveredFrom: string;
