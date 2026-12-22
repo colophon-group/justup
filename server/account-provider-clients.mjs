@@ -7,14 +7,24 @@ const MAX_RESPONSE=32_768, TIMEOUT_MS=5_000;
 const failure=(code='provider_unavailable',status=503)=>Object.assign(new Error('Account provider is unavailable.'),{code,status});
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const identifier=(value,prefix)=>typeof value==='string'&&new RegExp(`^${prefix}_[A-Za-z0-9]{1,128}$`).test(value);
-const VERIFICATION_COPY={
-  en:{subject:'Your Justup verification code',text:code=>`Your Justup verification code is ${code}. It expires in 10 minutes. If you did not request this, you can ignore this email.`},
-  de:{subject:'Dein Code für Justup',text:code=>`Dein Code für Justup ist ${code}. Er ist 10 Minuten gültig. Wenn du ihn nicht angefordert hast, kannst du diese E-Mail ignorieren.`},
-  fr:{subject:'Votre code de vérification Justup',text:code=>`Votre code de vérification Justup est ${code}. Il expire dans 10 minutes. Si vous ne l’avez pas demandé, vous pouvez ignorer cet e-mail.`},
-  it:{subject:'Il tuo codice di verifica Justup',text:code=>`Il tuo codice di verifica Justup è ${code}. Scade tra 10 minuti. Se non lo hai richiesto, puoi ignorare questa email.`},
-  es:{subject:'Tu código de verificación de Justup',text:code=>`Tu código de verificación de Justup es ${code}. Caduca en 10 minutos. Si no lo has solicitado, puedes ignorar este correo.`},
+const MAIL_COPY={
+  sign_in:{
+    en:{subject:'Your Justup sign-in code',text:code=>`Your Justup sign-in code is ${code}. It expires in 10 minutes. If you did not request it, you can ignore this email.`},
+    de:{subject:'Dein Anmeldecode für Justup',text:code=>`Dein Anmeldecode für Justup ist ${code}. Er ist 10 Minuten gültig. Wenn du ihn nicht angefordert hast, kannst du diese E-Mail ignorieren.`},
+    fr:{subject:'Votre code de connexion Justup',text:code=>`Votre code de connexion Justup est ${code}. Il expire dans 10 minutes. Si vous ne l’avez pas demandé, vous pouvez ignorer cet e-mail.`},
+    it:{subject:'Il tuo codice di accesso a Justup',text:code=>`Il tuo codice di accesso a Justup è ${code}. Scade tra 10 minuti. Se non lo hai richiesto, puoi ignorare questa email.`},
+    es:{subject:'Tu código de acceso a Justup',text:code=>`Tu código de acceso a Justup es ${code}. Caduca en 10 minutos. Si no lo has solicitado, puedes ignorar este correo.`},
+  },
+  delete_account:{
+    en:{subject:'Confirm that you want to delete your Justup account',text:code=>`Your code to delete your Justup account is ${code}. It expires in 10 minutes. If you did not request it, do not share it: your account stays as it is.`},
+    de:{subject:'Bestätige die Löschung deines Justup-Kontos',text:code=>`Dein Code zum Löschen deines Justup-Kontos ist ${code}. Er ist 10 Minuten gültig. Wenn du ihn nicht angefordert hast, gib ihn nicht weiter: Dein Konto bleibt unverändert.`},
+    fr:{subject:'Confirmez la suppression de votre compte Justup',text:code=>`Votre code pour supprimer votre compte Justup est ${code}. Il expire dans 10 minutes. Si vous ne l’avez pas demandé, ne le communiquez à personne : votre compte reste inchangé.`},
+    it:{subject:'Conferma l’eliminazione del tuo account Justup',text:code=>`Il tuo codice per eliminare l’account Justup è ${code}. Scade tra 10 minuti. Se non lo hai richiesto, non condividerlo: il tuo account resta com’è.`},
+    es:{subject:'Confirma la eliminación de tu cuenta de Justup',text:code=>`Tu código para eliminar tu cuenta de Justup es ${code}. Caduca en 10 minutos. Si no lo has solicitado, no lo compartas: tu cuenta sigue igual.`},
+  },
 };
 
+// The one spelling of an address used for accounts, codes and limits.
 export function normalizedEmail(value) {
   if(typeof value!=='string'||value.length>254||value!==value.trim()||!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}$/.test(value))throw failure('invalid_input',400);
   const [local,domain]=value.split('@');
@@ -44,12 +54,12 @@ async function requestJson(fetchImpl,url,options,{signal}={}) {
 export function createResendClient({apiKey,fetchImpl=fetch}={}) {
   if(typeof apiKey!=='string'||apiKey.length<8||apiKey.length>512||/[\x00-\x20\x7f]/.test(apiKey)||typeof fetchImpl!=='function')throw failure();
   return {
-    async sendVerification({email,code,challengeId,locale='en',signal}={}) {
+    async sendCode({email,code,purpose,mailId,locale,signal}={}) {
       email=normalizedEmail(email);
-      if(typeof code!=='string'||!/^\d{8}$/.test(code)||typeof challengeId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(challengeId)||!Object.hasOwn(VERIFICATION_COPY,locale))throw failure('invalid_input',400);
-      const copy=VERIFICATION_COPY[locale];
+      if(typeof code!=='string'||!/^\d{8}$/.test(code)||typeof mailId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(mailId)||!Object.hasOwn(MAIL_COPY,purpose)||!Object.hasOwn(MAIL_COPY[purpose],locale))throw failure('invalid_input',400);
+      const copy=MAIL_COPY[purpose][locale];
       const value=await requestJson(fetchImpl,'https://api.resend.com/emails',{
-        method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-verification/${challengeId}`},
+        method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-code/${mailId}`},
         body:JSON.stringify({from:'Justup <accounts@notify.justup.work>',to:[email],subject:copy.subject,text:copy.text(code)}),
       },{signal});
       if(typeof value.id!=='string'||!value.id||value.id.length>128)throw failure();

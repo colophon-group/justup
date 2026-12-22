@@ -16,7 +16,7 @@ import { validateTrustedIngressConfig } from './ingress.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
 import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
-import { createEmailVerificationApi } from './email-verification.mjs';
+import { createSignInCodes } from './sign-in-codes.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
 
 // Providers billed per call, whose spend the shared ledger limits.
@@ -141,11 +141,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     const accessForAccount=id=>auth?.accessForAccount?.(id)??null;
     const visitorAvailability=()=>maintenanceReady&&deletion.ready()&&Object.values(policyScopes(config)).some(p=>p.reviewed);
     const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,beforePrivateDelete: deletion.beforePrivateDelete, afterPrivateTransaction: deletion.afterPrivateTransaction, withPrivateTransaction }));
-    const verification=createEmailVerificationApi({db:store.db,tasks,config,now,getAuth:()=>auth,
-      availability:()=>config.readiness?.().capabilities?.emailVerification===true,
-      processingAvailability:visitorAvailability,beforePrivateDelete:deletion.beforePrivateDelete,
-      afterPrivateTransaction:deletion.afterPrivateTransaction,withPrivateTransaction});
-    services.push(verification);
+    services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
     const billing=createStripeBillingApi({db:store.db,tasks,config,now,getAuth:()=>auth,
       availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability,
       beforePrivateDelete:deletion.beforePrivateDelete,withPrivateTransaction});
@@ -161,7 +157,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
       tasks.deleteOwner(ownerId);
     };
     const createAuth = authFactory ?? (await import('./auth.mjs')).createAuth;
-    auth = createAuth({ db: store.db, config, now, deleteAccountData,identityProofVerifier:verification.verifyIdentityProof,
+    auth = createAuth({ db: store.db, config, now, deleteAccountData,
       beforeAccountDelete:billing.prepareDeletion,
       onAccessTransition:data=>{try{services.find(s=>typeof s.observe==='function'&&typeof s.onModelMetric==='function')?.observe(data);}catch{}} });
     function maintainAuth() {
@@ -226,10 +222,7 @@ export function configFromEnv(env = process.env) {
     servicesEnabled: booleanEnv(env, 'SERVICES_ENABLED'), runnerStatusPath: runtimeEnv(env, 'RUNNER_STATUS_PATH'),
     dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
     allowInsecureLocalhost: booleanEnv(env, 'ALLOW_LOCAL_HTTP'),
-    requiresInvitation: booleanEnv(env, 'REQUIRES_INVITATION', true), inviteCode: runtimeEnv(env, 'INVITE_CODE'),
-    maxAccounts: integerEnv(env, 'MAX_ACCOUNTS', { nullable: true }),
-    sessionTtlMs: integerEnv(env, 'SESSION_TTL_MS'), accountTtlMs: integerEnv(env, 'ACCOUNT_TTL_MS', { nullable: true }),
-    accountExpiresAt: integerEnv(env, 'ACCOUNT_EXPIRES_AT', { nullable: true }),
+    sessionTtlMs: integerEnv(env, 'SESSION_TTL_MS'), signInCodeKey: runtimeEnv(env, 'SIGN_IN_CODE_KEY'),
     privacyUrl: runtimeEnv(env, 'PRIVACY_URL'), usageUrl: runtimeEnv(env, 'USAGE_URL'), policyVersion: runtimeEnv(env, 'POLICY_VERSION'),
     policiesReviewed: booleanEnv(env, 'POLICIES_REVIEWED'),
     policyLocales: policyJson(runtimeEnv(env,'POLICY_LOCALES')), policyFallbacks: policyJson(runtimeEnv(env,'POLICY_FALLBACKS')),
@@ -238,7 +231,6 @@ export function configFromEnv(env = process.env) {
     sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
-    emailVerificationEnabled:booleanEnv(env,'EMAIL_VERIFICATION_ENABLED'),
     stripeBilling:stripeBillingFromEnv(env),
     // The same limits the runner enforces, so a search it would refuse fails at submission.
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),

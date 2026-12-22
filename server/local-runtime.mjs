@@ -29,10 +29,10 @@ export function localPaths(root = LOCAL_ROOT) {
 }
 
 // Stable per-store secrets, written by the seed so cursors, CSRF tokens and
-// verification codes survive a restart of the local run.
+// sign-in codes survive a restart of the local run.
 export function newLocalKeys() {
   const key = () => randomBytes(32).toString('base64url');
-  return { csrfSecret: key(), cursorSecret: key(), verificationKey: key() };
+  return { csrfSecret: key(), cursorSecret: key(), signInCodeKey: key() };
 }
 
 function sourceCommit(root) {
@@ -67,13 +67,13 @@ export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, ke
   const identity = { dbPath: paths.dbPath, runnerStatusPath: paths.runnerStatusPath, sourceCommit: commit, buildIdentity: BUILD_IDENTITY };
   const api = { ...identity, ...freshness, ...await localPolicies(origin, commit), servicesEnabled: true,
     privateGenerationPath: paths.privateGenerationPath, backupDir: paths.backupDir, allowedOrigin: origin, allowInsecureLocalhost: true,
-    requiresInvitation: false, maxAccounts: null, csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, emailVerificationEnabled: true,
+    csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey,
     // Every local browser shares one loopback address; the deployed per-client limits would block a reviewer switching accounts.
-    rateLimits: { auth: 60, signup: 60, mutation: 300, read: 1200 } };
+    rateLimits: { auth: 60, signup: 60, code: 60, codeAddress: 60, codeAddressTotal: 60, codeAttempt: 60, mutation: 300, read: 1200 } };
   // The runner gets its model, AI filter client and mail client from openLocalRunner, so its
   // configuration names no provider and carries no provider key.
   const runner = { ...identity, ...freshness, sharedState: false,
-    emailVerification: { enabled: true, verificationKey: keys.verificationKey, maxDaily: 10, maxMonthly: 100 } };
+    signInMail: { codeKey: keys.signInCodeKey, maxDaily: 1000, maxMonthly: 10_000 } };
   return { paths, api, runner };
 }
 
@@ -86,7 +86,7 @@ export async function openLocalRunner(config, { log = line => console.log(line) 
   // client (server/jev-fake.mjs) the AI filter, both under the default spend limits.
   const deps = await composeRunnerDependencies({ config: config.runner, jevLimits: readJevLimits({}), modelLimits: readModelLimits({}),
     companyModel: createLocalCompanyModel(), modelClient: ({ ledger }) => createFakeModelClient({ ledger }),
-    jevClient: ({ ledger }) => createFakeJevClient({ ledger }), emailClient: createConsoleMailClient({ write: log }) });
+    jevClient: ({ ledger }) => createFakeJevClient({ ledger }), mailClient: createConsoleMailClient({ write: log }) });
   return { deps, runner: createRunner({ ...deps, pollMs: 250 }) };
 }
 

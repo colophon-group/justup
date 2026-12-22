@@ -4,7 +4,7 @@ import { SCHEMA_VERSION } from './schema.mjs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyConfig } from './policies.mjs';
 import { problem, boundedJson } from './store.mjs';
-import { emailSessionHash } from './email-verification.mjs';
+import { sessionHash } from './auth.mjs';
 import { createTrustedIngress } from './ingress.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
 import { TASK_ERROR_MESSAGES } from './tasks.mjs';
@@ -12,24 +12,17 @@ import { TASK_ERROR_MESSAGES } from './tasks.mjs';
 const DISABLED = { sse: false };
 const GUEST_ACCESS = { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false, until: null };
 const SAFE_ERRORS = new Map([
-  ['invalid_input', 'Invalid request.'], ['invalid_credentials', 'Invalid username, password or invite code.'],
-  ['registration_closed', 'Registration is closed.'], ['account_limit', 'The account limit has been reached.'],
-  ['username_taken', 'That username is unavailable.'], ['unauthenticated', 'Sign in to continue.'],
+  ['invalid_input', 'Invalid request.'], ['unauthenticated', 'Sign in to continue.'],
   ['policy_unavailable', 'Processing is unavailable until policies are approved for this language.'],
   ['deletion_unavailable', 'Account access is temporarily unavailable.'],
   ['forbidden', 'This request is not allowed.'], ['invalid_json', 'Send a bounded JSON object.'],
   ['access_denied','Active free or paid access is required for company priority.'],
-  ['identity_unverified','Verify your account to activate the free period.'], ['free_period_unavailable','The free period is unavailable.'],
-  ['verification_unavailable','Account verification is temporarily unavailable.'],
-  ['verification_invalid','That verification code is invalid or no longer available.'],
-  ['verification_expired','That verification code has expired. Request a new one.'],
-  ['verification_locked','Too many attempts. Request a new code later.'],
-  ['verification_pending','The verification email has not been sent yet.'],
-  ['verification_conflict','This account or email is already verified elsewhere.'],
+  ['free_period_unavailable','The free period is unavailable.'],
+  ['code_invalid','That code didn’t work. Check it and try again.'],
+  ['code_expired','That code has expired. Send a new one to continue.'],
   ['billing_unavailable','Test billing is temporarily unavailable.'],
   ['billing_pending','A billing operation is already in progress.'],
   ['billing_conflict','Billing state changed. Refresh the account and try again.'],
-  ['billing_account_lifetime','Test billing needs a durable account.'],
   ['billing_termination_pending','Billing termination is in progress. Retry account deletion after it finishes.'],
   ['billing_termination_unavailable','Billing could not be stopped yet. Your account has not been deleted.'],
   ['billing_operator_reconciliation_required','Billing needs an operator check before deletion. Your account has not been deleted.'],
@@ -89,8 +82,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const visitorCookie = insecure ? 'justup_visitor' : '__Host-justup_visitor';
   const visitorService=services.find(service=>typeof service.visitorRoute==='function');
   const liveResults=services.find(service=>typeof service.openStream==='function');
-  const verification=services.find(service=>service.emailVerification===true);
+  const signInCodes=services.find(service=>service.signInCodes===true);
   const billing=services.find(service=>service.stripeBilling===true);
+  const codeCookie = insecure ? 'justup_code' : '__Host-justup_code';
   const csrfCookie = insecure ? 'justup_csrf' : '__Host-justup_csrf';
   const secret = config.csrfSecret ?? randomBytes(32);
   if (Buffer.byteLength(secret) < 32) throw new TypeError('CSRF secret must contain at least 32 bytes.');
@@ -101,10 +95,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
       : config.deletionReady?.() === false ? 'deletion_unavailable'
       : typeof auth.cleanup !== 'function' || config.authMaintenanceReady?.() === false ? 'dependency_unavailable' : null;
-    const requiresInvitation = config.requiresInvitation !== false;
-    const registration = typeof auth.registrationState === 'function' ? auth.registrationState() : { enabled: false, reason: 'registration_closed' };
-    return { loginEnabled: reason == null, registrationEnabled: reason == null && registration.enabled, requiresInvitation,
-      method: 'username_password', reason, registrationReason: reason ?? registration.reason ?? null };
+    return { loginEnabled: reason == null, codesEnabled: reason == null && signInCodes?.available() === true, method: 'email_code', reason };
   }
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
   const digest = (value) => createHmac('sha256', secret).update(value).digest('base64url');
@@ -117,7 +108,6 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     for (const service of services) Object.assign(result, typeof service.capabilities === 'function' ? service.capabilities() : service.capabilities);
     return { follows:false,preferences:false,viewed:false,hiddenMatchCounts:false,visitorSearch:false,...result, ...DISABLED,
       search:authentication(locale).loginEnabled&&result.search===true,aiMatching:authentication(locale).loginEnabled&&result.aiMatching===true,companyRequests:authentication(locale).loginEnabled&&result.companyRequests===true,
-      emailVerification:authentication(locale).loginEnabled&&result.emailVerification===true,
       billing:authentication(locale).loginEnabled&&result.billing===true,
       sse:authentication(locale).loginEnabled&&result.sse===true,
       visitorSearch:policies(locale).reviewed&&config.deletionReady?.()!==false&&result.visitorSearch===true };
@@ -166,7 +156,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       let guestToken = parsedCookies[csrfCookie] ?? randomBytes(32).toString('base64url');
       const visitorToken=parsedCookies[visitorCookie]??null;
       const visitorRoute=Boolean(visitorService)&&/^\/visitor\/(?:searches(?:\/[^/]+(?:\/(?:confirm|results|options))?)?|search-options|tasks\/[^/]+|workspace(?:\/recovered-drafts\/[^/]+)?|viewed|session)$/.test(path);
-      const authRoute = method === 'POST' && ['/auth/register', '/auth/login'].includes(path);
+      const authRoute = method === 'POST' && ['/auth/code', '/auth/session'].includes(path);
       const mutation = method !== 'GET';
       category = authRoute ? 'auth' : mutation ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
       if (category !== 'health') limit(network, category);
@@ -180,7 +170,6 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if (authRoute) {
           const state = authentication(interfaceLocale);
           if (!state.loginEnabled) throw problem(state.reason, 503);
-          if (path === '/auth/register' && !state.registrationEnabled) throw problem(state.registrationReason ?? 'registration_closed', 403);
         }
         body = await readBody(req,method==='PATCH'&&['/workspace','/visitor/workspace'].includes(path)?65_536:maxBodyBytes);
         if(body.presentationLocale!==undefined&&body.presentationLocale!==interfaceLocale)throw problem('invalid_input');
@@ -208,40 +197,36 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         }
         return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale));
       }
+      const requestCode = options => {
+        if (!authentication(interfaceLocale).codesEnabled) throw problem('dependency_unavailable', 503);
+        const { token: codeToken, expiresAt } = signInCodes.request({ ...options, locale: interfaceLocale, previousToken: parsedCookies[codeCookie], network, limit });
+        res.setHeader('Set-Cookie', cookie(codeCookie, codeToken, expiresAt));
+        return finish(202, { requested: true });
+      };
+      const confirmCode = options => signInCodes.confirm({ ...options, token: parsedCookies[codeCookie], code: body.code, network, limit });
+      if (path === '/auth/code' && authRoute) {
+        if (Object.keys(body).sort().join(',') !== 'acceptance,email' || body.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
+        return requestCode({ purpose: 'sign_in', email: body.email, acceptance: auth.acceptPolicy(body.acceptance) });
+      }
       if (authRoute) {
-        let visitorHandoff={status:'none'},handoffRan=!visitorToken||!visitorService;
+        if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
+        const proof = confirmCode({ purpose: 'sign_in' });
+        let visitorHandoff={status:'none'};
         const afterAuthenticated=context=>{
           const locale=requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(context.accountId).interfaceLocale??null});
           const state=authentication(locale);if(!state.loginEnabled)throw problem(state.reason,503);
-          if(visitorToken&&visitorService){handoffRan=true;visitorHandoff=visitorService.handoff(visitorToken,context);}
-          return visitorHandoff;
+          if(visitorToken&&visitorService)visitorHandoff=visitorService.handoff(visitorToken,context);
         };
-        if (path === '/auth/register') {
-          const acceptance = body.acceptance;
-          if (!acceptance || typeof acceptance !== 'object' || Array.isArray(acceptance)
-              || Object.keys(acceptance).sort().join(',') !== 'adultAndCapable,locale,usageVersion'
-              || acceptance.locale !== interfaceLocale || acceptance.usageVersion !== policies(interfaceLocale).version
-              || acceptance.adultAndCapable !== true) throw problem('invalid_input');
-          limit(network, 'signup');
-        }
-        const result = path === '/auth/register'
-          ? await auth.register(body,{afterAuthenticated,registrationAcceptance:body.acceptance})
-          : await auth.login(body,{afterAuthenticated});
-        const verifiedViewer=auth.session(result.token);
-        if(!handoffRan)throw problem('dependency_unavailable',503);
-        if(path==='/auth/register')try{productRecords?.observe({ownerId:verifiedViewer.account.id,event:'account_registered',key:'registration',viewer:verifiedViewer,locale:interfaceLocale,outcome:'accepted'});}catch{}
-        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), cookie(csrfCookie, '', now()),cookie(visitorCookie,'',now())]);
-        return finish(path === '/auth/register' ? 201 : 200, {...sessionBody(verifiedViewer, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(verifiedViewer.account.id).interfaceLocale??null})),visitorHandoff});
+        const result = auth.signIn(proof, { consume: proof.consume, beforeCreate: () => limit(network, 'signup'), previousToken: sessionToken, afterAuthenticated });
+        const signedIn=auth.session(result.token);
+        if(result.created)try{productRecords?.observe({ownerId:signedIn.account.id,event:'account_registered',key:'registration',viewer:signedIn,locale:interfaceLocale,outcome:'accepted'});}catch{}
+        res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
+        return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null})),visitorHandoff});
       }
       if(viewer&&mutation&&method!=='DELETE'&&path!=='/session/logout'){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
-      if(verification&&['/account/verification','/account/verification/confirm'].includes(path)){
-        if(!viewer)throw problem('unauthenticated',401);
-        const result=await verification.handleVerification({method,path,url,body,accountId:viewer.account.id,sessionHash:emailSessionHash(sessionToken),interfaceLocale});
-        return finish(result.status,result.body);
-      }
       if(billing&&path.startsWith('/account/billing')){
         if(!viewer)throw problem('unauthenticated',401);
-        const result=await billing.handleBilling({method,path,url,body,accountId:viewer.account.id,sessionHash:emailSessionHash(sessionToken),interfaceLocale});
+        const result=await billing.handleBilling({method,path,url,body,accountId:viewer.account.id,sessionHash:sessionHash(sessionToken),interfaceLocale});
         return finish(result.status,result.body);
       }
       if(method==='POST'&&path==='/access/activate') {
@@ -262,9 +247,14 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         res.setHeader('Set-Cookie',[cookie(cookieName,'',now()),cookie(csrfCookie,seed,now()+3_600_000),cookie(visitorCookie,hint??'',hint==null?now():now()+86_400_000)]);
         return finish(200, { loggedOut: true });
       }
+      if (method === 'POST' && path === '/account/deletion-code') {
+        if (Object.keys(body).length) throw problem('invalid_input');
+        return requestCode({ purpose: 'delete_account', email: viewer.account.email, accountId: viewer.account.id });
+      }
       if (method === 'DELETE' && path === '/account') {
-        const result = await auth.deleteAccount(token, body.password);
-        res.setHeader('Set-Cookie', cookie(cookieName, '', now())); return finish(200, result);
+        if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
+        const result = await auth.deleteAccount(token, confirmCode({ purpose: 'delete_account', accountId: viewer.account.id }));
+        res.setHeader('Set-Cookie', [cookieName, codeCookie].map(name => cookie(name, '', now()))); return finish(200, result);
       }
       if (method === 'GET' && path === '/jobs') {
         const rawLimit = url.searchParams.get('limit');
@@ -395,7 +385,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     } finally {
       try { afterPrivateTransaction(); } catch { /* Retain unsafe pending state; never clear a foreign marker. */ }
       // Only approved metadata reaches diagnostics; exceptions, URLs, bodies,
-      // tokens, usernames and IP addresses never reach this sink.
+      // tokens, email addresses and IP addresses never reach this sink.
       try { logger({ requestId, category, status: res.statusCode, durationMs: Math.max(0, now() - started) }); } catch { /* Logging cannot change request behavior. */ }
     }
   };
