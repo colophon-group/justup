@@ -1,5 +1,4 @@
-// Code sign-in for tests: a mailbox that captures what the runner would send,
-// and a stand-in for suites that only need someone to be signed in.
+// Code sign-in for tests: a mailbox that captures what the runner would send.
 import { createSignInMailer } from './sign-in-codes.mjs';
 
 const CODE_KEY = 'synthetic-sign-in-code-key-0123456789';
@@ -11,11 +10,20 @@ export function createCodeMailbox({ db, now = Date.now, client, maxDaily = 1000,
   const mails = [];
   const mailer = createSignInMailer({ db, now, wait: async () => {}, config: { codeKey: CODE_KEY, maxDaily, maxMonthly },
     client: client ?? { async sendCode(mail) { mails.push(mail); return { sent: true }; } } });
-  return { mails, mailer, async codeFor(email) { await mailer.sendPending(); return mails.findLast(mail => mail.email === email)?.code; } };
+  return { mails, mailer,
+    // The newest code sent to an address, or to anyone.
+    async codeFor(email) { await mailer.sendPending(); return mails.findLast(mail => email === undefined || mail.email === email)?.code; } };
 }
 
-// A service that takes the address itself as the code: POST /auth/session
-// {code: 'reader@example.test'} signs that address in.
-export const trustingSignInCodes = () => ({ signInCodes: true, available: () => true,
-  request: () => ({ token: 'c'.repeat(43), expiresAt: Date.now() + 600_000 }),
-  confirm: ({ code }) => ({ email: code, acceptance: null, consume() {} }) });
+// Both sign-in steps. `post(path, body)` sends JSON as one browser and returns
+// { status, ... }. Returns the last reply: a refused request or the confirmation.
+export async function signInWithCode({ post, mailbox, email, usageVersion, locale = 'en' }) {
+  const requested = await post('/auth/code', { email, acceptance: { usageVersion, locale, adultAndCapable: true } });
+  return requested.status === 202 ? post('/auth/session', { code: await mailbox.codeFor(email) }) : requested;
+}
+
+// `call(method, path, body)` acts as one signed-in browser.
+export async function deleteAccountWithCode({ call, mailbox }) {
+  const requested = await call('POST', '/account/deletion-code', {});
+  return requested.status === 202 ? call('DELETE', '/account', { code: await mailbox.codeFor() }) : requested;
+}

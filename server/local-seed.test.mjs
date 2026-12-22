@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LOCAL_ACCOUNTS, LOCAL_PASSWORD, apiClient, seedLocalStore, syntheticCoverage, syntheticSnapshot } from './local-seed.mjs';
+import { LOCAL_ACCOUNTS, apiClient, seedLocalStore, signInLocally, syntheticCoverage, syntheticSnapshot } from './local-seed.mjs';
 import { compileWireSnapshot } from './hiring-wire-facts.mjs';
 import { localConfig, openLocalApplication, openLocalRunner } from './local-runtime.mjs';
 import { FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
@@ -53,21 +53,21 @@ test('the local seed fills postings, catalogue, history and accounts in every ac
   assert.equal(report.reportedSalaries.state, 'available');
   assert.equal(report.hiringFootprint.state, 'observed');
 
-  const accounts = db.prepare('SELECT id, username FROM auth_accounts').all();
-  const access = Object.fromEntries(accounts.map(account => [account.username, application.auth.accessForAccount(account.id)]));
-  assert.deepEqual(Object.keys(access).sort(), LOCAL_ACCOUNTS.map(account => account.username).sort());
-  assert.equal(access['new-reader'].kind, 'limited');
-  assert.equal(access['free-week'].kind, 'free');
-  assert.equal(access['free-week'].fullAccess, true);
-  assert.ok(Date.parse(access['free-week'].until) - at > 6 * DAY);
-  assert.equal(access.plus.kind, 'paid');
-  assert.equal(access.plus.premium, true);
+  const accounts = db.prepare('SELECT id, email FROM auth_accounts').all();
+  const access = Object.fromEntries(accounts.map(account => [account.email, application.auth.accessForAccount(account.id)]));
+  assert.deepEqual(Object.keys(access).sort(), LOCAL_ACCOUNTS.map(account => account.email).sort());
+  assert.equal(access['new-reader@example.test'].kind, 'ready');
+  assert.equal(access['free-week@example.test'].kind, 'free');
+  assert.equal(access['free-week@example.test'].fullAccess, true);
+  assert.ok(Date.parse(access['free-week@example.test'].until) - at > 6 * DAY);
+  assert.equal(access['plus@example.test'].kind, 'paid');
+  assert.equal(access['plus@example.test'].premium, true);
   assert.equal(db.prepare("SELECT count(*) AS n FROM justup_searches").get().n, 2);
 });
 
 test('a Plus search with a mentioning condition gets verdicts from the fake JEV client', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'justup-local-ai-')));
-  let application, deps;
+  let application, deps; const mail = [];
   t.after(async () => {
     try { deps?.close(); application?.server.closeAllConnections(); await application?.close(); }
     finally { rmSync(root, { recursive: true, force: true }); }
@@ -75,12 +75,11 @@ test('a Plus search with a mentioning condition gets verdicts from the fake JEV 
   await seedLocalStore({ root });
   const config = await localConfig({ root });
   application = await openLocalApplication(config);
-  const opened = await openLocalRunner(config, { log: () => {} }), runner = opened.runner;
+  const opened = await openLocalRunner(config, { log: line => mail.push(line) }), runner = opened.runner;
   deps = opened.deps;
   await new Promise(resolve => application.server.listen(0, '127.0.0.1', resolve));
   const request = apiClient(`http://127.0.0.1:${application.server.address().port}`), drain = async () => { while (await runner.runOnce()); };
-  await request('/session');
-  await request('/auth/login', { method: 'POST', body: { username: 'plus', password: LOCAL_PASSWORD } });
+  await signInLocally(request, { email: 'plus@example.test', policyVersion: config.api.policyLocales.en.version, mail, deliver: deps.signInMail.sendPending });
   const { search } = await request('/searches', { method: 'POST', body: { query: 'Accountant mentioning customers', requestKey: 'local-ai-filter' } });
   await drain();
   const ready = (await request('/searches')).items.find(item => item.id === search.id);

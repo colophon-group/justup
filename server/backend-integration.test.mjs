@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {createConfiguredApplication} from './main.mjs';
 import {createIntentService} from './intent.mjs';
 import {createCompanyProgress} from './company-progress.mjs';
+import {createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode} from './sign-in-test-helper.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
 import {createFakeModelClient} from './model-fake.mjs';
 import {localInterpretation} from './local-providers.mjs';
@@ -17,9 +18,9 @@ import {createSpendLedger} from './spend-ledger.mjs';
 const AT=Date.parse('2026-11-01T12:00:00Z'),DAY=86_400_000,ORIGIN='http://127.0.0.1:18787';
 async function fixture(t){
   const dir=mkdtempSync(join(tmpdir(),'justup-backend-integration-')),statusPath=join(dir,'runner-status.json'),sourceCommit='a'.repeat(40),buildIdentity='synthetic-build';
-  writeFileSync(statusPath,JSON.stringify({schemaVersion:1,identity:'fixture-queue',sourceCommit,buildIdentity,ready:true,updatedAt:new Date(AT).toISOString(),capabilities:{search:true,companyRequests:true,aiMatching:false}}),{mode:0o640});
+  writeFileSync(statusPath,JSON.stringify({schemaVersion:1,identity:'fixture-queue',sourceCommit,buildIdentity,ready:true,updatedAt:new Date(AT).toISOString(),capabilities:{search:true,companyRequests:true,aiMatching:false,signInCodes:true}}),{mode:0o640});
   const policy={privacyUrl:ORIGIN+'/privacy.html',usageUrl:ORIGIN+'/usage.html',version:'synthetic-reviewed',reviewed:true};
-  const app=await createConfiguredApplication({config:{dbPath:':memory:',servicesEnabled:true,allowedOrigin:ORIGIN,allowInsecureLocalhost:true,requiresInvitation:false,
+  const app=await createConfiguredApplication({config:{dbPath:':memory:',servicesEnabled:true,allowedOrigin:ORIGIN,allowInsecureLocalhost:true,signInCodeKey:SIGN_IN_CONFIG.signInCodeKey,
     sourceCommit,buildIdentity,runnerStatusPath:statusPath,policiesReviewed:true,policyLocales:{en:policy},policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit,version:policy.version}),liveResults:{pollMs:10,heartbeatMs:30}},now:()=>AT});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
   t.after(async()=>{app.server.closeAllConnections();await app.close();rmSync(dir,{recursive:true,force:true});});
@@ -46,9 +47,10 @@ async function fixture(t){
     const reader=response.body.getReader();let buffer='';
     return {close:()=>controller.abort(),async next(type){let timer;try{return await Promise.race([(async()=>{while(true){const end=buffer.indexOf('\n\n');if(end>=0){const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);if(frame.includes(`event: ${type}\n`))return JSON.parse(frame.split('\n').find(line=>line.startsWith('data: ')).slice(6));continue;}const chunk=await reader.read();if(chunk.done)throw Error('Stream ended before event');buffer+=new TextDecoder().decode(chunk.value);}})(),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('Stream event deadline')),3000))]);}finally{clearTimeout(timer);}}};
   }
+  const mailbox=createCodeMailbox({db,now:()=>AT});
   const count=table=>db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
   const privateCounts=()=>['justup_journey_events','justup_model_executions','justup_evaluation_candidates'].map(count);
-  return {app,db,records,reading,identity,policy,client,work,load,stream,count,privateCounts,modelCalls:()=>modelCalls};
+  return {app,db,mailbox,records,reading,identity,policy,client,work,load,stream,count,privateCounts,modelCalls:()=>modelCalls};
 }
 
 test('composed draft, retry, sign-in, language/follow, live-policy and deletion paths preserve private evidence lifecycle',async t=>{
@@ -60,8 +62,8 @@ test('composed draft, retry, sign-in, language/follow, live-policy and deletion 
   c.restore(prior);const retry=await c.call('/visitor/searches','POST',submission);assert.equal(retry.body.task.id,created.body.task.id);assert.equal(f.count('justup_tasks'),1);assert.equal(f.count('justup_journey_events'),1);
   await f.work();assert.equal(f.modelCalls(),1);assert.equal(f.count('justup_model_executions'),1);
   assert.equal((await c.call(`/visitor/searches/${id}/results?revision=1`)).body.items.length,2);
-  const before=f.count('justup_journey_events'),visitor=f.db.prepare('SELECT id FROM justup_visitors').get().id,password='Synthetic composed account password';
-  const registered=await c.call('/auth/register','POST',{acceptance:{usageVersion:'synthetic-reviewed',locale:'en',adultAndCapable:true},username:'composed-account',password});assert.equal(registered.status,201);assert.equal(registered.body.visitorHandoff.status,'complete');
+  const before=f.count('justup_journey_events'),visitor=f.db.prepare('SELECT id FROM justup_visitors').get().id;
+  const registered=await signInWithCode({post:(path,body)=>c.call(path,'POST',body),mailbox:f.mailbox,email:'composed-account@example.test',usageVersion:'synthetic-reviewed'});assert.equal(registered.status,201);assert.equal(registered.body.visitorHandoff.status,'complete');
   assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events WHERE owner_id=?').get(visitor).n,0);assert.equal(f.count('justup_journey_events'),before+1);
   assert.equal((await c.call('/follows/existing','PATCH',{followed:true,expectedRevision:0})).status,200);
   const options=await c.call(`/searches/${id}/options`,'PATCH',{expectedRevision:1,followedOnly:true,postingLanguages:['fr']});assert.equal(options.status,200);assert.equal(options.body.search.revision,2);
@@ -70,7 +72,7 @@ test('composed draft, retry, sign-in, language/follow, live-policy and deletion 
   f.policy.reviewed=false;assert.equal((await events.next('unavailable')).reason,'dependency_unavailable');events.close();
   const evidence=f.privateCounts();for(const path of ['/workspace','/company-requests','/companies','/companies/existing/report'])assert.equal((await c.call(path)).status,200);
   assert.deepEqual(f.privateCounts(),evidence);assert.equal((await c.call('/searches','POST',{query:'Blocked text',requestKey:'paused'})).status,503);
-  assert.equal((await c.call('/account','DELETE',{password})).status,200);assert.deepEqual(f.privateCounts(),[0,0,0]);assert.equal(f.count('justup_searches'),0);
+  assert.equal((await deleteAccountWithCode({call:(method,path,body)=>c.call(path,method,body),mailbox:f.mailbox})).status,200);assert.deepEqual(f.privateCounts(),[0,0,0]);assert.equal(f.count('justup_searches'),0);
   f.policy.reviewed=true;const next=f.client();await next.call('/session');const direct=await next.call('/visitor/searches','POST',{query:'Engineer',requestKey:'reclaim'});assert.equal(direct.status,202);assert(f.count('justup_journey_events')>0);
   assert.equal((await next.call(`/visitor/searches/${direct.body.search.id}`,'DELETE',{})).status,200);
   assert.equal(f.count('justup_visitors'),0);assert.equal(f.count('justup_workspaces'),0);assert.deepEqual(f.privateCounts(),[0,0,0]);
@@ -78,8 +80,8 @@ test('composed draft, retry, sign-in, language/follow, live-policy and deletion 
 
 test('composed known-company priority stores its access grant and measures setup revisions without inference',async t=>{
   const f=await fixture(t),a=f.client(),b=f.client();await a.call('/session');await b.call('/session');
-  const account=(await a.call('/auth/register','POST',{acceptance:{usageVersion:'synthetic-reviewed',locale:'en',adultAndCapable:true},username:'priority-owner',password:'Synthetic priority account password'})).body.user;
-  await b.call('/auth/register','POST',{acceptance:{usageVersion:'synthetic-reviewed',locale:'en',adultAndCapable:true},username:'other-owner',password:'Synthetic other account password'});
+  const account=(await signInWithCode({post:(path,body)=>a.call(path,'POST',body),mailbox:f.mailbox,email:'priority-owner@example.test',usageVersion:'synthetic-reviewed'})).body.user;
+  await signInWithCode({post:(path,body)=>b.call(path,'POST',body),mailbox:f.mailbox,email:'other-owner@example.test',usageVersion:'synthetic-reviewed'});
   let target;for(let i=0;i<25;i++)target=f.app.feed.publishCompany({name:`Company ${String(i).padStart(2,'0')}`,domain:`company${i}.example.org`,websiteUrl:`https://company${i}.example.org/`,evidenceUrls:[]});
   const path=`/account/companies/${target}/priority`;assert.equal((await a.call(path,'POST',{requestKey:'known'})).status,403);
   f.db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'active','monthly',?,0)").run('synthetic-paid',account.id,AT+DAY);

@@ -5,20 +5,21 @@ import { Agent, request } from 'node:http';
 import { createApplication, configFromEnv } from './main.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 
+import { createCodeMailbox, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
 const ORIGIN = 'https://preview.example';
 const SECRET = Buffer.alloc(32, 7).toString('base64url');
 const TOKEN = 'a'.repeat(43);
 const ingress = (ip = '192.0.2.10') => ({ 'X-Justup-Ingress': SECRET, 'X-Justup-Client-IP': ip });
 async function setup(t, config = {}, services = []) {
-  const calls = { sessions: 0, registrations: 0, webhooks: [] }, logs = [];
-  const application = await createApplication({ config: { allowedOrigin: ORIGIN, sourceCommit: 'a'.repeat(40),
+  const calls = { sessions: 0, acceptances: 0, webhooks: [] }, logs = [];
+  const application = await createApplication({ config: { allowedOrigin: ORIGIN, sourceCommit: 'a'.repeat(40), ...SIGN_IN_CONFIG,
     csrfSecret: 'x'.repeat(32), trustedIngressSecret: SECRET,
-    requiresInvitation: false, policiesReviewed: true, privacyUrl: ORIGIN + '/privacy.html',
+    policiesReviewed: true, privacyUrl: ORIGIN + '/privacy.html',
     usageUrl: ORIGIN + '/usage.html', policyVersion: 'fixture',
     policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit: 'a'.repeat(40), version: 'fixture' }), ...config },
-    authFactory: () => ({ cleanup() {}, registrationState: () => ({ enabled: true }),
+    authFactory: () => ({ cleanup() {}, 
       session(value) { calls.sessions++; return value === TOKEN ? { account: { id: 'account-a' }, expiresAt: Date.now() + 60_000, access: {} } : null; },
-      async register() { calls.registrations++; return { token: TOKEN, account: { id: 'account-a' }, expiresAt: Date.now() + 60_000 }; } }),
+      acceptPolicy() { calls.acceptances++; return null; } }),
     serviceFactories: [() => [{ stripeBilling: true, handleWebhook({ body, signature }) {
       calls.webhooks.push({ body, signature }); return { status: 200, body: { accepted: true } };
     } }, ...services]], logger: value => logs.push(value) });
@@ -125,14 +126,14 @@ test('addresses in one IPv6 /64 share a rate bucket and other networks do not', 
 
 test('authentication and webhook mutation caps use the same authenticated client identity', async t => {
   const s = await setup(t, { rateLimits: { auth: 1, mutation: 1 } });
-  for (const path of ['/auth/login', '/billing/stripe/webhook']) {
+  for (const path of ['/auth/session', '/billing/stripe/webhook']) {
     const send = ip => fetch(s.base + '/api/v1' + path, { method: 'POST',
       headers: { ...ingress(ip), Origin: 'https://foreign.example', 'Content-Type': 'application/json' }, body: '{}' });
-    assert.equal((await send('192.0.2.1')).status, path === '/auth/login' ? 403 : 400);
-    assert.equal((await send('192.0.2.2')).status, path === '/auth/login' ? 403 : 400);
+    assert.equal((await send('192.0.2.1')).status, path === '/auth/session' ? 403 : 400);
+    assert.equal((await send('192.0.2.2')).status, path === '/auth/session' ? 403 : 400);
     assert.equal((await send('192.0.2.1')).status, 429);
   }
-  assert.equal(s.calls.registrations, 0); assert.deepEqual(s.calls.webhooks, []);
+  assert.equal(s.calls.acceptances, 0); assert.deepEqual(s.calls.webhooks, []);
 });
 
 test('a configured secret makes every request prove the ingress', async t => {
@@ -147,21 +148,21 @@ test('explicit local mode ignores all claimed forwarding identities', async t =>
   assert.equal((await s.get('/session', { ...ingress('192.0.2.2'), 'CF-Connecting-IP': '203.0.113.9' })).status, 429);
 });
 
-test('protected requests preserve cookies and still require Origin and CSRF for registration', async t => {
-  const s = await setup(t);
+test('protected requests preserve cookies and still require Origin and CSRF for a sign-in code', async t => {
+  const s = await setup(t); createCodeMailbox({ db: s.application.store.db });
   const session = await s.get(), state = await session.json();
   const cookies = session.headers.getSetCookie();
   assert.ok(cookies.every(cookie => cookie.includes('HttpOnly') && cookie.includes('Secure') && !cookie.includes('Domain=')));
   const headers = { ...ingress(), Origin: ORIGIN, 'X-CSRF-Token': state.csrfToken,
     Cookie: cookies.map(cookie => cookie.split(';')[0]).join('; '), 'Content-Type': 'application/json' };
   for (const change of [{ Origin: 'https://foreign.example' }, { 'X-CSRF-Token': 'bad' }]) {
-    const res = await fetch(s.base + '/api/v1/auth/register', { method: 'POST', headers: { ...headers, ...change }, body: '{}' });
+    const res = await fetch(s.base + '/api/v1/auth/code', { method: 'POST', headers: { ...headers, ...change }, body: '{}' });
     assert.equal(res.status, 403);
   }
-  assert.equal(s.calls.registrations, 0);
-  const res = await fetch(s.base + '/api/v1/auth/register', { method: 'POST', headers,
-    body: JSON.stringify({ acceptance: { usageVersion: 'fixture', locale: 'en', adultAndCapable: true } }) });
-  assert.equal(res.status, 201); assert.equal(s.calls.registrations, 1);
+  assert.equal(s.calls.acceptances, 0);
+  const res = await fetch(s.base + '/api/v1/auth/code', { method: 'POST', headers,
+    body: JSON.stringify({ email: 'reader@example.test', acceptance: { usageVersion: 'fixture', locale: 'en', adultAndCapable: true } }) });
+  assert.equal(res.status, 202); assert.equal(s.calls.acceptances, 1);
 });
 
 test('protected streaming preserves reconnect metadata, first bytes and cancellation', { timeout: 3000 }, async t => {

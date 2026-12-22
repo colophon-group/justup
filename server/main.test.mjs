@@ -148,7 +148,7 @@ test('crash-retained and replaced pending markers are never cleared by a differe
   next.afterPrivateTransaction(); assert.equal(readFileSync(pendingPath, 'utf8'), foreign);
   const application = await createApplication({ config: { dbPath, privateGenerationPath: generationPath, backupDir, allowedOrigin: 'https://preview.example',
     sourceCommit:'a'.repeat(40),policiesReviewed: true, privacyUrl: 'https://preview.example/privacy.html', usageUrl: 'https://preview.example/usage.html', policyVersion: 'synthetic',
-    policyAssetProof:syntheticPolicyProof({origin:'https://preview.example',sourceCommit:'a'.repeat(40),version:'synthetic'}),inviteCode: 'synthetic' },
+    policyAssetProof:syntheticPolicyProof({origin:'https://preview.example',sourceCommit:'a'.repeat(40),version:'synthetic'}) },
     authFactory: () => ({ cleanup: () => ({}), session: () => null }) });
   await new Promise((r) => application.server.listen(0, '127.0.0.1', r));
   try {
@@ -221,21 +221,18 @@ test('shared startup and private deletion keep the current generation readable b
   } finally { process.umask(oldMask); }
 });
 
-test('product runtime configuration distinguishes admission, account retention and sessions', () => {
+test('runtime configuration reads the session lifetime and the sign-in code key', () => {
   const defaults = configFromEnv(INGRESS);
-  assert.equal(defaults.requiresInvitation, true); assert.equal(defaults.accountTtlMs, undefined);
-  const config = configFromEnv({ ...INGRESS, JUSTUP_REQUIRES_INVITATION: 'false', JUSTUP_MAX_ACCOUNTS: 'none',
-    JUSTUP_ACCOUNT_TTL_MS: 'none', JUSTUP_SESSION_TTL_MS: '1000', JUSTUP_ACCOUNT_EXPIRES_AT: '1790000000000' });
-  assert.equal(config.requiresInvitation, false); assert.equal(config.maxAccounts, null);
-  assert.equal(config.accountTtlMs, null); assert.equal(config.sessionTtlMs, 1000); assert.equal(config.accountExpiresAt, 1790000000000);
-  for (const value of ['0','-1','1.5','Infinity','secret-value']) assert.throws(() => configFromEnv({...INGRESS,JUSTUP_MAX_ACCOUNTS:value}), /MAX_ACCOUNTS/);
+  assert.equal(defaults.sessionTtlMs, undefined); assert.equal(defaults.signInCodeKey, undefined);
+  const config = configFromEnv({ ...INGRESS, JUSTUP_SESSION_TTL_MS: '1000', JUSTUP_SIGN_IN_CODE_KEY: 'k'.repeat(32) });
+  assert.equal(config.sessionTtlMs, 1000); assert.equal(config.signInCodeKey, 'k'.repeat(32));
 });
 
 test('disk restore preparation invalidates sessions while preserving durable identities and private work', async (t) => {
   const dir=mkdtempSync(join(tmpdir(),'justup-durable-restore-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=join(dir,'live.sqlite'),restored=join(dir,'restored.sqlite');let clock=Date.UTC(2026,9,31);
-  const application=await createApplication({config:{dbPath:path,allowedOrigin:'https://preview.example',requiresInvitation:false},now:()=>clock});
-  const signedUp=await application.auth.register({username:'durable',password:'only-a-fixture-password'});
+  const application=await createApplication({config:{dbPath:path,allowedOrigin:'https://preview.example'},now:()=>clock});
+  const signedUp=application.auth.signIn({email:'durable@example.test'});
   const task=application.tasks.enqueue({ownerId:signedUp.account.id,kind:'search_intent',requestKey:'durable-task',payload:{query:'A synthetic query'}});
   application.store.db.prepare('VACUUM INTO ?').run(restored);await application.close();
   assert.deepEqual(await prepareRestoredDatabase({dbPath:restored}),{schemaVersion:2,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe','anthropic']});
@@ -248,10 +245,10 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   assert.match(run({},cli).stderr,/JUSTUP_DB_PATH/);
   assert.match(run({JUSTUP_DB_PATH:path},path).stderr,/separate restored/);
   clock+=365*86400000;
-  const reopened=await createApplication({config:{dbPath:restored,allowedOrigin:'https://preview.example',requiresInvitation:false,accountTtlMs:1000},now:()=>clock});t.after(()=>reopened.close());
+  const reopened=await createApplication({config:{dbPath:restored,allowedOrigin:'https://preview.example'},now:()=>clock});t.after(()=>reopened.close());
   assert.equal(reopened.auth.session(signedUp.token),null);
-  const signedIn=await reopened.auth.login({username:'durable',password:'only-a-fixture-password'});
-  assert.deepEqual(signedIn.account,signedUp.account);assert.equal(signedIn.account.expiresAt,null);
+  const signedIn=reopened.auth.signIn({email:'durable@example.test'});
+  assert.deepEqual(signedIn.account,signedUp.account);assert.equal(signedIn.created,false);
   assert.equal(reopened.tasks.get(signedUp.account.id,task.id).payload.query,'A synthetic query');
   assert.equal(reopened.store.db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
   // The restored spend ledger is as old as the backup: the AI filter stays off until an operator clears the halt.

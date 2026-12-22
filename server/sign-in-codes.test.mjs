@@ -203,7 +203,7 @@ test('confirmation issues a fresh session, revokes the previous one and clears g
 
 test('deletion needs a fresh code for that purpose and revokes sessions and outstanding codes', async t => {
   const s = await setup(t), b = s.browser(), elsewhere = s.browser(), pending = s.browser('198.51.100.4');
-  await b.signIn(); await elsewhere.signIn(); await pending.session(); await pending.request();
+  await b.signIn(); await elsewhere.signIn(); await pending.session(); await pending.request(); await s.mailbox.codeFor(EMAIL);
   for (const body of [{}, { code: '12345678', password: 'x' }]) assert.equal((await b.call('DELETE', '/account', body)).code, 'invalid_input');
   assert.equal((await b.call('DELETE', '/account', { code: '12345678' })).code, 'code_expired');
   assert.equal((await b.call('POST', '/account/deletion-code', { email: 'other@example.test' })).code, 'invalid_input');

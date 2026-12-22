@@ -198,7 +198,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale));
       }
       const requestCode = options => {
-        if (!authentication(interfaceLocale).codesEnabled) throw problem('dependency_unavailable', 503);
+        if (signInCodes?.available() !== true) throw problem('dependency_unavailable', 503);
         const { token: codeToken, expiresAt } = signInCodes.request({ ...options, locale: interfaceLocale, previousToken: parsedCookies[codeCookie], network, limit });
         res.setHeader('Set-Cookie', cookie(codeCookie, codeToken, expiresAt));
         return finish(202, { requested: true });
@@ -223,7 +223,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
         return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null})),visitorHandoff});
       }
-      if(viewer&&mutation&&method!=='DELETE'&&path!=='/session/logout'){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
+      // Signing out and deleting the account stay possible while processing is closed.
+      if(viewer&&mutation&&method!=='DELETE'&&!['/session/logout','/account/deletion-code'].includes(path)){const state=authentication(interfaceLocale);if(!state.loginEnabled)throw problem(state.reason,503);}
       if(billing&&path.startsWith('/account/billing')){
         if(!viewer)throw problem('unauthenticated',401);
         const result=await billing.handleBilling({method,path,url,body,accountId:viewer.account.id,sessionHash:sessionHash(sessionToken),interfaceLocale});
