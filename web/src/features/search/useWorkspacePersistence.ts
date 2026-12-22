@@ -74,8 +74,9 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   const sendingViewed = useRef(new Map<string, Promise<boolean>>());
   // A signed-out reader has nothing on the server before the first draft or search. A position opened
   // earlier, on a company's page, is marked in the page and sent once there is a workspace to hold it.
-  // Worked out when asked, because a save can have just created the workspace.
-  const owns = useCallback((): boolean => scope === "account" || scope === "visitor" && (current.current.searches.length > 0
+  // Worked out when asked, because a save can have just created the workspace. A search that the server
+  // no longer has, kept here for review, holds nothing: a mark sent for it would end the session.
+  const owns = useCallback((): boolean => scope === "account" || scope === "visitor" && (current.current.searches.some(search => search.id !== invalidatedSearch.current?.id)
     || (stored.current ? stored.current.revision > 0 || stored.current.viewed.length > 0 || stored.current.recoveredDrafts.length > 0 : hasVisitor)), [scope, hasVisitor, current]);
   const owned = owns();
   const lastSaveAt = useRef(0);

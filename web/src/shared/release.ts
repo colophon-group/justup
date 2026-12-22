@@ -6,7 +6,8 @@ const CHECK_INTERVAL_MS = 60_000;
 /** The commit of the site as it is served now. A page can only get that one by reloading. */
 async function servedCommit(): Promise<string | null> {
   const response = await fetch('/__release/version', { cache: 'no-store' });
-  const release: unknown = response.ok ? await response.json() : null;
+  // Read a refusal, too: an unread body keeps its request open.
+  const body = await response.text(), release: unknown = response.ok ? JSON.parse(body) : null;
   return release !== null && typeof release === 'object' && 'sourceSha' in release && typeof release.sourceSha === 'string' ? release.sourceSha : null;
 }
 export class ReleaseWatch {
