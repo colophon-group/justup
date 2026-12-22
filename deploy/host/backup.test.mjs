@@ -507,6 +507,7 @@ function guide(site) {
   const functions = block('Run a program of a release', 'run_as()'), stand = `
     umask 022
     chown() { :; }
+    systemctl() { local name; for name in "$@"; do case "$name" in *.service) [ -e '${site.volume}/running' ] && echo active || echo inactive;; esac; done; }
     install() {
       local kept=()
       while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2;; *) kept+=("$1"); shift;; esac; done
@@ -517,26 +518,47 @@ function guide(site) {
       while [ $# -gt 0 ]; do case "$1" in -p) shift 2;; -E) environment+=("$2"); shift 2;; *) break;; esac; done
       env "\${environment[@]}" "$@" 2>&1 | cat -v
     )`;
-  const run = script => spawnSync('bash', ['-c', `${here(functions)}\n${stand}\n${here(script)}`], { encoding: 'utf8', env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1' } });
-  return { block, run, works: script => { const done = run(script); assert.equal(done.status, 0, done.stdout + done.stderr); return done.stdout; } };
+  // `shell` is what the root shell knows: without the functions it is a new one.
+  const run = (script, shell = functions) => spawnSync('bash', ['-c', `${here(shell)}\n${stand}\n${here(script)}`], { encoding: 'utf8', env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1' } });
+  return { block, run, works: (script, shell) => { const done = run(script, shell); assert.equal(done.status, 0, done.stdout + done.stderr); return done.stdout; } };
 }
-// A set of a database with these accounts, where a restore expects it.
+test('the programs that the guide starts reach no more of the network than the units do', t => {
+  const { works } = guide(host(t)), text = readFileSync(new URL('./README.md', import.meta.url), 'utf8'), unit = readFileSync(new URL('./justup-preview-runner.service', import.meta.url), 'utf8');
+  // One option for each range: systemd-run reads no list that has a name in it. `hostname` stands for GNU's, which prints the host's own addresses.
+  const options = works('hostname() { echo "203.0.113.7 2001:db8::7 "; }\n' + /^public=\([^]*?^done$/mu.exec(text)[0] + '\nprintf "%s\\n" "${public[@]}"').trim().split('\n').filter(line => line !== '-p');
+  const of = name => options.filter(line => line.startsWith(`${name}=`)).map(line => line.slice(name.length + 1)), given = name => new RegExp(`^${name}=(.+)$`, 'mu').exec(unit)[1];
+  for (const name of ['RestrictAddressFamilies', 'IPAddressAllow']) assert.deepEqual(of(name), [given(name)]);
+  assert.deepEqual(of('IPAddressDeny'), [...given('IPAddressDeny').split(' '), '203.0.113.7', '2001:db8::7']);
+  // `as_api` has no network at all.
+  const calls = [...text.matchAll(/^.*\brun_as justup-(?:[^\n]*\\\n)*[^\n]*/gmu)].map(([call]) => call);
+  assert.equal(calls.length, 2);
+  for (const call of calls) assert.match(call, /-p PrivateNetwork=yes|"\$\{public\[@\]\}"/u);
+});
+
+// A host with a set of a database with these accounts, whose journal is lost everywhere.
 async function restorable(t, ids) {
-  const site = host(t), steps = guide(site);
+  const site = host(t), { block, run, works } = guide(site), heading = 'When the journal is lost everywhere';
   site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT');
   for (const id of ids) site.store.db.prepare('INSERT INTO auth_accounts VALUES(?,?,1)').run(id, `${id}@example.test`);
-  site.now = Date.now(); await site.run();
-  renameSync(site.open(site.keys('sets')[0]), join(site.volume, 'restore/set'));
-  return { ...steps, site, accounts: () => reading(join(site.state, DATABASE), db => db.prepare('SELECT id FROM auth_accounts ORDER BY id').all().map(({ id }) => id)) };
+  site.now = Date.now() - HOUR; await site.run();
+  rmSync(site.journalPath);
+  const [name] = site.sets();
+  return { block: mark => block(heading, mark), undoing: mark => block('Undo an unfinished restore', mark), run, works, site, name,
+    bring: block(heading, 'cp -RP /srv/justup_preview/backups/').replace('<UTC time>', name), check: block(heading, 'hand_over'), place: block(heading, 'mv -T $state'),
+    start: block(heading, '--new-deletion-journal'), prepare: block(heading, '--prepare-restored-db'), finish: block(heading, 'rm -f preview.sqlite-wal'), undo: block('Undo an unfinished restore', '/refused-'),
+    found: id => block(heading, '"kind":"account"').replace('<time>', String(Date.now())).replace('<id>', id),
+    aside: prefix => readdirSync(join(site.volume, 'restore')).filter(name => name.startsWith(prefix)),
+    accounts: () => reading(join(site.state, DATABASE), db => db.prepare('SELECT id FROM auth_accounts ORDER BY id').all().map(({ id }) => id)) };
 }
 
 test('the guide restores a set without any journal, keeps what only the log holds, and follows no link in the state directory', async t => {
-  const { block, run, works, site, accounts } = await restorable(t, ['gone', 'stays']), heading = 'When the journal is lost everywhere';
-  const secret = join(site.volume, 'root-only'), place = block(heading, 'mv -T $state'), start = block(heading, '--new-deletion-journal');
+  const { block, run, works, site, name, bring, check, place, start, prepare, finish, undo, found, aside, accounts } = await restorable(t, ['gone', 'stays']);
+  const secret = join(site.volume, 'root-only');
   writeFileSync(secret, 'root');
   // What a service that was broken into can leave there.
   symlinkSync(secret, join(site.state, 'restored.sqlite'));
-  rmSync(site.journalPath);
+  works(bring);
+  assert.ok(works(check).includes(`"set": "${name}"`));
   works(place);
   assert.equal(statSync(site.state).mode & 0o7777, 0o2770);
   // A second time it would replace the only copy of the database that was there before.
@@ -545,14 +567,74 @@ test('the guide restores a set without any journal, keeps what only the log hold
   assert.match(run(start).stdout, /preview.sqlite-wal is there already/u);
   rmSync(join(site.state, `${DATABASE}-wal`));
   assert.match(works(start), /"deletionJournal":"new"/u);
-  works(block(heading, '"kind":"account"').replace('<time>', String(Date.now())).replace('<id>', 'gone'));
+  works(found('gone'));
   // A process that is killed leaves its last writes in the -wal alone.
   spawnSync(process.execPath, ['--no-warnings', '-e', `const db = new (require('node:sqlite').DatabaseSync)(${JSON.stringify(join(site.state, DATABASE))});
     db.exec("PRAGMA journal_mode=WAL; INSERT INTO auth_accounts VALUES('late','late@example.test',1)"); process.kill(process.pid, 'SIGKILL');`]);
   symlinkSync(secret, join(site.state, 'restored.sqlite'));
-  assert.match(works(block(heading, '--prepare-restored-db')), /"deletionsRepeated":1/u);
-  works(block(heading, 'rm -f preview.sqlite-wal'));
-  assert.deepEqual([accounts(), readFileSync(secret, 'utf8')], [['late', 'stays'], 'root']);
-  assert.match(works(block(heading, 'Address or number').replace(/read -rp '[^']*' known/u, "known='Stays@Example.test'")), /id: 'stays'/u);
-  assert.match(works(block(heading, '--skip')), /"restoredBilling": "skipped"/u);
+  assert.match(works(prepare), /"deletionsRepeated":1/u);
+  assert.deepEqual(aside('old'), ['old']);
+  works(finish);
+  assert.deepEqual([accounts(), readFileSync(secret, 'utf8'), aside('old'), aside('replaced-').length], [['late', 'stays'], 'root', [], 1]);
+  // The comparison with Stripe and the services open it as other users of the group.
+  assert.equal(statSync(join(site.state, DATABASE)).mode & 0o777, 0o660);
+  assert.match(works(block('Address or number').replace(/read -rp '[^']*' known/u, "known='Stays@Example.test'")), /id: 'stays'/u);
+  assert.match(works(block('--skip')), /"restoredBilling": "skipped"/u);
+  // Neither a repeated step nor an undo that comes too late touches the restored database.
+  writeFileSync(join(site.state, `${DATABASE}-wal`), '');
+  for (const step of [place, finish]) assert.notEqual(run(step).status, 0);
+  assert.ok(existsSync(join(site.state, `${DATABASE}-wal`)));
+  assert.match(works(undo), /Nothing to put back/u);
+  assert.deepEqual(accounts(), ['late', 'stays']);
+  // Another restore within the seven days, with the set of the first one still there.
+  assert.notEqual(run(bring).status, 0); assert.ok(!existsSync(join(site.volume, 'restore/set', name)));
+  rmSync(join(site.volume, 'restore/set'), { recursive: true });
+  works(bring); works(check); works(place);
+  assert.deepEqual([aside('old'), aside('replaced-').length], [['old'], 1]);
+});
+
+test('in a new shell without the functions, no step of the restore without a journal changes anything', async t => {
+  const { run, site, accounts } = await restorable(t, ['stays']), text = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
+  const part = text.slice(text.indexOf('\n### When the journal is lost everywhere\n'), text.indexOf('\n## justup-deploy\n'));
+  const steps = [...part.matchAll(/^ *```sh\n([^]*?)^ *```$/gmu)].map(([, script]) => script).filter(script => /\$\{?(?:state|aside)\b/u.test(script));
+  assert.equal(steps.length, 9);
+  for (const step of steps) {
+    assert.notEqual(run(step, '').status, 0, step);
+    assert.deepEqual([accounts(), readdirSync(join(site.volume, 'restore')), readdirSync(join(site.volume, 'journal'))], [['stays'], [], []]);
+  }
+});
+
+test('an unfinished restore without any journal is undone without deleting a database, and the next attempt keeps the deletions that were found', async t => {
+  const { block, undoing, run, works, site, bring, check, place, start, prepare, finish, undo, found, aside, accounts } = await restorable(t, ['gone', 'stays']);
+  works(bring); works(check); works(place);
+  rmSync(join(site.volume, 'restore/work/set', DATABASE));
+  assert.notEqual(run(start).status, 0);
+  const skip = run(block('--skip')); assert.deepEqual([skip.status, skip.stdout], [1, ''], 'the comparison waits for the end of the restore');
+  // Not under running services, and in a new shell without the functions.
+  writeFileSync(join(site.volume, 'running'), '');
+  assert.match(run(undo, '').stderr, /Justup runs/u); assert.deepEqual(aside('old'), ['old']);
+  rmSync(join(site.volume, 'running'));
+  works(undo, '');
+  assert.deepEqual([accounts(), aside('old'), aside('refused-').length], [['gone', 'stays'], [], 1]);
+  // Cut off between the two moves.
+  renameSync(site.state, join(site.volume, 'restore/old'));
+  works(undo);
+  assert.deepEqual([accounts(), aside('old'), aside('refused-').length], [['gone', 'stays'], [], 1]);
+  // Without a new check nothing moves.
+  assert.notEqual(run(place).status, 0); assert.deepEqual(aside('old'), []);
+  works(check); works(undo); assert.notEqual(run(place).status, 0, 'the undo took the copies');
+  works(check);
+  writeFileSync(join(site.volume, 'running'), ''); assert.notEqual(run(place).status, 0); rmSync(join(site.volume, 'running'));
+  assert.deepEqual(aside('old'), []);
+  works(place); works(start); works(found('gone'));
+  // The names of what goes aside have the second in them.
+  rmSync(join(site.volume, 'restore', aside('refused-')[0]), { recursive: true });
+  works(undo); works(check); works(place);
+  const refused = run(start);
+  assert.notEqual(refused.status, 0); assert.match(refused.stdout, /does not fit this database is there and stays/u);
+  works(undoing('mv -T /srv/justup_preview/journal/')); rmSync(join(site.state, DATABASE)); works(start);
+  works(undoing('tail -n +2').replace('begun-<UTC time>.jsonl', aside('begun-')[0]));
+  assert.match(works(prepare), /"deletionsRepeated":1/u);
+  works(finish);
+  assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['stays'], [], 1]);
 });
