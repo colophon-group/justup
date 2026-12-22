@@ -20,15 +20,15 @@ archive's SHA-256. A failed build leaves no output directory.
 | `app/` | The entry points that run on the host, and the modules and data files they reach. |
 | `web/` | The [web build](../frontend/README.md#web-build). |
 | `units/` | Every systemd unit under `deploy/`. |
+| `host/` | The [host files](../host/README.md) that root installs: `justup-deploy`, service users and the login rule. |
 | `runtime/` | Node for linux-arm64 and its licence. |
 | `cloudflared/` | `cloudflared` for linux-arm64 and its licence. |
 | `release.json` | Source commit and tree, runtime versions, and the mode, size and SHA-256 of every file. |
 
 `ENTRY_POINTS` in `build.mjs` lists what runs on the host: the API, the runner,
-the ingest, the operator commands for [company setup](../../scripts/company-requests/README.md), the
-[Hiring Wire](../../scripts/hiring-wire/README.md) and [product records](../../docs/product-records.md), and the
-JEV qualification command, which runs only on the host with the runner's key and database. Tests, fixtures, fakes
-and the local launcher are not shipped.
+the ingest, and the operator commands for [company setup](../../scripts/company-requests/README.md), the
+[Hiring Wire](../../scripts/hiring-wire/README.md) and [product records](../../docs/product-records.md). Tests,
+fixtures, fakes, evaluations and the local launcher are not shipped.
 
 The build follows static imports, dynamic imports and `new URL(…, import.meta.url)` data paths from the entry
 points. A missing file, an npm package or a path computed at run time fails the build. It then imports every
