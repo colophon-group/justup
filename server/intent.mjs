@@ -8,6 +8,7 @@ import { transaction } from './store.mjs';
 import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
 import { lastingLimit } from './store.mjs';
+import { fold } from './job-search.mjs';
 import { languageMatcher, languageRanges, postingLanguageTag } from './language-tags.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
@@ -21,7 +22,6 @@ export const INTENT_INSTRUCTIONS='Interpret the entire current job-search query 
 export const INTENT_PROMPT_VERSION = `intent-${createHash('sha256').update(INTENT_INSTRUCTIONS).update(schemaBytes).digest('hex').slice(0,16)}`;
 // Identical model input is answered from the cache for this long.
 export const INTENT_CACHE_TTL_MS = 600_000;
-const fold = (s) => s.normalize('NFKC').trim().toLocaleLowerCase('en');
 const err = (code, status = 400, message = 'Invalid request.') => Object.assign(new Error(message), { code, status });
 const tx = (db, fn) => { db.exec('SAVEPOINT intent_write'); try { const r=fn(); db.exec('RELEASE intent_write'); return r; } catch(e) { db.exec('ROLLBACK TO intent_write; RELEASE intent_write'); throw e; } };
 function text(v, max=4000) { if(typeof v!=='string'||!v.trim()||v.length>max||/[\u0000-\u001f\u007f]/.test(v)) throw err('invalid_input'); return v.trim(); }

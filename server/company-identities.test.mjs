@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openStore,DAY_MS} from './store.mjs';
 import {createFeed} from './feed.mjs';
+import {sourceCompanyIds} from './company-identities.mjs';
 import {createReadingPreferencesService} from './reading-preferences.mjs';
 import {createCompanyReports} from './company-reports.mjs';
 import {createTasks} from './tasks.mjs';
@@ -50,6 +51,16 @@ test('refresh preserves an existing stored mapping without spreading it to anoth
   f.load([['source-a','Subsidiary A'],['source-b','Subsidiary B']]);
   assert.equal(f.feed.company('source-a').id,id);assert.equal(f.feed.company('source-b').id,'source-b');
   assert.equal(f.db.prepare('SELECT company_id FROM justup_jobs WHERE id=?').get('job-source-a').company_id,'source-a');
+});
+
+test('a public company covers its sources, and a source merged into another company covers nothing',t=>{
+  const f=fixture(t),alias=f.db.prepare('INSERT INTO justup_company_aliases VALUES(?,?,?,?)');
+  for(const [source,company] of [['parent','parent'],['merged','parent'],['own','own'],['requested-source','requested']])alias.run(source,company,'group.example.org',AT);
+  const sources=(...ids)=>sourceCompanyIds(f.db,ids);
+  assert.deepEqual(sources('parent'),['merged','parent']);assert.deepEqual(sources('own'),['own']);
+  assert.deepEqual(sources('merged'),[]);assert.deepEqual(sources('merged','own'),['own']);
+  assert.deepEqual(sources('requested'),['requested','requested-source']);assert.deepEqual(sources('without-alias'),['without-alias']);assert.deepEqual(sources(),[]);
+  assert.deepEqual(sources('parent','parent'),['merged','parent']);
 });
 
 test('host metadata cannot bind a source identity to a request in either import order',async t=>{

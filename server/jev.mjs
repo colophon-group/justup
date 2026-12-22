@@ -89,6 +89,13 @@ export function evidenceEligible(job) {
     && !['weak', 'missing', 'invalid'].includes(job.evidence?.quality);
 }
 
+/** Identifies what the filter would judge of a posting: its text and evidence, never when they were read. Null when it cannot judge it. */
+export function evidenceKey(job) {
+  if (!evidenceEligible(job)) return null;
+  const { normalizationVersion = null, quality = null } = job.evidence;
+  return createHash('sha256').update(JSON.stringify([job.id, job.title, job.companyName, job.evidenceHash, normalizationVersion, quality])).digest('hex');
+}
+
 // The fixed rules live once in the shared state; each question carries one posting.
 const sharedState = (query) => ({ query, rules: RULES });
 function question(job) {
