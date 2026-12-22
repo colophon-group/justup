@@ -141,11 +141,11 @@ Rollback stops new enqueueing/dispatch while retaining already published reads. 
 
 ## The strip
 
-`web/src/features/news/HiringWire.tsx` renders each item as the company name, the phrase in the
+`web/src/features/news/HiringWire.tsx` shows the seven days of the figures at the start of the strip (`19–25 oct.`), beside
+the moving tape, so an edition that stays up for a second week does not claim to describe the current one. It renders each item as the company name, the phrase in the
 interface language, a seven-point sparkline of `daily`, and a chip with the direction and the change in
 whole percent (`↑ +35%`, `↓ −25%`, `→ 0%`), worked out from `current` and `previous`. A zero previous week
-shows the two counts (`0 → 3`). The chip's accessible label gives the edition's dates and both counts, so an edition that
-stays up for a second week does not claim to describe the current one. The strip, and the band it stands in, exist only
+shows the two counts (`0 → 3`). The chip's accessible label gives the edition's dates, with the month written out, and both counts. The strip, and the band it stands in, exist only
 while a current edition decodes. The server's HTML holds neither, because it does not know whether there is an edition;
 the browser adds the band when the edition arrives and removes it when it expires. The content below then moves by the
 band's height once; for a reader who has scrolled, a browser with scroll anchoring corrects for it. The edition stays up while the session changes.

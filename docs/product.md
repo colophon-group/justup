@@ -129,8 +129,8 @@ searches, drafts and viewed postings into the account.
 
 ## Hiring Wire
 
-A strip under the masthead shows a weekly tape of company hiring changes when a published edition exists
-([Hiring Wire](hiring-wire.md)).
+A strip under the masthead shows a weekly tape of company hiring changes, with the week it is about, when a published
+edition exists ([Hiring Wire](hiring-wire.md)).
 
 ## Public pages and policies
 

@@ -255,6 +255,34 @@ test('the phrase follows the interface language and the headline column is hidde
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+// A week that crosses into a new year names both years and leaves the tape less room.
+const weeks = {
+  'the edition\'s second week': { start: '2026-10-19', now: '2026-11-08', tape: { 320: 150, 390: 220 },
+    text: { en: /^Oct 19\s?–\s?25$/u, de: /^19\.\s?–\s?25\. Okt\.$/u, fr: /^19\s?–\s?25 oct\.$/u, it: /^19\s?–\s?25 ott$/u, es: /^19\s?–\s?25 oct$/u } },
+  'the week of the new year': { start: '2026-12-28', now: '2027-01-05', tape: { 320: 100, 390: 170 },
+    text: { en: /^Dec 28, 2026\s–\sJan 3, 2027$/u, de: /^28\. Dez\. 2026\s–\s3\. Jan\. 2027$/u, fr: /^28 déc\. 2026\s–\s3 janv\. 2027$/u, it: /^28 dic 2026\s–\s0?3 gen 2027$/u, es: /^28 dic 2026\s–\s3 ene 2027$/u } },
+};
+for (const [name, { start, now, tape: room, text }] of Object.entries(weeks)) for (const [locale, week] of Object.entries(text)) {
+  test(`the week of the figures stands still at the start of the strip in ${name}: ${locale}`, async ({ page }) => {
+    await page.clock.setSystemTime(new Date(`${now}T12:00:00.000Z`));
+    const published = variedWireEdition(), { edition } = published;
+    const later = Date.parse(start) - Date.parse(edition.period.start), moved = time => new Date(Date.parse(time) + later).toISOString();
+    for (const key of Object.keys(edition.period)) edition.period[key] = moved(edition.period[key]);
+    for (const key of ['snapshotAt', 'publishedAt', 'expiresAt']) edition[key] = moved(edition[key]);
+    edition.id = moved(edition.id).slice(0, 10);
+    await mockApi(page, { 'GET /hiring-wire': published });
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 640 });
+      if (width === 320) await page.goto(locale === 'en' ? '/' : `/${locale}/`);
+      const period = page.locator('.wire-period'), viewport = page.locator('.wire-viewport');
+      await expect(period).toHaveText(week); await expect(period).toBeInViewport({ ratio: 1 });
+      const [label, tape] = [await period.boundingBox(), await viewport.boundingBox()];
+      expect(label.x + label.width).toBeLessThanOrEqual(tape.x); expect(tape.width).toBeGreaterThan(room[width]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+  });
+}
+
 test('Reduce motion in Settings survives a reload and keeps the tape static over the system preference', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
