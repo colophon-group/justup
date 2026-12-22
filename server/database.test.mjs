@@ -214,7 +214,7 @@ test('services that open a new database for the first time at once all get it', 
 
 test('a database that another opening holds locked for a moment is still opened', async t => {
   const home = folder(t), path = join(home, NAME); createDatabase(path);
-  const child = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', `import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(${JSON.stringify(path)}); db.exec('BEGIN'); db.prepare('SELECT count(*) FROM sqlite_schema').get(); console.log('held'); setTimeout(() => db.close(), 400);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const child = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', `import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(${JSON.stringify(path)}); db.exec('BEGIN IMMEDIATE'); console.log('held'); setTimeout(() => db.close(), 400);`], { stdio: ['ignore', 'pipe', 'inherit'] });
   await once(child.stdout, 'data'); openStore(path).close(); await once(child, 'close');
 });
 

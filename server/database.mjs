@@ -84,9 +84,9 @@ export function connectDatabase(path, { state = 'live', readOnly = false } = {})
 
 // Every service calls it, and several can be the first at once. SQLite does not wait for the others here by itself.
 export function startLog(db) {
-  for (const until = Date.now() + 5000; ;) {
+  for (const until = performance.now() + 5000; ;) {
     try { db.exec('PRAGMA journal_mode = WAL'); return; }
-    catch (error) { if (!locked(error) || Date.now() >= until) throw error; }
+    catch (error) { if (!locked(error) || performance.now() >= until) throw error; }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   }
 }
