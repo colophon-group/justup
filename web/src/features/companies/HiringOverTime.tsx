@@ -4,6 +4,7 @@ import type { KeyboardEvent, PointerEvent } from 'react';
 import type { CompanyListingActivity } from '../../api/types.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { formattingLocale } from '../../i18n/locales.ts';
+import { translateCount } from '../../i18n/messages.ts';
 import { activityRangeDays, activityRanges, sevenDayComparison, weeklyTotals, type ActivityRange } from './listingActivity.ts';
 import { chartGeometry, chartLayout, chartPoints, pointAt } from './hiringChart.ts';
 import { NO_FIGURE } from './ReportFigures.tsx';
@@ -61,7 +62,7 @@ export function HiringOverTime({ activity, stale }: { activity: CompanyListingAc
     setSelected(next);
     if (spoken) {
       const target = points[next]!;
-      setAnnouncement(`${fullDate.format(new Date(target.day))}: ${target.weekly === null ? t('No coverage') : `${number(target.weekly)} ${t('new / 7 days')}`}`);
+      setAnnouncement(`${fullDate.format(new Date(target.day))}: ${target.weekly === null ? t('No coverage') : `${number(target.weekly)} ${translateCount(locale, target.weekly, 'new / 7 days')}`}`);
     }
   }
   function key(event: KeyboardEvent<SVGSVGElement>) {
@@ -74,6 +75,7 @@ export function HiringOverTime({ activity, stale }: { activity: CompanyListingAc
     const bounds = event.currentTarget.getBoundingClientRect();
     if (bounds.width) show(pointAt((event.clientX - bounds.left) / bounds.width, points.length, layout), false);
   }
+  const figure = stale && selected === null ? null : point.weekly;
   const crosshair = selected !== null && point.weekly !== null;
 
   return <section className="report-market" aria-labelledby={`${id}-title`}>
@@ -95,8 +97,8 @@ export function HiringOverTime({ activity, stale }: { activity: CompanyListingAc
         <h2 id={`${id}-title`}>{t('Hiring over time.')}</h2>
         <div className="report-chart-readout">
           <span>{dayFormat.format(new Date(point.day))}</span>
-          <strong>{point.weekly === null || (stale && selected === null) ? '—' : number(point.weekly)}</strong>
-          <span>{t('new / 7 days')}</span>
+          <strong>{figure === null ? '—' : number(figure)}</strong>
+          <span>{figure === null ? t('new / 7 days') : translateCount(locale, figure, 'new / 7 days')}</span>
         </div>
       </div>
       <div className="report-chart">

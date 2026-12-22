@@ -502,6 +502,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               follows={follows}
               requests={requests}
               signedIn={!!session?.user}
+              sessionKnown={session !== null}
               onSignIn={openSignIn}
               fullAccess={session?.access.fullAccess === true}
               positionsReady={positionsReady}

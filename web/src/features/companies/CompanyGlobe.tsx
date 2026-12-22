@@ -130,12 +130,12 @@ export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint
         </svg>
       </div>
       <div className="report-country-list">
-        {observed ? <ul aria-label={t('Countries listed in the sample')}>
+        {observed ? <ul aria-label={t('Countries in recent listings')}>
           {ranked.map(({ code, count }, index) => <li key={code} className={index < LISTED_COUNTRIES ? undefined : 'sr-only'}>
             <span>{names.of(code) ?? code}</span> <b>{count.toLocaleString(locale)}</b>
           </li>)}
         </ul> : <span className="eyebrow">{t('UNKNOWN')}</span>}
-        <p id={`${id}-evidence`}>{observed ? t('Country locations identified for {known} of {total} sampled listings.', {
+        <p id={`${id}-evidence`}>{observed ? t('Country locations identified for {known} of {total} recent listings.', {
           known: footprint.knownSampleSize.toLocaleString(locale), total: footprint.sampleSize.toLocaleString(locale),
         }) : t('Hiring countries are unknown.')}</p>
         <p className="globe-hint">{t('Drag or scroll to rotate.')}</p>
