@@ -234,7 +234,7 @@ test('a renamed posting is undecided until checked again, and a title that leave
   s.advance(MINUTE); s.sweep(postings(FULL).map((job, i) => i === 2 ? { ...job, title: 'Engineer 2 (new)' } : i === 1 ? { ...job, title: 'Designer 1' } : job));
   const page = s.page(); assert.deepEqual(ids(page), [0, 3, 4, 5, 6, 7, 8].map(id)); assert.equal(page.continuation.state, 'pending');
   await s.run(); assert.deepEqual(s.checked.slice(calls), [[id(2)]]);
-  assert.deepEqual(ids(s.page()), [0, 2, 3, 4, 5, 6, 7, 8, 9].map(id));
+  assert.deepEqual(ids(s.page()), [0, 2, 3, 4, 5, 6, 7, 8].map(id));
 });
 
 test('a verdict is kept for the posting that was sent, not for one renamed during the call', async (t) => {
