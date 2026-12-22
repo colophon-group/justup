@@ -88,12 +88,24 @@ test('a failed renewal whose paid period is over leads to the billing portal, no
 
 test('an account without full access buys Plus through Checkout, whatever ended', () => {
   for (const access of [{ kind: 'expired', ended: 'free_period' as const }, { kind: 'expired', ended: 'paid' as const }])
-    assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, current: null, action: 'checkout', renewal: null, hint: freeHint });
+    assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, current: null, action: 'checkout', renewal: null, hint: null });
 });
 
-test('an account whose payment or deletion is being settled sees the plans and no button', () => {
-  // The server refuses their checkout (billing_conflict, billing_termination_pending).
-  assert.deepEqual(membershipView(session({ kind: 'pending' }), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, current: null, action: null, renewal: null, hint: freeHint });
+test('a subscriber whose payment is being checked can manage and cancel, and is not offered another plan', () => {
+  const checked = { kind: 'pending', subscribed: true, description: 'Payment status is being checked.' };
+  const { renewal, ...view } = membershipView(session(checked), 'en');
+  assert.deepEqual(view, { heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: 'Payment status is being checked.' }, plans: false, current: null, action: 'manage', hint: null });
+  assert.match(renewal?.change === 'cancel' ? renewal.confirm : '', /^Your last payment is still being checked\./);
+  assert.deepEqual(membershipView(session({ ...checked, renewalStopped: true }), 'en').renewal, { change: 'resume' });
+  assert.deepEqual(membershipView(session({ ...checked, cancelling: true }), 'en').renewal, { change: 'resume', unconfirmed: true });
+  // The same while a free period is still running.
+  const free = membershipView(session({ kind: 'free', fullAccess: true, subscribed: true, until: '2026-12-17T12:00:00.000Z' }), 'en');
+  assert.deepEqual([free.plans, free.action, free.renewal?.change, free.hint], [false, 'manage', 'cancel', null]);
+});
+
+test('an account that is being deleted sees the plans and no button', () => {
+  // The server refuses its checkout (billing_termination_pending).
+  assert.deepEqual(membershipView(session({ kind: 'pending' }), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, current: null, action: null, renewal: null, hint: null });
 });
 
 test('while billing is off there is no button to buy or manage; the plans and the rest stay', () => {

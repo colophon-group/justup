@@ -81,8 +81,10 @@ searches, drafts and viewed postings into the account.
   after a cancellation. The plan itself cannot be changed. When a payment failed and no paid period runs
   (`past_due`, or `paymentDue` in a free period), it says so and offers "Manage plan ↗", which then opens the
   unpaid invoice's own Stripe page, where the reader pays with another card, and "Cancel renewal", which ends the
-  subscription at once. An account whose payment or deletion is being
-  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
+  subscription at once. While the payment of an existing subscription is being checked (`pending` with
+  `subscribed`), it says so and offers "Manage plan ↗" and "Cancel renewal" instead of the plans; Settings then
+  says "Manage plan ↗" too. An account that is being deleted (`pending` without it) gets no button. "Cancel
+  renewal" stays while the server cannot bill (`capabilities.cancelRenewal`). The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
   when the server records the payment. While billing is off there is no button and no message
   about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗", or

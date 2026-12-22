@@ -66,6 +66,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     // A cancelled one stays recorded, but has nothing left to end once its paid time is over.
     const subscribed = paymentRows.some((row) => row.status !== 'ended'
       && !(row.status === 'cancelled' && (row.paid_through_at ?? 0) <= at)) ? { subscribed: true } : {};
+    const renewal = !subscribed.subscribed ? {} : billing?.renewal_stopped === 1 ? { renewalStopped: true } : cancelling ? { cancelling } : {};
     const paid = paymentRows.find((row) => grantEnd(row) > at);
     if (paid) {
       const until = new Date(paid.paid_through_at > at ? paid.paid_through_at : grantEnd(paid)).toISOString();
@@ -83,12 +84,12 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     }
     if (trial?.ends_at > at) return { kind: 'free', fullAccess: true, legacy: trial.kind === 'legacy',
       premium: false, billingEnabled: false, until: new Date(trial.ends_at).toISOString(),
-      ...(paymentRows.some((row) => row.status === 'past_due') ? { paymentDue: true, ...(cancelling ? { cancelling } : {}) } : {}),
+      ...(paymentRows.some((row) => row.status === 'past_due') ? { paymentDue: true, ...(cancelling ? { cancelling } : {}) } : renewal),
       canActivateFreePeriod: false, ...subscribed, description: 'Free access is active.' };
     // The subscription still exists at Stripe: the reader pays its open invoice instead of buying another one.
     if (paymentRows.some((row) => row.status === 'past_due'))
       return { ...limited('past_due', 'Your last payment failed. Update your payment method to get full access back.'), ...subscribed, ...(cancelling ? { cancelling } : {}) };
-    if (paymentRows.some((row) => ['unknown', 'active'].includes(row.status))) return { ...limited('pending', 'Payment status is being checked.'), ...subscribed };
+    if (paymentRows.some((row) => ['unknown', 'active'].includes(row.status))) return { ...limited('pending', 'Payment status is being checked.'), ...subscribed, ...renewal };
     // A subscription without a paid-through time was never paid, so it granted nothing that could end.
     const paidEnds = paymentRows.filter((row) => row.paid_through_at != null).map((row) => row.paid_through_at);
     if (trial || paidEnds.length) {

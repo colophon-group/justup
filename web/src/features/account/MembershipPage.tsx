@@ -210,7 +210,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   // What this tab did last is shown only while the access agrees: another tab may have changed the renewal since.
   const stopped = session?.access.renewalStopped === true, subscribed = session?.access.subscribed === true;
   const done = changed === 'resume' && subscribed && !stopped ? t('Renewal resumed.')
-    : changed === 'cancel' && stopped ? t('Renewal cancelled. Your current access stays open.')
+    : changed === 'cancel' && stopped ? t(session?.access.fullAccess ? 'Renewal cancelled. Your current access stays open.' : 'Renewal cancelled.')
       : changed === 'cancel' && session?.user && !subscribed ? t('Subscription ended. You won’t be charged again.') : '';
   const shownStatus = cancelling ? t('Your cancellation is not confirmed yet. We keep trying until it is.')
     : done || notice(status) || (unconfirmed ? t('We couldn’t check yet whether a payment was made. This page keeps trying.') : '');

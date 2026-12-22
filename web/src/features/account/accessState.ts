@@ -11,9 +11,11 @@ export type AccessState =
   | { kind: 'plus'; renews: boolean; until: string | null }
   /** A renewal failed and the paid period is over: the subscription exists and waits for a payment. */
   | { kind: 'payment-due' }
+  /** A subscription exists, and whether its period is paid is being checked. */
+  | { kind: 'payment-check'; description: string | null }
   | { kind: 'free-period-ended' }
   | { kind: 'paid-ended' }
-  /** Any other account state (free period not started, payment being checked): only the server's description. */
+  /** Any other account state (free period not started, account being deleted): only the server's description. */
   | { kind: 'other'; description: string | null };
 
 export function accessState(session: Session | null): AccessState {
@@ -24,6 +26,7 @@ export function accessState(session: Session | null): AccessState {
   if (plan === 'plus') return { kind: 'plus', renews: access.kind === 'paid' && !access.renewalStopped, until: access.renewalStopped && access.billedUntil !== undefined ? access.billedUntil : until };
   if (plan === 'free-week' || plan === 'welcome-month') return { kind: 'free-period', legacy: plan === 'welcome-month', until, paymentDue: access.paymentDue === true };
   if (access.kind === 'past_due') return { kind: 'payment-due' };
+  if (access.kind === 'pending' && access.subscribed) return { kind: 'payment-check', description: access.description ?? null };
   if (access.kind === 'expired' && access.ended === 'free_period') return { kind: 'free-period-ended' };
   if (access.kind === 'expired' && access.ended === 'paid') return { kind: 'paid-ended' };
   return { kind: 'other', description: access.description ?? null };
@@ -54,6 +57,7 @@ export function accessText(state: AccessState, locale: InterfaceLocale): { headi
     ].filter(Boolean).join(' ') || null };
     case 'plus': return { heading: t('Justup Plus'), body: dated(state.renews ? 'Renews on {date}.' : 'Access continues until {date}.', state.until) };
     case 'payment-due': return { heading: t('Justup Plus'), body: t('Your last payment failed. Update your payment method to get full access back.') };
+    case 'payment-check': return { heading: t('Justup Plus'), body: state.description ? translateNotice(locale, state.description) : null };
     case 'free-period-ended': return { heading: t('Free period ended'), body: t('Your searches and followed companies stay saved. Subscribe to see the latest matches.') };
     case 'paid-ended': return { heading: null, body: t('Paid access has ended.') };
     case 'other': return { heading: null, body: state.description ? translateNotice(locale, state.description) : null };

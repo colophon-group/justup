@@ -19,16 +19,17 @@ const plusHint = 'Cancelling renewal keeps access open through your paid period.
 const states = {
   visitor: { session: visitor, heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
   freeWeekAvailable: { session: account(ready), heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
-  // The server refuses checkout while a payment is settled, so there is no button.
-  settling: { session: account({ kind: 'pending', fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Payment status is being checked.' }), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, button: false, hint: freeHint },
+  settling: { session: account({ kind: 'pending', subscribed: true, fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Payment status is being checked.' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Justup Plus', 'Payment status is being checked.'], plus: true, renewal: 'Cancel renewal', card: false, hint: null },
+  // The server refuses the checkout of an account that is being deleted, so there is no button.
+  deleting: { session: account({ kind: 'pending', fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Your account is being deleted.' }), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, button: false, hint: null },
   freeWeek: { session: account(access.freeWeek), heading: 'Keep your edition coming.', freeWeek: false, status: ['Free week active', 'Full access until 17 December 2026.'], plus: false, hint: buyNowHint('17 December 2026') },
   welcomeMonth: { session: account(access.welcomeMonth), heading: 'Keep your edition coming.', freeWeek: false, status: ['Welcome month', 'Full access until 5 January 2027.'], plus: false, hint: buyNowHint('5 January 2027') },
   plus: { session: account(access.plus), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Renews on 10 January 2027.'], plus: true, renewal: 'Cancel renewal', hint: plusHint },
   cancelled: { session: account(plusCancelled), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, renewal: 'Resume renewal', hint: plusHint },
   pastDue: { session: account({ ...access.plus, kind: 'past_due' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, renewal: 'Cancel renewal', hint: plusHint },
   paymentDue: { session: account({ kind: 'past_due', fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Your last payment failed. Update your payment method to get full access back.' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Justup Plus', 'Your last payment failed. Update your payment method to get full access back.'], plus: true, renewal: 'Cancel renewal', card: false, hint: null },
-  freePeriodEnded: { session: account(access.freePeriodEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
-  paidEnded: { session: account(access.paidEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
+  freePeriodEnded: { session: account(access.freePeriodEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: null },
+  paidEnded: { session: account(access.paidEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: null },
 };
 const operation = (id, status, overrides = {}) => ({ operation: { id, kind: 'checkout', status, url: null, expiresAt: null, retryAfterMs: null, error: null, ...overrides } });
 // D38: the product never reads as unfinished, and prices are not illustrative.

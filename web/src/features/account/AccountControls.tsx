@@ -100,7 +100,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
               <span className="eyebrow" id="settings-access-title">{t("Your access")}</span>
               {access.heading ? <h2 id="access-plan">{access.heading}</h2> : null}
               {access.body ? <p id="account-access">{access.body}</p> : null}
-              <a className="button dark" id="access-plans" href={pageHref('membership', locale)} onClick={() => onDialogChange(null)}>{t(state.kind === 'plus' || state.kind === 'payment-due' ? 'Manage plan ↗' : 'Explore Plus ↗')}</a>
+              <a className="button dark" id="access-plans" href={pageHref('membership', locale)} onClick={() => onDialogChange(null)}>{t(['plus', 'payment-due', 'payment-check'].includes(state.kind) ? 'Manage plan ↗' : 'Explore Plus ↗')}</a>
             </section>
           </div>
           <div>
