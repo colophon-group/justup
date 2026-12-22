@@ -8,7 +8,7 @@ export interface FollowControl {
   busy: boolean;
   error: string;
   items: ReadonlySet<string>;
-  /** False while the account's follows are unread, when an empty `items` says nothing. */
+  /** False until the account's follows were read once, when an empty `items` says nothing. */
   loaded: boolean;
   /** Resolves true only when the server acknowledged the change. */
   change: (companyId: string, followed: boolean) => Promise<boolean>;
@@ -30,7 +30,9 @@ export function useFollows(client: ApiClient, session: Session | null): FollowCo
   }, [client]);
   useLayoutEffect(() => {
     const sequence = ++generation.current;
-    active.current?.abort(); setSnapshot(null); setError(''); setBusy(false);
+    active.current?.abort(); setError('');
+    // The same account's follows stay while they are read again; `busy` keeps the buttons from acting on them.
+    setSnapshot(previous => available && previous?.accountId === owner ? previous : null); setBusy(false);
     if (!available || !owner) return;
     const controller = new AbortController(); active.current = controller; setBusy(true);
     client.getFollows(controller.signal).then(result => {

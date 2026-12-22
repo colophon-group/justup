@@ -428,6 +428,26 @@ const lookUp = async page => {
 const listedCandidate = setup => ({ request: companyRequest({ companyId: 'library',
   candidate: { id: 'preview', name: 'Test Library', coverage: { state: 'requested' }, setup } }) });
 
+test('coming back to the page keeps the Followed list, its place and its buttons when the follows are the same', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  const many = Array.from({ length: 30 }, (_, index) => ({ id: `company-${index}`, name: `Company ${index}`, coverage: { state: 'imported_snapshot' } }));
+  let hold = null, current = { accountId: 'reader', revision: 1, items: many.map(({ id }) => ({ companyId: id, followedAt: now })), invalidatedSearchIds: [] };
+  const calls = await readerApi(page, { 'GET /follows': async () => { await hold; return current; },
+    'GET /account/companies': call => ({ accountId: 'reader', view: 'followed', ...(call.url.searchParams.get('cursor') ? { items: many.slice(20), nextCursor: null } : { items: many.slice(0, 20), nextCursor: 'second' }) }) });
+  await page.goto('/companies'); await page.getByRole('button', { name: 'Followed', exact: true }).click();
+  await revealAll(page, 30);
+  await row(page, 'company-25').scrollIntoViewIfNeeded();
+  const reads = key => calls.filter(call => call.key === key).length, lists = reads('GET /account/companies'), follows = reads('GET /follows'), place = await page.evaluate(() => scrollY);
+  let release; hold = new Promise(resolve => { release = resolve; });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect.poll(() => reads('GET /follows')).toBe(follows + 1);
+  const button = row(page, 'company-25').getByRole('button', { name: 'Unfollow Company 25', exact: true });
+  await expect(button).toHaveAttribute('aria-disabled', 'true'); await expect(page.locator('#company-list [data-company]')).toHaveCount(30);
+  release(); await expect(button).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(page.locator('#company-list [data-company]')).toHaveCount(30);
+  expect(await page.evaluate(() => scrollY)).toBe(place); expect(reads('GET /account/companies')).toBe(lists);
+});
+
 test('looking up a monitored company opens its page and leaves no request', async ({ page }) => {
   const calls = await readerApi(page, {
     'POST /company-requests': listedCandidate(monitored),
