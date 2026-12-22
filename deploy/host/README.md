@@ -539,11 +539,14 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
        ON b.account_id = a.id WHERE a.email = lower(:known) OR b.customer_id = :known OR b.subscription_id = :known`).all({ known }));'
    ```
 
-   Append a line with the time in milliseconds and the ID, as the API's user:
+   Write each proven deletion into the journal:
 
    ```sh
-   echo '{"at":<time>,"kind":"account","id":"<id>"}' | as_api /bin/sh -c 'cat >> "$JUSTUP_DELETION_JOURNAL_PATH"'
+   justup-deploy record-deletion <account-id>
    ```
+
+   It refuses an ID that the database does not have or that is recorded already, and works only while Justup is stopped. It
+   prints `deletionsToRepeat`: how many deletions step 5 has to repeat. Keep the last number.
 
    `[]` for an address means that the set does not have the account, so there is nothing to add. `[]` for a number means only
    that the set does not have the purchase; the account can still be there. Then type the e-mail address of the customer in
@@ -567,9 +570,9 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
      as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite
    ```
 
-   `deletionsRepeated` in the answer must be at least the number of lines added in step 4. It is higher only when step 3 took over
-   deletions from a damaged journal. **With a lower number do not go on:** an ID is wrong. The database in `state/` is unchanged, so
-   correct the line and prepare again. With the right number, put the copy in place:
+   `deletionsRepeated` in the answer must be the last `deletionsToRepeat` of step 4. Without a recorded deletion it is 0, or, when
+   step 3 took over deletions from a damaged journal, at most its `deletionsKept`. **With another number do not go on:** the
+   database in `state/` is unchanged, so look for the cause. With the right number, put the copy in place:
 
    ```sh
    as_api /bin/sh -euc '

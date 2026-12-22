@@ -545,7 +545,8 @@ test('the guide restores a set without any journal, keeps what only the log hold
   assert.match(run(start).stdout, /preview.sqlite-wal is there already/u);
   rmSync(join(site.state, `${DATABASE}-wal`));
   assert.match(works(start), /"deletionJournal":"new"/u);
-  works(block(heading, '"kind":"account"').replace('<time>', String(Date.now())).replace('<id>', 'gone'));
+  // `record-deletion` writes this line on the host.
+  writeFileSync(site.journalPath, `${JSON.stringify({ at: Date.now(), kind: 'account', id: 'gone' })}\n`, { flag: 'a' });
   // A process that is killed leaves its last writes in the -wal alone.
   spawnSync(process.execPath, ['--no-warnings', '-e', `const db = new (require('node:sqlite').DatabaseSync)(${JSON.stringify(join(site.state, DATABASE))});
     db.exec("PRAGMA journal_mode=WAL; INSERT INTO auth_accounts VALUES('late','late@example.test',1)"); process.kill(process.pid, 'SIGKILL');`]);
