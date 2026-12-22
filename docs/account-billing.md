@@ -72,7 +72,9 @@ queue. Authoritative access remains the existing entitlement ledger.
 
 `server/stripe-renewal.mjs` changes the renewal at Stripe inside an ordinary check of the subscription, so the operation
 becomes `ready` only once the access is recorded; the page then rereads `/session`. `access.plan` is the plan of the
-running subscription. A plan cannot be changed: neither this API nor the portal offers it.
+running subscription. While the payment for the next period is being taken, `access.billedUntil` is the
+end of that period (null until a check has seen it), and the page's dialog says before the reader cancels that this
+payment is still taken. A plan cannot be changed: neither this API nor the portal offers it.
 
 | Request | State at Stripe | Result |
 | --- | --- | --- |

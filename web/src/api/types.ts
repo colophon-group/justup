@@ -40,6 +40,8 @@ export interface Session {
     until?: string | null;
     /** The plan of a running subscription. */
     plan?: BillingPlan | null;
+    /** Present while the payment for the next period is being taken: the end of that period, null until it is known. */
+    billedUntil?: string | null;
     /** On an `expired` account: the grant that ended last. */
     ended?: 'free_period' | 'paid';
     /** True when this account can start its free week now (`POST /access/activate`). */

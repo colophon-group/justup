@@ -1,9 +1,9 @@
 // What the membership page offers for a session: the free-week box or the current access, the plan choice
 // and what its button does. Dates appear only when the session carries them.
-import type { BillingPlan, RenewalChange, Session } from '../../api/types.ts';
+import type { BillingPlan, Session } from '../../api/types.ts';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
-import type { MessageKey } from '../../i18n/messages.ts';
-import { accessState, accessText } from './accessState.ts';
+import { translate, type MessageKey } from '../../i18n/messages.ts';
+import { accessDate, accessState, accessText } from './accessState.ts';
 
 /**
  * Plus is sold at these amounts, weekly or monthly. The page shows them to visitors and while billing is off,
@@ -41,10 +41,10 @@ export interface MembershipView {
    */
   action: 'sign-in' | 'checkout' | 'manage' | null;
   /**
-   * With Plus or a payment due, while the server can bill: "Cancel renewal" or "Resume renewal". `endsNow` means that
-   * no paid period is left, so cancelling ends the subscription at once.
+   * With Plus or a payment due, while the server can bill: "Cancel renewal" or "Resume renewal". `confirm` is
+   * what the dialog says before cancelling.
    */
-  renewal: { change: RenewalChange; endsNow: boolean } | null;
+  renewal: { change: 'cancel'; confirm: string } | { change: 'resume' } | null;
   hint: MessageKey | null;
 }
 
@@ -58,6 +58,15 @@ export const renewalRefusals: Partial<Record<string, MessageKey>> = {
 /** Accounts whose checkout the server refuses: not yet verified, or payment or deletion being settled. */
 const cannotBuy = new Set(['limited', 'pending']);
 
+/** What cancelling means for a subscriber whose payments are in order. */
+function cancelText(session: Session | null, locale: InterfaceLocale): string {
+  const billedUntil = session?.access.billedUntil;
+  if (billedUntil === undefined) return translate(locale, 'Your access stays open through the current paid period. Your searches and followed companies stay saved.');
+  return billedUntil
+    ? translate(locale, 'Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until {date}. Your searches and followed companies stay saved.', { date: accessDate(billedUntil, locale) })
+    : translate(locale, 'Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until it ends. Your searches and followed companies stay saved.');
+}
+
 export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView {
   const state = accessState(session), billing = session?.capabilities.billing === true;
   const freeHint: MessageKey = 'No automatic charge at the end of your free period.';
@@ -68,13 +77,13 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: accessText(state, locale).body },
         plans: false, current: session?.access.plan ?? null, action: billing ? 'manage' : null,
-        renewal: billing ? { change: session?.access.kind === 'cancelled' ? 'resume' : 'cancel', endsNow: false } : null,
+        renewal: billing ? session?.access.kind === 'cancelled' ? { change: 'resume' } : { change: 'cancel', confirm: cancelText(session, locale) } : null,
         hint: 'Cancelling renewal keeps access open through your paid period.',
       };
     case 'payment-due':
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: accessText(state, locale).body },
-        plans: false, current: null, action: billing ? 'manage' : null, renewal: billing ? { change: 'cancel', endsNow: true } : null, hint: null,
+        plans: false, current: null, action: billing ? 'manage' : null, renewal: billing ? { change: 'cancel', confirm: translate(locale, 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.') } : null, hint: null,
       };
     case 'free-period':
       return {

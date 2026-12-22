@@ -305,6 +305,14 @@ for (const width of [1411, 390]) {
       expect(changes.map(call => [call.key, Object.keys(call.body)])).toEqual([['POST /account/billing/cancel-renewal', ['requestKey']], ['POST /account/billing/resume-renewal', ['requestKey']]]);
     });
 
+    test('while the next period is being billed the dialog says that it is still paid, before the reader confirms', async ({ page }) => {
+      const { membership } = await openMembership(page, account({ ...access.plus, billedUntil: '2027-01-10T12:00:00.000Z', until: '2026-12-10T15:00:00.000Z' }));
+      await membership.locator('#membership-renewal').click();
+      await expect(page.locator('#cancel-plan-description')).toHaveText('Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until 10 January 2027. Your searches and followed companies stay saved.');
+      await expect(page.locator('#confirm-cancel-plan')).toBeInViewport({ ratio: 1 });
+      await capture(page, `${width === 390 ? 'm390' : 'desktop'}-membership-cancel-dialog-billed`);
+    });
+
     test('after a failed payment the dialog says that cancelling ends the subscription now', async ({ page }) => {
       let current = states.paymentDue.session;
       const { membership } = await openMembership(page, () => current, {

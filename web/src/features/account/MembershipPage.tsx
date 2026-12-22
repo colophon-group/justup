@@ -223,9 +223,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
         <button type="button" className="icon-close" aria-label={t('Keep subscription')} onClick={() => setConfirming(false)}>×</button>
       </div>
       <h2 id="cancel-plan-title">{t('Cancel renewal?')}</h2>
-      <p id="cancel-plan-description">{t(view.renewal?.endsNow
-        ? 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.'
-        : 'Your access stays open through the current paid period. Your searches and followed companies stay saved.')}</p>
+      <p id="cancel-plan-description">{view.renewal?.change === 'cancel' ? view.renewal.confirm : null}</p>
       <div className="dialog-actions">
         <button type="button" className="button outline" autoFocus onClick={() => setConfirming(false)}>{t('Keep subscription')}</button>
         <button type="button" className="button dark" id="confirm-cancel-plan" onClick={() => void changeRenewal('cancel')}>{t('Cancel renewal')}</button>

@@ -70,7 +70,7 @@ function initialize(db) {
     customer_id TEXT UNIQUE,subscription_id TEXT UNIQUE,settled_invoice_id TEXT,
     locale TEXT NOT NULL,policy_key TEXT NOT NULL,closing_revision INTEGER NOT NULL DEFAULT 0,
     termination_revision INTEGER,termination_verified_at INTEGER,current_checkout_operation_id TEXT,
-    next_check_at INTEGER,check_failures INTEGER NOT NULL DEFAULT 0) STRICT;
+    next_check_at INTEGER,check_failures INTEGER NOT NULL DEFAULT 0,period_ends_at INTEGER) STRICT;
     CREATE TABLE IF NOT EXISTS justup_billing_operations(
     id TEXT PRIMARY KEY,account_id TEXT NOT NULL REFERENCES auth_accounts(id) ON DELETE RESTRICT,
     kind TEXT NOT NULL,request_key TEXT NOT NULL,input_hash TEXT NOT NULL,plan TEXT,
@@ -86,6 +86,7 @@ function initialize(db) {
   const scheduled=()=>db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='next_check_at');
   if(!scheduled())transaction(db,()=>{if(!scheduled())db.exec(`ALTER TABLE justup_billing_accounts ADD COLUMN next_check_at INTEGER;
     ALTER TABLE justup_billing_accounts ADD COLUMN check_failures INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE justup_billing_accounts ADD COLUMN period_ends_at INTEGER;
     UPDATE justup_billing_accounts SET next_check_at=0;`);});
   db.exec('CREATE INDEX IF NOT EXISTS justup_billing_accounts_check ON justup_billing_accounts(next_check_at)');
   const anchored=()=>db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='current_checkout_operation_id');
@@ -541,8 +542,8 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
         // Current checkout ownership supersedes older generations atomically.
         // Their reservations must not revive access or leave a permanent pause.
         db.prepare("UPDATE access_subscriptions SET state_version=state_version+1,status='ended',plan=NULL,reconcile_pending=0 WHERE account_id=? AND subscription_hash<>?").run(task.ownerId,hash(`subscription:${subscriptionId}`));
-        db.prepare('UPDATE justup_billing_accounts SET subscription_id=?,settled_invoice_id=? WHERE account_id=?')
-          .run(subscriptionId,settled.reduce((newest,period)=>!newest||period.paidThroughAt>newest.paidThroughAt?period:newest,null)?.invoiceId??localBinding.settledInvoiceId,task.ownerId);
+        db.prepare('UPDATE justup_billing_accounts SET subscription_id=?,period_ends_at=?,settled_invoice_id=? WHERE account_id=?')
+          .run(subscriptionId,subscription.items.data[0].current_period_end*1000,settled.reduce((newest,period)=>!newest||period.paidThroughAt>newest.paidThroughAt?period:newest,null)?.invoiceId??localBinding.settledInvoiceId,task.ownerId);
         for(const period of settled)db.prepare('INSERT OR IGNORE INTO justup_billing_charges(charge_id,account_id,subscription_id) VALUES(?,?,?)').run(period.chargeId,task.ownerId,subscriptionId);
         return true;},reconcile:async()=>{
       current(task);subscription=await client.retrieveSubscription(subscriptionId,{signal});

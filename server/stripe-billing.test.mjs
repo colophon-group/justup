@@ -921,7 +921,10 @@ test('a lost answer from Stripe is settled by reading the subscription, and a fa
 test('cancelling while a renewal is being billed keeps the allowance, and the paid renewal its period',async t=>{
   for(const outcome of ['paid','stuck']){
     const f=await subscriber(t),end=f.state.subscription.items.data[0].current_period_end*1000,allowance=end+3*3_600_000;
-    f.advance(end-f.now()+60_000);f.renew('draft');await f.settle();assert.equal((await f.change('cancel')).status,'ready');
+    // The reader is told before cancelling, with the end of that period as soon as a check has seen it.
+    assert.equal('billedUntil' in f.access(),false);f.advance(end-f.now());assert.equal(f.access().billedUntil,null);
+    f.advance(60_000);f.renew('draft');await f.settle();assert.equal(f.access().billedUntil,new Date(end+7*86_400_000).toISOString());
+    assert.equal((await f.change('cancel')).status,'ready');
     assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.state.subscription.status,'active');
     assert.equal(f.access().kind,'cancelled');assert.equal(f.access().fullAccess,true);assert.equal(f.access().until,new Date(allowance).toISOString());
     if(outcome==='paid'){f.state.invoice.status='paid';f.api.handleWebhook(f.notification('evt_Renewed'));await f.settle();

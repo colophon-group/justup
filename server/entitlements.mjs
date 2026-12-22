@@ -68,13 +68,15 @@ export function createAccessReader({ db, now = Date.now } = {}) {
   const freePeriod = tableExists(db, 'access_free_periods') ? db.prepare('SELECT kind, ends_at FROM access_free_periods WHERE account_id=?') : null;
   const subscriptions = tableExists(db, 'access_subscriptions')
     ? db.prepare('SELECT status, plan, paid_through_at FROM access_subscriptions WHERE account_id=? ORDER BY paid_through_at DESC') : null;
-  const billingClosure=tableExists(db,'justup_billing_accounts')?db.prepare('SELECT closing_revision FROM justup_billing_accounts WHERE account_id=?'):null;
+  const hasPeriod=tableExists(db,'justup_billing_accounts')&&db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='period_ends_at');
+  const billingAccount=tableExists(db,'justup_billing_accounts')?db.prepare(`SELECT closing_revision${hasPeriod?',period_ends_at':''} FROM justup_billing_accounts WHERE account_id=?`):null;
 
   return function accessForAccount(accountId) {
     if (typeof accountId !== 'string' || !accountId || !account) return null;
     const at = now(), owner = account.get(accountId);
     if (!owner || !validTime(at) || (owner.account_expires_at != null && owner.account_expires_at <= at)) return null;
-    if(billingClosure?.get(accountId)?.closing_revision>0)return limited('pending','Account deletion is waiting for billing termination.');
+    const billing=billingAccount?.get(accountId);
+    if(billing?.closing_revision>0)return limited('pending','Account deletion is waiting for billing termination.');
     const ceiling = owner.account_expires_at ?? Infinity;
     const identityRow = identity?.get(accountId) ?? null;
     const trial = freePeriod?.get(accountId) ?? null;
@@ -83,8 +85,11 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     if (paid) {
       const until = new Date(Math.min(paid.paid_through_at > at ? paid.paid_through_at : grantEnd(paid), ceiling)).toISOString();
       const cancelled = paid.status === 'cancelled', pastDue = paid.status === 'past_due';
+      // The next period is being billed. Its end is known once a check has seen that period at Stripe.
+      const beingBilled = paid.status === 'active' && paid.paid_through_at <= at;
       return { kind: cancelled ? 'cancelled' : pastDue ? 'past_due' : 'paid', fullAccess: true,
         legacy: false, premium: true, billingEnabled: false, plan: paid.plan, until, canActivateFreePeriod: false,
+        ...(beingBilled ? { billedUntil: billing?.period_ends_at > at ? new Date(billing.period_ends_at).toISOString() : null } : {}),
         description: cancelled ? 'Paid access remains active until the paid period ends.'
           : pastDue ? 'Payment needs attention; access remains active until the paid period ends.' : 'Paid access is active.' };
     }

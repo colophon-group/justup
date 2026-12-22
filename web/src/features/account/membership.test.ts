@@ -40,7 +40,7 @@ test('Plus shows its renewal or access-until date and manages the plan in the bi
   const plus = (kind: string, until: string | null) => membershipView(session({ kind, fullAccess: true, until, plan: 'weekly' }), 'en');
   assert.deepEqual(plus('paid', '2027-01-10T12:00:00.000Z'), {
     heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: 'Renews on 10 January 2027.' },
-    plans: false, current: 'weekly', action: 'manage', renewal: { change: 'cancel', endsNow: false }, hint: 'Cancelling renewal keeps access open through your paid period.',
+    plans: false, current: 'weekly', action: 'manage', renewal: { change: 'cancel', confirm: 'Your access stays open through the current paid period. Your searches and followed companies stay saved.' }, hint: 'Cancelling renewal keeps access open through your paid period.',
   });
   for (const kind of ['cancelled', 'past_due'])
     assert.deepEqual(plus(kind, '2027-01-10T12:00:00.000Z').box, { kind: 'status', eyebrow: 'Plus active', line: 'Access continues until 10 January 2027.' });
@@ -48,9 +48,19 @@ test('Plus shows its renewal or access-until date and manages the plan in the bi
   assert.deepEqual(plus('paid', null).box, { kind: 'status', eyebrow: 'Plus active', line: null });
 });
 
+test('while the next period is being billed, cancelling says that it is still paid and until when access runs', () => {
+  const confirm = (billedUntil: string | null, locale: 'en' | 'de') => {
+    const { renewal } = membershipView(session({ kind: 'paid', fullAccess: true, plan: 'weekly', until: '2027-01-10T15:00:00.000Z', billedUntil }), locale);
+    return renewal?.change === 'cancel' ? renewal.confirm : null;
+  };
+  assert.equal(confirm('2027-01-17T12:00:00.000Z', 'en'), 'Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until 17 January 2027. Your searches and followed companies stay saved.');
+  assert.match(confirm('2027-01-17T12:00:00.000Z', 'de') ?? '', /bis 17\. Januar 2027 offen/);
+  assert.match(confirm(null, 'en') ?? '', /you still pay for it and your access runs until it ends/);
+});
+
 test('a failed renewal whose paid period is over leads to the billing portal, not to another purchase', () => {
   assert.deepEqual(membershipView(session({ kind: 'past_due' }), 'en'), {
-    heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: 'Your last payment failed. Update your payment method to get full access back.' }, plans: false, current: null, action: 'manage', renewal: { change: 'cancel', endsNow: true }, hint: null,
+    heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: 'Your last payment failed. Update your payment method to get full access back.' }, plans: false, current: null, action: 'manage', renewal: { change: 'cancel', confirm: 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.' }, hint: null,
   });
 });
 
