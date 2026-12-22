@@ -136,29 +136,31 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
 
   // A process that dies between its entry and its SQL commit, or whose commit and `kept` line both fail, leaves the last
   // deletion undone. Whoever holds the write lock next marks it as kept before writing anything, so only the last entry can
-  // ever be undone. An entry much later than the database last saw the journal was made against another copy.
+  // ever be undone. Returns the ID it marked, or null. An entry much later than the database last saw the journal was made against another copy.
   function closeUndone(state) {
     const last = state.entries.at(-1);
-    if (!last || last.kept || !stored(db, last)) return;
+    if (!last || last.kept || !stored(db, last)) return null;
     const note = readNote(db);
     if (!note || last.at > note.seen_at + SEEN_WINDOW_MS) throw new Error(RESTORED);
     append({ kept: last.id });
     last.kept = true;
+    return last.id;
   }
   // The same before an entry, unless the last line is the one this process wrote.
   function closeForeign() {
     const { ino, size } = lstatSync(path);
-    if (end?.ino === ino && end.size === size) return;
+    if (end?.ino === ino && end.size === size) return null;
     const state = current();
     if (!state.torn) end = { ino, size: state.bytes };
-    closeUndone(state);
+    return closeUndone(state);
   }
 
   // A rolled-back deletion leaves its record stored; a replay must not remove it.
   function settle() {
     if (!unsettled) return;
     if (stored(db, unsettled)) {
-      const keep = () => append({ kept: unsettled.id });
+      // Another process may have written since: its undone deletion goes first, and it may have deleted this record.
+      const keep = () => { if (closeForeign() !== unsettled.id && stored(db, unsettled)) append({ kept: unsettled.id }); };
       if (db.isTransaction) keep(); else transaction(db, keep);
     }
     unsettled = null;

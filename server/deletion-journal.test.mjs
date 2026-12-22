@@ -98,6 +98,20 @@ test('a deletion of another process that was killed is marked as kept by the nex
   }
 });
 
+test('a deletion that rolls back does not hide the undone deletion of another process killed before the `kept` line', async t => {
+  const files = storage(t), f = await start(t, files), owner = (await f.register('reader')).account.id;
+  for (const id of ['back', 'killed', 'deleted']) addSearch(f, id, owner);
+  const journal = openDeletionJournal({ db: f.db, path: files.journalPath, now: () => AT });
+  assert.throws(() => f.app.store.transaction(() => { journal.record('search', 'back'); throw new Error('rolled back'); }), /rolled back/);
+  // Still in the same turn, so the entry is not settled yet.
+  dieAfterEntry(files, 'search', 'killed'); await nextTurn();
+  assert.ok(files.lines().some(line => line.kept === 'killed')); assert.ok(files.lines().some(line => line.kept === 'back'));
+  f.app.store.transaction(() => { journal.record('search', 'deleted'); f.db.prepare("DELETE FROM justup_searches WHERE id='deleted'").run(); });
+  await nextTurn(); await f.close();
+  const again = await start(t, files);
+  assert.deepEqual(['back', 'killed', 'deleted'].map(id => stored(again.db, 'justup_searches', id)), [true, true, false]);
+});
+
 test('a deletion whose record an old copy of the database brings back is not marked as kept', async t => {
   const files = storage(t), f = await start(t, files), owner = (await f.register('reader')).account.id;
   addSearch(f, 'deleted', owner); addSearch(f, 'other', owner);

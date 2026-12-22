@@ -178,6 +178,9 @@ node server/remove-posting.mjs --keep-out company <ID> <ID>
 node server/remove-posting.mjs --keep-out address
 ```
 
+`--keep-out company` keeps out only the one source ID it is given. Repeat it for every ID in `sourceCompanyIds` of the
+original answer, so keep the answer to each removal with its request.
+
 When the database does hold it, also under a slightly different address, the answer is `stored` with what it holds, and
 nothing is recorded. Use `--remove` then.
 
