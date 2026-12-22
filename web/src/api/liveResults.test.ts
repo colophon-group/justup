@@ -4,10 +4,10 @@ import { test } from 'node:test';
 import { ApiClient } from './client.ts';
 import { decodeLiveSnapshot, decodeLiveUnavailable, decodeShownRows, LiveFrameParser, liveResultsPath, readLiveResults, type EventFrame } from './liveResults.ts';
 const id = 'A'.repeat(43);
-const envelope = () => ({ schemaVersion: 1, scope: 'active_search', searchId: 's', revision: 1, asOf: '2026-11-02T12:00:00Z', reason: 'changed', basis: 'import-1', searches: [{ searchId: 's', revision: 1, items: [], continuation: { state: 'exhausted', cursor: null }}] });
+const envelope = () => ({ schemaVersion: 1, scope: 'active_search', searchId: 's', revision: 1, asOf: '2026-11-02T12:00:00Z', reason: 'changed', basis: 'import-1', access: 'paid', searches: [{ searchId: 's', revision: 1, items: [], continuation: { state: 'exhausted', cursor: null }}] });
 test('event decoder rejects foreign revisions, unbounded prefixes, a missing basis and unsupported events', () => {
   assert.equal(decodeLiveSnapshot(envelope(), 's', 1).reason, 'changed');
-  for (const value of [{ ...envelope(), revision: 2 }, { ...envelope(), searches: [] }, { ...envelope(), schemaVersion: 2 }, { ...envelope(), reason: 'fake' }, { ...envelope(), basis: undefined }, { ...envelope(), basis: '' }]) assert.throws(() => decodeLiveSnapshot(value, 's', 1));
+  for (const value of [{ ...envelope(), revision: 2 }, { ...envelope(), searches: [] }, { ...envelope(), schemaVersion: 2 }, { ...envelope(), reason: 'fake' }, { ...envelope(), basis: undefined }, { ...envelope(), basis: '' }, { ...envelope(), access: undefined }]) assert.throws(() => decodeLiveSnapshot(value, 's', 1));
   const position = (id: string) => ({ id, title: 'Role', company: { id: 'c', name: 'Company' }, sourceUrl: 'https://example.test/' + id, firstObserved: '2026-11-01T12:00:00Z', locations: [], employmentTypes: [], salary: null });
   const oversized = envelope();
   assert.throws(() => decodeLiveSnapshot({ ...oversized, searches: [{ ...oversized.searches[0], items: Array.from({ length: 97 }, (_, i) => position(String(i))) }] }, 's', 1));

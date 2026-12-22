@@ -90,10 +90,12 @@ async function setup(t, options = {}) {
   }
   async function work() { const task = app.tasks.claim({ workerId: 'fixture', kinds: ['ai_match'] }); assert(task); return matching.runTask(task); }
   // What a browser sends to ask which of its rows still match.
-  async function shown(ids, { owner = 'a', searchId = `search-${owner}`, revision = 1, headers = {}, body = { revision, ids } } = {}) {
-    const { token } = accounts.get(owner), response = await fetch(`${base}/searches/${searchId}/results/shown`, { method: 'POST', body: JSON.stringify(body),
-      headers: { Cookie: `__Host-justup_session=${token}`, Origin: ORIGIN, 'Content-Type': 'application/json',
-        'X-CSRF-Token': createHmac('sha256', CSRF_SECRET).update(`session:${token}`).digest('base64url'), ...headers } });
+  async function shown(ids, { owner = 'a', searchId = `search-${owner}`, revision = 1, headers = {}, body = { revision, ids }, visitorToken } = {}) {
+    const token = accounts.get(owner).token, guest = 'g'.repeat(43);
+    const [scope, cookie, secret] = visitorToken ? ['/visitor', `__Host-justup_visitor=${visitorToken}; __Host-justup_csrf=${guest}`, `guest:${guest}`] : ['', `__Host-justup_session=${token}`, `session:${token}`];
+    const response = await fetch(`${base}${scope}/searches/${searchId}/results/shown`, { method: 'POST', body: JSON.stringify(body),
+      headers: { Cookie: cookie, Origin: ORIGIN, 'Content-Type': 'application/json',
+        'X-CSRF-Token': createHmac('sha256', CSRF_SECRET).update(secret).digest('base64url'), ...headers } });
     return { status: response.status, body: await response.json() };
   }
   async function results(cursor = null) {
@@ -355,11 +357,38 @@ test('an unrelated write recomputes nothing; a sweep and passing time do', async
   assert.deepEqual(ids(swept), ids(aged)); assert.notEqual(swept.data.basis, first.data.basis);
 });
 
-test('streams are limited for each network and leave places for accounts', async t => {
-  const s = await setup(t, { maxConnections: 3, maxVisitorConnections: 1, maxConnectionsPerNetwork: 3 }); s.importJobs([job('eligible')]); s.search(); s.search('b', 'search-b');
-  const visitor = (seed, searchId) => { const { token, principal } = s.identity.open(createHash('sha256').update(seed).digest('base64url')); s.search(principal.visitor.id, searchId); return { visitorToken: token, searchId }; };
-  assert.equal((await s.connect('a', visitor('one', 'visitor-one'))).res.status, 200); assert.equal((await s.connect('a', visitor('two', 'visitor-two'))).res.status, 429);
-  assert.equal((await s.connect('a')).res.status, 200); assert.equal((await s.connect('b')).res.status, 200); assert.equal((await s.connect('b')).res.status, 429);
-  const narrow = await setup(t, { maxConnectionsPerNetwork: 1 }); narrow.importJobs([job('eligible')]); narrow.search(); narrow.search('b', 'search-b');
-  assert.equal((await narrow.connect('a')).res.status, 200); assert.equal((await narrow.connect('b')).res.status, 429);
+test('streams of signed-out readers are limited together and for each network, and leave places for accounts', async t => {
+  const visitor = (s, seed) => { const { token, principal } = s.identity.open(createHash('sha256').update(seed).digest('base64url')); s.search(principal.visitor.id, `visitor-${seed}`); return { visitorToken: token, searchId: `visitor-${seed}` }; };
+  for (const limits of [{ maxConnections: 3, maxVisitorConnections: 1 }, { maxConnections: 3, maxVisitorConnectionsPerNetwork: 1 }]) {
+    const s = await setup(t, limits); s.importJobs([job('eligible')]); s.search(); s.search('b', 'search-b');
+    assert.equal((await s.connect('a', visitor(s, 'one'))).res.status, 200); assert.equal((await s.connect('a', visitor(s, 'two'))).res.status, 429);
+    assert.equal((await s.connect('a')).res.status, 200); assert.equal((await s.connect('b')).res.status, 200); assert.equal((await s.connect('b')).res.status, 429);
+  }
+});
+
+test('searches with an AI condition have few places of their own', async t => {
+  const s = await setup(t, { maxAiConnections: 1 }); s.importJobs([job('eligible')]); s.search('a', 'search-a', true); s.search('b', 'search-b', true); s.search('b', 'plain-b');
+  assert.equal((await s.connect('a')).res.status, 200); assert.equal((await s.connect('b')).res.status, 429);
+  assert.equal((await s.connect('b', { searchId: 'plain-b' })).res.status, 200);
+});
+
+test('a change while a snapshot is computed reaches the reader with the next poll', async t => {
+  const s = await setup(t); s.importJobs([job('first')]); s.search('a', 'search-a', true);
+  const reading = Promise.withResolvers(), go = Promise.withResolvers(), snapshot = s.intent.snapshot; let reads = 0;
+  s.intent.snapshot = async request => { const page = await snapshot(request); if (++reads === 2) { reading.resolve(); await go.promise; } return page; };
+  const stream = await s.connect(); assert.deepEqual(ids(await stream.next()), []);
+  // The decision is stored after the second snapshot was read and before it is kept.
+  await reading.promise; await s.work(); go.resolve();
+  assert.deepEqual(ids(await stream.next()), ['first']);
+});
+
+test('a visitor asks about shown rows of their own searches only, and access changes show in the event', async t => {
+  const s = await setup(t); s.importJobs([job('latest', AT - DAY), job('shown')]); s.search();
+  const { token, principal } = s.identity.open(createHash('sha256').update('asking-visitor').digest('base64url')); s.search(principal.visitor.id, 'visitor-search');
+  const ask = searchId => s.shown(['latest', 'shown'], { searchId, visitorToken: token });
+  assert.deepEqual(await ask('visitor-search'), { status: 200, body: { searchId: 'visitor-search', revision: 1, matching: ['shown'] } });
+  assert.equal((await ask('search-a')).status, 404);
+  assert.equal((await s.shown(['shown'], { searchId: 'visitor-search', visitorToken: token, headers: { 'X-CSRF-Token': 'x'.repeat(43) } })).status, 403);
+  const stream = await s.connect(), full = await stream.next(); s.downgrade('a'); const guest = await stream.next();
+  assert.match(full.data.access, /^[0-9a-f]{64}$/); assert.notEqual(guest.data.access, full.data.access);
 });

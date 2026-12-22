@@ -6,7 +6,7 @@ import { decodeLiveSnapshot } from '../../api/liveResults.ts';
 // `row(5)` was first observed five hours before `row(0)`, so feed order is numeric.
 const row = (hours: number, id = `r${String(hours).padStart(3, '0')}`) => ({ id, firstObserved: new Date(Date.UTC(2026, 10, 1) - hours * 3_600_000).toISOString(), title: id, company: { id: 'c', name: 'Company' }, sourceUrl: 'https://example.test/jobs/' + id, locations: [], employmentTypes: [], salary: null });
 const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => row(from + index));
-const event = (items: ReturnType<typeof row>[], { state = 'exhausted', basis = 'one', reason = 'changed' } = {}) => decodeLiveSnapshot({ schemaVersion: 1, scope: 'active_search', searchId: 's', revision: 1, asOf: '2026-11-02T12:00:00Z', reason, basis,
+const event = (items: ReturnType<typeof row>[], { state = 'exhausted', basis = 'one', reason = 'changed', access = 'guest' } = {}) => decodeLiveSnapshot({ schemaVersion: 1, scope: 'active_search', searchId: 's', revision: 1, asOf: '2026-11-02T12:00:00Z', reason, basis, access,
   searches: [{ searchId: 's', revision: 1, items, continuation: { state, cursor: null }, ai: { status: 'not_required' } }] }, 's', 1);
 const ids = (jobs: { id: string }[]) => jobs.map(job => job.id);
 const start = (held: ReturnType<typeof row>[], ...[items, options]: Parameters<typeof event>) => reconcileLive(held, event(items, { reason: 'initial', ...options }), NO_MEMORY, false);
@@ -31,6 +31,33 @@ test('paging restarts for a gap above the held rows, and for a page at its end w
   assert.equal(reconcileLive(first.jobs, event(rows(10, 12), { state: 'open', basis: 'two' }), first.memory, true).restart, true);
   assert.equal(reconcileLive(first.jobs, event(rows(10, 12), { state: 'open', reason: 'resumed' }), first.memory, true).restart, false);
   assert.equal(reconcileLive(first.jobs, event([], { state: 'pending', basis: 'two' }), first.memory, false).restart, false);
+});
+test('a gap stays open until a snapshot reaches the rows below it or paging restarts', () => {
+  const first = start(rows(200, 212), rows(200, 212), { state: 'open' });
+  // 150 rows arrive in steps while the filter still checks some of them: rows 146 to 149 were in no snapshot.
+  const opened = reconcileLive(first.jobs, event(rows(50, 146), { state: 'pending', basis: 'two' }), first.memory, false);
+  assert.equal(opened.restart, false);
+  const overlapping = reconcileLive(opened.jobs, event(rows(0, 96), { state: 'open', basis: 'three' }), opened.memory, false);
+  assert.equal(overlapping.restart, true);
+  assert.equal(reconcileLive(overlapping.jobs, event(rows(0, 96), { state: 'open', basis: 'three' }), overlapping.memory, false).restart, false);
+  // A few arrivals above an unchecked one are no gap once the snapshot reaches the held rows again.
+  const partial = reconcileLive(first.jobs, event(rows(0, 2), { state: 'pending', basis: 'two' }), first.memory, false);
+  const closed = reconcileLive(partial.jobs, event([...rows(0, 3), ...rows(200, 205)], { state: 'open', basis: 'two' }), partial.memory, false);
+  assert.deepEqual([closed.restart, closed.memory.gap], [false, null]);
+});
+test('a list that ended without a row restarts when more matches arrive than one snapshot holds', () => {
+  assert.equal(reconcileLive([], event(rows(0, 96), { state: 'open' }), NO_MEMORY, true).restart, true);
+  const empty = start([], []);
+  assert.equal(reconcileLive([], event(rows(0, 96), { state: 'open', basis: 'two' }), empty.memory, true).restart, true);
+});
+test('older rows that full access opens are not new, and later arrivals are', () => {
+  const guest = start([], rows(48, 60));
+  const opened = reconcileLive(guest.jobs, event([...rows(0, 48), ...rows(48, 60)], { basis: 'two', access: 'full' }), guest.memory, true);
+  assert.deepEqual([opened.arrivals, opened.jobs.length], [[], 60]);
+  assert.deepEqual(reconcileLive(opened.jobs, event([row(-1), ...rows(0, 60)], { basis: 'three', access: 'full' }), opened.memory, true).arrivals, [row(-1).id]);
+  // More rows than one snapshot holds: row 97 moving up is not new either.
+  const capped = reconcileLive(guest.jobs, event(rows(0, 40), { state: 'open', basis: 'two', access: 'full' }), guest.memory, true);
+  assert.deepEqual(reconcileLive(capped.jobs, event(rows(1, 41), { state: 'open', basis: 'three', access: 'full' }), capped.memory, false).arrivals, []);
 });
 test('only unseen rows above the point already reached are new', () => {
   const first = start([], rows(10, 13), { state: 'open' });

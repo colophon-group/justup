@@ -156,15 +156,18 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   }
   // Keep MATCH_WINDOW candidates ahead of the first undecided one. The
   // membership hash fixes `eligible` for the scan's life, so positions agree.
+  // Returns whether it added any.
   function extend(scan, eligible) {
     const inserted = db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=?').get(scan.id).n;
-    if (inserted >= eligible.length) return;
+    if (inserted >= eligible.length) return false;
     const frontier = db.prepare('SELECT min(position) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n ?? inserted;
     const target = Math.min(eligible.length, frontier + MATCH_WINDOW);
-    if (target > inserted) tx(db, () => addCandidates(scan, eligible.slice(inserted, target), inserted));
+    if (target <= inserted) return false;
+    tx(db, () => addCandidates(scan, eligible.slice(inserted, target), inserted));
+    return true;
   }
   function refresh(scan) {
-    for (const row of rows(scan.id)) if (row.decision == null) {
+    for (const row of db.prepare('SELECT * FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL ORDER BY position').all(scan.id)) {
       const decision = cached(scan, row);
       if (decision) db.prepare('UPDATE justup_match_jobs SET decision=? WHERE scan_id=? AND position=?').run(decision, scan.id, row.position);
     }
@@ -254,8 +257,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     }
     if(!searchLive(scan))throw err('revision_conflict',409);
     if(!snapshot){db.prepare('UPDATE justup_match_scans SET last_read_at=? WHERE id=?').run(now(),scan.id);scan=scanById(scan.id);}
-    extend(scan, eligible);
-    refresh(scan);
+    // Stored verdicts can settle a whole window. The scan ends only when every candidate is in it.
+    do refresh(scan); while (extend(scan, eligible));
     if(hidden) {
       const current=new Map(currentJobs(scan,viewer).map(j=>[j.id,j]));
       const accepted=rows(scan.id).filter(r=>r.decision==='accepted'&&current.has(r.job_id)&&fingerprint(current.get(r.job_id))===r.evidence_hash).length;

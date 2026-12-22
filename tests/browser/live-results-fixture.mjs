@@ -42,7 +42,7 @@ export async function liveFixture() {
     }
     if (url.pathname.endsWith('/results')) {
       if (staleCursor && url.searchParams.has('cursor')) { staleCursor = false; return json({ error: { code: 'stale_cursor', message: 'Import changed.' } }, 409); }
-      const offset = Number(url.searchParams.get('cursor') || 0), items = current.slice(offset, offset + 12), more = offset + items.length < current.length;
+      const offset = Number(url.searchParams.get('cursor') || 0), items = current.slice(offset, offset + Number(url.searchParams.get('limit'))), more = offset + items.length < current.length;
       const searchId = url.pathname.split('/').at(-2);
       return json({ searchId, revision: searches.find(item => item.id === searchId)?.revision ?? 1, items, continuation: { state: more ? 'open' : 'exhausted', cursor: more ? String(offset + items.length) : null }, ai: { status: more && settledAi !== 'not_required' ? 'matching' : settledAi } });
     }
@@ -54,7 +54,7 @@ export async function liveFixture() {
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const snapshot = ({ items = current.slice(0, 96), reason = 'changed', revision = searches[0].revision, id = Buffer.from(String(++sequence).padStart(32, '0')).toString('base64url'), asOf = new Date(Date.UTC(2026, 10, 2, 12, 0, sequence)).toISOString() } = {}) => {
-    const event = { schemaVersion: 1, scope: 'active_search', searchId: 'search-1', revision, asOf, reason, basis: `import-${generation}`, searches: [{ searchId: 'search-1', revision, items, continuation: { state: current.length > items.length ? 'open' : 'exhausted', cursor: null, retryAfterMs: null }, ai: { status: settledAi }, hiddenMatches: { status: 'exact', count: 0 } }] };
+    const event = { schemaVersion: 1, scope: 'active_search', searchId: 'search-1', revision, asOf, reason, basis: `import-${generation}`, access: 'full', searches: [{ searchId: 'search-1', revision, items, continuation: { state: current.length > items.length ? 'open' : 'exhausted', cursor: null, retryAfterMs: null }, ai: { status: settledAi }, hiddenMatches: { status: 'exact', count: 0 } }] };
     for (const stream of connections) stream.res.write(`id: ${id}\nevent: snapshot\ndata: ${JSON.stringify(event)}\n\n`);
     return { id, event };
   };

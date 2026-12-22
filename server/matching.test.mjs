@@ -112,6 +112,25 @@ test('a scan over more than 1,000 primary matches adds candidates in windows and
   assert.equal(result.ai.status, 'complete');
 });
 
+test('stored verdicts for a whole window never make a partial scan look complete', async (t) => {
+  const s = setup(t, { count: 2300, matching: { batchSize: 24 }, decisions: (j) => ['synthetic-0005', 'synthetic-1100', 'synthetic-2299'].includes(j.id) ? 'accepted' : 'rejected' });
+  let result = s.page({ limit: 50 });
+  for (let guard = 0; result.continuation.state !== 'exhausted' && guard < 400; guard++) {
+    if ([...s.tasksMap.values()].some((x) => x.status === 'pending')) await s.run();
+    result = s.page({ limit: 50, cursor: result.continuation.cursor });
+  }
+  // Another search with the same condition finds every verdict stored.
+  const second = { ownerId: owner, searchId: 'search-2', revision: 1, configuration, jobs: s.feed.eligibleJobs(), viewer, coverage: s.feed.coverage(), generation: 'import-1' };
+  const snapshot = s.service.snapshot(second);
+  assert.equal(snapshot.continuation.state, 'exhausted');
+  assert.deepEqual(snapshot.items.map((j) => j.id), ['synthetic-0005', 'synthetic-1100', 'synthetic-2299']);
+  // One posting without a verdict keeps the end open.
+  s.db.prepare("DELETE FROM justup_match_verdicts WHERE cache_key=(SELECT cache_key FROM justup_match_jobs WHERE job_id='synthetic-1500' LIMIT 1)").run();
+  const third = s.service.snapshot({ ...second, searchId: 'search-3' });
+  assert.equal(third.continuation.state, 'pending');
+  assert.deepEqual(third.items.map((j) => j.id), ['synthetic-0005', 'synthetic-1100']);
+});
+
 test('a hidden count over more than 1,000 candidates advances only while it is read, and reaches the exact count', async (t) => {
   const s = setup(t, { count: 1203, matching: { batchSize: 24 },
     decisions: (j) => ['synthetic-0005', 'synthetic-1100'].includes(j.id) ? 'accepted' : 'rejected' });

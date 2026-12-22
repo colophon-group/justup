@@ -115,8 +115,12 @@ export function stageSearchChanges(db) {
 /** Merge the title index. Replaced titles slow every title search until this runs. It holds the write lock. */
 export const compactTitles = (db) => db.exec("INSERT INTO justup_job_titles(justup_job_titles) VALUES('optimize')");
 
-/** The conditions on `justup_job_feed f` for one filter configuration. An empty list of values matches nothing. */
-function conditions(db, filters) {
+/**
+ * The conditions on `justup_job_feed f` for one filter configuration. An empty
+ * list of values matches nothing. `named`: the query reads a few postings by ID,
+ * so it compares their titles instead of listing every match of the title index.
+ */
+function conditions(db, filters, { named = false } = {}) {
   const sql = [], values = [];
   const add = (condition, ...bound) => { sql.push(` AND ${condition}`); values.push(...bound); };
   for (const [list, operator] of [[filters.companyInclude, 'IN'], [filters.companyExclude, 'NOT IN']]) {
@@ -128,10 +132,10 @@ function conditions(db, filters) {
   }
   if (filters.titleAny) {
     // The index holds three-character sequences, so it cannot find a shorter term.
-    const terms = filters.titleAny.filter(searchable).map(fold), indexed = terms.filter((term) => [...term].length >= 3), short = terms.filter((term) => [...term].length < 3);
-    const any = short.map(() => 'instr(f.title_fold,?)>0');
+    const terms = filters.titleAny.filter(searchable).map(fold), indexed = named ? [] : terms.filter((term) => [...term].length >= 3), compared = terms.filter((term) => !indexed.includes(term));
+    const any = compared.map(() => 'instr(f.title_fold,?)>0');
     if (indexed.length) any.unshift('f.seq IN (SELECT rowid FROM justup_job_titles WHERE justup_job_titles MATCH ?)');
-    add(`(${any.join(' OR ') || '0'})`, ...(indexed.length ? [indexed.map((term) => `"${term.replaceAll('"', '""')}"`).join(' OR ')] : []), ...short);
+    add(`(${any.join(' OR ') || '0'})`, ...(indexed.length ? [indexed.map((term) => `"${term.replaceAll('"', '""')}"`).join(' OR ')] : []), ...compared);
   }
   return { sql: sql.join(''), values };
 }
@@ -153,7 +157,7 @@ export function countMatches(db, filters, { after, upper }) {
 }
 /** Which of the postings `ids` match and were first observed from `lower` through `upper`. */
 export function matchingIds(db, filters, ids, { lower, upper }) {
-  const match = conditions(db, filters);
+  const match = conditions(db, filters, { named: true });
   return new Set(db.prepare(`SELECT f.id FROM justup_jobs j INDEXED BY sqlite_autoindex_justup_jobs_1
     CROSS JOIN justup_job_feed f ON f.first_seen_at=j.first_seen_at AND f.id=j.id
     WHERE j.id IN (SELECT value FROM json_each(?)) AND f.first_seen_at>=? AND f.first_seen_at<=?${match.sql}`)

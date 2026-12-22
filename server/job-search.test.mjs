@@ -58,6 +58,7 @@ test('a search page and count walk the narrow table in order whatever the statis
   matchingIds(recorded.db, filters, ['job-1'], bounds(FULL, at));
   const [{ sql: named }] = recorded.reads().filter(({ sql }) => sql.includes('justup_job_feed')), steps = store.db.prepare(`EXPLAIN QUERY PLAN ${named}`).all().map((step) => step.detail);
   assert.ok(steps.some((step) => /^SEARCH f USING PRIMARY KEY \(first_seen_at=\? AND id=\?\)$/u.test(step)), steps.join('; '));
+  assert.ok(!steps.some((step) => step.includes('justup_job_titles')), steps.join('; '));
   assert.deepEqual(postingAccess(store.db, named), ['sqlite_autoindex_justup_jobs_1']);
   for (const { sql } of searches) {
     const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => step.detail);
