@@ -1,7 +1,7 @@
 // Public projections and time/access filtering for the swept job feed.
 // Search implementations must use eligibleJobs, then project with publicJob.
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { DAY_MS, problem } from './store.mjs';
+import { DAY_MS, SOURCE_WINDOW_MS, problem } from './store.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId } from './company-identities.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
 
@@ -15,6 +15,7 @@ export function publicJob(job) {
   };
 }
 const HOUR_MS = 3_600_000;
+export const STALE_LISTINGS = 'Listings are out of date. Results return with the next update.';
 export const SWEEP_TTL_MS = 3 * HOUR_MS;
 export const SOURCE_TTL_MS = 12 * HOUR_MS;
 // Whether the source itself was still moving when the sweep finished. A sweep of
@@ -28,7 +29,7 @@ export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs 
   const stale = verifiedAt == null || verifiedAt > at || at - verifiedAt >= sweepTtlMs
     || run.newest_source_at == null || at - run.newest_source_at >= sourceTtlMs;
   const coverage = { kind: 'imported_snapshot', verifiedAt: verifiedAt == null ? null : new Date(verifiedAt).toISOString(), stale };
-  if (stale) return { ...coverage, state: 'import_unavailable', description: 'Imported listings need verification.' };
+  if (stale) return { ...coverage, state: 'import_unavailable', description: STALE_LISTINGS };
   // Coverage is complete when the sweep shows every posting the source found in the window.
   return run.found != null && run.seen >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
 }
@@ -53,17 +54,15 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       found: r.found, seen: r.seen, new: r.new, updated: r.updated, closed: r.closed, failed: r.failed, newestSourceAt: iso(r.newest_source_at) };
     return { lastRun: run(row()), lastSuccess: run(row('succeeded')) };
   }
-  // A job is eligible while it was seen by the latest successful sweep. Jobs
-  // missing from that sweep lose visibility without an invented closure date.
+  // A job is eligible while it is listed: open, and returned by the latest
+  // successful sweep. A job missing from that sweep has no invented closure.
   function eligibleAt(viewer, at, restrictedLatest=false) {
-    const run = latest();
-    if (coverageAt(at, run).stale) return [];
+    if (coverageAt(at).stale) return [];
     const upper = restrictedLatest?at:at - (access(viewer) === 'guest' ? 2 * DAY_MS : 0);
     const lower=at-(restrictedLatest?2:14)*DAY_MS;
-    return db.prepare(`SELECT * FROM justup_jobs WHERE active=1 AND reserved=0 AND first_seen_at${restrictedLatest?'>':'>='}? AND first_seen_at<=?
-      AND verified_at>=? AND verified_at<=? ORDER BY first_seen_at DESC, id ASC`).all(lower, upper, run.started_at, at)
-      .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash,
-        verifiedAt: new Date(r.verified_at).toISOString() }));
+    return db.prepare(`SELECT * FROM justup_jobs WHERE listed=1 AND first_seen_at${restrictedLatest?'>':'>='}? AND first_seen_at<=?
+      ORDER BY first_seen_at DESC, id ASC`).all(lower, upper)
+      .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash }));
   }
   const eligibleJobs = ({ viewer = null } = {}) => eligibleAt(viewer, now());
   function sign(value) { return createHmac('sha256', cursorSecret).update(value).digest('base64url'); }
@@ -110,28 +109,26 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       state: more ? 'open' : 'exhausted', retryAfterMs: null,
     }, ai: { status: 'not_required' }, coverage: currentCoverage };
   }
-  function companyRows() {
-    return db.prepare('SELECT company_id, data_json FROM justup_jobs ORDER BY first_seen_at DESC, id ASC').all();
-  }
   // When the imported listings were last brought up to date; null when the last sweep read a stalled source.
   function listingsUpdatedAt() {
     const run=latest();
     return run&&sourceWasCurrent(run,sourceTtlMs)?new Date(run.finished_at).toISOString():null;
   }
-  function companyDto(job,readSetup=setup.publicSnapshot,verifiedAt=listingsUpdatedAt()) {
-    const id=canonicalId(job.companyId),requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
+  function companyDto(source,readSetup=setup.publicSnapshot,verifiedAt=listingsUpdatedAt()) {
+    const id=canonicalId(source.id),requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
     const known=requested?JSON.parse(requested.data_json):null;
-    return { id, name:known?.name??job.companyName, slug: job.companySlug, logoUrl: null,
-      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt }, setup:readSetup(id), history: null,
-      evidence: [...(known?.evidence??[]),{ source: 'jobseek_public', url: typeof job.companySlug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(job.companySlug)
-        ? `https://jseek.co/en/company/${job.companySlug}` : 'https://jseek.co/' }] };
+    // A company without a posting in the source window of that sweep has no listings to date.
+    const listed=verifiedAt!==null&&Date.parse(verifiedAt)-source.newest_posting_at<=SOURCE_WINDOW_MS;
+    return { id, name:known?.name??source.name, slug: source.slug, logoUrl: null,
+      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt: listed?verifiedAt:null }, setup:readSetup(id), history: null,
+      evidence: [...(known?.evidence??[]),{ source: 'jobseek_public', url: typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug)
+        ? `https://jseek.co/en/company/${source.slug}` : 'https://jseek.co/' }] };
   }
   function catalogue() {
     const found = new Map(),readSetup=setup.publicReader(),verifiedAt=listingsUpdatedAt();
-    for (const row of companyRows()) {
-      const j = JSON.parse(row.data_json);
-      const id=canonicalId(j.companyId),dto=companyDto(j,readSetup,verifiedAt);
-      if (!found.has(id)) found.set(id,dto);
+    for (const source of db.prepare('SELECT * FROM justup_companies ORDER BY newest_posting_at DESC, id').all()) {
+      const id=canonicalId(source.id);
+      if (!found.has(id)) found.set(id,companyDto(source,readSetup,verifiedAt));
     }
     for(const row of db.prepare('SELECT data_json FROM justup_requested_companies').all()) {
       const company=JSON.parse(row.data_json);
@@ -179,8 +176,8 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   }
   function company(id) {
     id=canonicalId(id);
-    const row = db.prepare('SELECT data_json FROM justup_jobs WHERE company_id=? OR company_id IN (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) ORDER BY first_seen_at DESC, id ASC LIMIT 1').get(id,id);
-    if(row)return companyDto(JSON.parse(row.data_json));
+    const source = db.prepare('SELECT * FROM justup_companies WHERE id=? OR id IN (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) ORDER BY newest_posting_at DESC, id LIMIT 1').get(id,id);
+    if(source)return companyDto(source);
     const requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
     if(!requested)throw problem('not_found',404,'Not found.');
     return {...JSON.parse(requested.data_json),setup:setup.publicSnapshot(id)};

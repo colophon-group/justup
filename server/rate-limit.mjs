@@ -8,6 +8,8 @@ const CATEGORIES = Object.freeze({
   mutation: { ceiling: 30, windowMs: MINUTE },
   auth: { ceiling: 6, windowMs: MINUTE },
   visitor: { ceiling: 20, windowMs: 60 * MINUTE },
+  // Below 5,000 in the visitor lifetime of 24 hours, so one site cannot replace the table.
+  visitorSite: { ceiling: 200, windowMs: 60 * MINUTE },
   signup: { ceiling: 10, windowMs: 60 * MINUTE },
 });
 
