@@ -79,7 +79,7 @@ stages, all in `scripts/ci.py`:
    selector's own tests. It classifies each changed path and selects the suites in the `IMPACT` map.
 2. **Suites** (`ci.py job`) runs the selected jobs side by side, each on its own machine. All jobs of a run
    test the same commit: the PR head merged into `main`.
-3. **`CI / decision`** (`ci.py decide`) always runs. It passes only when the plan succeeded, every selected job
+3. **`CI / decision`** (`ci.py decide`) always runs. It passes only when the PR is no draft, the plan succeeded, every selected job
    succeeded and the PR checklist above is complete. A failed, cancelled, timed-out or unexpectedly skipped job
    fails it.
 
@@ -91,8 +91,12 @@ stages, all in `scripts/ci.py`:
 | `deploy/`, host scripts, frontend scripts | build, web, deployment, server, browser |
 | CI tooling, workflows, `package.json`, lockfile, shared config, unknown paths | all |
 
+A draft runs only the quick checks: the plan and, if it is among the selected suites, the type check. Its
+`CI / decision` always fails. Marking the PR ready starts a complete run, also without a new commit; an older run never
+counts for it, not even when it is re-run.
+
 Deployment contracts import compiled assets, so the build always runs before them. A `full-ci` label runs
-every suite. The plan's job summary reports the selection with the reason for each choice.
+every suite, also on a draft; the decision of a draft still fails. The plan's job summary reports the selection with the reason for each choice.
 
 | Job | Runs |
 | --- | --- |
@@ -111,7 +115,8 @@ whole browser suite is not selected.
 The job log lists every browser test by name. When a browser job fails, its screenshots and traces are kept for
 seven days as the `<job>-failures-<attempt>` artifact.
 
-A new push to a PR, or a label change, cancels the PR's older run and starts a new one. Runs on `main` are never
+A new push to a PR, the `full-ci` label, and a change between draft and ready cancel the PR's older run and start a
+new one. Any other label shows up as a run in which every job is skipped, and changes nothing. Runs on `main` are never
 cancelled this way. Editing the description does not start the suites:
 `.github/workflows/pull-request-text.yml` checks the edited checklist by itself. If `CI / decision` failed only
 because of the checklist, fix the description and re-run the failed job; it reads the current description. After
@@ -120,7 +125,7 @@ changing a PR's base branch to `main`, close and reopen the PR to start CI.
 `CI / full suite`, from `.github/workflows/full-suite.yml`, runs every suite weekly on `main` and on manual
 dispatch from any branch. It does not appear on PRs.
 `.github/workflows/release-build.yml` builds and verifies the [release](../deploy/release/README.md) on PRs
-and pushes to `main`. It uploads and deploys nothing.
+that are no drafts and on pushes to `main`. It uploads and deploys nothing.
 
 Run `python3 scripts/ci.py selftest` after changing the selector; it covers branch names, selection,
-the browser jobs, the decision, the checklist, Markdown links and the guidebook check.
+the browser jobs, the decision, drafts, the checklist, Markdown links and the guidebook check.

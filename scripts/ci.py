@@ -43,6 +43,10 @@ NODE_JOB = "node"
 SPECS = "tests/browser"
 SLOW_SPECS = ("company-catalogue", "flows", "hiring-wire", "live-results", "membership")
 BROWSER_JOBS = ("browser-assembled", "browser-slow", "browser-rest")
+# What a draft runs of its selection, in about a minute.
+DRAFT_SUITES = ("typecheck",)
+# In ci.yml, the event of a label that must not start, cancel or decide anything.
+OTHER_LABEL = "github.event.action == 'labeled' && github.event.label.name != 'full-ci'"
 
 
 def validate_branch_name(name: str) -> None:
@@ -130,7 +134,7 @@ def classify(path: str) -> str:
     return "unknown"
 
 
-def select(paths: list[str], full_override: bool) -> tuple[tuple[str, ...], str]:
+def select(paths: list[str], full_override: bool, draft: bool = False) -> tuple[tuple[str, ...], str]:
     kinds = {classify(path) for path in paths}
     wanted = {suite for kind in kinds for suite in IMPACT[kind]}
     if "browser" in wanted:
@@ -142,6 +146,8 @@ def select(paths: list[str], full_override: bool) -> tuple[tuple[str, ...], str]
         reason = "unrecognized path requires the full suite"
     else:
         reason = "reviewed impact map: " + ", ".join(sorted(kinds))
+    if draft and not full_override:
+        return tuple(suite for suite in selected if suite in DRAFT_SUITES), f"quick checks of a draft; {reason}"
     return selected, reason
 
 
@@ -273,7 +279,8 @@ def plan_pr(event_path: Path, output: Path) -> None:
     if run("git", "rev-parse", "HEAD^2", capture=True).strip() != head:
         raise ValueError("The checkout is not the merge of this pull request's head.")
     full_override = any(label.get("name") == "full-ci" for label in pr.get("labels", []))
-    selected, reason = select(paths, full_override)
+    draft = is_draft(pr)
+    selected, reason = select(paths, full_override, draft)
     jobs = plan_jobs(selected)
     summary = ["### CI selection", f"- Target: `{pr['base']['ref']}`", f"- Reason: {reason}", "- Changed paths:"]
     summary.extend(f"  - `{path}` ({classify(path)})" for path in paths)
@@ -290,13 +297,26 @@ def plan_pr(event_path: Path, output: Path) -> None:
     print(f"Checked {links} local Markdown links and {guides} indexed guides.")
     selftest()
     with output.open("a", encoding="utf-8") as file:
-        file.write(f"suites={','.join(selected)}\njobs={json.dumps(jobs)}\n")
+        file.write(f"suites={','.join(selected)}\njobs={json.dumps(jobs)}\nready={json.dumps(not draft)}\n")
 
 
-def decide(needs: dict) -> str:
-    """Accept only a successful plan whose selected jobs all succeeded; raise for every other outcome."""
+def is_draft(pr: dict) -> bool:
+    """Only a clear statement that the pull request is no draft counts as one."""
+    return pr.get("draft") is not False
+
+
+def decide(needs: dict, draft: bool) -> str:
+    """Accept only a successful plan of a ready pull request whose selected jobs all succeeded; raise for every other outcome.
+
+    The run has to be planned for a ready pull request, and the pull request has to be ready now. A re-run keeps its
+    first event, so either alone would let the quick checks of a draft, or a run from before it became one, count.
+    """
     if needs["plan"]["result"] != "success":
         raise ValueError(f"The plan job ended in {needs['plan']['result']}.")
+    if draft:
+        raise ValueError("The pull request is a draft. Mark it ready to start a complete run.")
+    if needs["plan"]["outputs"].get("ready") != "true":
+        raise ValueError("This run was planned for a draft. Marking the pull request ready started another one; push again if it did not.")
     jobs = json.loads(needs["plan"]["outputs"].get("jobs") or "null")
     known = (NODE_JOB, *BROWSER_JOBS)
     if not isinstance(jobs, list) or any(job not in known for job in jobs):
@@ -310,10 +330,10 @@ def decide(needs: dict) -> str:
 
 def decide_pr(event_path: Path) -> None:
     event = json.loads(event_path.read_text(encoding="utf-8"))
-    result = decide(json.loads(os.environ["NEEDS"]))
-    # A re-run keeps its original event, so read the description as it is now.
-    validate_pr_body(run("gh", "api", f"repos/{event['repository']['full_name']}/pulls/{event['pull_request']['number']}",
-                         "--jq", ".body", capture=True))
+    # A re-run keeps its original event, so read the draft state and the description as they are now.
+    pr = json.loads(run("gh", "api", f"repos/{event['repository']['full_name']}/pulls/{event['pull_request']['number']}", capture=True))
+    result = decide(json.loads(os.environ["NEEDS"]), is_draft(pr))
+    validate_pr_body(pr["body"])
     print(result)
     append_summary([f"- Result: {result}"])
 
@@ -411,8 +431,9 @@ def selftest_browser_jobs() -> None:
 
 
 def selftest_decision() -> None:
-    def needs(plan: str, suites: str, jobs: str | None) -> dict:
-        return {"plan": {"result": plan, "outputs": {} if jobs is None else {"jobs": jobs}}, "suites": {"result": suites, "outputs": {}}}
+    def needs(plan: str, suites: str, jobs: str | None, ready: str | None = "true") -> dict:
+        outputs = {name: value for name, value in (("jobs", jobs), ("ready", ready)) if value is not None}
+        return {"plan": {"result": plan, "outputs": outputs}, "suites": {"result": suites, "outputs": {}}}
 
     selected = json.dumps([NODE_JOB, *BROWSER_JOBS])
     outcomes = ("success", "failure", "cancelled", "skipped")
@@ -422,12 +443,39 @@ def selftest_decision() -> None:
     assert accepted == [("success", "success", selected), ("success", "skipped", "[]")]
     for jobs in (None, "", "null", "{}", '["unregistered"]'):
         for suites in outcomes:
-            rejects(decide, needs("success", suites, jobs))
+            rejects(decide, needs("success", suites, jobs), False)
+
+    # Neither the quick checks of a draft nor its full-ci run ever pass: not while it is a draft, and not in a re-run
+    # after it was marked ready without a new commit. A complete run does not pass while the pull request is a draft.
+    for suites in outcomes:
+        for jobs in (selected, json.dumps([NODE_JOB]), "[]"):
+            for ready in ("false", "", None):
+                assert not accepts(needs("success", suites, jobs, ready), True)
+                assert not accepts(needs("success", suites, jobs, ready), False)
+            assert not accepts(needs("success", suites, jobs), True)
+    assert [is_draft(pr) for pr in ({"draft": False}, {"draft": True}, {"draft": None}, {})] == [False, True, True, True]
 
 
-def accepts(needs: dict) -> bool:
+def selftest_drafts() -> None:
+    web, server, guide = ["web/src/app/App.tsx"], ["server/auth.mjs"], ["docs/product.md"]
+    assert select(web, False, True)[0] == ("typecheck",)
+    assert plan_jobs(select(web, False, True)[0]) == [NODE_JOB]
+    assert plan_jobs(select(server, False, True)[0]) == plan_jobs(select(guide, False, True)[0]) == []
+    assert select(guide, True, True)[0] == FULL_SUITES
+    # The decision may be skipped only for another label, and then it does not have the name of the required check.
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    decision = workflow[workflow.index("\n  decision:\n"):]
+    assert f"\n    name: ${{{{ ({OTHER_LABEL}) && 'Label without effect' || 'CI / decision' }}}}\n" in decision
+    assert f"\n    if: ${{{{ always() && !({OTHER_LABEL}) }}}}\n" in decision
+    assert f"\n    if: ${{{{ !({OTHER_LABEL}) }}}}\n" in workflow
+    assert f"${{{{ ({OTHER_LABEL}) && format('-{{0}}', github.run_id) || '' }}}}\n  cancel-in-progress: true\n" in workflow
+    for event in ("opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "labeled"):
+        assert f"\n      - {event}\n" in workflow, event
+
+
+def accepts(needs: dict, draft: bool = False) -> bool:
     try:
-        return bool(decide(needs))
+        return bool(decide(needs, draft))
     except ValueError:
         return False
 
@@ -537,6 +585,7 @@ def selftest() -> None:
         raise AssertionError("An unregistered selected suite must fail CI")
     selftest_browser_jobs()
     selftest_decision()
+    selftest_drafts()
     body = "\n".join(f"- [x] {guideline} Rule — N/A: no behavior in this guide" for guideline in sorted(GUIDELINES))
     validate_pr_body(body)
     linked = body.replace(
