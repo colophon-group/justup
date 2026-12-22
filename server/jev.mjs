@@ -15,8 +15,8 @@ const TOP_UP_NANODOLLARS = 5_000_000_000;
 const MAX_REQUEST_BYTES = 28_000;
 const MAX_QUESTION_BYTES = 14_000;
 const MAX_INPUT_TOKENS = 60_000;
-/** Postings in one request at most, as many as one condition of the evaluation has (server/evals/matching-heldout.json). */
-export const JEV_MAX_CANDIDATES = 10;
+/** Postings in one request at most: the largest request the evaluation sends, so live requests stay within what it measured. */
+export const JEV_MAX_CANDIDATES = 9;
 // TypeSafe's context window bounds what one request can be billed, whatever its
 // reservation. A request admitted just under the monthly limit can overrun it by
 // at most this before the halt stops JEV.

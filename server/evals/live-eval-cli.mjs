@@ -36,8 +36,8 @@ export const MEASURED_FILES = Object.freeze(['server/jev.mjs', 'server/jev-quali
 const USAGE = 'Usage: node server/evals/live-eval-cli.mjs <intent|company|wire> [--ceiling-usd=<USD above 0, at most 5>] <--save-to=<absolute directory> | --dry-run>\n'
   + '       node server/evals/live-eval-cli.mjs matching [--ceiling-usd=<USD above 0, at most 0.3>] [--development] [--record] <--save-to=<absolute directory> | --dry-run>';
 
-// Whether a path, which need not exist yet, lies in the repository once links are followed.
-function insideRepository(path) {
+// Whether a path, which need not exist yet, lies in this checkout once links are followed.
+function insideCheckout(path) {
   let existing = resolve(path);
   while (!existsSync(existing)) existing = dirname(existing);
   const target = join(realpathSync.native(existing), relative(existing, resolve(path))), way = relative(realpathSync.native(REPOSITORY), target);
@@ -58,7 +58,7 @@ export function parseArguments(argv) {
     else if (ceiling && Number(ceiling[1]) > 0 && Number(ceiling[1]) <= maximumUsd) ceilingUsd = Number(ceiling[1]);
     else throw new Error(USAGE);
   }
-  if (saveTo && insideRepository(saveTo)) throw new Error('Live evaluations are saved outside the repository.');
+  if (saveTo && insideCheckout(saveTo)) throw new Error('Live evaluations are saved outside this checkout.');
   // Only a live run on the held-out cases can be a recorded pass.
   if (record && (dryRun || split !== 'heldout')) throw new Error(USAGE);
   const ceilingNanodollars = Math.round(ceilingUsd * NANODOLLARS_PER_USD);

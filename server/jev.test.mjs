@@ -214,7 +214,7 @@ test('the classifier version is the hash of the prompt, the batch layout and the
     return (await import(`data:text/javascript;base64,${Buffer.from(source.replace(from, to)).toString('base64')}`)).CLASSIFIER_VERSION; };
   return Promise.all([['Do not infer missing facts.', 'Infer missing facts.'], ['do not guess.', 'guess.'], ['Apply `rules` to this job.', 'Apply `rules`.'],
     ['title: job.title, companyName: job.companyName', 'companyName: job.companyName, title: job.title'], ['minimumProbability: 0.9', 'minimumProbability: 0.8'],
-    ['minimumConfidence: 0.85', 'minimumConfidence: 0.8'], ['JEV_MAX_CANDIDATES = 10', 'JEV_MAX_CANDIDATES = 9'], ['MAX_REQUEST_BYTES = 28_000', 'MAX_REQUEST_BYTES = 27_000'],
+    ['minimumConfidence: 0.85', 'minimumConfidence: 0.8'], ['JEV_MAX_CANDIDATES = 9', 'JEV_MAX_CANDIDATES = 8'], ['MAX_REQUEST_BYTES = 28_000', 'MAX_REQUEST_BYTES = 27_000'],
     ['MAX_QUESTION_BYTES = 14_000', 'MAX_QUESTION_BYTES = 13_999'], ['MAX_INPUT_TOKENS = 60_000', 'MAX_INPUT_TOKENS = 59_999'],
     // What reaches the model: cuts, case, accents, line endings and white space of the posting and the condition.
     ['descriptionText: job.bodyText', 'descriptionText: job.bodyText.slice(0, 13_000)'], ['descriptionText: job.bodyText', 'descriptionText: job.bodyText.toLowerCase()'],

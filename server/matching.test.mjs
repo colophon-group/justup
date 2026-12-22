@@ -82,7 +82,7 @@ test('an older accepted row waits for the newest unresolved row', async (t) => {
 });
 
 test('zero-yield work resumes one batch per task until the scan ends, then drains its accepted buffer', async (t) => {
-  const s = setup(t, { count: 80, matching: { batchSize: 10 },
+  const s = setup(t, { count: 80, matching: { batchSize: 8 },
     decisions: (j) => Number(j.id.slice(-4)) >= 72 ? 'accepted' : 'rejected' });
   let result = s.page(); let zeroPages = 0;
   for (let i = 0; i < 10 && result.continuation.state !== 'exhausted'; i++) {
@@ -90,7 +90,7 @@ test('zero-yield work resumes one batch per task until the scan ends, then drain
     if (!result.items.length) { zeroPages++; assert.notEqual(result.continuation.state, 'exhausted'); }
     if (!s.tasksMap.size || ![...s.tasksMap.values()].some((x) => x.status === 'pending')) break;
   }
-  assert.equal(zeroPages, 7); assert.equal(s.calls(), 8); assert.equal(result.items[0].id, makeJob(72).id); assert.equal(result.continuation.state, 'open');
+  assert.equal(zeroPages, 9); assert.equal(s.calls(), 10); assert.equal(result.items[0].id, makeJob(72).id); assert.equal(result.continuation.state, 'open');
   const next = s.page({ cursor: result.continuation.cursor, limit: 50 });
   assert.equal(next.items.length, 5); assert.equal(next.continuation.state, 'exhausted');
 });
@@ -340,9 +340,9 @@ test('malformed provider result remains pending and exposes only safe provider s
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts').get().n, 0);
 });
 
-test('fake 5/10 candidate matrix measures scan progress and buffer starvation without model claims', async (t) => {
+test('fake 5/8 candidate matrix measures scan progress and buffer starvation without model claims', async (t) => {
   const report = [];
-  for (const batchSize of [5, 10]) {
+  for (const batchSize of [5, 8]) {
     const s = setup(t, { count: 120, matching: { batchSize }, decisions: (j) => Number(j.id.slice(-4)) >= 108 ? 'accepted' : 'rejected' });
     let page = s.page(), workCycles = 0, emptyAfterWork = 0, accepted = 0, evaluated = 0;
     while (page.continuation.state !== 'exhausted' && workCycles < 40) {
@@ -353,7 +353,7 @@ test('fake 5/10 candidate matrix measures scan progress and buffer starvation wi
     assert.equal(evaluated, 120); assert.equal(accepted, 12); assert.equal(page.continuation.state, 'exhausted');
     report.push({ batchSize, providerCalls: s.calls(), workCycles, emptyAfterWork, accepted, evaluated });
   }
-  assert.deepEqual(report.map((r) => [r.providerCalls, r.workCycles, r.emptyAfterWork]), [[24, 24, 21], [12, 12, 10]]);
+  assert.deepEqual(report.map((r) => [r.providerCalls, r.workCycles, r.emptyAfterWork]), [[24, 24, 21], [15, 15, 13]]);
   t.diagnostic(`Fake deterministic scan measurements: ${JSON.stringify(report)}; no real-provider quality, latency or cost measured.`);
 });
 
