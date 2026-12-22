@@ -130,21 +130,30 @@ const isRunner = process.platform === 'linux' && process.env.CI === 'true';
 test('the API answers but opens no connection, and the tunnel reaches nothing on the host but the API', { skip: isRunner ? false : 'only the CI machine starts units' }, async t => {
   const directory = await temporary(t), main = fileURLToPath(new URL('../../server/main.mjs', import.meta.url)), id = `justup-test-${process.pid}`;
   const NETWORK = /^(?:RestrictAddressFamilies|IPAddress(?:Allow|Deny)|SystemCall(?:Filter|ErrorNumber|Architectures))=/u;
-  const start = (unit, name, options, command) => ['-n', 'systemd-run', '--quiet', '--collect', `--unit=${unit}`, `--uid=${process.getuid()}`, ...options,
-    ...units.get(name).split('\n').filter(line => NETWORK.test(line)).map(line => `--property=${line}`), ...command];
+  const sudo = (...args) => execFileSync('sudo', ['-n', ...args], { encoding: 'utf8', timeout: 60_000 }), installed = [];
+  t.after(() => { for (const unit of installed) spawnSync('sudo', ['-n', 'systemctl', 'stop', unit]); sudo('rm', '-rf', ...installed.flatMap(unit => [`/run/systemd/system/${unit}`, `/run/systemd/system/${unit}.d`])); sudo('systemctl', 'daemon-reload'); });
+  // A unit file with the shipped lines as they are, because systemd reads a file and the arguments of systemd-run differently.
+  // `denied` comes in a file of its own, as `install` writes it.
+  const start = async (unit, name, lines, denied) => {
+    const file = join(directory, unit), more = `${file}.conf`;
+    await writeFile(file, ['[Service]', `User=${process.getuid()}`, ...units.get(name).split('\n').filter(line => NETWORK.test(line)), ...lines, ''].join('\n'));
+    await writeFile(more, `[Service]\n${denied ? `IPAddressDeny=${denied}\n` : ''}`);
+    installed.push(unit);
+    sudo('install', '-D', '-m', '644', file, `/run/systemd/system/${unit}`); sudo('install', '-D', '-m', '644', more, `/run/systemd/system/${unit}.d/own-addresses.conf`);
+    sudo('systemctl', 'daemon-reload'); sudo('systemctl', 'start', unit);
+  };
   const [, host] = /^Environment=JUSTUP_HOST=(.+)$/mu.exec(units.get('justup-preview-api.service')), secret = 'A'.repeat(43);
   const other = createServer(socket => socket.on('error', () => {}).end()).listen(0, '127.0.0.1');
   t.after(() => other.close());
   await once(other, 'listening');
   const env = { JUSTUP_DB_PATH: join(directory, 'preview.sqlite'), JUSTUP_ORIGIN: 'http://127.0.0.1:8787', JUSTUP_ALLOW_LOCAL_HTTP: 'true', JUSTUP_TRUSTED_INGRESS_SECRET: secret, JUSTUP_HOST: host, JUSTUP_PORT: '18787' };
-  t.after(() => spawnSync('sudo', ['-n', 'systemctl', 'stop', `${id}-api.service`]));
-  execFileSync('sudo', start(`${id}-api`, 'justup-preview-api.service', Object.entries(env).map(([key, value]) => `--setenv=${key}=${value}`), [process.execPath, main]));
+  await start(`${id}-api.service`, 'justup-preview-api.service', [...Object.entries(env).map(([key, value]) => `Environment=${key}=${value}`), `ExecStart=${process.execPath} ${main}`]);
   let answer;
   for (let tries = 0; !answer && tries < 60; tries++) {
     await sleep(500);
     answer = await fetch(`http://${host}:18787/api/v1/version`, { headers: { 'X-Justup-Ingress': secret, 'X-Justup-Client-IP': '127.0.0.1' }, signal: AbortSignal.timeout(2000) }).catch(() => null);
   }
-  assert.equal(answer?.status, 200, 'The API answers under its own restrictions');
+  assert.equal(answer?.status, 200, `The API answers under its own restrictions\n${spawnSync('sudo', ['-n', 'journalctl', '--no-pager', `--unit=${id}-api.service`], { encoding: 'utf8' }).stdout}`);
   await answer.body.cancel();
 
   // The address of the machine itself, which `install` denies.
@@ -153,14 +162,18 @@ test('the API answers but opens no connection, and the tunnel reaches nothing on
   t.after(() => outside.close());
   await once(outside, 'listening');
   const targets = { api: { tcp: [host, 18787] }, loopback: { tcp: ['127.0.0.1', port] }, datagram: { udp: ['127.0.0.1', port] }, own: { tcp: [own, outside.address().port] } };
-  const program = fileURLToPath(new URL('./network-probe.mjs', import.meta.url)), command = more => [process.execPath, program, JSON.stringify({ ...targets, ...more })], systemBus = { path: '/run/dbus' };
-  const all = Object.fromEntries([...Object.keys(targets), 'systemBus'].map(name => [name, 'reached'])), [node, ...rest] = command({ systemBus });
-  assert.deepEqual(JSON.parse(execFileSync(node, rest, { encoding: 'utf8' })), all, 'Without limits everything is reached');
-  const inside = (name, extra, ...more) => JSON.parse(execFileSync('sudo', start(`${id}-probe`, name, ['--pipe', '--wait', ...more], command(extra)), { encoding: 'utf8', timeout: 60_000 }));
-  assert.deepEqual(inside('justup-preview-api.service'), Object.fromEntries(Object.keys(targets).map(name => [name, 'EPERM'])));
+  const program = fileURLToPath(new URL('./network-probe.mjs', import.meta.url)), systemBus = { path: '/run/dbus' };
+  const all = Object.fromEntries([...Object.keys(targets), 'systemBus'].map(name => [name, 'reached']));
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath, [program, JSON.stringify({ ...targets, systemBus })], { encoding: 'utf8' })), all, 'Without limits everything is reached');
+  const inside = async (service, name, wanted, lines = [], denied) => {
+    const output = join(directory, `${service}.json`);
+    await start(`${id}-${service}.service`, name, ['Type=oneshot', `StandardOutput=file:${output}`, ...lines, `ExecStart=${process.execPath} ${program} '${JSON.stringify(wanted)}'`], denied);
+    return JSON.parse(await readFile(output, 'utf8'));
+  };
+  assert.deepEqual(await inside('from-api', 'justup-preview-api.service', targets), Object.fromEntries(Object.keys(targets).map(name => [name, 'EPERM'])));
   // The unit also hides /home, where the checkout of the CI machine is.
   assert.match(units.get('justup-preview-tunnel.service'), /^InaccessiblePaths=(?:.* )?-\/run\/dbus /mu);
-  const tunnel = inside('justup-preview-tunnel.service', { systemBus }, '--property=InaccessiblePaths=-/run/dbus', `--property=IPAddressDeny=${own}`);
+  const tunnel = await inside('from-tunnel', 'justup-preview-tunnel.service', { ...targets, systemBus }, ['InaccessiblePaths=-/run/dbus'], own);
   assert.deepEqual(Object.keys(tunnel).filter(name => tunnel[name] === 'reached'), ['api'], JSON.stringify(tunnel));
 });
 
@@ -171,11 +184,11 @@ test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? 
   await cp('/usr/lib/systemd/system', join(root, 'usr/lib/systemd/system'), { recursive: true, verbatimSymlinks: true });
   for (const [name, text] of units) {
     await writeFile(join(directory, name), text);
-    const program = /^ExecStart=(\S+)/mu.exec(text)?.[1];
-    if (!program) continue;
-    await mkdir(dirname(join(root, program)), { recursive: true });
-    await writeFile(join(root, program), '#!/bin/sh\n');
-    await chmod(join(root, program), 0o755);
+    for (const [, program] of text.matchAll(/^Exec\w+=[-+!@:]*(\S+)/gmu)) {
+      await mkdir(dirname(join(root, program)), { recursive: true });
+      await writeFile(join(root, program), '#!/bin/sh\n');
+      await chmod(join(root, program), 0o755);
+    }
   }
   const verified = spawnSync('systemd-analyze', ['verify', '--man=no', `--root=${root}`, ...units.keys()], { encoding: 'utf8' });
   const own = verified.stderr.split('\n').filter(line => [...units.keys()].some(name => line.includes(name)));
@@ -213,5 +226,5 @@ test('justup-deploy installs, activates, rolls back and refuses against a tempor
     releases[kind] = [archive, release.buildId, proof.noticesSha256];
   }
   execFileSync('python3', ['-B', join(here, 'test_justup_deploy.py')], { stdio: ['ignore', 'inherit', 'inherit'],
-    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases), JUSTUP_TEST_CONFIG: JSON.stringify(config) } });
+    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases), JUSTUP_TEST_CONFIG: JSON.stringify(config), ...isRunner && { JUSTUP_TEST_NODE: process.execPath } } });
 });
