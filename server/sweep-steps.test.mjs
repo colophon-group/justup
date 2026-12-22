@@ -216,3 +216,20 @@ test('a run pauses after every step, at least as long as a waiting writer needs 
   assert.ok(pauses.length >= 4); assert.ok(pauses.every((ms) => ms >= 100));
   assert.equal(createFeed({ db: store.db, now: () => start, cursorSecret: 'x'.repeat(32) }).searchResults({}, { scope: {}, viewer: READERS.full, limit: 1 }).items.length, 1);
 });
+
+test('a step reads only its own postings, however many the sweep has', (t) => {
+  const store = openStore(); t.after(() => store.close());
+  const statements = new Set(), prepare = store.db.prepare.bind(store.db), exec = store.db.exec.bind(store.db);
+  store.db.prepare = (sql) => { statements.add(sql); return prepare(sql); };
+  store.db.exec = (sql) => { for (const one of sql.split(';')) statements.add(one); return exec(sql); };
+  const steps = sweepOf(store, generatedJobs(400, 20, seededRandom(5)), WINDOW_AT); let plans = 0;
+  for (let next = steps.next(); !next.done; next = steps.next()) {
+    // The stage exists while the sweep runs, so its statements can be explained between two steps.
+    for (const sql of statements) if (/sweep_step t/u.test(sql) && /^\s*(?:INSERT|SELECT|UPDATE|DELETE)/u.test(sql)) {
+      const plan = prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((row) => row.detail); plans++;
+      assert.deepEqual(plan.filter((detail) => /^SCAN (?:r|s|j|f|v|search_rows|swept_jobs|justup_jobs|justup_job_feed)\b/u.test(detail) && !detail.includes('justup_ingest_runs')), [], sql);
+    }
+    statements.clear();
+  }
+  assert.ok(plans >= 4, `${plans} statements explained`);
+});
