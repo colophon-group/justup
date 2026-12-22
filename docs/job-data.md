@@ -56,16 +56,18 @@ A run must not hide the feed because the source answered with a fraction of its 
 `sweep_incomplete`, keeps the stored window and lets coverage go stale ([Freshness](#freshness)) when, after the last
 page, either of these is at least 25 and more than 20%:
 
-- the listed postings of the window that the sweep did not return, out of all listed ones;
+- the listed postings of the window that the sweep did not return, or returned with another first observation (such a
+  posting is withheld, see [Store](#store)), out of all listed ones;
 - the hits that are malformed, for example without a company name, out of all hits received.
 
 The log line of a refused run has `refused`: the listed postings `stored`, the hits `received`, how many of those were
-`malformed`, and the listed postings that would have been `withdrawn`. The unit fails. The next run with a normal answer
+`malformed`, and the listed postings that were `missing` or `redated` (returned with another first observation). The unit fails. The next run with a normal answer
 is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
 This is checked before the lookups, so postings that really closed count as missing there; the commit checks the first
 rule again without them. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
 ([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The flag does not lift the rule for malformed hits.
+It does not relist redated postings either: each stays hidden until its stored row is deleted, up to 16 days later.
 
 ## Staging and commit
 
@@ -125,7 +127,7 @@ first run on an empty store describes up to 10,000 postings; later hourly runs d
 The run prints one JSON line. On success:
 
 ```json
-{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"failed":3,"deferred":0,"durationMs":61234,
+{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"deferred":0,"durationMs":61234,
  "hosts":{"key":{"requests":1,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":null},
           "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":97500,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}},
           "asset":{"requests":312,"rateLimited":0,"retries":1,"pausedMs":38875,"advertised":null}}}
@@ -134,7 +136,8 @@ The run prints one JSON line. On success:
 (Printed on one line.)
 
 `found` is the source's count for the window, `seen` the postings stored as listed, `new` those not stored before,
-`updated` those whose listing fields or description text changed or that reopened, `closed` the closures and reservations recorded,
+`updated` those whose listing fields or description text changed or that reopened, `closed` the closures and reservations recorded, `withdrawn` the postings of the window that
+lost their listing without either,
 `failed` the descriptions that could not be read plus the malformed hits and records withheld as invalid, and `deferred` the descriptions
 left for a later run. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).

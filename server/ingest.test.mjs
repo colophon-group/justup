@@ -33,7 +33,7 @@ test('a full sweep pages the whole window, describes every new job and commits o
   const f = setup(t, { count: PAGE_SIZE * 2 + 7 });
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 507, seen: 507, new: 507,
-    updated: 0, closed: 0, failed: 0, deferred: 0, durationMs: undefined, hosts: undefined });
+    updated: 0, closed: 0, withdrawn: 0, failed: 0, deferred: 0, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.lines, [summary]);
   // Request counts per host are in the log line; with a frozen clock every paced start is a recorded pause.
   // Three sweep pages and one company lookup, 500 ms apart at 120/min.
@@ -77,7 +77,7 @@ test('a later sweep updates, closes and withdraws postings and describes only ne
   const bodiesBefore = f.source.calls.body.length, runStart = f.now();
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 4, seen: 4, new: 1,
-    updated: 1, closed: 2, failed: 0, deferred: 0, durationMs: undefined, hosts: undefined });
+    updated: 1, closed: 2, withdrawn: 1, failed: 0, deferred: 0, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.source.calls.body.slice(bodiesBefore), ['job-new']);
   const lookups = f.source.calls.search.filter(({ search }) => search.collection === 'job_posting' && search.filter_by.startsWith('id:='));
   assert.equal(lookups.length, 1);
@@ -299,22 +299,27 @@ test('a sweep that loses a large share of the listed postings fails before any l
     const before = lookups(), good = f.store.latestSweep(); f.advance(60_000);
     await assert.rejects(f.run(), { code: 'sweep_incomplete' });
     assert.deepEqual([listed(), lookups(), f.store.latestRun().error], [300, before, 'sweep_incomplete']);
-    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, malformed: 0, ...counts });
+    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, malformed: 0, redated: 0, ...counts });
     // The last good set stays visible, and its age is what health reports.
     assert.equal(f.visible().length, 50); assert.deepEqual(f.store.latestSweep(), good);
     assert.deepEqual([f.feed.ingestStatus().lastRun.error, f.feed.ingestStatus().lastSuccess.finishedAt], ['sweep_incomplete', iso(good.finished_at)]);
   };
   // The index answers with ten postings, with none, and with every company name missing.
-  answer(all.slice(0, 10)); await refused({ received: 10, withdrawn: 290 });
-  answer([]); await refused({ received: 0, withdrawn: 300 });
-  answer(all.map(({ company_name, ...job }) => job)); await refused({ received: 300, malformed: 300, withdrawn: 300 });
+  answer(all.slice(0, 10)); await refused({ received: 10, missing: 290 });
+  answer([]); await refused({ received: 0, missing: 300 });
+  answer(all.map(({ company_name, ...job }) => job)); await refused({ received: 300, malformed: 300, missing: 300 });
   // The next normal answer is accepted without an operator.
   answer(all); f.advance(60_000);
   assert.equal((await f.run({ maxBodyRequests: 1 })).seen, 300); assert.equal(f.store.latestRun().status, 'succeeded');
+  // Every discovery time moves by a second: the postings are returned, but each would be withheld.
+  answer(all.map((job) => ({ ...job, first_seen_at: job.first_seen_at - 1 }))); await refused({ received: 300, missing: 0, redated: 300 });
+  // Missing and redated postings count together.
+  answer(all.slice(0, 260).map((job, index) => index < 21 ? { ...job, first_seen_at: job.first_seen_at - 1 } : job));
+  await refused({ received: 260, missing: 40, redated: 21 });
   // A fifth may go missing in one run; the bound counts from more than that.
-  answer(all.slice(0, 239)); await refused({ received: 239, withdrawn: 61 });
+  answer(all.slice(0, 239)); await refused({ received: 239, missing: 61 });
   answer(all.slice(0, 240)); f.advance(60_000);
-  assert.equal((await f.run({ maxBodyRequests: 1 })).status, 'succeeded'); assert.equal(listed(), 240);
+  assert.equal((await f.run({ maxBodyRequests: 1 })).withdrawn, 60); assert.equal(listed(), 240);
   // An operator accepts a genuine drop for one run; the next run is guarded again.
   answer(all.slice(0, 50)); f.advance(60_000);
   assert.equal((await f.run({ maxBodyRequests: 1, acceptDrop: true })).seen, 50); assert.equal(listed(), 50);
