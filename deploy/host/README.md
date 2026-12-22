@@ -1,6 +1,6 @@
 ---
-summary: systemd units, service users and justup-deploy, the command that installs, activates and rolls back releases.
-read_when: Changing a unit, its limits or users, or installing, deploying or rolling back on the host.
+summary: systemd units, service users, the configuration files, and justup-deploy, the command that installs, activates and rolls back releases.
+read_when: Changing a unit, its limits or users, or installing, configuring, deploying or rolling back on the host.
 ---
 
 # Host
@@ -24,8 +24,7 @@ The services start only when a release is active. A service that keeps failing i
 to ten minutes; a deployment or rollback starts it at once.
 
 Every service has its own user (`justup.sysusers.conf`) without capabilities, and cannot see home directories,
-Docker or mounted volumes. No unit runs the JEV qualification
-command.
+Docker or mounted volumes.
 
 Temporary files stay off the root disk: `/tmp` is a small in-memory file system and `/var/tmp`, where SQLite
 writes, is a directory on the volume.
@@ -375,7 +374,10 @@ build ID, the runner is ready and the services are active, within 90 seconds. Ot
 runs again; without one, Justup is stopped. If an activation is cut
 off, `rollback` returns to the last release that proved healthy.
 
-A rollback also restores the older secrets. After replacing a leaked or revoked secret, deploy again instead.
+A rollback also restores the older secrets and notices. After replacing a leaked or revoked secret, deploy again
+instead. When `JUSTUP_TRUSTED_INGRESS_SECRET` or a notice has changed between the two releases, roll the
+[site](../frontend/README.md) back as well, or deploy the older release again with the new secret: the Worker sends the
+secret it was deployed with and serves the notices of its own release.
 
 The database is not part of a rollback. A release that raises `SCHEMA_VERSION` ([schema](../../docs/schema.md))
 cannot be rolled back: older code refuses the new database. Take a database backup before deploying one, as
@@ -415,8 +417,8 @@ sshd -T -C user=justup-deploy,host=localhost,addr=127.0.0.1 |
 systemd must be 254 or newer, which the growing restart delays need, and 13.6 GB must be free for the image. A list of
 allowed users or groups must let `justup-deploy` in, and key login must be on.
 
-1. Copy the archive to the host and compare it with the SHA-256 the [release build](../release/README.md) printed
-   on the operator's machine. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
+1. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the run
+   that built it. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
    archive as root.
 
    ```sh
@@ -566,36 +568,115 @@ To take this installation away, do the same and also delete the four files outsi
 lists: the program, the user list, the log settings and the login rule. `/etc/justup` holds the key that signs backups:
 delete it only when no backup of this host is needed any more, and keep its public half until then.
 
+## Configuration
+
+A deployment brings its configuration in a private `config/` directory. `config.mjs` writes it on the operator's
+machine from the environment, for one extracted release:
+
+```sh
+(umask 022 && mkdir release && tar -xzf justup-release.tar.gz -C release)
+env -i PATH="$PATH" HOME="$HOME" <secret manager's run command> node deploy/host/config.mjs write release <private-directory>/config
+```
+
+1. Check out the commit of the release: the settings list and the checks come from the checkout.
+2. Read the privacy and usage notices in `release/web/assets/` in all languages. When their text is approved, set
+   `JUSTUP_NOTICES_SHA256` to the `noticesSha256` the [release build](../release/README.md) printed. Between
+   releases it changes only when a notice does.
+3. Set the other settings of the [settings list](settings.md) in an otherwise clean environment, by a secret manager:
+   a key left in the shell by other work would be taken too, so `env -i` empties it first. Do not write a secret into a
+   command. Every switch has to be stated, also when it is `false`. Make each random secret with
+   `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`, piped into the secret manager so that it appears neither on the
+   screen nor in the shell's history.
+4. Run `write`. It refuses an incomplete, unknown or contradictory setting and names each one. It then tries the
+   settings on the code of the API, the runner and the ingest, with an empty database in memory, and refuses notices
+   that are not approved in every language. It writes nothing when anything is wrong. Delete the directory if `write`
+   is killed: it may be incomplete.
+
+The report names the settings that were given, left at their default, or not used because their switch is off, never a
+value. The directory has mode 0700 and the files 0600; `justup-deploy` stores them as root, and only `runner.json` can
+be read by its service. `check` in place of `write` repeats all of this for existing files, also after a new release:
+
+```sh
+node deploy/host/config.mjs check release <private-directory>/config
+```
+
+| File | Read by |
+| --- | --- |
+| `api.env` | The API; `justup-deploy` reads the origin, the ingress secret and the approved notices. |
+| `runner.env`, `runner.json` | The runner. |
+| `tunnel.env` | The tunnel connector. |
+| `alert.env` | The operator mail. |
+| `backup.env` | The backup. |
+| `ingest.env` | The ingest. |
+
+`justup-deploy` compares the names once more. The release carries the settings list as `settings.json`, and a
+configuration that lacks a setting, or has an unknown or misspelt one, is refused before any service stops. It does
+not check values; `write` and `check` do.
+
+To add a setting, add one entry to `settings.mjs` and print the list again with
+`node deploy/host/config.mjs guide > deploy/host/settings.md`. `config.test.mjs` fails when the list, the printed
+page and what the code reads differ, or when the list names other files than the units load. `write`, `check` and
+`justup-deploy` all follow the list, so a new file needs an entry and the unit that loads it, nothing else.
+
 ## Deploy
 
-The archive an operator builds from a commit on `main` is the authoritative build, and its build ID is the one to
-deploy. Build it only when the `Release build` check of that commit is green. CI uploads no archive, because
-artifacts of this public repository would publish the bundled third-party programs; its run shows that the commit
-builds. The host checks every file against the build ID, so what the operator built is what runs.
+### Get the release
 
-Put these files in a private `config/` directory beside `justup-release.tar.gz`:
+The `Release build` workflow builds each commit on `main` without any credential and keeps the archive for 30 days.
+Do not build a release on a machine that holds the deployment key: the build runs the code of npm packages.
 
-| File | Holds |
-| --- | --- |
-| `api.env` | API settings ([server](../../server/README.md)), including `JUSTUP_TRUSTED_INGRESS_SECRET`. |
-| `runner.env` | Provider keys and limits of the runner. |
-| `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. Without `harness`, company research is off. With it, the value is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
-| `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
-| `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key, and `JUSTUP_ALERT_MAX_DAILY`, how many alert mails may go out in a day: at least 2, and 6 when it is not given. That number and the 3 of the check that runs outside this host must fit into `signInMail.alertReserveDaily` of `runner.json`, and 31 times as many into `alertReserveMonthly`. |
-| `backup.env` | `JUSTUP_BACKUP_RECIPIENT`, the public `age1…` key of the [owner's pair](#set-up-the-keys-and-the-bucket); `JUSTUP_BACKUP_ENDPOINT`, `https://<account-id>.r2.cloudflarestorage.com`; `JUSTUP_BACKUP_ACCESS_KEY_ID` and `JUSTUP_BACKUP_SECRET_ACCESS_KEY`, limited to the bucket. |
-| `ingest.env` | `JUSTUP_INGEST_*` settings. A file with only a comment keeps the defaults. |
+```sh
+gh run list --workflow release-build.yml --event push --branch main --commit <commit>
+gh run view <run-id> --web
+gh run download <run-id> --name justup-release --dir <new-directory>
+shasum -a 256 <new-directory>/justup-release.tar.gz
+```
 
-Make each random secret with `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`, piped into the secret manager so that
-it appears neither on the screen nor in the shell's history.
+The run has to be green. The checksum has to be the `archiveSha256` in its summary, and `buildId` there is the build ID
+to deploy. The host checks every file against it.
 
-The build identity is not a setting; `justup-deploy` takes it from the release. Configuration goes first in the
-stream, which is a plain `ustar` archive; extended headers are refused:
+GitHub deletes the archive after 30 days and refuses to
+[re-run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) a workflow after
+the same time. Build the commit again with a new run, whose title names the commit, and go on with that run. Its build
+ID can be another one.
+
+```sh
+gh workflow run release-build.yml --ref main -f commit=<commit>
+gh run list --workflow release-build.yml --event workflow_dispatch --branch main
+```
+
+### Send it
+
+Put the [configuration](#configuration) in `config/` beside `justup-release.tar.gz`.
+
+The build identity and the proof of the notices are not settings; `justup-deploy` takes them from the release and
+refuses them in `config/`. It also refuses a release without a proof, with the proof of another release, or with
+notices other than the approved ones. Each release keeps its proof beside its configuration, so a rollback returns
+both. Without a proof the API keeps sign-in and search closed ([admission](../../docs/processing-admission.md)).
+
+Configuration goes first in the stream, which is a plain `ustar` archive; extended headers are refused:
 
 ```sh
 COPYFILE_DISABLE=1 tar --format=ustar -cf - config justup-release.tar.gz | ssh justup-deploy@<host> deploy <build-id>
 ssh justup-deploy@<host> status
 ssh justup-deploy@<host> rollback
 ```
+
+### First deployment
+
+`justup-deploy` compares the notices also while sign-in and search are closed, so their approval comes first:
+
+1. Read and approve the notices of the release, and set `JUSTUP_NOTICES_SHA256`.
+2. Write two configurations into two directories. They differ only in `JUSTUP_POLICIES_REVIEWED`: `false` in the
+   closed one, `true` in the open one.
+3. Deploy the release with the closed configuration, then the [site](../frontend/README.md) of the same release. The
+   API answers, and sign-in and search stay closed.
+4. Check on the site that it serves the approved notices in all five languages.
+5. Open by deploying the same build again with the open configuration. A `rollback` right after it closes again.
+6. Run the [smoke test](../../scripts/README.md) after opening.
+
+The proof covers the notices in the release. The site serves them from its own [deployment](../frontend/README.md), so
+deploy the same release there.
 
 `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.

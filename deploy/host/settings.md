@@ -1,0 +1,72 @@
+---
+summary: Every setting of a host, the files it goes to, and whether it is required or secret.
+read_when: Filling in or changing the configuration of a host.
+---
+
+# Host settings
+
+`node deploy/host/config.mjs guide` prints this page from `settings.mjs`; do not edit it by hand. The
+[host guide](README.md#configuration) explains the command that writes the files. A setting that is not required
+shows what applies without it. Amounts are in billionths of a US dollar.
+
+| Setting | Files | Required | | Meaning |
+| --- | --- | --- | --- | --- |
+| `JUSTUP_ORIGIN` | api.env, runner.json | Yes |  | The public HTTPS origin of the site, without a slash at the end. The Worker has it as `PUBLIC_ORIGIN`. |
+| `JUSTUP_POLICIES_REVIEWED` | api.env | Yes |  | Whether the notices are approved. `false` closes sign-in and search. |
+| `JUSTUP_NOTICES_SHA256` | api.env | Yes |  | The approved text: `noticesSha256` of the release whose notices were read. It changes only when a notice does. `justup-deploy` compares it with the release. |
+| `JUSTUP_POLICY_LOCALES` | api.env | Yes |  | The approved notices per language ([form](../../docs/processing-admission.md#bind-approval-to-the-served-language)). |
+| `JUSTUP_POLICY_FALLBACKS` | api.env | No: none |  | Languages that use the notices of another language. |
+| `JUSTUP_TRUSTED_INGRESS_SECRET` | api.env | Yes | Secret | 32 random bytes as base64url. The Worker has the same value as `API_INGRESS_SECRET`. |
+| `JUSTUP_CSRF_SECRET` | api.env | Yes | Secret | At least 32 random characters that protect form requests. |
+| `JUSTUP_CURSOR_SECRET` | api.env | Yes | Secret | At least 32 random characters that sign list positions. |
+| `JUSTUP_SESSION_TTL_MS` | api.env | No: 604800000 |  | How long a session lasts, in milliseconds. |
+| `JUSTUP_SIGN_IN_CODE_KEY` | api.env, runner.json | Yes | Secret | At least 32 random characters that protect the stored sign-in codes. |
+| `JUSTUP_SIGN_IN_RESEND_API_KEY` | runner.json | Yes | Secret | The Resend sending key. |
+| `JUSTUP_MAIL_MAX_DAILY` | runner.json | Yes |  | The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number. |
+| `JUSTUP_MAIL_MAX_MONTHLY` | runner.json | Yes |  | The mails a month that the Resend plan allows. |
+| `JUSTUP_MAIL_ALERT_RESERVE_DAILY` | runner.json | Yes |  | How many mails of a day are kept for operator alerts: at least `JUSTUP_ALERT_MAX_DAILY` and the 3 of the check that runs outside the host. |
+| `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` | runner.json | Yes |  | How many mails of a month are kept for operator alerts: at least 31 times what a day needs. |
+| `JUSTUP_ALERT_EMAIL` | alert.env | Yes |  | The address that gets the operator mail. |
+| `JUSTUP_ALERT_RESEND_API_KEY` | alert.env | Yes | Secret | The Resend sending key of the operator mail. |
+| `JUSTUP_ALERT_MAX_DAILY` | alert.env | No: 6 |  | The most mails a day about problems on the host, at least 2. |
+| `JUSTUP_BACKUP_RECIPIENT` | backup.env | Yes |  | The public half (`age1…`) of the [owner's key pair](README.md#set-up-the-keys-and-the-bucket). |
+| `JUSTUP_BACKUP_ENDPOINT` | backup.env | Yes |  | The R2 address of the account. |
+| `JUSTUP_BACKUP_ACCESS_KEY_ID` | backup.env | Yes | Secret | The ID of the R2 key, which is limited to the bucket. |
+| `JUSTUP_BACKUP_SECRET_ACCESS_KEY` | backup.env | Yes | Secret | The secret of the R2 key. |
+| `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | api.env, runner.json | Yes |  | Whether Stripe test billing is on. |
+| `JUSTUP_STRIPE_TEST_ACCOUNT_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The Stripe account (`acct_…`). |
+| `JUSTUP_STRIPE_TEST_OFFERS` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The two prices, each with `priceId`, `currency` in lower case and `amount` ([form](../../docs/account-billing.md)). |
+| `JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The customer portal configuration (`bpc_…`). |
+| `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` | api.env | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The signing secret of the webhook endpoint (`whsec_…`). |
+| `JUSTUP_STRIPE_TEST_API_KEY` | runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The restricted Stripe key (`rk_test_…`). |
+| `JUSTUP_CLAUDE_ENABLED` | runner.json | Yes |  | Whether Claude reads searches. Without it search is closed. |
+| `JUSTUP_COMPANY_RESEARCH_ENABLED` | runner.json | Yes |  | Whether Claude Code looks up requested companies. |
+| `JUSTUP_HIRING_WIRE_ENABLED` | runner.json | Yes |  | Whether the weekly Hiring Wire is written. |
+| `JUSTUP_AI_FILTER_ENABLED` | runner.json | Yes |  | Whether JEV filters results. The release needs a recorded [evaluation pass](../../docs/matching.md). |
+| `ANTHROPIC_API_KEY` | runner.env | With `JUSTUP_CLAUDE_ENABLED` or `JUSTUP_COMPANY_RESEARCH_ENABLED` | Secret | The Claude API key. |
+| `TYPESAFE_API_KEY` | runner.env | With `JUSTUP_AI_FILTER_ENABLED` | Secret | The JEV key. |
+| `JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 40000000000 |  | Claude, a month. At most 45 USD. |
+| `JUSTUP_ANTHROPIC_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 1300000000 |  | Claude, a day. |
+| `JUSTUP_ANTHROPIC_VISITOR_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 50000000 |  | Claude, a day for one visitor. |
+| `JUSTUP_ANTHROPIC_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 250000000 |  | Claude, a day for one account. |
+| `JUSTUP_ANTHROPIC_VISITOR_POOL_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 500000000 |  | Claude, a day for all visitors together. |
+| `JUSTUP_ANTHROPIC_SEARCH_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 1000000000 |  | Claude, a day for searches. |
+| `JUSTUP_ANTHROPIC_WIRE_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 500000000 |  | Claude, a day for the Hiring Wire. |
+| `JUSTUP_ANTHROPIC_COMPANY_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 600000000 |  | Claude, a day for company research. |
+| `JUSTUP_ANTHROPIC_SEARCH_MODEL` | api.env, runner.env | No: claude-haiku-5-5 |  | The model that reads searches. |
+| `JUSTUP_ANTHROPIC_WIRE_MODEL` | api.env, runner.env | No: claude-haiku-5-5 |  | The model that writes the Hiring Wire. |
+| `JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS` | runner.env | No: 4500000000 |  | JEV, a month. Below 5 USD. |
+| `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 500000000 |  | JEV, a day. |
+| `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 50000000 |  | JEV, a day for one visitor. |
+| `JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 250000000 |  | JEV, a day for one account. |
+| `JUSTUP_SWEEP_TTL_MS` | api.env, runner.json | No: 10800000 |  | The age of the last ingest at which listings pause, in milliseconds, up to a day. |
+| `JUSTUP_SOURCE_TTL_MS` | api.env, runner.json | No: 43200000 |  | The age of the newest source observation at which listings pause, in milliseconds, up to seven days. |
+| `JUSTUP_INGEST_KEY_URL` | ingest.env | No: https://jseek.co/api/typesense-key |  | Where the ingest gets its public search key. |
+| `JUSTUP_INGEST_SEARCH_ORIGIN` | ingest.env | No: https://typesense.colophon-group.org |  | The search service of the job source. |
+| `JUSTUP_INGEST_ASSET_ORIGIN` | ingest.env | No: https://jobseek-assets.colophon-group.org |  | The origin of the job descriptions. |
+| `JUSTUP_INGEST_BODY_BUDGET_BYTES` | ingest.env | No: 67108864 |  | The most description bytes one run reads. |
+| `JUSTUP_INGEST_MAX_BODY_REQUESTS` | ingest.env | No: 10000 |  | The most descriptions one run asks for. |
+| `JUSTUP_INGEST_SEARCH_REQUESTS_PER_MINUTE` | ingest.env | No: 120 |  | The request rate to the search service. |
+| `JUSTUP_INGEST_ASSET_REQUESTS_PER_MINUTE` | ingest.env | No: 480 |  | The request rate to the asset origin. |
+| `JUSTUP_INGEST_DEADLINE_MS` | ingest.env | No: 2400000 |  | When a run ends itself, in milliseconds. More than five minutes. |
+| `TUNNEL_TOKEN` | tunnel.env | Yes | Secret | The connector token of the Cloudflare tunnel. |

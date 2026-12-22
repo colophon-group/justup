@@ -1,5 +1,5 @@
 // Build a committed source snapshot without operator credentials; use only in an unprivileged build job.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile, readFile, readdir, mkdtemp, rm, lstat, realpath } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, dirname, basename, sep } from 'node:path';
@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const CONFIG = /^(?:package(?:-lock)?\.json|tsconfig(?:\.[\w-]+)?\.json|vite\.config\.(?:ts|mts|js|mjs))$/;
-const SHARED_PUBLIC_GEOGRAPHY = new Set(['server/geonames-country-codes.mjs', 'server/geonames-country-codes.d.mts']);
+const SHARED_MODULE = /^shared\/[\w-]+\.(?:mjs|d\.mts)$/;
 function publicPath(name) {
   if (name.split('/').some(part => !part || part.startsWith('.')) || /(^|\/)(?:_worker\.js|_redirects|_headers|README(?:\.md)?)$/i.test(name) || /\.(?:env|pem|key|map|tsx?|mjs)$/i.test(name)) throw new Error(`Refusing public asset: ${name}`);
 }
@@ -52,6 +52,10 @@ function buildEnvironment(scratch, emptyNpmConfig, emptyGlobalConfig) {
   const env = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'TMPDIR', 'TMP', 'TEMP', 'LANG'].filter(key => process.env[key]).map(key => [key, process.env[key]]));
   return { ...env, CI: 'true', npm_config_userconfig: emptyNpmConfig, npm_config_globalconfig: emptyGlobalConfig, npm_config_cache: join(scratch, 'npm-cache'), npm_config_registry: 'https://registry.npmjs.org', npm_config_audit: 'false', npm_config_fund: 'false' };
 }
+function npm(args, options) {
+  const { status, signal, error, stdout, stderr } = spawnSync('npm', args, { ...options, encoding: 'utf8' });
+  if (error || status !== 0) throw new Error(`npm ${args.join(' ')} failed (${error?.message ?? signal ?? `exit code ${status}`})\n${stdout ?? ''}${stderr ?? ''}`);
+}
 export async function prepare(source, output, cwd = process.cwd()) {
   if (!/^[a-f0-9]{40}$/.test(source)) throw new Error('Source must be an exact 40-character commit SHA');
   const git = (...args) => execFileSync('git', args, { cwd, maxBuffer: 32 * 1024 * 1024 });
@@ -70,7 +74,7 @@ export async function prepare(source, output, cwd = process.cwd()) {
   if (!workerEntry || !/^(100644|100755) blob /.test(workerEntry)) throw new Error('Worker must be a regular committed file');
   for (const entry of entries) {
     const split = entry.indexOf('\t'), name = entry.slice(split + 1);
-    if (!(name.startsWith('web/') || name === 'deploy/frontend/worker.mjs' || CONFIG.test(name) || SHARED_PUBLIC_GEOGRAPHY.has(name))) continue;
+    if (!(name.startsWith('web/') || name === 'deploy/frontend/worker.mjs' || CONFIG.test(name) || SHARED_MODULE.test(name))) continue;
     const match = /^(100644|100755) blob ([a-f0-9]+)$/.exec(entry.slice(0, split));
     if (!match) throw new Error('Build inputs must be regular committed files');
     if ((name.startsWith('web/dist/') || name.startsWith('web/worker-dist/')) || name.split('/').some(part => part.startsWith('.')) || /\.(?:env|pem|key)$/i.test(name)) throw new Error(`Refusing build input: ${name}`);
@@ -92,8 +96,8 @@ export async function prepare(source, output, cwd = process.cwd()) {
     const options = { cwd: snapshot, env: buildEnvironment(scratch, emptyNpmConfig, emptyGlobalConfig), maxBuffer: 8 * 1024 * 1024, timeout: 180000 };
     // Candidate code runs here. The caller must use a credential-free, unprivileged builder;
     // a temporary directory and environment filtering are not an operating-system sandbox.
-    execFileSync('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], options);
-    execFileSync('npm', ['run', 'build'], options);
+    npm(['ci', '--ignore-scripts', '--no-audit', '--no-fund'], options);
+    npm(['run', 'build'], options);
     const built = join(snapshot, 'web/dist'), assets = await builtAssets(built);
     const assetsSha256 = digest(JSON.stringify(assets));
     const privateOutput = join(snapshot, 'web/worker-dist');

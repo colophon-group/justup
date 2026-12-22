@@ -168,6 +168,18 @@ test('ambiguous research returns a warning and clarification without a guessed c
   assert.equal(projected.request.status, 'clarification');
   assert.equal(projected.request.candidate, null);
   assert.match(projected.request.clarification, /Which Acme/u);
+  assert.equal(projected.request.reason, undefined);
+});
+
+test('a question of the server\'s own reaches the request as a code, and no other text or code does', async (t) => {
+  for (const [extra, status, reason] of [[{ reason: 'official_website_needed' }, 'clarification', 'official_website_needed'], [{ reason: 'websites_conflict' }, 'clarification', 'websites_conflict'],
+    [{ reason: 'Some text' }, 'unresolved', undefined], [{ reason: 'websites_conflict', clarification: 'Which one?' }, 'unresolved', undefined]]) {
+    const f = fixture(t, { model: { async resolveCompany() { return { data: { status: 'clarification', candidate: null, clarification: null, ...extra }, evidenceVerified: false }; } } });
+    const created = await f.create(body()); await f.service.runTask(f.claim(created.body.task.id));
+    const [item] = (await f.service.route(f.ctx('GET'))).body.items;
+    assert.equal(item.status, status); assert.equal(item.reason, reason);
+    if (reason) assert.equal(item.clarification, null);
+  }
 });
 
 test('acceptance requires the exact candidate, revision and idempotency key and records one effect', async (t) => {
