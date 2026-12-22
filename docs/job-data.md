@@ -187,8 +187,11 @@ recently used first. A posting whose title or company changed is read again.
 
 ## Freshness
 
-The age of the listings counts from the end of the last successful run, the coverage's `verifiedAt`. A failed or
-refused run never resets it. `sweepCoverage` in `server/feed.mjs` is the only place that judges it:
+The age of the listings counts from the source's last change, the coverage's `verifiedAt`: the newest `first_seen_at` or
+`last_seen_at` among the postings of the last successful run, and never later than the end of that run. The source moves
+`last_seen_at` only when a field of the posting changes, so that is its newest discovery or change of a posting that is
+still open. A failed or refused run leaves the age running, and so does a run that succeeds while the source stands
+still. `sweepCoverage` in `server/feed.mjs` is the only place that judges it:
 
 | Age | `current` | `stale` | Reader |
 | --- | --- | --- | --- |
@@ -196,12 +199,11 @@ refused run never resets it. `sweepCoverage` in `server/feed.mjs` is the only pl
 | 3 to 24 hours | false | false | Results as usual. The page says when the listings were updated and calls nothing live or new. |
 | from 24 hours (`JUSTUP_SWEEP_TTL_MS`), or no successful run | false | true | The feed, searches and company reports pause with state `import_unavailable`. |
 
-`changesAt` is when the next of these states begins unless a run succeeds first. The next successful run makes the
-listings current again; nothing else has to be done.
+`changesAt` is when the next of these states begins unless a run reads a newer change first. That run makes the listings
+current again; nothing else has to be done.
 
-The source has its own check, made for the moment the run ended: if the newest `first_seen_at` or `last_seen_at` among
-the postings of that run was then 12 hours old or more (`JUSTUP_SOURCE_TTL_MS`), the listings are stale and
-`verifiedAt` is null. This catches a source whose synchronisation has stalled while runs still succeed.
+`GET /health` has the same coverage. `current:false` there means that sweeps fail or the source stands still;
+`ingest.lastSuccess` tells which: `finishedAt` is old in the first case, only `newestSourceAt` in the second.
 
 Coverage that is not stale has state `limited_coverage` when the run stored fewer postings than the source found, or
 did not record the source count ([API](api.md)).

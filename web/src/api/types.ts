@@ -8,7 +8,7 @@ export interface Coverage {
   state?: string;
   kind?: string;
   description?: string;
-  /** The end of the last successful update of the listings. */
+  /** When the listings last changed at the source, as the last successful ingest read it. */
   verifiedAt?: string | null;
   /** False once the listings are too old to be called live or new. */
   current?: boolean;

@@ -95,12 +95,12 @@ The report has `companyId`, `asOf`, `provenance`, `scope`, `freshness`,
 historical observation, source generation and publication have their own explicit
 timestamps; none are replaced with the request time.
 
-`freshness.listings` is `fresh` until 24 hours after the last successful ingest run, and `unavailable` from then on,
-without such a run, or when it read a stalled source ([freshness](job-data.md#freshness)). `fresh` therefore means
+`freshness.listings` is `fresh` until 24 hours after the source's last change that a successful ingest run read, and
+`unavailable` from then on or without such a run ([freshness](job-data.md#freshness)). `fresh` therefore means
 usable, not live.
 
 `provenance.importVerifiedAt` and `importGeneration` identify the last successful
-ingest run. `importVerifiedAt` is null when that run read a stalled source. `sampleObservedFrom`/`sampleObservedThrough` are the start and end of that
+ingest run. `importVerifiedAt` is the source's last change that it read. `sampleObservedFrom`/`sampleObservedThrough` are the start and end of that
 run, which observed every eligible sample row (null for an empty sample).
 
 ## Read current structured samples

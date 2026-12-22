@@ -75,7 +75,7 @@ export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, ke
   const paths = localPaths(root), commit = sourceCommit(root);
   keys ??= JSON.parse(readFileSync(paths.keysPath, 'utf8'));
   // A seeded store stays current for a day; the seed is re-run after that.
-  const freshness = { sweepTtlMs: DAY_MS, sourceTtlMs: 7 * DAY_MS };
+  const freshness = { sweepTtlMs: DAY_MS };
   const identity = { dbPath: paths.dbPath, runnerStatusPath: paths.runnerStatusPath, sourceCommit: commit, buildIdentity: BUILD_IDENTITY };
   const api = { ...identity, ...freshness, currentTtlMs: DAY_MS, ...await localPolicies(origin, commit), servicesEnabled: true,
     allowedOrigin: origin, allowInsecureLocalhost: true,
@@ -112,7 +112,7 @@ export async function startLocalRuntime({ root = LOCAL_ROOT, port = LOCAL_API_PO
   let queue;
   try {
     const latest = application.store.latestSweep();
-    if (!latest || Date.now() - latest.finished_at >= config.api.sweepTtlMs) log('The seeded postings are more than a day old and are paused. Run `npm run seed:local` to refresh them.');
+    if (!latest || Date.now() - latest.newest_source_at >= config.api.sweepTtlMs) log('The seeded postings are more than a day old and are paused. Run `npm run seed:local` to refresh them.');
     queue = await openLocalRunner(config, { log });
     await new Promise((resolveListen, reject) => { application.server.once('error', reject); application.server.listen(port, '127.0.0.1', resolveListen); });
   } catch (error) { queue?.deps.close(); await application.close(); throw error; }
