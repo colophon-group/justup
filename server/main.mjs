@@ -36,7 +36,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const visitorAvailability=()=>available()&&Object.values(policyScopes(config)).some(p=>p.reviewed);
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
-  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,getAuth:()=>auth,
+  const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
   if (services.some((s) => !s || typeof s.then === 'function')) throw new TypeError('Service factories must synchronously return services.');
@@ -76,6 +76,10 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
       finally { for(const service of services)try{service.refreshAvailability?.();}catch{maintenanceReady=false;} }
       // An unusable journal is reported and shown by /health; it stops only deletions while the API runs.
       journal.maintain();
+      for (const service of services) try {
+        for (const id of service.terminatedAccounts?.() ?? []) try { auth.finishDeletion(id); } catch { /* This one is tried again; the others go on. */ }
+      } catch { /* The next maintenance tries again. */ }
+      // Last, so that a deletion finished just now leaves the log too.
       cutLog();
     }
     // Another process in the way is normal for minutes. After an hour the operator is told, once until it works again.

@@ -88,7 +88,7 @@ One gap remains: when SQLite moves rows to another page, old copies can stay in 
 
 Everything that ends by itself needs no entry: preparation expires every visitor, revokes every session and runs each service's `cleanup()`, which clears sign-in codes, checkout links, finished billing operations and rows past their age or count limit.
 
-Preparation also pauses every subscription that has not ended, because the provider may have ended or refunded it since. The serving API then queues one reconciliation per account, at most 32 at a time, and paid access returns when the provider confirms it. A check that fails for a temporary reason runs again after five minutes. The API writes `restored_subscription_unresolved` with the account ID and the reason to stderr when a check fails three times in a row, or at once when trying again cannot help, for example for a refunded payment.
+Preparation also pauses every subscription that has not ended, because the provider may have ended or refunded it since. The queue runner then checks every account, one at a time, and paid access returns when the provider confirms it. A failed check is repeated after a minute, then after twice as long each time, up to an hour. The API or the runner writes `billing_check_unresolved` with the account ID and the reason to stderr when an account's checks fail three times in a row.
 
 Entries are dropped after seven days, once every backup older than them has expired. The database stores the journal's ID, the last minute it was seen and the newest deletion in it. Preparation refuses a backup taken before the time the journal covers or bound to another journal, a journal that lacks a deletion the backup knows, and a damaged journal.
 
@@ -109,7 +109,7 @@ Restore in this order:
 4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
 5. Compare the database with Stripe: `node server/restored-billing.mjs --check`, with the environment and configuration of the queue runner, which holds the Stripe key. The API does not start before this has completed. Keep the output, and handle what it lists as described below.
 6. Start the API, the queue runner and the ingest timer.
-7. Look up each account named in a `restored_subscription_unresolved` line in Stripe. `justup_billing_restored` lists every account whose check has not succeeded, with the last failure. Its paid access stays paused until a check succeeds.
+7. Look up each account named in a `billing_check_unresolved` line in Stripe. `check_failures` in `justup_billing_accounts` counts the failures since its last successful check. Its paid access stays paused until a check succeeds.
 
 The comparison changes one thing at Stripe: it expires every open checkout, so that nobody can pay for a checkout this database does not know. It never charges, cancels or refunds. It then links a customer, and its one live subscription, to the account that holds the same `justup_reference`, and the check that the API queues after its start settles paid access. It prints `{restoredBilling:"checked",customersLinked,subscriptionsLinked,unmatchedSubscriptions:[{subscription,customer}],unmatchedCustomers}` with Stripe IDs only:
 
@@ -129,7 +129,7 @@ The API refuses a backup that was not prepared with `database_not_live`, as long
 
 ### Recover the journal
 
-`--create-database` makes the journal together with the database and notes its ID there. The API never makes or adopts one: a database without that note does not start.
+`--create-database` makes the journal together with the database and notes its ID there. The API never makes or adopts one: a database without that note is refused with `database_no_journal_note`.
 
 When the journal of the live database is missing or damaged, stop the API and put the latest off-host copy back. The API starts if the copy holds the newest deletion the database knows. Deletions made after the database last noted one cannot be missed this way, because the note commits with each deletion.
 
@@ -139,7 +139,7 @@ The command also takes a backup that is not live, for the case that the journal 
 
 ### Prepare a restored database
 
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. Its first write removes the live mark of the copy and its last one sets it, so a copy whose preparation was cut off is refused by every program. Run the command on it again. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. Its first write removes the live mark of the copy and its last one sets it, so a copy whose preparation was cut off is refused by every program. Start again from the backup then. A copy with a `-wal` or `-shm` beside it is refused with `database_has_old_wal`; move those files aside and keep them, because an old `-wal` can be the last chance to recover the lost database. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
 ## Storage compatibility
 

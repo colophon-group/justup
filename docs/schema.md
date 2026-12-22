@@ -34,6 +34,8 @@ with 1. The first cause that fits is named:
 | `database_unreadable` | It is a link or no regular file, may not be read, or is no SQLite file |
 | `database_other_release` | It has another epoch |
 | `database_not_live` | The mark is missing: a backup, or a preparation that did not finish |
+| `database_has_old_wal` | Only from the two commands that take a copy: the copy is not live and a `-wal` or `-shm` lies beside it |
+| `database_no_journal_note` | Only from the API, after it has opened the database: the database has no note of its deletion journal. [`--new-deletion-journal`](../server/README.md#recover-the-journal) starts one |
 | `database_exists` | Only from `--create-database`: the database, its `-wal` or `-shm`, or a deletion journal is there |
 
 `--create-database` reads `JUSTUP_DB_PATH` and `JUSTUP_SHARED_STATE`, makes the database and its deletion journal,
@@ -41,7 +43,9 @@ and prints `{"database":"created","schemaVersion":8}`. It builds the database un
 place, so it appears whole or not at all. If it is killed on the way, a journal without a database or a file ending in
 `.new` can stay; remove them before running it again. `npm run seed:local` and tests call the same function.
 
-`--prepare-restored-db` and `--new-deletion-journal` also open a database that is not live. A program that opens the
+`--prepare-restored-db` and `--new-deletion-journal` also open a database that is not live, when no `-wal` or `-shm`
+lies beside it: SQLite would write the log of a lost database into the copy. No command deletes those files. Keep them
+aside, because an old `-wal` can hold the newest rows of the lost database, its last chance of recovery. A program that opens the
 database calls `openStore` or `connectDatabase` and reports a refusal with `reportRefusal`.
 
 ## Prepare a restored database

@@ -1,7 +1,7 @@
 // Reveal from a ready buffer only when the real next slot is visible. With `admitFirstPage`, the first rows that
 // arrive after a reset are shown at once, as a page, and only later rows wait for their slot.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { retainRevealedIds } from "./revealState.ts";
+import { shownRows } from "./revealState.ts";
 import type { RefObject } from "react";
 interface Options<T> {
   items: readonly T[];
@@ -32,12 +32,11 @@ export function useViewportReveal<T>({
   admitFirstPage = false,
 }: Options<T>): { visible: T[]; revealing: boolean; initialCount: number } {
   const [admitted, setAdmitted] = useState<ReadonlySet<string>>(new Set());
-  const retainedAdmitted = itemKey ? retainRevealedIds(admitted, new Set(items.map(itemKey))) : admitted;
+  const shown = itemKey ? shownRows(admitted, items.map(itemKey), immediateIds) : admitted;
   useLayoutEffect(() => {
-    if (retainedAdmitted !== admitted) setAdmitted(retainedAdmitted);
-  }, [admitted, retainedAdmitted]);
-  const pending = itemKey ? items.filter(item => !retainedAdmitted.has(itemKey(item)) && !immediateIds?.has(itemKey(item))) : [];
-  const pendingKey = pending.length && itemKey ? itemKey(pending[0]!) : null;
+    if (shown !== admitted) setAdmitted(shown);
+  }, [admitted, shown]);
+  const pendingKey = itemKey && shown.size < items.length ? itemKey(items[shown.size]!) : null;
   const disclose = () => {
     if (itemKey && pendingKey !== null) setAdmitted(current => new Set([...current, pendingKey]));
     else setCount(value => Math.min(value + 1, items.length));
@@ -45,7 +44,7 @@ export function useViewportReveal<T>({
   const [count, setCount] = useState(prerenderedCount),
     [revealing, setRevealing] = useState(false);
   const [initialCount, setInitialCount] = useState(Number.POSITIVE_INFINITY);
-  const hasBuffered = itemKey ? pending.length > 0 : count < items.length;
+  const hasBuffered = itemKey ? pendingKey !== null : count < items.length;
   const hydrated = useRef(false);
   const initial = useRef(true),
     key = useRef(resetKey);
@@ -153,7 +152,7 @@ export function useViewportReveal<T>({
     resetKey,
   ]);
   return {
-    visible: key.current !== resetKey ? [] : itemKey ? items.filter(item => retainedAdmitted.has(itemKey(item)) || immediateIds?.has(itemKey(item))) : items.slice(0, count),
+    visible: key.current !== resetKey ? [] : items.slice(0, itemKey ? shown.size : count),
     revealing,
     initialCount,
   };

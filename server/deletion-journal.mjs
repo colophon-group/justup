@@ -3,6 +3,7 @@
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
+import { refusal } from './database.mjs';
 import { problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
@@ -170,7 +171,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
 
   transaction(db, () => {
     const note = hasTable(db, 'justup_deletion_journal') ? readNote(db) : null;
-    if (!note) throw new Error('This database has no deletion journal of its own. Start one with --new-deletion-journal.');
+    if (!note) throw refusal('database_no_journal_note');
     if (!exists(path)) throw new Error('The deletion journal of this database is missing. Put its latest copy back.');
     const state = read(path), last = state.entries.at(-1), problem = mismatch(note, state);
     if (problem) throw new Error(problem);

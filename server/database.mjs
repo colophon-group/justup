@@ -11,8 +11,10 @@ import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
 // SQLite's application_id of a live database: the letters "JUST".
 export const LIVE_MARK = 0x4A555354;
 const HEADER_BYTES = 100, SIGNATURE = Buffer.from('SQLite format 3\0', 'latin1');
-const CAUSES = ['database_missing', 'database_empty', 'database_unreadable', 'database_other_release', 'database_not_live', 'database_exists'];
+const CAUSES = ['database_missing', 'database_empty', 'database_unreadable', 'database_other_release', 'database_not_live', 'database_has_old_wal', 'database_no_journal_note', 'database_exists'];
 export const refusal = code => Object.assign(new Error(`The application database was refused: ${code}.`), { code });
+
+export const isThere = path => { try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };
 
 function readHeader(path) {
   let info;
@@ -30,11 +32,15 @@ function readHeader(path) {
 }
 
 // Throws a refusal unless this is a live database of this release. Reads the header only, so
-// the file, its -wal and its -shm stay as they are. `live: false` also takes a copy that is not live.
+// the file, its -wal and its -shm stay as they are. `live: false` also takes a copy that is not live and stands alone.
 export function checkDatabase(path, { live = true } = {}) {
   const { schema, mark } = readHeader(path);
   if (schema !== SCHEMA_VERSION) throw refusal('database_other_release');
-  if (live && mark !== LIVE_MARK) throw refusal('database_not_live');
+  if (mark === LIVE_MARK) return;
+  if (live) throw refusal('database_not_live');
+  // SQLite would write a log left by another database into the copy. The log may be the last
+  // way to that database's newest rows, so nothing here moves or deletes it.
+  if ([`${path}-wal`, `${path}-shm`].some(isThere)) throw refusal('database_has_old_wal');
 }
 function open(location, options = {}) {
   const db = new DatabaseSync(location, { ...options, timeout: 5000 });
