@@ -118,7 +118,7 @@ test('hiring footprint counts direct country IDs only in eligible public company
 
   f.setNow(AT + 1);
   const remaining = ['unmapped', 'recent', 'other-company'].map(id => JSON.parse(f.db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get(id).data_json))
-    .map(row => ({ ...row, active: true, reserved: false, hasContent: true, bodyText: null, evidence: { ...row.evidence, metadataFetchedAt: iso(AT + 1) } }));
+    .map(row => ({ ...row, lastObserved: iso(AT + 1), active: true, reserved: false, hasContent: true, bodyText: null, evidence: { ...row.evidence, metadataFetchedAt: iso(AT + 1) } }));
   f.load(remaining, { observations: ['multiple', 'swiss'].map(id => ({ id, active: false, observedAt: iso(AT + 1), reserved: false })) });
   assert.deepEqual(f.reports.report('company-1').hiringFootprint, {
     state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 1,
@@ -316,7 +316,7 @@ test('the scheduled ingest preserves source reports separately from a request sh
   await runIngest({ store: f.store, now: f.now, client: createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, now: f.now, sleep: async () => {} }) });
   assert.equal(f.feed.company('company-1').id, 'company-1'); assert.equal(f.feed.companies().items.length, 2);
   assert.equal(reading.follows('synthetic-owner').items[0].companyId, id);
-  assert.equal(f.db.prepare('SELECT company_id FROM job_source_identities').get().company_id, 'company-1');
+  assert.equal(f.db.prepare('SELECT company_id FROM justup_jobs').get().company_id, 'company-1');
   await publish(f);
   assert.equal(f.reports.report('company-1').companyId, 'company-1'); assert.equal(f.reports.report('company-1').hiringHistory.state, 'available');
   assert.equal(f.reports.report(id).hiringHistory.state, 'unavailable');assert.equal(f.reports.report(id).hiringRoles.sampleSize,0);
