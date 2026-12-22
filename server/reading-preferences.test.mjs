@@ -14,7 +14,8 @@ import { createIntentService,intentModelInput,primaryFilter } from './intent.mjs
 import { createMatchingService } from './matching.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createCompanyService } from './companies.mjs';
-import { publishRequestedCompany } from './requested-companies.mjs';
+import { publishRequest } from './company-test-fixtures.mjs';
+import { requestedCompanyId } from './requested-companies.mjs';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
 import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
 import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
@@ -236,8 +237,8 @@ test('exact-preview acceptance creates one canonical company and follows once wh
   const created=await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company',requestKey:'new-company'}));await f.run('company_resolution');
   const request=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0],path=`/company-requests/${request.id}/accept`,body={candidateId:request.candidate.id,previewRevision:request.previewRevision};
   await assert.rejects(()=>f.companies.route({...f.ctx('POST',path,body,'bob'),idempotencyKey:'accept'}),{status:404});
-  const accepted=(await f.companies.route({...f.ctx('POST',path,body),idempotencyKey:'accept'})).body.request,id=accepted.companyId;publishRequestedCompany(f.db,id,0);
-  assert(id);assert.equal(accepted.candidate.companyId,id);assert.equal(f.feed.company(id).coverage.state,'requested');assert.equal(f.reading.follows('alice').items[0].companyId,id);
+  const accepted=(await f.companies.route({...f.ctx('POST',path,body),idempotencyKey:'accept'})).body.request,id=publishRequest(f.db,accepted.companyId);
+  assert.notEqual(accepted.companyId,id);assert.equal(accepted.candidate.companyId,accepted.companyId);assert.equal(f.feed.company(id).coverage.state,'requested');assert.equal(f.reading.follows('alice').items[0].companyId,id);
   assert.equal(JSON.stringify(f.feed.company(id)).includes('alice'),false);assert(f.feed.companies({q:'New Company'}).items.some(c=>c.id===id));
   assert(f.intent.compilerCapabilities().values.companies.some(c=>c.id===id));
   f.follow(id,false,1);
@@ -249,6 +250,25 @@ test('exact-preview acceptance creates one canonical company and follows once wh
   const imported=await f.companies.route(f.ctx('POST','/company-requests',{input:'Alpha',requestKey:'imported'}));
   await f.companies.route({...f.ctx('POST',`/company-requests/${imported.body.request.id}/accept`,{candidateId:imported.body.request.candidate.id,previewRevision:1}),idempotencyKey:'accept-alpha'});
   assert(f.reading.follows('alice').items.some(c=>c.companyId==='alpha'));
+});
+
+test('followed-only and live results take nothing from a company that is still being added',async t=>{
+  // An imported company has the same name and official host, and a listing.
+  const f=fixture(t),rows=snapshot([['a-en','alpha',['en']],['new-role','source-uuid',['en']]]);
+  Object.assign(rows.jobs[1],{companyName:'New Company',companySlug:'new-company'});rows.companyIdentities=[{companyId:'source-uuid',officialDomain:'newcompany.com'}];f.store.importSnapshot(rows);
+  const {request}=(await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company Ltd',requestKey:'private'}))).body;await f.run('company_resolution');
+  const {candidate,previewRevision}=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0];
+  const {companyId}=(await f.companies.route({...f.ctx('POST',`/company-requests/${request.id}/accept`,{candidateId:candidate.id,previewRevision}),idempotencyKey:'private'})).body.request;
+  assert.deepEqual(f.reading.follows('alice').items.map(item=>item.companyId),[companyId]);
+  const search=await f.create({followedOnly:true,postingLanguages:[]}),revision=()=>f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision;
+  const both=async()=>[(await f.route('GET',`/searches/${search.id}/results?revision=${revision()}`)).body,
+    (await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:revision(),viewer:f.ctx('GET','/searches').viewer})).searches[0]];
+  const ids=answers=>answers.map(answer=>answer.items.map(item=>item.id));
+  const before=await both();
+  assert.deepEqual(ids(before),[[],[]]);assert.doesNotMatch(JSON.stringify(before),/New Company|newcompany/u);
+  assert.equal(JSON.stringify(before).includes(requestedCompanyId(f.db,companyId)),false);
+  f.follow('alpha',true,f.reading.follows('alice').revision);
+  assert.deepEqual(ids(await both()),[['a-en'],['a-en']]);
 });
 
 test('real account deletion, rollback, reopen and restored-session invalidation include reading state without affecting another owner',async t=>{
@@ -277,7 +297,7 @@ test('real account deletion, rollback, reopen and restored-session invalidation 
 test('official host metadata does not silently expand a requested-company follow or search to a source UUID',async t=>{
   const f=fixture(t),created=await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company',requestKey:'request-before-import'}));await f.run('company_resolution');
   const candidate=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0],acceptBody={candidateId:candidate.candidate.id,previewRevision:1},acceptPath=`/company-requests/${candidate.id}/accept`;
-  const accepted=(await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'})).body.request,publicId=accepted.companyId;publishRequestedCompany(f.db,publicId,0);
+  const accepted=(await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'})).body.request,publicId=publishRequest(f.db,accepted.companyId);
   const search=await f.create({followedOnly:true,postingLanguages:['en']});assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=1`)).body.items,[]);
   const imported=snapshot([['new-role','source-uuid',['en']]]);imported.jobs[0].companyName='New Company';imported.jobs[0].companySlug='new-company';imported.companyIdentities=[{companyId:'source-uuid',officialDomain:'newcompany.com'}];f.store.importSnapshot(imported);
   assert.equal(f.feed.company(publicId).id,publicId);assert.equal(f.feed.company('source-uuid').id,'source-uuid');assert.equal(f.feed.company(publicId).websiteUrl,'https://newcompany.com/');

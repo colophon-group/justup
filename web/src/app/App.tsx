@@ -344,6 +344,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
           {interactive || route.page === "jobs" ? <SearchWorkspace
             key={`search-${epoch}-${searchGeneration}`}
             followInvalidation={follows.invalidation}
+            followsNothing={follows.loaded && !follows.items.size}
             client={client}
             session={session}
             active={route.page === "jobs"}

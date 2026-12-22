@@ -9,6 +9,7 @@ import {createCompanyReports} from './company-reports.mjs';
 import {createTasks} from './tasks.mjs';
 import {createCompanyService} from './companies.mjs';
 import {listRequestedCompany} from './company-test-fixtures.mjs';
+import {requestedCompanyId} from './requested-companies.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00.000Z'),iso=new Date(AT).toISOString();
 const candidate=name=>({name,domain:'group.example.org',websiteUrl:'https://group.example.org/',evidenceUrls:['https://group.example.org/about']});
@@ -37,10 +38,10 @@ test('distinct source IDs sharing an official host keep separate catalogue, foll
 });
 
 test('requests on one official domain share an entry only with the same name or website address',t=>{
-  const f=fixture(t),id=f.feed.requestCompany(candidate('Subsidiary A'));
-  assert.equal(f.feed.requestCompany(candidate('Subsidiary A, Inc.')),id);
-  assert.equal(f.feed.requestCompany({...candidate(' subsidiary a '),domain:'www.group.example.org',websiteUrl:'https://www.group.example.org/a'}),id);
-  assert.notEqual(f.feed.requestCompany({...candidate('Subsidiary B'),websiteUrl:'https://group.example.org/b'}),id);
+  const f=fixture(t),entry=value=>requestedCompanyId(f.db,f.feed.requestCompany(value)),id=entry(candidate('Subsidiary A'));
+  assert.equal(entry(candidate('Subsidiary A, Inc.')),id);
+  assert.equal(entry({...candidate(' subsidiary a '),domain:'www.group.example.org',websiteUrl:'https://www.group.example.org/a'}),id);
+  assert.notEqual(entry({...candidate('Subsidiary B'),websiteUrl:'https://group.example.org/b'}),id);
 });
 
 test('refresh preserves an existing stored mapping without spreading it to another source on the same host',t=>{

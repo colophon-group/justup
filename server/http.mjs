@@ -126,7 +126,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     const features=capabilities(locale);
     return { serverTime: new Date(now()).toISOString(), user: viewer?.account ?? null, expiresAt: viewer ? new Date(viewer.expiresAt).toISOString() : null,
       access: viewer?{...viewer.access,billingEnabled:features.billing===true}:GUEST_ACCESS, visitor:visitorService?.publicVisitor(visitor)??null, csrfToken: csrf(token, guestToken), capabilities: features,
-      policies:policies(locale), authentication: authentication(locale), coverage: feed.coverage() };
+      policies:policies(locale), authentication: authentication(locale) };
   }
   return async function handler(req, res) {
     const requestId = randomUUID(), started = now(); let category = 'unknown';
@@ -287,7 +287,11 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
           throw problem('invalid_query');
         return finish(200, feed.companyPositions(decodePath(positionsMatch[1]), {viewer, cursor:url.searchParams.get('cursor')}));
       }
-      if (method === 'GET' && /^\/companies\/[^/]+$/.test(path)) return finish(200, feed.company(decodePath(path.split('/')[2]), {ownerId:viewer?.account?.id}));
+      if (method === 'GET' && /^\/companies\/[^/]+$/.test(path)) {
+        const id = decodePath(path.split('/')[2]), company = feed.company(id, {ownerId:viewer?.account?.id});
+        // An earlier ID of the company: the browser goes on to the current address.
+        return finish(200, company.id === id ? company : {...company, movedFrom:id});
+      }
       if (method === 'GET' && path === '/health') {
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
         return finish(readiness.ready ? 200 : 503, { ...readiness, coverage: feed.coverage(), ingest: feed.ingestStatus() });

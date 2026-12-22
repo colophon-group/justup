@@ -49,6 +49,8 @@ line (posting languages and "Followed only") and a list of results.
 - **Scrolling.** Older matches are revealed one row at a time as the reader scrolls
   ([motion](motion-design.md)). "Looking for more matches" and "No more matches in the last 14 days" are
   distinct states.
+- **Empty results.** The end of an empty feed says what to do next: change the search or ask for a company;
+  with "Followed only" on, follow a first company, or turn the limit off.
 - **Live arrivals.** While a search is open, new matching postings arrive over Server-Sent Events and are
   inserted without moving the row being read ([live results](live-results.md)).
 

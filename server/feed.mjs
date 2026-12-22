@@ -34,10 +34,10 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS) || !window(cursorTtlMs, DAY_MS)
       || Buffer.byteLength(cursorSecret) < 32) throw new TypeError('Invalid feed configuration.');
   initializeCompanyIdentities(db);
-  const canonicalId=id=>canonicalCompanyId(db,id);
   initializeCompanyProgress(db);
   initializeRequestedCompanies(db);
   const requests=createRequestedCompanies({db});
+  const canonicalId=id=>canonicalCompanyId(db,requests.catalogueId(id));
   const setup=createCompanyProgress({db,canonicalCompanyId:canonicalId,now});
   const latest = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const generation = () => latest()?.generation ?? null;
@@ -115,7 +115,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const id=canonicalId(job.companyId),known=requests.published(id);
     return { id, name:known?.name??job.companyName, slug: job.companySlug, logoUrl: null,
       websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot' }, setup:readSetup(id), history: null,
-      evidence: [...(known?.evidence??[]),{ source: 'jobseek_public', url: typeof job.companySlug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(job.companySlug)
+      evidence: [{ source: 'jobseek_public', url: typeof job.companySlug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(job.companySlug)
         ? `https://jseek.co/en/company/${job.companySlug}` : 'https://jseek.co/' }] };
   }
   // privateCompanies: unpublished companies of the one account that reads this page.
@@ -183,20 +183,13 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     if(!own)throw problem('not_found',404,'Not found.');
     return own;
   }
-  const beingAdded=id=>{id=canonicalId(id);return requests.unpublished(id)&&!companyJob(id);};
-  // After a request is deleted: whether its account lost sight of a company being added, which goes with its last request.
-  function withdrawRequest(ownerId,id) {
-    id=canonicalId(id);
-    if(!beingAdded(id)||requests.privateTo(ownerId,id))return false;
-    requests.dropUnrequested(id);return true;
-  }
   // The company a confirmed candidate stands for. A confirmed catalogue ID establishes reuse. Names and
   // official hosts do not bind a newly researched request to any imported source identity.
   function requestCompany(candidate,ownerId) {
     if(candidate.companyId)return company(candidate.companyId,{ownerId}).id;
     if(!candidate.domain)throw problem('preview_conflict',409);
-    return requests.join(candidate);
+    return requests.join(candidate,ownerId);
   }
   const companyPositions = (id, options) => list(options,company(id));
-  return { list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded,withdrawRequest,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }
