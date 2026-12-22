@@ -44,7 +44,7 @@ async function sharedAccounts(context, baseURL, options = {}) {
     user: owner && owner !== 'visitor' ? { id: owner, email: `${names[owner]}@example.test` } : null,
     visitor: owner === 'visitor' ? { id: 'visitor-1', expiresAt: new Date(state.deadline).toISOString() } : null,
     serverTime: new Date(state.now).toISOString(),
-    expiresAt: owner && owner !== 'visitor' ? new Date(state.deadlineKind === 'session' ? state.deadline : START + 3_600_000).toISOString() : null,
+    expiresAt: owner && owner !== 'visitor' ? new Date(state.deadlineKind === 'session' ? state.deadline : START + 7_200_000).toISOString() : null,
     csrfToken: `csrf-${owner || 'guest'}`,
     access: accessOf(owner),
     capabilities: { search: true, visitorSearch: owner === 'visitor', companyRequests: false, follows: false, viewed: false, preferences: false, sse: false },
@@ -602,7 +602,7 @@ for (const signal of [true, false]) test(`text kept after a refused request neve
   await reader.locator('#refresh-results').click();
   await expect(reader.locator('#service-notice')).toContainText('Your searches without an account no longer exist.');
   await expect(reader.locator('#query')).toHaveValue('Typed by the visitor');
-  if (signal) { await returnToTab(other); await expect(other.locator('#retry-session')).toHaveCount(0); await signIn(other, 'beta'); }
+  if (signal) { await returnToTab(other); await expect(other.locator('#search-status')).toContainText('Your searches without an account no longer exist.'); await signIn(other, 'beta'); }
   else { await context.addCookies([{ url: baseURL, name: 'fixture_owner', value: 'beta' }]); await returnToTab(reader); }
   await revealJob(reader, '[data-job="beta-job"]');
   await expect(reader.locator('#query')).not.toHaveValue('Typed by the visitor');

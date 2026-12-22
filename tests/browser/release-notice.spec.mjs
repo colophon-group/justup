@@ -34,7 +34,8 @@ test('another release alone shows nothing, and neither does a failure while the 
   await page.locator('#refresh-results').click(); await (await checked).finished();
   // A later answer is on screen, so an offer would be too.
   state.results = completed([job(2)]); await page.locator('#resume-results, #refresh-results').first().click();
-  await expect(page.locator('[data-job="job-2"]')).toHaveCount(1); await expect(notice(page)).toBeEmpty();
+  // The new row waits until its place in the list is in view.
+  await expect.poll(async () => { await page.locator('#feed-tail').evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' })); return page.locator('[data-job="job-2"]').count(); }).toBe(1); await expect(notice(page)).toBeEmpty();
 });
 test('text that cannot be saved holds the reload until the reader presses again', async ({ page }) => {
   const { state } = await open(page, { 'GET /session': session(), 'PATCH /workspace': { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } } }); await page.goto('/');
