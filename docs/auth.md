@@ -59,16 +59,16 @@ The daily count of a network is stored in `justup_sign_in_network_usage` under a
 
 ## Configure mail
 
-The runner configuration takes `signInMail:{apiKey,codeKey,maxDaily,maxMonthly,alertsDaily,alertsMonthly}`; all are required.
+The runner configuration takes `signInMail:{apiKey,codeKey,maxDaily,maxMonthly,alertReserve}`; all are required.
 
 | Setting | Meaning |
 | --- | --- |
 | `maxDaily`, `maxMonthly` | The mails a day and a month that the [Resend plan](https://resend.com/docs/knowledge-base/account-quotas-and-limits) allows. Received mails count towards it too. |
-| `alertsDaily`, `alertsMonthly` | The part of them kept for operator alerts. Sign-in and deletion codes never use it. |
+| `alertReserve` | How many of the day's mails, and of the month's, are kept for operator alerts. Sign-in and deletion codes stop at each limit minus this share. |
 
-Each is a positive whole number, no daily value exceeds the monthly one, and at least two code mails a day must be left. The rest follows from these settings:
+Each is a positive whole number, `maxDaily` does not exceed `maxMonthly`, and `alertReserve` is smaller than each limit. At least two code mails a day must be left. The rest follows from these settings:
 
-- Code mails are the limits without the alert part. One day uses at most a tenth of the month's.
+- Code mails are the limits without the alert share. One day uses at most a tenth of the month's.
 - The last twentieth of the code mails is only for deletion codes, so an account can be deleted when sign-in codes have stopped.
 - One network can request a twentieth of a day's sign-in codes.
 
@@ -92,13 +92,13 @@ Signing out revokes one session. The reply also sets a fresh guest CSRF seed and
 
 `POST /account/deletion-code` with `{}` sends a code to the account's address (`202`). `DELETE /account` with exactly `{code}` uses it. A sign-in code cannot delete an account, and a deletion code cannot sign in. Both routes work while processing is closed.
 
-Billing must stop first. While Stripe termination is pending the request answers `billing_termination_pending`, and the account and the code stay valid for a retry. Then one transaction rechecks the session, spends the code, revokes all sessions and outstanding codes for the address, runs every feature's synchronous deletion hook, and removes the acceptance and the account. The backup-generation barrier completes before the private rows go ([API guide](api.md)).
+Billing must stop first. While Stripe termination is pending the request answers `billing_termination_pending`, and the account and the code stay valid for a retry. Then one transaction rechecks the session, spends the code, revokes all sessions and outstanding codes for the address, runs every feature's synchronous deletion hook, and removes the acceptance and the account. The deletion is written to the [deletion journal](../server/README.md#private-deletion-and-recovery) in that transaction, before the private rows go. If the journal or any hook fails, everything rolls back, the code included.
 
 ## Cleanup and restore
 
 The API removes expired sessions and challenges at startup and once a minute. If cleanup fails, sign-in closes until it succeeds. Accounts have no age limit.
 
-Preparing a restored database revokes every session and outstanding code, counts at least half of the current day's and month's code mails as used, clears hosted billing URLs and invalidates billing-termination proof. Accounts and acceptance records remain.
+Preparing a restored database [repeats the deletions](../server/README.md#private-deletion-and-recovery) made since the backup, revokes every session and outstanding code, counts at least half of the current day's and month's code mails as used, clears hosted billing URLs and invalidates billing-termination proof. Accounts and acceptance records remain.
 
 ## Tests
 

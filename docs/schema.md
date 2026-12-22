@@ -5,11 +5,11 @@ read_when: Changing durable SQL names, the schema epoch or restoring a database.
 
 # Database schema
 
-The application SQLite schema epoch is **4**. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
+The application SQLite schema epoch is **5**. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
 auth-owned restore receipt report this same epoch. `server/schema.mjs` owns the epoch; each feature module
 creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 
-A new empty database initializes epoch 4. Startup rejects a populated database with any other epoch, or one
+A new empty database initializes epoch 5. Startup rejects a populated database with any other epoch, or one
 that lacks `justup_jobs` or `justup_companies`. There is no migration between epochs.
 
 Ingest runs, accepted search configurations, runner heartbeat messages, source-coverage snapshots and model
@@ -19,8 +19,8 @@ values are unrelated to the database epoch.
 ## Prepare a restored database
 
 Restore a backup to a new separate file, then prepare it with
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite`. The command checks the epoch and
-revokes every restored session. It refuses the live database path and never activates or overwrites the live
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite`. The command checks the epoch, repeats
+the deletions made since the backup and revokes every restored session. It refuses the live database path and never activates or overwrites the live
 database.
 
 Recovery preserves the job store and the spend ledger as of the backup; the next ingest run brings the jobs up to date. A backup understates spend
@@ -28,5 +28,5 @@ made after it, so preparation also records a `restored_database` halt for every 
 `anthropic`). The AI filter, search and Hiring Wire stay off until an operator has compared each provider's
 console with the ledger and cleared its halt ([matching](matching.md#provider-client-and-spend-ledger),
 [model tasks](models.md#the-claude-adapter)). The command's output lists the halted providers
-as `spendHalted`. The live private deletion generation is also independent of snapshots and must never be replaced
-by a backed-up value.
+as `spendHalted`. The deletion journal it reads lies beside the live database
+([private deletion and recovery](../server/README.md#private-deletion-and-recovery)).

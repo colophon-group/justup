@@ -162,21 +162,21 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
 }
 
 // The code mails a day and a month that the plan leaves after the alerts.
-function codeMails({ maxDaily, maxMonthly, alertsDaily, alertsMonthly }) {
-  const monthly = maxMonthly - alertsMonthly;
-  return { daily: Math.min(maxDaily - alertsDaily, Math.floor(monthly / DAY_OF_MONTH)), monthly };
+function codeMails({ maxDaily, maxMonthly, alertReserve }) {
+  const monthly = maxMonthly - alertReserve;
+  return { daily: Math.min(maxDaily - alertReserve, Math.floor(monthly / DAY_OF_MONTH)), monthly };
 }
 
 // The Resend key is required only when the runner builds its own Resend client.
 // A caller that injects a mail client (the local run) omits it. maxDaily and
-// maxMonthly are what the Resend plan allows; alertsDaily and alertsMonthly are
-// the part kept for operator alerts, which code mail never uses.
+// maxMonthly are what the Resend plan allows; alertReserve is
+// the part of each kept for operator alerts, which code mail never uses.
 export function validateSignInMailConfig(value, { clientInjected = false } = {}) {
   if (value === undefined) return value;
   const positive = number => Number.isSafeInteger(number) && number >= 1;
-  if (!exact(value, ['codeKey', 'maxDaily', 'maxMonthly', 'alertsDaily', 'alertsMonthly', ...(clientInjected ? [] : ['apiKey'])]) || !validKey(value.codeKey)
-      || ![value.maxDaily, value.maxMonthly, value.alertsDaily, value.alertsMonthly].every(positive)
-      || value.maxDaily > value.maxMonthly || value.alertsDaily > value.alertsMonthly || Object.values(codeMails(value)).some(count => count < 2)
+  if (!exact(value, ['codeKey', 'maxDaily', 'maxMonthly', 'alertReserve', ...(clientInjected ? [] : ['apiKey'])]) || !validKey(value.codeKey)
+      || ![value.maxDaily, value.maxMonthly, value.alertReserve].every(positive)
+      || value.maxDaily > value.maxMonthly || Object.values(codeMails(value)).some(count => count < 2)
       || !clientInjected && (typeof value.apiKey !== 'string' || !/^[\x21-\x7e]{8,512}$/.test(value.apiKey))) throw new Error('The sign-in mail configuration is unavailable.');
   return value;
 }

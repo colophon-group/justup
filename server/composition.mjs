@@ -64,7 +64,7 @@ export function createApiServices(deps){
   // Explicit allowlist: even an accidental caller config containing secrets is
   // never passed into feature providers or retained in an API-side model object.
   const apiConfig={maxCompanyRequestsPerOwner:config.maxCompanyRequestsPerOwner,matching:config.matching,visitor:config.visitor};
-  const identityConfig={...apiConfig,dbPath:config.dbPath??':memory:',sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity,privateGenerationPath:config.privateGenerationPath};
+  const identityConfig={...apiConfig,dbPath:config.dbPath??':memory:',sourceCommit:config.sourceCommit,buildIdentity:config.buildIdentity};
   // Policy closure and exact metadata changes must reach the published proof,
   // without reading any provider configuration from the caller.
   for(const key of ['policyVersion','policiesReviewed','policyLocales','policyFallbacks','policyAssetProof','privacyUrl','usageUrl','allowedOrigin','allowInsecureLocalhost'])Object.defineProperty(identityConfig,key,{enumerable:true,get:()=>config[key]});

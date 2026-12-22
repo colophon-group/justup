@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { CODE_TTL_MS, createSignInCodes, createSignInMailer, prepareRestoredSignIn, validateSignInMailConfig } from './sign-in-codes.mjs';
+import { deletionJournalPath } from './deletion-journal.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, instantClock, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
 
@@ -225,7 +226,7 @@ test('sign-in mail does not use the task queue', async t => {
 
 // A small plan: 44 mails a day, 4 of them for operator alerts. Of the 40 code mails
 // two are kept for deletion, and one network can request one sign-in code a day.
-const SMALL_PLAN = { maxDaily: 44, maxMonthly: 620, alertsDaily: 4, alertsMonthly: 124 };
+const SMALL_PLAN = { maxDaily: 44, maxMonthly: 504, alertReserve: 4 };
 const used = (s, sends, period = '2026-12-22') => s.db.prepare('INSERT OR REPLACE INTO justup_sign_in_mail_usage VALUES(?,?)').run(period, sends);
 
 test('sign-in codes stop at their part, deletion codes go on, and neither touches the share for operator alerts', async t => {
@@ -256,7 +257,7 @@ test('one network at its maximum leaves others able to sign in', async t => {
 });
 
 test('one day uses at most a tenth of the month, and a used-up month resumes on the first', async t => {
-  const s = await setup(t, { mailbox: { maxDaily: 3000, maxMonthly: 3100, alertsDaily: 10, alertsMonthly: 100 } }), b = s.browser();
+  const s = await setup(t, { mailbox: { maxDaily: 3000, maxMonthly: 3100, alertReserve: 100 } }), b = s.browser();
   used(s, 284); assert.equal((await b.session()).body.authentication.codesEnabled, true);
   used(s, 285); assert.equal((await b.session()).body.authentication.codesResumeAt, '2026-12-23T00:00:00.000Z');
   used(s, 2850, '2026-12'); assert.equal((await b.session()).body.authentication.codesResumeAt, '2027-01-01T00:00:00.000Z'); assert.equal((await b.request()).retryAfter, 9 * 86_400 + 15 * 3600);
@@ -290,9 +291,9 @@ test('requests are refused while the runner cannot send, and roles must share on
   assert.equal((await b.request()).code, 'dependency_unavailable');
   ready = true; assert.equal((await b.session()).body.authentication.codesEnabled, true);
   s.db.prepare("UPDATE justup_sign_in_delivery SET key_sha256='another key'").run(); assert.equal((await b.request()).status, 503);
-  const valid = { codeKey: 'k'.repeat(32), apiKey: 're_synthetic', maxDaily: 100, maxMonthly: 3000, alertsDaily: 10, alertsMonthly: 300 };
+  const valid = { codeKey: 'k'.repeat(32), apiKey: 're_synthetic', maxDaily: 100, maxMonthly: 3000, alertReserve: 10 };
   assert.equal(validateSignInMailConfig(valid), valid); assert.equal(validateSignInMailConfig(undefined), undefined);
-  for (const change of [{ codeKey: 'short' }, { apiKey: 'with space' }, { maxDaily: 0 }, { maxDaily: undefined }, { maxMonthly: 3000.5 }, { maxMonthly: 99 }, { alertsDaily: 0 }, { alertsDaily: 100 }, { alertsMonthly: 3000 }, { alertsMonthly: 9 }, { maxDaily: 11 }, { extra: true }]) assert.throws(() => validateSignInMailConfig({ ...valid, ...change }));
+  for (const change of [{ codeKey: 'short' }, { apiKey: 'with space' }, { maxDaily: 0 }, { maxDaily: undefined }, { maxMonthly: 3000.5 }, { maxMonthly: 99 }, { alertReserve: 0 }, { alertReserve: undefined }, { alertReserve: 100 }, { alertReserve: 99 }, { maxMonthly: 100, alertReserve: 100 }, { maxDaily: 11 }, { extra: true }]) assert.throws(() => validateSignInMailConfig({ ...valid, ...change }));
   assert.throws(() => createSignInCodes({ db: s.db, config: { signInCodeKey: 'short' } }), /Invalid sign-in code key/);
 });
 
@@ -314,7 +315,7 @@ test('confirmation issues a fresh session, revokes the previous one and clears g
 // The mail loop alone, over queued rows.
 function mailLoop(t, sendCode, { rows = 1, time = instantClock() } = {}) {
   const db = new DatabaseSync(':memory:'), events = []; t.after(() => db.close());
-  const config = { codeKey: SIGN_IN_CONFIG.signInCodeKey, maxDaily: 1010, maxMonthly: 31_310, alertsDaily: 10, alertsMonthly: 310 };
+  const config = { codeKey: SIGN_IN_CONFIG.signInCodeKey, maxDaily: 1010, maxMonthly: 31_010, alertReserve: 10 };
   const start = () => createSignInMailer({ db, now: () => START, config, client: { sendCode }, logger: event => events.push(event), ...time });
   const mailer = start(), codes = createSignInCodes({ db, now: () => START, config: SIGN_IN_CONFIG, mailReady: () => true }), limit = Object.assign(() => 1, { check() {} });
   for (let i = 0; i < rows; i++) codes.request({ purpose: 'sign_in', email: `reader-${i}@example.test`, locale: 'en', network: 'n', limit });
@@ -380,8 +381,8 @@ test('no address, code, cookie or challenge identity reaches logs, errors or URL
 
 test('restore preparation ends every outstanding code', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-codes-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const s = await setup(t), b = s.browser(), restored = join(dir, 'restored.sqlite'); await b.signIn(); await b.request(); await s.mailbox.codeFor(EMAIL);
-  s.db.prepare('VACUUM INTO ?').run(restored); await prepareRestoredDatabase({ dbPath: restored });
+  const live = join(dir, 'live.sqlite'), s = await setup(t, { config: { dbPath: live } }), b = s.browser(), restored = join(dir, 'restored.sqlite'); await b.signIn(); await b.request(); await s.mailbox.codeFor(EMAIL);
+  s.db.prepare('VACUUM INTO ?').run(restored); await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(live), now: s.now });
   const db = new DatabaseSync(restored); t.after(() => db.close());
   for (const [table, left] of [['justup_sign_in_challenges', 0], ['auth_sessions', 0], ['auth_accounts', 1]]) assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, left, table);
 });

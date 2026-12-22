@@ -36,8 +36,8 @@ const BUILD_IDENTITY = 'local';
 
 export function localPaths(root = LOCAL_ROOT) {
   const directory = join(root, '.justup', 'local');
-  return { directory, dbPath: join(directory, 'justup.sqlite'), privateGenerationPath: join(directory, 'private-generation'),
-    backupDir: join(directory, 'backups'), runnerStatusPath: join(directory, 'runner-status.json'), keysPath: join(directory, 'keys.json') };
+  return { directory, dbPath: join(directory, 'justup.sqlite'),
+    runnerStatusPath: join(directory, 'runner-status.json'), keysPath: join(directory, 'keys.json') };
 }
 
 // Stable per-store secrets, written by the seed so cursors, CSRF tokens and
@@ -78,14 +78,14 @@ export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, ke
   const freshness = { sweepTtlMs: DAY_MS, sourceTtlMs: 7 * DAY_MS };
   const identity = { dbPath: paths.dbPath, runnerStatusPath: paths.runnerStatusPath, sourceCommit: commit, buildIdentity: BUILD_IDENTITY };
   const api = { ...identity, ...freshness, ...await localPolicies(origin, commit), servicesEnabled: true,
-    privateGenerationPath: paths.privateGenerationPath, backupDir: paths.backupDir, allowedOrigin: origin, allowInsecureLocalhost: true,
+    allowedOrigin: origin, allowInsecureLocalhost: true,
     csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey,
     // Every local browser shares one loopback address; the deployed per-client limits would block a reviewer switching accounts.
     rateLimits: { auth: 60, signup: 60, code: 60, codeAddress: 60, codeAttempt: 60, visitor: 300, mutation: 300, read: 1200 } };
   // The runner gets its model, company research, AI filter and mail clients from openLocalRunner, so its
   // configuration names no provider and carries no provider key.
   const runner = { ...identity, ...freshness, sharedState: false,
-    signInMail: { codeKey: keys.signInCodeKey, maxDaily: 10_000, maxMonthly: 200_000, alertsDaily: 1, alertsMonthly: 1 } };
+    signInMail: { codeKey: keys.signInCodeKey, maxDaily: 10_000, maxMonthly: 200_000, alertReserve: 1 } };
   return { paths, api, runner };
 }
 

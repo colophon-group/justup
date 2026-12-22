@@ -36,11 +36,11 @@ function publicAccount(row) {
 // Identifies a session in private tables without storing its token.
 export const sessionHash = token => digest(token).toString('hex');
 
-export function createAuth({ db, config = {}, now = Date.now, deleteAccountData = () => {},
+export function createAuth({ db, config = {}, now = Date.now, deleteAccountData = () => {}, recordDeletion = () => {},
   billingEventVerifier = null, onAccessTransition, beforeAccountDelete = () => true }) {
   const sessionTtlMs = config.sessionTtlMs ?? SESSION_TTL_MS;
   if (!Number.isSafeInteger(sessionTtlMs) || sessionTtlMs < 1 || sessionTtlMs > MAX_TIMESTAMP
-      || typeof now !== 'function' || typeof deleteAccountData !== 'function' || typeof beforeAccountDelete !== 'function') {
+      || typeof now !== 'function' || typeof deleteAccountData !== 'function' || typeof recordDeletion !== 'function' || typeof beforeAccountDelete !== 'function') {
     throw new TypeError('Invalid authentication configuration.');
   }
 
@@ -189,8 +189,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     return hash ? removeSession.run(hash).changes === 1 : false;
   }
 
-  // The caller owns any filesystem privacy barrier. It must run in this hook
-  // before private SQL deletes and may throw to abort the whole SQL transaction.
+  // Feature deletion runs in this hook and may throw to abort the whole SQL transaction.
   function deleteStoredAccount(accountId) {
     removeAccountSessions.run(accountId);
     const result = deleteAccountData(accountId);
@@ -213,6 +212,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     return transaction(() => {
       if (!session(token)) throw failure('unauthenticated');
       consume?.();
+      recordDeletion('account', current.account.id);
       deleteStoredAccount(current.account.id);
       return { deleted: true };
     });
@@ -235,7 +235,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     return entitlements.activateFreePeriod(current.account.id);
   }
 
-  return { acceptPolicy, signIn, session, logout, deleteAccount, cleanup, invalidateAllSessions,
+  return { acceptPolicy, signIn, session, logout, deleteAccount, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
     activateFreePeriod, accessForAccount: entitlements.accessForAccount,
     applyBillingEvent: entitlements.applyBillingEvent };
 }
