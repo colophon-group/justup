@@ -1403,6 +1403,8 @@ export const messages = {
     "Connessione all’edizione…",
     "Conectando con la edición…"
   ],
+  "You’re signed out.": ["Du bist abgemeldet.", "Vous êtes déconnecté.", "Hai chiuso la sessione.", "Has cerrado sesión."],
+  "Your account has been deleted.": ["Dein Konto wurde gelöscht.", "Votre compte a été supprimé.", "Il tuo account è stato eliminato.", "Tu cuenta se ha eliminado."],
   "Your session expired. Reconnect before signing in again.": [
     "Deine Sitzung ist abgelaufen. Stelle die Verbindung wieder her, bevor du dich erneut anmeldest.",
     "Votre session a expiré. Reconnectez le service avant de vous reconnecter à votre compte.",

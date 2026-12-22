@@ -21,7 +21,7 @@ import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { sessionOwner } from '../api/sessionOwner.ts';
-import { confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionDeadlineRemaining } from './sessionCoherence.ts';
+import { confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
 export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap | undefined }) {
   const { t, locale, explicitRequestLocale, notice: localizeNotice } = useInterfaceLocale();
@@ -46,15 +46,23 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     [connecting, setConnecting] = useState(true),
     [epoch, setEpoch] = useState(0),
     [searchGeneration, setSearchGeneration] = useState(0);
-  const [quarantined, setQuarantined] = useState(false);
+  const [barrier, setBarrier] = useState<SessionBarrier>('open');
+  const quarantined = barrier !== 'open';
+  // The last session read failed, so the session on screen is unconfirmed.
+  const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [sessionRequestStart, setSessionRequestStart] = useState({ wall: 0, monotonic: 0 });
   const sessionStartedAt = sessionRequestStart.wall;
-  const positionsReady = !!session && !connecting && !quarantined;
+  const sessionStartedRef = useRef(0);
+  // Checking the session again keeps loaded positions and monitoring labels on screen.
+  const positionsReady = !!session && barrier !== 'hidden';
   const monitoringClock = positionsReady && session.serverTime
     ? {serverTime:Date.parse(session.serverTime),monotonic:sessionRequestStart.monotonic} : null;
-  const heldFocus = useRef<{ element: HTMLElement | null; x: number; y: number; selection: [number | null, number | null] | null } | null>(null);
+  const heldFocus = useRef<{ element: HTMLElement | null; scroll: { left: number; top: number } | null; selection: [number | null, number | null] | null } | null>(null);
   const consumedDeadline = useRef<string | null>(null);
   const ownershipUncertain = useRef(false);
+  // The account may have changed since the last confirmed session (in another tab, or a sign-in here); only a successful read settles it.
+  const ownerInDoubt = useRef(false);
+  const networkReturned = useRef(false);
   const [companyPrefill, setCompanyPrefill] =
     useState<CompanyRequestPrefill | null>(null);
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
@@ -85,7 +93,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const clearPrivate = useCallback(() => {
     heldFocus.current = null;
     ownershipUncertain.current = false;
-    setQuarantined(false);
+    ownerInDoubt.current = false;
+    setBarrier('open');
     client.setSession(null);
     sessionRef.current = null;
     setSession(null);
@@ -117,13 +126,16 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     if (previous && !keepVisitorEditor) ownershipUncertain.current = true;
     const localAuthentication = ownAuthentication.current;
     ownAuthentication.current = false;
+    if (recoveryUsername) ownerInDoubt.current = true;
+    networkReturned.current = false;
+    const nextBarrier = sessionBarrier(previous, { keepEditor: keepVisitorEditor, ownerInDoubt: ownerInDoubt.current, requestStarted: sessionStartedRef.current, now: Date.now() });
     if (previous && !keepVisitorEditor && !heldFocus.current) {
       const element = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      heldFocus.current = { element, x: scrollX, y: scrollY,
+      heldFocus.current = { element, scroll: nextBarrier === 'hidden' ? { left: scrollX, top: scrollY } : null,
         selection: element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement ? [element.selectionStart, element.selectionEnd] : null };
     }
     client.suspendSession();
-    setQuarantined(Boolean(previous) && !keepVisitorEditor);
+    setBarrier(nextBarrier);
     const controller = new AbortController();
     sessionRequest.current = controller;
     const started = { wall: Date.now(), monotonic: performance.now() };
@@ -133,7 +145,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       const next = await client.getSession(controller.signal);
       if (generation !== requestGeneration.current || controller.signal.aborted)
         return;
-      if (expiredSessionSnapshot(next, started.wall)) throw new Error("Your session expired. Reconnect before signing in again.");
+      if (expiredSessionSnapshot(next, started.wall)) {
+        if (nextBarrier === 'inert') setBarrier('hidden');
+        throw new Error("Your session expired. Reconnect before signing in again.");
+      }
       const changedOwner = sessionOwner(previous) !== sessionOwner(next);
       // A retired owned visitor intentionally receives a new unallocated hint
       // and CSRF seed. Preserve that local editor only for this owned renewal.
@@ -156,19 +171,26 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       client.setSession(next, Boolean(reclaimedVisitor || sameGuestBootstrap));
       setSession(next);
       setSessionRequestStart(started);
-      setQuarantined(false);
+      sessionStartedRef.current = started.wall;
+      setBarrier('open');
+      setSessionCheckFailed(false);
       ownershipUncertain.current = false;
+      ownerInDoubt.current = false;
       setNotice("");
       if (recoveredAuthentication) signalBus.current?.notify();
     } catch (error) {
-      if (generation === requestGeneration.current && !isAbortError(error))
+      if (generation === requestGeneration.current && !isAbortError(error)) {
+        setSessionCheckFailed(true);
         setNotice(errorText(error));
+        // The network came back while this read was already under way.
+        if (networkReturned.current) void refreshSession();
+      }
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
   }, [client]);
   const recoverAuthentication = useCallback((username: string) => refreshSession(false, username), [refreshSession]);
-  authenticationChanged.current = () => { ownAuthentication.current = true; signalBus.current?.notify(); };
+  authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   useLayoutEffect(() => {
     if (quarantined || !heldFocus.current) return;
     const held = heldFocus.current, generation = requestGeneration.current;
@@ -179,7 +201,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       if (held.selection && (held.element instanceof HTMLTextAreaElement || held.element instanceof HTMLInputElement)
         && held.selection[0] !== null && held.selection[1] !== null) held.element.setSelectionRange(...held.selection as [number, number]);
     }
-    window.scrollTo({ left: held.x, top: held.y, behavior: 'instant' });
+    if (held.scroll) window.scrollTo({ ...held.scroll, behavior: 'instant' });
   }, [quarantined, session]);
   useEffect(() => {
     let queued = false;
@@ -188,11 +210,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       queued = true;
       queueMicrotask(() => { queued = false; if (!sessionRequest.current && document.visibilityState !== 'hidden') void refreshSession(); });
     };
-    const bus = openSessionSignals(() => { void refreshSession(); });
+    const online = () => {
+      if (sessionRequest.current) networkReturned.current = true; else resume();
+    };
+    const bus = openSessionSignals(() => { ownerInDoubt.current = true; void refreshSession(); });
     signalBus.current = bus;
     window.addEventListener('pageshow', resume);
+    window.addEventListener('online', online);
     document.addEventListener('visibilitychange', resume);
-    return () => { bus.close(); signalBus.current = null; window.removeEventListener('pageshow', resume); document.removeEventListener('visibilitychange', resume); };
+    return () => { bus.close(); signalBus.current = null; window.removeEventListener('pageshow', resume); window.removeEventListener('online', online); document.removeEventListener('visibilitychange', resume); };
   }, [refreshSession]);
   useEffect(() => {
     if (!session || quarantined) return;
@@ -311,7 +337,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             <span id="live-label">
               {connecting
                 ? t("CONNECTING")
-                : session
+                : session && !sessionCheckFailed
                   ? t("LIVE EDITION")
                   : t("SERVICE UNAVAILABLE")}
             </span>
@@ -334,7 +360,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               >{t("Reconnect")}</button>
             ) : null}
           </div>
-          <div id="session-private-surfaces" style={{ visibility: quarantined ? 'hidden' : undefined }} inert={quarantined || undefined} aria-busy={quarantined}>
+          <div id="session-private-surfaces" style={{ visibility: barrier === 'hidden' ? 'hidden' : undefined }} inert={quarantined || undefined} aria-busy={quarantined && connecting}>
           {interactive || route.page === "jobs" ? <SearchWorkspace
             key={`search-${epoch}-${searchGeneration}`}
             followInvalidation={follows.invalidation}
