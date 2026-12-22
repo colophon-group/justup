@@ -188,7 +188,7 @@ test('a store from before requested companies were private keeps public only wha
 test('looking up a company the catalogue has shows it as listed, and one being added for someone else as new',async t=>{
   const f=await fixture(t);
   const listed=(await f.route('bob','POST','/company-requests',{input:'Listed Company',requestKey:'listed'})).body.request;
-  assert.equal(listed.companyId,'listed');assert.equal(listed.candidate.coverage.state,'imported_snapshot');assert.equal(listed.candidate.setup.state,'queued');
+  assert.equal(listed.companyId,'listed');assert.equal(listed.candidate.coverage.state,'imported_snapshot');assert.equal(listed.candidate.setup.state,'blocked');assert.equal(listed.candidate.setup.updatedAt,null);
   const {companyId}=await f.request('alice');
   const fresh=await f.lookup('bob');
   assert.equal(fresh.companyId,null);assert.equal(fresh.candidate.setup,undefined);assert.equal(fresh.candidate.coverage.state,'requested');

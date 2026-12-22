@@ -276,6 +276,65 @@ for (const width of [1411, 390]) {
   });
 }
 
+const lookUp = async page => {
+  await page.goto('/#request');
+  await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
+};
+const listedCandidate = setup => ({ request: companyRequest({ companyId: 'library',
+  candidate: { id: 'preview', name: 'Test Library', coverage: { state: 'requested' }, setup } }) });
+
+test('looking up a monitored company opens its page and leaves no request', async ({ page }) => {
+  const calls = await readerApi(page, {
+    'POST /company-requests': listedCandidate(monitored),
+    'DELETE /company-requests/request-1': {},
+  });
+  await lookUp(page);
+  await expect(page.locator('#request-content .eyebrow')).toHaveText('Already in our catalogue');
+  await expect(page.locator('#request-content .status')).toHaveText('Monitoring');
+  await expect(page.locator('#step-confirm')).toHaveClass('active');
+  await expect(page.locator('#accept-company')).toHaveCount(0);
+  await page.getByRole('button', { name: 'See company coverage ↗' }).click();
+  await expect(page).toHaveURL(/\/companies\/library$/u);
+  await expect.poll(() => calls.filter(call => call.key === 'DELETE /company-requests/request-1').length).toBe(1);
+  expect(calls.some(call => call.key.endsWith('/accept'))).toBe(false);
+});
+
+for (const fullAccess of [true, false]) {
+  test(`looking up a listed company that is being set up ${fullAccess ? 'requests its priority' : 'opens the membership page without full access'}`, async ({ page }) => {
+    const calls = await readerApi(page, {
+      'GET /session': reader({ access: { ...session().access, fullAccess } }),
+      'POST /company-requests': listedCandidate({ state: 'in_progress', updatedAt: now }),
+      'POST /company-requests/request-1/accept': { request: { ...accepted('library', 'premium'), id: 'request-1', candidate: { id: 'preview', name: 'Test Library', coverage: { state: 'requested' } } } },
+    });
+    await lookUp(page);
+    await page.getByRole('button', { name: 'Yes, request priority ↗' }).click();
+    if (fullAccess) await expect(page.locator('#request-content')).toContainText('Plus priority · Your request gets priority.');
+    else await expect(page).toHaveURL(/#membership$/u);
+    expect(calls.some(call => call.key.endsWith('/accept'))).toBe(fullAccess);
+  });
+}
+
+test('a confirmed request ends on the list, keeps its three steps in columns on a phone and leads to the Requested view', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await readerApi(page, {
+    'POST /company-requests': { request: companyRequest() },
+    'POST /company-requests/request-1/accept': { request: { ...accepted('meridian', 'standard'), id: 'request-1', candidate: { id: 'preview', name: 'Meridian', coverage: { state: 'being_added' } } } },
+  });
+  await lookUp(page);
+  await page.getByRole('button', { name: 'Yes, that’s the one ↗' }).click();
+  await expect(page.locator('.success-stamp')).toHaveText('On the list.');
+  await expect(page.getByRole('heading', { name: 'Meridian is in the catalogue.' })).toBeVisible();
+  await expect(page.locator('#request-content .status')).toHaveText('Being added');
+  await expect(page.locator('#request-content .status-note')).toHaveText('Standard request');
+  await expect(page.locator('#step-add')).toHaveClass('active');
+  const tops = await page.locator('.request-steps li').evaluateAll(steps => steps.map(step => step.getBoundingClientRect().top));
+  expect(new Set(tops).size).toBe(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('link', { name: 'Track your request' }).click();
+  await expect(page.getByRole('group', { name: 'Company filters' }).getByRole('button', { name: /^Requested/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(row(page, 'meridian')).toHaveCount(1);
+});
+
 for (const [reason, text] of [['research_limit_day', 'Company research has reached today’s limit. Try again after 00:00 UTC.'],
   ['research_limit_month', 'Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.']]) {
   test(`a lookup stopped by the ${reason} spend limit says when research resumes`, async ({ page }) => {
