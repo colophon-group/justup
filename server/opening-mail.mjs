@@ -159,9 +159,9 @@ export function createOpeningMailer({ db, mailer, now = Date.now, logger = () =>
     // Sends at most one mail. The runner calls this every few seconds.
     async sendNext() {
       const sale = readPlusSale(db);
-      if (running || !mailer.available() || !sale || now() < sale.opensAt) return false;
+      if (running || !sale || now() < sale.opensAt) return false;
       report(sale);
-      if (sale.held || !sale.onSale || now() >= sale.opensAt + WEEK_MS || now() < pausedUntil) return false;
+      if (!mailer.available() || sale.held || !sale.onSale || now() >= sale.opensAt + WEEK_MS || now() < pausedUntil) return false;
       running = true;
       try {
         const result = await mailer.sendOther({ share: SHARE, claim: () => claim(sale.opensAt), compose: ({ mailId, email, locale, endsAt }) => ({ mailId, email, ...openingMail(locale, endsAt) }) });
@@ -177,27 +177,24 @@ export function createOpeningMailer({ db, mailer, now = Date.now, logger = () =>
   };
 }
 
-// After a restore the operator says who has the mail, in two steps. `markTold` takes the addresses that Resend shows as
-// recipients and marks their accounts; it can be repeated, also after the release. `releaseTo` lets the mail go on to the
-// number of readers that the first step named, so that nobody releases it without having seen that number.
-export function markTold({ db, addresses, now = Date.now }) {
+// After a restore the operator says who has the mail: `addresses` are those that Resend shows as recipients. Without
+// `readers` this only counts, because a mark cannot be taken back and a wrong list would leave its readers without the mail.
+// With the number that was counted it marks their accounts and lets the mail go on, all at once or not at all. Once the
+// mail goes on, the same adds marks that were missing.
+export function resumeOpeningMail({ db, addresses, readers = null, now = Date.now }) {
   initialize(db);
   return transaction(db, () => {
     const sale = readPlusSale(db); if (!sale) throw new Error('Plus was never put on sale, so there is no such mail.');
-    const accounts = [...new Set(addresses)].map(address => db.prepare('SELECT id FROM auth_accounts WHERE email=?').get(address)?.id), known = accounts.filter(Boolean);
-    if (accounts.length && !known.length) throw new Error('No address in the file belongs to an account, so it is probably the wrong list. Nothing was changed, and the file is kept.');
-    for (const id of known) db.prepare(`INSERT INTO justup_account_mails(mail_id,account_id,kind,locale,created_at,sent_at) VALUES(?,?,?,?,?,?)
+    const accounts = [...new Set(addresses)].map(address => db.prepare('SELECT id FROM auth_accounts WHERE email=?').get(address)?.id), told = new Set(accounts.filter(Boolean));
+    if (accounts.length && !told.size) throw new Error('No address in the file belongs to an account, so it is probably the wrong list. Nothing was changed, and the file is kept.');
+    const tried = db.prepare('SELECT account_id id FROM justup_account_mails WHERE kind=? AND sent_at IS NULL').all(KIND);
+    const wouldGetIt = [...untold(db, now, sale.opensAt), ...tried].filter(({ id }) => !told.has(id)).length, counts = { told: told.size, unknown: accounts.length - told.size, wouldGetIt };
+    if (readers === null) return { openingMail: sale.held ? 'held' : 'released', ...counts };
+    if (readers !== wouldGetIt) throw new Error(`${wouldGetIt} readers would get the mail, not ${readers}. Nothing was changed.`);
+    for (const id of told) db.prepare(`INSERT INTO justup_account_mails(mail_id,account_id,kind,locale,created_at,sent_at) VALUES(?,?,?,?,?,?)
       ON CONFLICT(mail_id) DO UPDATE SET sent_at=coalesce(sent_at,excluded.sent_at)`).run(mailIdOf(id), id, KIND, localeOf(db, id), now(), now());
-    return { openingMail: sale.held ? 'held' : 'released', told: known.length, unknown: accounts.length - known.length, wouldGetIt: openingMailCounts({ db, now, opensAt: sale.opensAt }).open };
-  });
-}
-export function releaseTo({ db, readers, now = Date.now }) {
-  initialize(db);
-  return transaction(db, () => {
     releaseOpeningMail(db);
-    const { open } = openingMailCounts({ db, now, opensAt: readPlusSale(db).opensAt });
-    if (open !== readers) throw new Error(`${open} readers would get the mail, not ${readers}. Nothing was changed.`);
-    return { openingMail: 'released', getsIt: open };
+    return { openingMail: 'released', ...counts };
   });
 }
 
@@ -209,16 +206,18 @@ function readAddresses(path) {
   if (!addresses.length) throw new Error('The file names no address. If Resend shows no such mail, use --sent-to-nobody.');
   return addresses;
 }
-// Prints counts only. The file with the addresses is deleted once their accounts are marked, and kept when anything fails before.
+// Prints counts only. The file with the addresses is deleted once their accounts are marked, and kept otherwise.
 export function openingMailCommand({ args, env = process.env, now }) {
-  const [mode, value] = args, step = `${mode} ${args.length}`, release = step === '--release 2' && /^\d{1,9}$/.test(value);
-  if (!release && !['--sent-to 2', '--sent-to-nobody 1'].includes(step)) throw new Error('Usage: node server/opening-mail.mjs --sent-to <file> | --sent-to-nobody, then --release <number of readers>');
-  const file = mode === '--sent-to' ? value : null, dbPath = runtimeEnv(env, 'DB_PATH'), sharedState = booleanEnv(env, 'SHARED_STATE'), addresses = file === null ? [] : readAddresses(file);
+  const rest = [...args], file = rest[0] === '--sent-to' ? rest.splice(0, 2)[1] : null, listed = file === null ? rest.shift() === '--sent-to-nobody' : file !== undefined;
+  const readers = rest.length === 2 && rest[0] === '--release' && /^\d{1,9}$/.test(rest[1]) ? Number(rest[1]) : null;
+  if (!listed || rest.length && readers === null) throw new Error('Usage: node server/opening-mail.mjs (--sent-to <file> | --sent-to-nobody) [--release <number of readers>]');
+  const dbPath = runtimeEnv(env, 'DB_PATH'), sharedState = booleanEnv(env, 'SHARED_STATE'), addresses = file === null ? [] : readAddresses(file);
   if (!dbPath || !lstatSync(dbPath).isFile()) throw new Error('Name the restored application database at its live path.');
   process.umask(sharedState ? 0o007 : 0o077);
   const store = openStore(dbPath, { sharedState });
-  let result; try { result = release ? releaseTo({ db: store.db, readers: Number(value), now }) : markTold({ db: store.db, addresses, now }); } finally { store.close(); }
+  let result; try { result = resumeOpeningMail({ db: store.db, addresses, readers, now }); } finally { store.close(); }
   if (file === null) return result;
+  if (readers === null) return { ...result, addressFile: 'kept' };
   try { unlinkSync(file); } catch { throw new Error(`The accounts are marked (${JSON.stringify(result)}), but the file with the addresses could not be deleted. Delete the file.`); }
   return { ...result, addressFile: 'deleted' };
 }

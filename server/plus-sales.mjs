@@ -100,10 +100,7 @@ export function readPlusSale(db) {
   const row = db.prepare('SELECT * FROM justup_plus_opening WHERE on_sale=1').get();
   return row ? { opensAt: row.opens_at, onSale: row.selling === 1, held: row.mail_held === 1 } : null;
 }
-export function releaseOpeningMail(db) {
-  if (readPlusSale(db)?.held !== true) throw new Error('The mail about the opening of Plus is not held.');
-  db.exec('UPDATE justup_plus_opening SET mail_held=0');
-}
+export const releaseOpeningMail = db => db.exec('UPDATE justup_plus_opening SET mail_held=0');
 
 export function refuseUnlessOnSale(config) {
   if (config.plusOnSale !== true) throw problem('plus_not_on_sale', 409);

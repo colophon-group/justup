@@ -156,17 +156,25 @@ test('after a restore the mail waits until the operator names who already has it
   writeFileSync(list, '\n'); assert.throws(() => command('--sent-to', list), /names no address/); assert.ok(existsSync(list), 'a file that was not used stays');
   await r.run(); assert.deepEqual(r.got(), [], 'a command that failed releases nothing');
   writeFileSync(list, 'gone@example.test\nstranger@example.test\n'); assert.throws(() => command('--sent-to', list), /probably the wrong list/); assert.ok(existsSync(list));
+  const marks = () => r.db.prepare('SELECT count(sent_at) n FROM justup_account_mails').get().n, write = text => writeFileSync(list, text), waits = async () => { await r.run(); assert.deepEqual(r.got(), []); assert.equal(marks(), 1); };
   assert.deepEqual(command('--sent-to-nobody'), { openingMail: 'held', told: 0, unknown: 0, wouldGetIt: 2 });
-  writeFileSync(list, 'Before@example.test\ngone@example.test\n');
-  assert.deepEqual(command('--sent-to', list), { openingMail: 'held', told: 1, unknown: 1, wouldGetIt: 2, addressFile: 'deleted' }); assert.equal(existsSync(list), false);
-  await r.run(); assert.deepEqual(r.got(), [], 'marking releases nothing');
-  writeFileSync(list, 'after@example.test\n'); assert.equal(command('--sent-to', list).wouldGetIt, 1);
-  assert.throws(() => command('--release', '2'), /^Error: 1 readers would get the mail, not 2\. Nothing was changed\.$/); assert.throws(() => command('--release'), /Usage/); await r.run(); assert.deepEqual(r.got(), []);
-  assert.deepEqual(command('--release', '1'), { openingMail: 'released', getsIt: 1 });
+  // The wrong export, with addresses of readers, changes nothing; the right one follows.
+  write('open@example.test\nafter@example.test\n'); assert.deepEqual(command('--sent-to', list), { openingMail: 'held', told: 2, unknown: 0, wouldGetIt: 0, addressFile: 'kept' }); await waits();
+  write('Before@example.test\nafter@example.test\ngone@example.test\n'); assert.deepEqual(command('--sent-to', list), { openingMail: 'held', told: 2, unknown: 1, wouldGetIt: 1, addressFile: 'kept' }); await waits();
+  assert.throws(() => command('--sent-to', list, '--release', '2'), /^Error: 1 readers would get the mail, not 2\. Nothing was changed\.$/); assert.ok(existsSync(list)); await waits();
+  for (const args of [['--release', '1'], ['--sent-to', list, '--release'], ['--sent-to', list, '--release', 'x'], ['--sent-to'], []]) assert.throws(() => command(...args), /^Error: Usage/);
+  // A list that was too short can still be completed after the release.
+  write('Before@example.test\n'); assert.deepEqual(command('--sent-to', list, '--release', '2'), { openingMail: 'released', told: 1, unknown: 0, wouldGetIt: 2, addressFile: 'deleted' }); assert.equal(existsSync(list), false);
+  write('Before@example.test\nafter@example.test\n'); assert.equal(command('--sent-to', list, '--release', '1').told, 2); assert.equal(marks(), 2);
   await r.run(); assert.deepEqual(r.got(), ['open']);
-  assert.throws(() => command('--release', '0'), /not held/);
-  // A list that was too short can still be completed.
-  writeFileSync(list, 'open@example.test\n'); assert.deepEqual(command('--sent-to', list), { openingMail: 'released', told: 1, unknown: 0, wouldGetIt: 0, addressFile: 'deleted' });
+});
+
+test('a runner without mail settings still tells who is left', async t => {
+  const f = await opened(t, ['first']); f.set(OPENING);
+  const mailer = createOpeningMailer({ db: f.db, now: f.now, logger: event => f.events.push(event), mailer: createSignInMailer({ db: f.db, now: f.now }) });
+  await mailer.sendNext(); f.set(OPENING + 7 * DAY); await mailer.sendNext();
+  assert.deepEqual(told(f, 'opening_mail_late'), [{ event: 'opening_mail_late', state: 'sending', settled: 0, open: 1, room: 0 }]);
+  assert.deepEqual(told(f, 'opening_mail_incomplete'), [{ event: 'opening_mail_incomplete', settled: 0, open: 1 }]);
 });
 
 test('a restore outside the week of the opening holds nothing', t => {

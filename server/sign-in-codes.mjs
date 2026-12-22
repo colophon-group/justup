@@ -291,6 +291,7 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
   }
   // How many such mails can still be counted until then, at most. A month that begins before it brings a new limit.
   function roomForOther({ share, until }) {
+    if (!config) return 0;
     const at = now(), [today, month] = mailLimits(db, at, 'delete_account').map(({ period, limit }) => ({ all: Math.floor(limit * share), left: Math.max(0, Math.floor(limit * share) - sends(db, period)) }));
     if (!today || until <= at) return 0;
     const days = today.left + today.all * Math.ceil((until - nextDay(at)) / 86_400_000);

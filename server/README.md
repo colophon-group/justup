@@ -132,10 +132,10 @@ Never start the API on a file that was not prepared. Startup does not refuse a b
 
 A database prepared within seven days after Plus opened holds the [mail about it](../docs/account-billing.md#the-mail-about-the-opening), because a backup does not know who was sent it later. The operator says who has it, in two steps, as the API user, with `JUSTUP_DB_PATH` set and `JUSTUP_SHARED_STATE` as in the API's settings:
 
-1. `node server/opening-mail.mjs --sent-to <file>`, where the file names every address to which Resend shows this mail as sent, one per line. Take all since the opening, not only those since the backup. Their accounts are marked. If Resend shows no such mail, use `--sent-to-nobody`, which changes nothing.
-2. `node server/opening-mail.mjs --release <number>`, with the number that the first step printed as `wouldGetIt`. The runner then goes on with those readers. Another number is refused, with the right one.
+1. `node server/opening-mail.mjs --sent-to <file>`, where the file names every address to which Resend shows this mail as sent, one per line. Take all since the opening, not only those since the backup. If Resend shows no such mail, use `--sent-to-nobody` instead. This only counts and can be repeated with another list: `told` accounts, `unknown` addresses, whose account is gone or younger than the backup, and `wouldGetIt`. Compare the numbers with Resend, because a mark cannot be taken back: whoever is on a wrong list never gets the mail.
+2. The same command with `--release <number>` behind it, the number printed as `wouldGetIt`. It marks the accounts and the runner goes on with the other readers. Another number is refused, with the right one, and changes nothing.
 
-The first step prints counts only: `told` accounts, `unknown` addresses, whose account is gone or younger than the backup, and `wouldGetIt`. Compare them with Resend before the second step. It can be repeated with a further file, also after the release: it only adds marks. It deletes the file and says so (`addressFile: "deleted"`); if it cannot, delete the file. When a line is no address, or no address belongs to an account, it changes nothing and keeps the file. Create the file with mode `0600` in a directory in which the API user may delete it, and delete every other copy.
+The second step deletes the file and says so (`addressFile: "deleted"`); if it cannot, delete the file. A line that is no address, or a list without any account, is refused. When readers were missing from the list, both steps can be run again with those, also while the mail goes on. Create the file with mode `0600` in a directory in which the API user may delete it, and delete every other copy.
 
 ### Recover the journal
 

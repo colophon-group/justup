@@ -253,7 +253,8 @@ The runner logs these events, without addresses:
 | `opening_mail_unconfirmed` | Resend confirmed no try for this `accountId` within 23 hours. The reader may not have the mail. |
 
 A backup does not know who was sent the mail after it was taken. A database prepared within the seven days therefore holds the
-mail until the operator [says who has it](../server/README.md#continue-the-mail-about-the-opening).
+mail until the operator [says who has it](../server/README.md#continue-the-mail-about-the-opening). After a restore in the week after that,
+`opening_mail_incomplete` can count readers who have the mail.
 
 ## The free week
 
