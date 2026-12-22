@@ -17,7 +17,7 @@ async function setup(t, config = {}, services = []) {
     policiesReviewed: true, privacyUrl: ORIGIN + '/privacy.html',
     usageUrl: ORIGIN + '/usage.html', policyVersion: 'fixture',
     policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit: 'a'.repeat(40), version: 'fixture' }), ...config },
-    authFactory: () => ({ cleanup() {}, 
+    authFactory: () => ({ cleanup() {},
       session(value) { calls.sessions++; return value === TOKEN ? { account: { id: 'account-a' }, expiresAt: Date.now() + 60_000, access: {} } : null; },
       acceptPolicy() { calls.acceptances++; return null; } }),
     serviceFactories: [() => [{ stripeBilling: true, handleWebhook({ body, signature }) {
