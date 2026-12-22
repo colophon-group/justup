@@ -60,15 +60,16 @@ export async function checkRestoredBilling({ db, client, now = Date.now }) {
       const all = customers.filter(customer => referenceOf(customer) === reference), paying = all.filter(customer => perCustomer.has(customer.id));
       return all.length === 1 ? all[0] : paying.length === 1 ? paying[0] : null;
     };
-    // Once the API has been open, Stripe's lists may be older than what it has recorded since.
-    const settled = db.prepare("SELECT 1 FROM access_subscriptions WHERE subscription_hash=? AND reconcile_pending=0 AND status<>'ended'");
+    // Once the API has been open, Stripe's lists may be older than what it has recorded since. A check in progress or
+    // failed leaves what is settled in place, so the status alone tells.
+    const settled = db.prepare("SELECT 1 FROM access_subscriptions WHERE subscription_hash=? AND status IN ('active','cancelled','past_due')");
     const checkingOut = db.prepare(`SELECT 1 FROM justup_billing_operations WHERE id=? AND (status IN ('pending','running','ambiguous') OR status='ready' AND expires_at>?)`);
     let customersLinked = 0, subscriptionsLinked = 0;
     for (const customer of customers) {
       const reference = referenceOf(customer), account = reference === null ? null : byReference.get(reference);
       if (!account || account.customer_id !== customer.id && (account.customer_id !== null || holderOf(reference) !== customer)) continue;
       if (account.customer_id === null) {
-        db.prepare('UPDATE justup_billing_accounts SET customer_id=?,termination_revision=NULL,termination_verified_at=NULL WHERE account_id=?').run(customer.id, account.account_id);
+        db.prepare('UPDATE justup_billing_accounts SET customer_id=?,termination_revision=NULL,termination_verified_at=NULL,next_check_at=0,check_failures=0 WHERE account_id=?').run(customer.id, account.account_id);
         customersLinked++;
       }
       owners.set(customer.id, account);
@@ -87,7 +88,7 @@ export async function checkRestoredBilling({ db, client, now = Date.now }) {
       if (before.state !== 'pending' && checkingOut.get(account.current_checkout_operation_id, now())) continue;
       if (account.subscription_id !== subscription.id) {
         // The earlier checkout and payment say nothing about this subscription.
-        db.prepare(`UPDATE justup_billing_accounts SET subscription_id=?,settled_invoice_id=NULL,settled_charge_id=NULL,
+        db.prepare(`UPDATE justup_billing_accounts SET subscription_id=?,settled_invoice_id=NULL,
           current_checkout_operation_id=NULL WHERE account_id=?`).run(subscription.id, account.account_id);
         subscriptionsLinked++;
       }
@@ -95,9 +96,8 @@ export async function checkRestoredBilling({ db, client, now = Date.now }) {
       else if (settled.get(hash(`subscription:${subscription.id}`))) continue;
       // Paused until the check has read its state, so that the reader cannot buy a second one.
       db.prepare(`INSERT INTO access_subscriptions(subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending) VALUES(?,?,1,'unknown',NULL,NULL,1)
-        ON CONFLICT(subscription_hash) DO UPDATE SET state_version=state_version+1,reconcile_pending=1`).run(hash(`subscription:${subscription.id}`), account.account_id);
-      db.prepare(`INSERT INTO justup_billing_restored(account_id) VALUES(?)
-        ON CONFLICT(account_id) DO UPDATE SET failures=0,failure=NULL,retry_at=0`).run(account.account_id);
+        ON CONFLICT(subscription_hash) DO UPDATE SET state_version=state_version+1,status='unknown',reconcile_pending=1`).run(hash(`subscription:${subscription.id}`), account.account_id);
+      db.prepare('UPDATE justup_billing_accounts SET next_check_at=0,check_failures=0 WHERE account_id=?').run(account.account_id);
     }
     const unmatchedCustomers = customers.map(customer => customer.id).filter(id => !owners.has(id) && !perCustomer.has(id));
     // Charged and listed here, so their next event need not be reported again. A customer without a
