@@ -69,10 +69,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  release:
+    name: Release build
+    uses: ./.github/workflows/release-build.yml
+
   # The required check. It always runs, because GitHub counts a skipped required check as passed.
   decision:
     name: CI / decision
-    needs: [plan, suites]
+    needs: [plan, suites, release]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -83,7 +87,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require every selected job and a complete description
+      - name: Require the release build, every selected job and a complete description
         env:
           GH_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}

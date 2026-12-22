@@ -71,17 +71,19 @@ not a reason.
 
 ## How CI selects suites
 
-Every PR gets one required check, `CI / decision`, from `.github/workflows/ci.yml`. The workflow has three
-stages, all in `scripts/ci.py`:
+Every PR gets one required check, `CI / decision`, from `.github/workflows/ci.yml`. The workflow has these
+stages; `scripts/ci.py` holds all but the release build:
 
 1. **Plan** (`ci.py plan`) rejects a branch name that is not `work/<slug>`, runs `git diff --check`, verifies
    every local Markdown link, including its `#heading`, and the guidebook front matter and index, and runs the
    selector's own tests. It classifies each changed path and selects the suites in the `IMPACT` map.
 2. **Suites** (`ci.py job`) runs the selected jobs side by side, each on its own machine. All jobs of a run
    test the same commit: the PR head merged into `main`.
-3. **`CI / decision`** (`ci.py decide`) always runs. It passes only when the plan succeeded, every selected job
-   succeeded and the PR checklist above is complete. A failed, cancelled, timed-out or unexpectedly skipped job
-   fails it.
+3. **Release build** (`.github/workflows/release-build.yml`) builds and verifies the
+   [release](../deploy/release/README.md) of every PR, beside the suites.
+4. **`CI / decision`** (`ci.py decide`) always runs. It passes only when the plan, the release build and every
+   selected job succeeded and the PR checklist above is complete. A failed, cancelled, timed-out or unexpectedly
+   skipped job fails it.
 
 | Change | Suites |
 | --- | --- |
@@ -119,8 +121,7 @@ changing a PR's base branch to `main`, close and reopen the PR to start CI.
 
 `CI / full suite`, from `.github/workflows/full-suite.yml`, runs every suite weekly on `main` and on manual
 dispatch from any branch. It does not appear on PRs.
-`.github/workflows/release-build.yml` builds and verifies the [release](../deploy/release/README.md) on PRs
-and pushes to `main`. It uploads and deploys nothing.
+The release build also runs on each push to `main` and keeps the archive for 30 days. It deploys nothing.
 
 Run `python3 scripts/ci.py selftest` after changing the selector; it covers branch names, selection,
 the browser jobs, the decision, the checklist, Markdown links and the guidebook check.

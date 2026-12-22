@@ -5,11 +5,20 @@ read_when: Building or verifying a release, changing what it contains, or updati
 
 # Release
 
-`build.mjs` makes everything a deployment installs from one exact commit, away from the host:
+`build.mjs` makes everything a deployment installs from one exact commit, away from the host. The `Release build`
+workflow runs it on each push to `main` and keeps the archive for 30 days as the artifact `justup-release`, which is
+the one to [deploy](../host/README.md#get-the-release).
 
 ```sh
-node deploy/release/build.mjs <40-character-commit> <new-output-directory>
+node deploy/release/build.mjs [--unmerged] <40-character-commit> <new-output-directory>
 ```
+
+The pinned runtimes and the build rules come from the checkout. The build therefore refuses unless `HEAD` is the
+named commit, no tracked file is changed, and the commit is on `origin/main` as last fetched. `--unmerged` leaves out
+only the last check, for pull requests, and the result then has `"onMain": false`.
+
+The build runs the code of npm packages. Run it only where no credential can be read, such as in CI: its filtered
+environment does not keep a package from reading the files of the user who starts it.
 
 It needs Node 24, `git`, `npm` and `tar`, reads no credential, and contacts only the npm registry and the
 download addresses in `runtimes.json`. It writes `justup-release.tar.gz` and prints the build ID and the
@@ -37,8 +46,8 @@ shipped module outside the checkout.
 ## Build ID
 
 The build ID is the SHA-256 of the content of `release.json`. It is the `JUSTUP_BUILD_ID` of the API and the
-runner, beside `JUSTUP_SOURCE_COMMIT`. The `Release build` workflow builds each push to `main` and
-shows its build ID in the run summary. Another machine can produce different web bytes, and so another build ID,
+runner, beside `JUSTUP_SOURCE_COMMIT`. The run summary of the
+`Release build` workflow shows both, and the SHA-256 of the archive. Another machine can produce different web bytes, and so another build ID,
 from the same commit. Archive digests also depend on the compression library.
 
 `release.mjs` checks an extracted archive and refuses a changed, added, linked or missing file, and any

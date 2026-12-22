@@ -292,7 +292,7 @@ def plan_pr(event_path: Path, output: Path) -> None:
 
 
 def decide(needs: dict) -> str:
-    """Accept only a successful plan whose selected jobs all succeeded; raise for every other outcome."""
+    """Accept only a successful release build and plan whose selected jobs all succeeded; raise for every other outcome."""
     if needs["plan"]["result"] != "success":
         raise ValueError(f"The plan job ended in {needs['plan']['result']}.")
     jobs = json.loads(needs["plan"]["outputs"].get("jobs") or "null")
@@ -303,7 +303,9 @@ def decide(needs: dict) -> str:
     expected, result = "success" if jobs else "skipped", needs["suites"]["result"]
     if result != expected:
         raise ValueError(f"The suite jobs ended in {result}; expected {expected} for: {', '.join(jobs) or 'no jobs'}.")
-    return f"Every selected job succeeded: {', '.join(jobs)}." if jobs else "No job was needed: guides and templates only."
+    if needs["release"]["result"] != "success":
+        raise ValueError(f"The release build ended in {needs['release']['result']}.")
+    return f"The release build and every selected job succeeded: {', '.join(jobs)}." if jobs else "The release build succeeded; no suite was needed: guides and templates only."
 
 
 def decide_pr(event_path: Path) -> None:
@@ -409,8 +411,9 @@ def selftest_browser_jobs() -> None:
 
 
 def selftest_decision() -> None:
-    def needs(plan: str, suites: str, jobs: str | None) -> dict:
-        return {"plan": {"result": plan, "outputs": {} if jobs is None else {"jobs": jobs}}, "suites": {"result": suites, "outputs": {}}}
+    def needs(plan: str, suites: str, jobs: str | None, release: str = "success") -> dict:
+        return {"plan": {"result": plan, "outputs": {} if jobs is None else {"jobs": jobs}}, "suites": {"result": suites, "outputs": {}},
+                "release": {"result": release, "outputs": {}}}
 
     selected = json.dumps([NODE_JOB, *BROWSER_JOBS])
     outcomes = ("success", "failure", "cancelled", "skipped")
@@ -418,6 +421,9 @@ def selftest_decision() -> None:
                 if accepts(needs(plan, suites, jobs))]
     # A docs-only change selects no job, and then the skipped matrix is the only good outcome.
     assert accepted == [("success", "success", selected), ("success", "skipped", "[]")]
+    for release in outcomes[1:]:
+        rejects(decide, needs("success", "success", selected, release))
+        rejects(decide, needs("success", "skipped", "[]", release))
     for jobs in (None, "", "null", "{}", '["unregistered"]'):
         for suites in outcomes:
             rejects(decide, needs("success", suites, jobs))

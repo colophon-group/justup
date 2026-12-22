@@ -49,7 +49,8 @@ async function extract(archive) {
 before(async () => {
   temporary = await realpath(await mkdtemp(join(tmpdir(), 'justup-release-test-')));
   sha = git('rev-parse', 'HEAD');
-  options = { cwd, download: await standIn(elf), buildWeb };
+  // Most tests are about the content, so they also run in a shallow or edited checkout.
+  options = { cwd, check: () => {}, download: await standIn(elf), buildWeb };
   built = await buildRelease(sha, join(temporary, 'one'), options);
   extracted = await extract(built.archive);
 });
@@ -147,6 +148,35 @@ test('the build ships what an entry point reaches and refuses references it cann
   await assert.rejects(build('missing-data', "export const data = new URL('./absent.json', import.meta.url);"), /absent\.json, named by server\/main\.mjs/u);
   await assert.rejects(build('computed', 'export const load = name => import(name);'), /Computed module or data path/u);
   await assert.rejects(build('package', "export const load = () => import('react');"), /package that is not shipped: react/u);
+});
+
+test('only a clean checkout of a commit on main is built, or of another commit when that is said', async () => {
+  const repository = join(temporary, 'source');
+  await mkdir(join(repository, 'server'), { recursive: true });
+  const run = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], { cwd: repository }).toString().trim();
+  const commit = async text => { await writeFile(join(repository, 'server/main.mjs'), text); run('add', '-A'); run('commit', '-qm', 'change'); return run('rev-parse', 'HEAD'); };
+  run('init', '-q');
+  const first = await commit('// 1'), second = await commit('// 2');
+  let count = 0;
+  const build = (source, more = {}) => buildRelease(source, join(temporary, `source-${++count}`), { ...options, check: undefined, cwd: repository, entryPoints: ['server/main.mjs'], ...more });
+  await assert.rejects(build(second), /not on origin\/main/u, 'without origin/main');
+  run('update-ref', 'refs/remotes/origin/main', first);
+  await assert.rejects(build(second), /not on origin\/main/u);
+  assert.equal((await build(second, { unmerged: true })).onMain, false);
+  run('update-ref', 'refs/remotes/origin/main', second);
+  assert.equal((await build(second)).onMain, true);
+  await writeFile(join(repository, 'untracked'), '');
+  await build(second);
+  for (const more of [{}, { unmerged: true }]) {
+    await assert.rejects(build(first, more), /Check out the named commit/u);
+    await writeFile(join(repository, 'server/main.mjs'), '// edited');
+    await assert.rejects(build(second, more), /Tracked files differ/u);
+    run('add', '-A');
+    await assert.rejects(build(second, more), /Tracked files differ/u, 'staged');
+    run('reset', '-q', '--hard');
+  }
+  run('checkout', '-q', first);
+  assert.equal((await build(first)).onMain, true, 'an older commit on main');
 });
 
 test('a failed build leaves no output', async () => {

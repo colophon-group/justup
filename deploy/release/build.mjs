@@ -5,11 +5,13 @@ import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { prepare } from '../../scripts/frontend-prepare.mjs';
 import { describeRelease, packRelease } from './release.mjs';
 
 export const RUNTIMES = JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
+// The checkout this script, its pins and the web build's rules come from. The release is built from it, whatever directory it is started in.
+const CHECKOUT = fileURLToPath(new URL('../../', import.meta.url));
 export const ARCHIVE = 'justup-release.tar.gz';
 const UNIT = /^deploy\/(?:[^/]+\/)+([^/]+\.(?:service|timer|slice|socket|mount))$/u;
 // Installed by root on the host: the deployment command, service users and login rule.
@@ -106,11 +108,21 @@ async function unpack(bytes, members, scratch) {
   }));
 }
 
-// Tests pass their own runtimes, download and web build; the command line uses the pinned ones.
-export async function buildRelease(source, output, { cwd = process.cwd(), runtimes = RUNTIMES, download = fetchPinned, buildWeb = prepare, entryPoints = ENTRY_POINTS } = {}) {
+// The pins and build rules are read from the checkout, so it has to be exactly the named commit. A release is
+// made from main; a pull request's build says that it is not.
+export function checkSource(git, sourceSha, unmerged) {
+  if (git('rev-parse', 'HEAD').toString().trim() !== sourceSha) throw new Error('Check out the named commit first: the pins and build rules come from the checkout');
+  if (git('status', '--porcelain', '--untracked-files=no').length) throw new Error('Tracked files differ from the commit');
+  if (unmerged) return;
+  try { git('merge-base', '--is-ancestor', sourceSha, 'refs/remotes/origin/main'); } catch { throw new Error('The commit is not on origin/main as last fetched'); }
+}
+
+// Tests pass their own checkout, source check, runtimes, download and web build; the command line uses the real ones.
+export async function buildRelease(source, output, { cwd = CHECKOUT, unmerged = false, check = checkSource, runtimes = RUNTIMES, download = fetchPinned, buildWeb = prepare, entryPoints = ENTRY_POINTS } = {}) {
   if (!/^[a-f0-9]{40}$/u.test(source)) throw new Error('Source must be an exact 40-character commit SHA');
-  const git = (...args) => execFileSync('git', args, { cwd, maxBuffer: 32 * 1024 * 1024 });
+  const git = (...args) => execFileSync('git', args, { cwd, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   const sourceSha = git('rev-parse', '--verify', `${source}^{commit}`).toString().trim();
+  check(git, sourceSha, unmerged);
   const treeSha = git('rev-parse', `${sourceSha}^{tree}`).toString().trim();
   const out = join(await realpath(dirname(resolve(output))), basename(resolve(output)));
   const inside = relative(await realpath(cwd), out);
@@ -126,7 +138,7 @@ export async function buildRelease(source, output, { cwd = process.cwd(), runtim
     const versions = Object.fromEntries(Object.entries(runtimes).map(([name, { version }]) => [name, version]));
     const release = await describeRelease(root, { sourceSha, treeSha, runtimes: versions });
     const archiveSha256 = await packRelease(root, join(out, ARCHIVE));
-    return { buildId: release.buildId, sourceSha, treeSha, runtimes: versions, archive: join(out, ARCHIVE), archiveSha256 };
+    return { buildId: release.buildId, onMain: !unmerged, sourceSha, treeSha, runtimes: versions, archive: join(out, ARCHIVE), archiveSha256 };
   } catch (error) {
     await rm(out, { recursive: true, force: true });
     throw error;
@@ -136,6 +148,8 @@ export async function buildRelease(source, output, { cwd = process.cwd(), runtim
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   // Release files and directories are writable by their owner only.
   process.umask(0o022);
-  if (process.argv.length !== 4) throw new Error('Usage: node deploy/release/build.mjs <exact-commit> <new-output-directory>');
-  console.log(JSON.stringify(await buildRelease(process.argv[2], process.argv[3]), null, 2));
+  const args = process.argv.slice(2), unmerged = args[0] === '--unmerged';
+  if (unmerged) args.shift();
+  if (args.length !== 2) throw new Error('Usage: node deploy/release/build.mjs [--unmerged] <exact-commit> <new-output-directory>');
+  console.log(JSON.stringify(await buildRelease(...args, { unmerged }), null, 2));
 }

@@ -72,8 +72,8 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    mkfs.ext4 -q /var/lib/justup-preview.disk
    ```
 
-2. Copy the archive to the host and compare it with the SHA-256 the [release build](../release/README.md) printed
-   on the operator's machine. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
+2. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the run
+   that built it. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
    archive as root.
 
    ```sh
@@ -147,10 +147,23 @@ sets it back; a deployment or rollback does so for all three.
 
 ## Deploy
 
-The archive an operator builds from a commit on `main` is the authoritative build, and its build ID is the one to
-deploy. Build it only when the `Release build` check of that commit is green. CI uploads no archive, because
-artifacts of this public repository would publish the bundled third-party programs; its run shows that the commit
-builds. The host checks every file against the build ID, so what the operator built is what runs.
+### Get the release
+
+The `Release build` workflow builds each commit on `main` without any credential and keeps the archive for 30 days.
+Do not build a release on a machine that holds the deployment key: the build runs the code of npm packages.
+
+```sh
+gh run list --workflow release-build.yml --event push --branch main --commit <commit>
+gh run view <run-id> --web
+gh run download <run-id> --name justup-release --dir <new-directory>
+shasum -a 256 <new-directory>/justup-release.tar.gz
+```
+
+The run has to be green. The checksum has to be the `archiveSha256` in its summary, and `buildId` there is the build ID
+to deploy. The host checks every file against it. When the archive has expired, re-run the workflow run of that
+commit; the build ID can then be another one.
+
+### Send it
 
 Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 
