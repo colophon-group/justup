@@ -167,11 +167,12 @@ export function createCompanyReports({ db, feed, now = Date.now } = {}) {
   if (!db || !feed?.companyJobs || !feed?.company || typeof now !== 'function') throw new TypeError('Invalid company report configuration.');
   const wireTable = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='hiring_wire_editions'").get());
   const EDITION = "FROM hiring_wire_editions WHERE status='published' AND period_end<=? ORDER BY period_end DESC LIMIT 1";
-  // Names the edition that `history` reads. A published edition never changes, so
-  // its hash, which lies behind the stored snapshot, is not read on every request.
+  const historyFreshness = (end, at) => at - end >= WEEK ? 'stale' : 'fresh';
+  // Names the edition that `history` reads and its freshness. A published edition never
+  // changes, so its hash, which lies behind the stored snapshot, is not read on every request.
   function editionAt(at) {
-    const row = wireTable() ? db.prepare(`SELECT period_id,published_at ${EDITION}`).get(iso(at)) : null;
-    return row ? `${row.period_id} ${row.published_at}` : null;
+    const row = wireTable() ? db.prepare(`SELECT period_id,period_end,published_at ${EDITION}`).get(iso(at)) : null;
+    return row ? `${row.period_id} ${row.published_at} ${historyFreshness(Date.parse(row.period_end), at)}` : null;
   }
   function history(companyId, at) {
     const unavailable = { monitoringSince: null, provenance: null, freshness: 'unavailable',
@@ -200,7 +201,7 @@ export function createCompanyReports({ db, feed, now = Date.now } = {}) {
     return { monitoringSince: iso(Math.min(...scopes.map(scope => Date.parse(scope.trackedSince)))),
       provenance: { source: 'jobseek_public_coverage', sourceVersion: snapshot.sourceVersion, snapshotId: snapshot.snapshotId,
         asOf: snapshot.asOf, generatedAt: snapshot.generatedAt, publishedAt: iso(row.published_at), sha256: row.snapshot_sha256 },
-      freshness: at - end >= WEEK ? 'stale' : 'fresh',
+      freshness: historyFreshness(end, at),
       // Availability describes approved link evidence, independently of page
       // health, verification recency or complete historical coverage.
       sourceChecks: { state: linked === 0 ? 'unavailable' : linked === items.length ? 'available' : 'partial', items },
@@ -223,7 +224,7 @@ export function createCompanyReports({ db, feed, now = Date.now } = {}) {
       hiringFootprint, methodology: METHODOLOGY };
   }
   // The last report computed for a company describes the moment in its `asOf` and
-  // is served until the next sweep or Hiring Wire edition. Least recently read first.
+  // is served until the next sweep or Hiring Wire edition, or until its edition is a week old. Least recently read first.
   const kept = new Map(), computing = new Map();
   let queue = Promise.resolve();
   function keep(companyId, entry) {

@@ -24,11 +24,11 @@ const share = (count: number, total: number) => Math.round(count / total * 100);
 /** A missing figure. Set in the text face: an Impact em dash reads as a heavy bar. */
 export const NO_FIGURE = <span className="report-none">—</span>;
 
-/** How many listings of a sample say nothing. Shares count only the listings that do. */
-function useLabelLine() {
+/** How many listings of a sample state a workplace or an experience. Shares count only those. */
+function useStatedLine() {
   const { t, locale } = useInterfaceLocale();
   return (sample: { labelledSampleSize: number; unknownSampleSize: number } | null): string | null => sample?.unknownSampleSize
-    ? t('{labelled} labelled · {unknown} unlabelled', { labelled: sample.labelledSampleSize.toLocaleString(locale), unknown: sample.unknownSampleSize.toLocaleString(locale) }) : null;
+    ? t('{stated} specified · {unknown} not specified', { stated: sample.labelledSampleSize.toLocaleString(locale), unknown: sample.unknownSampleSize.toLocaleString(locale) }) : null;
 }
 
 function Metric({ label, value, note }: { label: string; value: ReactNode; note: string }) {
@@ -42,7 +42,7 @@ export function hasMetrics(report: CompanyReport): boolean {
 export function ReportMetrics({ report }: { report: CompanyReport }) {
   const { t, locale } = useInterfaceLocale();
   const number = (value: number) => value.toLocaleString(locale);
-  const labelLine = useLabelLine();
+  const statedLine = useStatedLine();
   const percent = (value: number) => <>{number(value)}<small>%</small></>;
   const comparison = report.listingActivity ? sevenDayComparison(report.listingActivity) : null;
   // A stale report has stopped counting, so its last 14 days are not a current figure even when covered.
@@ -56,7 +56,7 @@ export function ReportMetrics({ report }: { report: CompanyReport }) {
     <Metric label={t('SALARY DISCLOSURE')} value={salaries ? percent(share(salaries.reportedSampleSize, salaries.sampleSize)) : NO_FIGURE}
       note={salaries ? `${number(salaries.reportedSampleSize)} / ${number(salaries.sampleSize)} ${t('listings report pay')}` : t('No recent sample')} />
     <Metric label={t('REMOTE ROLES')} value={workplace?.labelledSampleSize ? percent(share(remote, workplace.labelledSampleSize)) : NO_FIGURE}
-      note={labelLine(workplace) ?? t('of recent listings')} />
+      note={statedLine(workplace) ?? t('of recent listings')} />
     <Metric label={t('HIRING IN')} value={footprint ? number(footprint.countries.length) : NO_FIGURE} note={t('countries in job listings')} />
   </section>;
 }
@@ -81,7 +81,7 @@ export function RoleMix({ report }: { report: CompanyReport }) {
   const roles = available(report.hiringRoles), experience = available(report.experienceMix);
   const ranked = roles ? [...roles.items].sort((a, b) => b.count - a.count) : [];
   const highest = ranked[0]?.count ?? 1;
-  const labelLine = useLabelLine(), rolesLine = labelLine(roles), experienceLine = labelLine(experience);
+  const experienceLine = useStatedLine()(experience);
   return <section className="report-roles report-section" aria-labelledby="report-roles-title">
     <div className="report-section-heading"><span className="eyebrow">{t('THE ROLE MIX')}</span><span className="report-period">{t('Last 14 days')}</span></div>
     <h2 id="report-roles-title">{t('Where the demand is.')}</h2>
@@ -90,7 +90,7 @@ export function RoleMix({ report }: { report: CompanyReport }) {
       <div><span>{roleName(role, t)}</span><i style={{ width: `${role.count / highest * 100}%` }} aria-hidden="true" /></div>
       <b>{number(role.count)}</b>
     </li>)}</ol> : <p className="report-empty">{t('No recent sample')}</p>}
-    {rolesLine ? <p className="report-coverage">{rolesLine}</p> : null}
+    {roles && roles.unknownSampleSize ? <p className="report-coverage">{t('{labelled} labelled · {unknown} unlabelled', { labelled: number(roles.labelledSampleSize), unknown: number(roles.unknownSampleSize) })}</p> : null}
     {report.experienceMix ? <div className="report-levels">
       <span className="eyebrow">{t('EXPERIENCE MIX')}</span>
       <ul>{experience?.items.length ? [...experience.items].sort((a, b) => b.count - a.count).map(item => <li key={JSON.stringify([item.min, item.max])}>
@@ -140,7 +140,7 @@ export function ListingNotes({ report }: { report: CompanyReport }) {
   const number = (value: number) => value.toLocaleString(locale);
   const workplace = available(report.workplaceMix), skills = available(report.skills);
   const counts = new Map(workplace?.items.map(item => [item.mode, item.count] as const));
-  const labelLine = useLabelLine(), workplaceLine = labelLine(workplace);
+  const workplaceLine = useStatedLine()(workplace);
   const topSkills = skills ? [...skills.items].sort((a, b) => b.count - a.count).slice(0, SKILL_CHIPS) : [];
   return <section className="report-notebook report-section" aria-labelledby="report-notebook-title">
     <span className="eyebrow">{t('FROM THE LISTINGS')}</span>

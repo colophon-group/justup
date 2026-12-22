@@ -92,7 +92,7 @@ task or source read. The standard API no-store/noindex headers still apply.
 The report has `companyId`, `asOf`, `provenance`, `scope`, `freshness`,
 `monitoringSince`, `sourceChecks`, `hiringRoles`, `reportedSalaries`, `hiringFootprint` and
 `methodology`. The browser decoder also accepts the optional
-[report layout fields](#read-the-report-layout-fields). `asOf` is when the report was computed: once per company after each ingest run or published Hiring Wire edition, on the first request,
+[report layout fields](#read-the-report-layout-fields). `asOf` is when the report was computed: once per company after each ingest run or published Hiring Wire edition, and when that edition turns a week old, on the first request,
 and again only when that result was dropped from memory. The sample's window ends 48 hours before `asOf`, so a kept
 report never includes a listing that guests may not see. Missing or stale import evidence is judged on every request. Listing verification,
 historical observation, source generation and publication have their own explicit

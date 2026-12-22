@@ -309,6 +309,14 @@ test('a kept report shows a published edition at once and drops a removed one', 
   assert.equal((await f.reports.report('company-1')).sourceChecks.state, 'unavailable');
 });
 
+test('a kept report says when its edition turns a week old', async t => {
+  const f = fixture(t), end = Date.parse(END), freshness = async () => (await f.reports.report('company-1')).freshness; await publish(f);
+  const last = end + 7 * DAY_MS - 1, seen = job('visible'); f.setNow(last);
+  f.load([{ ...seen, lastObserved: iso(last), evidence: { ...seen.evidence, metadataFetchedAt: iso(last) } }]);
+  assert.deepEqual(await freshness(), { listings: 'fresh', history: 'fresh' });
+  f.setNow(end + 7 * DAY_MS); assert.deepEqual(await freshness(), { listings: 'fresh', history: 'stale' });
+});
+
 test('an edition that changes while a report is computed discards that report', async t => {
   const f = fixture(t); await publish(f); let reads = 0;
   const feed = { ...f.feed, companyJobs: (...args) => { if (++reads === 1) f.db.exec('DELETE FROM hiring_wire_editions'); return f.feed.companyJobs(...args); } };
