@@ -287,7 +287,8 @@ test('the edition date hydrates from the server render and then shows the reader
   const problems = []; page.on('pageerror', error => problems.push(error.message));
   page.on('console', message => { if (message.type() === 'error' && /hydrat/i.test(message.text())) problems.push(message.text()); });
   await mockApi(page, { 'GET /session': session({ user: null }) });
-  // Fix the server's render time: Sunday in UTC is already Monday in this file's time zone, UTC+14.
+  // Fix the server's render time and the browser's: Sunday in UTC is already Monday in this file's time zone, UTC+14.
+  await page.clock.setFixedTime(new Date('2026-12-06T12:00:00.000Z'));
   let rendered;
   await page.route(origin + '/', async route => {
     const response = await route.fetch(), html = await response.text();
