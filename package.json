@@ -9,6 +9,7 @@
   "scripts": {
     "test:syntax": "npm run typecheck",
     "test:browser": "playwright test",
+    "test:assembled": "playwright test tests/browser/assembled-",
     "test": "npm run test:full",
     "test:deployment": "node scripts/test-deployment.mjs",
     "test:full": "npm run build && npm run test:web && npm run test:deployment && npm run test:server && npm run test:browser",

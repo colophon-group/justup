@@ -24,6 +24,6 @@ for protected configuration and recovery.
 
 `node scripts/hiring-wire/check-snapshot.mjs /absolute/reviewed-snapshot.json --period 2026-11-02T00:00:00.000Z` validates a bounded source projection and prints aggregate counts and a hash. It does not import, publish or echo source identifiers. A valid file still needs the reviewed authoritative producer; syntax validation cannot establish source trust.
 
-`node scripts/hiring-wire/check-snapshot.mjs --artifact --source-version jobseek-coverage-v2 --period 2026-11-02T00:00:00.000Z < "$private_producer_wrapper"` validates the exact Jobseek wrapper, its inner hash and the compiled period. Use the [reviewed host handoff](../../docs/source-coverage.md#install-a-weekly-artifact) to install the verified bytes for the runner.
+`node scripts/hiring-wire/check-snapshot.mjs --artifact --source-version jobseek-coverage-v2 --period 2026-11-02T00:00:00.000Z < "$private_producer_wrapper"` validates the exact Jobseek wrapper, its inner hash and the compiled period. It does not install the file: the runner reads the wrapper from the protected `sourceCoverage` directory described in [the integration contract](../../docs/hiring-wire-integration.md#protected-configuration).
 
 The server suite recursively discovers the Wire tests, including the CLI contract, with `node scripts/test-server.mjs`. Synthetic fixtures are test-only and cannot become shipped editions. No new package or permanent service is used.
