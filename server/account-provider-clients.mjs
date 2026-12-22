@@ -1,10 +1,13 @@
 // Bounded fixed-origin account provider protocols. Read before changing email
 // delivery, Stripe test isolation or raw-body webhook signature verification.
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import site from '../deploy/frontend/site.json' with { type: 'json' };
 
 export const STRIPE_API_VERSION='2026-10-28.endive';
 // A full or restricted key of a sandbox. Live keys never match.
 export const STRIPE_TEST_KEY=/^[rs]k_test_[A-Za-z0-9_]{1,256}$/;
+// The notices name the same address (web/policies/content.ts).
+export const MAIL_FROM=`Justup <${site.mailSender}>`;
 const MAX_RESPONSE=32_768, TIMEOUT_MS=5_000;
 // How a list is read: one customer's in pages of 10, up to 200 entries; the whole Stripe account's to its end.
 const CUSTOMER_LIST={size:10,pages:20,maxResponse:262_144}, WHOLE_LIST={size:100,pages:Infinity,maxResponse:1_048_576};
@@ -78,7 +81,7 @@ export function createResendClient({apiKey,fetchImpl=fetch}={}) {
       const copy=MAIL_COPY[purpose][locale];
       const value=await requestJson(fetchImpl,'https://api.resend.com/emails',{
         method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-code/${mailId}`},
-        body:JSON.stringify({from:'Justup <accounts@notify.justup.work>',to:[email],subject:copy.subject,text:copy.text(code)}),
+        body:JSON.stringify({from:MAIL_FROM,to:[email],subject:copy.subject,text:copy.text(code)}),
       },{signal});
       if(typeof value.id!=='string'||!value.id||value.id.length>128)throw failure();
       return {sent:true}; // Provider message IDs are unnecessary local identity data.

@@ -4,7 +4,9 @@
 Over SSH it is a forced command without arguments and reads its request from SSH_ORIGINAL_COMMAND:
   deploy <build-id>   read config/ and justup-release.tar.gz as a tar stream on standard input, then activate
   rollback <release>  activate the previous release, by the name that status prints for it
-  status              print the current and previous release, unit states, backups and free disk
+  open <build-id>     open sign-in and search of the running release
+  close               close them
+  status              print the current and previous release, whether they are open, unit states, backups and free disk
   logs <service> [<lines>]          print the last log lines of a service, or of audit
   restore <set> <set>               replace the database with a backup of this host
   accept-drop <stored> <received>   run one ingest that may withdraw as many listings as the last one was refused for
@@ -60,7 +62,9 @@ CONFIG_LIMIT = 64 * 1024
 MANIFEST_LIMIT = 1024**2
 # This program runs outside the Justup slice, so it limits its own memory.
 MEMORY_LIMIT = 256 * 1024**2
-# The mails a day about deployments and rollbacks. A refused request gets none of the last two, so that refusals cannot use
+# The requests that change what readers get.
+CHANGE = re.compile(r"(?:deploy|rollback|open|close)\b")
+# The mails a day about them. A refused request gets none of the last two, so that refusals cannot use
 # up the mails of the change that follows them. Each mail that went out has a line in the audit log under this name.
 CHANGE_MAX_DAILY, REFUSAL_MAX_DAILY, CHANGE_MAIL, CHANGE_LINES = 6, 4, "operator mail", 12
 CONFIG_FILES = 16
@@ -72,6 +76,11 @@ BACKUP = ("justup-backup.timer", "justup-backup.service")
 # Timers that run only after root has started them once, and the file on the volume that remembers it.
 STARTED = {INGEST[0]: ".ingest-started", BACKUP[0]: ".backups-started"}
 MOUNT = "srv-justup_preview.mount"
+# The one mark that keeps sign-in and search closed. The API reads identity.env after api.env, so this line wins.
+CLOSED = "JUSTUP_POLICIES_REVIEWED=false\n"
+# There from before sign-in and search open for the first time, and never removed by this program: from then on the database
+# can hold what belongs to readers.
+WAS_OPEN = ".was-open"
 # There from before a restore stops anything until everything runs again. While it is there nothing else starts a service: the
 # runner must not act at Stripe on a database that was not compared with it. `proven` names the last release that proved
 # healthy. `billing` says what may end the restore, and a later restore never makes it easier: "compare" with Stripe only;
@@ -785,8 +794,56 @@ class Host:
                 return False
             time.sleep(1)
 
+    @staticmethod
+    def approved(slot: Path) -> bool:
+        return settings((slot / "config/api.env").read_bytes()).get("JUSTUP_POLICIES_REVIEWED") == "true"
+
+    def closed(self, slot: Path) -> bool:
+        """Whether sign-in and search are closed in this release, by its mark or by its configuration."""
+        return CLOSED in (slot / "identity.env").read_text() or not self.approved(slot)
+
+    def set_closed(self, slot: Path, value: bool) -> None:
+        identity = (slot / "identity.env").read_text().replace(CLOSED, "")
+        self.write(slot / "identity.env", (identity + (CLOSED if value else "")).encode(), 0o644)
+        self.sync(slot)
+
+    def keep_closed(self) -> None:
+        """Mark the current release as closed, on disk before this returns. Whatever is started next, deployed or rolled back to
+        then stays closed, until an operator sends `open`."""
+        slot = self.link("current")
+        if not slot:
+            raise Refused("There is no release")
+        self.set_closed(slot, True)
+
+    @staticmethod
+    def same_notices(slot: Path, other: Path) -> bool:
+        first, second = (json.loads((path / POLICY_PROOF).read_bytes())["noticesSha256"] for path in (slot, other))
+        return first == second
+
+    def carry_closed(self, slot: Path, good) -> None:
+        """Before a switch from `good`, the release that proved healthy last. The site serves the notices of `good` until an
+        operator deploys it too, so only a release with the same ones stays open, and a first one is always closed."""
+        current = self.link("current")
+        # When a closed release never proved healthy, the site may serve its notices by now, so `good` does not return open.
+        if good and current and current != good and self.closed(current):
+            self.set_closed(good, True)
+        if slot != good:
+            self.set_closed(slot, good is None or self.closed(good) or not self.same_notices(slot, good))
+
+    def note_open(self, slot: Path) -> None:
+        """Before anything starts a release that is not closed."""
+        if not self.closed(slot):
+            self.mark_open()
+
+    def mark_open(self) -> None:
+        if not (self.volume / WAS_OPEN).exists():
+            self.write(self.volume / WAS_OPEN, b"", 0o600)
+        # Also when it was there: a run that was cut off may not have come this far.
+        self.sync(self.volume)
+
     def start(self, slot: Path) -> bool:
         try:
+            self.note_open(slot)
             self.reset_failures()
             # Oneshot runs of the ingest must not change release halfway.
             self.systemctl("stop", *INGEST, ACCEPT_DROP)
@@ -869,6 +926,7 @@ class Host:
         """
         older = self.link("previous")
         good = older if self.activating() else self.link("current")
+        self.carry_closed(slot, good)
         try:
             if good not in (None, slot):
                 self.set_link("previous", good)
@@ -899,8 +957,9 @@ class Host:
         """Switch to a release without starting it, while a restore has not ended. `previous` keeps
         the last release that proved healthy."""
         name = self.restore_mark()["proven"]
-        proven = self.releases / name if name else slot
-        self.set_link("previous", proven if proven != slot and proven.is_dir() else None)
+        proven = self.releases / name if name and (self.releases / name).is_dir() else None
+        self.carry_closed(slot, proven)
+        self.set_link("previous", proven if proven != slot else None)
         self.set_link("current", slot)
         print("Note: nothing was started, because a restore has not ended; send check-billing", file=sys.stderr, flush=True)
 
@@ -919,7 +978,7 @@ class Host:
                 print(f"Note: the running release has other versions of {', '.join(different)}, so a return to it may fail", file=sys.stderr, flush=True)
             if not self.restoring():
                 self.check_database(slot)
-            self.announce(f"deploy {expected}", slot)
+            self.announce(f"deploy {expected}", self.switching(slot))
             if self.restoring():
                 self.switch(slot)
             else:
@@ -940,7 +999,7 @@ class Host:
         def activate(slot):
             if not self.restoring():
                 self.check_database(slot)
-            self.announce(f"rollback {name}", slot)
+            self.announce(f"rollback {name}", self.switching(slot))
             (self.switch if self.restoring() else self.activate)(slot)
 
         # An activation of this release that was cut off is repeated; one that has finished is left alone.
@@ -953,6 +1012,51 @@ class Host:
         if previous.name != name:
             raise Refused(f"The previous release is {previous.name}; nothing was done")
         activate(previous)
+        return self.status()
+
+    def open_site(self, expected: str) -> dict:
+        """The only way from closed to open. A deployment, a rollback or a restore carries the state over or closes.
+
+        Sent again after it was cut off, it does every step again: the mark in the release says what the next start of the
+        API does, not what the running one does."""
+        slot = self.open_release()
+        if json.loads((slot / "release.json").read_text())["buildId"] != expected:
+            raise Refused("Only the release that runs can be opened")
+        if not self.approved(slot):
+            raise Refused("The configuration keeps the site closed: JUSTUP_POLICIES_REVIEWED is not true")
+        self.announce(f"open {expected}", f"opening sign-in and search of {self.describe(slot)}")
+        opened = False
+        try:
+            self.mark_open()
+            self.set_closed(slot, False)
+            self.systemctl("restart", SERVICES[0])
+            opened = self.healthy(slot)
+        except subprocess.CalledProcessError:
+            pass  # A service manager that starts nothing is the same as an API that does not answer.
+        finally:
+            if not opened:
+                self.set_closed(slot, True)
+                with contextlib.suppress(subprocess.CalledProcessError):
+                    self.systemctl("restart", SERVICES[0])
+        if not opened:
+            raise Refused("The API did not become healthy, so sign-in and search are closed again; read the logs")
+        return self.status()
+
+    def close_site(self) -> dict:
+        """Close sign-in and search of the release that is there, whatever state it is in."""
+        self.check_mounted()
+        # First, because whoever closes the site is in a hurry. While a restore has not ended, everything is stopped and stays so.
+        self.keep_closed()
+        slot = self.link("current")
+        failed = False
+        if not self.restoring():
+            try:
+                self.systemctl("restart", SERVICES[0])
+            except subprocess.CalledProcessError:
+                failed = True
+        self.announce("close", f"closing sign-in and search of {self.describe(slot)}")
+        if failed or not self.restoring() and not self.healthy(slot):
+            raise Refused("The release is marked as closed, but Justup did not become healthy; read the logs")
         return self.status()
 
     def reset_failures(self) -> None:
@@ -979,6 +1083,9 @@ class Host:
                 return (error.stdout or "unknown").strip()
 
         return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
+                # Whether the current release lets people sign in and search, and whether any did before.
+                "open": bool(self.link("current")) and not self.closed(self.link("current")),
+                "wasOpen": (self.volume / WAS_OPEN).exists(),
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
                 # True from before a restore stops anything until everything runs again, also after one that was cut off.
@@ -1034,11 +1141,14 @@ class Host:
         except (Refused, OSError, ValueError):
             pass  # The mail waits for a later change; the request itself says what is damaged.
 
-    def announce(self, request: str, slot: Path) -> None:
-        running = self.link("current")
-        self.audit(request, f"switching from {self.describe(running) if running else 'nothing'} to {self.describe(slot)}")
+    def announce(self, request: str, outcome: str) -> None:
+        self.audit(request, outcome)
         self.announced = True
         self.tell()
+
+    def switching(self, slot: Path) -> str:
+        running = self.link("current")
+        return f"switching from {self.describe(running) if running else 'nothing'} to {self.describe(slot)}"
 
     @staticmethod
     def describe(slot: Path) -> str:
@@ -1047,7 +1157,7 @@ class Host:
         return f"build {release['buildId']} of commit {release['sourceSha']}, {'NOT built from main' if release.get('unmerged') else 'which says it was built from main'}"
 
     def tell(self) -> None:
-        """Mail what the audit log says of deployments and rollbacks since the last such mail. A failure never stops the change."""
+        """Mail what the audit log says of changes since the last such mail. A failure never stops the change."""
         try:
             # The first release of a host can only report itself.
             slot = self.reporter or (None if self.activating() else self.link("current"))
@@ -1062,7 +1172,7 @@ class Host:
                     damaged += 1
                 elif entry["request"] == CHANGE_MAIL and entry["outcome"] == "sent":
                     sent, news = sent + entry["at"].startswith(today), []
-                elif re.match(r"(?:deploy|rollback)\b", entry["request"]):
+                elif CHANGE.match(entry["request"]):
                     news.append(entry)
             if not slot or not news or sent >= (CHANGE_MAX_DAILY if self.announced else REFUSAL_MAX_DAILY):
                 return
@@ -1073,7 +1183,7 @@ class Host:
             if damaged:
                 lines.append(f"{damaged} lines of the audit log cannot be read, so something can be missing here.")
             if sent == CHANGE_MAX_DAILY - 1:
-                lines.append("This is the last mail about deployments today. The audit log shows what follows, and the next mail repeats it.")
+                lines.append("This is the last mail about changes today. The audit log shows what follows, and the next mail repeats it.")
             release = f"{VOLUME}/releases/{slot.name}"
             self.transient(("deploy/host/alert.mjs", "change"), user="justup-alert", temporary=None, seconds=45, release=release, stdin="\n".join(lines) + "\n", more={
                 "SupplementaryGroups": None, "ReadWritePaths": None, "MemoryMax": "128M", "EnvironmentFile": f"{release}/config/alert.env", **self.public_only()})
@@ -1246,6 +1356,7 @@ class Host:
         (self.volume / RESTORING).unlink()
 
     def start_all(self, slot: Path) -> None:
+        self.note_open(slot)
         self.reset_failures()
         timers = self.started_timers()
         self.systemctl("enable", *SERVICES, *timers)
@@ -1393,6 +1504,9 @@ class Host:
                 result = self.application("restore", name, key, **place)
                 if cause := self.database_refusal(slot, work / "ready" / DATABASE):
                     raise Refused(f"The prepared database is refused: {DATABASE_REFUSALS[cause]} ({cause})")
+                if name == "opened":
+                    # The database of another host, where people may have signed in.
+                    self.mark_open()
                 self.swap_database(work / "ready")
             except BaseException as error:
                 # Once the database is replaced it stays closed until it was compared, whatever ended this. So does an earlier
@@ -1669,14 +1783,14 @@ class Host:
 def change_line(entry: dict) -> str:
     """A line of the audit log for a mail. Whoever sent the request chose its words, so only known ones are repeated."""
     request, outcome = entry["request"], entry["outcome"]
-    if not re.fullmatch(r"deploy [a-f0-9]{64}|rollback [0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}", request):
-        request = f"a malformed {'deploy' if request.startswith('deploy') else 'rollback'} request"
+    if not re.fullmatch(r"(?:deploy|open) [a-f0-9]{64}|rollback [0-9]{8}T[0-9]{6}Z-[a-f0-9]{12}|close", request):
+        request = f"a malformed {CHANGE.match(request)[0]} request"
     # What follows a second colon can be a name from the request.
     return f"{entry['at']} {request}: {': '.join(outcome.split(': ')[:2]) if outcome.startswith('refused: ') else outcome}"
 
 
 def handle(host: Host, arguments: list, request: str, stream) -> dict:
-    change = not arguments and re.match(r"(?:deploy|rollback)\b", request)
+    change = not arguments and CHANGE.match(request)
     if change:
         host.choose_reporter()
     try:
@@ -1744,6 +1858,10 @@ def remote_work(host: Host, request: str, stream):
         return lambda: host.deploy(match[1], stream)
     if match := re.fullmatch(r"rollback ([0-9]{8}T[0-9]{6}Z-[a-f0-9]{12})", request):
         return lambda: host.rollback(match[1])
+    if match := re.fullmatch(r"open ([a-f0-9]{64})", request):
+        return lambda: host.open_site(match[1])
+    if request == "close":
+        return host.close_site
     # What can lose data names its target twice.
     if match := re.fullmatch(r"restore ([0-9]{8}T[0-9]{6}Z) ([0-9]{8}T[0-9]{6}Z)", request):
         if match[1] != match[2]:
@@ -1753,7 +1871,7 @@ def remote_work(host: Host, request: str, stream):
         return lambda: host.accept_drop(int(match[1]), int(match[2]))
     if match := re.fullmatch(r"clear-halt ([a-z]{1,40}) ([a-z_]{1,40})", request):
         return lambda: host.clear_halt(match[1], match[2])
-    raise Refused("Send one of: deploy <build-id>, rollback <release>, status, logs <service> [<lines>], restore <set> <set>, "
+    raise Refused("Send one of: deploy <build-id>, rollback <release>, open <build-id>, close, status, logs <service> [<lines>], restore <set> <set>, "
                   "check-billing, skip-billing, accept-drop <stored> <received>, clear-halt <provider> <reason>")
 
 

@@ -10,6 +10,13 @@ const SECURITY_HEADERS = {
 const HOP_HEADERS = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+const PRIVATE_ROBOTS = 'noindex, nofollow, noarchive';
+const NOTICE = /^\/(?:privacy|usage)(?:\.(?:de|fr|it|es))?\.html$/;
+// What a page tells search engines. INDEXING=allowed is the site's own switch (site.json); without it nothing is
+// indexed. `own` is the page's own rule. An outage has none: it is no reason to leave a search index.
+const pageRobots = (env, status, own = null) => env.INDEXING !== 'allowed' ? PRIVATE_ROBOTS
+  : status >= 500 ? null : status === 200 || status === 304 ? own : PRIVATE_ROBOTS;
+
 export function httpsOrigin(value) {
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('Expected an HTTPS origin');
@@ -32,13 +39,13 @@ function validClientAddress(value) {
   try { return new URL(`https://[${value}]/`).hostname.startsWith('['); } catch { return false; }
 }
 
-function response(body, status, headers = {}, privateResponse = false, indexable = false, publicRobots = null) {
+function response(body, status, headers = {}, privateResponse = false, robots = PRIVATE_ROBOTS) {
   const result = new Headers(headers);
   result.delete('X-Justup-Ingress');
   result.delete('X-Justup-Client-IP');
   for (const [key, value] of Object.entries(SECURITY_HEADERS)) result.set(key, value);
-  if (indexable) result.delete('X-Robots-Tag');
-  else result.set('X-Robots-Tag', publicRobots ?? 'noindex, nofollow, noarchive');
+  if (robots === null) result.delete('X-Robots-Tag');
+  else result.set('X-Robots-Tag', robots);
   result.set('Cache-Control', privateResponse ? 'private, no-store, max-age=0' : 'no-cache');
   result.set('CDN-Cache-Control', 'no-store');
   result.set('Cloudflare-CDN-Cache-Control', 'no-store');
@@ -51,8 +58,8 @@ function response(body, status, headers = {}, privateResponse = false, indexable
   return new Response(body, { status, headers: result });
 }
 
-function unavailable(code = 'dependency_unavailable', status = 503) {
-  return response(JSON.stringify({ error: { code, message: status === 403 ? 'Request origin is not allowed.' : 'The service is unavailable.', requestId: crypto.randomUUID(), retryAfter: 30 } }), status, { 'Content-Type': 'application/json', 'Retry-After': '30' }, true);
+function unavailable(code = 'dependency_unavailable', status = 503, robots = PRIVATE_ROBOTS) {
+  return response(JSON.stringify({ error: { code, message: status === 403 ? 'Request origin is not allowed.' : 'The service is unavailable.', requestId: crypto.randomUUID(), retryAfter: 30 } }), status, { 'Content-Type': 'application/json', 'Retry-After': '30' }, true, robots);
 }
 
 export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocument) {
@@ -62,6 +69,11 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
     if (!['preview', 'production'].includes(mode)) return unavailable('deployment_mode_unavailable');
     let publicOrigin;
     try { publicOrigin = httpsOrigin(env.PUBLIC_ORIGIN); } catch { return unavailable(); }
+    // An earlier address of the site sends readers on to the same page. A 301 that may not be stored, so that the site can move back.
+    if ((env.FORMER_HOSTS ?? '').split(' ').includes(url.host)) {
+      if (!['GET', 'HEAD'].includes(request.method) || /^\/(?:api|__release)(?:\/|$)/.test(url.pathname)) return unavailable('origin_not_allowed', 403);
+      return response(null, 301, { Location: `${publicOrigin}${url.pathname}${url.search}` }, true);
+    }
     // A plain http:// link to this host leads to the same address over HTTPS. The path and query stay as sent.
     if (url.protocol === 'http:' && url.host === new URL(publicOrigin).host && ['GET', 'HEAD'].includes(request.method)) {
       return response(null, 308, { Location: `${publicOrigin}${url.pathname}${url.search}` }, true);
@@ -81,7 +93,8 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
         return response(request.method === 'HEAD' ? null : JSON.stringify({ ...identity, runtimeConfigSha256: env.RUNTIME_CONFIG_SHA256, apiPrefix: '/api/v1', deploymentMode: mode }), 200, { 'Content-Type': 'application/json' }, true);
       } catch { return unavailable('release_identity_unavailable'); }
     }
-    if (url.pathname === '/robots.txt') return response(mode === 'preview' ? 'User-agent: *\nDisallow: /\n' : 'User-agent: *\nDisallow: /api/\nDisallow: /__release/\n', 200, { 'Content-Type': 'text/plain' }, false, mode === 'production');
+    // Pages are never disallowed here: a crawler that may not read a page does not see its noindex.
+    if (url.pathname === '/robots.txt') return response('User-agent: *\nDisallow: /api/\nDisallow: /__release/\n', 200, { 'Content-Type': 'text/plain' }, false, null);
     if (url.pathname === '/api/v1' || url.pathname.startsWith('/api/v1/')) {
       let apiOrigin;
       try { apiOrigin = httpsOrigin(env.API_ORIGIN); } catch { return unavailable(); }
@@ -131,26 +144,30 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
     if (!['GET', 'HEAD'].includes(request.method)) return response(null, 405, { Allow: 'GET, HEAD' }, true);
     if (!/\.[^/]+$/.test(url.pathname) || /^\/(?:[a-z]{2}\/)?companies(?:\/|$)/.test(url.pathname)) {
       if (!renderPublicDocument) return unavailable('public_renderer_unavailable');
+      const failed = code => unavailable(code, 503, pageRobots(env, 503));
       try {
         const templateUrl = new URL('/index.html', publicOrigin);
         const template = await env.ASSETS.fetch(new Request(templateUrl));
-        if (template.status !== 200) return unavailable('document_template_unavailable');
+        if (template.status !== 200) return failed('document_template_unavailable');
         const rendered = await renderPublicDocument(request, env, await template.text(), fetchUpstream);
-        return response(request.method === 'HEAD' ? null : rendered.body, rendered.status, rendered.headers, true, mode === 'production' && rendered.status === 200 && !rendered.headers.has('X-Robots-Tag'), mode === 'production' && rendered.status === 200 && rendered.headers.get('X-Robots-Tag') === 'noindex, follow' ? 'noindex, follow' : null);
-      } catch { return unavailable('public_document_unavailable'); }
+        return response(request.method === 'HEAD' ? null : rendered.body, rendered.status, rendered.headers, true, pageRobots(env, rendered.status, rendered.headers.get('X-Robots-Tag')));
+      } catch { return failed('public_document_unavailable'); }
     }
+    const notice = NOTICE.test(url.pathname);
     try {
       const assetUrl = new URL(request.url);
       if (assetUrl.pathname === '/') assetUrl.pathname = '/index.html';
       const asset = await env.ASSETS.fetch(new Request(assetUrl, request));
       // A 304 keeps the validator and caching of the file it confirms.
       const served = asset.ok || asset.status === 304;
-      const result = response(asset.body, asset.status, asset.headers, !served, mode === 'production' && /^\/(?:privacy|usage)(?:\.(?:de|fr|it|es))?\.html$/.test(url.pathname) && served);
+      // While nothing is indexed, a notice has no validator: a 304 would keep the noindex a crawler stored.
+      if (notice) return response(asset.body, asset.status, asset.headers, !served || env.INDEXING !== 'allowed', pageRobots(env, asset.status));
+      const result = response(asset.body, asset.status, asset.headers, !served);
       // Vite names every file under /assets/ by its content, so a browser may keep it for good. Files with a
-      // stable name (the template, notices, fonts) are revalidated on each load.
+      // stable name (the template, fonts) are revalidated on each load.
       if (served && assetUrl.pathname.startsWith('/assets/')) result.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
       return result;
-    } catch { return unavailable(); }
+    } catch { return unavailable('dependency_unavailable', 503, notice ? pageRobots(env, 503) : PRIVATE_ROBOTS); }
   };
 }
 export default { fetch: createHandler() };

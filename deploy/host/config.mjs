@@ -13,6 +13,7 @@ import { configFromEnv, createConfiguredApplication } from '../../server/main.mj
 import { POLICY_LOCALES, policyState } from '../../server/policies.mjs';
 import { noticePath } from '../../server/policy-proof.mjs';
 import { bindRunnerConfig } from '../../server/runner-adapter.mjs';
+import { SITE } from '../frontend/site.mjs';
 import { POLICY_PROOF } from '../release/build.mjs';
 import { verifyRelease } from '../release/release.mjs';
 import { alertConfigFromEnv } from './alert.mjs';
@@ -155,6 +156,7 @@ async function serverProblems(values, release, qualify) {
   }
   // The runner does not start with the filter on and no pass for its version. No setting can change that.
   if (on(values, 'JUSTUP_AI_FILTER_ENABLED')) try { qualify(); } catch { problems.push('JUSTUP_AI_FILTER_ENABLED is on, but this release has no recorded evaluation pass of the AI filter'); }
+  if (values.get('JUSTUP_ORIGIN') !== SITE.publicOrigin) problems.push(`JUSTUP_ORIGIN is not the publicOrigin of deploy/frontend/site.json, ${SITE.publicOrigin}`);
   if (values.get('JUSTUP_NOTICES_SHA256') !== proof.noticesSha256) {
     problems.push(`JUSTUP_NOTICES_SHA256 is not the text of this release, which is ${proof.noticesSha256}. Set it after the notices are approved`);
   }

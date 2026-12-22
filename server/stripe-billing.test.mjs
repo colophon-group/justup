@@ -18,7 +18,7 @@ import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';
 
-const ORIGIN='https://preview.justup.work';
+const ORIGIN='https://site.example.test';
 const offers={weekly:{priceId:'price_Weekly',currency:'usd',amount:100},monthly:{priceId:'price_Monthly',currency:'usd',amount:400}};
 const list=data=>({object:'list',has_more:false,data});
 const hash=value=>createHash('sha256').update(value).digest('hex');
