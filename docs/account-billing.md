@@ -25,12 +25,23 @@ The [membership page](product.md#accounts-and-access) starts a checkout (without
 Plus), reads the operation every `retryAfterMs` until it is ready and then follows its URL. It stops reading
 after 60 seconds, when the operation fails, or when it is pending with `retryAfterMs: null` or
 `error.retryable: false`. It keeps one request key per plan and one for the portal, and replaces a key only
-after its operation comes back `failed` (which includes an expired hosted URL); a retry after a timeout or a
-press after returning from Stripe therefore gets the same operation and URL. Errors appear in the app's own
-words: a message the interface catalogue translates, otherwise "The service is unavailable. Please try
-again." ("The service could not complete this request." when the operation is not retryable). The billing
-problem messages are not in the catalogue. The page offers neither action while `capabilities.billing` is
-false, nor checkout to `limited` and `pending` accounts. The browser app does not call `reconcile`.
+after its operation comes back `failed` (which includes an expired or replaced checkout); when the first
+answer to a press is already `failed`, the page asks once more with a new key. A retry after a timeout or a
+press after returning from Stripe therefore gets the same operation and URL. Errors appear in the interface
+language: the billing problem messages (`server/http.mjs`) are in the interface catalogue, and any other text
+becomes "The service is unavailable. Please try again." ("The service could not complete this request." when
+the operation is not retryable). The page offers neither action while `capabilities.billing` is false, nor
+checkout to `limited` and `pending` accounts.
+
+Stripe returns the reader to `/?billing=return#membership` (`/de/…`, `/fr/…`, `/it/…`, `/es/…` in those
+languages), after a payment, after cancelling and from the portal. The page then calls `reconcile`, waits for
+the operation, removes the marker and rereads the session. The marker only asks for a check. The page does the
+same when a checkout fails with `billing_reconcile_required`: the reader has already paid.
+
+An account has at most one payable checkout session. A new request for the same plan returns the open one while
+it has more than five minutes left. Any other new checkout replaces it: the queue expires the open session at
+Stripe before it creates the next, and fails with `billing_reconcile_required` if the session turns out to be
+completed.
 
 An operation is `{id,kind,status,url,expiresAt,retryAfterMs,error}`. Kinds are
 `checkout`, `portal`, `reconcile` and `terminate`; status is `pending`, `ready` or
@@ -39,11 +50,11 @@ The URL is credential-like private state, never a generic task result or log
 field. Exact creation retries reuse the same operation. Use a new request key for
 a deliberate fresh reconciliation. A failed or pending operation never proves a
 payment, completed cancellation or account deletion. A hosted URL deadline alone
-does not resolve a checkout: `billing_pending` requires the existing reconcile
-action until the provider confirms its subscription or that the session expired
-without one. The current checkout reference remains private ownership evidence
+does not resolve a checkout: its outcome is recorded by a reconciliation or by the queue when it replaces the
+session, never assumed. The current checkout reference remains private ownership evidence
 through ordinary cleanup and restart. Recovery can resolve a conclusively
-unstarted checkout without a mutation. A lost hosted-session response remains
+unstarted checkout without a mutation. A request Stripe
+rejects creates nothing, so the next checkout can start. A lost hosted-session response remains
 paused unless the original bounded task recovers its exact resource; after its
 deadline it requires operator reconciliation. A known customer's current complete
 provider lists can still establish safe account termination.
@@ -68,7 +79,7 @@ secret, not an outbound provider key. Its protected environment accepts:
 The queue's optional `stripeBilling` is absent, `{enabled:false}`, or exactly
 `{enabled:true,accountId,offers,portalConfigurationId,origin,apiKey}`. The origin
 and offers must match the API's configuration; the payload binds their
-canonical hash. Only an explicitly scoped `rk_test_` runtime key is accepted.
+canonical hash. Only a sandbox key (`rk_test_` or `sk_test_`) is accepted.
 Missing key, offer or portal configuration leaves billing unavailable; source
 code never provisions them.
 
@@ -76,7 +87,7 @@ All provider requests use the fixed Stripe API origin, pinned API version,
 five-second request bounds, a 32 KiB response ceiling and rejected redirects.
 The client checks the exact sandbox account before resource access. Mutations
 use stable private operation idempotency keys. Hosted checkout expires after
-30–31 minutes, uses the canonical frontend root for both return paths and
+30–31 minutes, uses the membership page for both return paths and
 explicitly disables Managed Payments.
 
 ## Receive and reconcile provider events
@@ -109,7 +120,10 @@ session where applicable, policy and billing closure are checked again at commit
 A private current-checkout reference anchors replacement subscriptions; a late
 event for a canceled subscription cannot reclaim ownership from its replacement.
 The previous subscription remains bound until current provider evidence proves
-the replacement, and a new checkout fences earlier entitlement reservations.
+the replacement; while the new session is unpaid, a reconciliation settles the
+previous subscription. An ended or replaced subscription keeps the time it was
+paid through. One that never settled a payment has none, and counts neither as
+ended paid access nor against the free period.
 
 ## Delete only after provider termination
 

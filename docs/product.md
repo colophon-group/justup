@@ -77,8 +77,9 @@ searches, drafts and viewed postings into the account.
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
   plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
   of the paid period. An account that is not yet verified (`limited`) or whose payment or deletion is being
-  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL; access
-  changes only when the server records the payment. While billing is off there is no button and no message
+  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
+  back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
+  when the server records the payment. While billing is off there is no button and no message
   about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
   and Settings link here.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the username with

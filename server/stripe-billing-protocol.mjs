@@ -84,7 +84,7 @@ export function stripeHostedUrl(kind, value) {
   try {url = new URL(value);} catch {fail();}
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.href !== value) fail();
   if (kind === 'checkout') {
-    if (url.hostname !== 'checkout.stripe.com' || !/^\/c\/pay\/cs_test_[A-Za-z0-9]+$/.test(url.pathname)
+    if (url.hostname !== 'checkout.stripe.com' || !/^\/[cg]\/pay\/cs_test_[A-Za-z0-9]+$/.test(url.pathname)
         || url.search) fail();
   } else if (kind === 'portal') {
     if (url.hostname !== 'billing.stripe.com' || url.hash) fail();
@@ -98,12 +98,18 @@ export function stripeHostedUrl(kind, value) {
   return value;
 }
 
+// Where Stripe sends the reader back: the membership page in their language. `billing=return` only asks the
+// page to have the payment checked; it says nothing about the outcome.
+const RETURN = '?billing=return#membership';
+export function stripeReturnUrl(origin, locale) {
+  return returnUrl(`${origin}/${locale === 'en' ? '' : `${locale}/`}${RETURN}`);
+}
 function returnUrl(value) {
   if (typeof value !== 'string') fail();
   let url;
   try {url = new URL(value);} catch {fail();}
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.pathname !== '/'
-      || url.search || url.hash || url.href !== value) fail();
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || !/^\/(?:(?:de|fr|it|es)\/)?$/.test(url.pathname)
+      || url.search + url.hash !== RETURN || url.href !== value) fail();
   return url.href;
 }
 
@@ -117,7 +123,7 @@ export function stripeCheckoutFields({plan, prices, customerId, billingReference
     'metadata[justup_reference]':billingReference,
     'subscription_data[metadata][justup_reference]':billingReference,
     'line_items[0][price]':prices[plan], 'line_items[0][quantity]':'1',
-    'payment_method_types[0]':'card', allow_promotion_codes:'false',
+    'allowed_payment_method_types[0]':'card', allow_promotion_codes:'false',
     'managed_payments[enabled]':'false',
     'automatic_tax[enabled]':'false', success_url:returnUrl(returnTo), cancel_url:returnUrl(returnTo),
     expires_at:String(expiresAt),

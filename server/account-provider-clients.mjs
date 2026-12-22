@@ -3,6 +3,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export const STRIPE_API_VERSION='2026-10-28.endive';
+// A full or restricted key of a sandbox. Live keys never match.
+export const STRIPE_TEST_KEY=/^[rs]k_test_[A-Za-z0-9_]{1,256}$/;
 const MAX_RESPONSE=32_768, TIMEOUT_MS=5_000;
 const failure=(code='provider_unavailable',status=503)=>Object.assign(new Error('Account provider is unavailable.'),{code,status});
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
@@ -30,7 +32,9 @@ async function requestJson(fetchImpl,url,options,{signal}={}) {
     if(controller.signal.aborted)throw failure();
     const response=await fetchImpl(url,{...options,redirect:'error',signal:controller.signal});
     if(controller.signal.aborted)throw failure();
-    if(!response?.ok||!response.body)throw failure(response?.status===429?'provider_rate_limit':'provider_unavailable');
+    // `refused`: the provider rejected the request itself, so nothing was created. Conflicts, rate limits,
+    // timeouts and server errors leave the outcome unknown.
+    if(!response?.ok||!response.body)throw Object.assign(failure(response?.status===429?'provider_rate_limit':'provider_unavailable'),{refused:response?.status>=400&&response.status<500&&![408,409,429].includes(response.status)});
     const length=response.headers.get('content-length');
     if(length!==null&&(!/^\d+$/.test(length)||Number(length)>MAX_RESPONSE))throw failure();
     const chunks=[];let bytes=0;
@@ -38,7 +42,7 @@ async function requestJson(fetchImpl,url,options,{signal}={}) {
     const result=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
     if(!plain(result))throw failure();
     return result;
-  } catch(error) {throw failure(error?.code==='provider_rate_limit'?'provider_rate_limit':'provider_unavailable');}
+  } catch(error) {throw Object.assign(failure(error?.code==='provider_rate_limit'?'provider_rate_limit':'provider_unavailable'),{refused:error?.refused===true});}
   finally {clearTimeout(timer);controller.abort();signal?.removeEventListener('abort',abort);}
 }
 export function createResendClient({apiKey,fetchImpl=fetch}={}) {
@@ -80,7 +84,7 @@ export function verifyStripeWebhook({body,signature,secret,now=Date.now}={}) {
 }
 
 export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
-  if(typeof apiKey!=='string'||!/^rk_test_[A-Za-z0-9_]{1,256}$/.test(apiKey))throw failure('provider_mode_mismatch',503);
+  if(typeof apiKey!=='string'||!STRIPE_TEST_KEY.test(apiKey))throw failure('provider_mode_mismatch',503);
   if(!identifier(accountId,'acct')||typeof fetchImpl!=='function')throw failure();
   const headers={Authorization:`Bearer ${apiKey}`,'Stripe-Version':STRIPE_API_VERSION};
   async function request(path,{method='GET',fields,idempotencyKey,signal}={}){

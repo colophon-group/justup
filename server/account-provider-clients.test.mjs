@@ -71,6 +71,17 @@ test('Stripe test client pins API version and sandbox account before resource ac
   await assert.rejects(wrong.retrieveSubscription('sub_test'),{code:'provider_account_mismatch'});
 });
 
+test('only a rejected Stripe request counts as refused, never one whose outcome is unknown',async()=>{
+  const outcome=async respond=>{
+    const client=createStripeTestClient({apiKey:'sk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>url.endsWith('/account')?new Response('{"id":"acct_Sandbox","object":"account"}'):respond()});
+    return client.createCheckout({mode:'subscription'},{idempotencyKey:'justup/synthetic-operation/checkout'}).then(()=>null,error=>[error.code,error.refused]);
+  };
+  for(const status of [400,402,403,404])assert.deepEqual(await outcome(()=>new Response('{"error":{}}',{status})),['provider_unavailable',true],String(status));
+  for(const status of [409,500,503])assert.deepEqual(await outcome(()=>new Response('{"error":{}}',{status})),['provider_unavailable',false],String(status));
+  assert.deepEqual(await outcome(()=>new Response('{}',{status:429})),['provider_rate_limit',false]);
+  assert.deepEqual(await outcome(()=>{throw new Error('synthetic lost response');}),['provider_unavailable',false]);
+});
+
 test('Stripe mutations preserve stable keys and fixed form fields while invoice evidence requests payments',async()=>{
   const requests=[],reference='b'.repeat(43),client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async(url,options)=>{
     requests.push({url,options});let result;
