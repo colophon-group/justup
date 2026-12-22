@@ -1,6 +1,6 @@
 // The scoped feed uses the same freshness and access rules as the main feed.
 import {useEffect, useRef, useState} from 'react';
-import type {ApiClient} from '../../api/client.ts';
+import {isAbortError, type ApiClient} from '../../api/client.ts';
 import type {CompanyPositionsPage} from '../../api/types.ts';
 import {useInterfaceLocale} from '../../i18n/LocaleProvider.tsx';
 import {JobRow} from '../search/JobRow.tsx';
@@ -11,6 +11,7 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
   const [page, setPage] = useState<CompanyPositionsPage>();
   const [state, setState] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle');
   const section = useRef<HTMLElement>(null);
+  const interrupted = useRef(false);
 
   useEffect(() => {
     const open = () => {
@@ -26,9 +27,14 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
       window.removeEventListener('popstate', open);
     };
   }, []);
+  // A session check cancels a read under way; the same page is read again once the session is confirmed.
+  useEffect(() => client.onSessionResumed(() => {
+    if (interrupted.current) setRequest(previous => previous && {...previous});
+  }), [client]);
   useEffect(() => {
     if (!request) return;
     const controller = new AbortController();
+    interrupted.current = false;
     setState('loading');
     client.getCompanyPositions(companyId,request.cursor,controller.signal).then(result => {
       if (controller.signal.aborted) return;
@@ -40,8 +46,10 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
         return {...result, items:[...previous.items,...result.items.filter(item => !known.has(item.id))]};
       });
       setState('ready');
-    }).catch(() => {
-      if (!controller.signal.aborted) {setPage(undefined);setState('failed');}
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (isAbortError(error)) {interrupted.current = true;return;}
+      setPage(undefined);setState('failed');
     });
     return () => controller.abort();
   }, [client,companyId,request]);
