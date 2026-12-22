@@ -21,7 +21,7 @@ const unavailable = {
   continuation: { state: "paused", cursor: null, retryAfterMs: 5000 },
   coverage: {
     state: "import_unavailable",
-    description: "Imported listings need verification.",
+    description: "Listings are out of date. Results return with the next update.",
     stale: true,
     verifiedAt: null,
   },
@@ -139,7 +139,7 @@ test("unverified empty import is paused until manual retry returns a genuinely c
   });
   await page.goto("/");
   await expect(page.locator("#feed-status")).toContainText(
-    "Imported listings need verification.",
+    "Listings are out of date. Results return with the next update.",
   );
   await expect(page.locator("#feed-status")).not.toContainText(
     "No matches for this search.",
@@ -205,6 +205,18 @@ test("a page for another search revision shows a translated error", async ({ pag
   await page.goto("/de/");
   await expect(page.locator("#feed-status")).toContainText(translate("de", "The service returned an unreadable response. Please retry."));
 });
+test("a page that repeats its cursor shows a translated error and keeps the listed jobs", async ({ page }) => {
+  const calls = await mockApi(page, {
+    "GET /searches": { items: [search()] },
+    "GET /searches/search-1/results": () => ({ ...completed([job(1)]), continuation: { state: "open", cursor: "next", retryAfterMs: null } }),
+  });
+  await page.goto("/de/");
+  await expect(page.locator("[data-job]")).toHaveCount(1);
+  await page.locator("#feed-tail").scrollIntoViewIfNeeded();
+  await expect(page.locator("#feed-status")).toContainText(translate("de", "The service returned an unreadable response. Please retry."));
+  await expect(page.locator("[data-job]")).toHaveCount(1);
+  expect(calls.filter((call) => call.key.endsWith("/results"))).toHaveLength(2);
+});
 test("a newly stale page clears visible jobs and discards unverified page items before cursor validation; retry can return the same ids", async ({
   page,
 }) => {
@@ -234,7 +246,7 @@ test("a newly stale page clears visible jobs and discards unverified page items 
   await page.locator("#query").fill("Unsent search detail");
   await page.locator("#feed-tail").scrollIntoViewIfNeeded();
   await expect(page.locator("#feed-status")).toContainText(
-    "Imported listings need verification.",
+    "Listings are out of date. Results return with the next update.",
   );
   await expect(page.locator("[data-job]")).toHaveCount(0);
   await expect(page.locator("#access-notice")).toHaveCount(0);
