@@ -74,10 +74,10 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   const sendingViewed = useRef(new Map<string, Promise<boolean>>());
   // A signed-out reader has nothing on the server before the first draft or search. A position opened
   // earlier, on a company's page, is marked in the page and sent once there is a workspace to hold it.
-  const owned = scope === "account" || scope === "visitor" && (state.searches.length > 0
-    || (snapshot ? snapshot.revision > 0 || snapshot.viewed.length > 0 || snapshot.recoveredDrafts.length > 0 : hasVisitor));
-  const ownedNow = useRef(owned);
-  ownedNow.current = owned;
+  // Worked out when asked, because a save can have just created the workspace.
+  const owns = useCallback((): boolean => scope === "account" || scope === "visitor" && (current.current.searches.length > 0
+    || (stored.current ? stored.current.revision > 0 || stored.current.viewed.length > 0 || stored.current.recoveredDrafts.length > 0 : hasVisitor)), [scope, hasVisitor, current]);
+  const owned = owns();
   const lastSaveAt = useRef(0);
   const reclaimed = useRef(false);
   const recoveredCreate = useRef<RecoveredCreate | null>(null);
@@ -259,7 +259,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   }), [client, scope, continueWorkspace]);
   /** Answers whether the mark is settled and never rejects: one that fails stays unsent with a notice. */
   const sendViewed = useCallback((jobId: string): Promise<boolean> => {
-    if (!scope || !ownedNow.current) return Promise.resolve(false);
+    if (!scope || !owns()) return Promise.resolve(false);
     const running = sendingViewed.current.get(jobId);
     if (running) return running;
     const generation = guard.current.generation, signal = guard.current.controller.signal;
@@ -280,7 +280,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     }).finally(() => { if (valid(generation)) sendingViewed.current.delete(jobId); });
     sendingViewed.current.set(jobId, request);
     return request;
-  }, [client, scope, owner, unsentViewed]);
+  }, [client, scope, owner, unsentViewed, owns]);
   const save = useCallback(async (): Promise<void> => {
     if (!scope) return;
     if (saving.current) return saving.current;
@@ -404,6 +404,8 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   }, [save, sendViewed, unsentViewed, project, refreshOwnedDeletion]);
   // During a conflict the server holds the other tab's copy, whatever was saved from here before.
   const unsavedTexts = useCallback(() => textsMissingIn(current.current.drafts, heldConflict.current?.remote.state ?? base.current), [current]);
+  /** Whether a mark that could be stored is not. One without a workspace to hold it stays in the page. */
+  const marksUnsent = useCallback(() => unsentViewed.size > 0 && owns(), [unsentViewed, owns]);
   const retry = () => {
     if (pendingDeletion.current || ready.current) void flush().catch(() => {});
     else void reconnect();
@@ -542,6 +544,6 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       recoveredCreate.current = { local: { ...local, drafts: { ...local.drafts, new: unresolvedSubmitted } }, remote: base.current };
     }
   };
-  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, unsavedTexts, saveOnLeave, deleteOwnedSearch, deletionUnanswered, mayRetireVisitor, visitorRefused, visitorRetired: continueWorkspace, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, markViewed,
+  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, unsavedTexts, marksUnsent, saveOnLeave, deleteOwnedSearch, deletionUnanswered, mayRetireVisitor, visitorRefused, visitorRetired: continueWorkspace, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, markViewed,
     retry };
 }
