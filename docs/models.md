@@ -19,7 +19,7 @@ does the same for company research.
 Use Node 24.24.0. These modules use Node built-ins only. Run the provider-free contracts with:
 
 ```sh
-node --test server/anthropic.test.mjs server/spend-ledger.test.mjs server/harness-claude-code.test.mjs server/company-resolution.test.mjs
+npm run test:node -- server/anthropic.test.mjs server/spend-ledger.test.mjs server/harness-claude-code.test.mjs server/company-resolution.test.mjs
 ```
 
 The service contracts are `server/intent.test.mjs`, `server/hiring-wire*.test.mjs`, `server/companies.test.mjs` and

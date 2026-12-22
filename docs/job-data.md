@@ -236,7 +236,7 @@ access mode and company scope. Search result cursors and live snapshots follow t
 
 ## Tests
 
-`node --test server/ingest.test.mjs server/store.test.mjs server/feed.test.mjs server/job-search.test.mjs` covers paging, closures,
+`npm run test:node -- server/ingest.test.mjs server/store.test.mjs server/feed.test.mjs server/job-search.test.mjs` covers paging, closures,
 lookups, description budget, retries, pacing, 429 back-off and rate-limit headers, transaction rollback, freshness,
 cursor stability and the search tables. The tests use a
 fake source (`server/fixtures/job-source.mjs`) behind an injected `fetch`; none reaches a real host.
