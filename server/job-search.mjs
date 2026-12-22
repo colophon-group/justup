@@ -48,7 +48,10 @@ export function initializeJobSearch(db) {
     CREATE VIRTUAL TABLE IF NOT EXISTS justup_job_titles USING fts5(title, content='', contentless_delete=1, tokenize='trigram case_sensitive 1');`);
 }
 
-export const SEARCH_STAGES = ['search_rows', 'search_sets', 'search_members', 'search_evidence', 'search_gone', 'search_unused'];
+/** Remove what `stageSearchChanges` staged. */
+export const dropSearchStages = (db) => db.exec(['search_rows', 'search_sets', 'search_members', 'search_evidence', 'search_gone', 'search_unused']
+  .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join(''));
+
 /**
  * Prepare the search rows of one sweep from its staged changes (`swept_jobs`,
  * `sweep_changes`, `sweep_withdrawn`), before the write transaction and in a
