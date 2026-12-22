@@ -1217,6 +1217,11 @@ test('while Plus is not on sale no purchase starts, and everything else about a 
   f.config.plusOnSale=false;
   assert.equal(view().canCheckout,false);
   assert.throws(()=>f.start(),{code:'plus_not_on_sale',status:409});
+  // Nothing else is said first, so nobody corrects an entry or accepts the Terms for a purchase that cannot start.
+  for(const body of [undefined,{},{plan:'yearly',requestKey:'first'},{plan:'weekly',requestKey:'first',acceptance:null}])assert.throws(()=>f.api.handleBilling(f.ctx(body)),{code:'plus_not_on_sale',status:409});
+  f.app.store.db.prepare('DELETE FROM auth_terms_acceptances').run();assert.throws(()=>f.start(),{code:'plus_not_on_sale',status:409});
+  f.config.plusOnSale=true;assert.throws(()=>f.start(),{code:'terms_acceptance_required'});f.config.plusOnSale=false;
+  f.app.auth.signIn({email:'person@example.test',acceptance:JSON.stringify(policyScopes(f.config).en)});
   assert.equal(count('justup_billing_accounts'),0);assert.equal(count('justup_billing_operations'),0);assert.equal(count('justup_tasks'),0);
   // A checkout begun before the sale closed is finished, and the portal and the check stay open.
   f.config.plusOnSale=true;f.start();f.config.plusOnSale=false;assert.equal((await f.work()).result.status,'succeeded');

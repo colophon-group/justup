@@ -84,7 +84,7 @@ test('a used week counts for 365 days after its end, whether or not cleanup ran'
   }
 });
 
-test('the spellings of one mailbox share a week and keep separate accounts', t => {
+test('the spellings of one mailbox share a week and keep separate accounts', async t => {
   assert.equal(mailboxOf('A.b+x@Googlemail.com'), 'ab@gmail.com'); assert.equal(mailboxOf('Name+a+b@example.com'), 'name@example.com');
   for (const whole of ['+x@example.com', 'a.b@example.com', 'ab@example.com']) assert.equal(mailboxOf(whole), whole);
   const f = fixture(t), first = f.signIn('A.b+x@Googlemail.com');
@@ -96,7 +96,9 @@ test('the spellings of one mailbox share a week and keep separate accounts', t =
   f.signIn('na.me@example.com'); assert.equal(f.rows().length, 3);
   // Proton has one mailbox for both.
   f.signIn('f.oo@proton.me'); assert.equal(f.rows().length, 4);
-  f.setTime(START + 60 * DAY); assert.equal(f.access(f.signIn('foo@pm.me')).kind, 'expired'); assert.equal(f.rows().length, 4);
+  f.setTime(START + 60 * DAY);
+  for (const email of ['foo@pm.me', 'FOO@PM.ME']) { assert.equal(f.access(f.signIn(email)).kind, 'expired', email); await f.deleted(email); }
+  assert.equal(f.rows().length, 4);
 });
 
 test('a deleted account leaves only a keyed hash, the ID of the key and the date the week ends', async t => {
