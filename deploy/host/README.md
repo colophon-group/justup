@@ -1,6 +1,6 @@
 ---
-summary: systemd units, service users and justup-deploy, the command that installs, activates and rolls back releases.
-read_when: Changing a unit, its limits or users, or installing, deploying or rolling back on the host.
+summary: systemd units, service users, the configuration files, and justup-deploy, the command that installs, activates and rolls back releases.
+read_when: Changing a unit, its limits or users, or installing, configuring, deploying or rolling back on the host.
 ---
 
 # Host
@@ -145,6 +145,45 @@ systemctl show -p NRestarts -p ActiveEnterTimestamp justup-preview-api justup-pr
 A count that is still above zero means that its next failure starts with a longer delay. `systemctl reset-failed <unit>`
 sets it back; a deployment or rollback does so for all three.
 
+## Configuration
+
+A deployment brings its configuration in a private `config/` directory. `config.mjs` writes it on the operator's
+machine from the environment, for one extracted release:
+
+```sh
+(umask 022 && mkdir release && tar -xzf justup-release.tar.gz -C release)
+node deploy/host/config.mjs write release <private-directory>/config
+```
+
+1. Check out the commit of the release: the settings list and the checks come from the checkout.
+2. Read the privacy and usage notices in `release/web/assets/` in all languages. When their text is approved, set
+   `JUSTUP_NOTICES_SHA256` to the `noticesSha256` the [release build](../release/README.md) printed. Between
+   releases it changes only when a notice does.
+3. Set the other settings of the [settings list](settings.md) in the environment, by a secret manager or a private
+   shell. Do not write a secret into a command. Every switch has to be stated, also when it is `false`.
+4. Run `write`. It refuses an incomplete, unknown or contradictory setting and names each one. It then reads the
+   files with the code of the API, the runner and the ingest, and refuses notices that are not approved in every
+   language. It writes nothing when anything is wrong.
+
+The report names the settings that were given, left at their default, or not used because their switch is off, never a
+value. The directory has mode 0700 and the files 0600; `justup-deploy` stores them as root, and only `runner.json` can
+be read by its service. `check` in place of `write` repeats all of this for existing files, also after a new release:
+
+```sh
+node deploy/host/config.mjs check release <private-directory>/config
+```
+
+| File | Read by |
+| --- | --- |
+| `api.env` | The API; `justup-deploy` reads the origin, the ingress secret and the approved notices. |
+| `runner.env`, `runner.json` | The runner. |
+| `tunnel.env` | The tunnel connector. |
+| `ingest.env` | The ingest. `justup-deploy` accepts a request without it. |
+
+To add a setting, add one entry to `settings.mjs` and print the list again with
+`node deploy/host/config.mjs guide > deploy/host/settings.md`. `config.test.mjs` fails when the list, the printed
+page and what the code reads differ.
+
 ## Deploy
 
 The archive an operator builds from a commit on `main` is the authoritative build, and its build ID is the one to
@@ -152,17 +191,14 @@ deploy. Build it only when the `Release build` check of that commit is green. CI
 artifacts of this public repository would publish the bundled third-party programs; its run shows that the commit
 builds. The host checks every file against the build ID, so what the operator built is what runs.
 
-Put these files in a private `config/` directory beside `justup-release.tar.gz`:
+Put the [configuration](#configuration) in `config/` beside `justup-release.tar.gz`.
 
-| File | Holds |
-| --- | --- |
-| `api.env` | API settings ([server](../../server/README.md)), including `JUSTUP_TRUSTED_INGRESS_SECRET`. |
-| `runner.env` | Provider keys and limits of the runner. |
-| `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. Without `harness`, company research is off. With it, the value is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
-| `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
-| `ingest.env` | Optional `JUSTUP_INGEST_*` settings. |
+The build identity and the proof of the notices are not settings; `justup-deploy` takes them from the release and
+refuses them in `config/`. It also refuses a release without a proof, with the proof of another release, or with
+notices other than the approved ones. Each release keeps its proof beside its configuration, so a rollback returns
+both. Without a proof the API keeps sign-in and search closed ([admission](../../docs/processing-admission.md)).
 
-The build identity is not a setting; `justup-deploy` takes it from the release. Configuration goes first in the
+Configuration goes first in the
 stream, which is a plain `ustar` archive; extended headers are refused:
 
 ```sh
@@ -170,6 +206,9 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf - config justup-release.tar.gz | ssh j
 ssh justup-deploy@<host> status
 ssh justup-deploy@<host> rollback
 ```
+
+The proof covers the notices in the release. The site serves them from its own [deployment](../frontend/README.md), so
+deploy the same release there.
 
 `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.

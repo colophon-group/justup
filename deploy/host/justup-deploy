@@ -60,6 +60,8 @@ INSTALLED = {
 # Claude Code for linux-arm64, which the runner starts for company research. It may not be redistributed, so it is
 # not part of a release. The checksum is the one in Anthropic's signed manifest of this version.
 CLAUDE = {"version": "2.1.352", "sha256": "c8cb45c2b0d99c8ff8c8d5c82bee3164a367da500de74635afb656278edf8588", "bytes": 343139912}
+# The hashes of the release's privacy and usage notices. The build makes them; the API stays closed without them.
+POLICY_PROOF = "policy-proof.json"
 SAFE_NAME = re.compile(r"[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*")
 
 
@@ -178,6 +180,30 @@ def read_manifest(raw: bytes, expected: str) -> dict:
     if not valid:
         raise Refused("The release manifest does not match the requested build ID")
     return release
+
+
+def settings(content: bytes) -> dict:
+    lines = content.decode("utf-8", "replace").splitlines()
+    return {key: value.strip("\"'") for key, _, value in (line.partition("=") for line in lines if re.match(r"[A-Z]", line))}
+
+
+def policy_proof(raw: bytes, release: dict, api: dict) -> str:
+    """The proof the API asks for, when these are the notices of this release and the operator approved their text."""
+    files = {file["path"]: file["sha256"] for file in release["files"]}
+    try:
+        proof = json.loads(raw)
+        pages = {f"web/assets/{kind}{'' if locale == 'en' else f'.{locale}'}.html": page[f"{kind}Sha256"]
+                 for locale, page in proof["locales"].items() for kind in ("privacy", "usage")}
+        own = proof["sourceCommit"] == release["sourceSha"] and pages and all(files.get(path) == digest for path, digest in pages.items())
+        value = {"origin": api.get("JUSTUP_ORIGIN", ""), **{key: proof[key] for key in ("sourceCommit", "assetsSha256", "locales")}}
+        notices = proof["noticesSha256"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        own = False
+    if not own:
+        raise Refused("The proof of the notices does not belong to this release")
+    if api.get("JUSTUP_NOTICES_SHA256") != notices:
+        raise Refused(f"The notices of this release are not the approved ones. After approving their text, set JUSTUP_NOTICES_SHA256 to {notices}")
+    return json.dumps(value, separators=(",", ":"))
 
 
 class Host:
@@ -360,18 +386,22 @@ class Host:
         missing = [name for name, required in CONFIG.items() if required and name not in config]
         if missing:
             raise Refused(f"The request lacks configuration: {', '.join(missing)}")
+        if not (slot / POLICY_PROOF).is_file():
+            raise Refused("The release has no proof of its privacy and usage notices")
+        proof = policy_proof((slot / POLICY_PROOF).read_bytes(), release, settings(config["api.env"]))
         directory = slot / "config"
         directory.mkdir()
         directory.chmod(0o711)
         for name, content in config.items():
             if name.endswith(".env"):
                 for line in content.decode("utf-8", "replace").splitlines():
-                    if not re.match(r"(?:#|$|[A-Z][A-Z0-9_]*=)", line) or line.endswith("\\") or re.match(r"JUSTUP_(?:SOURCE_COMMIT|BUILD_ID|RUNNER_CONFIG)=", line):
+                    if not re.match(r"(?:#|$|[A-Z][A-Z0-9_]*=)", line) or line.endswith("\\") or re.match(r"JUSTUP_(?:SOURCE_COMMIT|BUILD_ID|RUNNER_CONFIG|POLICY_ASSET_PROOF)=", line):
                         raise Refused(f"config/{name} has a line that is not a setting an operator may give")
             # The service manager reads the .env files as root; the runner itself reads runner.json.
             runner = name == "runner.json"
             self.write(directory / name, content, 0o640 if runner else 0o600, self.group("justup-preview-runner") if runner else 0)
         identity = {"JUSTUP_SOURCE_COMMIT": release["sourceSha"], "JUSTUP_BUILD_ID": release["buildId"],
+                    "JUSTUP_POLICY_ASSET_PROOF": proof,
                     # The runner accepts only a path without links.
                     "JUSTUP_RUNNER_CONFIG": f"{VOLUME}/releases/{slot.name}/config/runner.json"}
         self.write(slot / "identity.env", "".join(f"{key}={value}\n" for key, value in identity.items()).encode(), 0o644)
@@ -383,9 +413,9 @@ class Host:
     # Activation
 
     def request_version(self, slot: Path) -> dict:
-        settings = dict(line.split("=", 1) for line in (slot / "config/api.env").read_text().splitlines() if re.match(r"[A-Z]", line))
+        secret = settings((slot / "config/api.env").read_bytes()).get("JUSTUP_TRUSTED_INGRESS_SECRET", "")
         request = urllib.request.Request(f"{self.api}/api/v1/version", headers={
-            "X-Justup-Ingress": settings.get("JUSTUP_TRUSTED_INGRESS_SECRET", "").strip("\"'"), "X-Justup-Client-IP": "127.0.0.1"})
+            "X-Justup-Ingress": secret, "X-Justup-Client-IP": "127.0.0.1"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         def expire(number, frame):
             raise TimeoutError("The API did not answer in time")

@@ -7,10 +7,12 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { prepare } from '../../scripts/frontend-prepare.mjs';
+import { describeNotices } from '../../server/policy-proof.mjs';
 import { describeRelease, packRelease } from './release.mjs';
 
 export const RUNTIMES = JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
 export const ARCHIVE = 'justup-release.tar.gz';
+export const POLICY_PROOF = 'policy-proof.json';
 const UNIT = /^deploy\/(?:[^/]+\/)+([^/]+\.(?:service|timer|slice|socket|mount))$/u;
 // Installed by root on the host: the deployment command, service users and login rule.
 const HOST_FILE = /^deploy\/host\/(justup[^/]*)$/u;
@@ -108,6 +110,14 @@ async function unpack(bytes, members, scratch) {
   }));
 }
 
+// The proof of the notices in this web build. justup-deploy gives it to the API with the origin of the site.
+async function placePolicyProof(root, sourceSha) {
+  const { assetsSha256 } = JSON.parse(await readFile(join(root, 'web/release.json'), 'utf8'));
+  const notices = await describeNotices(path => readFile(join(root, 'web/assets', path), 'utf8'));
+  await place(root, POLICY_PROOF, `${JSON.stringify({ sourceCommit: sourceSha, assetsSha256, ...notices }, null, 2)}\n`);
+  return notices.noticesSha256;
+}
+
 // Tests pass their own runtimes, download and web build; the command line uses the pinned ones.
 export async function buildRelease(source, output, { cwd = process.cwd(), runtimes = RUNTIMES, download = fetchPinned, buildWeb = prepare, entryPoints = ENTRY_POINTS } = {}) {
   if (!/^[a-f0-9]{40}$/u.test(source)) throw new Error('Source must be an exact 40-character commit SHA');
@@ -125,10 +135,11 @@ export async function buildRelease(source, output, { cwd = process.cwd(), runtim
     await importModules(join(root, 'app'));
     await placeRuntimes(root, runtimes, scratch, download);
     await buildWeb(sourceSha, join(root, 'web'), cwd);
+    const noticesSha256 = await placePolicyProof(root, sourceSha);
     const versions = Object.fromEntries(Object.entries(runtimes).map(([name, { version }]) => [name, version]));
     const release = await describeRelease(root, { sourceSha, treeSha, runtimes: versions });
     const archiveSha256 = await packRelease(root, join(out, ARCHIVE));
-    return { buildId: release.buildId, sourceSha, treeSha, runtimes: versions, archive: join(out, ARCHIVE), archiveSha256 };
+    return { buildId: release.buildId, sourceSha, treeSha, runtimes: versions, noticesSha256, archive: join(out, ARCHIVE), archiveSha256 };
   } catch (error) {
     await rm(out, { recursive: true, force: true });
     throw error;

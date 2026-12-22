@@ -22,14 +22,17 @@ import unittest
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
-RELEASES = [(Path(archive), build) for archive, build in json.loads(os.environ["JUSTUP_TEST_RELEASES"])]
+BUILDS = {kind: (Path(archive), build, notices) for kind, (archive, build, notices) in json.loads(os.environ["JUSTUP_TEST_RELEASES"]).items()}
+RELEASES = [BUILDS[kind][:2] for kind in ("first", "second")]
 loader = importlib.machinery.SourceFileLoader("justup_deploy", str(HERE / "justup-deploy"))
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_loader("justup_deploy", loader)
 tool = importlib.util.module_from_spec(spec)
 loader.exec_module(tool)
 
-CONFIG = {"api.env": b"JUSTUP_TRUSTED_INGRESS_SECRET=synthetic\n", "runner.env": b"# none\n", "runner.json": b"{}", "tunnel.env": b"TUNNEL_TOKEN=synthetic\n"}
+ORIGIN = "https://site.example.test"
+API = f"JUSTUP_TRUSTED_INGRESS_SECRET=synthetic\nJUSTUP_ORIGIN={ORIGIN}\nJUSTUP_NOTICES_SHA256=%s\n"
+CONFIG = {"api.env": (API % BUILDS["first"][2]).encode(), "runner.env": b"# none\n", "runner.json": b"{}", "tunnel.env": b"TUNNEL_TOKEN=synthetic\n"}
 
 
 def request(archive, config=None, extra=()):
@@ -197,7 +200,8 @@ class DeployTest(unittest.TestCase):
         cases = {
             "manifest does not match": lambda: tool.handle(self.host, [], f"deploy {'a' * 64}", request(archive.read_bytes())),
             "lacks configuration: tunnel.env": lambda: self.deploy(config={name: value for name, value in CONFIG.items() if name != "tunnel.env"}),
-            "not a setting": lambda: self.deploy(config={**CONFIG, "api.env": f"JUSTUP_BUILD_ID={build}\n".encode()}),
+            "not a setting an": lambda: self.deploy(config={**CONFIG, "api.env": CONFIG["api.env"] + f"JUSTUP_BUILD_ID={build}\n".encode()}),
+            "setting an operator may give": lambda: self.deploy(config={**CONFIG, "api.env": CONFIG["api.env"] + b"JUSTUP_POLICY_ASSET_PROOF={}\n"}),
             "Unexpected entry in the request: ../escape": lambda: self.deploy(extra=[("../escape", b"")]),
             "Unexpected entry in the request: config/other": lambda: self.deploy(extra=[("config/other", b"")]),
             "could not be stored|lacks files|ends early": lambda: tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes()[:-2000])),
@@ -207,6 +211,44 @@ class DeployTest(unittest.TestCase):
                 act()
         self.assertEqual(self.slots(), [])
         self.assertEqual(self.commands, [])
+
+    def deploy_kind(self, kind, **options):
+        archive, build, _ = BUILDS[kind]
+        return tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes(), **options))
+
+    def active_proof(self):
+        identity = (self.host.link("current") / "identity.env").read_text()
+        lines = [line for line in identity.splitlines() if line.startswith("JUSTUP_POLICY_ASSET_PROOF=")]
+        self.assertEqual(len(lines), 1)
+        return json.loads(lines[0].partition("=")[2])
+
+    def test_a_release_brings_its_own_proof_and_a_rollback_returns_the_old_one(self):
+        self.install()
+        self.deploy(0)
+        first = self.active_proof()
+        self.assertEqual((first["origin"], first["sourceCommit"]), (ORIGIN, "a" * 40))
+        self.assertEqual(set(first), {"origin", "sourceCommit", "assetsSha256", "locales"})
+        # New notices need a new approval; the old release keeps the one it was deployed with.
+        with self.assertRaisesRegex(tool.Refused, f"not the approved ones.*JUSTUP_NOTICES_SHA256 to {BUILDS['changed'][2]}"):
+            self.deploy_kind("changed")
+        self.assertEqual(self.active_proof(), first)
+        self.deploy_kind("changed", config={**CONFIG, "api.env": (API % BUILDS["changed"][2]).encode()})
+        self.assertEqual(self.active_proof()["sourceCommit"], "c" * 40)
+        self.assertNotEqual(self.active_proof()["locales"], first["locales"])
+        tool.handle(self.host, [], "rollback", None)
+        self.assertEqual(self.active_proof(), first)
+
+    def test_a_missing_stale_or_foreign_proof_is_refused_before_anything_changes(self):
+        self.install()
+        self.deploy(0)
+        before, slots = self.active_proof(), self.slots()
+        self.commands.clear()
+        for kind, message in (("missing", "has no proof"), ("stale", "does not belong"), ("foreign", "does not belong")):
+            # Approving the digest of the wrong proof does not help.
+            with self.subTest(kind), self.assertRaisesRegex(tool.Refused, message):
+                self.deploy_kind(kind, config={**CONFIG, "api.env": (API % BUILDS[kind][2]).encode()})
+        self.assertEqual((self.active_proof(), self.slots()), (before, slots))
+        self.assertEqual([command for command in self.commands if command[0] == "systemctl"], [])
 
     def test_changed_units_need_root(self):
         self.install()

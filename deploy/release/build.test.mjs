@@ -9,8 +9,10 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARCHIVE, ENTRY_POINTS, RUNTIMES, buildRelease, fetchPinned } from './build.mjs';
+import { ARCHIVE, ENTRY_POINTS, POLICY_PROOF, RUNTIMES, buildRelease, fetchPinned } from './build.mjs';
 import { verifyRelease } from './release.mjs';
+import { noticePath } from '../../server/policy-proof.mjs';
+import { POLICY_LOCALES, policyState, validatePolicyConfig } from '../../server/policies.mjs';
 
 process.umask(0o022);
 const cwd = fileURLToPath(new URL('../../', import.meta.url));
@@ -35,10 +37,12 @@ async function standIn(executable) {
   }
   return async url => downloads.get(url);
 }
+const notice = path => `${path}<meta name="justup-policy-version" content="synthetic-1"><meta name="justup-policy-reviewed" content="true">`;
 async function buildWeb(source, output) {
   await mkdir(join(output, 'assets'), { recursive: true });
+  for (const locale of POLICY_LOCALES) for (const kind of ['privacy', 'usage']) await writeFile(join(output, 'assets', noticePath(kind, locale)), notice(noticePath(kind, locale)));
   await writeFile(join(output, 'assets/index.html'), '<h1>Justup</h1>');
-  await writeFile(join(output, 'release.json'), JSON.stringify({ sourceSha: source }));
+  await writeFile(join(output, 'release.json'), JSON.stringify({ sourceSha: source, assetsSha256: 'a'.repeat(64) }));
 }
 async function extract(archive) {
   const directory = await mkdtemp(join(temporary, 'extracted-'));
@@ -71,6 +75,26 @@ test('the archive carries the server, web build, units and runtimes of one commi
   assert.deepEqual(release.files.filter(file => file.mode === '755').map(file => file.path), ['cloudflared/bin/cloudflared', 'runtime/bin/node']);
   assert.equal((await stat(join(extracted, 'runtime/bin/node'))).mode & 0o777, 0o755);
   assert.equal(await readFile(join(extracted, 'app/server/main.mjs'), 'utf8'), `${git('show', 'HEAD:server/main.mjs')}\n`);
+});
+
+test('the release proves its own notices, which the API accepts for this commit only', async () => {
+  const { noticesSha256, ...proof } = JSON.parse(await readFile(join(extracted, POLICY_PROOF), 'utf8')), origin = 'https://site.example.test';
+  assert.equal(noticesSha256, built.noticesSha256);
+  assert.equal(proof.locales.de.usageSha256, createHash('sha256').update(await readFile(join(extracted, 'web/assets/usage.de.html'))).digest('hex'));
+  const approved = locale => ({ reviewed: true, version: 'synthetic-1', privacyUrl: `${origin}/${noticePath('privacy', locale)}`, usageUrl: `${origin}/${noticePath('usage', locale)}` });
+  const config = { allowedOrigin: origin, sourceCommit: sha, policiesReviewed: true, policyAssetProof: { origin, ...proof },
+    policyLocales: Object.fromEntries(POLICY_LOCALES.map(locale => [locale, approved(locale)])) };
+  validatePolicyConfig(config);
+  for (const locale of POLICY_LOCALES) assert.equal(policyState(config, locale).reviewed, true, locale);
+  assert.equal(policyState({ ...config, policyAssetProof: undefined }).reviewed, false);
+  assert.throws(() => validatePolicyConfig({ ...config, sourceCommit: 'b'.repeat(40) }), /Invalid policy asset proof/u);
+});
+
+test('a web build with a missing or unapproved notice is not a release', async () => {
+  const change = path => async (source, output) => { await buildWeb(source, output); await path(join(output, 'assets/privacy.fr.html')); };
+  await assert.rejects(buildRelease(sha, join(temporary, 'not-served'), { ...options, buildWeb: change(path => rm(path)) }), { code: 'ENOENT' });
+  await assert.rejects(buildRelease(sha, join(temporary, 'not-approved'), { ...options, buildWeb: change(path => writeFile(path, notice('x').replace('"true"', '"false"'))) }), /Not an approved notice/u);
+  await assert.rejects(buildRelease(sha, join(temporary, 'not-aligned'), { ...options, buildWeb: change(path => writeFile(path, notice('x').replace('synthetic-1', 'synthetic-2'))) }), /different versions/u);
 });
 
 test('building the same commit again gives the same build ID and archive', async () => {

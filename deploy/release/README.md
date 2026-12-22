@@ -12,8 +12,8 @@ node deploy/release/build.mjs <40-character-commit> <new-output-directory>
 ```
 
 It needs Node 24, `git`, `npm` and `tar`, reads no credential, and contacts only the npm registry and the
-download addresses in `runtimes.json`. It writes `justup-release.tar.gz` and prints the build ID and the
-archive's SHA-256. A failed build leaves no output directory.
+download addresses in `runtimes.json`. It writes `justup-release.tar.gz` and prints the build ID, the
+archive's SHA-256 and `noticesSha256`, which names the text of the privacy and usage notices. A failed build leaves no output directory.
 
 | Path in the archive | Holds |
 | --- | --- |
@@ -23,6 +23,7 @@ archive's SHA-256. A failed build leaves no output directory.
 | `host/` | The [host files](../host/README.md) that root installs: `justup-deploy`, service users and the login rule. |
 | `runtime/` | Node for linux-arm64 and its licence. |
 | `cloudflared/` | `cloudflared` for linux-arm64 and its licence. |
+| `policy-proof.json` | The commit, the digest of the web assets, and the version and SHA-256 of every notice. The [host](../host/README.md#deploy) gives it to the API. The build refuses a missing or unapproved notice. |
 | `release.json` | Source commit and tree, runtime versions, and the mode, size and SHA-256 of every file. |
 
 `ENTRY_POINTS` in `build.mjs` lists what runs on the host: the API, the runner,

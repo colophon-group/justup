@@ -1,7 +1,7 @@
 // The local run: one API, one queue runner and their SQLite store under
 // .justup/local, on loopback HTTP, with deterministic providers and no keys.
 // scripts/seed-local.mjs fills the store; scripts/local.mjs starts the run.
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -13,7 +13,7 @@ import { createConsoleMailClient } from './local-providers.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
 import { createFakeCompanyResearch } from './harness-fake.mjs';
 import { readModelLimits } from './anthropic.mjs';
-import { POLICY_LOCALES } from './policies.mjs';
+import { describeNotices, noticePath } from './policy-proof.mjs';
 import { DAY_MS } from './store.mjs';
 import { readJevLimits } from './jev.mjs';
 import { createFakeJevClient } from './jev-fake.mjs';
@@ -41,20 +41,15 @@ function sourceCommit(root) {
   catch { return '0'.repeat(40); }
 }
 
-// The notices the dev server renders, bound by hash like a deployed build binds its assets.
+// The notices the dev server renders, approved as they are and bound by hash like a release binds its web build.
 async function localPolicies(origin, commit) {
   const { policyDocuments } = await import('../web/policies/render.ts');
-  const { POLICY_VERSION } = await import('../web/policies/content.ts');
-  const documents = policyDocuments(), sha = value => createHash('sha256').update(value).digest('hex');
-  const suffix = locale => locale === 'en' ? '' : `.${locale}`;
-  const document = (kind, locale) => documents.get(`/${kind}${suffix(locale)}.html`);
+  const documents = policyDocuments(), { noticesSha256, locales } = await describeNotices(path => documents.get(`/${path}`));
   return {
     policiesReviewed: true,
-    policyLocales: Object.fromEntries(POLICY_LOCALES.map(locale => [locale, { reviewed: true, version: POLICY_VERSION,
-      privacyUrl: `${origin}/privacy${suffix(locale)}.html`, usageUrl: `${origin}/usage${suffix(locale)}.html` }])),
-    policyAssetProof: { origin, sourceCommit: commit, assetsSha256: sha([...documents.values()].join('\n')),
-      locales: Object.fromEntries(POLICY_LOCALES.map(locale => [locale, { version: POLICY_VERSION,
-        privacySha256: sha(document('privacy', locale)), usageSha256: sha(document('usage', locale)) }])) },
+    policyLocales: Object.fromEntries(Object.entries(locales).map(([locale, { version }]) => [locale, { reviewed: true, version,
+      privacyUrl: `${origin}/${noticePath('privacy', locale)}`, usageUrl: `${origin}/${noticePath('usage', locale)}` }])),
+    policyAssetProof: { origin, sourceCommit: commit, assetsSha256: noticesSha256, locales },
   };
 }
 
