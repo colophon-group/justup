@@ -40,44 +40,43 @@ export function stripeOffer(price, {plan, prices} = {}) {
   return {plan, currency:price.currency, amount:price.unit_amount, interval:price.recurring.interval};
 }
 
-// This selects a reference from an already signature-verified snapshot event.
-// It deliberately ignores event time, metadata claims and all account ownership.
+// Whom an already signature-verified event is about: a customer, or for a dispute the charge, since a dispute names no
+// customer. Null when it is not Justup's business. Only the ID that is returned is checked; the others are not read,
+// and an unexpected one must not lose the event. Event time, metadata claims and account ownership are ignored.
 export function stripeEventReference(event, {accountId} = {}) {
-  if (!plain(event) || event.object !== 'event' || event.livemode !== false || !id(event.id, 'evt')
+  if (!plain(event) || event.object !== 'event' || event.livemode !== false
       || !id(accountId, 'acct') || event.account != null && event.account !== accountId
       || event.context != null || typeof event.type !== 'string' || event.type.length > 128) fail();
-  const shapes = {
-    'customer.subscription.created':['subscription','subscription','sub'],
-    'customer.subscription.updated':['subscription','subscription','sub'],
-    'customer.subscription.deleted':['subscription','subscription','sub'],
-    'invoice.paid':['invoice','invoice','in'],
-    'invoice.payment_succeeded':['invoice','invoice','in'],
-    'invoice.payment_failed':['invoice','invoice','in'],
-    'invoice.voided':['invoice','invoice','in'],
-    'invoice.marked_uncollectible':['invoice','invoice','in'],
-    'checkout.session.completed':['checkout','checkout.session','cs_test'],
-    'checkout.session.async_payment_succeeded':['checkout','checkout.session','cs_test'],
-    'checkout.session.async_payment_failed':['checkout','checkout.session','cs_test'],
-    'checkout.session.expired':['checkout','checkout.session','cs_test'],
-    'charge.refunded':['charge','charge','ch'],
-    'charge.dispute.created':['dispute','dispute','dp'],
-    'charge.dispute.closed':['dispute','dispute','dp'],
+  const objects = {
+    'customer.subscription.created':'subscription',
+    'customer.subscription.updated':'subscription',
+    'customer.subscription.deleted':'subscription',
+    'invoice.paid':'invoice',
+    'invoice.payment_succeeded':'invoice',
+    'invoice.payment_failed':'invoice',
+    'invoice.voided':'invoice',
+    'invoice.marked_uncollectible':'invoice',
+    'checkout.session.completed':'checkout.session',
+    'checkout.session.async_payment_succeeded':'checkout.session',
+    'checkout.session.async_payment_failed':'checkout.session',
+    'checkout.session.expired':'checkout.session',
+    'charge.refunded':'charge',
+    'charge.dispute.created':'dispute',
+    'charge.dispute.closed':'dispute',
   };
-  const shape = Object.hasOwn(shapes,event.type) ? shapes[event.type] : null;
-  if (!shape) return null;
+  if (!Object.hasOwn(objects,event.type)) return null;
   const value = event.data?.object;
-  if (!plain(value) || !id(value.id, shape[2]) || value.object !== shape[1]
-      || value.livemode !== false) fail();
-  if (shape[0] === 'dispute') {
+  if (!plain(value) || value.object !== objects[event.type] || value.livemode !== false) fail();
+  if (value.object === 'dispute') {
     const chargeId = objectId(value.charge);
     if (!id(chargeId, 'ch')) fail();
-    return {eventId:event.id, kind:'charge', resourceId:chargeId, customerId:null};
+    return {customerId:null, chargeId};
   }
   // Justup always sells to a customer; anything else in this Stripe account is not its business.
   if (value.customer == null) return null;
   const customerId = objectId(value.customer);
   if (!id(customerId,'cus')) fail();
-  return {eventId:event.id, kind:shape[0], resourceId:value.id, customerId};
+  return {customerId, chargeId:null};
 }
 
 export function stripeHostedUrl(kind, value) {
