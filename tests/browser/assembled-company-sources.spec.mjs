@@ -1,5 +1,6 @@
 // No API interception: compiled Worker/browser → real HTTP API/SQLite → frozen published coverage.
 import { expect, test } from '@playwright/test';
+import { openSignIn } from './sign-in.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 import { createTasks } from '../../server/tasks.mjs';
 import { createHiringWireService } from '../../server/hiring-wire.mjs';
@@ -215,7 +216,7 @@ test('the public report hydrates in every locale without a tracking start in the
     await expect(page.locator('.tracked-sources a').first()).toBeVisible();
     // The server's monitoringSince is not shown; "On record since" comes only from listing activity.
     await expect(page.locator('.report-masthead time')).toHaveCount(0);
-    await page.locator('#header-sign-in').click();
+    await openSignIn(page);
     await expect(page.locator('#sign-in-dialog')).toBeVisible();
   }
   expect(hydrationErrors).toEqual([]);

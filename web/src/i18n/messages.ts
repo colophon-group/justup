@@ -1310,11 +1310,23 @@ export const messages = {
     "Eliminazione del tuo account…",
     "Eliminando tu cuenta…"
   ],
-  "By creating an account, you confirm you are at least 18 and legally able to agree to the Terms.": [
-    "Mit der Erstellung eines Kontos bestätigst du, dass du mindestens 18 Jahre alt bist und den Nutzungsbedingungen rechtswirksam zustimmen kannst.",
-    "En créant un compte, vous confirmez avoir au moins 18 ans et pouvoir légalement accepter les conditions d’utilisation.",
-    "Creando un account, confermi di avere almeno 18 anni e di poter accettare legalmente le condizioni d’uso.",
-    "Al crear una cuenta, confirmas que tienes al menos 18 años y que puedes aceptar legalmente las condiciones de uso."
+  "By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.": [
+    "Wenn du fortfährst, stimmst du den Nutzungsbedingungen zu und bestätigst, dass du mindestens 18 Jahre alt bist und ihnen rechtswirksam zustimmen kannst.",
+    "En continuant, vous acceptez les conditions d’utilisation et confirmez avoir au moins 18 ans et pouvoir légalement les accepter.",
+    "Continuando, accetti le condizioni d’uso e confermi di avere almeno 18 anni e di poterle accettare legalmente.",
+    "Al continuar, aceptas las condiciones de uso y confirmas que tienes al menos 18 años y que puedes aceptarlas legalmente."
+  ],
+  "Accept the current Terms to continue.": [
+    "Stimme den aktuellen Nutzungsbedingungen zu, um fortzufahren.",
+    "Acceptez les conditions d’utilisation actuelles pour continuer.",
+    "Accetta le condizioni d’uso attuali per continuare.",
+    "Acepta las condiciones de uso actuales para continuar."
+  ],
+  "Read the Terms": [
+    "Nutzungsbedingungen lesen",
+    "Lire les conditions d’utilisation",
+    "Leggi le condizioni d’uso",
+    "Leer las condiciones de uso"
   ],
   "Saved search": [
     "Gespeicherte Suche",
@@ -2065,6 +2077,9 @@ export const messages = {
   "That code didn’t work. Check it and try again.": ["Dieser Code hat nicht funktioniert. Prüfe ihn und versuche es erneut.", "Ce code n’a pas fonctionné. Vérifiez-le et réessayez.", "Questo codice non ha funzionato. Controllalo e riprova.", "Ese código no ha funcionado. Revísalo y vuelve a intentarlo."],
   "That code has expired. Send a new one to continue.": ["Dieser Code ist abgelaufen. Lass dir einen neuen schicken, um weiterzumachen.", "Ce code a expiré. Demandez-en un nouveau pour continuer.", "Questo codice è scaduto. Richiedine uno nuovo per continuare.", "Ese código ha caducado. Pide uno nuevo para continuar."],
   "Sending the code…": ["Code wird gesendet…", "Envoi du code…", "Invio del codice…", "Enviando el código…"],
+  "Tick the box to get your code.": ["Setze das Häkchen, um deinen Code zu erhalten.", "Cochez la case pour recevoir votre code.", "Spunta la casella per ricevere il codice.", "Marca la casilla para recibir tu código."],
+  "We couldn’t confirm that you’re a person. Try again.": ["Wir konnten nicht feststellen, dass du ein Mensch bist. Versuche es erneut.", "Nous n’avons pas pu confirmer que vous êtes une personne. Réessayez.", "Non siamo riusciti a confermare che sei una persona. Riprova.", "No hemos podido confirmar que eres una persona. Vuelve a intentarlo."],
+  "The check that you’re a person isn’t working right now. Try again in a few minutes or use another browser.": ["Die Prüfung, ob du ein Mensch bist, funktioniert gerade nicht. Versuche es in ein paar Minuten erneut oder nutze einen anderen Browser.", "La vérification que vous êtes une personne ne fonctionne pas pour le moment. Réessayez dans quelques minutes ou utilisez un autre navigateur.", "Il controllo che sei una persona al momento non funziona. Riprova tra qualche minuto o usa un altro browser.", "La comprobación de que eres una persona no funciona en este momento. Vuelve a intentarlo dentro de unos minutos o usa otro navegador."],
   "To confirm, we’ll send a code to {email}.": ["Zur Bestätigung schicken wir einen Code an {email}.", "Pour confirmer, nous enverrons un code à {email}.", "Per confermare, invieremo un codice a {email}.", "Para confirmar, enviaremos un código a {email}."],
   "Send the code": ["Code senden", "Envoyer le code", "Invia il codice", "Enviar el código"],
   "We sent a code to {email}. Enter it to delete your account.": ["Wir haben einen Code an {email} geschickt. Gib ihn ein, um dein Konto zu löschen.", "Nous avons envoyé un code à {email}. Saisissez-le pour supprimer votre compte.", "Abbiamo inviato un codice a {email}. Inseriscilo per eliminare il tuo account.", "Hemos enviado un código a {email}. Introdúcelo para eliminar tu cuenta."],

@@ -8,6 +8,7 @@ import {stripeEventReference,stripeOffer,stripeReturnUrl,stripeCheckoutFields,st
 import {tidy} from './maintenance.mjs';
 import {createEntitlements} from './entitlements.mjs';
 import {problem,transaction} from './store.mjs';
+import {createTermsAcceptance} from './terms-acceptance.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join(',')===[...keys].sort().join(',');
@@ -229,7 +230,7 @@ const UNKNOWN_CUSTOMER_MS=30*86_400_000;
 // These can follow a deletion or an operator's refund and charge nobody.
 const CLOSING_EVENTS=['customer.subscription.deleted','checkout.session.expired','invoice.voided','invoice.marked_uncollectible','charge.refunded'];
 
-export function createStripeBillingApi({db,tasks,config={},now=Date.now,availability=()=>false,processingAvailability,report=()=>{}}={}) {
+export function createStripeBillingApi({db,tasks,config={},now=Date.now,terms=createTermsAcceptance({db,config,now}),availability=()=>false,processingAvailability,report=()=>{}}={}) {
   initialize(db);const settings=validateStripeBillingConfig(config.stripeBilling,{role:'api'}),configured=settings?.enabled===true;
   if(configured&&settings.origin!==config.allowedOrigin)fail();
   const admission=createProcessingAdmission({db,config,now,availability:processingAvailability});
@@ -289,7 +290,9 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   }
   function start(ctx,kind) {
     current(ctx);if(!enabled())fail();
-    const required=kind==='checkout'?['plan','requestKey']:['requestKey'];if(!exact(ctx.body,required)||!requestKey(ctx.body.requestKey)||kind==='checkout'&&!['weekly','monthly'].includes(ctx.body.plan))fail('invalid_input',400);
+    const {acceptance,...input}=ctx.body??{},required=kind==='checkout'?['plan','requestKey']:['requestKey'];
+    if(acceptance!==undefined&&(kind!=='checkout'||acceptance?.locale!==ctx.interfaceLocale)||!exact(input,required)||!requestKey(ctx.body.requestKey)||kind==='checkout'&&!['weekly','monthly'].includes(ctx.body.plan))fail('invalid_input',400);
+    const notices=acceptance===undefined?null:terms.declared(acceptance);
     const fingerprint=hash(JSON.stringify({kind,plan:ctx.body.plan??null})),policy=admission.processingPolicy(ctx.interfaceLocale);
     return transaction(db,()=>{
       current(ctx);const prior=db.prepare('SELECT * FROM justup_billing_operations WHERE account_id=? AND kind=? AND request_key=?').get(ctx.accountId,kind,ctx.body.requestKey);
@@ -303,6 +306,8 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
       if(kind!=='reconcile'&&db.prepare("SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind IN ('checkout','portal') AND status IN ('pending','running')").get(ctx.accountId))fail('billing_pending',409);
       // A check that has not started yet will read the same state as another one.
       const waiting=kind==='reconcile'?waitingCheck(db,ctx.accountId):null;if(waiting)return waiting;
+      // Buying needs the current Terms: accepted before, or with this request.
+      if(kind==='checkout'){if(notices)terms.record(ctx.accountId,notices);if(!terms.accepted(ctx.accountId))fail('terms_acceptance_required',409);}
       if(!binding){db.prepare('INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES(?,?,?,?)').run(ctx.accountId,randomUUID(),ctx.interfaceLocale,policy.key);binding=accountRow(db,ctx.accountId);}
       db.prepare('UPDATE justup_billing_accounts SET locale=?,policy_key=? WHERE account_id=?').run(ctx.interfaceLocale,policy.key,ctx.accountId);
       const operation=insertOperation(db,tasks,{owner:ctx.accountId,kind,key:ctx.body.requestKey,inputHash:fingerprint,plan:ctx.body.plan??null,
@@ -338,6 +343,8 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
     });
     fail('billing_termination_pending',409);
   }
+  // True from a confirmed deletion until the account is gone.
+  const deletionConfirmed=accountId=>accountRow(db,accountId)?.closing_revision>0;
   function assertDeletionReady(owner) {
     const binding=accountRow(db,owner);if(!binding)return;
     if(!terminationProven(binding)||hasTerminationReceipt(db,owner))fail('billing_termination_pending',409);
@@ -388,7 +395,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
     if(ctx.method==='POST'&&ctx.path==='/account/billing/reconcile')return {status:202,body:{operation:view(start(ctx,'reconcile'))}};
     fail('not_found',404);
   }
-  return {name:'billing',stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,terminatedAccounts,deleteAccountData,pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
+  return {name:'billing',stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,deletionConfirmed,assertDeletionReady,terminatedAccounts,deleteAccountData,pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
     capabilities:()=>({billing:enabled()}),refreshAvailability:admission.refreshAvailability};
 }
 

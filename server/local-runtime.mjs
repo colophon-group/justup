@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createConfiguredApplication } from './main.mjs';
 import { composeRunnerDependencies } from './runner-adapter.mjs';
 import { createRunner } from './runner.mjs';
-import { createConsoleMailClient, localDescription } from './local-providers.mjs';
+import { createConsoleMailClient, localDescription, localPersonCheck } from './local-providers.mjs';
 import { createFakeModelClient } from './model-fake.mjs';
 import { createFakeCompanyResearch } from './harness-fake.mjs';
 import { readModelLimits } from './anthropic.mjs';
@@ -74,7 +74,7 @@ export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, ke
   const identity = { dbPath: paths.dbPath, runnerStatusPath: paths.runnerStatusPath, sourceCommit: commit, buildIdentity: BUILD_IDENTITY };
   const api = { ...identity, ...freshness, currentTtlMs: DAY_MS, ...await localPolicies(origin, commit), servicesEnabled: true,
     allowedOrigin: origin, allowInsecureLocalhost: true,
-    csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey,
+    csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey, personCheck: localPersonCheck(),
     // Every local browser shares one loopback address; the deployed per-client limits would block a reviewer switching accounts.
     rateLimits: { auth: 60, signup: 60, code: 60, codeAddress: 60, codeAttempt: 60, visitor: 300, mutation: 300, read: 1200 } };
   // The runner gets its model, company research, AI filter and mail clients from openLocalRunner, so its

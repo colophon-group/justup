@@ -21,11 +21,14 @@ test("the session says whether a sign-in code can be requested", () => {
     csrfToken: "test-only",
     access: { kind: "guest", fullAccess: false, billingEnabled: false },
     capabilities: {},
-    authentication: { method: "email_code", loginEnabled: true, reason: null, pendingCode: null, codesResumeAt: null, ...authentication },
+    authentication: { method: "email_code", loginEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null, ...authentication },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
   });
   for (const codesEnabled of [true, false]) assert.equal(decodeSession(session({ codesEnabled })).authentication.codesEnabled, codesEnabled);
   for (const value of [undefined, null, "true", 1]) assert.throws(() => decodeSession(session({ codesEnabled: value })), /sign-in code availability/);
+  const personCheck = { siteKey: "1x00000000000000000000AA", action: "sign_in_code", required: true };
+  assert.deepEqual(decodeSession(session({ codesEnabled: true, personCheck })).authentication.personCheck, personCheck);
+  for (const value of [undefined, {}, { ...personCheck, required: "yes" }]) assert.throws(() => decodeSession(session({ codesEnabled: true, personCheck: value })));
   const pendingCode = { purpose: "sign_in", email: "r…@example.test", expiresAt: "2026-12-22T09:10:00.000Z" };
   assert.deepEqual(decodeSession(session({ codesEnabled: true, pendingCode })).authentication.pendingCode, pendingCode);
   for (const value of [undefined, {}, { ...pendingCode, purpose: "other" }]) assert.throws(() => decodeSession(session({ codesEnabled: true, pendingCode: value })));
@@ -36,7 +39,7 @@ test("the welcome-month flag decodes as a boolean and defaults to the standard f
     csrfToken: "test-only",
     access: { kind: "free", fullAccess: true, billingEnabled: false, ...access },
     capabilities: {},
-    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
+    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
   });
   assert.equal(decodeSession(session({ legacy: true })).access.legacy, true);
@@ -50,7 +53,7 @@ test("an expired account's ending decodes as free_period or paid, and anything e
     csrfToken: "test-only",
     access: { kind: "expired", fullAccess: false, billingEnabled: false, ...access },
     capabilities: {},
-    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
+    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
   });
   assert.equal(decodeSession(session({ ended: "free_period" })).access.ended, "free_period");
@@ -64,7 +67,7 @@ test("whether the free week can be started decodes as a boolean and is absent wh
     csrfToken: "test-only",
     access: { kind: "ready", fullAccess: false, billingEnabled: false, ...access },
     capabilities: {},
-    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
+    authentication: { method: "email_code", loginEnabled: true, codesEnabled: true, reason: null, personCheck: null, pendingCode: null, codesResumeAt: null },
     policies: { locale:"en", reviewedLocale:null, fallback:false, reviewed: false, version: null, privacyUrl: null, usageUrl: null },
   });
   assert.equal(decodeSession(session({ canActivateFreePeriod: true })).access.canActivateFreePeriod, true);

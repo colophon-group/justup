@@ -1,6 +1,6 @@
 // Retained browser/Worker → real HTTP SSE and SQLite imports. No API interception.
 import { expect, test } from '@playwright/test';
-import { READER, signInWithCode } from './sign-in.mjs';
+import { openSignIn, READER, signInWithCode } from './sign-in.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 import { createHash } from 'node:crypto';
 import { liveResultsPath, validEventId } from '../../web/src/api/liveResults.ts';
@@ -242,7 +242,7 @@ function importJobs(jobs, observations = []) {
 async function startSearch(page, account = false) {
   await page.goto(runtime.origin);
   if (account) {
-    await page.locator('#header-sign-in').click();
+    await openSignIn(page);
     await signInWithCode(page, { email: READER, code: runtime.codeFor });
     await expect(page.locator('#header-sign-in')).toBeHidden();
   }

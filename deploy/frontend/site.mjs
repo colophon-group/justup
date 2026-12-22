@@ -78,19 +78,41 @@ async function configuredWeb(directory, buildId, site, home) {
   return { web, release };
 }
 
+// The two keys of the Turnstile widget, or none. Cloudflare's published test keys would refuse everybody on this site.
+function personCheckKeys({ TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY }) {
+  const keys = { TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY }, given = Object.entries(keys).filter(([, value]) => value);
+  if (!given.length) return null;
+  for (const [name, value] of Object.entries(keys)) {
+    if (!value) throw new Error(`Set ${name} too: the person check needs both keys`);
+    if (!/^(?![1-3]x0{20})[\x21-\x7e]{20,512}$/u.test(value)) throw new Error(`${name} is not the key of a Turnstile widget`);
+  }
+  return keys;
+}
+// Without the keys no new browser could get a sign-in code, so sign-in has to be closed. The API is asked directly.
+async function requireClosedSignIn(site, secret, request) {
+  let enabled;
+  try {
+    const response = await request(`${site.apiOrigin}/api/v1/session`, { headers: { 'X-Justup-Ingress': secret, 'X-Justup-Client-IP': '127.0.0.1' }, redirect: 'error', signal: AbortSignal.timeout(15_000) });
+    enabled = (await response.json()).authentication?.loginEnabled;
+  } catch { /* Refused below. */ }
+  if (enabled !== false) throw new Error(`Set TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY. Only a site with closed sign-in goes without them, and the API ${enabled === true ? 'says that sign-in is open' : 'did not say that it is closed'}`);
+}
+
 export async function deploySite(directory, buildId, { site = SITE, env = process.env, run = execute, resolver = publicResolver(), request = fetch } = {}) {
   const secret = env.JUSTUP_TRUSTED_INGRESS_SECRET, secrets = credentials(env);
   if (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u.test(secret ?? '')) throw new Error('Set JUSTUP_TRUSTED_INGRESS_SECRET to the value the API has');
-  const missing = await missingRecords(site, resolver);
+  const keys = personCheckKeys(env), missing = await missingRecords(site, resolver);
   if (missing.length) throw new Error(`DNS is not ready:\n${missing.join('\n')}`);
   await checkHostname(site, secrets, resolver, request);
+  if (!keys) await requireClosedSignIn(site, secret, request);
   return inPrivateDirectory(async home => {
     const { web, release: { sourceSha } } = await configuredWeb(directory, buildId, site, home);
     const secretsFile = join(home, 'secrets.json');
-    await writeFile(secretsFile, JSON.stringify({ API_INGRESS_SECRET: secret }), { flag: 'wx', mode: 0o600 });
-    // Code and secret are one version: both go live together, and a rollback returns both.
+    await writeFile(secretsFile, JSON.stringify({ API_INGRESS_SECRET: secret, ...keys }), { flag: 'wx', mode: 0o600 });
+    // Cloudflare keeps the secrets that the file does not name, so without keys those of an earlier deployment stay.
+    // Code and secrets are one version: they go live together, and a rollback returns them.
     wranglerIn(home, secrets, env, run)('deploy', '--config', join(web, 'wrangler.json'), '--secrets-file', secretsFile, '--message', versionMessage(sourceSha));
-    return { worker: site.worker, publicOrigin: site.publicOrigin, sourceSha };
+    return { worker: site.worker, publicOrigin: site.publicOrigin, sourceSha, personCheck: keys ? 'uploaded' : 'unchanged' };
   });
 }
 

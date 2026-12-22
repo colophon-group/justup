@@ -7,8 +7,9 @@ read_when: Deploying, checking or rolling back the site, or changing same-origin
 
 `worker.mjs` is the HTTP boundary, imported into the self-contained `web/src/public/worker.ts` build. The
 compiled Worker renders the shared React public views, serves compiled Vite assets and streams `/api/v1` to
-the configured HTTPS backend. It reads only the private ingress binding for API authentication; it has no
-provider credentials, application data, model calls or entitlement logic.
+the configured HTTPS backend. It reads the private ingress binding for API authentication and the keys
+of the [person check](../../docs/auth.md#check-that-a-person-asks), about which it asks Cloudflare. It has no
+other provider credentials, no application data, model calls or entitlement logic.
 
 It serves the public origin only. A `GET` or `HEAD` for the same host over `http://` gets a 308 to the same address
 over HTTPS; every other host, port or method outside that origin gets 403.
@@ -48,12 +49,18 @@ node deploy/frontend/site.mjs rollback <version-id>
   Cloudflare dashboard for `http://127.0.0.1:8787`. The command never changes a tunnel.
 - `deploy` runs the same check first. It verifies the [release](../release/README.md) against the build ID, which
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
-  record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
+  record already serves. It uploads the code, the ingress secret and the two keys of the person check as one version.
+  Without the keys it asks the API and goes on only when sign-in is closed; one key alone, or a test key of
+  Cloudflare, is always refused. Its result says `personCheck: "uploaded"`, or `"unchanged"` without keys: keys of an
+  earlier deployment then stay in use, because Cloudflare keeps every secret that a deployment does not name. To take the
+  keys away, delete both secrets of the Worker in the Cloudflare dashboard. `personCheck.reason` in `/api/v1/health` is
+  `not_configured` when the Worker has none.
 - `smoke` compares every served file with the release.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
   [ingest sweep](../../docs/job-data.md) and the age of the listings, counted from the source's last change
-  ([freshness](../../docs/job-data.md#freshness)). A recent sweep with old listings means that the source stands still. It exits with 1 when the last ingest run failed or was refused, the API no
-  longer calls the listings current or has paused them, or the API or runner is not ready.
+  ([freshness](../../docs/job-data.md#freshness)). A recent sweep with old listings means that the source stands still.
+  It exits with 1 when the last ingest run failed or was refused, the API no longer calls the listings current or has
+  paused them, new browsers get no sign-in code because the person check does not work, or the API or runner is not ready.
 - `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
   one that served before the active release, never one that was itself rolled back. It reads the last ten versions and
   deployments; the Cloudflare dashboard lists older ones. Roll the host back as well when the release changed the API.
@@ -62,7 +69,8 @@ A version keeps the ingress secret it was uploaded with. Rolling back past a cha
 unless the host is rolled back to the same secret; after a leaked secret, deploy again instead.
 
 `deploy` and `rollback` read `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment; `deploy`
-also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has. The token needs DNS and Workers Routes edit on
+also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has, and `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`
+of the Turnstile widget. Deploy the site with both keys before sign-in opens. The token needs DNS and Workers Routes edit on
 `justup.work` and Workers Scripts edit on the account. Wrangler is pinned with its packages in `wrangler/`.
 
 ## Smoke test

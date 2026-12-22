@@ -125,7 +125,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
       </div>
     </Dialog>
     <SignInDialog client={client} session={session} open={dialog === 'sign-in'} reason={signInReason} onClose={() => onDialogChange(null)} onResume={onSignIn}
-      onBeforeAuthenticate={onBeforeAuthenticate} onSignedIn={onSignedIn} onAuthenticationRecovery={onAuthenticationRecovery} />
+      onBeforeAuthenticate={onBeforeAuthenticate} onSignedIn={onSignedIn} onSessionRefresh={onSessionRefresh} onAuthenticationRecovery={onAuthenticationRecovery} />
     <DeleteAccountDialog client={client} session={session} open={dialog === 'delete-account'} onClose={() => onDialogChange(null)} onDeleted={onSignedOut} onSessionRefresh={onSessionRefresh} />
   </>;
 }

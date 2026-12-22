@@ -4,16 +4,16 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { normalizedEmail } from './account-provider-clients.mjs';
 import { createEntitlements } from './entitlements.mjs';
-import { POLICY_LOCALES, policyScopes } from './policies.mjs';
 import { clearSignInChallenges, prepareRestoredSignIn } from './sign-in-codes.mjs';
+import { createTermsAcceptance } from './terms-acceptance.mjs';
 
 const MAX_TIMESTAMP = 8_640_000_000_000_000;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const ERROR_DETAILS = {
   invalid_input: [400, 'Invalid account input.'],
   code_expired: [410, 'The code has expired.'],
+  terms_acceptance_required: [409, 'Accept the current Terms to continue.'],
   unauthenticated: [401, 'Sign in to continue.'],
-  policy_unavailable: [503, 'This is unavailable right now. Try again later.'],
 };
 
 function failure(code) {
@@ -36,7 +36,7 @@ function publicAccount(row) {
 // Identifies a session in private tables without storing its token.
 export const sessionHash = token => digest(token).toString('hex');
 
-export function createAuth({ db, config = {}, now = Date.now, deleteAccountData = () => {}, recordDeletion = () => {},
+export function createAuth({ db, config = {}, now = Date.now, terms = createTermsAcceptance({ db, config, now }), deleteAccountData = () => {}, recordDeletion = () => {},
   billingEventVerifier = null, onAccessTransition, beforeAccountDelete = () => true }) {
   const sessionTtlMs = config.sessionTtlMs ?? SESSION_TTL_MS;
   if (!Number.isSafeInteger(sessionTtlMs) || sessionTtlMs < 1 || sessionTtlMs > MAX_TIMESTAMP
@@ -48,7 +48,8 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     CREATE TABLE IF NOT EXISTS auth_accounts (
       id TEXT PRIMARY KEY,
       email TEXT NOT NULL UNIQUE,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      browser_secret BLOB NOT NULL DEFAULT (randomblob(16))
     ) STRICT;
     CREATE TABLE IF NOT EXISTS auth_sessions (
       token_hash BLOB PRIMARY KEY,
@@ -58,20 +59,14 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     ) STRICT;
     CREATE INDEX IF NOT EXISTS auth_sessions_account ON auth_sessions(account_id);
     CREATE INDEX IF NOT EXISTS auth_sessions_expiry ON auth_sessions(expires_at);
-    CREATE TABLE IF NOT EXISTS auth_registration_acceptance (
-      account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id) ON DELETE CASCADE,
-      accepted_at INTEGER NOT NULL,
-      usage_version TEXT NOT NULL CHECK(length(usage_version) BETWEEN 1 AND 100),
-      locale TEXT NOT NULL CHECK(locale IN ('en','de','fr','it','es')),
-      reviewed_locale TEXT NOT NULL CHECK(reviewed_locale IN ('en','de','fr','it','es')),
-      adult_and_capable INTEGER NOT NULL CHECK(adult_and_capable = 1),
-      policy_scope_json TEXT NOT NULL CHECK(length(policy_scope_json) <= 4096)
-    ) STRICT;
   `);
 
   const entitlements = createEntitlements({ db, now, billingEventVerifier, onAccessTransition });
   const byEmail = db.prepare('SELECT * FROM auth_accounts WHERE email = ?');
   const accountEmail = db.prepare('SELECT email FROM auth_accounts WHERE id = ?');
+  const secretOfBrowsers = db.prepare('SELECT browser_secret FROM auth_accounts WHERE email = ?');
+  const renewBrowserSecret = db.prepare('UPDATE auth_accounts SET browser_secret = randomblob(16) WHERE id = ?');
+  const renewAllBrowserSecrets = db.prepare('UPDATE auth_accounts SET browser_secret = randomblob(16)');
   const sessionRow = db.prepare(`
     SELECT a.id, a.email, s.expires_at
     FROM auth_sessions s JOIN auth_accounts a ON a.id = s.account_id
@@ -87,26 +82,12 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
   const removeAccount = db.prepare('DELETE FROM auth_accounts WHERE id = ?');
   const insertAccount = db.prepare('INSERT INTO auth_accounts (id, email, created_at) VALUES (?, ?, ?)');
 
-  const insertAcceptance = db.prepare(`
-    INSERT INTO auth_registration_acceptance
-      (account_id, accepted_at, usage_version, locale, reviewed_locale, adult_and_capable, policy_scope_json)
-    VALUES (?, ?, ?, ?, ?, 1, ?)
-  `);
-  const removeAcceptance = db.prepare('DELETE FROM auth_registration_acceptance WHERE account_id = ?');
-
   // Checks the declaration made with a request for a sign-in code and returns the
-  // exact notices it refers to, for signIn to record with a new account.
+  // exact notices it refers to, for signIn to record.
   function acceptPolicy(declaration) {
-    if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration)
-        || Object.keys(declaration).sort().join(',') !== 'adultAndCapable,locale,usageVersion'
-        || declaration.adultAndCapable !== true || !POLICY_LOCALES.includes(declaration.locale)
-        || typeof declaration.usageVersion !== 'string') throw failure('invalid_input');
-    // policyScopes returns only allowlisted notice metadata and exact asset
-    // identities. Never copy runtime configuration or browser-provided hashes.
-    const scope = policyScopes(config)[declaration.locale];
-    if (!scope.reviewed) throw failure('policy_unavailable');
-    if (declaration.usageVersion !== scope.version) throw failure('invalid_input');
-    return JSON.stringify(scope);
+    const notices = terms.declared(declaration);
+    if (!notices) throw failure('terms_acceptance_required');
+    return notices;
   }
 
   function transaction(work) {
@@ -154,13 +135,12 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
         beforeCreate?.();
         account = { id: randomUUID(), email };
         insertAccount.run(account.id, email, timestamp);
-        // Only trusted local callers, the seed and tests, omit the acceptance.
-        if (acceptance !== null) {
-          const scope = JSON.parse(acceptance);
-          // The notices changed after the code was requested: ask again.
-          if (JSON.stringify(policyScopes(config)[scope.locale]) !== acceptance) throw failure('code_expired');
-          insertAcceptance.run(account.id, timestamp, scope.version, scope.locale, scope.reviewedLocale, acceptance);
-        }
+      }
+      // Only trusted local callers, the seed and tests, omit the acceptance.
+      if (acceptance !== null) {
+        // The notices changed after the code was requested: ask again.
+        if (!terms.current(acceptance)) throw failure('code_expired');
+        terms.record(account.id, acceptance);
       }
       const previous = tokenHash(previousToken);
       if (previous) removeSession.run(previous);
@@ -189,6 +169,13 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     return hash ? removeSession.run(hash).changes === 1 : false;
   }
 
+  // Goes into the known-browser cookies of the account with this address (known-browser.mjs).
+  const browserSecret = email => secretOfBrowsers.get(email)?.browser_secret ?? null;
+
+  // No browser is known for this account any more, so a request for a sign-in code needs the person check again. For
+  // whatever ends the account's sessions elsewhere, in the same transaction; a browser that stays gets a new cookie.
+  function forgetKnownBrowsers(accountId) { renewBrowserSecret.run(accountId); }
+
   // Feature deletion runs in this hook and may throw to abort the whole SQL transaction.
   function deleteStoredAccount(accountId) {
     removeAccountSessions.run(accountId);
@@ -198,7 +185,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     }
     entitlements.deleteAccount(accountId);
     const stored = accountEmail.get(accountId); if (stored) clearSignInChallenges(db, stored.email);
-    removeAcceptance.run(accountId);
+    terms.remove(accountId);
     removeAccount.run(accountId);
   }
 
@@ -234,6 +221,8 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
 
   function invalidateAllSessions() {
     prepareRestoredSignIn(db);
+    // A browser shut out since the backup would be known again.
+    renewAllBrowserSecrets.run();
     if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get())db.prepare('UPDATE justup_billing_accounts SET termination_verified_at=NULL,termination_revision=NULL').run();
     if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_operations'").get())db.prepare('UPDATE justup_billing_operations SET url=NULL').run();
     return { sessionsDeleted: removeAllSessions.run().changes };
@@ -246,6 +235,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
   }
 
   return { acceptPolicy, signIn, session, logout, deleteAccount, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
+    browserSecret, forgetKnownBrowsers,
     activateFreePeriod, accessForAccount: entitlements.accessForAccount,
     applyBillingEvent: entitlements.applyBillingEvent };
 }
