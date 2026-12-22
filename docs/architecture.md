@@ -30,6 +30,7 @@ read_when: You need a first picture of the code before changing a feature.
 | `deploy/release/` | Release build, its format and the pinned runtimes ([release](../deploy/release/README.md)). |
 | `deploy/host/` | systemd units, service users and the deployment command ([host](../deploy/host/README.md)). |
 | `deploy/frontend/` | Worker boundary and artifact checks. |
+| `deploy/outside-check/` | Scheduled Worker that mails the operator when the site fails ([outside check](../deploy/outside-check/README.md)). |
 | `deploy/ingest/` | systemd service and hourly timer for the job ingest ([units](../deploy/ingest/README.md)). |
 | `deploy/stripe/` | Command that compares a Stripe account with the billing catalogue and creates what is missing ([Stripe catalogue](../deploy/stripe/README.md)). |
 | `tests/browser/` | Playwright specs and API fixtures. |
