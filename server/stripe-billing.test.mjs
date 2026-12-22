@@ -139,8 +139,9 @@ test('a purchase, a renewal and a cancellation are found without any webhook',as
   f.paid();f.advance(9*60_000);assert.equal(await f.settle(),0);f.advance(60_000);assert.equal(await f.settle(),1);assert.equal(f.access().kind,'paid');
   // Once a day while nothing happens.
   for(let day=0;day<3;day++){f.advance(23*3_600_000);assert.equal(await f.settle(),0);f.advance(3_600_000);assert.equal(await f.settle(),1);}
-  f.advance(end()-f.now()+60_000-86_400_000);await f.settle();f.advance(86_400_000);f.renew('paid');
-  assert.equal(await f.settle(),1);assert.equal(f.access().until,new Date(end()).toISOString());
+  // A minute after the period ends, long before the next daily check.
+  f.advance(end()-f.now()-12*3_600_000);assert.equal(await f.settle(),1);f.advance(12*3_600_000+59_999);f.renew('paid');assert.equal(await f.settle(),0);
+  f.advance(1);assert.equal(await f.settle(),1);assert.equal(f.access().until,new Date(end()).toISOString());
   // The portal may set only a date.
   f.state.subscription.cancel_at=end()/1000;f.advance(86_400_000);assert.equal(await f.settle(),1);assert.equal(f.access().kind,'cancelled');
   f.advance(end()-f.now()+60_000);f.state.subscription.status='canceled';assert.equal(f.access().kind,'expired');await f.settle();
