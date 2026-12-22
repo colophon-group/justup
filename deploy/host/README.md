@@ -357,7 +357,7 @@ on it, and they end with `activating` true. A restore works in both cases, and s
 proves the one that is active.
 
 A restore that cannot end leaves Justup stopped, also after a restart of the host, and `restoreUnfinished` in `status` is
-true. The answer names the reason, and `logs audit` shows which set and journal are in place and the last deletion the
+true. When Justup does not become healthy at the end of a restore, everything is stopped again. The answer names the reason, and `logs audit` shows which set and journal are in place and the last deletion the
 journal knows. Until the restore has ended, a deployment and a rollback only switch the release and start nothing. To end it:
 
 - Send `check-billing`. It compares again and starts Justup, also when the host restarted in the middle of the restore. When
@@ -866,7 +866,8 @@ closed, the next one is too. When `open` itself was cut off, send it again.
 ### Close the site
 
 `close` closes sign-in and search of the current release at once and restarts the API. Listings stay visible, and data stays.
-It also works after an activation that was cut off, and during a restore, which then ends closed. `open` opens them again.
+It also works after an activation that was cut off. While a restore has not ended it starts nothing, and the restore then
+ends closed. `open` opens them again.
 
 `/srv/justup_preview/.was-open` is there from the moment before sign-in and search open for the first time, and after
 `restore-opened`. `close` leaves it, and so does an `open` that fails. `status` prints it as `wasOpen`.

@@ -1071,8 +1071,8 @@ class Host:
             raise Refused("The mark cannot be written, so nothing was closed. As root, stop the API: systemctl stop justup-preview-api.service") from None
         slot, restoring, failed = self.link("current"), self.restoring(), False
         try:
-            # While a restore has not ended, what it stopped stays stopped, but a site that did not become healthy runs.
-            self.systemctl("try-restart" if restoring else "restart", SERVICES[0])
+            # Nothing runs while a restore has not ended, except after its request was killed at the start of the services.
+            self.systemctl("stop" if restoring else "restart", SERVICES[0])
         except subprocess.CalledProcessError:
             failed = True
         self.announce("close", f"closing sign-in and search of {self.describe(slot)}", self.note)
@@ -1358,36 +1358,57 @@ class Host:
 
     def finish_restore(self) -> None:
         """Start what a restore stopped. A release that was only switched to meanwhile has to prove itself like any other.
-        The mark goes last, so whatever cuts this off, check-billing can do it again."""
+        Whatever cuts this off, everything is stopped again and the mark is still there, so check-billing can do it again."""
         slot, mark = self.link("current"), self.restore_mark()
         if not mark:
             return
-        if slot.name == mark["proven"]:
-            self.start_all(slot)
-            if self.link("previous") == slot:
-                self.set_link("previous", None)
-            self.set_activating(False)
-        else:
+        proven = slot.name == mark["proven"]
+        if not proven:
             self.set_activating(True)
-            try:
+        try:
+            if proven:
+                self.start_all(slot)
+                if self.link("previous") == slot:
+                    self.set_link("previous", None)
+                self.set_activating(False)
+            else:
                 self.activate(slot)
-            except BaseException:
+        except BaseException:
+            if proven or self.activating():
+                self.stop_again()
+            else:
                 # The release from before runs again, or there is none: nothing is left to finish.
-                if not self.activating():
-                    (self.volume / RESTORING).unlink()
-                raise
+                (self.volume / RESTORING).unlink()
+            raise
         (self.volume / RESTORING).unlink()
 
     def start_all(self, slot: Path) -> None:
         self.note_open(slot)
         self.reset_failures()
+        # A service that a killed request left running takes the present configuration too.
+        self.systemctl("restart", *SERVICES)
+        if not self.healthy(slot):
+            raise Refused("Justup did not become healthy, so it is stopped; read the logs, and send check-billing to start it again")
         timers = self.started_timers()
         self.systemctl("enable", *SERVICES, *timers)
-        self.systemctl("start", *SERVICES)
         if timers:
             self.systemctl("start", *timers)
-        if not self.healthy(slot):
-            raise Refused("Justup did not become healthy; read the logs")
+
+    def stop_all(self) -> None:
+        """Disabled too, so that a restart of the host starts nothing before the restore has ended or was undone."""
+        self.systemctl("disable", *SERVICES, *STARTED)
+        os.sync()
+        self.systemctl("stop", *STARTED, INGEST[1], ACCEPT_DROP, BACKUP[1], *reversed(SERVICES))
+
+    def stop_again(self) -> None:
+        """The same after a start that failed. A signal waits until it is done."""
+        waiting = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
+        try:
+            self.stop_all()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            raise Refused(f"The restore has not ended, and Justup could not be stopped. As root, stop it: systemctl disable --now {' '.join(reversed(SERVICES))}") from None
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, waiting)
 
     def accept_drop(self, stored: int, received: int) -> dict:
         """The numbers are those of the refusal the operator has read, so a later and larger drop is not accepted by it."""
@@ -1520,10 +1541,7 @@ class Host:
             try:
                 self.write(self.volume / RESTORING, json.dumps({"proven": mark["proven"] if mark else good.name if good else "", "billing": billing}).encode(), 0o600)
                 self.sync(self.volume)
-                # Disabled too, so that a restart of the host starts nothing before the restore has ended or was undone.
-                self.systemctl("disable", *SERVICES, *STARTED)
-                os.sync()
-                self.systemctl("stop", *STARTED, INGEST[1], ACCEPT_DROP, BACKUP[1], *reversed(SERVICES))
+                self.stop_all()
                 result = self.application("restore", name, key, **place)
                 if cause := self.database_refusal(slot, work / "ready" / DATABASE):
                     raise Refused(f"The prepared database is refused: {DATABASE_REFUSALS[cause]} ({cause})")
@@ -1568,7 +1586,7 @@ class Host:
         except (Refused, subprocess.CalledProcessError):
             # Without the mark, the release that proved healthy last runs again.
             if self.restoring():
-                raise Refused(f"{said}. The old database is in place, but Justup did not become healthy; read the logs. Restore a backup, or send check-billing to start it again") from None
+                raise Refused(f"{said}. The old database is in place, but Justup did not become healthy, so it is stopped; read the logs. Restore a backup, or send check-billing to start it again") from None
 
     def copy_backup(self, source: Path, target: Path) -> int:
         """Copy the files of a backup to where nobody else can change them, and return the size of the unpacked database.
