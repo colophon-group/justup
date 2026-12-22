@@ -199,3 +199,14 @@ test('required ingress configuration fails before opening storage or composing s
   for (const env of [{}, { JUSTUP_TRUSTED_INGRESS_SECRET: '' }, { JUSTUP_TRUSTED_INGRESS_SECRET: 'x'.repeat(32) }])
     assert.throws(() => configFromEnv(env), /ingress configuration/i);
 });
+
+test('task admission receives a keyed hash of the client network, one per IPv6 /48, never the address', async t => {
+  const s = await setup(t, {}, [{ route: ctx => ctx.path === '/network-probe' ? { status: 200, body: { key: ctx.networkKey } } : null }]);
+  const key = async ip => (await (await s.get('/network-probe', { ...ingress(ip), Cookie: '__Host-justup_session=' + TOKEN })).json()).key;
+  const [v4, first, second, other] = [await key('192.0.2.10'), await key('2001:db8:1:1::5'), await key('2001:db8:1:2::9'), await key('2001:db8:2:1::5')];
+  for (const value of [v4, first, other]) assert.match(value, /^[A-Za-z0-9_-]{43}$/);
+  assert.ok(!v4.includes('192') && !first.includes('2001'));
+  assert.equal(first, second, 'the /64s of one /48 share a key');
+  assert.notEqual(first, other);
+  assert.notEqual(v4, first);
+});

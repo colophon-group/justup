@@ -289,6 +289,54 @@ export const messages = {
     "Troppe richieste. Riprova più tardi.",
     "Demasiadas solicitudes. Inténtalo más tarde."
   ],
+  "Many company requests are waiting.": [
+    "Viele Firmenanfragen warten gerade.",
+    "De nombreuses demandes d’entreprise sont en attente.",
+    "Molte richieste di aziende sono in attesa.",
+    "Hay muchas solicitudes de empresas en espera."
+  ],
+  "Many company requests are waiting. Try again in a minute.": [
+    "Viele Firmenanfragen warten gerade. Versuche es in einer Minute erneut.",
+    "De nombreuses demandes d’entreprise sont en attente. Réessayez dans une minute.",
+    "Molte richieste di aziende sono in attesa. Riprova tra un minuto.",
+    "Hay muchas solicitudes de empresas en espera. Inténtalo de nuevo en un minuto."
+  ],
+  "Many billing requests are waiting.": [
+    "Viele Zahlungsanfragen warten gerade.",
+    "De nombreuses demandes de facturation sont en attente.",
+    "Molte richieste di fatturazione sono in attesa.",
+    "Hay muchas solicitudes de facturación en espera."
+  ],
+  "Many billing requests are waiting. Try again in a minute.": [
+    "Viele Zahlungsanfragen warten gerade. Versuche es in einer Minute erneut.",
+    "De nombreuses demandes de facturation sont en attente. Réessayez dans une minute.",
+    "Molte richieste di fatturazione sono in attesa. Riprova tra un minuto.",
+    "Hay muchas solicitudes de facturación en espera. Inténtalo de nuevo en un minuto."
+  ],
+  "Many emails are waiting to be sent.": [
+    "Viele E-Mails warten auf den Versand.",
+    "De nombreux e-mails sont en attente d’envoi.",
+    "Molte email sono in attesa di invio.",
+    "Hay muchos correos esperando a enviarse."
+  ],
+  "Many emails are waiting to be sent. Try again in a minute.": [
+    "Viele E-Mails warten auf den Versand. Versuche es in einer Minute erneut.",
+    "De nombreux e-mails sont en attente d’envoi. Réessayez dans une minute.",
+    "Molte email sono in attesa di invio. Riprova tra un minuto.",
+    "Hay muchos correos esperando a enviarse. Inténtalo de nuevo en un minuto."
+  ],
+  "Many searches are waiting.": [
+    "Viele Suchen warten gerade.",
+    "De nombreuses recherches sont en attente.",
+    "Molte ricerche sono in attesa.",
+    "Hay muchas búsquedas en espera."
+  ],
+  "Many searches are waiting. Try again in a minute.": [
+    "Viele Suchen warten gerade. Versuche es in einer Minute erneut.",
+    "De nombreuses recherches sont en attente. Réessayez dans une minute.",
+    "Molte ricerche sono in attesa. Riprova tra un minuto.",
+    "Hay muchas búsquedas en espera. Inténtalo de nuevo en un minuto."
+  ],
   "The task limit has been reached.": [
     "Die Aufgabengrenze ist erreicht.",
     "La limite de tâches a été atteinte.",
@@ -614,12 +662,6 @@ export const messages = {
     "La vérification a échoué. Réessayez.",
     "La verifica non è riuscita. Riprova.",
     "La comprobación ha fallado. Inténtalo de nuevo."
-  ],
-  "The check is still pending. Retry to resume the same task.": [
-    "Die Prüfung läuft noch. Versuche es erneut, um dieselbe Aufgabe fortzusetzen.",
-    "La vérification est en attente. Réessayez pour reprendre la même tâche.",
-    "La verifica è ancora in attesa. Riprova per riprendere la stessa attività.",
-    "La comprobación sigue pendiente. Inténtalo de nuevo para reanudar la misma tarea."
   ],
   "Try again after {seconds} seconds.": [
     "Versuche es nach {seconds} Sekunden erneut.",

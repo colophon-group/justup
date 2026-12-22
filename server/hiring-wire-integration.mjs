@@ -80,8 +80,7 @@ export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,s
         if(!record.changes)return {state:scheduled(end)?.outcome??'task_unavailable',periodEnd:end};
         schedule={...schedule,outcome,next_attempt:retryAt};
       }
-      // Factual/quality/timeout failures require a decision; a preemption returns the
-      // task to the queue without failing it. Only
+      // Factual/quality/timeout failures require a decision. Only
       // unavailable dependencies get the fixed bounded automatic backoff.
       if(outcome!=='dependency_unavailable')return {state:outcome,periodEnd:end};
     } else if(schedule.task_id) {
@@ -119,7 +118,8 @@ export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,s
       }
       try {task=service.enqueuePeriod(end);}
       catch(error) {
-        const outcome=error?.code==='task_limit'?'task_limit':'invalid_output';
+        // A full queue lane is the same wait as the queue's own limit.
+        const outcome=['task_limit','queue_busy'].includes(error?.code)?'task_limit':'invalid_output';
         db.prepare('UPDATE hiring_wire_schedule SET attempts=min(3,attempts+1),outcome=?,next_attempt=? WHERE period_end=?')
           .run(outcome,at+(RETRY_MS[schedule.attempts+1]??LAG),end);
         return {state:outcome,periodEnd:end};

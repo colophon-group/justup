@@ -202,7 +202,7 @@ test('a full selection of 64 languages persists, empty selection includes unknow
   assert.equal((await f.route('GET',`/searches/${search.id}/results?revision=1&limit=50`)).body.items.length,50);
   const edit=await f.route('PATCH',`/searches/${search.id}`,{query:'Unsent replacement remains available',expectedRevision:1,requestKey:'edit'});
   const updated=(await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:[]})).body.search;
-  assert.equal(updated.query,'Engineer work');assert.equal(updated.draft.query,'Unsent replacement remains available');assert.equal(updated.draft.status,'interrupted');assert.equal(f.tasks.get('alice',edit.body.task.id).status,'cancelled');
+  assert.equal(updated.query,'Engineer work');assert.equal(updated.draft.query,'Unsent replacement remains available');assert.equal(updated.draft.status,'interrupted');assert.equal(f.tasks.get('alice',edit.body.task.id),null,'a task cancelled before it ran leaves no receipt');
   await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:['en']}),{status:409});
   await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:['de_CH']}),{status:400});
   await assert.rejects(()=>f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:[42]}),{status:400});

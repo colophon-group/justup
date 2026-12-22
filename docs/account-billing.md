@@ -130,7 +130,7 @@ ended paid access nor against the free period.
 
 Preparing a restored database pauses every subscription that has not ended and
 lists its account. API maintenance queues one reconciliation per listed account,
-at most 32 at a time, with the current policy and configuration. Paid access
+at most 4 at a time, with the current policy and configuration. Paid access
 returns only from the provider's current state. A finished check leaves the
 operation history at once. A temporary failure or an interrupted task is checked
 again after five minutes; invalid evidence, such as a refunded charge, is reported
@@ -150,12 +150,16 @@ termination operation, then retry the ordinary password-confirmed account delete
 Retries inspect the actual queue task, preserve a live lease and reuse the same
 termination operation and provider idempotency keys after an exhausted or missing
 task, with a five-second cooldown. One owner-bound termination reservation is
-separate from ordinary operation history limits. A full shared task queue leaves
+separate from ordinary operation history limits. A full system lane leaves
 billing durably closed with that pending reservation; a later password-confirmed
-retry can enqueue it when capacity returns. The queue keeps 96 active tasks
-separate from 2,048 ordinary retained receipts and a default reserve of 16 billing
-termination receipts (hard maximum 96). Ordinary completed history does not spend
-active capacity or evict earlier request-key receipts.
+retry can enqueue it when capacity returns. Termination, webhook reconciliation
+and restored-subscription checks use the queue's 8-place system lane, where
+reconciliation takes at most 6 places so that 2 stay for termination and the
+Wire. Checkout, portal and reconciliation a reader asks for use the 4-place
+billing lane, where one client network holds at most two places, and a full
+billing lane refuses with 429 `billing_queue_busy` ("Many billing requests are waiting."). The queue keeps at most 64 retained receipts per owner and a default reserve of 16 billing
+termination receipts (hard maximum 96). Completed history does not spend active
+capacity, and an owner's receipt limit never removes billing receipts.
 
 After the generic runner observes terminal completion, billing records the
 outcome in its existing private operation. A bounded startup/before-claim check

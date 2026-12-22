@@ -42,6 +42,22 @@ test('one challenge survives exact retry, queue payload stays private, proof req
   assert.equal(f.app.auth.activateFreePeriod(owner.token).kind,'free');
   await assert.rejects(f.confirm(owner),{code:'verification_invalid'});
 });
+test('a challenge whose task a full queue displaced fails at once and may be asked for again without the cooldown',async t=>{
+  const f=await fixture(t),owner=await f.account();
+  const search=(ownerId,networkKey)=>{f.advance(1);return f.app.tasks.enqueue({ownerId,kind:'search_intent',requestKey:'k',payload:{},admission:{networkKey,access:'open'}});};
+  // The open lane holds 24; the unknown network (no address in this context) may hold 8.
+  for (let i=0;i<7;i++) search(`unknown-${i}`,null);
+  for (let i=0;i<16;i++) search(`other-${i}`,`net-${i%2}`);
+  f.advance(1);const first=await f.start(owner);assert.equal(first.body.verification.state,'pending');
+  search('newcomer','net-new');
+  const state=(await f.api.handleVerification(f.ctx(owner,undefined,'/account/verification','GET'))).body.verification;
+  assert.equal(state.state,'failed');assert.equal(state.retryAfterMs,0);
+  const task=f.app.store.db.prepare("SELECT owner_id,id FROM justup_tasks WHERE kind='email_verification'").get();
+  assert.deepEqual(f.app.tasks.publicView(f.app.tasks.get(task.owner_id,task.id)).error,{code:'email_queue_busy',message:'Many emails are waiting to be sent. Try again in a minute.',retryable:true});
+  f.app.store.db.prepare("DELETE FROM justup_tasks WHERE kind='search_intent'").run();
+  const again=await f.start(owner,'person@example.org','second');
+  assert.equal(again.status,202);assert.equal(again.body.verification.state,'pending');
+});
 test('original session, attempt budget, expiry and restore prevent proof replay',async t=>{
   const f=await fixture(t),owner=await f.account();await f.start(owner);await f.deliver();
   const other=await f.app.auth.login({username:'person',password:PASSWORD});

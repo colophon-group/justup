@@ -132,14 +132,13 @@ export function createHiringWireService({db,tasks=null,now=Date.now,source=null,
         return {status:'succeeded',output,committed:true};
       });
     } catch(error) {
-      const preempted=signal?.aborted&&signal.reason?.code==='task_preempted';
-      const code=preempted?'task_preempted':['dependency_unavailable','task_timeout','revision_conflict','invalid_output'].includes(error.code)?error.code:'invalid_output';
+      const code=['dependency_unavailable','task_timeout','revision_conflict','invalid_output'].includes(error.code)?error.code:'invalid_output';
       if(attempt)tx(db,()=>{
         db.prepare("UPDATE hiring_wire_executions SET outcome='failed',finished_at=?,error_code=? WHERE id=? AND outcome='running'").run(now(),code,attempt);
         db.prepare("UPDATE hiring_wire_editions SET publication_outcome=? WHERE period_id=? AND status='pending'").run(code,period.id);
         cleanup();
       });
-      return {status:preempted?'paused':'failed',errorCode:code};
+      return {status:'failed',errorCode:code};
     }
   }
   function cleanup() {

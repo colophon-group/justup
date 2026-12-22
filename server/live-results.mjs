@@ -70,7 +70,7 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
     }
     let saved = cache.get(cacheKey(connection));
     if (!saved || connection.fingerprint == null || saved.key !== key || saved.access !== access || saved.refreshAt <= at) {
-      const snapshot = await intent.snapshot({ ownerId: connection.ownerId, viewer,
+      const snapshot = await intent.snapshot({ ownerId: connection.ownerId, viewer, networkKey: connection.networkKey,
         activeSearchId: connection.searchId, activeRevision: connection.revision });
       if (!connections.has(connection) || closed) return;
       const current = authority(connection);
@@ -121,7 +121,7 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
       for (const connection of [...connections]) unavailable(connection, 'dependency_unavailable');
     } finally { polling = false; }
   }
-  function openStream({ req, res, readAuthority, authorityKey, searchId, revision, lastEventId = null }) {
+  function openStream({ req, res, readAuthority, authorityKey, searchId, revision, networkKey = null, lastEventId = null }) {
     if (closed) throw problem('dependency_unavailable', 503);
     if (lastEventId != null && (typeof lastEventId !== 'string' || !TOKEN.test(lastEventId))) throw problem('invalid_cursor');
     const viewer = readAuthority(), ownerId = ownerOf(viewer);
@@ -130,7 +130,7 @@ export function createLiveResultsService({ db, feed, intent, now = Date.now, con
     if (!accepted) throw problem('not_found',404);
     if (accepted.revision !== revision) throw problem('revision_conflict',409);
     if (connections.size >= options.maxConnections || [...connections].filter(c => c.ownerId === ownerId).length >= options.maxConnectionsPerOwner) throw problem('rate_limit', 429);
-    const connection = { req, res, readAuthority, authorityKey, ownerId, searchId, revision,
+    const connection = { req, res, readAuthority, authorityKey, ownerId, searchId, revision, networkKey,
       revisionKey: JSON.stringify([[searchId, revision]]), lastEventId, openedAt: now(), lastWrite: now(),
       blocked: false, access: accessKey(viewer), fingerprint: null };
     connection.onClose = () => stop(connection, true);

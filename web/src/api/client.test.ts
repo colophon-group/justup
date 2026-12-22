@@ -86,6 +86,27 @@ test('only registration transports explicit acceptance; login projects credentia
   }
 });
 
+test('a task poll makes no request while the page is hidden and goes on past a minute while the task is pending', async (t) => {
+  const page = Object.assign(new EventTarget(), { hidden: true });
+  (globalThis as { document?: unknown }).document = page;
+  t.after(() => { delete (globalThis as { document?: unknown }).document; });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let reads = 0;
+  const client = new ApiClient({ fetch: async () => {
+    reads++;
+    return json({ id: 'slow-task', kind: 'search_intent', status: reads < 20 ? 'pending' : 'failed', result: null,
+      error: reads < 20 ? null : { code: 'task_failed', message: 'This task could not finish.', retryable: false } });
+  } });
+  client.setSession(session());
+  const polling = pollTask(client, 'slow-task', new AbortController().signal);
+  const outcome = assert.rejects(polling, { code: 'task_failed' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 0);
+  page.hidden = false; page.dispatchEvent(new Event('visibilitychange'));
+  for (let i = 0; i < 40 && reads < 20; i++) { await new Promise(resolve => setImmediate(resolve)); t.mock.timers.tick(10_000); }
+  await outcome;
+  assert.equal(reads, 20);
+});
 test('suspension cancels a recorded task poll while it is between GET requests', async () => {
   let reads = 0;
   const client = new ApiClient({ fetch: async () => {
