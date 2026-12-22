@@ -15,6 +15,7 @@ import {createRunner} from './runner.mjs';
 import {createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
+import {policyScopes} from './policies.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
 
 const ORIGIN='https://preview.justup.work';
@@ -57,7 +58,8 @@ async function fixture(t,{storage={},hooks={}}={}) {
   };
   const queueConfig={...config,stripeBilling:{...base,apiKey:'rk_test_Synthetic'}};
   let queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report});
-  const owner=app.auth.signIn({email:'person@example.test'});
+  // The account has accepted the current Terms, as every account made in the browser has.
+  const signIn=email=>app.auth.signIn({email,acceptance:JSON.stringify(policyScopes(config).en)}),owner=signIn('person@example.test');
   const ctx=(body,path='/account/billing/checkout',method='POST',person=owner)=>({method,path,url:new URL(`${ORIGIN}/api/v1${path}`),body,accountId:person.account.id,sessionHash:hash(person.token),interfaceLocale:'en'});
   const start=(requestKey='first',plan='weekly')=>api.handleBilling(ctx({plan,requestKey}));
   async function work({observe=true,...options}={}){queue.scheduleChecks();const task=app.tasks.claim({workerId:'test-worker',kinds:queue.kinds,leaseMs:90_000});assert.ok(task);const result=await queue.runTask(task,options);const completed=app.tasks.complete(task.id,task.leaseToken,{status:result.status,errorCode:result.errorCode??null,output:result.output??null});if(completed&&observe)queue.taskFinished?.(task);return {task,result};}
@@ -95,7 +97,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   function realRunner({observe=true,maintenance=true,onFinished=()=>{},handler}={}){return createRunner({tasks:app.tasks,handlers:{billing_terminate:handler??queue.runTask},
     ...createBillingRunnerHooks({billing:{taskFinished:task=>observe&&queue.taskFinished?.(task),reconcileCompletedTasks:()=>maintenance&&queue.reconcileCompletedTasks?.(),scheduleChecks:()=>maintenance&&queue.scheduleChecks()},onTaskFinished:onFinished,beforeClaim:()=>{}})}); }
   async function reopen(){await app.close();app=await createApplication({config,now,report});api=app.services.find(service=>service.stripeBilling);queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report});}
-  return {events,client,get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,ctx,start,work,settle,paid,renew,access,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
+  return {events,client,get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,signIn,ctx,start,work,settle,paid,renew,access,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
 }
 
 function retainSyntheticHistory(f,count){
@@ -455,7 +457,7 @@ test('account deletion retries the same termination record after three crashed t
 
 test('accounts that use up their own limits block neither other buyers nor webhooks nor their own deletion',async t=>{
   const f=await fixture(t),db=f.app.store.db,people=[f.owner];
-  for(let index=0;index<3;index++){const person=f.app.auth.signIn({email:`busy-${index}@example.test`});people.push(person);}
+  for(let index=0;index<3;index++){const person=f.signIn(`busy-${index}@example.test`);people.push(person);}
   const ask=(person,path,body)=>f.api.handleBilling(f.ctx(body,path,'POST',person));
   // Four accounts fill the store with everything a reader can start. None of them has paid.
   const fill=db.prepare(`INSERT INTO justup_billing_operations(id,account_id,kind,request_key,input_hash,locale,policy_key,configuration_hash,created_at,updated_at,status) VALUES(?,?,?,?,'x','en','x','x',?,?,'ready')`);
@@ -469,7 +471,7 @@ test('accounts that use up their own limits block neither other buyers nor webho
   }
   assert.ok(db.prepare('SELECT count(*) n FROM justup_billing_operations').get().n>128);
   // Someone else buys; the first of the four pays and its webhook grants access.
-  const buyer=f.app.auth.signIn({email:'buyer@example.test'});
+  const buyer=f.signIn('buyer@example.test');
   assert.equal(ask(buyer,'/account/billing/checkout',{plan:'weekly',requestKey:'buy'}).status,202);db.prepare("UPDATE justup_tasks SET status='cancelled' WHERE owner_id=?").run(buyer.account.id);
   f.paid();assert.equal(f.api.handleWebhook(f.notification()).status,200);await f.settle();assert.equal(f.access().kind,'paid');
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});
@@ -910,7 +912,7 @@ test('restored subscriptions are checked again once wrong Stripe offers are corr
 test('an account with a full queue of its own is checked, and one that cannot be queued does not hold up the others',async t=>{
   const f=await subscriber(t),{db}=f.app.store;
   for(let index=0;index<4;index++)f.app.tasks.enqueue({ownerId:f.owner.account.id,kind:'synthetic_work',requestKey:`own-${index}`,payload:{}});
-  const other=f.app.auth.signIn({email:'other@example.test'});
+  const other=f.signIn('other@example.test');
   db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,customer_id,locale,policy_key,next_check_at) VALUES(?,'reference','cus_Other','en','x',1)").run(other.account.id);
   const due=owner=>db.prepare('SELECT next_check_at FROM justup_billing_accounts WHERE account_id=?').get(owner).next_check_at;
   db.prepare('UPDATE justup_billing_accounts SET next_check_at=2 WHERE account_id=?').run(f.owner.account.id);
@@ -1009,7 +1011,7 @@ test('a refund owed after a deletion is reported although the answer to the canc
 
 test('while Stripe is unreachable one account is named each hour, not all of them',async t=>{
   const f=await subscriber(t),{db}=f.app.store,policy=db.prepare('SELECT policy_key FROM justup_billing_accounts').get().policy_key;f.state.unavailable=true;
-  for(const name of ['second','third']){const person=f.app.auth.signIn({email:`${name}@example.test`});
+  for(const name of ['second','third']){const person=f.signIn(`${name}@example.test`);
     db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,customer_id,locale,policy_key,next_check_at) VALUES(?,?,?,'en',?,0)").run(person.account.id,name,`cus_${name}`,policy);}
   f.api.handleWebhook(f.notification('evt_Outage'));for(let minute=0;minute<10;minute++){await f.settle();f.advance(60_000);}
   assert.equal(f.events.length,1);for(let hour=0;hour<4;hour++){f.advance(3_600_000);await f.settle();}
@@ -1101,4 +1103,24 @@ test('a first payment left open is owed instead of offered again, and a paid che
   const f=await fixture(t);f.start();await f.settle();f.paid();f.state.subscription.status='incomplete';Object.assign(f.state.invoice,{status:'open',attempt_count:1});f.api.handleWebhook(f.notification());await f.settle();
   assert.equal(f.access().kind,'past_due');assert.throws(()=>f.start('again'),{code:'billing_payment_due'});
   f.state.invoice.status='paid';f.state.subscription.status='active';f.state.calls.length=0;f.api.handleWebhook(f.notification('evt_Paid'));await f.settle();assert.equal(f.access().kind,'paid');assert.equal(f.state.calls.includes('checkout-read'),false);
+});
+
+test('a checkout needs the current Terms, accepted before or with the request',async t=>{
+  const f=await fixture(t),{db}=f.app.store,owner=f.owner.account.id;
+  const versions=()=>db.prepare('SELECT usage_version FROM auth_terms_acceptances WHERE account_id=? ORDER BY accepted_at,rowid').all(owner).map(row=>row.usage_version);
+  const count=name=>db.prepare(`SELECT count(*) n FROM ${name}`).get().n;
+  const buy=(requestKey,acceptance)=>f.api.handleBilling(f.ctx({plan:'weekly',requestKey,...(acceptance===undefined?{}:{acceptance})}));
+  // The notices change after the account was made.
+  f.config.policyVersion='test-v2';f.config.policyAssetProof.locales.en.version='test-v2';
+  const refused=acceptance=>assert.rejects(async()=>buy('first',acceptance),{code:'terms_acceptance_required',status:409});
+  await refused();
+  await refused({usageVersion:'test-v1',locale:'en',adultAndCapable:true});
+  for(const wrong of [null,{},{usageVersion:'test-v2',locale:'de',adultAndCapable:true},{usageVersion:'test-v2',locale:'en',adultAndCapable:false},{usageVersion:'test-v2',locale:'en',adultAndCapable:true,extra:1}])
+    await assert.rejects(async()=>buy('first',wrong),{code:'invalid_input',status:400});
+  await assert.rejects(async()=>f.api.handleBilling(f.ctx({requestKey:'check',acceptance:{usageVersion:'test-v2',locale:'en',adultAndCapable:true}},'/account/billing/reconcile')),{code:'invalid_input'});
+  assert.deepEqual([versions(),count('justup_billing_operations'),count('justup_billing_accounts')],[['test-v1'],0,0]);
+  const started=await buy('first',{usageVersion:'test-v2',locale:'en',adultAndCapable:true});
+  assert.equal(started.status,202);assert.deepEqual(versions(),['test-v1','test-v2']);
+  // The answer was lost: the same key finds the same operation, with or without the declaration.
+  assert.equal((await buy('first')).body.operation.id,started.body.operation.id);
 });

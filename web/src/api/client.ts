@@ -22,7 +22,7 @@ import {
   decodeWorkspace,
   record,
 } from "./decode.ts";
-import type { AccountCatalogueView, BillingPlan, RegistrationAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
+import type { AccountCatalogueView, BillingPlan, TermsAcceptance, SavedWorkspaceState, SearchOptions, SearchScope, Session } from "./types.ts";
 import { decodeShownRows, liveResultsPath, readLiveResults, validEventId, type EventFrame } from "./liveResults.ts";
 import { sameReader } from './sessionOwner.ts';
 export class ApiError extends Error {
@@ -535,7 +535,7 @@ export class ApiClient {
     });
   }
   /** Asks for a sign-in code by mail. The reply never says whether the address has an account. */
-  requestSignInCode(body: { email: string; acceptance: RegistrationAcceptance }, signal?: AbortSignal) {
+  requestSignInCode(body: { email: string; acceptance: TermsAcceptance }, signal?: AbortSignal) {
     return this.request("/auth/code", ignored, { method: "POST", body, signal });
   }
   /** Signs in with the code last requested by this browser, creating the account on first use. */
@@ -547,9 +547,12 @@ export class ApiClient {
   activateFreePeriod(signal?: AbortSignal) {
     return this.request("/access/activate", decodeSession, { method: "POST", signal });
   }
-  /** Asks for a hosted Stripe Checkout for one plan; the operation becomes ready with its URL. */
-  startCheckout(plan: BillingPlan, requestKey: string, signal?: AbortSignal) {
-    return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey }, signal });
+  /**
+   * Asks for a hosted Stripe Checkout for one plan; the operation becomes ready with its URL. Without `acceptance`
+   * the server refuses with `terms_acceptance_required` when the account has not accepted the current Terms.
+   */
+  startCheckout(plan: BillingPlan, requestKey: string, acceptance: TermsAcceptance | null, signal?: AbortSignal) {
+    return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey, ...(acceptance ? { acceptance } : {}) }, signal });
   }
   /** Asks for the hosted Stripe billing portal, where a subscriber cancels renewal at the end of the period. */
   openBillingPortal(requestKey: string, signal?: AbortSignal) {

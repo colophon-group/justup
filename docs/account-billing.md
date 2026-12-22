@@ -16,7 +16,7 @@ email, return URL, account override or arbitrary Stripe fields.
 | Route | Body and result |
 | --- | --- |
 | `GET /api/v1/account/billing` | `{billing:{available,mode,offers,closing,canCheckout,canManage,operation,termination}}`. `mode` is `test` or null. Offers contain `{plan,currency,amount,interval}` from approved test configuration, in currency minor units. `operation` recovers the latest checkout/portal operation; `termination` reports deletion progress. |
-| `POST /api/v1/account/billing/checkout` | Exactly `{plan:"weekly"|"monthly",requestKey}`; returns `202 {operation}`. The queue checks the actual approved test price before creating one hosted subscription checkout. |
+| `POST /api/v1/account/billing/checkout` | `{plan:"weekly"|"monthly",requestKey}` and optionally `acceptance`, the [declaration known from sign-in](auth.md); returns `202 {operation}`. The queue checks the actual approved test price before creating one hosted subscription checkout. |
 | `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must forbid subscription/price changes and allow cancellation at period end. |
 | `POST /api/v1/account/billing/reconcile` | Exactly `{requestKey}`; returns `202 {operation}`. Use after returning from hosted payment/management or when payment status needs a fresh check. Then reread `/session`. A redirect alone grants no access. |
 | `GET /api/v1/account/billing/operations/:id` | Only the current owner's operation. Unknown/other-owner IDs return 404. |
@@ -44,6 +44,11 @@ else. The same plan again takes the open session over while it has more than fiv
 checkout replaces it: the queue expires the open session before it creates the next. If the reader has already
 paid, the operation fails with `billing_reconcile_required`. From the moment the queue asks for the expiry, the
 old URL is not given out again.
+
+A checkout needs the current Terms. When the account has accepted no current version and the request brings no
+`acceptance` of one, the answer is `409 terms_acceptance_required` and nothing is stored. The membership page then
+shows the declaration and sends it with the same request key. The acceptance is stored in the transaction that
+creates the operation.
 
 An operation is `{id,kind,status,url,expiresAt,retryAfterMs,error}`. Kinds are
 `checkout`, `portal`, `reconcile` and `terminate`; status is `pending`, `ready` or

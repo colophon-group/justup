@@ -28,6 +28,17 @@ for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
   });
 }
 
+for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
+  test(`the ${locale} sign-in dialog with its declaration fits a phone without scrolling`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockApi(page, { 'GET /session': accountSession(locale) });
+    await openSignIn(page, locale);
+    const dialog = page.locator('#sign-in-dialog');
+    for (const part of ['#registration-age-notice', '#auth-submit']) await expect(dialog.locator(part)).toBeInViewport({ ratio: 1 });
+    expect(await dialog.evaluate(node => [node.scrollWidth <= node.clientWidth, node.scrollHeight <= node.clientHeight])).toEqual([true, true]);
+  });
+}
+
 test('an approved English document fallback records the requested German scope', async ({ page }) => {
   const calls = await mockApi(page, { 'GET /session': accountSession('de', { reviewedLocale: 'en', fallback: true, privacyUrl: '/privacy.html', usageUrl: '/usage.html' }), 'POST /auth/code': stopped });
   await openSignIn(page, 'de');
@@ -86,3 +97,41 @@ for (const change of ['version', 'locale']) {
     expect(calls.filter(call => call.key === 'POST /auth/session')).toEqual([]);
   });
 }
+
+// The Terms change while the reader waits for the code. A new code never accepts notices that were not on screen.
+const sentence = 'By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so.';
+const versions = calls => calls.filter(call => call.key === 'POST /auth/code').map(call => call.body.acceptance.usageVersion);
+
+test('after a code that expired with the Terms, a new code goes back to the current Terms', async ({ page }) => {
+  let version = 'synthetic-current-v2';
+  const calls = await mockApi(page, { 'GET /session': () => accountSession('en', { version }),
+    'POST /auth/session': { status: 410, body: { error: { code: 'code_expired', message: 'That code has expired. Send a new one to continue.' } } } });
+  await openSignIn(page);
+  await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
+  version = 'synthetic-new-v3';
+  await page.locator('#sign-in-code').fill('12345678'); await page.locator('#sign-in-confirm').click();
+  await expect(page.locator('#auth-status')).toHaveText('That code has expired. Send a new one to continue.');
+  await page.locator('#sign-in-resend').click();
+  await expect(page.locator('#registration-age-notice')).toHaveText(sentence);
+  await expect(page.locator('#auth-status')).toHaveText('Accept the current Terms to continue.');
+  await expect(page.locator('#sign-in-email')).toHaveValue('reader@example.test');
+  expect(versions(calls)).toEqual(['synthetic-current-v2']);
+  await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
+  expect(versions(calls)).toEqual(['synthetic-current-v2', 'synthetic-new-v3']);
+});
+
+test('a new code asked for under Terms the page does not know are replaced leads to the current ones', async ({ page }) => {
+  let version = 'synthetic-current-v2';
+  const calls = await mockApi(page, { 'GET /session': () => accountSession('en', { version }),
+    'POST /auth/code': call => call.body.acceptance.usageVersion === version ? { requested: true }
+      : { status: 409, body: { error: { code: 'terms_acceptance_required', message: 'Accept the current Terms to continue.' } } } });
+  await openSignIn(page);
+  await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
+  await page.locator('#sign-in-resend').click(); await expect(page.locator('#auth-status')).toHaveText('New code sent.');
+  version = 'synthetic-new-v3';
+  await page.locator('#sign-in-resend').click();
+  await expect(page.locator('#registration-age-notice')).toHaveText(sentence);
+  await expect(page.locator('#auth-status')).toHaveText('Accept the current Terms to continue.');
+  await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
+  expect(versions(calls)).toEqual(['synthetic-current-v2', 'synthetic-current-v2', 'synthetic-current-v2', 'synthetic-new-v3']);
+});
