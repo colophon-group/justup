@@ -6,13 +6,14 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { describeRelease, packRelease } from '../release/release.mjs';
 import { describeNotices } from '../../server/policy-proof.mjs';
 import { exampleSettings, render } from './config.mjs';
+import { probe } from './network-probe.mjs';
 import { shippedSettings } from './settings.mjs';
 
 process.umask(0o022);
@@ -115,11 +116,20 @@ test('the login rule allows one command without arguments', async () => {
   assert.match(rule, /^justup-deploy ALL=\(root\) NOPASSWD: \/usr\/local\/sbin\/justup-deploy ""$/mu);
 });
 
+test('the probe tells what it reaches', async t => {
+  const directory = await temporary(t), path = join(directory, 'socket'), server = createServer(socket => socket.end()).listen(0, '127.0.0.1'), local = createServer(socket => socket.end()).listen(path);
+  await Promise.all([once(server, 'listening'), once(local, 'listening')]);
+  const { port } = server.address(), gone = join(directory, 'gone');
+  assert.deepEqual(await Promise.all([{ tcp: ['127.0.0.1', port] }, { udp: ['127.0.0.1', port] }, { unix: path }, { unix: gone }].map(target => probe(target))), ['reached', 'reached', 'reached', 'ENOENT']);
+  await Promise.all([server, local].map(item => new Promise(resolve => item.close(resolve))));
+  assert.equal(await probe({ tcp: ['127.0.0.1', port] }), 'ECONNREFUSED');
+});
+
 // The proof needs the CI machine: its systemd, and leave to start units as root.
 const isRunner = process.platform === 'linux' && process.env.CI === 'true';
 test('the API answers but opens no connection, and the tunnel reaches nothing on the host but the API', { skip: isRunner ? false : 'only the CI machine starts units' }, async t => {
   const directory = await temporary(t), main = fileURLToPath(new URL('../../server/main.mjs', import.meta.url)), id = `justup-test-${process.pid}`;
-  const NETWORK = /^(?:RestrictAddressFamilies|IPAddress(?:Allow|Deny)|SystemCall(?:Filter|ErrorNumber|Architectures))=/u;
+  const NETWORK = /^(?:RestrictAddressFamilies|IPAddress(?:Allow|Deny)|SystemCall(?:Filter|ErrorNumber|Architectures)|InaccessiblePaths)=/u;
   const start = (unit, name, options, command) => ['-n', 'systemd-run', '--quiet', '--collect', `--unit=${unit}`, `--uid=${process.getuid()}`, ...options,
     ...units.get(name).split('\n').filter(line => NETWORK.test(line)).map(line => `--property=${line}`), ...command];
   const [, host] = /^Environment=JUSTUP_HOST=(.+)$/mu.exec(units.get('justup-preview-api.service')), secret = 'A'.repeat(43);
@@ -137,14 +147,19 @@ test('the API answers but opens no connection, and the tunnel reaches nothing on
   assert.equal(answer?.status, 200, 'The API answers under its own restrictions');
   await answer.body.cancel();
 
-  const PROBE = `const [host, port] = process.argv.slice(1), socket = require('node:net').connect({ host, port: Number(port), timeout: 3000 });
-    const say = word => { console.log(word); process.exit(0); };
-    socket.on('connect', () => say('connected')).on('timeout', () => say('no answer')).on('error', error => say(error.code));`;
-  const probe = (name, address, port) => execFileSync('sudo', start(`${id}-probe`, name, ['--pipe', '--wait'], [process.execPath, '-e', PROBE, address, String(port)]), { encoding: 'utf8', timeout: 30_000 }).trim();
-  const { port } = other.address(), api = 'justup-preview-api.service', tunnel = 'justup-preview-tunnel.service';
-  for (const target of [[host, 18787], ['127.0.0.1', port]]) assert.equal(probe(api, ...target), 'EPERM', `API to ${target}`);
-  assert.equal(probe(tunnel, host, 18787), 'connected');
-  assert.notEqual(probe(tunnel, '127.0.0.1', port), 'connected');
+  // The address of the machine itself, which `install` denies, and a socket that every user may open.
+  const own = Object.values(networkInterfaces()).flat().find(({ family, internal }) => family === 'IPv4' && !internal).address, { port } = other.address();
+  const outside = createServer(socket => socket.on('error', () => {}).end()).listen(0, own);
+  t.after(() => outside.close());
+  await once(outside, 'listening');
+  const targets = { api: { tcp: [host, 18787] }, loopback: { tcp: ['127.0.0.1', port] }, datagram: { udp: ['127.0.0.1', port] }, own: { tcp: [own, outside.address().port] }, systemBus: { unix: '/run/dbus/system_bus_socket' } };
+  const program = fileURLToPath(new URL('./network-probe.mjs', import.meta.url)), command = [process.execPath, program, JSON.stringify(targets)];
+  const all = Object.fromEntries(Object.keys(targets).map(name => [name, 'reached']));
+  assert.deepEqual(JSON.parse(execFileSync(command[0], command.slice(1), { encoding: 'utf8' })), all, 'Without limits everything is reached');
+  const inside = (name, ...more) => JSON.parse(execFileSync('sudo', start(`${id}-probe`, name, ['--pipe', '--wait', ...more], command), { encoding: 'utf8', timeout: 60_000 }));
+  assert.deepEqual(inside('justup-preview-api.service'), Object.fromEntries(Object.keys(targets).map(name => [name, 'EPERM'])));
+  const tunnel = inside('justup-preview-tunnel.service', `--property=IPAddressDeny=${own}`);
+  assert.deepEqual(Object.keys(tunnel).filter(name => tunnel[name] === 'reached'), ['api'], JSON.stringify(tunnel));
 });
 
 test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? false : 'systemd-analyze is not available' }, async t => {
@@ -172,8 +187,8 @@ test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? 
 test('justup-deploy installs, activates, rolls back and refuses against a temporary root', async t => {
   const directory = await temporary(t), releases = {};
   let config;
-  // Two good releases with the same notices, one with changed notices, and three with a proof that is not theirs.
-  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f' };
+  // Two good releases with the same notices, one with changed notices, three with a proof that is not theirs, and one that was not built from main.
+  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f', unmerged: '1' };
   for (const [kind, sha] of Object.entries(kinds)) {
     const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
     const served = page(kind === 'changed' ? 'new text' : 'text');
@@ -189,7 +204,7 @@ test('justup-deploy installs, activates, rolls back and refuses against a tempor
     await writeFile(join(root, 'app/server/main.mjs'), `// release ${sha}\n`);
     await mkdir(join(root, 'runtime/bin'), { recursive: true });
     await writeFile(join(root, 'runtime/bin/node'), 'x'.repeat(70_000)); await chmod(join(root, 'runtime/bin/node'), 0o755);
-    const release = await describeRelease(root, { sourceSha: sha.repeat(40), treeSha: sha.repeat(40), runtimes: { node: '1.0.0' } });
+    const release = await describeRelease(root, { sourceSha: sha.repeat(40), treeSha: sha.repeat(40), runtimes: { node: '1.0.0' }, unmerged: kind === 'unmerged' });
     const archive = join(directory, `${sha}.tar.gz`);
     await packRelease(root, archive);
     releases[kind] = [archive, release.buildId, proof.noticesSha256];

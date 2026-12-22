@@ -12,13 +12,17 @@ swap) and its files stay on a fixed-size volume at `/srv/justup_preview`.
 | --- | --- | --- |
 | `justup-preview-api.service` | The API on `127.0.87.1:8787` | Answers local callers, opens no connections |
 | `justup-preview-runner.service` | The task runner, with the provider keys | Public addresses and the local DNS stub |
-| `justup-preview-tunnel.service` | `cloudflared`, which forwards the tunnel to the API | Public addresses, the API's address and the DNS resolver |
+| `justup-preview-tunnel.service` | `cloudflared`, which forwards the tunnel to the API | Public addresses except the host's own, the API's address and the DNS resolver |
 | `justup-ingest.service`, `.timer` | The [job ingest](../ingest/README.md) | Public addresses and the local DNS stub |
 | `justup-alert.service`, `.timer` | The [operator mail](#operator-mail) | Public addresses and the local DNS stub |
 | `justup-backup.service`, `.timer` | The [backup](#backups) | Public addresses and the local DNS stub |
 | `justup-preview.slice` | The shared limits, inside `justup.slice`, which holds the CPU and IO weights | |
 | `justup-preview-background.slice` | One CPU limit for the ingest and the backup, inside `justup-preview.slice` and below its half core | |
 | `srv-justup_preview.mount` | The volume image `/var/lib/justup-preview.disk` | |
+
+`install` writes the host's own public addresses into `justup-own-addresses.conf` beside each unit with internet access,
+because the host answers them itself, also for services that a firewall hides. When the addresses change, a deployment prints a
+note; run `install` again.
 
 The services start only when a release is active. A service that keeps failing is retried after growing delays, up
 to ten minutes; a deployment or rollback starts it at once.
@@ -506,6 +510,9 @@ To change the Claude Code version, verify the signature of that version's `manif
 
 After the first deployment, check on the host as root:
 
+- `justup-deploy check-network` succeeds. From inside the limits of the API and the tunnel it tries other loopback ports, the
+  host's own addresses and the system bus. systemd starts a unit also when the kernel cannot enforce its limits, and only
+  this shows it.
 - `justup-deploy start-ingest` has been run, and the [first run](../ingest/README.md#start-the-first-run) is accepted.
 - `justup-deploy start-backups new-installation` has been run after that, `systemctl start justup-backup.service`
   succeeds, both of its objects are in the bucket, and the owner can [open](#open-a-backup) the set. The host's key
@@ -601,7 +608,7 @@ bash -eu -c '
   rm "$image"'
 ```
 
-Delete its unit files, which the installer names when it refuses, and their `.d` directories from
+Delete its unit files, which the installer names when it refuses, and all their `.d` directories from
 `/etc/systemd/system`. Then run `systemctl daemon-reload` and `systemctl reset-failed 'justup*'`.
 
 To take this installation away, do the same and also delete the four files outside the volume that `justup-deploy install`

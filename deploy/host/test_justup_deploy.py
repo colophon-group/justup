@@ -70,6 +70,9 @@ class DeployTest(unittest.TestCase):
         self.commands, self.broken, self.free, self.ticks = [], set(), 20 * 1000**3, 0
         self.old_logs, self.dead_units, self.version_error, self.mounted, self.accepted = "", set(), None, False, None
         self.ingest_log, self.answer, self.billing, self.ready = "", {"event": "restore", "status": "succeeded"}, {"restoredBilling": "checked"}, ("preview.sqlite",)
+        # As on a server: a public address of each kind beside addresses that every unit denies already.
+        self.addresses = {"lo": ["127.0.0.1", "::1"], "eth0": ["203.0.113.7", "2001:db8::7", "fe80::1"], "docker0": ["172.17.0.1"], "empty": []}
+        self.probe = lambda command, targets: {name: "EPERM" for name in targets}
         self.mails, self.mail_failure, self.on_mail = [], None, lambda command: None
         self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
@@ -91,6 +94,10 @@ class DeployTest(unittest.TestCase):
 
     def run_command(self, *command, stdin="", seconds=180):
         self.commands.append(command)
+        if command[0] == "ip":
+            return json.dumps([{"ifname": name, "addr_info": [{"local": address} for address in addresses]} for name, addresses in self.addresses.items()])
+        if any(word.endswith("network-probe.mjs") for word in command):
+            return json.dumps(self.probe(command, json.loads(command[-1])))
         if "deploy/host/alert.mjs" in command:
             self.on_mail(command)
             if self.mail_failure:
@@ -313,7 +320,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(used)
         for command in used:
             self.assertLessEqual(set(command[2:]), tool.MANAGED)
-        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4"})
+        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4"})
 
     def test_rollback_returns_to_the_previous_release(self):
         self.install()
@@ -741,7 +748,7 @@ class DeployTest(unittest.TestCase):
         # systemd ignores the spaces, takes the last user, and joins a line that ends with a backslash to the next one.
         for change in ("  ExecStart=/bin/sh", "User = root", "\tUser=root", "SupplementaryGroups=docker", "SupplementaryGroups = justup-preview-state docker",
                        "BindPaths=/etc:/var/tmp", "BindPaths=/srv/justup_preview/tmp/api:/etc", "ReadWritePaths=/srv/justup_preview/state /etc", "ReadWritePaths=/srv/justup_preview/../../etc",
-                       "EnvironmentFile=-/etc/environment", "AmbientCapabilities=CAP_NET_ADMIN", "BindReadOnlyPaths=/root", "TTYPath=/dev/tty1", "# note \\\nUser=root", "\u00a0User=root", "[Install]\nAlias=docker.service"):
+                       "EnvironmentFile=-/etc/environment", "AmbientCapabilities=CAP_NET_ADMIN", "BindReadOnlyPaths=/root", "TTYPath=/dev/tty1", "# note \\\nUser=root", "\u00a0User=root", "[Install]\nAlias=docker.service", "StandardOutput=file:/etc/passwd", "StandardError=append:/root/x", "IPAddressAllow=any", "IPAddressAllow=127.0.0.1/32 0.0.0.0/0"):
             with self.subTest(change), self.assertRaises(tool.Refused):
                 tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{change}"))
         tool.check_unit("justup-preview-api.service", api.replace("User=", "  User = "))
@@ -775,7 +782,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual({path.name: path.read_text() for path in aside.iterdir()}, {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"})
         self.assertEqual(list((self.volume / "restore").iterdir()), [])
         verbs = [command[1] if command[0] == "systemctl" else command[0] for command in self.commands]
-        self.assertEqual([verb for verb in verbs if verb not in ("reset-failed", "is-active", "openssl")], ["disable", "stop", "systemd-run", "systemd-run", "enable", "start", "start"])
+        self.assertEqual([verb for verb in verbs if verb not in ("reset-failed", "is-active", "openssl", "ip")], ["disable", "stop", "systemd-run", "systemd-run", "enable", "start", "start"])
         self.assertEqual(set(self.commands[verbs.index("stop")][2:]), {*tool.SERVICES, *tool.INGEST, tool.ACCEPT_DROP, *tool.BACKUP})
         self.assertIn(("systemctl", "start", tool.BACKUP[0]), self.commands)
         program, billing = (command for command in self.commands if command[0] == "systemd-run")
@@ -1267,7 +1274,7 @@ class DeployTest(unittest.TestCase):
         for command in seen:
             self.assertIn(f"/srv/justup_preview/releases/{good}/runtime/bin/node", command)
 
-    def test_an_unhealthy_or_foreign_release_is_named_in_the_mail(self):
+    def test_an_unhealthy_release_is_named_in_the_mail(self):
         self.install()
         self.deploy(0)
         self.mails.clear()
@@ -1275,10 +1282,6 @@ class DeployTest(unittest.TestCase):
         with self.assertRaises(tool.Refused):
             self.deploy(1)
         self.assertIn("refused: The release did not become healthy; the one before it runs again", self.mails[-1])
-        slot = self.root / "foreign"
-        slot.mkdir()
-        (slot / "release.json").write_text(json.dumps({"buildId": "b", "sourceSha": "c", "unmerged": True}))
-        self.assertEqual(self.host.describe(slot), "build b of commit c, NOT built from main")
 
     def test_refused_requests_are_mailed_without_their_words_and_leave_mails_for_a_change(self):
         self.install()
@@ -1314,6 +1317,76 @@ class DeployTest(unittest.TestCase):
         self.mail_failure = None
         self.back()
         self.assertRegex(self.mails[0], rf"deploy {RELEASES[1][1]}: switching from[^$]*deploy {RELEASES[1][1]}: done\n[^$]*rollback .*switching from")
+
+    def test_install_denies_the_addresses_of_the_host_to_every_unit_with_internet_access(self):
+        self.install()
+        system = self.root / "etc/systemd/system"
+        public = {name for name in tool.UNITS if "IPAddressDeny=" in (system / name).read_text() and "IPAddressDeny=any" not in (system / name).read_text()}
+        self.assertEqual(public, set(tool.PUBLIC_UNITS))
+        for name in public:
+            path = system / f"{name}.d" / tool.OWN_ADDRESSES
+            self.assertRegex(path.read_text(), r"^# .*\n\[Service\]\nIPAddressDeny=2001:db8::7 203\.0\.113\.7\n$")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        self.install()
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as note:
+            self.deploy(0)
+            self.assertEqual(note.getvalue(), "")
+            self.addresses["eth0"] = ["203.0.113.8"]
+            self.deploy(1)
+        self.assertIn("addresses of the host have changed", note.getvalue())
+        # The mail left with the present address denied.
+        sent = next(command for command in reversed(self.commands) if "deploy/host/alert.mjs" in command)
+        self.assertTrue(any(word.startswith("--property=IPAddressDeny=localhost ") and word.endswith(" 203.0.113.8") for word in sent))
+        self.addresses = {"lo": ["127.0.0.1"]}
+        self.install()
+        self.assertNotIn("IPAddressDeny", (system / f"{tool.SERVICES[2]}.d" / tool.OWN_ADDRESSES).read_text())
+        # A file that somebody else put there can take limits away.
+        (system / f"{tool.SERVICES[2]}.d/override.conf").write_text("[Service]\nIPAddressDeny=\n")
+        with self.assertRaisesRegex(tool.Refused, "earlier Justup installation.*justup-preview-tunnel.service.d"):
+            self.install()
+
+    def test_the_network_check_says_what_the_limits_let_through(self):
+        self.install()
+        self.deploy(0)
+        # Addresses that this machine can listen on.
+        self.host.own_addresses = lambda: ["127.0.0.1"]
+        check = lambda: tool.handle(self.host, ["check-network"], "", None)
+        open_to_tunnel = {"api"}
+        self.probe = lambda command, targets: {name: "reached" if "--property=User=justup-preview-tunnel" in command and name in open_to_tunnel else "EPERM" for name in targets}
+        self.commands.clear()
+        self.assertEqual(set(check()), {tool.SERVICES[0], tool.SERVICES[2]})
+        api, tunnel = [command for command in self.commands if command[0] == "systemd-run"]
+        self.assertIn("--property=SystemCallFilter=~connect sendto sendmsg sendmmsg io_uring_setup io_uring_enter io_uring_register", api)
+        for value in ("IPAddressAllow=127.0.87.1/32 127.0.0.53/32", "IPAddressDeny=2001:db8::7 203.0.113.7"):
+            self.assertIn(f"--property={value}", tunnel)
+        self.assertTrue(any(word.startswith("--property=InaccessiblePaths=") and "-/run/dbus " in word for word in tunnel))
+        for names, message in (({"api", "systemBus"}, "tunnel.service reaches systemBus"), (set(), "tunnel.service does not reach api")):
+            open_to_tunnel = names
+            with self.assertRaisesRegex(tool.Refused, message):
+                check()
+
+    def test_a_release_that_was_not_built_from_main_is_named_in_the_mail(self):
+        self.install()
+        self.deploy(0)
+        self.deploy_kind("unmerged", config=approving("unmerged"))
+        self.assertIn(f"to build {BUILDS['unmerged'][1]} of commit {'1' * 40}, NOT built from main", self.mails[1])
+        # The mark is part of the ID, so it cannot be taken off.
+        manifest = json.loads((self.host.link("current") / "release.json").read_text())
+        del manifest["unmerged"]
+        with self.assertRaisesRegex(tool.Refused, "does not match"):
+            tool.read_manifest(json.dumps(manifest).encode(), BUILDS["unmerged"][1])
+
+    def test_a_torn_line_of_the_log_stops_no_mail(self):
+        self.install()
+        self.deploy(0)
+        self.mails.clear()
+        with open(self.volume / "audit.log", "ab") as file:
+            file.write(b'[]\n"x"\n{"at":1,"request":"deploy","outcome":"done"}\n\xff\n{"at":"2026-01-01T')
+        self.deploy(1)
+        self.assertEqual(len(self.mails), 2)
+        for mail in self.mails:
+            self.assertIn("5 lines of the audit log cannot be read", mail)
+        self.assertRegex(self.mails[0], rf"^2026-01-01T[0-9:]+Z deploy {RELEASES[1][1]}: started\n.*switching from")
 
     def test_every_request_leaves_a_line(self):
         self.with_backup()

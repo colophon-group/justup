@@ -19,11 +19,13 @@ Only an operator who is root on the host can run:
   justup-deploy restore-opened <backup-public-key>
 """
 import base64
+import contextlib
 import datetime
 import fcntl
 import grp
 import gzip
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -33,10 +35,12 @@ import resource
 import select
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import zlib
 
@@ -112,13 +116,21 @@ UNIT_SETTINGS = frozenset("""
     StandardOutput SupplementaryGroups SystemCallArchitectures SystemCallErrorNumber SystemCallFilter TasksMax
     TemporaryFileSystem TimeoutStartSec TimeoutStopSec Type UMask Unit User WantedBy Wants What Where WorkingDirectory
 """.split())
+LOOPBACK = "127[.]0[.](?:0[.]1|0[.]53|87[.]1)/32"
 INSIDE = rf"{VOLUME}(?:/(?!\.\.?(?:[/: ]|$))[A-Za-z0-9._-]+)+"
 GRANTS = {
     "AmbientCapabilities": "", "CapabilityBoundingSet": "", "Group": "justup-[a-z-]+",
     "SupplementaryGroups": "justup-preview-state|systemd-journal", "LoadCredential": "signing-key:/etc/justup/backup-signing[.]pem",
     "BindPaths": f"{INSIDE}:/var/tmp", "EnvironmentFile": INSIDE, "ReadWritePaths": f"{INSIDE}(?: {INSIDE})*",
+    "IPAddressAllow": f"{LOOPBACK}(?: {LOOPBACK})*", "StandardOutput": "journal", "StandardError": "journal",
     "What": "/var/lib/justup-preview[.]disk", "Where": VOLUME,
 }
+# The units that reach the internet. The host answers its own public addresses itself, also for services that a firewall
+# hides, so `install` denies them to each of these units in a file of its own.
+PUBLIC_UNITS = (SERVICES[1], SERVICES[2], INGEST[1], ACCEPT_DROP, ALERT[1], BACKUP[1])
+OWN_ADDRESSES = "justup-own-addresses.conf"
+# What limits whom a unit can reach.
+REACH = ("RestrictAddressFamilies", "IPAddressAllow", "IPAddressDeny", "SystemCallFilter", "SystemCallErrorNumber", "SystemCallArchitectures", "InaccessiblePaths")
 # Targets a Justup unit may name besides Justup units.
 TARGETS = frozenset(("network-online.target", "multi-user.target", "timers.target"))
 # Signs every backup, so that a restore can tell a copy of this host from another one.
@@ -219,28 +231,32 @@ def entries(stream):
             read_exactly(stream, 512 - size % 512)
 
 
+def unit_lines(text: str):
+    """The settings of a unit file, read as systemd does, which ignores spaces around a setting's name and value."""
+    for line in filter(None, map(str.strip, text.split("\n"))):
+        if line[0] not in "#;" and not re.fullmatch(r"\[[A-Z][a-z]+\]", line):
+            key, _, value = map(str.strip, line.partition("="))
+            yield key, value
+
+
 def check_unit(name: str, text: str) -> None:
     """Refuse a unit that is not Justup's, that names, starts or orders against another service, or that opens more of the host.
 
-    It reads a line as systemd does, which ignores spaces around a setting's name and value, and refuses what it does not know.
+    It refuses what it does not know.
     """
     if name not in UNITS:
         raise Refused(f"Not a Justup unit: {name}")
     if re.search(r"[^\n -~]|\\", text):
         raise Refused(f"{name} may contain only plain characters, and no backslash, which joins lines")
-    settings = []
-    for line in filter(None, map(str.strip, text.split("\n"))):
-        if line[0] in "#;" or re.fullmatch(r"\[[A-Z][a-z]+\]", line):
-            continue
-        key, _, value = map(str.strip, line.partition("="))
-        settings.append((key, value))
+    settings = list(unit_lines(text))
+    for key, value in settings:
         if key not in UNIT_SETTINGS:
             raise Refused(f"{name} has a setting that no Justup unit uses: {key}")
         if key in GRANTS and not re.fullmatch(GRANTS[key], value):
             raise Refused(f"{name} opens more of the host: {key}")
         if key.startswith("Exec") and not (name == ACCEPT_DROP and f"{key}={value}" == DROP_ENDED) and not (key == "ExecStart" and TURN.sub("", value).startswith(f"{VOLUME}/current/")):
             raise Refused(f"{name} runs something outside the release: {key}")
-        for word in re.findall(r"[\w@.:-]+\.(?:service|socket|target|slice|timer|mount|path|scope)\b", line):
+        for word in re.findall(r"[\w@.:-]+\.(?:service|socket|target|slice|timer|mount|path|scope)\b", value):
             if word not in UNITS | TARGETS:
                 raise Refused(f"{name} names another unit: {word}")
     if name.endswith(".service"):
@@ -250,7 +266,8 @@ def check_unit(name: str, text: str) -> None:
 
 
 def build_id(release: dict) -> str:
-    content = {key: release[key] for key in ("sourceSha", "treeSha", "platform", "runtimes", "files")}
+    # As release.mjs computes it: the mark of a release that was not built from main is part of the ID when it is there.
+    content = {key: release[key] for key in ("sourceSha", "treeSha", "platform", "runtimes", "files", "unmerged") if key != "unmerged" or key in release}
     return hashlib.sha256(json.dumps(content, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
@@ -370,7 +387,7 @@ class Host:
     def path(self, absolute: str) -> Path:
         """Map a path this program may write; every other path belongs to someone else."""
         own = absolute == VOLUME or absolute.startswith(f"{VOLUME}/") or absolute in {SIGNING_KEY, IMAGE, f"{IMAGE}.new", *(target for target, _ in INSTALLED.values())}
-        unit = re.fullmatch(r"/etc/systemd/system/([^/]+)", absolute)
+        unit = re.fullmatch(rf"/etc/systemd/system/([^/]+?)(?:[.]d/{re.escape(OWN_ADDRESSES)})?", absolute)
         if not own and not (unit and unit[1] in UNITS) or ".." in absolute.split("/"):
             raise Refused(f"Not a Justup path: {absolute}")
         return self.root / absolute.lstrip("/")
@@ -417,6 +434,41 @@ class Host:
         shipped.update({self.path(target): slot / name for name, (target, _) in INSTALLED.items()})
         content = lambda path: path.read_bytes() if path.is_file() else None
         return sorted(f"/{installed.relative_to(self.root)}" for installed, own in shipped.items() if content(installed) != content(own))
+
+    def own_addresses(self) -> list:
+        """The host's addresses that the units do not deny already."""
+        denied = [ipaddress.ip_network(value) for value in PUBLIC_ONLY["IPAddressDeny"].split() if "/" in value]
+        found = {ipaddress.ip_address(entry["local"]) for link in json.loads(self._run("ip", "-json", "address", "show")) for entry in link.get("addr_info", []) if "local" in entry}
+        return sorted(str(address) for address in found if not address.is_loopback and not address.is_link_local
+                      and not any(address in network for network in denied if network.version == address.version))
+
+    def address_files(self) -> dict:
+        addresses = self.own_addresses()
+        content = "# Written by justup-deploy install: the host's own addresses, which this unit must not reach.\n[Service]\n" + (f"IPAddressDeny={' '.join(addresses)}\n" if addresses else "")
+        return {self.path(f"/etc/systemd/system/{unit}.d/{OWN_ADDRESSES}"): content.encode() for unit in PUBLIC_UNITS}
+
+    def public_only(self) -> dict:
+        return {**PUBLIC_ONLY, "IPAddressDeny": " ".join((PUBLIC_ONLY["IPAddressDeny"], *self.own_addresses()))}
+
+    def check_network(self) -> dict:
+        """Try from inside the limits of the API and the tunnel what they must not reach. The kernel may not enforce them."""
+        self.running_release()
+        api = urllib.parse.urlsplit(self.api)
+        own, results, wrong = self.own_addresses(), {}, []
+        with contextlib.ExitStack() as opened:
+            listen = lambda address: opened.enter_context(socket.create_server((address, 0), family=socket.AF_INET6 if ":" in address else socket.AF_INET)).getsockname()[1]
+            loopback = listen("127.0.0.1")
+            targets = {"api": {"tcp": [api.hostname, api.port]}, "loopback": {"tcp": ["127.0.0.1", loopback]}, "datagram": {"udp": ["127.0.0.1", loopback]},
+                       "systemBus": {"unix": "/run/dbus/system_bus_socket"}, **{address: {"tcp": [address, listen(address)]} for address in own}}
+            for unit, allowed in ((SERVICES[0], ()), (SERVICES[2], ("api",))):
+                files = [self.path(f"/etc/systemd/system/{unit}")] + [path for path in self.address_files() if path.parent.name == f"{unit}.d"]
+                limits = [(key, value) for path in files for key, value in unit_lines(path.read_text()) if key in (*REACH, "User")]
+                results[unit] = json.loads(self._run("systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={OPERATOR}", *(f"--property={key}={value}" for key, value in limits),
+                                                     f"{VOLUME}/current/runtime/bin/node", f"{VOLUME}/current/app/deploy/host/network-probe.mjs", json.dumps(targets), seconds=60))
+                wrong += [f"{unit} {'does not reach' if name in allowed else 'reaches'} {name}" for name in targets if (results[unit].get(name) == "reached") != (name in allowed)]
+        if wrong:
+            raise Refused(f"The limits do not hold: {', '.join(wrong)}. Stop Justup until this is settled")
+        return results
 
     def check_logs(self) -> None:
         """The privacy notice promises that diagnostics are kept for seven days."""
@@ -722,6 +774,8 @@ class Host:
         slot = self.receive(stream, expected)
         try:
             self.check_installed(slot)
+            if any(not path.is_file() or path.read_bytes() != content for path, content in self.address_files().items()):
+                print("Note: the addresses of the host have changed, and the units may reach the new ones; root must run justup-deploy install", file=sys.stderr, flush=True)
             running = self.link("current")
             if running and (different := self.differences(running)):
                 print(f"Note: the running release has other versions of {', '.join(different)}, so a return to it may fail", file=sys.stderr, flush=True)
@@ -797,11 +851,13 @@ class Host:
         """Add a line that says what was asked for, with the start of a request that nobody has checked yet. The volume's top
         directory is writable by root only."""
         self.check_mounted()
-        descriptor = os.open(self.path(AUDIT), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(descriptor, "w", encoding="ascii") as file:
-            file.write(json.dumps({"at": f"{self.clock():%Y-%m-%dT%H:%M:%SZ}", "request": request[:200], "outcome": outcome}) + "\n")
-            file.flush()
-            os.fsync(file.fileno())
+        descriptor = os.open(self.path(AUDIT), os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        line = json.dumps({"at": f"{self.clock():%Y-%m-%dT%H:%M:%SZ}", "request": request[:200], "outcome": outcome}).encode() + b"\n"
+        with os.fdopen(descriptor, "rb+", buffering=0) as file:
+            size = os.fstat(descriptor).st_size
+            # A line that was cut off must not take this one with it.
+            file.write((b"\n" if size and os.pread(descriptor, 1, size - 1) != b"\n" else b"") + line)
+            os.fsync(descriptor)
 
     def note(self, request: str, outcome: str) -> None:
         """The line of a request that changed nothing. Without a volume there is no log, and the answer matters more."""
@@ -818,7 +874,7 @@ class Host:
             start = max(0, os.fstat(file.fileno()).st_size - AUDIT_READ)
             file.seek(start)
             # The first line of a part that begins inside the file is not whole.
-            return file.read(AUDIT_READ).decode("ascii").splitlines()[1 if start else 0:]
+            return file.read(AUDIT_READ).decode("ascii", "replace").splitlines()[1 if start else 0:]
 
     # Mails about changes. Whoever holds the deployment key can install any code, so the operator hears of every use. The
     # first mail leaves before the new release or its configuration is used, through the last release that proved healthy.
@@ -848,9 +904,16 @@ class Host:
         try:
             # The first release of a host can only report itself.
             slot = self.reporter or (None if self.activating() else self.link("current"))
-            entries, today, sent, news = [json.loads(line) for line in self.audit_lines()], f"{self.clock():%Y-%m-%d}", 0, []
-            for entry in entries:
-                if entry["request"] == CHANGE_MAIL and entry["outcome"] == "sent":
+            today, sent, news, damaged = f"{self.clock():%Y-%m-%d}", 0, [], 0
+            for line in filter(None, self.audit_lines()):
+                try:
+                    entry = json.loads(line)
+                    valid = all(isinstance(entry[key], str) for key in ("at", "request", "outcome"))
+                except (ValueError, KeyError, TypeError):
+                    valid = False
+                if not valid:
+                    damaged += 1
+                elif entry["request"] == CHANGE_MAIL and entry["outcome"] == "sent":
                     sent, news = sent + entry["at"].startswith(today), []
                 elif re.match(r"(?:deploy|rollback)\b", entry["request"]):
                     news.append(entry)
@@ -860,11 +923,13 @@ class Host:
             told = news if len(news) <= CHANGE_LINES else ([entry for entry in news if not entry["outcome"].startswith("refused: ")] or news)[-CHANGE_LINES:]
             lines = [f"{len(news) - len(told)} more lines are only in the audit log."] if len(told) < len(news) else []
             lines += [change_line(entry) for entry in told]
+            if damaged:
+                lines.append(f"{damaged} lines of the audit log cannot be read, so something can be missing here.")
             if sent == CHANGE_MAX_DAILY - 1:
                 lines.append("This is the last mail about deployments today. The audit log shows what follows, and the next mail repeats it.")
             release = f"{VOLUME}/releases/{slot.name}"
             self.transient(("deploy/host/alert.mjs", "change"), user="justup-alert", temporary=None, seconds=45, release=release, stdin="\n".join(lines) + "\n", more={
-                "SupplementaryGroups": None, "ReadWritePaths": None, "MemoryMax": "128M", "EnvironmentFile": f"{release}/config/alert.env", **PUBLIC_ONLY})
+                "SupplementaryGroups": None, "ReadWritePaths": None, "MemoryMax": "128M", "EnvironmentFile": f"{release}/config/alert.env", **self.public_only()})
             self.audit(CHANGE_MAIL, "sent")
         except Exception as error:  # Whatever goes wrong here, the change matters more, and the next mail repeats these lines.
             self.note(CHANGE_MAIL, f"failed: {type(error).__name__}")
@@ -914,7 +979,7 @@ class Host:
         slot = self.link("current")
         try:
             return json.loads(self.transient(("server/restored-billing.mjs", "--check"), user="justup-preview-runner", temporary=f"{VOLUME}/tmp/runner", seconds=15 * 60, more={
-                "EnvironmentFile": f"{VOLUME}/current/config/runner.env", "Environment": f"JUSTUP_RUNNER_CONFIG={VOLUME}/releases/{slot.name}/config/runner.json", **PUBLIC_ONLY}))
+                "EnvironmentFile": f"{VOLUME}/current/config/runner.env", "Environment": f"JUSTUP_RUNNER_CONFIG={VOLUME}/releases/{slot.name}/config/runner.json", **self.public_only()}))
         except subprocess.CalledProcessError as error:
             code = self.failure_code(error)
             mark = self.restore_mark()
@@ -1235,7 +1300,8 @@ class Host:
             if name.startswith("units/"):
                 check_unit(name[6:], content.decode())
         system = self.root / "etc/systemd/system"
-        leftover = sorted(path.name for path in system.iterdir() if path.name.startswith(("justup", "srv-justup")) and path.name not in UNITS)
+        leftover = sorted(path.name for path in system.iterdir() if path.name.startswith(("justup", "srv-justup")) and path.name not in UNITS
+                          and not (path.name.removesuffix(".d") in PUBLIC_UNITS and path.is_dir() and {file.name for file in path.iterdir()} <= {OWN_ADDRESSES}))
         if leftover:
             raise Refused(f"Remove the earlier Justup installation first: {', '.join(leftover)}")
         self.check_image()
@@ -1244,6 +1310,9 @@ class Host:
             path = self.path(target)
             path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
             self.write(path, contents[name], mode)
+        for path, content in self.address_files().items():
+            path.parent.mkdir(mode=0o755, exist_ok=True)
+            self.write(path, content, 0o644)
         self.create_image()
         self._run("systemd-sysusers", str(self.path(INSTALLED["host/justup.sysusers.conf"][0])))
         self.systemctl("daemon-reload")
@@ -1387,13 +1456,15 @@ def root_work(host: Host, arguments: list):
         return lambda: host.install(*values)
     if command == "install-claude" and len(values) == 1:
         return lambda: host.install_claude(values[0])
+    if arguments == ["check-network"]:
+        return host.check_network
     if arguments == ["start-ingest"]:
         return host.start_ingest
     if command == "start-backups" and values in (["new-installation"], ["restored"]):
         return lambda: host.start_backups(values[0])
     if command == "restore-opened" and len(values) == 1 and re.fullmatch(r"[a-f0-9]{64}", values[0]):
         return lambda: host.restore_opened(values[0])
-    raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program> | start-ingest | "
+    raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program> | check-network | start-ingest | "
                   "start-backups new-installation|restored | restore-opened <backup-public-key>")
 
 

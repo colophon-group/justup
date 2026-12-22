@@ -1,5 +1,6 @@
-# The connector of the Cloudflare tunnel. On the host it reaches only the API's address and the DNS
-# resolver, whatever route is set at Cloudflare, and it has no access to application data.
+# The connector of the Cloudflare tunnel. Whatever route is set at Cloudflare, its connections
+# on the host reach only the API's address and the DNS resolver: `justup-deploy install` adds the host's own addresses to
+# the denied ones. Unix sockets that every user may open stay open, except those of the system bus and Docker.
 [Unit]
 Description=Justup tunnel connector
 After=network-online.target
@@ -38,7 +39,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateDevices=yes
 TemporaryFileSystem=/tmp:size=8M,mode=1777,nosuid,nodev /var/tmp:size=8M,mode=1777,nosuid,nodev
-InaccessiblePaths=-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home
+InaccessiblePaths=-/mnt -/var/lib/docker -/var/lib/containerd -/run/dbus -/run/docker.sock -/run/containerd -/root -/home
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
