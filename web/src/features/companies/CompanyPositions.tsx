@@ -41,7 +41,7 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
       if (request.cursor && result.continuation.state === 'open' && result.continuation.cursor === request.cursor)
         throw new Error('Position continuation did not advance.');
       setPage(previous => {
-        if (!request.cursor || !previous) return result;
+        if (!previous || (!request.cursor && result.continuation.state !== 'paused')) return result;
         const known = new Set(previous.items.map(item => item.id));
         return {...result, items:[...previous.items,...result.items.filter(item => !known.has(item.id))]};
       });
@@ -49,10 +49,12 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
     }).catch(error => {
       if (controller.signal.aborted) return;
       if (isAbortError(error)) {interrupted.current = true;return;}
-      // A cursor that no longer fits, for example after the reader's access changed: the list starts again.
-      if (request.cursor && error instanceof ApiError && ['stale_cursor','invalid_cursor'].includes(error.code)) {setRequest({cursor:null});return;}
-      // Rows already shown stay when a later page fails.
-      if (!request.cursor) setPage(undefined);
+      const code = error instanceof ApiError ? error.code : null, status = error instanceof ApiError ? error.status : null;
+      // Rows already shown stay until others replace them, unless this reader may no longer see them.
+      // The cursor of a company goes stale only when the reader's access changes.
+      if (code === 'stale_cursor' || status === 401 || status === 403) setPage(undefined);
+      // The list starts again after a cursor that no longer fits.
+      if (request.cursor && (code === 'stale_cursor' || code === 'invalid_cursor')) {setRequest({cursor:null});return;}
       setState('failed');
     });
     return () => controller.abort();

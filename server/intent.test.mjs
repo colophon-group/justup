@@ -228,6 +228,7 @@ test('the catalogue offers what listed postings carry themselves',async t=>{
   const {values}=f.service.compilerCapabilities();
   assert.deepEqual([values.locations,values.workplaces,values.employmentTypes,values.seniority],[['Bern, Switzerland','Zurich, Switzerland'],['hybrid','onsite'],['full_time','part_time'],[{id:'lead',name:'Lead',aliases:['Lead']}]]);
   assert.deepEqual((await f.route('GET','/search-options')).body.postingLanguages.map(l=>l.id),['de-CH','en']);
+  f.sweep([job('b',{seniority:{id:'lead',name:'Team lead'}})]);assert.deepEqual(f.service.compilerCapabilities().values.seniority,[{id:'lead',name:'Team lead',aliases:['Team lead']}],'a renamed level');
   f.sweep([job('b')]);assert.deepEqual((await f.route('GET','/search-options')).body.postingLanguages.map(l=>l.id),['en']);
 });
 test('stale listings pause results with the reader\'s own cursor and resume after the next sweep',async t=>{

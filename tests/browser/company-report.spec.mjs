@@ -192,6 +192,22 @@ for (const viewport of [DESKTOP, PHONE]) {
       expect(asked.filter(Boolean)).toEqual(['next', 'next', 'next', 'last']);
     });
 
+    for (const [code, status, kept] of [['invalid_cursor', 400, ['Librarian 1', 'Librarian 2']], ['stale_cursor', 409, []]]) {
+      test(`when the list cannot start again after ${code}, ${kept.length ? 'the shown positions stay' : 'no position of the earlier access stays'}`, async ({ page }) => {
+        const failed = { status: 503, body: { error: { code: 'dependency_unavailable', message: 'Unavailable.' } } };
+        const first = [{ items: [job(1), job(2)], continuation: { state: 'open', cursor: 'next' } }, failed, { items: [job(4)], continuation: { state: 'exhausted', cursor: null } }];
+        await mockApi(page, { 'GET /session': session({ user: null }), 'GET /companies/library/report': fullCompanyReport('library'),
+          'GET /companies/library/positions': call => call.url.searchParams.get('cursor') ? { status, body: { error: { code, message: 'Changed.' } } } : first.shift() });
+        await page.goto('/companies/library#positions');
+        const section = page.locator('#positions'), titles = section.locator('[data-job]').getByRole('heading');
+        await section.getByRole('button', { name: 'More positions' }).click();
+        await expect(section.getByRole('status')).toHaveText('Positions are temporarily unavailable.');
+        await expect(titles).toHaveText(kept);
+        await section.getByRole('button', { name: 'Try again' }).click();
+        await expect(titles).toHaveText(['Librarian 4']);
+      });
+    }
+
     test('a pending report shows the first-report block and no figures', async ({ page }) => {
       const errors = await openReport(page, pendingCompanyReport('library'));
       await expect(page.locator('.report-since')).toHaveText('First report incoming');
