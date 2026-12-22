@@ -364,7 +364,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       }
       const adding = (work) => (...range) => { if (storageReserved(db)) throw problem('storage_reserved', 507, 'The rest of the database is kept for readers.'); work(...range); };
       // Deletions come first: they make room for the rest. A run that counted a deleted posting remembers it.
-      const forget = db.prepare(`UPDATE justup_ingest_runs AS r SET expired=expired+(SELECT count(*) FROM sweep_step t JOIN justup_jobs j ON j.id=t.id
+      const forget = db.prepare(`UPDATE justup_ingest_runs AS r SET expired=expired+(SELECT count(*) FROM sweep_step t CROSS JOIN justup_jobs j ON j.id=t.id
           WHERE j.first_seen_at>=r.started_at-${SOURCE_WINDOW_MS} AND j.first_listed_at<=r.finished_at AND ((j.active=1 AND j.reserved=0) OR j.closed_observed_at>$last))
         WHERE r.status='succeeded' AND r.finished_at>=$last-${DAY_MS} AND r.started_at-${SOURCE_WINDOW_MS}<$cutoff`);
       yield* eachPosting('sweep_expired', () => { forget.run({ last, cutoff }); dropStepRows(db); db.exec('DELETE FROM justup_jobs WHERE id IN (SELECT id FROM sweep_step)'); });
@@ -379,7 +379,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       yield* inSteps(count('swept_companies'), adding((from, to) => addCompanies.run(from, to)));
       yield* inSteps(companyIdentities.length, adding((from, to) => recordCompanyIdentities(db, companyIdentities.slice(from, to), verifiedAt)));
       const addPostings = db.prepare(`INSERT INTO justup_jobs(id,company_id,first_seen_at,active,reserved,listed,closed_observed_at,first_listed_at,data_json)
-        SELECT s.id,s.company_id,s.first_seen_at,1,0,1,NULL,CAST(? AS INTEGER),s.data_json FROM sweep_step t JOIN swept_jobs s ON s.id=t.id
+        SELECT s.id,s.company_id,s.first_seen_at,1,0,1,NULL,CAST(? AS INTEGER),s.data_json FROM sweep_step t CROSS JOIN swept_jobs s ON s.id=t.id
         WHERE true ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,active=1,reserved=0,listed=1,closed_observed_at=NULL,data_json=excluded.data_json`);
       yield* eachPosting('sweep_changes', adding(() => { addPostings.run(verifiedAt); writeSearchRows(); }));
       if (baseline) {
