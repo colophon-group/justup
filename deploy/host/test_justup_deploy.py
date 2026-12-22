@@ -1350,10 +1350,19 @@ class DeployTest(unittest.TestCase):
         # Nothing was compared, and no service was started again under its readers.
         self.assertEqual(self.commands, [command for command in self.commands if command[1] == "is-active"])
         self.assertEqual((self.ask("status")["restoreUnfinished"], list((self.volume / "restore").iterdir())), (False, []))
-        # A deployment activates its release as always, and another restore begins as the first one.
-        cut()
-        self.deploy(1)
-        self.assertTrue(self.started())
+        # A deployment and a rollback activate their release as always and delete the copies. Another restore begins as the first one.
+        for request in (lambda: self.deploy(1), self.back):
+            cut()
+            if request == self.back:
+                shutil.copytree(self.volume / "restore/work", self.root / "copies")
+                mark = (self.volume / tool.RESTORING).read_bytes()
+                self.deploy(1)
+                shutil.copytree(self.root / "copies", self.volume / "restore/work")
+                (self.volume / tool.RESTORING).write_bytes(mark)
+                self.commands.clear()
+            request()
+            self.assertTrue(self.started())
+            self.assertEqual((self.ask("status")["restoreUnfinished"], list((self.volume / "restore").iterdir())), (False, []))
         cut()
         self.ask(f"restore {SET} {SET}")
         status = self.ask("status")
