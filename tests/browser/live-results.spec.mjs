@@ -561,6 +561,19 @@ test('a page without a free place keeps asking once a minute and turns live by i
   fixture.snapshot({ reason: 'initial' }); await page.clock.runFor(1000);
   await expect(page.locator('#live-status')).toContainText('Live results connected.');
 });
+test('a connected stream leaves the page asking for the hidden count until the first hidden posting is checked', async ({ page }) => {
+  await page.clock.install(); fixture.setSession(session({ access: { kind: 'expired', fullAccess: false, billingEnabled: false }, capabilities: { ...session().capabilities, sse: true } }));
+  fixture.setJobs(fixture.jobs.slice(0, 2)); fixture.setHidden({ status: 'pending', count: null }); await open(page);
+  const reads = () => fixture.calls.filter(call => call.path.endsWith('/results')).length, notice = page.locator('#hidden-matches-status');
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const before = reads(); await expect.poll(async () => { await page.clock.runFor(2000); return reads(); }, { timeout: 20_000, intervals: [100] }).toBeGreaterThanOrEqual(before + 3);
+  await expect(page.locator('#live-status')).toContainText('Live results connected.'); await expect(notice).toHaveText('Checking recent hidden matches…');
+  // A verdict without a match: the page reads the changed count at most once more and leaves the rest to the stream.
+  fixture.setHidden({ status: 'lower_bound', count: 0 });
+  await expect.poll(async () => { await page.clock.runFor(2000); return notice.textContent(); }, { timeout: 20_000, intervals: [100] }).toBe('No recent hidden matches confirmed yet.');
+  const answered = reads(); for (let tick = 0; tick < 5; tick++) { await page.clock.runFor(2000); await page.waitForTimeout(100); }
+  expect(reads()).toBeLessThanOrEqual(answered + 1); await expect(page.locator('#live-status')).toContainText('Live results connected.');
+});
 test('refusals for a full service do not use up the retries after lost connections', async ({ page }) => {
   await page.clock.install(); fixture.rejectStreams(429, 6); await page.goto(fixture.origin);
   await expect(page.locator('[data-job="job-1"]')).toBeVisible();

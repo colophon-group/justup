@@ -163,7 +163,7 @@ export function ResultFeed({
           <span>{t("Employer / source")}</span>
           <span>{t("Open")}</span>
         </div>
-        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} onSignIn={() => onSignIn()} /> : null}
+        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} asking={feed.continuation.state === "exhausted" && !feed.hiddenRested} onSignIn={() => onSignIn()} /> : null}
         {feed.ai.newerUnchecked ? <p id="newer-unchecked" className="small-print" role="status">
           {t(feed.ai.status === "budget_exhausted" ? "These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow."
             : feed.ai.status === "matching" ? "These are the matches so far. Newer positions are still being checked."

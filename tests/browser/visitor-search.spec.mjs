@@ -202,6 +202,23 @@ test('hidden refresh preserves loaded rows and pagination, pauses for dialogs an
   } finally { release(); }
 });
 
+test('the page says that hidden matches are being checked only while it keeps asking', async ({ page }) => {
+  await freezeClock(page); let reads = 0, state = 'open';
+  await mockApi(page, {
+    'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': () => { reads++; return { ...completed([visibleJob(1)]), hiddenMatches: { status: 'pending', count: null },
+      continuation: state === 'open' ? { state: 'paused', cursor: 'page-2', retryAfterMs: 60_000 } : { state: 'exhausted', cursor: null, retryAfterMs: null } }; },
+  });
+  const notice = page.locator('#hidden-matches-status'), resting = 'No recent hidden matches confirmed yet.', checking = 'Checking recent hidden matches…';
+  // Hidden postings wait until the visible ones are checked.
+  await page.goto('/'); await expect(notice).toHaveText(resting); await page.clock.runFor(10_000); expect(reads).toBe(1);
+  state = 'exhausted'; await page.reload(); await expect(notice).toHaveText(checking);
+  await expect.poll(async () => { await page.clock.runFor(2000); return reads; }, { timeout: 30_000, intervals: [50] }).toBe(32);
+  await expect.poll(async () => { await page.clock.runFor(2000); return notice.textContent(); }, { timeout: 10_000, intervals: [100] }).toBe(resting);
+  await page.clock.runFor(10_000); expect(reads).toBe(32);
+  await page.locator('#refresh-results').click(); await page.clock.runFor(120); await expect(notice).toHaveText(checking);
+});
+
 test('a failed hidden metadata read keeps rows, reports unavailable and waits for explicit recovery', async ({ page }) => {
   await freezeClock(page); let reads = 0;
   await mockApi(page, {

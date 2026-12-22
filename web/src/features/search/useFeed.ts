@@ -11,6 +11,8 @@ interface Feed {
   continuation: ResultPage["continuation"];
   ai: ResultPage["ai"];
   hiddenMatches: ResultPage["hiddenMatches"];
+  // The page has stopped asking for the hidden count.
+  hiddenRested: boolean;
   coverage: ResultPage["coverage"];
   bufferVersion: number;
   immediateIds: ReadonlySet<string>;
@@ -26,6 +28,7 @@ const emptyFeed = (key: string): Feed => ({
   continuation: { state: "open", cursor: null, retryAfterMs: null },
   ai: { status: "not_required" },
   hiddenMatches: { status: "unavailable", count: null },
+  hiddenRested: false,
   coverage: undefined,
   bufferVersion: 0,
   immediateIds: new Set(),
@@ -57,9 +60,13 @@ export function useFeed(
     seenCursors = useRef(new Set<string>());
   // Hidden count checks since the count last changed.
   const hiddenChecks = useRef(0), liveConnected = useRef(false);
+  const askHiddenAgain = () => {
+    hiddenChecks.current = 0;
+    if (feedRef.current.hiddenRested) updateFeed((current) => ({ ...current, hiddenRested: false }), false);
+  };
   const noteHidden = (next: Feed["hiddenMatches"]) => {
     const { status, count } = feedRef.current.hiddenMatches;
-    if (next.status !== status || next.count !== count) hiddenChecks.current = 0;
+    if (next.status !== status || next.count !== count) askHiddenAgain();
   };
   const interrupted = useRef<{ cursor: string | null; replace: boolean; metadataOnly: boolean } | null>(null);
   const feedRef = useRef(feed), publishedFeed = useRef(feed);
@@ -263,14 +270,17 @@ export function useFeed(
         feed.continuation.state !== "exhausted" ||
         !["pending", "lower_bound"].includes(feed.hiddenMatches.status)) return;
     const timer = window.setInterval(() => {
-      if (client.isSessionSuspended() || inFlight.current || document.hidden || document.querySelector("dialog[open]") || liveConnected.current && hiddenChecks.current > 0 ||
-          !["pending", "lower_bound"].includes(feedRef.current.hiddenMatches.status)) return;
-      if (hiddenChecks.current >= 30) { window.clearInterval(timer); return; }
+      if (client.isSessionSuspended() || inFlight.current || document.hidden || document.querySelector("dialog[open]")) return;
+      const { status } = feedRef.current.hiddenMatches;
+      // The server checks hidden postings only while the count is read, and a live snapshot is no read. So the page asks
+      // until the first one has a verdict; from then on a connected stream brings each change of the count.
+      if (!["pending", "lower_bound"].includes(status) || status === "lower_bound" && liveConnected.current && hiddenChecks.current > 0) return;
+      if (hiddenChecks.current >= 30) { window.clearInterval(timer); updateFeed((current) => ({ ...current, hiddenRested: true })); return; }
       hiddenChecks.current++;
       void load(null, false, true);
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [active, key, feed.key, feed.loading, feed.error, feed.continuation.state, feed.hiddenMatches.status, load]);
+  }, [active, key, feed.key, feed.loading, feed.error, feed.continuation.state, feed.hiddenMatches.status, load, updateFeed]);
   const next = useCallback(() => {
     const value = feedRef.current;
     if (
@@ -289,7 +299,7 @@ export function useFeed(
     before.current(); updateFeed(current => current);
   };
   const retry = () => {
-    hiddenChecks.current = 0;
+    askHiddenAgain();
     publishDeferred();
     const value = feedRef.current;
     if (value.key === key) void load(value.continuation.cursor);
@@ -339,7 +349,7 @@ export function useFeed(
       updateFeed(() => ({ ...emptyFeed(key), continuation: { state: 'paused', cursor: null, retryAfterMs: null } }));
     },
     refresh: (replace = false) => {
-      hiddenChecks.current = 0;
+      askHiddenAgain();
       publishDeferred();
       generation.current++;
       controller.current?.abort();
