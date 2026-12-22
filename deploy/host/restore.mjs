@@ -4,7 +4,7 @@
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { connectDatabase } from '../../server/database.mjs';
-import { deletionsToReplay } from '../../server/deletion-journal.mjs';
+import { deletionsToReplay, lacksNotedDeletion } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { DATABASE, JOURNAL, PACKED, journalIdentity, readManifest, reading, unpackDatabase } from './backup-set.mjs';
 
@@ -60,6 +60,12 @@ export async function restore({ state, live, work, name, publicKey, now = Date.n
   // empty one of a new host. A host that cannot say whose journal it has gets no copy.
   const alive = Boolean(lstatSync(live, { throwIfNoEntry: false })), known = [alive ? identityOf(live) : null, present].filter(id => id !== null);
   if (alive && opened && !known.length) refuse('live_journal_unreadable');
+  // The present database may know a deletion that a journal lacks, also the live one when somebody put an older copy there. The
+  // restore would bring that record back. A present database that cannot be read says nothing about the journal.
+  const lacksKnown = path => {
+    if (present !== wanted) return false;
+    try { return reading(join(state, DATABASE), db => lacksNotedDeletion({ db, path })); } catch { return false; }
+  };
   let journal = live, copiedAt = null;
   if (!alive || opened && !known.includes(wanted)) {
     const copies = [];
@@ -68,10 +74,10 @@ export async function restore({ state, live, work, name, publicKey, now = Date.n
     // What was deleted while the set's database was copied is missing in an older journal, and the database cannot tell.
     const later = copies.filter(([, at]) => at >= manifest.copied[PACKED]), usable = later.filter(([path]) => covers(database, path)).sort(([, a], [, b]) => b - a)[0];
     if (!usable) refuse(later.length ? 'journal_does_not_cover_set' : copies.length ? 'journal_older_than_database' : 'journal_missing');
-    // The present database may know a deletion that the copy lacks; the restore would bring that record back.
-    if (present === wanted && !covers(join(state, DATABASE), usable[0])) refuse('journal_copy_lacks_known_deletions');
+    if (lacksKnown(usable[0])) refuse('journal_copy_lacks_known_deletions');
     [journal, copiedAt] = usable;
   } else if (!covers(database, live)) refuse('journal_does_not_cover_set');
+  else if (lacksKnown(live)) refuse('live_journal_lacks_known_deletions');
 
   const result = await prepareRestoredDatabase({ dbPath: database, journalPath: journal, now: () => now });
   mkdirSync(ready, { mode: 0o700 });
