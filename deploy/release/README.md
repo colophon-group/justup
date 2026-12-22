@@ -42,7 +42,7 @@ leaves no output directory. When npm or a compiler fails, `frontend-prepare.mjs`
 | `release.json` | Source commit and tree, runtime versions, and the mode, size and SHA-256 of every file. |
 
 `ENTRY_POINTS` in `build.mjs` lists what runs on the host: the API, the runner,
-the ingest, and the operator commands for [company setup](../../scripts/company-requests/README.md), the
+the ingest, the [operator mail](../host/README.md#operator-mail), and the operator commands for [company setup](../../scripts/company-requests/README.md), the
 [Hiring Wire](../../scripts/hiring-wire/README.md) and [product records](../../docs/product-records.md). Tests,
 fixtures, fakes, evaluations and the local launcher are not shipped.
 
