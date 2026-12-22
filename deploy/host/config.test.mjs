@@ -206,9 +206,9 @@ test('the mail limits are judged together, so any plan fits', async () => {
 
 test('the reserve holds every mail that is not a sign-in code', async () => {
   const problems = async change => (await problemsOf(writeConfig(release, await place(), { env: { ...FULL, ...change }, ...options }))).map(problem => problem.split(',')[0]);
-  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '15', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '465' }), []);
-  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '14', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '464' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 15', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 465']);
-  assert.deepEqual(await problems({ JUSTUP_ALERT_MAX_DAILY: '7' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 16', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 496']);
+  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '12', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '372' }), []);
+  assert.deepEqual(await problems({ JUSTUP_MAIL_ALERT_RESERVE_DAILY: '11', JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: '371' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 12', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 372']);
+  assert.deepEqual(await problems({ JUSTUP_ALERT_MAX_DAILY: '7' }), ['JUSTUP_MAIL_ALERT_RESERVE_DAILY must be at least 13', 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY must be at least 403']);
   assert.match(await readFile(new URL('./justup-deploy', import.meta.url), 'utf8'), new RegExp(`^CHANGE_MAX_DAILY, .* = ${CHANGE_MAX_DAILY}, `, 'mu'));
 });
 

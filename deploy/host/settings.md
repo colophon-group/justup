@@ -24,7 +24,7 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_SIGN_IN_RESEND_API_KEY` | runner.json | Yes | Secret | The Resend sending key. |
 | `JUSTUP_MAIL_MAX_DAILY` | runner.json | Yes |  | The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number. |
 | `JUSTUP_MAIL_MAX_MONTHLY` | runner.json | Yes |  | The mails a month that the Resend plan allows. |
-| `JUSTUP_MAIL_ALERT_RESERVE_DAILY` | runner.json | Yes |  | How many mails of a day are kept for operator alerts: at least `JUSTUP_ALERT_MAX_DAILY`, the 3 of the check that runs outside the host and the 6 about deployments. |
+| `JUSTUP_MAIL_ALERT_RESERVE_DAILY` | runner.json | Yes |  | How many mails of a day are kept for operator alerts: at least `JUSTUP_ALERT_MAX_DAILY` and the 6 about changes by `justup-deploy`. |
 | `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` | runner.json | Yes |  | How many mails of a month are kept for operator alerts: at least 31 times what a day needs. |
 | `JUSTUP_ALERT_EMAIL` | alert.env | Yes |  | The address that gets the operator mail. |
 | `JUSTUP_ALERT_RESEND_API_KEY` | alert.env | Yes | Secret | The Resend sending key of the operator mail. |
