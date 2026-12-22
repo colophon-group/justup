@@ -101,6 +101,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   const unresolved = request?.status !== 'unresolved' ? '' : request.reason === 'research_limit_day' ? t("Company research has reached today’s limit. Try again after 00:00 UTC.")
     : request.reason === 'research_limit_month' ? t("Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.")
     : request.reason === 'research_unavailable' ? t("Company requests are unavailable right now. Please try again later.")
+    : request.inputWebsite ? t('We couldn’t confirm the company on this website. Check the address or try the company’s full name.')
     : t('We couldn’t confidently identify this company. Try its website or full name.');
   const question = request?.status !== 'clarification' ? ''
     : request.reason === 'official_website_needed' ? t("Enter the company’s official website, with https://. Links to application portals don’t work here.")
