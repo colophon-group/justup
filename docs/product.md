@@ -116,9 +116,9 @@ searches, drafts and viewed postings into the account.
 - **Request a company.** The user names a company; known companies resolve immediately, unknown ones go
   through a model-assisted identity lookup and the user confirms or rejects the candidate. A company the
   catalogue already has is not requested: its page opens, or its priority is requested while it is being set up.
-  While nobody can sign in, the page says so above the form and takes no text from a signed-out reader.
-  An accepted
-  company the catalogue does not have is "Being added": only the people who requested it see it, in their
+  While sign-in is closed, the page says so above the form and takes no text from a signed-out reader; a pause of
+  the sign-in codes alone does not close the form.
+  An accepted company the catalogue does not have is "Being added": only the people who requested it see it, in their
   Requested and Followed views, their requests and its page. It is in no public list, search, filter, report or
   Hiring Wire edition, and for everyone else its address is "Page not found". Someone who requests the same
   company joins the request and is not told of an earlier one. The company joins the catalogue for everyone

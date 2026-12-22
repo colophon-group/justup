@@ -54,7 +54,7 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
       </div> : pending && !checked ? <p className="last-check">{t('Not checked yet')}</p> : null}
       {failed ? <><p role="status">{t('Report unavailable.')}</p>
         <button className="button outline" onClick={event => { keepFocus(event, () => section.current); onRetry(); }}>{t('Try again')}</button></> : null}
-      {listingsPaused(report) ? <p className="report-coverage-warning">{t('Updates are delayed. Comparisons resume when coverage returns.')}</p> : null}
+      {listingsPaused(report) ? <p className="report-coverage-warning">{t('Updates are delayed. Figures return when listings are up to date again.')}</p> : null}
       <a className="report-request" href={pageHref('request', locale)}>{t('Missing a company?')} <b>{t('Send us a lead')} ↗</b></a>
     </div>
   </section>;
