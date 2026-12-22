@@ -106,11 +106,12 @@ every suite, also on a draft; the decision of a draft still fails. The plan's jo
 | --- | --- |
 | `node` | The selected suites other than browser and assembled |
 | `browser-assembled` | The assembled suite |
-| `browser-slow` | The slow specs named in `SLOW_SPECS` in `scripts/ci.py` |
-| `browser-rest` | Every other browser spec, including new ones |
+| `browser-one` | The specs named in `BROWSER_ONE_SPECS` in `scripts/ci.py` |
+| `browser-two` | Every other browser spec, including new ones |
 
 CI fails unless every spec file is in exactly one browser job and Playwright lists the same files. When one job
-takes much longer than the others, change `SLOW_SPECS`.
+takes much longer than the others, change `BROWSER_ONE_SPECS`. In CI each browser job runs two spec files at a time; a
+local run takes one. The tests of one file always run in order.
 
 The assembled suite (`npm run test:assembled`) is the `tests/browser/assembled-*` part of the browser suite:
 the built app against the [real server](../tests/assembled/README.md). CI runs it on its own only when the
