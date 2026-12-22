@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { randomBytes,createHash } from 'node:crypto';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
+import { skipRestoredBilling } from './restored-billing.mjs';
+import { openStore } from './store.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createAuth } from './auth.mjs';
 import { createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
@@ -107,6 +109,21 @@ for(const order of [[0,1],[1,0]])test(`logout guest bootstraps converge in reply
   const next=await pages[order[0]].session();assert.notEqual(next.body.csrfToken,replies[0].body.csrfToken);
   assert.equal((await pages[order[0]].session()).body.csrfToken,next.body.csrfToken);
   await assertEmptyBootstrap(pages[order[0]]);assert.equal(s.modelCalls(),0);
+});
+
+test('the guest token lapses after an hour, and one session read lets the same visitor go on',async t=>{
+  const s=await setup(t),c=s.client(),name='__Host-justup_csrf',first=await c.session();
+  assert.match(first.res.headers.getSetCookie().find(value=>value.startsWith(name)),/Max-Age=3600$/);
+  const save=(revision,text)=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:revision,activeSearchId:null,drafts:{new:text}}});
+  assert.equal((await save(0,'Engineer')).status,200);const owner=(await c.session()).body.visitor;
+  // The browser drops the cookie when its hour is over. A read before that does not extend it.
+  s.advance(3_600_000);c.jar.delete(name);
+  const refused=await save(1,'Engineer in Zurich');assert.equal(refused.status,403);assert.equal(refused.body.error.code,'forbidden');assert.equal(refused.res.headers.getSetCookie().length,0);
+  const renewed=await c.session();assert.notEqual(renewed.body.csrfToken,first.body.csrfToken);assert.deepEqual(renewed.body.visitor,owner);
+  assert.match(owner.id,/^[0-9a-f]{32}$/);assert.equal(JSON.stringify(renewed.body).includes(s.app.store.db.prepare('SELECT id FROM justup_visitors').get().id),false);
+  assert.equal((await save(1,'Engineer in Zurich')).status,200);
+  assert.equal((await c.request('/visitor/workspace')).body.state.drafts.new,'Engineer in Zurich');
+  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,1);
 });
 
 test('concurrent and repeated logout publish one guest authority after body consumption',async t=>{
@@ -266,7 +283,7 @@ test('draft bootstrap and clearing require current policy even during a model ou
 test('visitor submits, edits and retries its own search with filtered exact hidden count',async t=>{
   const s=await setup(t),a=s.client(),b=s.client();const session=await a.session();await b.session();
   assert.equal(session.body.user,null);assert.equal(session.body.access.fullAccess,false);assert.equal(session.body.capabilities.visitorSearch,true);assert.equal(session.body.visitor,null);assert.match(a.jar.get('__Host-justup_visitor'),/^[A-Za-z0-9_-]{43}$/);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
-  const id=await s.create(a),current=await a.session(),token=a.jar.get('__Host-justup_visitor');assert(token);assert(!JSON.stringify(current.body).includes(token));assert.deepEqual(Object.keys(current.body.visitor),['expiresAt']);
+  const id=await s.create(a),current=await a.session(),token=a.jar.get('__Host-justup_visitor');assert(token);assert(!JSON.stringify(current.body).includes(token));assert.deepEqual(Object.keys(current.body.visitor),['id','expiresAt']);
   const page=await s.results(a,id);assert.deepEqual(page.body.items.map(j=>j.id),['visible-accepted','visible-rejected']);assert.deepEqual(page.body.hiddenMatches,{status:'exact',count:2});
   assert.equal(JSON.stringify(page.body).includes('hidden-'),false);assert.equal(page.res.headers.get('x-robots-tag'),'noindex');
   const retry=await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'create'}});assert.equal(retry.status,202);assert.equal(s.modelCalls(),1);
@@ -582,6 +599,7 @@ test('a restored database reaches no visitor from its backup and the first clean
   const runtime=diskRuntime(t),s=await setup(t,{runtime}),c=s.client(),restored=join(dirname(runtime.dbPath),'restored.sqlite');await c.session();await s.create(c);
   const cookies=c.snapshot();s.app.store.db.prepare('VACUUM INTO ?').run(restored);
   await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(runtime.dbPath),now:s.time});
+  const store=openStore(restored);skipRestoredBilling({db:store.db});store.close();
   const next=await setup(t,{runtime:{...runtime,dbPath:restored,csrfSecret:s.config.csrfSecret}}),count=table=>next.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
   for(const table of ['justup_visitors','justup_searches','justup_workspaces','justup_tasks'])assert.equal(count(table),0,table);
   const again=next.client();again.restore(cookies);assert.equal((await again.request('/visitor/workspace')).status,401);

@@ -8,7 +8,9 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {createApplication,prepareRestoredDatabase} from './main.mjs';
 import {deletionJournalPath} from './deletion-journal.mjs';
+import {checkRestoredBilling,restoredBillingCommand,skipRestoredBilling} from './restored-billing.mjs';
 import {createAuth} from './auth.mjs';
+import {openStore} from './store.mjs';
 import {createRunner} from './runner.mjs';
 import {createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
@@ -42,6 +44,9 @@ async function fixture(t,{storage={},hooks={}}={}) {
     async retrieveInvoice(identifier){called('invoice-read');if(identifier==='in_Unpaid')return {id:identifier,object:'invoice',livemode:false,customer:'cus_Owner',status:'open'};return structuredClone(state.invoice);},
     async retrievePaymentIntent(){called('intent-read');return structuredClone(state.intent);},
     async retrieveCharge(){called('charge-read');const charge=structuredClone(state.charge);await hooks.charge?.();return charge;},
+    async everyOpenCheckout(){called('open-checkouts');return structuredClone(state.checkouts.filter(value=>value.status==='open'));},
+    async everyCustomer(){called('customers');return structuredClone(state.customers??(state.customer?[state.customer]:[]));},
+    async everyLiveSubscription(){called('subscriptions');return structuredClone(state.subscriptions??(state.subscription?[state.subscription]:[]));},
     async listOpenCheckouts(){called('checkout-list');await hooks.checkoutList?.();return list(structuredClone(state.checkouts.filter(value=>value.status==='open')));},
     async listLiveSubscriptions(){called('subscription-list');await hooks.subscriptionList?.();return list(state.subscription&&state.subscription.status!=='canceled'?[structuredClone(state.subscription)]:[]);},
     async expireCheckout(identifier,options){called('checkout-expire');state.terminationKeys.push(options.idempotencyKey);await hooks.expire?.();const value=state.checkouts.find(value=>value.id===identifier);if(value.status!=='open')throw Object.assign(new Error('synthetic refusal'),{code:'provider_unavailable'});value.status='expired';return structuredClone(value);},
@@ -73,7 +78,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   function realRunner({observe=true,maintenance=true,onFinished=()=>{},handler}={}){return createRunner({tasks:app.tasks,handlers:{billing_terminate:handler??queue.runTask},
     ...createBillingRunnerHooks({billing:{taskFinished:task=>observe&&queue.taskFinished?.(task),reconcileCompletedTasks:()=>maintenance&&queue.reconcileCompletedTasks?.()},onTaskFinished:onFinished,beforeClaim:()=>{}})}); }
   async function reopen(){await app.close();app=await createApplication({config,now,report});api=app.services.find(service=>service.stripeBilling);queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client});}
-  return {events,get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,ctx,start,work,paid,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
+  return {events,client,get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,ctx,start,work,paid,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
 }
 
 function retainSyntheticHistory(f,count){
@@ -587,13 +592,156 @@ async function durableFixture(t,options={}){
   return f;
 }
 
+function settleRestored(path){const store=openStore(path);try{skipRestoredBilling({db:store.db});}finally{store.close();}}
+const billingRow=f=>({...f.app.store.db.prepare('SELECT customer_id,subscription_id FROM justup_billing_accounts').get()});
+
+test('a customer who paid after the backup is linked again and gets paid access',async t=>{
+  const f=await durableFixture(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite'),access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;
+  f.start();f.app.store.db.prepare('VACUUM INTO ?').run(restored);await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();assert.equal(access(),'paid');
+  await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});
+  await assert.rejects(createApplication({config:{...f.config,dbPath:restored},now:f.now}),/Compare the restored database with Stripe/);
+  const store=openStore(restored);let result;
+  try{
+    // A failed read changes nothing and the API stays closed.
+    f.state.unavailable=true;await assert.rejects(checkRestoredBilling({db:store.db,client:f.client,now:f.now}),/comparison with Stripe failed/);f.state.unavailable=false;
+    assert.equal(store.db.prepare('SELECT state FROM justup_billing_restore').get().state,'pending');
+    f.state.calls=[];result=await checkRestoredBilling({db:store.db,client:f.client,now:f.now});
+  }finally{store.close();}
+  assert.deepEqual(f.state.calls,['open-checkouts','open-checkouts','customers','subscriptions']);
+  assert.deepEqual(result,{customersLinked:1,subscriptionsLinked:1,unmatchedSubscriptions:[],unmatchedCustomers:[]});
+  f.config.dbPath=restored;await f.reopen();assert.equal(access(),'pending');assert.deepEqual(billingRow(f),{customer_id:'cus_Owner',subscription_id:'sub_Owner'});
+  f.api.cleanup();const pending=()=>f.app.store.db.prepare("SELECT count(*) n FROM justup_tasks WHERE status='pending'").get().n;
+  while(pending())await f.work();
+  assert.equal(access(),'paid');f.api.cleanup();assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_billing_restored').get().n,0);
+  // Comparing again does not pause settled access.
+  await checkRestoredBilling({db:f.app.store.db,client:f.client,now:f.now});assert.equal(access(),'paid');
+});
+
+test('deleting an account whose customer was linked after a restore cancels its subscription',async t=>{
+  const f=await fixture(t),db=f.app.store.db;f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();
+  db.exec('UPDATE justup_billing_accounts SET customer_id=NULL,subscription_id=NULL,settled_invoice_id=NULL,settled_charge_id=NULL');db.exec('DELETE FROM access_subscriptions');
+  f.api.pauseRestoredSubscriptions();await checkRestoredBilling({db,client:f.client,now:f.now});
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});await f.work();
+  assert.equal(f.state.subscription.status,'canceled');
+});
+
+test('customers and subscriptions without exactly one account are listed and stay unlinked',async t=>{
+  const f=await fixture(t),db=f.app.store.db;
+  await assert.rejects(checkRestoredBilling({db,client:f.client,now:f.now}),/was not restored/);
+  f.start();const {billing_reference:reference}=db.prepare('SELECT billing_reference FROM justup_billing_accounts').get(),check=()=>checkRestoredBilling({db,client:f.client,now:f.now});
+  const customer=(id,value=reference)=>({id,object:'customer',livemode:false,metadata:value===null?{}:{justup_reference:value}});
+  const subscription=(id,owner,value=reference)=>({id,object:'subscription',livemode:false,customer:owner,status:'active',metadata:value===null?{}:{justup_reference:value}});
+  f.api.pauseRestoredSubscriptions();
+  // Two paying customers claim one reference, one has a reference the backup lacks, and one has none.
+  f.state.customers=[customer('cus_First'),customer('cus_Second'),customer('cus_Later','later-reference'),customer('cus_Bare',null)];
+  f.state.subscriptions=[subscription('sub_First','cus_First'),subscription('sub_Second','cus_Second'),subscription('sub_Later','cus_Later','later-reference')];
+  assert.deepEqual(await check(),{customersLinked:0,subscriptionsLinked:0,unmatchedCustomers:['cus_Bare'],
+    unmatchedSubscriptions:[{subscription:'sub_First',customer:'cus_First'},{subscription:'sub_Later',customer:'cus_Later'},{subscription:'sub_Second',customer:'cus_Second'}]});
+  assert.deepEqual(billingRow(f),{customer_id:null,subscription_id:null});
+  // One listed without a subscription who pays later is reported; the listed payer is not reported twice.
+  const event=customer=>f.api.handleWebhook(f.notification(`evt_${customer.slice(4)}`,{...subscription('sub_New',customer),status:'active'}));
+  event('cus_Later');assert.deepEqual(f.events,[]);event('cus_Bare');assert.deepEqual(f.events,[{event:'stripe_customer_unknown',customerId:'cus_Bare'}]);
+  // One customer with two subscriptions is linked, so that deletion ends both, but the operator picks the right one.
+  f.state.customers=[customer('cus_Owner')];f.state.subscriptions=[subscription('sub_One','cus_Owner'),subscription('sub_Two','cus_Owner')];
+  const twice=await check();assert.equal(twice.customersLinked,1);assert.equal(twice.subscriptionsLinked,0);assert.equal(twice.unmatchedSubscriptions.length,2);
+  // A subscription that contradicts its customer is not linked.
+  f.state.subscriptions=[subscription('sub_One','cus_Owner','another-reference')];assert.equal((await check()).unmatchedSubscriptions.length,1);
+  assert.deepEqual(billingRow(f),{customer_id:'cus_Owner',subscription_id:null});
+});
+
+test('a repeated event of the subscription the operator cancelled leaves access with the linked one',async t=>{
+  const f=await fixture(t),db=f.app.store.db,check=()=>checkRestoredBilling({db,client:f.client,now:f.now}),access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;
+  const work=async()=>{while(db.prepare("SELECT count(*) n FROM justup_tasks WHERE status='pending'").get().n)assert.equal((await f.work()).result.status,'succeeded');};
+  f.start();await f.work();f.paid();f.api.pauseRestoredSubscriptions();
+  const extra={...structuredClone(f.state.subscription),id:'sub_Extra'};f.state.subscriptions=[f.state.subscription,extra];
+  assert.equal((await check()).unmatchedSubscriptions.length,2);
+  // The backup's checkout has to be over before the second comparison can link past it.
+  f.advance(32*60_000);f.api.refreshAvailability();extra.status='canceled';f.state.previousSubscription=extra;f.state.subscriptions=[f.state.subscription];
+  assert.equal((await check()).subscriptionsLinked,1);f.api.cleanup();await work();assert.equal(access(),'paid');
+  f.api.handleWebhook(f.notification('evt_Cancelled',extra,'customer.subscription.deleted'));await work();
+  assert.equal(access(),'paid');assert.equal(billingRow(f).subscription_id,'sub_Owner');
+});
+
+test('the comparison ends every open checkout of ours first and stays pending while one is open',async t=>{
+  let refuse=true;const f=await fixture(t,{hooks:{expire:()=>{if(refuse)throw new Error('synthetic refusal');}}}),db=f.app.store.db,state=()=>db.prepare('SELECT state FROM justup_billing_restore').get().state;
+  f.start();await f.work();f.api.pauseRestoredSubscriptions();
+  const foreign={id:'cs_test_Foreign',object:'checkout.session',livemode:false,status:'open',customer:'cus_Foreign',metadata:{}};f.state.checkouts.push(foreign);
+  const check=()=>checkRestoredBilling({db,client:f.client,now:f.now});
+  await assert.rejects(check(),/1 open checkouts could not be expired/);assert.equal(state(),'pending');
+  refuse=false;await check();assert.equal(state(),'checked');assert.deepEqual(f.state.checkouts.map(value=>value.status),['expired','open']);
+  // With the API open again, a checkout belongs to a reader who may be paying.
+  f.state.checkouts[0].status='open';await check();assert.equal(f.state.checkouts[0].status,'open');
+});
+
+test('a known customer who completes a second checkout while the comparison expires it gets access once',async t=>{
+  // The backup knows an expired checkout; the one opened after it is paid just before it would be expired.
+  let f;f=await fixture(t,{hooks:{expire:()=>{f.paid();throw new Error('synthetic refusal of a completed session');}}});const db=f.app.store.db;
+  f.start();await f.work();const first=f.state.checkouts[0];first.status='expired';
+  f.state.checkouts=[{...structuredClone(first),id:'cs_test_Later',status:'open'},first];f.advance(3_600_000);f.api.refreshAvailability();
+  f.api.pauseRestoredSubscriptions();const result=await checkRestoredBilling({db,client:f.client,now:f.now});
+  assert.equal(result.subscriptionsLinked,1);assert.deepEqual(result.unmatchedSubscriptions,[]);
+  f.api.handleWebhook(f.notification());while(db.prepare("SELECT count(*) n FROM justup_tasks WHERE status='pending'").get().n)await f.work();
+  assert.equal(billingRow(f).subscription_id,'sub_Owner');assert.equal(f.app.auth.accessForAccount(f.owner.account.id).kind,'paid');assert.deepEqual(f.events,[]);
+  // Nothing of the old checkout holds up the portal, and a second purchase is refused.
+  assert.equal(f.api.handleBilling(f.ctx({requestKey:'manage'},'/account/billing/manage')).status,202);assert.throws(()=>f.start('again'),{status:409});
+});
+
+test('a closing account gets its customer back for termination',async t=>{
+  const f=await fixture(t),db=f.app.store.db;f.start();await f.work();f.paid();
+  const forget=()=>{db.exec('UPDATE justup_billing_accounts SET customer_id=NULL,subscription_id=NULL');f.api.pauseRestoredSubscriptions();},check=()=>checkRestoredBilling({db,client:f.client,now:f.now});
+  forget();
+  db.prepare('UPDATE justup_billing_accounts SET closing_revision=1,termination_revision=1,termination_verified_at=?').run(f.now());
+  assert.deepEqual(await check(),{customersLinked:1,subscriptionsLinked:0,unmatchedSubscriptions:[],unmatchedCustomers:[]});
+  // The old proof was made without this customer.
+  assert.deepEqual({...db.prepare('SELECT customer_id,subscription_id,termination_revision,termination_verified_at FROM justup_billing_accounts').get()},
+    {customer_id:'cus_Owner',subscription_id:null,termination_revision:null,termination_verified_at:null});
+  assert.equal(db.prepare('SELECT count(*) n FROM justup_billing_restored').get().n,0);
+});
+
+test('the comparison command reads the runner configuration and names what is missing',async t=>{
+  const f=await durableFixture(t),live=f.config.dbPath;f.start();f.api.pauseRestoredSubscriptions();
+  const run=(args,stripeBilling=f.queueConfig.stripeBilling)=>restoredBillingCommand({args,env:{JUSTUP_DB_PATH:live},readConfig:async()=>({dbPath:live,stripeBilling}),createClient:()=>f.client,now:f.now});
+  await assert.rejects(run([]),/Usage/);await assert.rejects(run(['--check'],{enabled:false}),/no Stripe key/);
+  await assert.rejects(restoredBillingCommand({args:['--check'],env:{}}),/Runner configuration is unavailable/);
+  assert.deepEqual(await run(['--check']),{restoredBilling:'checked',customersLinked:0,subscriptionsLinked:0,unmatchedSubscriptions:[],unmatchedCustomers:[]});
+  assert.deepEqual(await run(['--skip']),{restoredBilling:'skipped'});
+});
+
+test('of two customers with one reference the paying one is linked',async t=>{
+  const f=await fixture(t),db=f.app.store.db;f.start();const metadata={justup_reference:db.prepare('SELECT billing_reference FROM justup_billing_accounts').get().billing_reference};
+  f.api.pauseRestoredSubscriptions();f.state.customers=['cus_Idle','cus_Paying'].map(id=>({id,object:'customer',livemode:false,metadata}));
+  f.state.subscriptions=[{id:'sub_Paid',object:'subscription',livemode:false,customer:'cus_Paying',status:'active',metadata}];
+  assert.deepEqual(await checkRestoredBilling({db,client:f.client,now:f.now}),{customersLinked:1,subscriptionsLinked:1,unmatchedSubscriptions:[],unmatchedCustomers:['cus_Idle']});
+  assert.deepEqual(billingRow(f),{customer_id:'cus_Paying',subscription_id:'sub_Paid'});
+});
+
+test('comparing while the API is open leaves a settled subscription and an open checkout alone',async t=>{
+  const f=await fixture(t),db=f.app.store.db,check=()=>checkRestoredBilling({db,client:f.client,now:f.now});
+  const row=()=>({...db.prepare('SELECT subscription_id,current_checkout_operation_id FROM justup_billing_accounts').get()});
+  f.api.pauseRestoredSubscriptions();skipRestoredBilling({db});
+  // The checkout is hosted and unpaid here, while the list still holds an earlier subscription.
+  f.start();await f.work();const opened=row(),old={id:'sub_Old',object:'subscription',livemode:false,customer:'cus_Owner',status:'active',metadata:f.state.customer.metadata};
+  f.state.subscriptions=[old];assert.equal((await check()).subscriptionsLinked,0);assert.deepEqual(row(),opened);
+  f.paid();f.api.handleWebhook(f.notification());await f.work();const paid=row();assert.equal(paid.subscription_id,'sub_Owner');f.advance(3_600_000);
+  assert.deepEqual((await check()).unmatchedSubscriptions,[{subscription:'sub_Old',customer:'cus_Owner'}]);assert.deepEqual(row(),paid);
+  assert.equal(f.app.auth.accessForAccount(f.owner.account.id).kind,'paid');
+});
+
+test('a verified event of an unknown customer is reported once and one that ends billing is not',async t=>{
+  const f=await fixture(t),event=(id,customer,type)=>f.api.handleWebhook(f.notification(id,{id:'sub_Unknown',object:'subscription',livemode:false,customer},type));
+  assert.deepEqual(event('evt_Ended','cus_Gone','customer.subscription.deleted'),{status:200,body:{received:true}});assert.deepEqual(f.events,[]);
+  assert.deepEqual(event('evt_One','cus_Unknown'),{status:200,body:{received:true}});event('evt_Two','cus_Unknown');
+  assert.deepEqual(f.events,[{event:'stripe_customer_unknown',customerId:'cus_Unknown'}]);
+  f.advance(30*86_400_000);f.api.cleanup();assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_billing_unknown_customers').get().n,0);
+});
+
 for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['refunded','pending']])test(`a restored paid subscription waits for Stripe and follows it when ${outcome}`,async t=>{
   const f=await durableFixture(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');
   f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();
   const access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;assert.equal(access(),'paid');
   f.app.store.db.prepare('VACUUM INTO ?').run(restored);if(outcome==='refunded')f.state.charge.amount_refunded=1;else f.state.subscription.status=outcome;
   assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).subscriptionsPaused,1);
-  f.config.dbPath=restored;await f.reopen();assert.equal(access(),'pending');
+  settleRestored(restored);f.config.dbPath=restored;await f.reopen();assert.equal(access(),'pending');
   f.api.cleanup();f.api.cleanup();const waiting=()=>f.app.store.db.prepare("SELECT count(*) n FROM justup_billing_operations WHERE request_key LIKE 'restored:%'").get().n;assert.equal(waiting(),1);
   assert.equal((await f.work()).result.status,outcome==='refunded'?'failed':'succeeded');assert.equal(access(),expected);
   f.api.cleanup();assert.equal(waiting(),0);
@@ -622,7 +770,7 @@ test('restored subscriptions are checked again once wrong Stripe offers are corr
   const f=await fixture(t,{storage:{dbPath:join(directory,'app.sqlite')}}),access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;
   const useOffers=async value=>{for(const target of [f.config,f.queueConfig])target.stripeBilling={...target.stripeBilling,offers:value};await f.reopen();};
   f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();assert.equal(access(),'paid');
-  f.api.pauseRestoredSubscriptions();await useOffers({...offers,weekly:{...offers.weekly,priceId:'price_Wrong'}});
+  f.api.pauseRestoredSubscriptions();skipRestoredBilling({db:f.app.store.db});await useOffers({...offers,weekly:{...offers.weekly,priceId:'price_Wrong'}});
   f.api.cleanup();assert.equal((await f.work()).result.errorCode,'billing_configuration_mismatch');f.api.cleanup();assert.equal(access(),'pending');
   await useOffers(offers);f.advance(5*60_000);f.api.cleanup();
   assert.equal((await f.work()).result.status,'succeeded');assert.equal(access(),'paid');

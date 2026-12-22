@@ -260,7 +260,7 @@ test('a pending company navigation clears previous company facts before the sour
 });
 
 for (const allocated of [false, true]) test(`anonymous landing after session bootstrap is ${allocated ? 'private for an allocated visitor' : 'public before any private work'}`, async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ user: null, visitor: allocated ? { expiresAt: '2099-01-01T00:00:00Z' } : null }) });
+  await mockApi(page, { 'GET /session': session({ user: null, visitor: allocated ? { id: 'visitor-1', expiresAt: '2099-01-01T00:00:00Z' } : null }) });
   await page.goto('/');
   await expect(page.locator('#live-label')).toHaveText('LIVE EDITION');
   if (allocated) await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);

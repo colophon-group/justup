@@ -19,6 +19,7 @@ import { createCompanyService } from './companies.mjs';
 import { publishRequest } from './company-test-fixtures.mjs';
 import { requestedCompanyId } from './requested-companies.mjs';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
+import { skipRestoredBilling } from './restored-billing.mjs';
 import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
 import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
 import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
@@ -291,7 +292,9 @@ test('real account deletion, rollback, reopen and restored-session invalidation 
   for(const table of ['justup_company_follows','justup_follow_revisions','justup_preferences','justup_search_options'])assert.equal(app.store.db.prepare(`SELECT count(*) n FROM ${table} WHERE owner_id=?`).get(aliceId).n,0);
   assert.equal(reading.preferences(bobId).interfaceLocale,'fr');assert.equal(reading.follows(bobId).items.length,1);
   assert.throws(()=>reading.route(ctx(aliceId,'GET','/preferences')),{status:401});await app.close();
-  await prepareRestoredDatabase({dbPath:path,journalPath:deletionJournalPath(path),now:()=>AT});app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});t.after(()=>app.close());
+  await prepareRestoredDatabase({dbPath:path,journalPath:deletionJournalPath(path),now:()=>AT});
+  const store=openStore(path);skipRestoredBilling({db:store.db});store.close();
+  app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});t.after(()=>app.close());
   assert.equal(app.auth.session(bob.token),null);assert.equal(reading.preferences(bobId).interfaceLocale,'fr');assert.equal(app.store.db.prepare('SELECT count(*) n FROM justup_company_follows WHERE owner_id=?').get(aliceId).n,0);
 });
 

@@ -5,9 +5,11 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 export const STRIPE_API_VERSION='2026-10-28.endive';
 // A full or restricted key of a sandbox. Live keys never match.
 export const STRIPE_TEST_KEY=/^[rs]k_test_[A-Za-z0-9_]{1,256}$/;
-const MAX_RESPONSE=32_768, MAX_LIST_RESPONSE=262_144, TIMEOUT_MS=5_000;
-// A complete list is read in pages of 10, up to 200 entries.
-const LIST_PAGE=10, LIST_PAGES=20;
+const MAX_RESPONSE=32_768, TIMEOUT_MS=5_000;
+// How a list is read: one customer's in pages of 10, up to 200 entries; the whole Stripe account's to its end.
+const CUSTOMER_LIST={size:10,pages:20,maxResponse:262_144}, WHOLE_LIST={size:100,pages:Infinity,maxResponse:1_048_576};
+// Stripe leaves cancelled subscriptions out of its lists, but not those that expired unpaid.
+const canCharge=subscription=>!['canceled','incomplete_expired'].includes(subscription.status);
 const failure=(code='provider_unavailable',status=503)=>Object.assign(new Error('Account provider is unavailable.'),{code,status});
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const identifier=(value,prefix)=>typeof value==='string'&&new RegExp(`^${prefix}_[A-Za-z0-9]{1,128}$`).test(value);
@@ -109,7 +111,7 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
   if(typeof apiKey!=='string'||!STRIPE_TEST_KEY.test(apiKey))throw failure('provider_mode_mismatch',503);
   if(!identifier(accountId,'acct')||typeof fetchImpl!=='function')throw failure();
   const headers={Authorization:`Bearer ${apiKey}`,'Stripe-Version':STRIPE_API_VERSION};
-  async function request(path,{method='GET',fields,idempotencyKey,signal,maxResponse}={}){
+  async function request(path,{method='GET',fields,idempotencyKey,signal,maxResponse,maxEntries=32}={}){
     const account=await requestJson(fetchImpl,'https://api.stripe.com/v1/account',{method:'GET',headers},{signal});
     if(account.object!=='account'||account.id!==accountId)throw failure('provider_account_mismatch');
     const supplied={...headers};let body;
@@ -120,16 +122,16 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     }
     const result=await requestJson(fetchImpl,`https://api.stripe.com/v1/${path}`,{method,headers:supplied,...(body===undefined?{}:{body})},{signal,maxResponse});
     if(result.object==='list'){
-      if(!Array.isArray(result.data)||result.data.length>32||typeof result.has_more!=='boolean'||result.data.some(value=>value?.livemode!==false))throw failure('provider_mode_mismatch');
+      if(!Array.isArray(result.data)||result.data.length>maxEntries||typeof result.has_more!=='boolean'||result.data.some(value=>value?.livemode!==false))throw failure('provider_mode_mismatch');
     }else if(result.livemode!==false)throw failure('provider_mode_mismatch');
     return result;
   }
   // `has_more` stays true when the bound was reached, so a caller never takes a partial list for a complete one.
-  async function listAll(path,options){
+  async function listAll(path,{size,pages,maxResponse},options){
     const data=[];
-    for(let page=0;page<LIST_PAGES;page++){
-      const last=data.at(-1)?.id,value=await request(`${path}&limit=${LIST_PAGE}${last?`&starting_after=${last}`:''}`,{...options,maxResponse:MAX_LIST_RESPONSE});
-      if(value.object!=='list'||value.has_more&&!value.data.length||value.data.some(item=>typeof item.id!=='string'||!/^[A-Za-z0-9_]{1,140}$/.test(item.id)))throw failure();
+    for(let page=0;page<pages;page++){
+      const last=data.at(-1)?.id,value=await request(`${path}${path.includes('?')?'&':'?'}limit=${size}${last?`&starting_after=${last}`:''}`,{...options,maxResponse,maxEntries:size});
+      if(value.object!=='list'||value.has_more&&(!value.data.length||value.data.at(-1).id===last)||value.data.some(item=>typeof item.id!=='string'||!/^[A-Za-z0-9_]{1,140}$/.test(item.id)))throw failure();
       data.push(...value.data);if(!value.has_more)return {object:'list',has_more:false,data};
     }
     return {object:'list',has_more:true,data};
@@ -155,9 +157,13 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     async createPortal(fields,options){const result=await request('billing_portal/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='billing_portal.session'||!identifier(result.id,'bps'))throw failure();return result;},
     async expireCheckout(id,options){requireId(id,'cs_test');return owned(await request(`checkout/sessions/${id}/expire`,{...options,method:'POST'}),'checkout.session',id);},
     async cancelSubscription(id,options){requireId(id,'sub');return owned(await request(`subscriptions/${id}`,{...options,method:'DELETE',fields:{invoice_now:'false',prorate:'false'}}),'subscription',id);},
-    /** Subscriptions that can still charge. Stripe leaves cancelled ones out of this list, but not expired ones. */
-    async listLiveSubscriptions(customerId,options){requireId(customerId,'cus');const value=await listAll(`subscriptions?customer=${customerId}`,options);return {...value,data:value.data.filter(item=>!['canceled','incomplete_expired'].includes(item.status))};},
-    /** Checkout sessions that can still be paid. */
-    async listOpenCheckouts(customerId,options){requireId(customerId,'cus');return listAll(`checkout/sessions?customer=${customerId}&status=open`,options);},
+    /** One customer's subscriptions that can still charge. */
+    async listLiveSubscriptions(customerId,options){requireId(customerId,'cus');const value=await listAll(`subscriptions?customer=${customerId}`,CUSTOMER_LIST,options);return {...value,data:value.data.filter(canCharge)};},
+    /** One customer's checkout sessions that can still be paid. */
+    async listOpenCheckouts(customerId,options){requireId(customerId,'cus');return listAll(`checkout/sessions?customer=${customerId}&status=open`,CUSTOMER_LIST,options);},
+    /** The same for the whole Stripe account, however long the list is. */
+    async everyCustomer(options){return (await listAll('customers',WHOLE_LIST,options)).data;},
+    async everyLiveSubscription(options){return (await listAll('subscriptions',WHOLE_LIST,options)).data.filter(canCharge);},
+    async everyOpenCheckout(options){return (await listAll('checkout/sessions?status=open',WHOLE_LIST,options)).data;},
   };
 }

@@ -25,6 +25,13 @@ const share = (count: number, total: number) => Math.round(count / total * 100);
 /** A missing figure. Set in the text face: an Impact em dash reads as a heavy bar. */
 export const NO_FIGURE = <span className="report-none">—</span>;
 
+/** How many listings of a sample state a workplace or an experience. Shares count only those. */
+function useStatedLine() {
+  const { t, locale } = useInterfaceLocale();
+  return (sample: { labelledSampleSize: number; unknownSampleSize: number } | null): string | null => sample?.unknownSampleSize
+    ? t('{stated} specified · {unknown} not specified', { stated: sample.labelledSampleSize.toLocaleString(locale), unknown: sample.unknownSampleSize.toLocaleString(locale) }) : null;
+}
+
 function Metric({ label, value, note }: { label: string; value: ReactNode; note: string }) {
   return <div className="report-metric"><span className="eyebrow">{label}</span><strong>{value}</strong><span>{note}</span></div>;
 }
@@ -36,6 +43,7 @@ export function hasMetrics(report: CompanyReport): boolean {
 export function ReportMetrics({ report }: { report: CompanyReport }) {
   const { t, locale } = useInterfaceLocale();
   const number = (value: number) => value.toLocaleString(locale);
+  const statedLine = useStatedLine();
   const percent = (value: number) => <>{number(value)}<small>%</small></>;
   const comparison = report.listingActivity ? sevenDayComparison(report.listingActivity) : null;
   // A stale report has stopped counting, so its last 14 days are not a current figure even when covered.
@@ -49,7 +57,8 @@ export function ReportMetrics({ report }: { report: CompanyReport }) {
       note={fortnight === null ? t('new listings observed') : translateCount(locale, fortnight, { one: 'new listing observed', other: 'new listings observed' })} /> : null}
     <Metric label={t('SALARY DISCLOSURE')} value={salaries ? percent(share(salaries.reportedSampleSize, salaries.sampleSize)) : NO_FIGURE}
       note={salaries ? `${number(salaries.reportedSampleSize)} / ${number(salaries.sampleSize)} ${translateCount(locale, salaries.sampleSize, { one: 'listing reports pay', other: 'listings report pay' })}` : t('No recent data')} />
-    <Metric label={t('REMOTE ROLES')} value={workplace ? percent(share(remote, workplace.sampleSize)) : NO_FIGURE} note={t('of recent listings')} />
+    <Metric label={t('REMOTE ROLES')} value={workplace?.labelledSampleSize ? percent(share(remote, workplace.labelledSampleSize)) : NO_FIGURE}
+      note={statedLine(workplace) ?? t('of recent listings')} />
     <Metric label={t('HIRING IN')} value={footprint ? number(footprint.countries.length) : NO_FIGURE}
       note={footprint ? translateCount(locale, footprint.countries.length, { one: 'country in job listings', other: 'countries in job listings' }) : t('countries in job listings')} />
   </section>;
@@ -75,6 +84,7 @@ export function RoleMix({ report }: { report: CompanyReport }) {
   const roles = available(report.hiringRoles), experience = available(report.experienceMix);
   const ranked = roles ? [...roles.items].sort((a, b) => b.count - a.count) : [];
   const highest = ranked[0]?.count ?? 1;
+  const experienceLine = useStatedLine()(experience);
   return <section className="report-roles report-section" aria-labelledby="report-roles-title">
     <div className="report-section-heading"><span className="eyebrow">{t('THE ROLE MIX')}</span><span className="report-period">{t('First seen 2–14 days ago')}</span></div>
     <h2 id="report-roles-title">{t('Where the demand is.')}</h2>
@@ -87,8 +97,9 @@ export function RoleMix({ report }: { report: CompanyReport }) {
     {report.experienceMix ? <div className="report-levels">
       <span className="eyebrow">{t('EXPERIENCE MIX')}</span>
       <ul>{experience?.items.length ? [...experience.items].sort((a, b) => b.count - a.count).map(item => <li key={JSON.stringify([item.min, item.max])}>
-        <b>{experienceLabel(item.min, item.max, locale, t)}</b> {number(share(item.count, experience.sampleSize))}%
-      </li>) : <li>{t('No recent data')}</li>}</ul>
+        <b>{experienceLabel(item.min, item.max, locale, t)}</b> {number(share(item.count, experience.labelledSampleSize))}%
+      </li>) : <li>{experience ? NO_FIGURE : t('No recent data')}</li>}</ul>
+      {experienceLine ? <p className="report-coverage">{experienceLine}</p> : null}
     </div> : null}
   </section>;
 }
@@ -132,18 +143,20 @@ export function ListingNotes({ report }: { report: CompanyReport }) {
   const number = (value: number) => value.toLocaleString(locale);
   const workplace = available(report.workplaceMix), skills = available(report.skills);
   const counts = new Map(workplace?.items.map(item => [item.mode, item.count] as const));
+  const workplaceLine = useStatedLine()(workplace);
   const topSkills = skills ? [...skills.items].sort((a, b) => b.count - a.count).slice(0, SKILL_CHIPS) : [];
   return <section className="report-notebook report-section" aria-labelledby="report-notebook-title">
     <span className="eyebrow">{t('FROM THE LISTINGS')}</span>
     <h2 id="report-notebook-title">{t('Worth a closer look.')}</h2>
     {report.workplaceMix ? <div className="report-notebook-row">
       <span>{t('Workplace mix')}</span>
-      {workplace ? <>
+      {workplace?.labelledSampleSize ? <>
         <div className="report-workplace-bar" aria-hidden="true">{WORKPLACES.map(mode => <i key={mode} data-workplace={mode} style={{ flexGrow: counts.get(mode) ?? 0 }} />)}</div>
         <ul className="report-workplace-key">{WORKPLACES.map(mode => <li key={mode}><i data-workplace={mode} aria-hidden="true" />
-          {metadataText(mode, locale)} <b>{number(share(counts.get(mode) ?? 0, workplace.sampleSize))}%</b></li>)}</ul>
+          {metadataText(mode, locale)} <b>{number(share(counts.get(mode) ?? 0, workplace.labelledSampleSize))}%</b></li>)}</ul>
         <p className="report-coverage">{t('A listing can report more than one workplace mode.')}</p>
-      </> : <p>{t('No recent data')}</p>}
+      </> : <p>{workplace ? NO_FIGURE : t('No recent data')}</p>}
+      {workplaceLine ? <p className="report-coverage">{workplaceLine}</p> : null}
     </div> : null}
     {report.skills ? <div className="report-notebook-row">
       <span>{t('Skills in demand')}</span>

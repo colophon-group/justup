@@ -1,6 +1,5 @@
 import { translateCount } from "../../i18n/messages.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
-import { sessionOwner } from "../../api/sessionOwner.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
 import { useLiveResults } from "./useLiveResults.ts";
 import { useReadingAnchor } from "./useReadingAnchor.ts";
@@ -42,7 +41,7 @@ export function ResultFeed({
   const { t, locale, notice } = useInterfaceLocale();
   const capture = useReadingAnchor();
   const scope = session?.user ? "account" : "visitor";
-  const { feed, next, retry, refresh, receive, defer, flush, invalidate, setLiveConnected } = useFeed(client, search, active && !paused, scope, sessionOwner(session) ?? "", capture),
+  const { feed, next, retry, refresh, receive, defer, flush, invalidate, setLiveConnected } = useFeed(client, search, active && !paused, scope, capture),
     tailRef = useRef<HTMLDivElement>(null);
   const stream = useLiveResults({ client, key: `${feed.key}:${locale}`, searchId: search.id, revision: search.revision, scope, locale, active: active && !paused,
     enabled: active && !paused && session?.capabilities.sse === true, receive, defer, flush,
