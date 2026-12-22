@@ -19,8 +19,9 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_TRUSTED_INGRESS_SECRET` | api.env | Yes | Secret | 32 random bytes as base64url. The Worker has the same value as `API_INGRESS_SECRET`. |
 | `JUSTUP_CSRF_SECRET` | api.env | Yes | Secret | At least 32 random characters that protect form requests. |
 | `JUSTUP_CURSOR_SECRET` | api.env | Yes | Secret | At least 32 random characters that sign list positions. |
-| `JUSTUP_SESSION_TTL_MS` | api.env | No: 604800000 |  | How long a session lasts, in milliseconds. |
 | `JUSTUP_SIGN_IN_CODE_KEY` | api.env, runner.json | Yes | Secret | At least 32 random characters that protect the stored sign-in codes. |
+| `JUSTUP_FREE_WEEK_KEY` | api.env | Yes | Secret | At least 32 random characters that protect the record of used free weeks. Never change it without keeping the old one as the previous key. |
+| `JUSTUP_FREE_WEEK_PREVIOUS_KEY` | api.env | No: none | Secret | The key before a change, until no record needs it. |
 | `JUSTUP_SIGN_IN_RESEND_API_KEY` | runner.json | Yes | Secret | The Resend sending key. |
 | `JUSTUP_MAIL_MAX_DAILY` | runner.json | Yes |  | The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number. |
 | `JUSTUP_MAIL_MAX_MONTHLY` | runner.json | Yes |  | The mails a month that the Resend plan allows. |
@@ -39,6 +40,8 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The customer portal configuration (`bpc_…`). |
 | `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` | api.env | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The signing secret of the webhook endpoint (`whsec_…`). |
 | `JUSTUP_STRIPE_TEST_API_KEY` | runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The restricted Stripe key (`rk_test_…`). |
+| `JUSTUP_PLUS_ON_SALE` | api.env | No: false |  | Whether Plus can be bought. Needs billing and `JUSTUP_PLUS_OPENED_AT`. Subscribers keep everything when it is `false` ([states](../../docs/account-billing.md#open-and-close-the-sale)). |
+| `JUSTUP_PLUS_OPENED_AT` | api.env | No: none |  | When Plus first went or goes on sale, as `2027-01-15T08:00:00Z`. It can be moved or removed until it has passed with Plus on sale; then the date stored in the database decides. |
 | `JUSTUP_CLAUDE_ENABLED` | runner.json | Yes |  | Whether Claude reads searches. Without it search is closed. |
 | `JUSTUP_COMPANY_RESEARCH_ENABLED` | runner.json | Yes |  | Whether Claude Code looks up requested companies. |
 | `JUSTUP_HIRING_WIRE_ENABLED` | runner.json | Yes |  | Whether the weekly Hiring Wire is written. |

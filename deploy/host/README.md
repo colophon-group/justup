@@ -359,7 +359,7 @@ export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
 node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
 cp opened/journal/deletion-journal.jsonl opened/drill/
 cp opened/set/preview.sqlite opened/drill/restored.sqlite
-node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite
+node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite --plus-opened-at <plusOpenedAt>
 mv opened/drill/restored.sqlite opened/drill/preview.sqlite
 node server/restored-billing.mjs --skip
 node server/main.mjs &
@@ -367,8 +367,9 @@ curl -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-I
 kill %1 && rm -r opened
 ```
 
-The drill has worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people:
-delete `opened` and the downloaded objects at once.
+`<plusOpenedAt>` is when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as `2026-01-15T08:00:00Z`, or `never` when it has not opened yet, also when the opening is planned. The drill has
+worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people: delete `opened` and the
+downloaded objects at once.
 
 ### Restore
 
@@ -656,7 +657,9 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    `--new-deletion-journal` a second time in this attempt.
 
 5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
-   place. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
+   place. In place of `<plusOpenedAt>` write when Plus [opened](../../docs/account-billing.md#open-and-close-the-sale), as
+   `2026-01-15T08:00:00Z`, or `never` when it has not opened yet, also when the opening is planned. The set can be older than the
+   opening, so nothing else knows it. `plusOpening` in the answer shows the date in the set and the one you wrote. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
    fails, the ones after it do not run. First prepare it:
 
    ```sh
@@ -666,7 +669,7 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
        const { DatabaseSync } = require("node:sqlite"), path = process.env.JUSTUP_DB_PATH;
        new DatabaseSync(path, { readOnly: true }).prepare("VACUUM INTO ?").run(path.replace(/preview\.sqlite$/u, "restored.sqlite"));' &&
      as_api /bin/chmod 660 $state/restored.sqlite &&
-     as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite
+     as_api $node server/main.mjs --prepare-restored-db $state/restored.sqlite --plus-opened-at <plusOpenedAt>
    ```
 
    `deletionsRepeated` in the answer must be the number after `In the set:` in step 4. **With another number do not go on:** the
@@ -1047,6 +1050,9 @@ be read by its service. `check` in place of `write` repeats all of this for exis
 ```sh
 node deploy/host/config.mjs check release <private-directory>/config
 ```
+
+Neither sees the live database, so both accept a `JUSTUP_PLUS_OPENED_AT` that is already past. The API refuses it when no opening date is
+stored yet, or when the sale begins with it: set a later one, run `write` and deploy again ([sale](../../docs/account-billing.md#open-and-close-the-sale)).
 
 | File | Read by |
 | --- | --- |

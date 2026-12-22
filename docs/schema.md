@@ -5,8 +5,8 @@ read_when: Changing durable SQL names, the schema epoch or restoring a database.
 
 # Database schema
 
-The application SQLite schema epoch is **13**. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
-auth-owned restore receipt report this same epoch. `server/schema.mjs` owns the epoch; each feature module
+The application SQLite schema epoch is `SCHEMA_VERSION` in `server/schema.mjs`. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
+auth-owned restore receipt report this same epoch. Each feature module
 creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 
 There is no migration between epochs. A database of another epoch, or one that lacks `justup_jobs` or
@@ -83,10 +83,10 @@ No response contains these fields.
 ## Prepare a restored database
 
 The host's [`restore`](../deploy/host/README.md#restore) command puts a backup in place. It prepares a separate copy with
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite`, which checks the epoch and
-the journal, marks the copy as being prepared, revokes every restored session, repeats the deletions made since the backup and sets the live mark last. A copy whose preparation was cut off is never
-prepared again: start from the backup. It
-refuses the live database path and never activates or overwrites the live database.
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite --plus-opened-at 2027-01-15T08:00:00Z`, with the date on which
+Plus [opened](account-billing.md#open-and-close-the-sale), or `never`. There is no default: a backup can be older than the opening or its last
+change. The output shows both as `plusOpening:{backup,stated}`, and the API reports `plus_opening_differs` when `JUSTUP_PLUS_OPENED_AT` names another date. The command checks the epoch, the journal and the opening date, marks the copy as being prepared, revokes every restored session, repeats the deletions made since the backup and sets the live mark last. A copy whose preparation was cut off is never
+prepared again: start from the backup. It refuses the live database path and never activates or overwrites the live database.
 
 Recovery preserves the job store and the spend ledger as of the backup; the next ingest run brings the jobs up to date. A backup understates spend
 made after it, so preparation also records a `restored_database` halt for every paid provider (`typesafe`,

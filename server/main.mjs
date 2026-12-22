@@ -22,6 +22,8 @@ import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropi
 import { assertRestoredBillingSettled } from './restored-billing.mjs';
 import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createSignInCodes } from './sign-in-codes.mjs';
+import { createFreeWeekRecords, validateFreeWeekConfig } from './free-week.mjs';
+import { checkPlusOpening, settlePlusSale, statePlusOpening, validatePlusConfig } from './plus-sales.mjs';
 import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
 
@@ -38,6 +40,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const visitorAvailability=()=>available()&&Object.values(policyScopes(config)).some(p=>p.reviewed);
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
+  const freeWeeks=createFreeWeekRecords({db:store.db,config,now,report});services.push(freeWeeks);
   const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
@@ -51,7 +54,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
     tasks.deleteOwner(ownerId);
   };
   const createAuth = authFactory ?? (await import('./auth.mjs')).createAuth;
-  auth = createAuth({ db: store.db, config, now, deleteAccountData,recordDeletion,
+  auth = createAuth({ db: store.db, config, now, freeWeeks, deleteAccountData,recordDeletion,
     beforeAccountDelete:billing.prepareDeletion,
     onAccessTransition:data=>{try{services.find(s=>typeof s.observe==='function'&&typeof s.onModelMetric==='function')?.observe(data);}catch{}} });
   return { feed, tasks, services, auth };
@@ -67,6 +70,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     let maintenance = null;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
+    settlePlusSale({ db: store.db, config, now, report });
     const ledger = createSpendLedger({ db: store.db, now });
     maintenance = createMaintenance({ auth, services, journal, db: store.db, halts: ledger.halts, truncateLog: store.truncateLog, now, report });
     maintenance.start();
@@ -100,20 +104,24 @@ export async function createConfiguredApplication({ config = {}, ...options } = 
 }
 // Makes a restored backup safe to serve: repeats the deletions made since it was
 // taken, revokes sessions and visitors, pauses paid access until the provider
-// confirms it, and clears short-lived private rows. The first write marks the copy as
-// being prepared and the last as live, so one that was cut off neither starts nor is prepared again.
-// With `sharedState` the services share the file through its group, as they share the live one.
-export async function prepareRestoredDatabase({ dbPath, journalPath, sharedState = false, now = Date.now } = {}) {
+// confirms it, records when Plus opened, which the backup may not know, and clears
+// short-lived private rows. `plusOpenedAt` is null when Plus has never opened. The
+// first write marks the copy as being prepared and the last as live, so one that was
+// cut off neither starts nor is prepared again. With `sharedState` the services share
+// the file through its group, as they share the live one.
+export async function prepareRestoredDatabase({ dbPath, journalPath, plusOpenedAt, sharedState = false, now = Date.now } = {}) {
   if (typeof dbPath !== 'string' || dbPath === ':memory:') throw new Error('Use an existing restored application database file.');
   const copy = connectDatabase(dbPath, { state: 'copy' });
   let deletions, lastEntryAt;
   try {
-    // Before the first write, so that a backup refused for its journal can be prepared later.
+    // Before the first write, so that a backup refused for its journal or opening date can be prepared later.
     ({ deletions, lastEntryAt } = deletionsToReplay({ db: copy, path: journalPath }));
+    checkPlusOpening({ db: copy, plusOpenedAt, now });
     setMark(copy, PREPARING_MARK);
   } finally { copy.close(); }
   const store = openStore(dbPath, { sharedState, state: 'preparing' });
   try {
+    const plusOpening = statePlusOpening({ db: store.db, plusOpenedAt, now });
     const { createApiServices } = await import('./composition.mjs');
     // The live account's subscription was ended before its deletion was recorded.
     const { services, auth } = await composeServices({ store, config: { dbPath }, now, serviceFactories: [createApiServices],
@@ -132,16 +140,17 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, sharedState
     for (const service of services) service.cleanup?.();
     setMark(store.db, LIVE_MARK);
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
-      spendHalted: [...PAID_PROVIDERS] };
+      spendHalted: [...PAID_PROVIDERS], plusOpening };
   } finally { store.close(); }
 }
 const storageFromEnv = env => ({ dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), deletionJournalPath: runtimeEnv(env, 'DELETION_JOURNAL_PATH') });
 export function configFromEnv(env = process.env) {
-  return validatePolicyConfig(validateTrustedIngressConfig({
+  const config = validateFreeWeekConfig(validatePolicyConfig(validateTrustedIngressConfig({
     servicesEnabled: booleanEnv(env, 'SERVICES_ENABLED'), runnerStatusPath: runtimeEnv(env, 'RUNNER_STATUS_PATH'),
     ...storageFromEnv(env), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
     allowInsecureLocalhost: booleanEnv(env, 'ALLOW_LOCAL_HTTP'),
-    sessionTtlMs: integerEnv(env, 'SESSION_TTL_MS'), signInCodeKey: runtimeEnv(env, 'SIGN_IN_CODE_KEY'),
+    signInCodeKey: runtimeEnv(env, 'SIGN_IN_CODE_KEY'),
+    freeWeekKey: runtimeEnv(env, 'FREE_WEEK_KEY'), freeWeekPreviousKey: runtimeEnv(env, 'FREE_WEEK_PREVIOUS_KEY'),
     privacyUrl: runtimeEnv(env, 'PRIVACY_URL'), usageUrl: runtimeEnv(env, 'USAGE_URL'), policyVersion: runtimeEnv(env, 'POLICY_VERSION'),
     policiesReviewed: booleanEnv(env, 'POLICIES_REVIEWED'),
     policyLocales: policyJson(runtimeEnv(env,'POLICY_LOCALES')), policyFallbacks: policyJson(runtimeEnv(env,'POLICY_FALLBACKS')),
@@ -150,10 +159,14 @@ export function configFromEnv(env = process.env) {
     currentTtlMs: integerEnv(env, 'CURRENT_TTL_MS'), sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
-    stripeBilling:stripeBillingFromEnv(env),
+    stripeBilling:stripeBillingFromEnv(env), plusOnSale: booleanEnv(env, 'PLUS_ON_SALE'), plusOpenedAt: runtimeEnv(env, 'PLUS_OPENED_AT'),
     // The same limits the runner enforces, so a search it would refuse fails at submission.
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
-  }, { secretRequired: true }));
+  }, { secretRequired: true })));
+  // Whoever can sign in for the first time gets a free week, so its record must be kept from then on.
+  if (config.signInCodeKey !== undefined && config.freeWeekKey === undefined) throw new TypeError('Signing in needs a free-week key.');
+  validatePlusConfig(config);
+  return config;
 }
 const sameFile = (one, other) => {
   const [a, b] = [one, other].map(path => statSync(path, { throwIfNoEntry: false }));
@@ -167,10 +180,11 @@ async function command(args) {
   if (name === '--create-database' && args.length === 1) {
     createDatabase(dbPath, { sharedState, deletionJournalPath: path });
     console.log(JSON.stringify({ database: 'created', schemaVersion: SCHEMA_VERSION }));
-  } else if (name === '--prepare-restored-db' && args.length === 2) {
+  } else if (name === '--prepare-restored-db' && args.length === 4 && args[2] === '--plus-opened-at') {
     const restored = resolve(file);
     if (restored === resolve(dbPath) || sameFile(restored, dbPath)) throw new Error('Use a separate restored application database file.');
-    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(dbPath, { path, sharedState }), sharedState })));
+    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(dbPath, { path, sharedState }), sharedState,
+      plusOpenedAt: args[3] === 'never' ? null : args[3] })));
   } else if (name === '--new-deletion-journal' && args.length === 1) {
     // It also runs on a backup before its preparation, and leaves the live mark as it is.
     const journalPath = deletionJournalPath(dbPath, { path, sharedState }), store = openStore(dbPath, { sharedState, state: 'any' });
@@ -189,7 +203,7 @@ async function command(args) {
     if (!isIPv4(host) || !host.startsWith('127.')) throw new Error('JUSTUP_HOST must be a loopback address (127.0.0.0/8).');
     application.server.listen(port, host);
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { application.close().then(() => process.exit(0)); });
-  } else throw new Error('Usage: node server/main.mjs [--create-database | --prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
+  } else throw new Error('Usage: node server/main.mjs [--create-database | --prepare-restored-db /private/restored.sqlite --plus-opened-at 2027-01-15T08:00:00Z|never | --new-deletion-journal]');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try { await command(process.argv.slice(2)); }
