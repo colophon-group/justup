@@ -10,6 +10,7 @@ import { buildSearchTables, dropLeftovers, dropSearchStages, dropStepRows, initi
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 import { dateCompanies, initializeRemovals, REMOVAL_KINDS, removalCheck, removeForGood, STAGED_REMOVED, storedPostings, withholdRemoved } from './removals.mjs';
 import { initializeRequestedCompanies } from './requested-companies.mjs';
+import { places } from './places.mjs';
 
 import { SCHEMA_VERSION } from './schema.mjs';
 import { checkDatabase, connectDatabase, newDatabase, startLog, truncateLog } from './database.mjs';
@@ -88,6 +89,12 @@ function strings(value, max = 32) {
 function number(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
+// A place of the table is stored by its ID alone, another one with the name the source sent.
+function storedPlace(raw) {
+  const id = string(raw.id, 200, true), name = string(raw.name, 200, true);
+  const workplace = ['onsite', 'remote', 'hybrid'].includes(raw.workplace) ? raw.workplace : null;
+  return id && places().has(id) ? { id, workplace } : { id, name, workplace };
+}
 // The listing fields of one swept record. Observation times are returned
 // beside the stored JSON, so an unchanged posting has unchanged JSON.
 function normalizedListing(raw, startedAt) {
@@ -104,9 +111,7 @@ function normalizedListing(raw, startedAt) {
     firstObserved: new Date(first).toISOString(),
     // The source's own spelling: it addresses the posting's description.
     descriptionLocale: string(raw.descriptionLocale, 200, true),
-    locales, locations: raw.locations.map((l) => ({ id: string(l.id, 200, true), name: string(l.name, 200, true),
-      workplace: ['onsite', 'remote', 'hybrid'].includes(l.workplace) ? l.workplace : null,
-      geoType: string(l.geoType, 100, true) })), employmentTypes: strings(raw.employmentTypes).filter((t) => EMPLOYMENT_TYPES.has(t)),
+    locales, locations: raw.locations.map(storedPlace), employmentTypes: strings(raw.employmentTypes).filter((t) => EMPLOYMENT_TYPES.has(t)),
     seniority: raw.seniority == null ? null : { id: string(raw.seniority.id, 100, true), name: string(raw.seniority.name, 200, true) },
     occupation: raw.occupation == null ? null : { id: string(raw.occupation.id, 100), name: string(raw.occupation.name, 200) },
     salary: raw.salary == null ? null : { min: number(raw.salary.min), max: number(raw.salary.max), currency: string(raw.salary.currency, 10, true), period: string(raw.salary.period, 30, true) },
@@ -114,7 +119,8 @@ function normalizedListing(raw, startedAt) {
   };
   // A source clock ahead of ours cannot make a record newer than its observation.
   const sourceAt = Math.max(first, raw.lastObserved == null ? 0 : Math.min(timestamp(raw.lastObserved), observedAt));
-  return { id: listing.id, companyId: listing.companyId, first, sourceAt, observedAt, json: boundedJson(listing, 16_384) };
+  const unknownPlaces = listing.locations.filter((place) => place.id && 'name' in place).map(({ id }) => id);
+  return { id: listing.id, companyId: listing.companyId, first, sourceAt, observedAt, unknownPlaces, json: boundedJson(listing, 16_384) };
 }
 function applyStorageMode(path, mode, allowMissing = false) {
   let info;
@@ -172,6 +178,8 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
       closed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, error TEXT,
       -- Companies without a known official host whose lookup failed; the next run asks again.
       companies_unread INTEGER NOT NULL DEFAULT 0,
+      -- Distinct place IDs of the run that the table of places does not have.
+      unknown_places INTEGER NOT NULL DEFAULT 0,
       -- How long the source's search took to answer, in milliseconds.
       answer_ms_median INTEGER, answer_ms_max INTEGER,
       -- 1 for a run whose large loss an operator accepted. Runs before it no longer count for the loss of a day.
@@ -225,6 +233,7 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
         first_seen_at INTEGER NOT NULL, source_at INTEGER NOT NULL, data_json TEXT NOT NULL) STRICT;
       CREATE TEMP TABLE swept_closures (id TEXT PRIMARY KEY, active INTEGER NOT NULL, reserved INTEGER NOT NULL, observed_at INTEGER NOT NULL) STRICT;`);
     const windowStart = startedAt - SOURCE_WINDOW_MS;
+    const unknownPlaces = new Set();
     let staged = 0, observedThrough = startedAt, build = null, removalsBeforeBuild = null;
     const addJob = db.prepare(`INSERT INTO swept_jobs(id,company_id,first_seen_at,source_at,data_json)
       VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING`);
@@ -245,6 +254,7 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
           try { job = normalizedListing(raw, startedAt); } catch { rejected.push(raw?.id); continue; }
           if (!addJob.run(job.id, job.companyId, job.first, job.sourceAt, job.json).changes) continue;
           observedThrough = Math.max(observedThrough, job.observedAt);
+          for (const place of job.unknownPlaces) unknownPlaces.add(place);
           added++;
         }
       });
@@ -455,14 +465,14 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
           db.exec('UPDATE justup_search_rules SET building=NULL WHERE building IS NOT NULL');
         }
         updateCatalogue(db);
-        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,removed,answer_ms_median,answer_ms_max,drop_accepted,baseline)
-          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
-          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, withheld.count, answerMs?.median ?? null, answerMs?.max ?? null, acceptedDrop && dropNeeded ? 1 : 0, baseline ? 1 : 0);
+        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,unknown_places,removed,answer_ms_median,answer_ms_max,drop_accepted,baseline)
+          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
+          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, unknownPlaces.size, withheld.count, answerMs?.median ?? null, answerMs?.max ?? null, acceptedDrop && dropNeeded ? 1 : 0, baseline ? 1 : 0);
         db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
       });
       // The sweep is committed. Tables left here only take space, and the next sweep drops them.
       try { dropLeftovers(db, (work) => transaction(db, work)); } catch { /* See above. */ }
-      return { generation, ...counts, withdrawn, removed: withheld.count, rebuilt: rebuild };
+      return { generation, ...counts, withdrawn, removed: withheld.count, rebuilt: rebuild, unknownPlaces: [...unknownPlaces] };
     }
     const commit = (options) => finish(write(options));
     return { stage, close, absentOpen, absence, oldestStaged, unidentifiedCompanies, rebuildsSearch, rebuildSearch, write, commit, discard };

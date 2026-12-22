@@ -158,6 +158,7 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     return {id:values[0],type:PLACE_TYPES[types[row]],population:populations[row]||null,
       names:Object.fromEntries(LANGUAGES.map((locale,column)=>[locale,values[NAMES+column]]).filter(([,name])=>name))};
   }
+  const has=id=>rowOf(id)!==-1;
   /** The region, if any, and the country of a place. */
   function parentsOf(id) {const row=rowOf(id);return row===-1?[]:ancestors(row).map(idOf);}
   /** ISO 3166-1, null for groups, areas and the few countries without a code. */
@@ -203,7 +204,7 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     }
     const size=({rows})=>types[rows[0]]===GROUP||types[rows[0]]===AREA?Infinity:populations[rows[0]];
     return [...found.values()].sort((one,other)=>one.ordinary-other.ordinary||(size(other)>size(one)?1:size(other)<size(one)?-1:0)).slice(0,MAX_MENTIONS)
-      .map(({name,rows})=>({name,places:rows.slice(0,MAX_MEANINGS).map(row=>({label:label(idOf(row)),type:PLACE_TYPES[types[row]]}))}));
+      .map(({name,rows})=>({name,places:rows.slice(0,MAX_MEANINGS).map(row=>({id:idOf(row),label:label(idOf(row)),type:PLACE_TYPES[types[row]]}))}));
   }
   /** What postings of these places can carry: groups, areas and cities with listed districts also give their members. */
   function expand(ids) {
@@ -213,9 +214,24 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     };
     ids.map(String).forEach(add);return [...all];
   }
-  return {size:count,place,parents:parentsOf,countryCode,label,find,mentioned,expand};
+  return {size:count,has,place,parents:parentsOf,countryCode,label,find,mentioned,expand};
 }
 
 let shared=null;
 /** The one table of this process, read at the first call. */
 export const places=()=>shared??=openPlaces();
+
+const SENT='sent:';
+/** What a posting's place is searched by: the ID of a known one, or else the name the source sent. */
+export function placeValue({id,name}) {
+  return id&&places().has(id)?id:name?sentName(name):null;
+}
+/** The value of a name that the table does not have, null when it holds no letter or digit. */
+export function sentName(name) {const folded=foldPlaceName(name);return folded?SENT+folded:null;}
+export const isSentName=value=>value.startsWith(SENT);
+/** The region and country that a place value also matches. */
+export const widerPlaces=value=>isSentName(value)?[]:places().parents(value);
+/** A place value as a reader or a model sees it. */
+export const placeValueName=(value,locale)=>isSentName(value)?value.slice(SENT.length):places().label(value,locale)??value;
+/** The name of a posting's place: the label of a known one, or else the name the source sent. */
+export const placeName=({id,name},locale)=>(id?places().label(id,locale):null)??name??null;

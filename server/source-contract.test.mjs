@@ -36,16 +36,16 @@ test('the fixture documents are stored exactly so', () => {
   const start = Math.min(...SOURCE_DOCUMENTS.postings.map((posting) => posting.first_seen_at)) * 1000;
   const [senior, hourly, intern, remote, crossed] = SOURCE_DOCUMENTS.postings.map((posting) => normalizeDocument(posting, iso(start + SOURCE_WINDOW_MS), start, start + SOURCE_WINDOW_MS));
   const kept = (job) => ({ locales: job.locales, employmentTypes: job.employmentTypes, seniority: job.seniority, occupation: job.occupation, salary: job.salary, experience: job.experience,
-    locations: job.locations.map(({ id, workplace, geoType }) => [id, workplace, geoType]) });
+    locations: job.locations.map(({ id, workplace }) => [id, workplace]) });
   assert.deepEqual(kept(senior), { locales: ['en'], employmentTypes: ['full_time'], seniority: { id: '4', name: 'Senior' }, occupation: { id: '1', name: 'Software Engineer' },
     salary: { min: 115_000, max: 140_000, currency: 'USD', period: 'year' }, experience: { min: 5, max: null, openEnded: true },
-    locations: [['2657896', 'hybrid', 'city'], ['2921044', 'remote', 'country']] });
+    locations: [['2657896', 'hybrid'], ['2921044', 'remote']] });
   assert.deepEqual(kept(hourly), { locales: ['en'], employmentTypes: ['part_time'], seniority: null, occupation: null,
-    salary: { min: 19.5, max: null, currency: 'USD', period: 'hour' }, experience: { min: 0.5, max: null, openEnded: true }, locations: [['6252001', 'onsite', 'country']] });
+    salary: { min: 19.5, max: null, currency: 'USD', period: 'hour' }, experience: { min: 0.5, max: null, openEnded: true }, locations: [['6252001', 'onsite']] });
   assert.deepEqual(kept(intern), { locales: ['de', 'en'], employmentTypes: [], seniority: { id: '1', name: 'Intern' }, occupation: null,
     salary: { min: 2000, max: null, currency: 'EUR', period: 'month' }, experience: { min: null, max: null, openEnded: false }, locations: [] });
   assert.deepEqual(kept(remote), { locales: [], employmentTypes: [], seniority: null, occupation: null, salary: null,
-    experience: { min: 3, max: 4, openEnded: false }, locations: [['1', 'remote', 'macro']] });
+    experience: { min: 3, max: 4, openEnded: false }, locations: [['1', 'remote']] });
   // A range with its bounds crossed is no pay, and a place without a name keeps its ID and workplace.
   assert.deepEqual([crossed.salary, crossed.employmentTypes, crossed.locations.map(({ id, name, workplace }) => [id, name, workplace])],
     [null, ['full_or_part'], [['5128581', null, 'onsite'], ['6252001', 'United States', 'remote']]]);
@@ -118,8 +118,10 @@ test('values the ingest cannot use are counted per field, do not refuse a sweep 
   const line = await sweep(t, 30, (document) => ({ ...document, employment_type: 'seasonal', location_types: ['orbit', 'remote'], salary_period: 'weekly' }));
   assert.deepEqual([line.status, line.seen, line.unusedValues], ['succeeded', 30, { employment_type: 30, location_types: 30, salary_period: 30 }]);
   assert.ok(!JSON.stringify(line).includes('seasonal'));
-  const partial = await sweep(t, 30, (document) => ({ ...document, salary_min: 180_000, salary_max: 18_000, location_names: ['', 'Germany'] }));
+  const partial = await sweep(t, 30, (document) => ({ ...document, salary_min: 180_000, salary_max: 18_000, location_direct_ids: [1000000001, 2921044], location_names: ['', 'Germany'] }));
   assert.deepEqual([partial.status, partial.seen, partial.failed, partial.unusedValues], ['succeeded', 30, 0, { location_names: 30, salary_min: 30 }]);
+  // The table of places names a known place, so nothing is lost without the name of the source.
+  assert.equal((await sweep(t, 30, (document) => ({ ...document, location_names: ['', ''] }))).unusedValues, undefined);
 });
 
 test('whatever the source sends, every stored posting reaches the page through the browser decoder', async (t) => {
@@ -134,7 +136,7 @@ test('whatever the source sends, every stored posting reaches the page through t
   const bounds = [undefined, 0, -1, 1, 1951, 14_999, 15_000, 18_000, 180_000, 1e12];
   for (const salary_period of ['yearly', 'monthly', 'hourly', 'weekly', undefined]) for (const salary_min of bounds) for (const salary_max of bounds)
     variants.push({ salary_period, salary_min, salary_max, salary_currency: variants.length % 2 ? '' : 'EUR' });
-  variants.push({ location_direct_ids: Array(200).fill(7), location_names: Array(200).fill(''), location_types: Array(200).fill('orbit'), location_geo_types: Array(200).fill('') });
+  variants.push({ location_direct_ids: Array(200).fill(7), location_names: Array(200).fill(''), location_types: Array(200).fill('orbit') });
   const store = openStore(); t.after(() => store.close());
   const source = createFakeSource({ jobs: variants.map((_, index) => sourceDocument(`job-${index}`, AT - DAY_MS - index * 1000)) });
   const changed = (document) => Object.fromEntries(Object.entries({ ...document, ...variants[Number(document.id.slice(4))] }).filter(([, value]) => value !== undefined));
