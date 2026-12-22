@@ -147,7 +147,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
   const requestHref = pageHref('request', locale);
   // Priority is shown only where pressing it does something real.
   const priorityMode: PriorityMode | null = !owner ? (onSignIn ? 'sign-in' : null)
-    : session?.access.fullAccess ? (requests.canPrioritize ? 'request' : null) : 'plans';
+    : session?.access.fullAccess ? (requests.canPrioritize ? 'request' : null) : session?.plusOnSale ? 'plans' : null;
   const next = new URLSearchParams(); if (search.query) next.set('q', search.query); if (nextCursor) next.set('cursor', nextCursor);
   return <section id="companies-page" className="page" hidden={!active}>
     <div className="intro-grid"><p>{t("Good coverage starts with being clear about it.")}<br />{t("Every company we monitor. On the record.")}</p>
@@ -199,7 +199,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
 type PriorityMode = 'sign-in' | 'plans' | 'request';
 /**
  * "Prioritize ↑" for a company being set up. With full access it asks the server for priority, and shows
- * "Requested ✓" only once the server has recorded it. Without full access it opens the membership page;
+ * "Requested ✓" only once the server has recorded it. Without full access it opens the membership page while Plus is on sale;
  * signed out, it opens sign-in.
  */
 function PriorityControl({ company, requests, mode, onSignIn }: {

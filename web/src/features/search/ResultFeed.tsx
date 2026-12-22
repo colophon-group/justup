@@ -48,9 +48,13 @@ export function ResultFeed({
     unavailable: (reason: LiveUnavailable) => {
       if (reason === 'authority_lost' || reason === 'search_changed') invalidate();
       if (reason !== 'reconnect') onLiveInvalidated(reason);
-    } });
+    }, reconnected: () => onLiveInvalidated('reconnect') });
   useEffect(() => { setLiveConnected(stream.status === 'live'); }, [stream.status, setLiveConnected]);
   const access = feedAccess(session), limitedAccess = access.kind === "visitor" || access.kind === "member";
+  // While Plus is not on sale, signing in is the only way to the latest matches, and an account has none to offer.
+  const plusOnSale = session?.plusOnSale === true;
+  const latestNote = (onSale: MessageKey) => plusOnSale || access.kind === "visitor"
+    ? <span className="end-note">{t(plusOnSale ? onSale : "Sign in to see the newest matches.")}</span> : null;
   const newJobs = feed.jobs.filter(job => job.isNew && !viewed.has(job.id) && !job.viewed);
   const canContinue =
     !feed.error &&
@@ -108,7 +112,7 @@ export function ResultFeed({
     if (feed.ai.status === "insufficient_evidence")
       status = t("Some positions lacked enough evidence to confirm a match.");
     else if (feed.jobs.length && limitedAccess)
-      status = <>{t("No more older matches.")}<span className="end-note">{t("The latest matches stay hidden until you have full access.")}</span></>;
+      status = <>{t("No more older matches.")}{latestNote("The latest matches stay hidden until you have full access.")}</>;
     else if (feed.jobs.length)
       status = <>
         <span className="end-mark" aria-hidden="true">—</span>{t("You’ve reached the back page.")}
@@ -121,7 +125,7 @@ export function ResultFeed({
     else if (limitedCoverage)
       status = <>{t("No matches in the available listings.")}<span className="end-note">{t("Try changing your search, or ask us to add a company.")}</span></>;
     else if (limitedAccess)
-      status = <>{t("No older matches.")}<span className="end-note">{t("Full access includes the latest eligible matches.")}</span></>;
+      status = <>{t("No older matches.")}{latestNote("Full access includes the latest eligible matches.")}</>;
     else status = <>{t("No matches for this search.")}<span className="end-note">{t("Try changing your search, or ask us to add a company.")}</span></>;
   } else
     status = (
@@ -154,7 +158,7 @@ export function ResultFeed({
           <span>{t("Employer / source")}</span>
           <span>{t("Open")}</span>
         </div>
-        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} onSignIn={() => onSignIn()} /> : null}
+        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} plusOnSale={plusOnSale} onSignIn={() => onSignIn()} /> : null}
         <div id="feed">
           {visible.map((job, index) => (
             <JobRow

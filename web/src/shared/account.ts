@@ -3,12 +3,15 @@
 import type { InterfaceLocale } from '../i18n/locales.ts';
 import type { Session } from '../api/types.ts';
 
-export type AccountPlan = 'plus' | 'free-week' | 'welcome-month' | 'free';
+export type AccountPlan = 'plus' | 'free-week' | 'welcome-month' | 'open-ended' | 'free';
 
-/** Paid access in any billing state is Plus; an active free period is the free week or, for legacy accounts, the welcome month; everything else is the free plan. */
+/**
+ * Paid access in any billing state is Plus. Free full access is open-ended without an end date; with one it is the
+ * free week or, for legacy accounts, the welcome month. Everything else is the free plan.
+ */
 export function accountPlan(access: Session['access']): AccountPlan {
   if (access.kind === 'paid' || access.kind === 'cancelled' || access.kind === 'past_due') return 'plus';
-  if (access.kind === 'free' && access.fullAccess) return access.legacy ? 'welcome-month' : 'free-week';
+  if (access.kind === 'free' && access.fullAccess) return !access.until ? 'open-ended' : access.legacy ? 'welcome-month' : 'free-week';
   return 'free';
 }
 

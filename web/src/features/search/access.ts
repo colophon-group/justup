@@ -4,6 +4,7 @@ import type { Session } from '../../api/types.ts';
 import { accountPlan } from '../../shared/account.ts';
 
 export type FeedAccess =
+  /** Plus, or free access without an end. */
   | { kind: 'full' }
   | { kind: 'free-period'; legacy: boolean; until: string }
   | { kind: 'visitor' }

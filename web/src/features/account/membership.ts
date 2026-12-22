@@ -1,13 +1,14 @@
 // What the membership page offers for a session: the free-week box or the current access, the plan choice
-// and what its button does. Dates appear only when the session carries them.
+// and what its button does. Dates appear only when the session carries them. While Plus is not on sale the page is
+// for subscribers only.
 import type { BillingPlan, Session } from '../../api/types.ts';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
 import type { MessageKey } from '../../i18n/messages.ts';
 import { accessState, accessText } from './accessState.ts';
 
 /**
- * Plus is sold at these amounts, weekly or monthly. The page shows them to visitors and while billing is off,
- * when no server offer can be read, so this is the one place they are written.
+ * Plus is sold at these amounts, weekly or monthly. The page shows them to visitors and while no Stripe action can
+ * run, when no server offer can be read, so this is the one place they are written.
  */
 export const membershipPlans = [
   { plan: 'weekly', name: 'Weekly', currency: 'USD', amount: 3, per: '/week' },
@@ -21,8 +22,8 @@ export function planPrice(plan: { currency: string; amount: number }, locale: In
 }
 
 export type MembershipBox =
-  /** "Your first week": a visitor signs in for it; an account that can start it starts it here. */
-  | { kind: 'free-week'; action: 'sign-in' | 'activate' }
+  /** "Your first week": a visitor signs in for it. */
+  | { kind: 'free-week' }
   /** The current free period or Plus, with its date line when the session has one. */
   | { kind: 'status'; eyebrow: MessageKey; line: string | null };
 
@@ -44,28 +45,31 @@ export interface MembershipView {
 /** Accounts whose checkout the server refuses: payment or deletion is being settled. */
 const cannotBuy = new Set(['pending']);
 
-export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView {
-  const state = accessState(session), billing = session?.capabilities.billing === true;
+/** Null before the session is known, and for everyone but subscribers while Plus is not on sale. */
+export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView | null {
+  if (!session) return null;
+  const state = accessState(session), billing = session.capabilities.billing === true, line = accessText(state, session.plusOnSale, locale).body;
+  if (!session.plusOnSale && state.kind !== 'plus') return null;
   const freeHint: MessageKey = 'No automatic charge at the end of your free period.';
   switch (state.kind) {
     case 'guest':
-      return { heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'sign-in' }, plans: true, action: billing ? 'sign-in' : null, hint: freeHint };
+      return { heading: 'Keep your edition coming.', box: { kind: 'free-week' }, plans: true, action: billing ? 'sign-in' : null, hint: freeHint };
     case 'plus':
       return {
-        heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: accessText(state, locale).body },
+        heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line },
         plans: false, action: billing ? 'manage' : null, hint: 'Cancelling renewal keeps access open through your paid period.',
       };
     case 'free-period':
       return {
         heading: 'Keep your edition coming.',
-        box: { kind: 'status', eyebrow: state.legacy ? 'Welcome month' : 'Free week active', line: accessText(state, locale).body },
+        box: { kind: 'status', eyebrow: state.legacy ? 'Welcome month' : 'Free week active', line },
         plans: true, action: billing ? 'checkout' : null, hint: freeHint,
       };
     default:
       return {
         heading: 'Keep your edition coming.',
-        box: session?.access.canActivateFreePeriod === true ? { kind: 'free-week', action: 'activate' } : null,
-        plans: true, action: billing && !cannotBuy.has(session?.access.kind ?? '') ? 'checkout' : null, hint: freeHint,
+        box: null,
+        plans: true, action: billing && !cannotBuy.has(session.access.kind) ? 'checkout' : null, hint: freeHint,
       };
   }
 }

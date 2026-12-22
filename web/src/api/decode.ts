@@ -702,8 +702,8 @@ export function decodeSession(value: unknown): Session {
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),
       ...(access.subscribed === undefined ? {} : { subscribed: flag(access.subscribed, "subscription status") }),
-      ...(access.canActivateFreePeriod === undefined ? {} : { canActivateFreePeriod: flag(access.canActivateFreePeriod, "free period availability") }),
     },
+    plusOnSale: flag(o.plusOnSale, "Plus availability"),
     capabilities: Object.fromEntries(
       Object.entries(capabilities).map(([key, value]) => [
         key,

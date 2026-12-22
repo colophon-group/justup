@@ -1,11 +1,12 @@
 // The membership page: what Plus gives, the free week or the current access, and the plan choice. Buying
 // asks the server for a hosted Stripe Checkout, and "Manage plan ↗" for the Stripe billing portal, and follows
 // the URL it returns. Coming back from Stripe it has the server check the payment; access changes only when the
-// server confirms it.
+// server confirms it. While Plus is not on sale only subscribers have a page here; everyone else goes to the search
+// page with Settings open.
 import { useEffect, useRef, useState } from 'react';
-import { type ApiClient, errorText, isAbortError } from '../../api/client.ts';
+import { type ApiClient, ApiError, errorText, isAbortError } from '../../api/client.ts';
 import type { BillingOperation, BillingPlan, Session } from '../../api/types.ts';
-import { pageHref } from '../../app/useRoute.ts';
+import { pageHref, replaceLocation } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { messages } from '../../i18n/messages.ts';
 import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './membership.ts';
@@ -41,7 +42,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const { t, notice, locale } = useInterfaceLocale();
   const view = membershipView(session, locale);
   const [plan, setPlan] = useState<BillingPlan>(DEFAULT_PLAN);
-  const [busy, setBusy] = useState<'checkout' | 'portal' | 'activate' | 'payment' | null>(null);
+  const [busy, setBusy] = useState<'checkout' | 'portal' | 'payment' | null>(null);
   const [status, setStatus] = useState('');
   // One key per plan, one for the portal and one for the payment check, kept until their operation is spent: a
   // retry, or a press after coming back from Stripe, gets the same operation (and its URL) instead of a second one.
@@ -64,6 +65,13 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   useEffect(() => {
     if (owner && billing && returnedFromStripe()) void checkPayment();
   }, [session, owner, billing]);
+  // A payment made just before sales closed is still checked here, and a result to read keeps the page.
+  const closed = session !== null && !view && !status && !(owner && billing && returnedFromStripe());
+  useEffect(() => {
+    if (!closed) return;
+    replaceLocation(pageHref('jobs', locale));
+    onSettings();
+  }, [closed]);
 
   function begin() {
     controller.current?.abort();
@@ -121,22 +129,20 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
       if (operation.error?.code === 'billing_reconcile_required') { await checkPayment(); return; }
       throw operationError(operation);
     } catch (error) {
-      if (!signal.aborted && !isAbortError(error)) { setStatus(pageError(error)); setBusy(null); }
+      if (signal.aborted || isAbortError(error)) return;
+      setStatus(pageError(error)); setBusy(null);
+      // Sales closed while this page was open: the session no longer offers Plus.
+      if (error instanceof ApiError && error.code === 'plus_not_on_sale') await onSessionRefresh();
     }
   }
-  async function activate() {
-    if (busy) return;
-    const signal = begin();
-    setBusy('activate'); setStatus('');
-    try {
-      await client.activateFreePeriod(signal);
-      if (signal.aborted) return;
-      await onSessionRefresh();
-    } catch (error) {
-      if (!signal.aborted && !isAbortError(error)) setStatus(pageError(error));
-    } finally { if (!signal.aborted) setBusy(null); }
-  }
 
+  if (!view) return <section id="membership-page" className="page">
+    <a className="back" href={pageHref('jobs', locale)} onClick={onSettings}>{t('← Settings')}</a>
+    {status ? <>
+      <div className="section-heading"><h1>{t('Justup Plus')}</h1></div>
+      <p id="membership-status" role="status">{notice(status)}</p>
+    </> : null}
+  </section>;
   const box = view.box;
   return <section id="membership-page" className="page">
     <a className="back" href={pageHref('jobs', locale)} onClick={onSettings}>{t('← Settings')}</a>
@@ -153,13 +159,12 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
         </ul>
         <p className="small-print">{t('Employers can’t buy a place in your results.')}</p>
       </div>
-      {session ? <div className="membership-choice" aria-busy={busy !== null}>
+      <div className="membership-choice" aria-busy={busy !== null}>
         {box?.kind === 'free-week' ? <div className="membership-trial">
           <span className="eyebrow">{t('Your first week')}</span>
           <h2>{t('Start with full access.')}</h2>
           <p>{t('Try your edition free for a week. No card required.')}</p>
-          <button type="button" className="button dark" id="start-free-week" disabled={busy !== null}
-            onClick={() => { if (box.action === 'sign-in') onSignIn(); else void activate(); }}>{t('Start your free week ↗')}</button>
+          <button type="button" className="button dark" id="start-free-week" onClick={onSignIn}>{t('Start your free week ↗')}</button>
         </div> : box?.kind === 'status' ? <div className="membership-status">
           <span className="eyebrow">{t(box.eyebrow)}</span>
           {box.line ? <p>{box.line}</p> : null}
@@ -178,7 +183,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
           {t(view.action === 'manage' ? 'Manage plan ↗' : 'Continue with Plus ↗')}</button> : null}
         <p className="settings-hint">{t(view.hint)}</p>
         <p id="membership-status" role="status" className={status ? undefined : 'sr-only'}>{notice(status)}</p>
-      </div> : null}
+      </div>
     </div>
   </section>;
 }

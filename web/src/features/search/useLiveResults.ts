@@ -4,16 +4,18 @@ import { ApiError, type ApiClient } from '../../api/client.ts';
 import { decodeLiveSnapshot, decodeLiveUnavailable, validEventId, type LiveSnapshot, type LiveUnavailable } from '../../api/liveResults.ts';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
 import type { SearchScope } from '../../api/types.ts';
-export function useLiveResults({ client, key, searchId, revision, scope, locale, active, enabled, receive, defer, flush, unavailable }:
+export function useLiveResults({ client, key, searchId, revision, scope, locale, active, enabled, receive, defer, flush, unavailable, reconnected }:
   { client: ApiClient; key: string; searchId: string; revision: number; scope: SearchScope; locale: InterfaceLocale; active: boolean; enabled: boolean;
-    receive: (event: LiveSnapshot, deferred: boolean) => void; defer: () => void; flush: () => void; unavailable: (reason: LiveUnavailable) => void }) {
+    receive: (event: LiveSnapshot, deferred: boolean) => void; defer: () => void; flush: () => void; unavailable: (reason: LiveUnavailable) => void;
+    /** Results arrive again after a connection was lost without notice, as when the server restarts. */
+    reconnected: () => void }) {
   const currentScope = useRef('');
   const scopeKey = `${key}:${active}:${enabled}`; currentScope.current = scopeKey;
-  const callbacks = useRef({ receive, defer, flush, unavailable }); callbacks.current = { receive, defer, flush, unavailable };
-  const resume = useRef({ key: '', id: null as string | null, recent: new Set<string>(), failures: 0, blocked: false, retry: 0 });
+  const callbacks = useRef({ receive, defer, flush, unavailable, reconnected }); callbacks.current = { receive, defer, flush, unavailable, reconnected };
+  const resume = useRef({ key: '', id: null as string | null, recent: new Set<string>(), failures: 0, blocked: false, lost: false, retry: 0 });
   const [retry, setRetry] = useState(0), [status, setStatus] = useState<'connecting' | 'live' | 'paused'>('paused');
   useEffect(() => {
-    if (resume.current.key !== key) resume.current = { key, id: null, recent: new Set(), failures: 0, blocked: false, retry };
+    if (resume.current.key !== key) resume.current = { key, id: null, recent: new Set(), failures: 0, blocked: false, lost: false, retry };
     const state = resume.current;
     if (state.retry !== retry) { state.retry = retry; state.failures = 0; state.blocked = false; }
     let disposed = false, connection: AbortController | null = null, timer: ReturnType<typeof setTimeout> | undefined;
@@ -37,6 +39,7 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
     const connect = () => {
       if (!allowed() || connection || timer) return;
       const request = new AbortController(); connection = request; setStatus('connecting');
+      let announced = false;
       void client.streamResults(scope, searchId, revision, locale, resume.current.id, request.signal, frame => {
         if (request.signal.aborted || connection !== request || !allowed()) return;
         if (frame.event === 'snapshot') {
@@ -46,8 +49,10 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
           resume.current.id = frame.id; resume.current.recent.add(frame.id);
           while (resume.current.recent.size > 64) resume.current.recent.delete(resume.current.recent.values().next().value!);
           state.failures = 0; setStatus('live'); apply(event);
+          if (state.lost) { state.lost = false; callbacks.current.reconnected(); }
         } else if (frame.event === 'unavailable') {
           const reason = decodeLiveUnavailable(JSON.parse(frame.data));
+          announced = true;
           if (reason !== 'reconnect') state.blocked = true;
           setStatus('paused'); callbacks.current.unavailable(reason); request.abort();
         } else throw new Error('Unknown live event');
@@ -61,6 +66,7 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
       }).finally(() => {
         if (connection !== request) return;
         connection = null;
+        if (!announced) state.lost = true;
         if (!allowed()) return;
         if (++state.failures > 8) { state.blocked = true; setStatus('paused'); return; }
         timer = setTimeout(() => { timer = undefined; connect(); }, Math.min(state.failures, 8) * 1000);

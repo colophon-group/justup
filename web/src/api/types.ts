@@ -37,15 +37,19 @@ export interface Session {
     /** True when a free period is the Jobseek welcome month rather than the standard free week. */
     legacy: boolean;
     billingEnabled: boolean;
+    /** Null on a free account means that its access has no end. */
     until?: string | null;
     /** On an `expired` account: the grant that ended last. */
     ended?: 'free_period' | 'paid';
     /** True while a subscription exists that deleting the account would end, paid or not. */
     subscribed?: boolean;
-    /** True when this account can start its free week now (`POST /access/activate`). */
-    canActivateFreePeriod?: boolean;
     description?: string;
   };
+  /**
+   * Whether Plus can be bought now. Prices, plans and links to them show only then. `capabilities.billing` is
+   * something else: whether a Stripe action can run at this moment.
+   */
+  plusOnSale: boolean;
   capabilities: Record<string, boolean>;
   authentication: {
     method: string;

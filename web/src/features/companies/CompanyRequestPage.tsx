@@ -109,7 +109,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
     <div className="request-layout">
       <aside><p className="request-lead">{t("Your next role could be")}<br />{t("at a company we don’t")}<br />{t("know about. Yet.")}</p>
         <ol className="request-steps"><li id="step-find" className={stage === 'find' ? 'active' : ''}><span>01</span>{" "}{t("Send us a lead")}</li><li id="step-confirm" className={stage === 'confirm' ? 'active' : ''}><span>02</span>{" "}{t("Confirm it’s the one")}</li><li id="step-add" className={stage === 'add' ? 'active' : ''}><span>03</span>{" "}{t("We start adding it")}</li></ol>
-        <p className="request-note">{t("Plus members get priority.")}<br />{t("Help grow the edition.")}</p>
+        <p className="request-note">{session?.plusOnSale ? <>{t("Plus members get priority.")}<br /></> : null}{t("Help grow the edition.")}</p>
       </aside>
       <div id="request-content" ref={content}>
         {looking ? null : !request ? <>
@@ -136,7 +136,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
             <span className={`status ${status.tone}`}>{status.label}</span>
             {status.note ? <p className="status-note">{status.note}</p> : null}
           </div>
-          <div className="candidate-actions">{canPrioritize(status)
+          <div className="candidate-actions">{canPrioritize(status) && (session?.access.fullAccess || session?.plusOnSale)
             ? <button className="button dark" id="accept-company" disabled={flow.busy} onClick={() => { if (session?.access.fullAccess) act(flow.accept); else openPage(pageHref('membership', locale)); }}>{t("Yes, request priority ↗")}</button>
             : <button className="button dark" id="open-company" onClick={() => { flow.discard(); openPage(pageHref('company', locale, listedId)); }}>{t("See company coverage ↗")}</button>}
             <button className="text-link" id="reject-company" disabled={flow.busy} onClick={() => act(flow.reject)}>{t("Not this company")}</button></div>
@@ -161,7 +161,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
           <h2 data-step-focus tabIndex={-1} className="success-copy">{added}</h2>
           {isBeingAdded(candidate) ? <p>{t("Its company profile is ready. Next, we’ll start checking its career page for jobs.")}</p> : null}
           {status ? <div className="candidate"><span className={`status ${status.tone}`}>{status.label}</span>
-            {request.priority ? <p className="status-note">{request.priority === 'premium' ? `${t("Plus priority")} · ${t("Your request gets priority.")}` : t("Standard request")}</p> : null}</div> : null}
+            {request.priority ? <p className="status-note">{request.priority === 'premium' ? `${t("Priority request")} · ${t("Your request gets priority.")}` : t("Standard request")}</p> : null}</div> : null}
           <div className="candidate-actions">{addedId ? <a className="button dark" href={pageHref("company", locale, addedId)}>{t("See the company ↗")}</a> : null}
             <a className="text-link" href={pageHref("companies", locale)} onClick={onTrackRequests}>{t("Track your request")}</a></div>
           {isBeingAdded(candidate) ? <p className="small-print">{t("Jobs will appear once we start checking the company’s career page.")}</p> : null}
