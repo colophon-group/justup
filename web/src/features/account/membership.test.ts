@@ -25,11 +25,18 @@ test('an account whose session says it can start the free week starts it here; o
   assert.deepEqual(membershipView(session({ kind: 'ready' }), 'en').box, null);
 });
 
-test('a free week or welcome month shows its end, only when the session carries it', () => {
+test('a free week or welcome month shows its end, only when the session carries it, and says that buying now does not add it', () => {
   assert.deepEqual(membershipView(session({ kind: 'free', fullAccess: true, until: '2026-12-17T12:00:00.000Z' }), 'en'), {
     heading: 'Keep your edition coming.', box: { kind: 'status', eyebrow: 'Free week active', line: 'Full access until 17 December 2026.' },
-    plans: true, current: null, action: 'checkout', renewal: null, hint: freeHint,
+    plans: true, current: null, action: 'checkout', renewal: null, hint: 'If you subscribe now, you pay today and your paid period starts today. Your free access until 17 December 2026 is not added.',
   });
+  for (const locale of ['de', 'fr', 'it', 'es'] as const) {
+    const { hint } = membershipView(session({ kind: 'free', fullAccess: true, until: '2026-12-17T12:00:00.000Z' }), locale);
+    assert.match(hint ?? '', /17/); assert.doesNotMatch(hint ?? '', /If you subscribe/);
+  }
+  // Without a date, or without a button to buy, there is nothing to warn about.
+  for (const [until, billing] of [[null, true], ['2026-12-17T12:00:00.000Z', false]] as const)
+    assert.equal(membershipView(session({ kind: 'free', fullAccess: true, until }, reader, billing), 'en').hint, freeHint);
   assert.deepEqual(membershipView(session({ kind: 'free', fullAccess: true, legacy: true, until: '2027-01-05T12:00:00.000Z' }), 'de').box,
     { kind: 'status', eyebrow: 'Welcome month', line: 'Voller Zugang bis 5. Januar 2027.' });
   assert.deepEqual(membershipView(session({ kind: 'free', fullAccess: true, until: null }), 'en').box,
@@ -37,7 +44,7 @@ test('a free week or welcome month shows its end, only when the session carries 
 });
 
 test('Plus shows its renewal or access-until date and manages the plan in the billing portal', () => {
-  const plus = (kind: string, until: string | null) => membershipView(session({ kind, fullAccess: true, until, plan: 'weekly' }), 'en');
+  const plus = (kind: string, until: string | null) => membershipView(session({ kind, fullAccess: true, until, plan: 'weekly', renewalStopped: kind === 'cancelled' }), 'en');
   assert.deepEqual(plus('paid', '2027-01-10T12:00:00.000Z'), {
     heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: 'Renews on 10 January 2027.' },
     plans: false, current: 'weekly', action: 'manage', renewal: { change: 'cancel', confirm: 'Your access stays open through the current paid period. Your searches and followed companies stay saved.' }, hint: 'Cancelling renewal keeps access open through your paid period.',
@@ -56,6 +63,10 @@ test('while the next period is being billed, cancelling says that it is still pa
   assert.equal(confirm('2027-01-17T12:00:00.000Z', 'en'), 'Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until 17 January 2027. Your searches and followed companies stay saved.');
   assert.match(confirm('2027-01-17T12:00:00.000Z', 'de') ?? '', /bis 17\. Januar 2027 offen/);
   assert.match(confirm(null, 'en') ?? '', /you still pay for it and your access runs until it ends/);
+  // Cancelled during that time: the session is still "paid", and the page offers to resume.
+  const stopped = membershipView(session({ kind: 'paid', fullAccess: true, plan: 'weekly', until: '2027-01-10T15:00:00.000Z', billedUntil: '2027-01-17T12:00:00.000Z', renewalStopped: true }), 'en');
+  assert.deepEqual(stopped.renewal, { change: 'resume' });
+  assert.deepEqual(stopped.box, { kind: 'status', eyebrow: 'Plus active', line: 'Access continues until 17 January 2027.' });
 });
 
 test('a failed renewal whose paid period is over leads to the billing portal, not to another purchase', () => {

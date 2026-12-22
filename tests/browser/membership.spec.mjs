@@ -14,6 +14,8 @@ const billingOff = current => ({ ...current, access: { ...current.access, billin
 const ready = { kind: 'ready', fullAccess: false, legacy: false, billingEnabled: true, canActivateFreePeriod: true, description: 'Your free period is ready to start.' };
 const limited = { kind: 'limited', fullAccess: false, legacy: false, billingEnabled: true, canActivateFreePeriod: false, description: 'Verify your account to start your free period.' };
 const freeHint = 'No automatic charge at the end of your free period.';
+const buyNowHint = until => `If you subscribe now, you pay today and your paid period starts today. Your free access until ${until} is not added.`;
+const plusCancelled = { ...access.plus, kind: 'cancelled', renewalStopped: true };
 const plusHint = 'Cancelling renewal keeps access open through your paid period.';
 const states = {
   visitor: { session: visitor, heading: 'Keep your edition coming.', freeWeek: true, status: null, plus: false, hint: freeHint },
@@ -21,10 +23,10 @@ const states = {
   // The server refuses checkout to these two, so they get no button.
   unverified: { session: account(limited), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, button: false, hint: freeHint },
   settling: { session: account({ kind: 'pending', fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Payment status is being checked.' }), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, button: false, hint: freeHint },
-  freeWeek: { session: account(access.freeWeek), heading: 'Keep your edition coming.', freeWeek: false, status: ['Free week active', 'Full access until 17 December 2026.'], plus: false, hint: freeHint },
-  welcomeMonth: { session: account(access.welcomeMonth), heading: 'Keep your edition coming.', freeWeek: false, status: ['Welcome month', 'Full access until 5 January 2027.'], plus: false, hint: freeHint },
+  freeWeek: { session: account(access.freeWeek), heading: 'Keep your edition coming.', freeWeek: false, status: ['Free week active', 'Full access until 17 December 2026.'], plus: false, hint: buyNowHint('17 December 2026') },
+  welcomeMonth: { session: account(access.welcomeMonth), heading: 'Keep your edition coming.', freeWeek: false, status: ['Welcome month', 'Full access until 5 January 2027.'], plus: false, hint: buyNowHint('5 January 2027') },
   plus: { session: account(access.plus), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Renews on 10 January 2027.'], plus: true, renewal: 'Cancel renewal', hint: plusHint },
-  cancelled: { session: account({ ...access.plus, kind: 'cancelled' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, renewal: 'Resume renewal', hint: plusHint },
+  cancelled: { session: account(plusCancelled), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, renewal: 'Resume renewal', hint: plusHint },
   pastDue: { session: account({ ...access.plus, kind: 'past_due' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, renewal: 'Cancel renewal', hint: plusHint },
   paymentDue: { session: account({ kind: 'past_due', fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Your last payment failed. Update your payment method to get full access back.' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Justup Plus', 'Your last payment failed. Update your payment method to get full access back.'], plus: true, renewal: 'Cancel renewal', card: false, hint: null },
   freePeriodEnded: { session: account(access.freePeriodEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
@@ -118,7 +120,7 @@ for (const width of [1411, 390]) {
     test('Plus opens the billing portal the server returns', async ({ page }) => {
       await page.route('https://billing.stripe.com/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Billing</title><p>Hosted portal</p>' }));
       const operation = { operation: { id: '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f', kind: 'portal', status: 'ready', url: portalUrl, expiresAt: null, retryAfterMs: null, error: null } };
-      const { membership, calls } = await openMembership(page, account({ ...access.plus, kind: 'cancelled' }), { 'POST /account/billing/manage': { status: 202, body: operation } });
+      const { membership, calls } = await openMembership(page, account(plusCancelled), { 'POST /account/billing/manage': { status: 202, body: operation } });
       await membership.getByRole('button', { name: 'Manage plan ↗', exact: true }).click();
       await page.waitForURL(portalUrl);
       const posts = calls.filter(call => call.key === 'POST /account/billing/manage');
@@ -189,6 +191,41 @@ for (const width of [1411, 390]) {
       await expect(page.locator('#membership-submit')).toBeEnabled();
       await expect(page.locator('#membership-submit')).toHaveText('Continue with Plus ↗');
       await expect(page.locator('#membership-status')).toHaveText('');
+    });
+
+    test('a payment check that fails says so, offers no second purchase, and is repeated until it succeeds', async ({ page }) => {
+      const id = '8a9b0c1d-2e3f-4a4b-8c6d-7e8f9a0b1c2d', keys = [];
+      let current = account(access.freeWeek), result = 'failed';
+      await page.clock.install({ time: now });
+      await mockApi(page, {
+        'GET /session': () => current,
+        'POST /account/billing/reconcile': ({ body }) => {
+          keys.push(body.requestKey);
+          if (result === 'ready') current = account(access.plus);
+          return { status: 202, body: operation(id, result, { kind: 'reconcile', ...(result === 'failed' ? { error: { code: 'processing_unavailable', retryable: true } } : {}) }) };
+        },
+      });
+      await page.goto('/?billing=return#membership');
+      const membership = page.locator('#membership-page'), status = membership.locator('#membership-status');
+      const unchecked = 'We couldn’t check yet whether a payment was made. This page keeps trying.';
+      await expect(status).toHaveText(unchecked);
+      await expect(membership.locator('.membership-status')).toHaveText('Free week activeFull access until 17 December 2026.');
+      await expect(membership.locator('#membership-submit')).toHaveCount(0);
+      await expect(membership.locator('.membership-choice > .settings-hint')).toHaveCount(0);
+      // The marker stays, so opening the page again checks again.
+      await expect(page).toHaveURL(/\?billing=return#membership$/);
+      const failed = keys.length;
+      await page.clock.fastForward(15_000);
+      await expect.poll(() => keys.length).toBe(failed + 1);
+      await expect(status).toHaveText(unchecked);
+      result = 'ready';
+      // The second wait is twice as long.
+      await page.clock.fastForward(30_000);
+      await expect(membership.locator('.membership-status')).toHaveText('Plus activeRenews on 10 January 2027.');
+      await expect(status).toHaveText('');
+      await expect(page).toHaveURL(/\/#membership$/);
+      // Each check is a new request; one repeated with its old key would return the failed operation.
+      expect(new Set(keys.slice(-3)).size).toBe(3);
     });
 
     test('a key whose operation is spent is replaced within the same press', async ({ page }) => {
@@ -276,7 +313,7 @@ for (const width of [1411, 390]) {
       let current = account(access.plus);
       const { membership, calls } = await openMembership(page, () => current, {
         'POST /account/billing/cancel-renewal': { status: 202, body: operation(cancelId, 'pending', { kind: 'cancel_renewal', retryAfterMs: 50 }) },
-        [`GET /account/billing/operations/${cancelId}`]: () => { current = account({ ...access.plus, kind: 'cancelled' }); return operation(cancelId, 'ready', { kind: 'cancel_renewal' }); },
+        [`GET /account/billing/operations/${cancelId}`]: () => { current = account(plusCancelled); return operation(cancelId, 'ready', { kind: 'cancel_renewal' }); },
         'POST /account/billing/resume-renewal': () => { current = account(access.plus); return { status: 202, body: operation(resumeId, 'ready', { kind: 'resume_renewal' }) }; },
       });
       const dialog = page.getByRole('dialog', { name: 'Cancel renewal?' }), button = membership.locator('#membership-renewal');
@@ -306,11 +343,20 @@ for (const width of [1411, 390]) {
     });
 
     test('while the next period is being billed the dialog says that it is still paid, before the reader confirms', async ({ page }) => {
-      const { membership } = await openMembership(page, account({ ...access.plus, billedUntil: '2027-01-10T12:00:00.000Z', until: '2026-12-10T15:00:00.000Z' }));
+      const billed = { ...access.plus, billedUntil: '2027-01-10T12:00:00.000Z', until: '2026-12-10T15:00:00.000Z' };
+      let current = account(billed);
+      const { membership } = await openMembership(page, () => current, {
+        'POST /account/billing/cancel-renewal': () => { current = account({ ...billed, renewalStopped: true }); return { status: 202, body: operation('0c1d2e3f-4a5b-4c6d-8e8f-9a0b1c2d3e4f', 'ready', { kind: 'cancel_renewal' }) }; },
+      });
       await membership.locator('#membership-renewal').click();
       await expect(page.locator('#cancel-plan-description')).toHaveText('Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until 10 January 2027. Your searches and followed companies stay saved.');
       await expect(page.locator('#confirm-cancel-plan')).toBeInViewport({ ratio: 1 });
       await capture(page, `${width === 390 ? 'm390' : 'desktop'}-membership-cancel-dialog-billed`);
+      // The session still says "paid", because that payment is under way, and that no other one follows.
+      await page.locator('#confirm-cancel-plan').click();
+      await expect(membership.locator('#membership-status')).toHaveText('Renewal cancelled. Your current access stays open.');
+      await expect(membership.locator('.membership-status')).toHaveText('Plus activeAccess continues until 10 January 2027.');
+      await expect(membership.locator('#membership-renewal')).toHaveText('Resume renewal');
     });
 
     test('after a failed payment the dialog says that cancelling ends the subscription now', async ({ page }) => {
@@ -328,7 +374,7 @@ for (const width of [1411, 390]) {
 
     test('a refused change says why, in the interface language, and shows the access the session has', async ({ page }) => {
       const refused = code => ({ status: 202, body: operation('9d0e1f2a-3b4c-4d5e-8f7a-8b9c0d1e2f3a', 'failed', { kind: 'resume_renewal', error: { code, retryable: true } }) });
-      let current = account({ ...access.plus, kind: 'cancelled' }), answer = refused('billing_renewal_refused');
+      let current = account(plusCancelled), answer = refused('billing_renewal_refused');
       const { membership } = await openMembership(page, () => current, { 'POST /account/billing/resume-renewal': () => answer });
       await membership.locator('#membership-renewal').click();
       await expect(membership.locator('#membership-status')).toHaveText('This subscription cannot be renewed because a payment was refunded or disputed. You can choose a plan again when it ends.');
