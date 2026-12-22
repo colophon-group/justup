@@ -13,6 +13,7 @@ const CATEGORIES = Object.freeze({
   codeAddress: { ceiling: 5, windowMs: 60 * MINUTE },
   codeAddressTotal: { ceiling: 20, windowMs: 60 * MINUTE },
   codeAttempt: { ceiling: 15, windowMs: 60 * MINUTE },
+  visitor: { ceiling: 20, windowMs: 60 * MINUTE },
   signup: { ceiling: 10, windowMs: 60 * MINUTE },
 });
 

@@ -26,7 +26,7 @@ export function accessSegment(viewer) {
   return 'unknown';
 }
 
-export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,beforePrivateDelete,withPrivateTransaction,maxEvents=10_000,maxExecutions=5_000}={}) {
+export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEvents=10_000,maxExecutions=5_000}={}) {
   if(!db||typeof ownerAuthority!=='function'||![maxEvents,maxExecutions].every(n=>Number.isInteger(n)&&n>0)||maxEvents>10_000||maxExecutions>5_000)throw new TypeError('Invalid product record configuration.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_journey_events(
     owner_id TEXT NOT NULL,event_key TEXT NOT NULL,event TEXT NOT NULL,at INTEGER NOT NULL,
@@ -44,12 +44,9 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,befor
   const retainedAuthority=owner=>token(owner)?ownerAuthority(owner,{allowUnavailable:true}):null;
   const taskAuthority=task=>{const current=authority(task.ownerId,task.payload?.presentationLocale);return current&&(!current.processingPolicy||current.processingPolicy.key===task.payload?.policyKey);};
   const save=work=>{db.exec('SAVEPOINT product_record');try{const result=work();db.exec('RELEASE product_record');return result;}catch(error){db.exec('ROLLBACK TO product_record; RELEASE product_record');throw error;}};
-  function erase(work) {
-    const run=()=>{beforePrivateDelete?.();return work();};
-    if(typeof beforePrivateDelete!=='function'&&db.prepare('PRAGMA database_list').all().some(r=>r.name==='main'&&r.file))throw new Error('Private record cleanup is unavailable.');
-    if(db.isTransaction)return run();
-    return withPrivateTransaction?withPrivateTransaction(run):transaction(db,run);
-  }
+  // Age and row limits apply again to a restored database, so retention leaves
+  // backups valid. Only account deletion goes through the private-deletion barrier.
+  const erase=work=>db.isTransaction?work():transaction(db,work);
   const evaluations=createEvaluationRecords({db,now,erase,ownerAuthority});
   function cleanup() {
     evaluations.cleanup();
