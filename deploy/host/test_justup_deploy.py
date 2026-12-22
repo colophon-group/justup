@@ -1319,23 +1319,50 @@ class DeployTest(unittest.TestCase):
         self.host.copy_backup = lambda *args: (copied(*args), kill())
 
     def test_a_restore_that_a_power_loss_cut_off_is_finished_by_request(self):
-        for place, cut in {"copying": self.cut_while_copying, "before the swap": self.cut_at_replace("preview.sqlite")}.items():
-            with self.subTest(place):
-                self.setUp()
-                self.with_backup()
-                shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
-                self.cut_off(f"restore-opened {'a' * 64}", cut)
-                self.assertTrue((self.volume / "restore/work/set").is_dir())
-                self.assertTrue(self.ask("status")["restoreUnfinished"])
-                self.assertEqual(self.state()["preview.sqlite"], "live")
-                # The old database is in place and was never restored, so there is nothing to compare.
-                self.billing = self.failure("not_restored")
-                self.assertEqual(self.ask("check-billing"), {"restoredBilling": "not_restored"})
-                self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
-                status = self.ask("status")
-                self.assertEqual((self.started(), status["restoreUnfinished"], status["lastRestore"]), ([tool.SERVICES], False, None))
-                # The opened backup is still needed: it was not restored.
-                self.assertEqual([path.name for path in (self.volume / "restore").iterdir()], ["set"])
+        self.with_backup()
+        shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
+        self.cut_off(f"restore-opened {'a' * 64}", self.cut_at_replace("preview.sqlite"))
+        self.assertTrue((self.volume / "restore/work/set").is_dir())
+        self.assertTrue(self.ask("status")["restoreUnfinished"])
+        self.assertEqual(self.state()["preview.sqlite"], "live")
+        # The old database is in place and was never restored, so there is nothing to compare.
+        self.billing = self.failure("not_restored")
+        self.assertEqual(self.ask("check-billing"), {"restoredBilling": "not_restored"})
+        self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
+        status = self.ask("status")
+        self.assertEqual((self.started(), status["restoreUnfinished"], status["lastRestore"]), ([tool.SERVICES], False, None))
+        # The opened backup is still needed: it was not restored.
+        self.assertEqual([path.name for path in (self.volume / "restore").iterdir()], ["set"])
+
+    def test_a_restore_that_was_cut_off_while_it_copied_has_stopped_nothing(self):
+        def cut():
+            self.setUp()
+            self.with_backup()
+            self.cut_off(f"restore {SET} {SET}", self.cut_while_copying)
+            self.assertTrue((self.volume / "restore/work/set").is_dir())
+            self.assertTrue(self.ask("status")["restoreUnfinished"])
+            self.commands.clear()
+
+        cut()
+        with self.assertRaisesRegex(tool.Refused, "No restored database waits"):
+            self.ask("skip-billing")
+        self.assertEqual(self.ask("check-billing"), {"restoredBilling": "not_restored"})
+        # Nothing was compared, and no service was started again under its readers.
+        self.assertEqual(self.commands, [command for command in self.commands if command[1] == "is-active"])
+        self.assertEqual((self.ask("status")["restoreUnfinished"], list((self.volume / "restore").iterdir())), (False, []))
+        # A deployment activates its release as always, and another restore begins as the first one.
+        cut()
+        self.deploy(1)
+        self.assertTrue(self.started())
+        cut()
+        self.ask(f"restore {SET} {SET}")
+        status = self.ask("status")
+        self.assertEqual((status["restoreUnfinished"], status["lastRestore"]["set"], list((self.volume / "restore").iterdir())), (False, SET, []))
+        cut()
+        self.free = 0
+        with self.assertRaisesRegex(tool.Refused, "nothing was stopped"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.ask("status")["restoreUnfinished"], self.started(), list((self.volume / "restore").iterdir())), (False, [], []))
 
     def test_a_restore_that_was_cut_off_after_the_swap_is_known_and_leaves_no_copy(self):
         for opened in (False, True):

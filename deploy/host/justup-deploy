@@ -790,7 +790,7 @@ class Host:
         return current
 
     def restore_mark(self) -> dict:
-        """What is known of a restore that has not ended, or nothing."""
+        """What is known of a restore that has not ended, or nothing. Until it has begun to stop something, only `stopping` is known."""
         mark = self.volume / RESTORING
         return json.loads(mark.read_text()) if mark.exists() else {}
 
@@ -811,7 +811,7 @@ class Host:
             raise Refused("The time belongs only to a repeated restore; status shows the last one. Nothing was done")
 
     def restoring(self) -> str:
-        """The release that ran before a restore that has not ended, or nothing."""
+        """The release that ran before a restore that has stopped something and has not ended, or nothing."""
         return self.restore_mark().get("proven", "")
 
     def start_ingest(self) -> dict:
@@ -959,8 +959,8 @@ class Host:
         return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
-                # True from before a restore stops anything until everything runs again, also after one that was cut off.
-                "restoreUnfinished": bool(self.restoring()), "lastRestore": self.last_restore(),
+                # True from before a restore copies anything until everything runs again, also after one that was cut off.
+                "restoreUnfinished": bool(self.restore_mark()), "lastRestore": self.last_restore(),
                 "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0], *ALERT, *BACKUP)},
                 "backups": sorted(path.name for path in (self.volume / "backups").glob("*Z") if SET.fullmatch(path.name)),
                 "rootFreeBytes": self.free(self.root), "volumeFreeBytes": self.free(self.volume)}
@@ -1138,6 +1138,9 @@ class Host:
             raise Refused("There is no release")
         if not mark:
             print("Note: no restore is open; this only compares again", file=sys.stderr, flush=True)
+        elif not self.restoring():
+            self.finish_restore()
+            return {"restoredBilling": "not_restored"}
         # What the restore found out before it stopped anything still holds.
         result = self.record_skip() if mark.get("billing") == "none" and not self.sells(slot) else self.compare_billing()
         self.finish_restore()
@@ -1147,7 +1150,7 @@ class Host:
         """Open a restored database without the comparison, when nothing shows whether anybody paid."""
         self.check_mounted()
         slot, mark = self.link("current"), self.restore_mark()
-        if not slot or not mark:
+        if not slot or not self.restoring():
             raise Refused("No restored database waits for its comparison with Stripe")
         if self.sells(slot) or mark["billing"] == "none":
             raise Refused("Nothing has to be skipped here; send check-billing")
@@ -1174,7 +1177,7 @@ class Host:
         slot, mark, live = self.link("current"), self.restore_mark(), self.volume / "state" / DATABASE
         if not mark:
             return
-        proven, root = mark["proven"], self.volume / "restore"
+        proven, root = self.restoring(), self.volume / "restore"
         # The mark names a database before it is put in place, so only the file that is there now counts.
         placed = [entry for entry in mark.get("restored", []) if live.is_file() and entry["file"] == live.stat().st_ino]
         # Before anything starts, so that no write comes between the restore and its record.
@@ -1184,7 +1187,10 @@ class Host:
         for directory in (root / "work", *((root / "set", root / "journal") if placed and placed[-1]["opened"] else ())):
             if directory.exists():
                 shutil.rmtree(directory)
-        if slot.name == proven:
+        if not proven:
+            # Cut off while it copied: everything still runs, or has started again with the host.
+            pass
+        elif slot.name == proven:
             self.start_all(slot)
             if self.link("previous") == slot:
                 self.set_link("previous", None)
@@ -1270,7 +1276,7 @@ class Host:
 
     def replace_database(self, name: str, chosen: Path, journal: Path, public_key) -> dict:
         self.check_mounted()
-        slot, mark = self.link("current"), self.restore_mark()
+        slot, mark = self.link("current"), self.restore_mark() if self.restoring() else {}
         # No release becomes healthy on a broken database, so a deployment or a rollback on one leaves an activation cut off.
         # A restore is the way out of that; the release that proved healthy last is then the previous one.
         good = self.link("previous") if self.activating() else slot
@@ -1287,7 +1293,7 @@ class Host:
         try:
             if not mark:
                 # Before the first copy, so that check-billing also deletes what is left when this is cut off early.
-                self.write(self.volume / RESTORING, json.dumps({"proven": good.name, "billing": "none"}).encode(), 0o600)
+                self.write(self.volume / RESTORING, json.dumps({"stopping": False}).encode(), 0o600)
                 self.sync(self.volume)
             self.make_directory(work, 0o700, *self.account("justup-preview-api"))
             unpacked = self.copy_backup(chosen, work / "set")
@@ -1309,7 +1315,7 @@ class Host:
             billing = "compare" if sells or sold or mark.get("billing") == "compare" else "unknown" if mark or stripe == "unknown" else "none"
             stopping = True
             try:
-                self.write(self.volume / RESTORING, json.dumps({**mark, "proven": mark.get("proven") or good.name, "billing": billing}).encode(), 0o600)
+                self.write(self.volume / RESTORING, json.dumps({**mark, "stopping": True, "proven": mark.get("proven") or good.name, "billing": billing}).encode(), 0o600)
                 self.sync(self.volume)
                 # Disabled too, so that a restart of the host starts nothing before the restore has ended or was undone.
                 self.systemctl("disable", *SERVICES, *STARTED)

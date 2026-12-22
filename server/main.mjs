@@ -100,9 +100,9 @@ export async function createConfiguredApplication({ config = {}, ...options } = 
 // Makes a restored backup safe to serve: repeats the deletions made since it was
 // taken, revokes sessions and visitors, pauses paid access until the provider
 // confirms it, and clears short-lived private rows.
-export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.now } = {}) {
+export async function prepareRestoredDatabase({ dbPath, journalPath, sharedState = false, now = Date.now } = {}) {
   if (typeof dbPath !== 'string' || dbPath === ':memory:' || !lstatSync(dbPath).isFile() || lstatSync(dbPath).isSymbolicLink()) throw new Error('Use an existing restored application database file.');
-  const store = openStore(dbPath);
+  const store = openStore(dbPath, { sharedState });
   try {
     const { deletions, lastEntryAt } = deletionsToReplay({ db: store.db, path: journalPath });
     const { createApiServices } = await import('./composition.mjs');
@@ -155,7 +155,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (!livePath) throw new Error('Set explicit JUSTUP_DB_PATH.');
     const restored = resolve(args[1]);
     if (restored === resolve(livePath) || !lstatSync(restored).isFile() || lstatSync(restored).isSymbolicLink()) throw new Error('Use a separate restored application database file.');
-    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(livePath, { path, sharedState }) })));
+    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(livePath, { path, sharedState }), sharedState })));
   } else if (args[0] === '--new-deletion-journal' && args.length === 1) {
     const { dbPath: livePath, sharedState, deletionJournalPath: path } = storageFromEnv(process.env);
     process.umask(sharedState ? 0o007 : 0o077);
