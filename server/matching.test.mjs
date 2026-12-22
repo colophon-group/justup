@@ -185,9 +185,10 @@ test('a host that asks to wait leaves the postings undecided and the scan paused
   const s = hosted(t, { count: 40 });
   s.source.fail = (kind, call) => call === 1 ? new Response('', { status: 429, headers: { 'Retry-After': '30' } }) : null;
   const first = s.page(), started = s.time(), task = await s.run();
-  assert.deepEqual([task.output.pause, task.output.insufficient, s.calls()], ['dependency_unavailable', 0, 0]);
+  // Five requests were already on their way behind the refused one; nothing else is asked for or marked.
+  assert.deepEqual([task.output.pause, task.output.insufficient, s.decided(), s.source.calls.body.length], ['dependency_unavailable', 0, 5, 6]);
+  assert.equal(s.db.prepare('SELECT decision FROM justup_match_jobs WHERE position=0').get().decision, null);
   assert.ok(s.time() < started + 15_000, 'a check does not wait for the host longer than its limit');
-  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_match_jobs WHERE decision='insufficient_evidence'").get().n, 0);
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts WHERE decision=?').get('insufficient_evidence').n, 0);
   const { retry_at: retryAt } = s.db.prepare('SELECT retry_at FROM justup_match_scans').get();
   assert.ok(retryAt >= started + 30_000 && retryAt <= started + 32_000, `resumes after ${retryAt - started} ms`);
@@ -195,8 +196,7 @@ test('a host that asks to wait leaves the postings undecided and the scan paused
   s.advance(retryAt - 1 - s.time()); s.page({ cursor: first.continuation.cursor }); assert.equal(s.tasks.claim(), null);
   assert.equal(s.source.calls.body.length, asked);
   s.advance(1); s.page({ cursor: first.continuation.cursor }); await s.run();
-  assert.ok(s.decided() > 0);
-  assert.deepEqual(s.page({ cursor: first.continuation.cursor }).items.map((j) => j.id), s.jobs().slice(0, 12).map((j) => j.id).slice(0, s.decided()));
+  assert.deepEqual(s.page({ cursor: first.continuation.cursor }).items.map((j) => j.id), s.jobs().slice(0, 12).map((j) => j.id));
 });
 
 test('a cancelled check sends no further description request', async (t) => {

@@ -290,7 +290,7 @@ test('a sweep that loses a large share of the listed postings fails before any l
   answer(all.slice(0, 260).map((job, index) => index < 21 ? { ...job, first_seen_at: job.first_seen_at - 1 } : job));
   await refused({ received: 260, distinct: 260, missing: 40, redated: 21 });
   // A fifth may go missing in one run; the bound counts from more than that.
-  answer(all.slice(0, 239)); await refused({ received: 239, missing: 61 });
+  answer(all.slice(0, 239)); await refused({ received: 239, distinct: 239, missing: 61 });
   answer(all.slice(0, 240)); f.advance(60_000);
   assert.equal((await f.run()).withdrawn, 60); assert.equal(listed(), 240);
   // An operator accepts a genuine drop for one run; the next run is guarded again.
@@ -451,7 +451,7 @@ test('posting-language tags pass to the store as strings, and the description ke
 
 test('hosts are configuration with HTTPS defaults', () => {
   assert.deepEqual(ingestConfigFromEnv({ JUSTUP_DB_PATH: '/state/db.sqlite' }), { dbPath: '/state/db.sqlite', sharedState: false,
-    ...DEFAULT_SOURCE, searchRequestsPerMinute: 120, deadlineMs: 40 * 60_000 });
+    ...DEFAULT_SOURCE, searchRequestsPerMinute: 120, deadlineMs: 65 * 60_000 });
   assert.equal(ingestConfigFromEnv({ JUSTUP_INGEST_SEARCH_REQUESTS_PER_MINUTE: '30' }).searchRequestsPerMinute, 30);
   assert.equal(ingestConfigFromEnv({ JUSTUP_INGEST_SEARCH_ORIGIN: 'https://search.example/' }).searchOrigin, 'https://search.example');
   for (const [name, value] of [['INGEST_SEARCH_ORIGIN', 'http://search.example'],
