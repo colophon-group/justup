@@ -10,31 +10,36 @@ Only an operator who is root on the host can run: justup-deploy install <extract
 import datetime
 import fcntl
 import grp
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
 import re
+import resource
 import select
 import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import time
 import urllib.request
 import uuid
+import zlib
 
 VOLUME = "/srv/justup_preview"
 ROOT_DISK_FLOOR = 5 * 1000**3
 VOLUME_RESERVE = 256 * 1024**2
 CONFIG_LIMIT = 64 * 1024
+MANIFEST_LIMIT = 1024**2
+# This program runs outside the Justup slice, so it limits its own memory.
+MEMORY_LIMIT = 256 * 1024**2
 CONFIG = {"api.env": True, "runner.env": True, "runner.json": True, "tunnel.env": True, "ingest.env": False}
 SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
 MOUNT = "srv-justup_preview.mount"
-UNITS = frozenset((*SERVICES, *INGEST, "justup-preview.slice", MOUNT))
+UNITS = frozenset((*SERVICES, *INGEST, "justup.slice", "justup-preview.slice", MOUNT))
 # The logging service of the Justup log namespace; the host's own logging is systemd-journald.service.
 LOGGING = "systemd-journald@justup.service"
 MANAGED = UNITS | {LOGGING}
@@ -72,6 +77,65 @@ class Upload:
         if wait <= 0 or not select.select([self.descriptor], [], [], wait)[0]:
             raise Refused("The upload stalled or took too long")
         return os.read(self.descriptor, size)
+
+
+class Entry:
+    """A file or directory of a tar stream. Its content is read in pieces no larger than asked for."""
+
+    def __init__(self, stream, name: str, kind: str, mode: int, size: int):
+        self.stream, self.name, self.kind, self.mode, self.size, self.left = stream, name, kind, mode, size, size
+
+    def read(self, size: int = -1) -> bytes:
+        wanted = self.left if size < 0 else min(size, self.left)
+        if not wanted:
+            return b""
+        data = self.stream.read(wanted)
+        if not data:
+            raise Refused("The request ends early")
+        self.left -= len(data)
+        return data
+
+    def content(self, limit: int) -> bytes:
+        if self.size > limit:
+            raise Refused(f"Too large: {self.name}")
+        parts = []
+        while self.left:
+            parts.append(self.read())
+        return b"".join(parts)
+
+
+def read_exactly(stream, size: int) -> bytes:
+    return Entry(stream, "header", "file", 0, size).content(size)
+
+
+def entries(stream):
+    """The entries of a plain ustar stream.
+
+    Python's tarfile reads extended headers of any size into memory before a caller sees them, so they are
+    refused here from their type alone, together with links and devices.
+    """
+    while True:
+        block = read_exactly(stream, 512)
+        if not block.strip(b"\0"):
+            return
+        try:
+            number = lambda start, end: int(block[start:end].strip(b" \0") or b"0", 8)
+            size, mode, checksum = number(124, 136), number(100, 108), number(148, 156)
+            text = lambda start, end: block[start:end].split(b"\0")[0].decode("ascii")
+            name = "/".join(part for part in (text(345, 500) if block[257:263] == b"ustar\0" else "", text(0, 100)) if part)
+        except ValueError:
+            raise Refused("The request is not a plain tar stream") from None
+        if checksum != sum(block[:148]) + 8 * 32 + sum(block[156:]) or size < 0:
+            raise Refused("The request is not a plain tar stream")
+        kind = {b"0": "file", b"\0": "file", b"5": "directory"}.get(block[156:157])
+        if not kind or kind == "directory" and size:
+            raise Refused("The request holds an extended header, a link or a device; pack it with tar --format=ustar")
+        entry = Entry(stream, name, kind, mode, size)
+        yield entry
+        while entry.left:
+            entry.read(1024 * 1024)
+        if size % 512:
+            read_exactly(stream, 512 - size % 512)
 
 
 def check_unit(name: str, text: str) -> None:
@@ -114,7 +178,8 @@ def read_manifest(raw: bytes, expected: str) -> dict:
 class Host:
     """The host's file system and service manager. Tests give it a temporary root and a recording runner."""
 
-    def __init__(self, root="/", run=None, version=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90):
+    def __init__(self, root="/", run=None, version=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90,
+                 api="http://127.0.0.1:8787", request_seconds=5):
         self.root = Path(root)
         self._run = run or (lambda *command, stdin="": subprocess.run(command, check=True, capture_output=True, text=True, timeout=180, input=stdin).stdout)
         self.version = version or self.request_version
@@ -123,6 +188,7 @@ class Host:
         self.mounted = mounted
         self.clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
         self.health_seconds = health_seconds
+        self.api, self.request_seconds = api, request_seconds
         self.volume = self.path(VOLUME)
         self.releases = self.volume / "releases"
 
@@ -224,24 +290,24 @@ class Host:
         slot.chmod(0o755)
         try:
             config, release = {}, None
-            with tarfile.open(fileobj=stream, mode="r|") as outer:
-                for member in outer:
-                    name = member.name.removeprefix("./")
-                    if member.isdir() and name.rstrip("/") in ("", ".", "config"):
-                        continue
-                    if not member.isreg() or release:
-                        raise Refused(f"Unexpected entry in the request: {name}")
-                    if name == "justup-release.tar.gz":
-                        release = self.extract(outer.extractfile(member), expected, slot)
-                    elif name.startswith("config/") and name[7:] in CONFIG and name[7:] not in config and member.size <= CONFIG_LIMIT:
-                        config[name[7:]] = outer.extractfile(member).read()
-                    else:
-                        raise Refused(f"Unexpected entry in the request: {name}")
+            for entry in entries(stream):
+                name = entry.name.removeprefix("./")
+                if entry.kind == "directory" and name.rstrip("/") in ("", ".", "config"):
+                    continue
+                if entry.kind != "file" or release:
+                    raise Refused(f"Unexpected entry in the request: {name}")
+                if name == "justup-release.tar.gz":
+                    with gzip.GzipFile(fileobj=entry, mode="rb") as archive:
+                        release = self.extract(archive, expected, slot)
+                elif name.startswith("config/") and name[7:] in CONFIG and name[7:] not in config:
+                    config[name[7:]] = entry.content(CONFIG_LIMIT)
+                else:
+                    raise Refused(f"Unexpected entry in the request: {name}")
             if not release:
                 raise Refused("The request has no release archive")
             self.place_config(slot, config, release)
             return slot
-        except (tarfile.TarError, EOFError, OSError) as error:
+        except (EOFError, OSError, MemoryError, zlib.error) as error:
             shutil.rmtree(slot, ignore_errors=True)
             raise Refused(f"The request could not be stored: {type(error).__name__}") from error
         except BaseException:
@@ -249,23 +315,22 @@ class Host:
             raise
 
     def extract(self, stream, expected: str, slot: Path) -> dict:
-        with tarfile.open(fileobj=stream, mode="r|gz") as archive:
-            members = iter(archive)
-            first = next(members, None)
-            if not first or first.name != "release.json" or not first.isreg() or first.size > 4 * 1024**2:
-                raise Refused("The release archive does not start with its manifest")
-            raw = archive.extractfile(first).read()
-            release = read_manifest(raw, expected)
-            self.make_room(sum(file["bytes"] for file in release["files"]), slot)
-            self.write(slot / "release.json", raw, 0o644)
-            files = {file["path"]: file for file in release["files"]}
-            for member in members:
-                file = files.pop(member.name, None)
-                if not file or not member.isreg() or member.size != file["bytes"]:
-                    raise Refused(f"The release archive differs from its manifest: {member.name}")
-                self.extract_file(archive.extractfile(member), slot, file)
-            if files:
-                raise Refused("The release archive lacks files of its manifest")
+        members = entries(stream)
+        first = next(members, None)
+        if not first or first.name != "release.json" or first.kind != "file":
+            raise Refused("The release archive does not start with its manifest")
+        raw = first.content(MANIFEST_LIMIT)
+        release = read_manifest(raw, expected)
+        self.make_room(sum(file["bytes"] for file in release["files"]), slot)
+        self.write(slot / "release.json", raw, 0o644)
+        files = {file["path"]: file for file in release["files"]}
+        for member in members:
+            file = files.pop(member.name, None)
+            if not file or member.kind != "file" or member.size != file["bytes"]:
+                raise Refused(f"The release archive differs from its manifest: {member.name}")
+            self.extract_file(member, slot, file)
+        if files:
+            raise Refused("The release archive lacks files of its manifest")
         return release
 
     def extract_file(self, source, slot: Path, file: dict) -> None:
@@ -314,11 +379,21 @@ class Host:
 
     def request_version(self, slot: Path) -> dict:
         settings = dict(line.split("=", 1) for line in (slot / "config/api.env").read_text().splitlines() if re.match(r"[A-Z]", line))
-        request = urllib.request.Request("http://127.0.0.1:8787/api/v1/version", headers={
+        request = urllib.request.Request(f"{self.api}/api/v1/version", headers={
             "X-Justup-Ingress": settings.get("JUSTUP_TRUSTED_INGRESS_SECRET", "").strip("\"'"), "X-Justup-Client-IP": "127.0.0.1"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(request, timeout=5) as response:
-            return json.loads(response.read(65536))
+        def expire(number, frame):
+            raise TimeoutError("The API did not answer in time")
+
+        # A socket timeout covers one read; the timer covers the whole exchange.
+        before = signal.signal(signal.SIGALRM, expire)
+        signal.setitimer(signal.ITIMER_REAL, self.request_seconds)
+        try:
+            with opener.open(request, timeout=self.request_seconds) as response:
+                return json.loads(response.read(65536))
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, before)
 
     def healthy(self, slot: Path) -> bool:
         release = json.loads((slot / "release.json").read_text())
@@ -339,6 +414,12 @@ class Host:
 
     def start(self, slot: Path) -> bool:
         try:
+            # Earlier failures must not delay this start.
+            for unit in SERVICES:
+                try:
+                    self.systemctl("reset-failed", unit)
+                except subprocess.CalledProcessError:
+                    pass  # The unit has nothing to reset.
             # Oneshot runs of the ingest must not change release halfway.
             self.systemctl("stop", *INGEST)
             self.set_link("current", slot)
@@ -527,6 +608,7 @@ def handle(host: Host, arguments: list, request: str, stream) -> dict:
 
 def main() -> int:
     os.umask(0o022)
+    resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_LIMIT, resource.getrlimit(resource.RLIMIT_DATA)[1]))
     if os.geteuid() != 0:
         print("justup-deploy runs as root", file=sys.stderr)
         return 1
@@ -547,6 +629,9 @@ def main() -> int:
         return 1
     except Refused as error:
         print(f"Refused: {error}", file=sys.stderr)
+        return 1
+    except MemoryError:
+        print("Refused: the request needs too much memory", file=sys.stderr)
         return 1
     except Interrupted:
         print("Interrupted; run status to see what is active", file=sys.stderr)

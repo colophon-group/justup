@@ -4,6 +4,7 @@ Description=Justup job ingest
 After=network-online.target
 Wants=network-online.target
 RequiresMountsFor=/srv/justup_preview
+ConditionPathExists=/srv/justup_preview/current
 
 [Service]
 Type=oneshot

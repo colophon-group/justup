@@ -38,6 +38,16 @@ test('every service has its own user, a memory limit, the shared slice and the s
   }
 });
 
+test('services wait for a release, and repeated failures are retried ever more rarely', () => {
+  for (const [name, text] of services) assert.match(text, /^ConditionPathExists=\/srv\/justup_preview\/current$/mu, name);
+  for (const [name, text] of services.filter(([, body]) => /^Restart=/mu.test(body))) {
+    for (const line of ['RestartSec=5s', 'RestartSteps=6', 'RestartMaxDelaySec=10min']) assert.ok(text.split('\n').includes(line), `${name}: ${line}`);
+  }
+  // A dash makes justup.slice the parent, and siblings compete by the parent's weight.
+  assert.match(units.get('justup.slice'), /^CPUWeight=10$/mu);
+  assert.match(units.get('justup.slice'), /^IOWeight=10$/mu);
+});
+
 test('logs leave within seven days: one-day files, deleted at six days', async () => {
   const lines = (await readFile(join(here, 'justup.journald.conf'), 'utf8')).split('\n');
   for (const line of ['MaxFileSec=1day', 'MaxRetentionSec=6day']) assert.ok(lines.includes(line), line);

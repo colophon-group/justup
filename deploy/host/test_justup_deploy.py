@@ -1,6 +1,8 @@
 """Deployments against a temporary root with a recording service manager. Run by host.test.mjs, which builds the releases."""
 import datetime
+import gzip
 import http.client
+import http.server
 import importlib.machinery
 import importlib.util
 import io
@@ -12,6 +14,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
+import tracemalloc
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -193,7 +198,7 @@ class DeployTest(unittest.TestCase):
             "not a setting": lambda: self.deploy(config={**CONFIG, "api.env": f"JUSTUP_BUILD_ID={build}\n".encode()}),
             "Unexpected entry in the request: ../escape": lambda: self.deploy(extra=[("../escape", b"")]),
             "Unexpected entry in the request: config/other": lambda: self.deploy(extra=[("config/other", b"")]),
-            "could not be stored|lacks files": lambda: tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes()[:-2000])),
+            "could not be stored|lacks files|ends early": lambda: tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes()[:-2000])),
         }
         for message, act in cases.items():
             with self.subTest(message), self.assertRaisesRegex(tool.Refused, message):
@@ -298,6 +303,86 @@ class DeployTest(unittest.TestCase):
         generation.symlink_to(target)
         self.install()
         self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("root only\n", 0o600))
+
+    def test_an_extended_header_is_refused_without_reading_it(self):
+        self.install()
+        size = 64 * 1024**2
+
+        def extended(kind):
+            header = tarfile.TarInfo("PaxHeaders/x")
+            header.type, header.size = kind, size
+            return header.tobuf(tarfile.USTAR_FORMAT)
+
+        class Zeros:
+            """The header, then as many zero bytes as anybody asks for."""
+            def __init__(self, start):
+                self.start = start
+
+            def read(self, wanted):
+                data, self.start = self.start[:wanted], self.start[wanted:]
+                return data or bytes(wanted)
+
+        for kind in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.SYMTYPE):
+            inner = request(gzip.compress(extended(kind) + bytes(1024)))
+            for name, stream in (("request", Zeros(extended(kind))), ("release", inner)):
+                with self.subTest(name, kind=kind):
+                    tracemalloc.start()
+                    try:
+                        with self.assertRaisesRegex(tool.Refused, "extended header"):
+                            tool.handle(self.host, [], f"deploy {RELEASES[0][1]}", stream)
+                        self.assertLess(tracemalloc.get_traced_memory()[1], 8 * 1024**2)
+                    finally:
+                        tracemalloc.stop()
+        self.assertEqual(self.slots(), [])
+
+    def test_large_content_and_exhausted_memory_are_refused(self):
+        self.install()
+        with self.assertRaisesRegex(tool.Refused, "Too large: config/api.env"):
+            self.deploy(config={**CONFIG, "api.env": bytes(tool.CONFIG_LIMIT + 1)})
+
+        def exhausted(*args):
+            raise MemoryError
+
+        self.host.extract = exhausted
+        with self.assertRaisesRegex(tool.Refused, "MemoryError"):
+            self.deploy()
+        self.assertEqual(self.slots(), [])
+
+    def test_a_trickling_answer_ends_at_the_deadline(self):
+        class Trickle(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    for _ in range(100):
+                        self.wfile.write(b" ")
+                        time.sleep(0.05)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trickle)
+        server.daemon_threads = True
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        slot = self.root / "slot"
+        (slot / "config").mkdir(parents=True)
+        (slot / "config/api.env").write_text("JUSTUP_TRUSTED_INGRESS_SECRET=synthetic\n")
+        host = tool.Host(root=self.root, api=f"http://127.0.0.1:{server.server_port}", request_seconds=0.3)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            host.request_version(slot)
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_an_earlier_failure_does_not_hold_back_a_start(self):
+        self.install()
+        self.deploy(0)
+        verbs = [command[1:] for command in self.commands if command[0] == "systemctl"]
+        for unit in tool.SERVICES:
+            self.assertLess(verbs.index(("reset-failed", unit)), verbs.index(("restart", *tool.SERVICES)))
 
     def test_a_stalled_upload_ends(self):
         reader, writer = os.pipe()

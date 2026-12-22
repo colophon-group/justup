@@ -14,8 +14,11 @@ swap) and its files stay on a fixed-size volume at `/srv/justup_preview`.
 | `justup-preview-runner.service` | The task runner, with the provider keys | Public addresses and the local DNS stub |
 | `justup-preview-tunnel.service` | `cloudflared`, which forwards the tunnel to the API | Public addresses and loopback |
 | `justup-ingest.service`, `.timer` | The [job ingest](../ingest/README.md) | Public addresses and the local DNS stub |
-| `justup-preview.slice` | The shared limits | |
+| `justup-preview.slice` | The shared limits, inside `justup.slice`, which holds the CPU and IO weights | |
 | `srv-justup_preview.mount` | The volume image `/var/lib/justup-preview.disk` | |
+
+The services start only when a release is active. A service that keeps failing is retried after growing delays, up
+to ten minutes; a deployment or rollback starts it at once.
 
 Every service has its own user (`justup.sysusers.conf`) without capabilities, and cannot see home directories,
 Docker or mounted volumes. No unit runs the company research broker, a backup or the JEV qualification command.
@@ -48,6 +51,8 @@ the units or host files differ from the installed ones. An upload that stalls fo
 build ID, the runner is ready and the services are active, within 90 seconds. Otherwise the release before it
 runs again; without one, Justup is stopped. If an activation is cut
 off, `rollback` returns to the last release that proved healthy.
+
+A rollback also restores the older secrets. After replacing a leaked or revoked secret, deploy again instead.
 
 The database is not part of a rollback. A release that raises `SCHEMA_VERSION` ([schema](../../docs/schema.md))
 cannot be rolled back: older code refuses the new database. Take a database backup before deploying one.
@@ -94,6 +99,15 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    restrict,command="sudo -n /usr/local/sbin/justup-deploy" ssh-ed25519 <public key>
    ```
 
+After the first deployment, check on the host that the services use the volume for `/var/tmp`. Each command names
+`/dev/loop`, not the root disk:
+
+```sh
+for unit in api runner; do
+  nsenter -t "$(systemctl show -p MainPID --value justup-preview-$unit)" -m findmnt -n -o SOURCE --target /var/tmp
+done
+```
+
 ## Deploy
 
 The archive an operator builds from a commit on `main` is the authoritative build, and its build ID is the one to
@@ -112,10 +126,10 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | `ingest.env` | Optional `JUSTUP_INGEST_*` settings. |
 
 The build identity is not a setting; `justup-deploy` takes it from the release. Configuration goes first in the
-stream:
+stream, which is a plain `ustar` archive; extended headers are refused:
 
 ```sh
-COPYFILE_DISABLE=1 tar -cf - config justup-release.tar.gz | ssh justup-deploy@<host> deploy <build-id>
+COPYFILE_DISABLE=1 tar --format=ustar -cf - config justup-release.tar.gz | ssh justup-deploy@<host> deploy <build-id>
 ssh justup-deploy@<host> status
 ssh justup-deploy@<host> rollback
 ```

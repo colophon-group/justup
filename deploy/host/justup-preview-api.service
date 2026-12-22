@@ -2,6 +2,7 @@
 [Unit]
 Description=Justup API
 RequiresMountsFor=/srv/justup_preview
+ConditionPathExists=/srv/justup_preview/current
 
 [Service]
 User=justup-preview-api
@@ -19,7 +20,10 @@ EnvironmentFile=/srv/justup_preview/current/config/api.env
 EnvironmentFile=/srv/justup_preview/current/identity.env
 ExecStart=/srv/justup_preview/current/runtime/bin/node server/main.mjs
 Restart=on-failure
+# A service that keeps failing is retried ever more rarely, up to every ten minutes.
 RestartSec=5s
+RestartSteps=6
+RestartMaxDelaySec=10min
 TimeoutStopSec=30s
 MemoryMax=320M
 TasksMax=32

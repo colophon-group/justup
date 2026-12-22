@@ -4,6 +4,7 @@ Description=Justup tunnel connector
 After=network-online.target
 Wants=network-online.target
 RequiresMountsFor=/srv/justup_preview
+ConditionPathExists=/srv/justup_preview/current
 
 [Service]
 Type=notify
@@ -14,7 +15,10 @@ WorkingDirectory=/
 EnvironmentFile=/srv/justup_preview/current/config/tunnel.env
 ExecStart=/srv/justup_preview/current/cloudflared/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:20241 run
 Restart=on-failure
+# A service that keeps failing is retried ever more rarely, up to every ten minutes.
 RestartSec=5s
+RestartSteps=6
+RestartMaxDelaySec=10min
 TimeoutStartSec=60s
 TimeoutStopSec=30s
 MemoryMax=128M
