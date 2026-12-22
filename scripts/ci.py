@@ -53,7 +53,10 @@ def validate_branch_name(name: str) -> None:
 
 
 def run(*command: str, capture: bool = False) -> str:
-    result = subprocess.run(command, cwd=ROOT, text=True, check=True, capture_output=capture)
+    result = subprocess.run(command, cwd=ROOT, text=True, capture_output=capture)
+    if result.returncode and capture:
+        print(result.stdout + result.stderr, file=sys.stderr)
+    result.check_returncode()
     return result.stdout if capture else ""
 
 
@@ -279,7 +282,7 @@ def plan_pr(event_path: Path, output: Path) -> None:
 
     if (ROOT / "prototype").exists():
         raise ValueError("Remove the legacy browser directory; only the built web application may remain.")
-    run("git", "diff", "--check", f"{base}...{head}")
+    run("git", "diff", "--check", f"{base}...{head}", capture=True)
     links = check_local_links()
     guides = check_guidebook()
     print(f"Checked {links} local Markdown links and {guides} indexed guides.")
@@ -323,9 +326,10 @@ def run_job(job: str, selected: tuple[str, ...]) -> None:
     jobs = browser_jobs(specs)
     check_browser_jobs(specs, jobs)
     install(browser=True)
+    # Playwright loads each spec to list it, and the assembled specs import the built Worker.
+    run_step("build", "build")
     if listed_specs() != specs or listed_specs(jobs[job]) != set(jobs[job]):
         raise ValueError("Playwright's spec files differ from the files assigned to the browser jobs.")
-    run_step("build", "build")
     run_step(job, "test:browser", "--", *jobs[job])
 
 
