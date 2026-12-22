@@ -20,11 +20,15 @@ const AT=Date.parse('2026-11-01T12:00:00Z'),DAY=86_400_000,TOKENS={alice:'a'.rep
 const candidate=(name='Quillmoss',extra={})=>({name,domain:'quillmoss.example.org',websiteUrl:'https://quillmoss.example.org/',evidenceUrls:['https://quillmoss.example.org/about'],...extra});
 async function fixture(t) {
   const store=openStore(),db=store.db;let clock=AT;const now=()=>clock;
-  const iso=new Date(AT).toISOString();
   const feed=createFeed({db,now,cursorSecret:'requested-test-secret'.repeat(2)}),tasks=createTasks({db,now});
-  store.importSnapshot({schemaVersion:1,snapshotAt:iso,verifiedAt:iso,observations:[],jobs:[{id:'listed-job',companyId:'listed',companyName:'Listed Company',companySlug:'listed',title:'Engineer',
-    sourceUrl:'https://listed.example.org/jobs/1',active:true,reserved:false,hasContent:true,firstObserved:new Date(AT-3*DAY).toISOString(),lastObserved:iso,locales:['en'],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
-    evidence:{source:'jobseek_public',metadataFetchedAt:iso,bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,bodyBytes:0,normalizationVersion:1,truncated:false}}]});
+  /** Imports a listed company and these postings, observed now. */
+  function sweep(postings=[]) {
+    const at=new Date(clock).toISOString();
+    store.importSnapshot({schemaVersion:1,snapshotAt:at,verifiedAt:at,observations:[],jobs:[{id:'listed-job',companyId:'listed',companyName:'Listed Company'},...postings].map(({id,companyId,companyName})=>({id,companyId,companyName,companySlug:null,title:'Engineer',
+      sourceUrl:`https://listed.example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,firstObserved:new Date(AT-3*DAY).toISOString(),lastObserved:at,locales:['en'],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
+      evidence:{source:'jobseek_public',metadataFetchedAt:at,bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,bodyBytes:0,normalizationVersion:1,truncated:false}}))});
+  }
+  sweep();
   const authority=id=>Object.hasOwn(TOKENS,id)?{account:{id},access:{fullAccess:true,premium:true}}:null;
   const reading=createReadingPreferencesService({db,feed,ownerAuthority:authority,now});
   let researched=candidate();
@@ -56,8 +60,8 @@ async function fixture(t) {
   }
   const progress=createCompanyProgress({db,now,canonicalCompanyId:feed.canonicalCompanyId,accessForAccount:id=>authority(id)?.access??null});
   /** What `setup.mjs apply-monitoring` does with a reviewed receipt. */
-  function recordMonitoring(handle,{current=true}={}) {
-    const companyId=requestedCompanyId(db,handle),sourceCompanyId=randomUUID(),boardId=randomUUID(),revision=randomUUID(),at=ms=>new Date(clock+ms).toISOString();
+  function recordMonitoring(handle,{current=true,sourceCompanyId=randomUUID()}={}) {
+    const companyId=requestedCompanyId(db,handle),boardId=randomUUID(),revision=randomUUID(),at=ms=>new Date(clock+ms).toISOString();
     const raw=Buffer.from(JSON.stringify({schemaVersion:1,sourceVersion:'jobseek-monitoring-v1',companyId:sourceCompanyId,boardId,revision,observedAt:at(0),
       state:current?'current':'unavailable',reason:current?null:'no_complete_check',verifiedAt:current?at(-1000):null,expiresAt:current?at(60_000):null})+'\n');
     const receipt={boardId,revision,sha256:createHash('sha256').update(raw).digest('hex'),receiptBase64:raw.toString('base64')};
@@ -66,7 +70,7 @@ async function fixture(t) {
   }
   const tables=()=>db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row=>row.name);
   const stored=()=>JSON.stringify(tables().map(name=>[name,db.prepare(`SELECT * FROM "${name}"`).all()]));
-  return {db,feed,tasks,reading,companies,intent,progress,get,route,lookup,request,recordMonitoring,stored,advance:ms=>{clock+=ms;}};
+  return {db,feed,tasks,reading,companies,intent,progress,get,route,lookup,request,sweep,recordMonitoring,stored,advance:ms=>{clock+=ms;}};
 }
 const withoutRequestId=({status,body})=>({status,body:JSON.stringify(body).replace(/"requestId":"[^"]*"/u,'')});
 const companyFilter=(f,name)=>compileIntent({title:'Search',configuration:{schemaVersion:1,
@@ -87,6 +91,52 @@ test('company address, positions and report: everyone else gets the answer for a
     const answer=await f.get(`/companies/${companyId}${suffix}`,viewer);
     assert.equal(answer.status,404);
     assert.deepEqual(withoutRequestId(answer),withoutRequestId(await f.get(`/companies/${randomUUID()}${suffix}`,viewer)));
+  }
+});
+
+// The reads of stored postings, while a company being added has postings in the import under its source's ID and
+// an operator has recorded that source, still without a current receipt. Each answers as if nobody had asked.
+const SOURCE='5d0c5c0e-5b7f-4d0e-9a5a-0d1c1f7f3a11',VIEWERS=[null,...Object.keys(TOKENS).map(id=>({account:{id},access:{fullAccess:true,premium:true}}))];
+async function sourceOfRequest(t) {
+  const [f,plain]=[await fixture(t),await fixture(t)],{companyId}=await f.request('alice');
+  f.recordMonitoring(companyId,{current:false,sourceCompanyId:SOURCE});
+  for(const each of [f,plain]){each.advance(60_000);each.sweep([{id:'source-job',companyId:SOURCE,companyName:'Source Name'}]);}
+  return {f,plain,ids:[companyId,requestedCompanyId(f.db,companyId)]};
+}
+
+test('feed page: the postings of a company being added stay with their source and name no request',async t=>{
+  const {f,plain,ids}=await sourceOfRequest(t);
+  for(const viewer of VIEWERS) {
+    const first=f.feed.list({viewer,limit:1}),rest=f.feed.list({viewer,limit:1,cursor:first.continuation.cursor});
+    assert.deepEqual([first,rest].flatMap(page=>page.items.map(item=>[item.id,item.company.id,item.company.name])),[['listed-job','listed','Listed Company'],['source-job',SOURCE,'Source Name']]);
+    assert.deepEqual(f.feed.list({viewer}),plain.feed.list({viewer}));
+    for(const id of ids)assert.equal(JSON.stringify([first,rest]).includes(id),false);
+  }
+});
+
+test('company positions: a company being added has none for anyone, also when its source has postings',async t=>{
+  const {f,plain,ids}=await sourceOfRequest(t);
+  for(const viewer of VIEWERS) {
+    for(const id of ids)assert.throws(()=>f.feed.companyPositions(id,{viewer}),{code:'not_found',status:404});
+    assert.deepEqual(f.feed.companyPositions(SOURCE,{viewer}),plain.feed.companyPositions(SOURCE,{viewer}));
+  }
+});
+
+test('company postings for a report: none under an ID of a company being added, and the source\'s are unchanged',async t=>{
+  const {f,plain,ids}=await sourceOfRequest(t);
+  for(const viewer of VIEWERS) {
+    for(const id of ids)assert.deepEqual(f.feed.companyJobs(id,{viewer}),[]);
+    assert.deepEqual(f.feed.companyJobs(SOURCE,{viewer}).map(job=>[job.id,job.companyId]),[['source-job',SOURCE]]);
+    assert.deepEqual(f.feed.companyJobs(SOURCE,{viewer}),plain.feed.companyJobs(SOURCE,{viewer}));
+  }
+  for(const viewer of [null,'bob','alice'])for(const id of ids)assert.equal((await f.get(`/companies/${id}/report`,viewer)).status,404);
+});
+
+test('single postings: the visible IDs are those of the import and never confirm an ID of a company being added',async t=>{
+  const {f,plain,ids}=await sourceOfRequest(t),asked=['source-job','listed-job',...ids];
+  for(const viewer of VIEWERS) {
+    assert.deepEqual([...f.feed.visibleIds(asked,{viewer})].sort(),['listed-job','source-job']);
+    assert.deepEqual([...plain.feed.visibleIds(asked,{viewer})].sort(),['listed-job','source-job']);
   }
 });
 

@@ -1,8 +1,9 @@
 // Public projections and time/access filtering for the swept job feed.
-// Search implementations must use eligibleJobs, then project with publicJob.
+// Pages, companies and single postings are read by index; every read applies the
+// source window, the reader's access and the freshness gate, then publicJob.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { DAY_MS, problem } from './store.mjs';
-import { initializeCompanyIdentities,canonicalCompanyId } from './company-identities.mjs';
+import { DAY_MS, SOURCE_WINDOW_MS, problem } from './store.mjs';
+import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
 import {initializeRequestedCompanies,createRequestedCompanies} from './requested-companies.mjs';
 
@@ -52,6 +53,38 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       found: r.found, seen: r.seen, new: r.new, updated: r.updated, closed: r.closed, failed: r.failed, newestSourceAt: iso(r.newest_source_at) };
     return { lastRun: run(row()), lastSuccess: run(row('succeeded')) };
   }
+  // First-observation bounds of the postings one reader may see.
+  const bounds = (viewer, at) => ({ lower: at - SOURCE_WINDOW_MS, upper: at - (access(viewer) === 'guest' ? 2 * DAY_MS : 0) });
+  const SHOWN = 'listed=1 AND first_seen_at>=$lower AND first_seen_at<=$upper';
+  const ORDER = 'ORDER BY first_seen_at DESC,id';
+  const storedJob = (row) => ({ ...JSON.parse(row.data_json), companyId: canonicalId(row.company_id) });
+  // At most `limit` postings in feed order, after `position` when one is given:
+  // of the whole window, or of the given source companies.
+  function pageRows(viewer, at, { position, sources, limit }) {
+    const visible = bounds(viewer, at), first = position?.first ?? visible.upper + 1;
+    const values = { lower: visible.lower, upper: Math.min(visible.upper, first), first, id: position?.id ?? '', limit };
+    const shown = `${SHOWN} AND (first_seen_at<$first OR id>$id)`;
+    const rows = sources
+      ? db.prepare(`SELECT j.company_id,j.data_json FROM json_each($sources) s CROSS JOIN justup_jobs j ON j.id IN
+          (SELECT id FROM justup_jobs WHERE company_id=s.value AND ${shown} ${ORDER} LIMIT $limit)
+          ORDER BY j.first_seen_at DESC,j.id LIMIT $limit`).all({ ...values, sources: JSON.stringify(sources) })
+      : db.prepare(`SELECT company_id,data_json FROM justup_jobs WHERE ${shown} ${ORDER} LIMIT $limit`).all(values);
+    return rows.map(storedJob);
+  }
+  // Every posting of one public company this reader may see, in feed order.
+  function companyJobs(companyId, { viewer = null } = {}) {
+    const at = now();
+    if (coverageAt(at).stale) return [];
+    return db.prepare(`SELECT data_json FROM justup_jobs WHERE company_id IN (SELECT value FROM json_each($sources)) AND ${SHOWN} ${ORDER}`)
+      .all({ ...bounds(viewer, at), sources: JSON.stringify(sourceCompanyIds(db, [companyId])) }).map((row) => ({ ...JSON.parse(row.data_json), companyId }));
+  }
+  // Which of these postings this reader may see.
+  function visibleIds(ids, { viewer = null } = {}) {
+    const at = now();
+    if (coverageAt(at).stale) return new Set();
+    return new Set(db.prepare(`SELECT id FROM justup_jobs WHERE id IN (SELECT value FROM json_each($ids)) AND ${SHOWN}`)
+      .all({ ...bounds(viewer, at), ids: JSON.stringify(ids) }).map((row) => row.id));
+  }
   // A job is eligible while it is listed: open, and returned by the latest
   // successful sweep. A job missing from that sweep has no invented closure.
   function eligibleAt(viewer, at, restrictedLatest=false) {
@@ -93,11 +126,9 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const sourceIds = company ? setup.positionSources(companyId, at) : [];
     const companyScope = company ? createHash('sha256').update(JSON.stringify(sourceIds)).digest('hex') : null;
     const position = cursor == null ? null : decode(cursor, viewer, companyId, companyScope);
-    const allowedIds = company ? new Set([companyId,...sourceIds]) : null;
     if (currentCoverage.stale) return { asOf: new Date(at).toISOString(), items: [],
       continuation: { cursor, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'not_required' }, coverage: currentCoverage };
-    const matches = eligibleAt(viewer, at).filter(j => (!allowedIds || allowedIds.has(j.companyId)) && (!position
-      || Date.parse(j.firstObserved) < position.first || (Date.parse(j.firstObserved) === position.first && j.id > position.id)));
+    const matches = pageRows(viewer, at, { position, limit: limit + 1, sources: company && sourceCompanyIds(db, [companyId, ...sourceIds]) });
     const page = matches.slice(0, limit), last = page.at(-1), more = matches.length > limit;
     const items = page.map(job => publicJob(company && job.companyId !== companyId
       ? {...job, companyId, companyName:company.name} : job));
@@ -185,5 +216,5 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return requests.join(candidate,ownerId);
   }
   const companyPositions = (id, options) => list(options,company(id));
-  return { list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }
