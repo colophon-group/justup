@@ -120,7 +120,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
         <nav className="settings-legal small-print" aria-label={t("Legal")}><a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")}>{t("Privacy")}</a><a href={policyLinks?.usage ?? policyDocument(locale, "usage")}>{t("Terms")}</a></nav>
       </div>
     </Dialog>
-    <SignInDialog client={client} session={session} open={dialog === 'sign-in'} reason={signInReason} onClose={() => onDialogChange(null)}
+    <SignInDialog client={client} session={session} open={dialog === 'sign-in'} reason={signInReason} onClose={() => onDialogChange(null)} onResume={onSignIn}
       onBeforeAuthenticate={onBeforeAuthenticate} onSessionRefresh={onSessionRefresh} onAuthenticationRecovery={onAuthenticationRecovery} />
     <DeleteAccountDialog client={client} session={session} open={dialog === 'delete-account'} onClose={() => onDialogChange(null)} onDeleted={onSignedOut} />
   </>;

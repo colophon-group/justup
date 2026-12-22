@@ -23,11 +23,11 @@ A person signs in with an email address and a one-time code sent to it. The firs
 
 Both are guest requests with the usual exact Origin, CSRF token and bounded JSON.
 
-1. The API stores a challenge: the address, purpose, language, accepted policy scope and the hash of the cookie's token. A new request from the same browser replaces its previous challenge.
+1. The API stores a challenge: the address, purpose, language, accepted policy scope and the hash of the cookie's token. A new request from the same browser replaces its previous challenge; a refused one leaves it working.
 2. The runner's mail loop draws an eight-digit code with `crypto.randomInt`, stores its HMAC and sends the code.
 3. The browser sends the code. The address, purpose and language come from the challenge, never from this request. One transaction spends the code, creates the account on first use, records the acceptance, revokes this browser's previous session, issues a session and [transfers the visitor's work](visitor-search.md). A failing step undoes all of them.
 
-The reply to `POST /auth/code` is the same for an address with an account, without one, over its limit or that rejects mail, and it never waits for the mail provider. No account exists before the code is confirmed.
+The reply to `POST /auth/code` is the same for an address with an account, without one or that rejects mail, and it never waits for the mail provider. An address that is not valid answers `email_invalid` (400). No account exists before the code is confirmed.
 
 A code is valid for ten minutes, works once, and works only in the browser that requested it. It allows five wrong attempts; each is stored before the comparison, which is constant-time. A correct code whose later step fails stays usable. `code_invalid` (400) is a wrong code; `code_expired` (410) means there is no usable challenge and a new code is needed.
 
@@ -35,26 +35,35 @@ A code is valid for ten minutes, works once, and works only in the browser that 
 
 Addresses are compared after `normalizedEmail`: ASCII syntax check and lower case. Plus and dot variants are different accounts. `auth_accounts.email` is unique.
 
-`/session` reports `authentication:{method:'email_code',loginEnabled,codesEnabled,reason}`. `codesEnabled` is false while no code can be sent; a code already received still works.
+`/session` reports `authentication:{method:'email_code',loginEnabled,codesEnabled,reason,pendingCode}`. `codesEnabled` is false while no code can be sent; a code already received still works. `pendingCode` is null or `{purpose,email,expiresAt}` for the unused request of this browser, so a reload can return to the code step; `email` is shortened to `r…@example.test`.
 
 ## Limits
 
 | Limit | Default | When reached |
 | --- | --- | --- |
-| Code requests per network | 10 an hour | `429` |
-| Codes sent per address and network | 5 an hour | Same reply, nothing sent |
-| Codes sent per address | 20 an hour | Same reply, nothing sent, except the first request from a network in its hour |
+| Codes per address and network | 5 an hour | `429` |
+| Networks with that allowance per address | 20 an hour | A further network gets one code an hour, then `429` |
+| Codes per network, all addresses | 30 an hour and 100 a day | `429` |
 | Code entries per address and network | 15 an hour | `429` |
 | New accounts per network | 10 an hour | `429` |
 | All mail: `maxDaily`, `maxMonthly` | runner configuration | `codesEnabled` becomes false |
 
-The exception for the first request keeps other people's requests from locking an address out. The per-network limits are counted in the API process ([`server/rate-limit.mjs`](../server/rate-limit.mjs)) and reset with it. `maxDaily` and `maxMonthly` are the spending limit for all sign-in mail; set them above expected use, because reaching one stops sign-in for everybody.
+Every `429` carries the true wait in `Retry-After`. It depends on requests only, never on whether an account exists. A network is an IPv4 address or an IPv6 /64.
+
+Requests from other networks do not use up an owner's allowance for an address. Two limits are accepted:
+
+- Someone on the owner's own network can use up that network's allowance for the address, for at most an hour.
+- Guesses at one address from many networks are bounded only by the total mail limit, because each guess needs a sent code and every code allows five. A stricter limit per address would let others lock the owner out.
+
+The per-network limits are counted in the API process ([`server/rate-limit.mjs`](../server/rate-limit.mjs)) and reset with it. `maxDaily` and `maxMonthly` are the spending limit for all sign-in mail; set them above expected use and within the Resend plan, because reaching one stops sign-in for everybody.
 
 ## Configure mail
 
-The runner configuration takes `signInMail:{apiKey,codeKey,maxDaily,maxMonthly}`. `apiKey` is the Resend sending key; the API never holds it. `codeKey` is a random printable ASCII secret of 32 to 512 bytes. The API reads the same value from `JUSTUP_SIGN_IN_CODE_KEY`. The runner stores the key's SHA-256; if the API's key differs, `codesEnabled` stays false.
+The runner configuration takes `signInMail:{apiKey,codeKey,maxDaily,maxMonthly}`. The runner refuses `maxDaily` below 500 and `maxMonthly` below 15,500, which five networks using their whole allowance would need. `apiKey` is the Resend sending key; the API never holds it. `codeKey` is a random printable ASCII secret of 32 to 512 bytes. The API reads the same value from `JUSTUP_SIGN_IN_CODE_KEY`. The runner stores the key's SHA-256; if the API's key differs, `codesEnabled` stays false.
 
-The runner reports `signInCodes` in its heartbeat while it can send. Its mail loop is separate from the task queue, so a full queue or a paused model does not delay codes. It checks for queued codes every 500 ms. A failed send is tried three times with the same code and Resend idempotency key; after that the challenge is marked failed and the browser is not told.
+The runner reports `signInCodes` in its heartbeat while it can send. Its mail loop is separate from the task queue, so a full queue or a paused model does not delay codes. It checks for queued codes every 500 ms and sends them on four workers, starting at most five requests a second; [Resend accepts ten a second per team](https://resend.com/docs/api-reference/rate-limit). A failed send is tried three times with the same code and Resend idempotency key. A throttled one waits as long as Resend asks and is tried again until the code expires. A runner that stops while sending draws a new code for the request when it starts. When a mail cannot be sent, the challenge is marked failed and the browser is not told.
+
+The runner logs JSON events without addresses: `sign_in_mail_limit_near` at 80% of a total limit, `sign_in_mail_limit_reached` at the limit and `sign_in_mail_failed` for a mail that was given up.
 
 Mail is plain text from `Justup <accounts@notify.justup.work>` in the request's language, with one fixed template per purpose. `npm run local` prints the code instead of sending it.
 
@@ -76,7 +85,7 @@ Billing must stop first. While Stripe termination is pending the request answers
 
 The API removes expired sessions and challenges at startup and once a minute. If cleanup fails, sign-in closes until it succeeds. Accounts have no age limit.
 
-Preparing a restored database revokes every session and outstanding code, clears hosted billing URLs and invalidates billing-termination proof. Accounts and acceptance records remain.
+Preparing a restored database revokes every session and outstanding code, counts at least half of the current day's and month's mail limit as used, clears hosted billing URLs and invalidates billing-termination proof. Accounts and acceptance records remain.
 
 ## Tests
 

@@ -5,7 +5,7 @@ read_when: Changing policy configuration, session language metadata or diagnosin
 
 # Policy and processing admission
 
-Registration, login and private processing require reviewed Privacy and Usage metadata for the request language. `JUSTUP_POLICIES_REVIEWED` is the global switch and defaults to false. The server default policy version `product-draft-5` is unreviewed. The static notices themselves are built from `web/policies/` ([web](../web/README.md)).
+Sign-in and private processing require reviewed Privacy and Usage metadata for the request language. `JUSTUP_POLICIES_REVIEWED` is the global switch and defaults to false. The server default policy version `product-draft-5` is unreviewed. The static notices themselves are built from `web/policies/` ([web](../web/README.md)).
 
 ## Bind approval to the served language
 

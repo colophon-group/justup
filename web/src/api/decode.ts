@@ -680,6 +680,10 @@ export function decodeBillingOperation(value: unknown): BillingOperation {
     error: error === null ? null : { code: text(error.code, "billing error"), retryable: flag(error.retryable, "billing error") },
   };
 }
+function decodePendingCode(value: Record<string, unknown>) {
+  const purpose = value.purpose === 'sign_in' || value.purpose === 'delete_account' ? value.purpose : fail("code purpose");
+  return { purpose, email: text(value.email, "code address"), expiresAt: date(value.expiresAt) };
+}
 export function decodeSession(value: unknown): Session {
   const o = record(value, "session"),
     access = record(o.access, "access"),
@@ -722,6 +726,7 @@ export function decodeSession(value: unknown): Session {
       loginEnabled: flag(auth.loginEnabled, "login availability"),
       codesEnabled: flag(auth.codesEnabled, "sign-in code availability"),
       reason: nullableText(auth.reason, "authentication reason"),
+      pendingCode: auth.pendingCode === null ? null : decodePendingCode(record(auth.pendingCode, "pending code")),
     },
     policies: decodePolicies(policies),
   };

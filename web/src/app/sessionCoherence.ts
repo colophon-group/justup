@@ -25,8 +25,14 @@ export function expiredSessionSnapshot(session: Session, requestStarted = Date.n
     || session.access.fullAccess && session.access.until && Date.parse(session.access.until) <= at);
 }
 
+/** `attempted` is the address as typed or, after a reload, as the session shortens it: `r…@example.test`. */
+function sameAddress(email: string, attempted: string): boolean {
+  const [start = '', domain] = attempted.trim().toLowerCase().split('…');
+  return domain === undefined ? email === start : email.startsWith(start) && email.slice(email.indexOf('@')) === domain;
+}
+
 export function confirmsCredentialRecovery(session: Session, attemptedEmail: string | undefined, previous: Session | null = null): boolean {
-  return Boolean(attemptedEmail && session.user?.email === attemptedEmail.trim().toLowerCase()
+  return Boolean(attemptedEmail && session.user && sameAddress(session.user.email, attemptedEmail)
     && (previous?.user?.id !== session.user?.id || previous?.csrfToken !== session.csrfToken));
 }
 

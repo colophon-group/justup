@@ -35,7 +35,7 @@ Use 400 for malformed input, 401 for a missing/expired session, 403 for denied a
 
 People sign in with an email address and a one-time code. A new account is ready to start its free week with `POST /access/activate`. Accounts have no age limit; sessions expire after seven days by default. See [accounts](auth.md).
 
-Registration, login and private processing stay disabled until the Privacy and Usage pages for the effective language are configured as reviewed. The [processing admission guide](processing-admission.md) defines fixed-locale approval, explicit fallback, session metadata and the shared account/visitor queue proof. The pages are frontend-owned; there is no policy JSON endpoint.
+Sign-in and private processing stay disabled until the Privacy and Usage pages for the effective language are configured as reviewed. The [processing admission guide](processing-admission.md) defines fixed-locale approval, explicit fallback, session metadata and the shared account/visitor queue proof. The pages are frontend-owned; there is no policy JSON endpoint.
 
 | Route | Input or result |
 | --- | --- |
@@ -58,7 +58,7 @@ Session example:
   "user":{"id":"account-id","email":"tester@example.test"},
   "expiresAt":"2026-11-07T16:00:00Z",
   "access":{"kind":"account","fullAccess":true,"legacy":false,"billingEnabled":false,"until":null},
-  "authentication":{"method":"email_code","loginEnabled":true,"codesEnabled":true,"reason":null},
+  "authentication":{"method":"email_code","loginEnabled":true,"codesEnabled":true,"reason":null,"pendingCode":null},
   "csrfToken":"opaque-token",
   "capabilities":{"search":true,"aiMatching":true,"companyRequests":true,"sse":false,"follows":true,"viewed":true,"preferences":true,"hiddenMatchCounts":true},
   "policies":{"privacyUrl":"https://justup.work/privacy.html","usageUrl":"https://justup.work/usage.html","version":"reviewed-version","reviewed":true,"locale":"en","reviewedLocale":"en","fallback":false},

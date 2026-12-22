@@ -19,6 +19,14 @@ export function useLatestAction() {
   return { busy, begin, cancel };
 }
 
-/** A refused code is ordinary use, so its message carries no request reference. */
-export const codeErrorText = (error: unknown) =>
-  error instanceof ApiError && ['code_invalid', 'code_expired'].includes(error.code) ? error.message : errorText(error);
+/** What a dialog says about its last request. `refused` marks the entered address or code as the problem. */
+export interface ActionStatus { text: string; refused: boolean }
+export const NO_STATUS: ActionStatus = { text: '', refused: false };
+export const progress = (text: string): ActionStatus => ({ text, refused: false });
+
+/** A refusal is ordinary use, so its message carries no request reference. */
+export function codeStatus(error: unknown): ActionStatus {
+  if (error instanceof ApiError && ['code_invalid', 'code_expired', 'email_invalid'].includes(error.code)) return { text: error.message, refused: true };
+  if (error instanceof ApiError && error.code === 'rate_limit' && error.retryAfter) return progress(`Too many tries. Try again in ${Math.ceil(error.retryAfter / 60)} min.`);
+  return progress(errorText(error));
+}

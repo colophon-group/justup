@@ -8,7 +8,7 @@ import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { CodeField } from './CodeField.tsx';
-import { codeErrorText, useLatestAction } from './useLatestAction.ts';
+import { codeStatus, NO_STATUS, progress, useLatestAction } from './useLatestAction.ts';
 
 /** The sign-in dialog's line when no action asked for sign-in. */
 export const DEFAULT_SIGN_IN_REASON = 'Sign in for your first free week, saved searches and followed companies.';
@@ -19,46 +19,72 @@ export interface SignInDialogProps {
   open: boolean;
   reason: string;
   onClose: () => void;
+  /** Reopens the dialog after a reload that interrupted the code step. */
+  onResume: () => void;
   /** Runs before the code is confirmed, while the visitor still owns their workspace. */
   onBeforeAuthenticate?: ((signal: AbortSignal) => Promise<void>) | undefined;
   onSessionRefresh: () => Promise<void>;
   onAuthenticationRecovery: (email: string) => Promise<void>;
 }
 
-export function SignInDialog({ client, session, open, reason, onClose, onBeforeAuthenticate, onSessionRefresh, onAuthenticationRecovery }: SignInDialogProps) {
+// Marks this history entry, never its URL, while the code step is on screen.
+const STEP_MARK = 'signInCodeStep';
+const stepMarked = () => (history.state as Record<string, unknown> | null)?.[STEP_MARK] === true;
+const markStep = (shown: boolean) => { if (stepMarked() !== shown) history.replaceState({ ...history.state, [STEP_MARK]: shown }, ''); };
+
+export function SignInDialog({ client, session, open, reason, onClose, onResume, onBeforeAuthenticate, onSessionRefresh, onAuthenticationRecovery }: SignInDialogProps) {
   const { t, notice, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
   const [email, setEmail] = useState('');
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [code, setCode] = useState('');
-  const [status, setStatus] = useState('');
+  const [emailStep, setEmailStep] = useState(false);
+  const [status, setStatus] = useState(NO_STATUS);
+  const interrupted = useRef(stepMarked());
   const emailInput = useRef<HTMLInputElement>(null);
   const { busy, begin, cancel } = useLatestAction();
   const policyLinks = reviewedPolicyLinks(session?.policies, locale, window.location.origin);
   const usageVersion = policyLinks ? session?.policies.version : null;
   const canRequest = Boolean(usageVersion) && session?.authentication.method === 'email_code' && session.authentication.codesEnabled;
 
-  // Returning from the mail app revalidates the session: the code step stays.
-  useLayoutEffect(() => { if (suspended) { cancel(); setCode(''); setStatus(''); } }, [suspended, cancel]);
-  useLayoutEffect(() => { cancel(); setSentTo(null); setCode(''); setStatus(''); }, [open, cancel]);
-  useLayoutEffect(() => { setEmail(''); }, [session?.user?.id]);
-  useEffect(() => { if (open && !suspended && !sentTo && canRequest) emailInput.current?.focus(); }, [open, suspended, sentTo, canRequest]);
+  // The code step: the address typed here or, after a reload, the shortened one
+  // of the code this browser still waits for.
+  const pending = session?.authentication.pendingCode;
+  const codeFor = emailStep ? null : sentTo ?? (pending?.purpose === 'sign_in' ? pending.email : null);
+
+  // Returning from the mail app revalidates the session, and closing the dialog
+  // may be a slip: neither loses the code step.
+  useLayoutEffect(() => { if (suspended) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel]);
+  useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); }, [open, cancel]);
+  useLayoutEffect(() => { setEmail(''); setSentTo(null); setCode(''); setEmailStep(false); }, [session?.user?.id]);
+  useEffect(() => {
+    if (!session || !interrupted.current) return;
+    interrupted.current = false;
+    if (codeFor) onResume(); else markStep(false);
+  }, [session, codeFor, onResume]);
+  useEffect(() => { if (!interrupted.current) markStep(open && codeFor !== null); }, [open, codeFor]);
+  useEffect(() => { if (open && !suspended && !busy && !codeFor && canRequest) emailInput.current?.focus(); }, [open, suspended, busy, codeFor, canRequest]);
 
   async function requestCode(address: string, sent: string) {
     if (busy || !canRequest || !usageVersion) return;
-    const action = begin(); setStatus('Sending the code…');
+    const action = begin(); setStatus(progress('Sending the code…'));
     try {
       // The request accepts exactly the notices shown beside the button.
       await client.requestSignInCode({ email: address, acceptance: { usageVersion, locale, adultAndCapable: true } }, action.signal);
       if (!action.valid()) return;
-      setSentTo(address); setCode(''); setStatus(sent);
-    } catch (error) { if (action.valid() && !isAbortError(error)) setStatus(codeErrorText(error)); }
+      setSentTo(address); setEmailStep(false); setCode(''); setStatus(progress(sent));
+    } catch (error) {
+      if (!action.valid() || isAbortError(error)) return;
+      // Over the allowance the code sent before still works, so return to its step.
+      if (error instanceof ApiError && error.code === 'rate_limit' && address === sentTo) setEmailStep(false);
+      setStatus(codeStatus(error));
+    }
     finally { action.finish(); }
   }
   async function confirm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !sentTo) return;
-    const action = begin(); setStatus('Checking account access…');
+    if (busy || !codeFor) return;
+    const action = begin(); setStatus(progress('Checking account access…'));
     let codeSent = false;
     try {
       await onBeforeAuthenticate?.(action.signal);
@@ -72,31 +98,33 @@ export function SignInDialog({ client, session, open, reason, onClose, onBeforeA
       if (codeSent && action.valid() && error instanceof ApiError && (error.status === 0 || error.status >= 500 || error.code === 'invalid_response')) {
         // The code may have been used although the reply was lost. Read the
         // authoritative session: the same code cannot be sent again.
-        await onAuthenticationRecovery(sentTo);
-      }
-      if (action.valid() && !isAbortError(error)) setStatus(codeErrorText(error));
+        await onAuthenticationRecovery(codeFor);
+        // Still here: nobody was signed in, and the entered code can be sent again.
+        // After a sign-in the dialog closes, which clears this.
+        setStatus(codeStatus(error));
+      } else if (action.valid() && !isAbortError(error)) setStatus(codeStatus(error));
     } finally { action.finish(); }
   }
 
   return <Dialog id="sign-in-dialog" open={open} onClose={onClose} labelledBy="sign-in-title">
     <div className="dialog-heading"><span className="eyebrow">{t("Your Justup edition")}</span><button className="icon-close" aria-label={t("Close sign in")} onClick={onClose}>×</button></div>
-    {sentTo ? <>
+    {codeFor ? <>
       <h2 id="sign-in-title">{t("Check your email.")}</h2>
-      <p id="sign-in-sent">{t("We sent a sign-in code to {email}.", { email: sentTo })}</p>
+      <p id="sign-in-sent">{t("We sent a sign-in code to {email}.", { email: codeFor })}</p>
       <form id="sign-in-code-form" onSubmit={event => void confirm(event)}>
-        <CodeField id="sign-in-code" label={t("Sign-in code")} describedBy="sign-in-sent" value={code} disabled={busy} onChange={setCode} />
+        <CodeField id="sign-in-code" label={t("Sign-in code")} describedBy="sign-in-sent auth-status" value={code} open={open} busy={busy} refused={status.refused} onChange={setCode} />
         <button id="sign-in-confirm" className="button dark" disabled={busy}>{t("Sign in ↗")}</button>
       </form>
       <p className="small-print">{t("The email comes from Justup. The code expires in 10 minutes.")}{" "}{t("Didn’t get it? Check your spam folder.")}</p>
       <div className="account-actions">
-        <button id="sign-in-resend" className="text-link" disabled={busy || !canRequest} onClick={() => void requestCode(sentTo, 'New code sent.')}>{t("Send a new code")}</button>
-        <button id="sign-in-change-email" className="text-link" disabled={busy} onClick={() => { setSentTo(null); setCode(''); setStatus(''); }}>{t("Use a different email")}</button>
+        <button id="sign-in-resend" className="text-link" disabled={busy || !canRequest} onClick={() => { if (sentTo) void requestCode(sentTo, 'New code sent.'); else setEmailStep(true); }}>{t("Send a new code")}</button>
+        <button id="sign-in-change-email" className="text-link" disabled={busy} onClick={() => { setEmailStep(true); setCode(''); setStatus(NO_STATUS); }}>{t("Use a different email")}</button>
       </div>
     </> : <>
       <h2 id="sign-in-title">{t("Your edition awaits.")}</h2>
       <p id="sign-in-reason">{notice(reason)}</p>
       <form id="sign-in-form" hidden={!canRequest} onSubmit={event => { event.preventDefault(); void requestCode(email.trim(), ''); }}>
-        <label htmlFor="sign-in-email">{t("Email address")}</label><input ref={emailInput} id="sign-in-email" name="email" type="email" placeholder="you@example.com" autoComplete="email" required disabled={busy} maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
+        <label htmlFor="sign-in-email">{t("Email address")}</label><input ref={emailInput} id="sign-in-email" name="email" type="email" placeholder="you@example.com" autoComplete="email" required readOnly={busy} aria-invalid={status.refused} aria-describedby="auth-status" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} />
         <p id="registration-age-notice" className="small-print">{t("By creating an account, you confirm you are at least 18 and legally able to agree to the Terms.")}</p>
         <button id="auth-submit" className="button dark" disabled={busy}>{t("Continue ↗")}</button>
       </form>
@@ -104,6 +132,6 @@ export function SignInDialog({ client, session, open, reason, onClose, onBeforeA
       {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("For account access, the reviewed notices are in {language}.", { language: localeName[policyLinks.fallbackLocale] })}</p> : null}
       <p className="small-print">{t("Before signing in, read our")}{" "}<a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("and")}{" "}<a href={policyLinks?.usage ?? policyDocument(locale, "usage")} target="_blank" rel="noopener">{t("Terms")}</a>.</p>
     </>}
-    <p id="auth-status" role="status">{notice(status)}</p>
+    <p id="auth-status" role="status">{notice(status.text)}</p>
   </Dialog>;
 }

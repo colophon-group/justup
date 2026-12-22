@@ -6,7 +6,7 @@ import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { CodeField } from './CodeField.tsx';
-import { codeErrorText, useLatestAction } from './useLatestAction.ts';
+import { codeStatus, NO_STATUS, progress, useLatestAction } from './useLatestAction.ts';
 
 export interface DeleteAccountDialogProps {
   client: ApiClient;
@@ -19,32 +19,34 @@ export interface DeleteAccountDialogProps {
 export function DeleteAccountDialog({ client, session, open, onClose, onDeleted }: DeleteAccountDialogProps) {
   const { t, notice, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
-  const [codeSent, setCodeSent] = useState(false);
+  const [requested, setRequested] = useState(false);
   const [code, setCode] = useState('');
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState(NO_STATUS);
   const { busy, begin, cancel } = useLatestAction();
   const requestKey = useRef(crypto.randomUUID());
   const email = session?.user?.email ?? '';
+  // The code step outlives the dialog and, through the session, a reload.
+  const codeSent = requested || session?.authentication.pendingCode?.purpose === 'delete_account';
 
-  useLayoutEffect(() => { if (suspended) { cancel(); setCode(''); setStatus(''); } }, [suspended, cancel]);
-  useLayoutEffect(() => { cancel(); setCodeSent(false); setCode(''); setStatus(''); }, [open, cancel]);
-  useLayoutEffect(() => { requestKey.current = crypto.randomUUID(); }, [session?.user?.id]);
+  useLayoutEffect(() => { if (suspended) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel]);
+  useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); }, [open, cancel]);
+  useLayoutEffect(() => { requestKey.current = crypto.randomUUID(); setRequested(false); setCode(''); }, [session?.user?.id]);
 
   async function requestCode(sent: string) {
     if (busy || !session?.user) return;
-    const action = begin(); setStatus('Sending the code…');
+    const action = begin(); setStatus(progress('Sending the code…'));
     try {
       await client.requestDeletionCode(action.signal);
       if (!action.valid()) return;
-      setCodeSent(true); setCode(''); setStatus(sent);
-    } catch (error) { if (action.valid() && !isAbortError(error)) setStatus(codeErrorText(error)); }
+      setRequested(true); setCode(''); setStatus(progress(sent));
+    } catch (error) { if (action.valid() && !isAbortError(error)) setStatus(codeStatus(error)); }
     finally { action.finish(); }
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!codeSent) { await requestCode(''); return; }
     if (busy || !session?.user) return;
-    const action = begin(); setStatus('Deleting your account…');
+    const action = begin(); setStatus(progress('Deleting your account…'));
     try {
       await client.deleteAccount(code, requestKey.current, action.signal);
       if (!action.valid()) return;
@@ -54,7 +56,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted 
       if (!action.valid() || isAbortError(error)) return;
       // The code stays entered for a retry unless it is spent: billing may have to stop first.
       if (error instanceof ApiError && error.code === 'code_expired') setCode('');
-      setStatus(codeErrorText(error));
+      setStatus(codeStatus(error));
     } finally { action.finish(); }
   }
 
@@ -64,10 +66,10 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted 
     <p>{t("This requests deletion of your account and saved data. Read the")}{" "}<a href={reviewedPolicyLinks(session?.policies, locale, window.location.origin)?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("for retention details.")}</p>
     <form id="delete-account-form" onSubmit={event => void submit(event)}>
       <p id="delete-account-code-sent">{codeSent ? t("We sent a code to {email}. Enter it to delete your account.", { email }) : t("To confirm, we’ll send a code to {email}.", { email })}</p>
-      {codeSent ? <CodeField id="delete-code" label={t("Deletion code")} describedBy="delete-account-code-sent" value={code} disabled={busy} onChange={setCode} /> : null}
+      {codeSent ? <CodeField id="delete-code" label={t("Deletion code")} describedBy="delete-account-code-sent delete-account-status" value={code} open={open} busy={busy} refused={status.refused} onChange={setCode} /> : null}
       <div className="dialog-actions"><button type="button" className="button outline" disabled={busy} onClick={onClose}>{t("Keep account")}</button><button className="button dark" id="confirm-delete-account" type="submit" disabled={busy}>{codeSent ? t("Delete account") : t("Send the code")}</button></div>
       {codeSent ? <button type="button" id="delete-resend" className="text-link" disabled={busy} onClick={() => void requestCode('New code sent.')}>{t("Send a new code")}</button> : null}
     </form>
-    <p id="delete-account-status" role="status">{notice(status)}</p>
+    <p id="delete-account-status" role="status">{notice(status.text)}</p>
   </Dialog>;
 }

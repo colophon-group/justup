@@ -6,7 +6,7 @@ import { mockApi, session } from './api-fixture.mjs';
 const stopped = { status: 400, body: { error: { code: 'invalid_input', message: 'Synthetic stop before a code is sent.' } } };
 const policies = (locale, patch = {}) => ({ locale, reviewedLocale: locale, fallback: false, reviewed: true, version: 'synthetic-current-v2',
   privacyUrl: `/privacy${locale === 'en' ? '' : '.' + locale}.html`, usageUrl: `/usage${locale === 'en' ? '' : '.' + locale}.html`, ...patch });
-const accountSession = (locale, patch = {}) => session({ user: null, authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null }, policies: policies(locale, patch) });
+const accountSession = (locale, patch = {}) => session({ user: null, authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null }, policies: policies(locale, patch) });
 async function openSignIn(page, locale = 'en') {
   await page.goto(locale === 'en' ? '/' : `/${locale}/`);
   await page.locator('#header-sign-in').click();
@@ -79,7 +79,7 @@ for (const change of ['version', 'locale']) {
     }
     expect((await (await refreshed).json()).policies).toMatchObject({ locale, version, reviewed: true });
     await expect(page.locator('html')).toHaveAttribute('lang', locale);
-    await expect(page.locator('#sign-in-code')).toHaveValue('');
+    await expect(page.locator('#sign-in-code')).toHaveValue('12345678');
     await expect(page.locator('#sign-in-confirm')).toBeEnabled();
     release();
     await page.waitForTimeout(100);

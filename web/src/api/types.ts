@@ -50,6 +50,8 @@ export interface Session {
     loginEnabled: boolean;
     /** Whether a sign-in code can be requested now. */
     codesEnabled: boolean;
+    /** The code this browser has requested and not used; the address is shortened. */
+    pendingCode: { purpose: 'sign_in' | 'delete_account'; email: string; expiresAt: string } | null;
     reason: string | null;
   };
   policies: SessionPolicies;

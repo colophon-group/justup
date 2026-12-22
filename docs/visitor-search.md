@@ -65,7 +65,7 @@ For a new search, the API atomically enqueues its task, inserts the search/submi
 
 `recoveredDrafts` is a top-level array of `{id,text,createdAt}` retained separately from autosaved state. PATCH cannot alter or remove it. `POST /workspace/recovered-drafts/:id` (or `/visitor/workspace/recovered-drafts/:id`) accepts `{expectedRevision,action:"use"|"discard"}` and returns a full workspace with an advanced revision. `use` puts that text in `drafts.new`, selects the new-search field, and swaps a different nonempty existing `drafts.new` into the same recovery record. If the existing field is empty or identical, it consumes the selected recovery record. `discard` explicitly deletes it. Both actions enforce ownership, compare-and-set and, for an account, the private deletion barrier. A concurrent autosave must refetch after an action conflict.
 
-Before submitting credentials, await the latest debounced workspace save (including the active search and unsent field text). Resolve a compare-and-set conflict before signing in. Keep the in-memory draft while doing so. A draft still only in browser memory cannot be transferred by the server.
+Before sending the sign-in code, await the latest debounced workspace save (including the active search and unsent field text). Resolve a compare-and-set conflict before signing in. Keep the in-memory draft while doing so. A draft still only in browser memory cannot be transferred by the server.
 
 ## Confirmed hidden matches
 

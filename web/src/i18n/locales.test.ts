@@ -108,6 +108,7 @@ test('processing admission, free-period and edge notices are translated as owned
     'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
     "You have reached today's limit for new searches. Your saved searches and their results still work.",
   ] as const;
+  assert.equal(translateNotice('de', 'Too many tries. Try again in 59 min.'), 'Zu viele Versuche. Versuche es in 59 Min. erneut.');
   for (const key of notices) {
     assert.equal(translateNotice('en', key), key);
     for (const locale of INTERFACE_LOCALES.filter(value => value !== 'en')) {

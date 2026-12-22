@@ -50,6 +50,7 @@ test('a wrong code keeps the code step and the visitor draft, and a new code rep
   await page.locator('#sign-in-code').fill('1234 5678'); await expect(page.locator('#sign-in-code')).toHaveValue('12345678');
   await page.locator('#sign-in-confirm').click();
   await expect(page.locator('#auth-status')).toContainText('Synthetic refusal.'); await expect(page.locator('#sign-in-code')).toHaveValue('12345678');
+  await expect(page.locator('#sign-in-code')).toBeFocused(); await expect(page.locator('#sign-in-code')).toHaveAttribute('aria-invalid', 'true');
   refusal = { status: 410, body: { error: { code: 'code_expired', message: 'Synthetic expiry.' } } };
   await enterSignInCode(page); await expect(page.locator('#auth-status')).toContainText('Synthetic expiry.');
   await page.locator('#sign-in-resend').click(); await expect(page.locator('#auth-status')).toHaveText('New code sent.'); await expect(page.locator('#sign-in-code')).toHaveValue('');
@@ -58,6 +59,51 @@ test('a wrong code keeps the code step and the visitor draft, and a new code rep
   await page.locator('#sign-in-change-email').click(); await expect(page.locator('#sign-in-email')).toHaveValue('reader@example.test');
   await expect(page.locator('#query')).toHaveValue('Garden jobs'); expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
   expect(calls.some(call => /reader|12345678/.test(call.url.href))).toBe(false);
+});
+
+const pendingCode = (purpose = 'sign_in') => ({ purpose, email: 'r…@example.test', expiresAt: '9999-12-31T23:59:59.000Z' });
+test('the code step survives closing the dialog and a reload', async ({ page }) => {
+  let requested = false, signedIn = false;
+  const calls = await mockApi(page, { 'GET /session': () => session({ user: signedIn ? { id: 'reader', email: 'reader@example.test' } : null, authentication: { ...session().authentication, pendingCode: requested && !signedIn ? pendingCode() : null } }),
+    'POST /auth/code': () => { requested = true; return { requested: true }; }, 'POST /auth/session': () => { signedIn = true; return session(); } });
+  await page.goto('/'); await page.locator('#header-sign-in').click(); await requestSignInCode(page, 'reader@example.test');
+  for (const close of [() => page.keyboard.press('Escape'), () => page.getByRole('button', { name: 'Close sign in', exact: true }).click(), () => page.mouse.click(5, 5)]) {
+    await close(); await expect(page.locator('#sign-in-dialog')).not.toBeVisible();
+    await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-sent')).toContainText('reader@example.test'); await expect(page.locator('#sign-in-code')).toBeFocused();
+  }
+  await page.reload();
+  await expect(page.locator('#sign-in-sent')).toContainText('r…@example.test'); await expect(page.locator('#sign-in-code')).toBeFocused(); expect(page.url()).not.toContain('example.test');
+  // The full address is gone, so a new code starts from the address step.
+  await page.locator('#sign-in-resend').click(); await expect(page.locator('#sign-in-email')).toBeFocused();
+  await page.keyboard.press('Escape'); await expect(page.locator('#sign-in-dialog')).not.toBeVisible();
+  await page.reload(); await expect(page.locator('#header-sign-in')).toBeVisible(); await expect(page.locator('#sign-in-dialog')).not.toBeVisible();
+  await page.locator('#header-sign-in').click(); await enterSignInCode(page);
+  await expect(page.locator('#header-sign-in')).toBeHidden(); expect(calls.filter(call => call.key === 'POST /auth/code')).toHaveLength(1);
+});
+
+test('an unavailable service during sign-in keeps the entered code and says so', async ({ page }) => {
+  let failing = true, signedIn = false;
+  await mockApi(page, { 'GET /session': () => session({ user: signedIn ? { id: 'reader', email: 'tester@example.test' } : null }),
+    'POST /auth/session': () => { if (failing) return { status: 503, body: { error: { code: 'dependency_unavailable', message: 'Synthetic outage.' } } }; signedIn = true; return session(); } });
+  await page.goto('/'); await page.locator('#header-sign-in').click(); await signInWithCode(page);
+  await expect(page.locator('#auth-status')).toContainText('Synthetic outage.'); await expect(page.locator('#sign-in-code')).toHaveValue('12345678'); await expect(page.locator('#sign-in-code')).toBeFocused();
+  failing = false; await page.locator('#sign-in-confirm').click(); await expect(page.locator('#header-sign-in')).toBeHidden();
+});
+
+test('a refused sixth request says how long to wait and keeps the code step', async ({ page }) => {
+  let refuse = false;
+  await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/code': () => refuse ? { httpStatus: 429, headers: { 'Retry-After': '3540' }, body: { error: { code: 'rate_limit', message: 'Synthetic limit.' } } } : { requested: true } });
+  await page.goto('/'); await page.locator('#header-sign-in').click(); await requestSignInCode(page); refuse = true;
+  await page.locator('#sign-in-code').fill('1234'); await page.locator('#sign-in-resend').click();
+  await expect(page.locator('#auth-status')).toHaveText('Too many tries. Try again in 59 min.'); await expect(page.locator('#sign-in-code')).toHaveValue('1234'); await expect(page.locator('#sign-in-code')).toHaveAttribute('aria-invalid', 'false');
+  await page.locator('#sign-in-change-email').click(); await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
+});
+
+test('a refused email address is named and keeps focus in its field', async ({ page }) => {
+  await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/code': { status: 400, body: { error: { code: 'email_invalid', message: 'Check the email address.', requestId: 'synthetic' } } } });
+  await page.goto('/'); await page.locator('#header-sign-in').click(); await page.locator('#sign-in-email').fill('anna@gmail'); await page.locator('#auth-submit').click();
+  await expect(page.locator('#auth-status')).toHaveText('Check the email address.'); await expect(page.locator('#sign-in-email')).toBeFocused();
+  await expect(page.locator('#sign-in-email')).toHaveAttribute('aria-invalid', 'true'); await expect(page.locator('#sign-in-email')).toHaveAttribute('aria-describedby', 'auth-status');
 });
 
 test('unverified session policy keeps sign-in closed without calling published notices drafts', async ({ page }) => {
@@ -146,7 +192,8 @@ test('unsafe source URLs cause an explicit contract error and optional surfaces 
 test('an incorrect deletion code keeps the account and accepted results intact', async ({ page }) => {
   await mockApi(page, { ...saved, 'DELETE /account': { status: 400, body: { error: { code: 'code_invalid', message: 'Synthetic refusal.' } } } }); await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click(); await requestDeletionCode(page); await enterDeletionCode(page, '00000000');
-  await expect(page.locator('#delete-account-status')).toContainText('Synthetic refusal.'); await expect(page.locator('[data-job]')).toHaveCount(1); await expect(page.locator('#sign-in-dialog')).not.toBeVisible(); await expect(page.locator('#delete-code')).toHaveValue('00000000');
+  await expect(page.locator('#delete-account-status')).toContainText('Synthetic refusal.'); await expect(page.locator('[data-job]')).toHaveCount(1); await expect(page.locator('#sign-in-dialog')).not.toBeVisible(); await expect(page.locator('#delete-code')).toHaveValue('00000000'); await expect(page.locator('#delete-code')).toBeFocused(); await expect(page.locator('#delete-code')).toHaveAttribute('aria-invalid', 'true');
+  await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click(); await expect(page.locator('#delete-code')).toBeFocused();
 });
 
 test('a pending company task resumes after polling failure without a duplicate submission', async ({ page }) => {
@@ -175,7 +222,7 @@ test('an older save finishing cannot release the busy state of a newer tab submi
 });
 
 test('configured authentication availability is enforced independently of reviewed policies', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'deletion_unavailable' } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
+  await mockApi(page, { 'GET /session': session({ user: null, authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'deletion_unavailable', pendingCode: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click(); await expect(page.locator('#sign-in-form')).toBeHidden(); await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now');
 });
 
 test('guest company submission prompts sign-in without a model POST or clearing either draft', async ({ page }) => {
