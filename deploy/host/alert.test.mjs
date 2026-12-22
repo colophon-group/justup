@@ -490,12 +490,13 @@ test('what only an operator can settle at Stripe is mailed once, with the Stripe
   assert.ok(site.mails.every(({ text }) => !/account-secret|reader@/u.test(text)));
 });
 
-test('one thing to settle is mailed once however often it is written, until its lines are gone from the log', async t => {
+test('a refund is mailed once however often it is written, and a waiting account once a day', async t => {
   const site = await host(t), refund = { event: 'payment_during_deletion', accountId: 'account-secret', subscriptionId: 'sub_One' }, waiting = { event: 'account_deletion_overdue', accountId: 'account-secret' }, sent = [];
   site.fresh = true;
   // A cancellation that keeps failing writes the line again every hour, and each restart of the API the other.
   for (let hour = 0; hour < 240; hour++) { site.events.push(refund, waiting); sent.push(...await site.look(60)); }
-  assert.equal(sent.length, 1); assert.match(sent[0].text, /sub_One/u); assert.match(sent[0].text, /1 since [^\n]*See the log of the API/u);
+  assert.equal(sent.length, 10); assert.equal(sent.filter(({ text }) => /sub_One/u.test(text)).length, 1);
+  assert.ok(sent.every(({ text }) => /1 since [^\n]*See the log of the API/u.test(text)));
   assert.doesNotMatch(await readFile(join(site.volume, 'alert/state.json'), 'utf8'), /account-secret/u);
   site.events.push({ ...waiting, accountId: 'account-other' });
   assert.equal((await site.look()).length, 1, 'Another account');
@@ -577,6 +578,16 @@ test('unused codes are told until the end of the day after theirs', async t => {
   site.runnerLog = ''; const over = [];
   while (!over.length) over.push(...(await site.look(30)).filter(({ subject }) => /Over/u.test(subject)));
   assert.equal(new Date(site.now).toISOString().slice(0, 10), '2026-01-03'); assert.match(over[0].text, /well again since 2026-01-03 00:/u);
+});
+
+test('an account that recovers and fails again is told again, at once for another reason', async t => {
+  const site = await host(t), failed = reason => ({ event: 'billing_check_unresolved', accountId: 'account-secret', reason }), monday = failed('stripe_unavailable');
+  site.fresh = true;
+  site.events.push(monday); assert.equal((await site.look()).length, 1);
+  site.events.push(monday); assert.deepEqual(await site.look(60), [], 'A restart writes it again');
+  site.events.push(failed('billing_evidence_invalid')); assert.equal((await site.look()).length, 1);
+  site.events.push(monday); assert.equal((await site.look(2 * 24 * 60)).length, 1);
+  assert.ok(site.mails.every(({ text }) => !/account-secret/u.test(text)));
 });
 
 test('a second fault of the same kind is told, with its name', async t => {

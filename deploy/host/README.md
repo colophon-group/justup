@@ -72,8 +72,8 @@ the public site. It mails the operator through Resend, from the same address as 
   more, until the end of the next day. Justup cannot see returned mail, because its key can only send, so a few returned mails among many good ones show
   only on the [Metrics page](https://resend.com/metrics) of Resend, which allows less than 4%.
 - For Stripe: what only an operator can settle there, such as a payment that arrived while the account was being deleted
-  and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them, each once however
-  often the log repeats it. `BILLING_EVENTS`
+  and has to be refunded. The mail names the Stripe IDs, each once however often the log repeats it, or the
+  number of accounts and where to find them, each at most once a day for the same reason. `BILLING_EVENTS`
   in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
   go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, a damaged one that lies aside and when

@@ -154,7 +154,7 @@ export function billingEvents(output) {
       if (words.every(word => /^[a-z][a-z0-9_]{0,39}$/u.test(word))) faults.push({ problem, name: words.join(' ') });
     } else if (Object.hasOwn(BILLING_EVENTS, value?.event ?? '')) {
       const { id, form } = BILLING_EVENTS[value.event];
-      events.push({ name: value.event, id: form?.test(value[id]) ? value[id] : null, account: typeof value.accountId === 'string' ? value.accountId : null });
+      events.push({ name: value.event, id: form?.test(value[id]) ? value[id] : null, account: typeof value.accountId === 'string' ? `${value.accountId} ${value.reason}` : null });
     }
   }
   return { cursor, events, faults, person };
@@ -174,16 +174,17 @@ function readBillingEvents(journal, cursor) {
 }
 
 // What was read and not mailed yet: for each event how many things to settle, since when, and the Stripe IDs. The same thing is
-// written again while a cancellation keeps failing and after a restart. So each is remembered for as long as a line about it can
-// be in the log, by its Stripe ID or by a keyed hash of its account.
+// written again while a cancellation keeps failing and after a restart. So a Stripe ID is remembered for as long as a line about
+// it can be in the log. An account has no such single thing: it can recover and fail again, or wait on. So it is remembered,
+// by a keyed hash with the reason, for a day from the first line and then told again when another line comes.
 function billingState({ cursor, waiting, known, key }, seen, now) {
   key ??= randomBytes(32).toString('hex');
-  known = Object.fromEntries(Object.entries(known).filter(([, at]) => now - at < LOG_LIFE_MS));
+  known = Object.fromEntries(Object.entries(known).filter(([told, at]) => now - at < (BILLING_EVENTS[told.split(' ')[0]]?.id ? LOG_LIFE_MS : DAY_MS)));
   if (!seen) return { cursor, waiting, known, key };
   const next = { ...waiting };
   for (const { name, id, account } of seen.events) {
     const thing = id ?? (account === null ? null : createHmac('sha256', key).update(account).digest('base64url').slice(0, 22)), told = `${name} ${thing}`;
-    if (thing !== null) { const again = Object.hasOwn(known, told); known[told] = now; if (again) continue; }
+    if (thing !== null) { const again = Object.hasOwn(known, told); if (!again || id !== null) known[told] = now; if (again) continue; }
     const { count, since, ids } = next[name] ?? { count: 0, since: now, ids: [] };
     next[name] = { count: count + 1, since, ids: id === null ? ids : [...ids, id] };
   }
