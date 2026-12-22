@@ -76,7 +76,7 @@ interface ClientOptions {
   timeoutMs?: number;
   onAuthenticationChanged?: () => void;
   /** A signed-out reader's request token ran out and was replaced. The reader is the same. */
-  onGuestTokenRenewed?: (csrfToken: string) => void;
+  onGuestTokenRenewed?: (renewed: Pick<Session, "csrfToken" | "visitor">) => void;
   /** The browser now belongs to another account or visitor than this page. */
   onReaderChanged?: () => void;
 }
@@ -100,7 +100,7 @@ export class ApiClient {
   private readonly onVisitorExpired: (() => void) | undefined;
   private readonly timeoutMs: number;
   private readonly onAuthenticationChanged: (() => void) | undefined;
-  private readonly onGuestTokenRenewed: ((csrfToken: string) => void) | undefined;
+  private readonly onGuestTokenRenewed: ClientOptions["onGuestTokenRenewed"];
   private readonly onReaderChanged: (() => void) | undefined;
   constructor(options: ClientOptions = {}) {
     this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
@@ -173,9 +173,11 @@ export class ApiClient {
       this.onReaderChanged?.();
       throw new DOMException("Session owner changed", "AbortError");
     }
-    this.session = { ...current, csrfToken: next.csrfToken };
+    // A workspace that started in the meantime names the reader from here on.
+    const renewed = { csrfToken: next.csrfToken, visitor: next.visitor };
+    this.session = { ...current, ...renewed };
     this.csrfToken = next.csrfToken;
-    this.onGuestTokenRenewed?.(next.csrfToken);
+    this.onGuestTokenRenewed?.(renewed);
   }
   private async send<T>(
     path: string,

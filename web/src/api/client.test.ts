@@ -353,11 +353,11 @@ const lapsed = (next: () => Partial<ReturnType<typeof session>> = () => ({})) =>
 const post = (client: ApiClient, path: string, body: unknown = {}) => client.request(path, value => value, { method: "POST", body });
 
 test("a signed-out request refused for a lapsed token renews it once and is sent again unchanged", async () => {
-  const server = lapsed(), renewed: string[] = [];
+  const server = lapsed(), renewed: unknown[] = [];
   const client = new ApiClient({ fetch: server.fetcher, onGuestTokenRenewed: token => renewed.push(token) });
   client.setSession(session());
   assert.deepEqual(await Promise.all([post(client, "/visitor/searches", { query: "a" }), post(client, "/visitor/viewed", { jobId: "b" })]), [{ ok: true }, { ok: true }]);
-  assert.equal(server.reads(), 1); assert.deepEqual(renewed, ["renewed-1"]);
+  assert.equal(server.reads(), 1); assert.deepEqual(renewed, [{ csrfToken: "renewed-1", visitor: null }]);
   assert.deepEqual(server.seen.map(call => call.token), ["test-only", "test-only", "renewed-1", "renewed-1"]);
   assert.deepEqual(server.seen.filter(call => call.path === "/visitor/searches").map(call => call.body), [{ query: "a" }, { query: "a" }]);
   // The next request uses the new token at once.
@@ -387,4 +387,14 @@ test("a renewal never sends the request for another reader, for an account or fo
 test("a visitor workspace that started after the last session read keeps the reader", async () => {
   const server = lapsed(() => ({ visitor: { id: "visitor-1", expiresAt: "2026-12-22T12:00:00.000Z" } })), client = new ApiClient({ fetch: server.fetcher });
   client.setSession(session()); assert.deepEqual(await post(client, "/visitor/searches"), { ok: true });
+});
+test("a visitor found by a renewal is the reader a later renewal compares with", async () => {
+  let id = "visitor-1", valid = "renewed-1", reads = 0, changed = 0;
+  const client = new ApiClient({ onReaderChanged: () => changed++, fetch: async (url, init) => {
+    if (String(url).endsWith("/session")) return json({ ...session(), csrfToken: `renewed-${++reads}`, visitor: { id, expiresAt: "2026-12-22T12:00:00.000Z" } });
+    return new Headers(init?.headers).get("X-CSRF-Token") === valid ? json({ ok: true }) : json({ error: { code: "forbidden" } }, 403);
+  } });
+  client.setSession(session()); await post(client, "/visitor/searches"); assert.equal(changed, 0);
+  id = "visitor-2"; valid = "renewed-2";
+  await assert.rejects(post(client, "/visitor/searches"), { name: "AbortError" }); assert.equal(changed, 1);
 });

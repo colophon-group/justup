@@ -356,6 +356,22 @@ for (const workspace of ['a saved workspace', 'no saved workspace']) test(`a ren
   await expect.poll(() => calls.some(call => call.key === 'PATCH /visitor/workspace' && call.headers['x-csrf-token'] === 'renewed-csrf' && JSON.stringify(call.body).includes('Typed after the hour')), { timeout: 10_000 }).toBe(true);
 });
 
+test('the first return after a first search keeps the results and the position', async ({ page }) => {
+  let named = false;
+  const calls = await mockApi(page, {
+    'GET /session': () => ({ ...visitor(), ...(named ? {} : { visitor: null }) }), 'GET /visitor/searches': { items: [] },
+    'POST /visitor/searches': () => { named = true; return { httpStatus: 202, body: { search: { ...search(0), status: 'pending' }, task: task('visitor-task') } }; },
+    'GET /visitor/tasks/visitor-task': task('visitor-task', 'succeeded', { search: search() }),
+    'GET /visitor/searches/search-1/results': completed(Array.from({ length: 12 }, (_, index) => visibleJob(index + 1))),
+  });
+  await page.goto('/'); await submit(page, 'Remote library jobs'); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect(page.locator('[data-job="job-1"]')).toBeVisible(); await page.evaluate(() => scrollTo(0, 400));
+  const state = async () => ({ reads: calls.filter(call => call.key === 'GET /visitor/searches/search-1/results').length, y: await page.evaluate(() => scrollY), rows: await page.locator('[data-job]').count() });
+  const before = await state(); expect(before.y).toBeGreaterThan(0);
+  await readSessionAgain(page, calls);
+  await expect(page.locator('#query')).toHaveValue('Remote library jobs'); expect(await state()).toEqual(before);
+});
+
 for (const [change, next] of [['another visitor', () => ({ ...visitor(), visitor: { id: 'visitor-2', expiresAt: '9999-12-31T23:59:59.000Z' } })], ['an account', () => session()]])
   test(`${change} in the same browser never sees the text of the visitor before`, async ({ page }) => {
     let current = visitor();

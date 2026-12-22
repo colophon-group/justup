@@ -30,13 +30,13 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const expiryHandler = useRef<() => void>(() => {});
   const visitorExpiryHandler = useRef<() => void>(() => {});
   const authenticationChanged = useRef<() => void>(() => {});
-  const guestTokenRenewed = useRef<(csrfToken: string) => void>(() => {});
+  const guestTokenRenewed = useRef<(renewed: Pick<Session, 'csrfToken' | 'visitor'>) => void>(() => {});
   const readerChanged = useRef<() => void>(() => {});
   const ownAuthentication = useRef(false);
   const signalBus = useRef<ReturnType<typeof openSessionSignals> | null>(null);
   const [client] = useState(
     () => new ApiClient({ onSessionExpired: () => expiryHandler.current(), onVisitorExpired: () => visitorExpiryHandler.current(), onAuthenticationChanged: () => authenticationChanged.current(),
-      onGuestTokenRenewed: token => guestTokenRenewed.current(token), onReaderChanged: () => readerChanged.current() }),
+      onGuestTokenRenewed: renewed => guestTokenRenewed.current(renewed), onReaderChanged: () => readerChanged.current() }),
   );
   useLayoutEffect(() => {
     client.setExplicitRequestLocale(explicitRequestLocale);
@@ -212,8 +212,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   }, [client, openSignIn]);
   const recoverAuthentication = useCallback((username: string) => refreshSession(false, username), [refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
-  // Nothing on screen depends on the token, so the page is not rendered again.
-  guestTokenRenewed.current = csrfToken => { if (sessionRef.current) sessionRef.current = { ...sessionRef.current, csrfToken }; };
+  // The next session read compares against these. Nothing on screen depends on them, so the page is not rendered again.
+  guestTokenRenewed.current = renewed => { if (sessionRef.current) sessionRef.current = { ...sessionRef.current, ...renewed }; };
   readerChanged.current = () => { ownerInDoubt.current = true; void refreshSession(); };
   useLayoutEffect(() => {
     if (quarantined || !heldFocus.current) return;
