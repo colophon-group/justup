@@ -95,12 +95,13 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
       // Repeated headers are combined by Fetch into a comma-separated value and fail this exact check.
       const explicitLocale = request.headers.get('X-Justup-Locale');
       if (explicitLocale !== null && !/^(?:en|de|fr|it|es)$/.test(explicitLocale)) return response(JSON.stringify({ error: { code: 'invalid_locale', message: 'Choose a supported interface language.', requestId: crypto.randomUUID() } }), 400, { 'Content-Type': 'application/json' }, true);
+      // The API believes `X-Justup-` headers, so none from outside goes on but these two, each with a known value: the language
+      // that the site asks for, checked above, and the name of a program that watches the site, by which each sees the other.
+      const watcher = ['outside', 'host'].includes(request.headers.get('X-Justup-Check'));
       const headers = new Headers(request.headers);
       for (const key of [...headers.keys()]) {
-        if (HOP_HEADERS.includes(key.toLowerCase()) || /^(forwarded|x-forwarded-|cf-|x-real-ip|host$|x-justup-(?:ingress|client-ip)$)/i.test(key)) headers.delete(key);
+        if (HOP_HEADERS.includes(key.toLowerCase()) || /^(?:forwarded|x-forwarded-|cf-|x-real-ip|host$|x-justup-(?!locale$|check$))/i.test(key) || key.toLowerCase() === 'x-justup-check' && !watcher) headers.delete(key);
       }
-      // The two programs that watch the site name themselves with it, so that each can see the other in the health answer.
-      if (!['outside', 'host'].includes(headers.get('X-Justup-Check'))) headers.delete('X-Justup-Check');
       headers.delete('If-None-Match');
       headers.delete('If-Modified-Since');
       headers.set('X-Forwarded-Proto', 'https');

@@ -289,3 +289,13 @@ test('only the two programs that watch the site can name themselves to the API',
   await handle(request('/api/v1/health'), environment());
   assert.deepEqual(seen, ['outside', 'host', null, null, null, null]);
 });
+
+test('no other header of ours goes on from outside, whatever its spelling', async () => {
+  let sent;
+  const handle = createHandler(async (_url, { headers }) => { sent = Object.fromEntries([...headers].filter(([name]) => name.startsWith('x-justup'))); return Response.json({}); });
+  const forged = { 'X-Justup-Anything': 'forged', 'x-justup-person-check': 'forged', 'X-JUSTUP-INGRESS': 'forged', 'X-Justup-Client-IP': 'forged', 'X-Justup-Check-Extra': 'forged', 'X-Justup-Locale-Extra': 'forged', 'X-Justup-': 'forged' };
+  const ours = { 'x-justup-ingress': ingressSecret, 'x-justup-client-ip': clientAddress };
+  await handle(request('/api/v1/session', { headers: forged }), environment()); assert.deepEqual(sent, ours);
+  await handle(request('/api/v1/session', { headers: { ...forged, 'X-Justup-Locale': 'it', 'X-Justup-Check': 'host' } }), environment());
+  assert.deepEqual(sent, { ...ours, 'x-justup-locale': 'it', 'x-justup-check': 'host' });
+});
