@@ -19,23 +19,24 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
     const state = resume.current;
     if (state.retry !== retry) { state.retry = retry; state.failures = 0; state.blocked = false; }
     let disposed = false, connection: AbortController | null = null, timer: ReturnType<typeof setTimeout> | undefined;
-    let gesture = false, settling: ReturnType<typeof setTimeout> | undefined, pending = false;
+    let gesture = false, settling: ReturnType<typeof setTimeout> | undefined;
     const apply = (event: LiveSnapshot) => {
       const deferred = gesture || settling !== undefined;
       // Fold every canonical frame in order; only its DOM commit is deferred.
-      callbacks.current.receive(event, deferred); pending = deferred;
+      callbacks.current.receive(event, deferred);
     };
     const settle = () => {
       if (!canPublish()) return;
-      callbacks.current.defer(); pending = true;
+      callbacks.current.defer();
       clearTimeout(settling);
-      settling = setTimeout(() => { settling = undefined; if (!gesture && pending && canPublish()) { pending = false; callbacks.current.flush(); } }, 120);
+      // A session check may have come and gone meanwhile, so whatever was held back is shown now.
+      settling = setTimeout(() => { settling = undefined; if (!gesture && canPublish()) callbacks.current.flush(); }, 120);
     };
-    const beginGesture = () => { if (!canPublish()) return; gesture = true; callbacks.current.defer(); pending = true; };
+    const beginGesture = () => { if (!canPublish()) return; gesture = true; callbacks.current.defer(); };
     const endGesture = () => { gesture = false; settle(); };
     const canPublish = () => !disposed && currentScope.current === scopeKey && active && !client.isSessionSuspended() && !document.hidden && !document.querySelector('dialog[open]');
     const allowed = () => canPublish() && enabled && !state.blocked;
-    const stop = () => { pending = false; connection?.abort(); connection = null; clearTimeout(timer); timer = undefined; };
+    const stop = () => { connection?.abort(); connection = null; clearTimeout(timer); timer = undefined; };
     const connect = () => {
       if (!allowed() || connection || timer) return;
       const request = new AbortController(); connection = request; setUnlessFull('connecting');
@@ -88,7 +89,7 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
     window.addEventListener('pointerup', endGesture); window.addEventListener('pointercancel', endGesture);
     update();
     return () => {
-      clearTimeout(settling); pending = false;
+      clearTimeout(settling);
       document.removeEventListener('pointerdown', beginGesture, true); document.removeEventListener('pointerup', endGesture, true); document.removeEventListener('pointercancel', endGesture, true);
       document.removeEventListener('touchstart', beginGesture); document.removeEventListener('touchend', endGesture); document.removeEventListener('touchcancel', endGesture); window.removeEventListener('scroll', settle); window.removeEventListener('blur', interruptedGesture);
       window.removeEventListener('pointerup', endGesture); window.removeEventListener('pointercancel', endGesture);

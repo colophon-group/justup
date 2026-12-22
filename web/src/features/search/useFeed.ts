@@ -35,6 +35,8 @@ const emptyFeed = (key: string): Feed => ({
   error: null,
 });
 const QUESTION_RETRY_MS = 5000;
+/** `resume` is set while the question waits for the session to be confirmed. */
+interface Question { ids: Set<string>; controller: AbortController; resume: (() => void) | null }
 export function useFeed(
   client: ApiClient,
   search: Search | undefined,
@@ -51,7 +53,7 @@ export function useFeed(
     controller = useRef<AbortController | null>(null);
   const memory = useRef(NO_MEMORY);
   // The held rows the server is being asked about, without those a later snapshot delivered.
-  const question = useRef<{ ids: Set<string>; controller: AbortController } | null>(null);
+  const question = useRef<Question | null>(null);
   const before = useRef(beforeUpdate); before.current = beforeUpdate;
   const seenIds = useRef(new Set<string>()),
     seenCursors = useRef(new Set<string>());
@@ -80,7 +82,7 @@ export function useFeed(
   const ask = useCallback((ids: string[]) => {
     question.current?.controller.abort(); question.current = null;
     if (!search || !ids.length) return;
-    const asked = { ids: new Set(ids), controller: new AbortController() }; question.current = asked;
+    const asked: Question = { ids: new Set(ids), controller: new AbortController(), resume: null }; question.current = asked;
     const run = async () => {
       while (asked.ids.size) {
         const part = [...asked.ids].slice(0, SHOWN_ROWS_LIMIT);
@@ -96,10 +98,20 @@ export function useFeed(
       }
     };
     // A failed question removes nothing. It is repeated once, and the next connection asks again.
-    void run().catch(async () => {
-      await new Promise(resolve => window.setTimeout(resolve, QUESTION_RETRY_MS));
-      if (question.current === asked) await run();
-    }).catch(() => {}).finally(() => { if (question.current === asked) question.current = null; });
+    const attempt = async (repeats: number): Promise<void> => {
+      try { await run(); } catch (error) {
+        if (question.current !== asked) return;
+        // A session check cancelled it. It is asked again as soon as the session is confirmed.
+        if (isAbortError(error)) { asked.resume = () => { asked.resume = null; void attempt(repeats); }; return; }
+        if (repeats) {
+          await new Promise(resolve => window.setTimeout(resolve, QUESTION_RETRY_MS));
+          if (question.current === asked) await attempt(repeats - 1);
+          return;
+        }
+      }
+      if (question.current === asked) question.current = null;
+    };
+    void attempt(1);
   }, [client, key, scope, search?.id, search?.revision, updateFeed]);
   const load = useCallback(
     async (cursor: string | null, replace = false, metadataOnly = false) => {
@@ -244,6 +256,7 @@ export function useFeed(
   useEffect(() => {
     if (active && key && !initialized.current) void load(null);
   }, [active, key, load]);
+  useEffect(() => client.onSessionResumed(() => question.current?.resume?.()), [client]);
   useEffect(() => client.onSessionResumed(() => {
     if (!active || !interrupted.current) return;
     const pending = interrupted.current; interrupted.current = null;
