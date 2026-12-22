@@ -198,27 +198,32 @@ test('stale or unverified source pauses before eligibility work and resumes with
     f.feed.coverage=()=>({stale:false,verifiedAt:new Date(at).toISOString()});const resumed=(await f.route('GET',`${path}&cursor=${page.continuation.cursor}`)).body;assert.equal(resumed.items[0].id,'a');calls=0;
     f.setGeneration('new-generation');await assert.rejects(()=>f.route('GET',`${path}&cursor=${page.continuation.cursor}`),{code:'stale_cursor'});f.setGeneration('g1');}
 });
-test('residual condition without matching stays active with a resumable paused empty batch',async t=>{
+test('residual condition without matching stays active with a paused empty page',async t=>{
   const f=fixture({search_intent:async()=>output({titleAny:['backend']},[{id:'r1',text:'Infrastructure',handling:'ai',reason:'Requires body interpretation.'}],{condition:'Infrastructure work',requirementIds:['r1']})},{config:{aiMatchingAvailable:true}});t.after(()=>f.db.close());
   const a=await f.route('POST','/searches',{query:'infrastructure backend',requestKey:'one'});await f.run(a.body.task.id);
   const path=`/searches/${a.body.search.id}/results?revision=1`,page=(await f.route('GET',path)).body;
   assert.equal(page.continuation.state,'paused');assert.equal(page.ai.status,'dependency_unavailable');assert.deepEqual(page.items,[]);
-  assert.equal((await f.route('GET',`${path}&cursor=${page.continuation.cursor}`)).body.continuation.cursor,page.continuation.cursor);
+  assert.equal(page.continuation.cursor,null);
 });
-test('injected matching owns its opaque continuation and receives only eligible primary matches',async t=>{
-  let supplied;const matching={available:()=>true,page:async args=>{supplied=args;return {items:[],continuation:{state:'pending',cursor:'matching-cursor',retryAfterMs:1000},ai:{status:'pending'}};}};
+test('the matching service reads an AI search by position, and its cursor survives a sweep but not another reader',async t=>{
+  const asked=[];let result={items:[],continuation:{state:'pending',position:null,retryAfterMs:1000},ai:{status:'matching'}};
+  const matching={available:()=>true,page:args=>{asked.push(args);return result;},hiddenCount:()=>({status:'exact',count:3})};
   const f=fixture({search_intent:async()=>output({titleAny:['backend']},[{id:'r1',text:'Infrastructure',handling:'ai',reason:'Needs body.'}],{condition:'Infrastructure',requirementIds:['r1']})},{matching});t.after(()=>f.db.close());
-  const a=await f.route('POST','/searches',{query:'Infrastructure backend',requestKey:'one'});await f.run(a.body.task.id);
-  const path=`/searches/${a.body.search.id}/results?revision=1`,first=(await f.route('GET',path)).body;assert.notEqual(first.continuation.cursor,'matching-cursor');
-  let eligibleCalls=0,matchingCalls=0;const getJobs=f.feed.eligibleJobs,page=matching.page;f.feed.eligibleJobs=(args)=>{eligibleCalls++;return getJobs(args);};matching.page=(args)=>{matchingCalls++;return page(args);};f.feed.coverage=()=>({stale:true,verifiedAt:null});
-  const paused=(await f.route('GET',`${path}&cursor=${first.continuation.cursor}`)).body;assert.equal(paused.continuation.state,'paused');assert.equal(paused.continuation.cursor,first.continuation.cursor);assert.equal(paused.ai.status,'dependency_unavailable');assert.equal(eligibleCalls,0);assert.equal(matchingCalls,0);
-  f.feed.coverage=()=>({stale:false,verifiedAt:new Date(at).toISOString()});await f.route('GET',`${path}&cursor=${paused.continuation.cursor}`);
-  assert.deepEqual(supplied.jobs.map(j=>j.id),['a']);assert.equal(supplied.cursor,'matching-cursor');
-  matching.page=async()=>{
-    f.setGeneration('g2');
-    return {items:[],continuation:{state:'exhausted',cursor:null,retryAfterMs:null},ai:{status:'insufficient_evidence'}};
-  };
-  await assert.rejects(()=>f.route('GET',`${path}&cursor=${first.continuation.cursor}`),{code:'stale_cursor',status:409});
+  let eligibleCalls=0;const getJobs=f.feed.eligibleJobs;f.feed.eligibleJobs=args=>{eligibleCalls++;return getJobs(args);};
+  const a=await f.route('POST','/searches',{query:'Infrastructure backend',requestKey:'one'});await f.run(a.body.task.id);eligibleCalls=0;
+  const path=`/searches/${a.body.search.id}/results?revision=1`,empty=(await f.route('GET',path)).body;
+  assert.deepEqual([empty.continuation,empty.hiddenMatches],[{state:'pending',cursor:null,retryAfterMs:1000},{status:'exact',count:3}]);
+  const position={first:at,id:'a'};result={items:[{id:'a'}],continuation:{state:'open',position,retryAfterMs:null},ai:{status:'matching'}};
+  const {cursor}=(await f.route('GET',path)).body.continuation;assert.ok(!cursor.includes('a:'));
+  f.setGeneration('g2');result={items:[],continuation:{state:'paused',position,retryAfterMs:60_000},ai:{status:'budget_exhausted'}};
+  const paused=(await f.route('GET',`${path}&cursor=${cursor}`)).body;
+  assert.deepEqual(asked.at(-1).position,position);assert.deepEqual(paused.continuation,{state:'paused',cursor,retryAfterMs:60_000},'an empty page returns its cursor');
+  assert.equal(eligibleCalls,0,'the window is not loaded');
+  const calls=asked.length;f.feed.coverage=()=>({stale:true,verifiedAt:null});
+  const stale=(await f.route('GET',`${path}&cursor=${cursor}`)).body;assert.deepEqual([stale.continuation.state,stale.continuation.cursor,stale.ai.status],['paused',cursor,'dependency_unavailable']);assert.equal(asked.length,calls);
+  f.feed.coverage=()=>({stale:false,verifiedAt:new Date(at).toISOString()});
+  f.db.prepare("UPDATE justup_search_delegate_cursors SET access_hash='another'").run();await assert.rejects(()=>f.route('GET',`${path}&cursor=${cursor}`),{code:'stale_cursor',status:409});
+  await assert.rejects(()=>f.route('GET',`${path}&cursor=invented`),{code:'stale_cursor',status:409});
 });
 test('account deletion composes synchronously and backup-barrier failure preserves private data',async t=>{
   const f=fixture();t.after(()=>f.db.close());const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'});

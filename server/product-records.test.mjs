@@ -74,7 +74,7 @@ test('operator CLI defaults to aggregate and explicitly imports/exports only rev
 test('matching execution preserves confirmed numeric cost and keeps an ambiguous attempt cost unknown',async t=>{
   const f=fixture(t);
   for(const ambiguous of [0,1]){
-    f.tasks.enqueue({ownerId:'owner',kind:'ai_match',requestKey:`matching-${ambiguous}`,payload:{scanId:'scan-1'}});const task=f.tasks.claim({workerId:'fixture',kinds:['ai_match']});
+    f.tasks.enqueue({ownerId:'owner',kind:'ai_match',requestKey:`matching-${ambiguous}`,payload:{searchId:'search-1',cohort:'visible'}});const task=f.tasks.claim({workerId:'fixture',kinds:['ai_match']});
     const result=await f.records.runTask(task,async()=>({status:'succeeded',output:{inputTokens:20,outputTokens:2,costNanodollars:840,attempts:1,ambiguousAttempts:ambiguous,evaluated:2,cacheHits:1,insufficient:1}}));f.tasks.complete(task.id,task.leaseToken,result);
   }
   const rows=f.db.prepare('SELECT cost_nanodollars,evaluated FROM justup_model_executions ORDER BY rowid').all();assert.deepEqual(rows.map(row=>row.cost_nanodollars),[840,null]);assert(rows.every(row=>row.evaluated===2));

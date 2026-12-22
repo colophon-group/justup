@@ -1,29 +1,37 @@
-// Residual-only matching over an already authorized, primary-filtered candidate
-// list. Read when changing durable scans, chronological delivery or private cleanup.
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { canonicalCondition, CLASSIFIER_VERSION, evidenceEligible, planJevBatch } from './jev.mjs';
+// The AI filter: stored verdicts joined to the ordinary search query decide what
+// a page shows, and one small work row per search schedules the next checks.
+// Read when changing how postings are checked, delivered or kept.
+import { createHash, randomUUID } from 'node:crypto';
+import { canonicalCondition, CLASSIFIER_VERSION, planJevBatch } from './jev.mjs';
+import { conditions } from './job-search.mjs';
+import { DAY_MS, SOURCE_WINDOW_MS, transaction } from './store.mjs';
 
-const DAY = 86_400_000, CURSOR_TTL = 600_000, RETENTION = 7 * DAY;
-const sha = (v) => createHash('sha256').update(typeof v === 'string' ? v : canonical(v)).digest('hex');
-function canonical(v) { return JSON.stringify(v && typeof v === 'object' && !Array.isArray(v)
-  ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, JSON.parse(canonical(v[k]))]))
-  : Array.isArray(v) ? v.map((x) => JSON.parse(canonical(x))) : v); }
-const err = (code, status = 400) => Object.assign(new Error('Matching request could not finish.'), { code, status });
-const tx = (db, fn) => { db.exec('BEGIN IMMEDIATE'); try { const v = fn(); db.exec('COMMIT'); return v; } catch (e) { db.exec('ROLLBACK'); throw e; } };
-const fingerprint = (j) => sha({ title: j.title, companyName: j.companyName, bodyText: j.bodyText ?? null,
-  evidenceHash: j.evidenceHash ?? null, evidence: { normalizationVersion: j.evidence?.normalizationVersion ?? null,
-    aiEligible: j.evidence?.aiEligible ?? false, truncated: j.evidence?.truncated ?? true, quality: j.evidence?.quality ?? null } });
-// A scan adds its candidates this many at a time, ahead of the first
-// undecided one, so a large primary result is checked in order without being
-// stored at once. MAX_CANDIDATES bounds one request's input.
-export const MATCH_WINDOW = 1000;
-// A scan advances only while someone reads it: a page or count read within
-// this long. Live snapshots are not reads. Each task runs one batch.
+const RETENTION_MS = 7 * DAY_MS;
+/** Verdicts kept in total; those closest to their expiry go first. */
+export const MAX_VERDICTS = 131_072;
+/**
+ * Checks run only while someone reads the search: a page or count read within
+ * this long. A live snapshot counts as a read once after each sweep.
+ */
 export const READ_WINDOW_MS = 10_000;
-const MAX_CANDIDATES = 200_000;
-export const order = (a, b) => Date.parse(b.firstObserved) - Date.parse(a.firstObserved) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const DECISIONS = ['accepted', 'rejected', 'insufficient_evidence'];
+// The runner's reasons for stopping a task that has only lost its lease.
+const LEASE_LOST = ['revision_conflict', 'task_interrupted'];
+const err = (code, status = 400) => Object.assign(new Error('Matching request could not finish.'), { code, status });
+const failed = (errorCode) => ({ status: 'failed', errorCode, output: null });
 const validVersion = (v) => typeof v === 'string' && v.length > 0 && v.length <= 200;
 const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].includes(t.status);
+
+// A posting is undecided until a verdict exists for its current evidence.
+// `ifnull` also keeps the join an outer one, so the feed is always walked in order.
+const DECISION = "ifnull(v.decision,'undecided')";
+const STATES = {
+  shown: `f.evidence_key IS NOT NULL AND ${DECISION} IN ('undecided','accepted')`,
+  accepted: `${DECISION}='accepted'`,
+  undecided: `f.evidence_key IS NOT NULL AND ${DECISION}='undecided'`,
+  decided: `${DECISION}<>'undecided'`,
+  lacking: `(f.evidence_key IS NULL OR ${DECISION}='insufficient_evidence')`,
+};
 
 // provider: the JEV client ({available, classify, classifierVersion, readiness}); the worker role
 // needs it, the API role never has one. runnerClassifier (API role): returns the
@@ -31,13 +39,13 @@ const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].in
 // can execute AI matching, otherwise null. ledger: the shared spend ledger, whose
 // owner rows go with the owner's other matching data.
 export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider = null, ledger = null,
-  runnerClassifier, readOnlyProvider = false, ownerAuthority, revisionIsCurrent, taskAdmission, readingPreferences } = {}) {
-  if (!db || !feed?.eligibleJobs || !feed?.publicJob || !tasks?.enqueue || !tasks?.get || !tasks?.complete) throw new TypeError('Matching dependencies are required.');
+  runnerClassifier, readOnlyProvider = false, ownerAuthority, taskAdmission, readingPreferences } = {}) {
+  if (!db || !feed?.coverage || !feed?.publicJob || !tasks?.enqueue || !tasks?.get || !tasks?.complete) throw new TypeError('Matching dependencies are required.');
   if (typeof readOnlyProvider !== 'boolean' || (runnerClassifier != null && typeof runnerClassifier !== 'function')) throw new TypeError('Invalid matching role configuration.');
-  // Verdicts and scans are keyed by the classifier version. A worker uses its
-  // provider's version and executes only scans of it, so fake verdicts never reach
-  // a live scan. The API takes the version its runner publishes and keeps the last
-  // one seen while the runner is away, so a missed heartbeat replaces no scan.
+  // Verdicts are keyed by the classifier version. A worker uses its provider's
+  // version and executes only work of it, so fake verdicts never reach a live
+  // search. The API takes the version its runner publishes and keeps the last
+  // one seen while the runner is away, so a missed heartbeat hides no verdict.
   if (provider && !validVersion(provider.classifierVersion)) throw new TypeError('Invalid matching role configuration.');
   let lastRunnerVersion = CLASSIFIER_VERSION;
   function runnerVersion() {
@@ -54,347 +62,318 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 24
       || !Number.isInteger(lookahead) || lookahead < 12 || lookahead > 48
       || !Number.isInteger(workMs) || workMs < 1 || workMs > 60_000) throw new TypeError('Invalid matching bounds.');
-  db.exec(`CREATE TABLE IF NOT EXISTS justup_match_scans (
-    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, search_id TEXT NOT NULL, revision INTEGER NOT NULL,
-    config_hash TEXT NOT NULL, condition_hash TEXT NOT NULL, condition TEXT NOT NULL, classifier TEXT NOT NULL,
-    generation TEXT NOT NULL, access_hash TEXT NOT NULL, state TEXT NOT NULL, pause_code TEXT,
-    retry_at INTEGER, task_id TEXT, round INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-    UNIQUE(owner_id,search_id,revision,config_hash,classifier,generation,access_hash)) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_match_jobs (
-    scan_id TEXT NOT NULL REFERENCES justup_match_scans(id) ON DELETE CASCADE,
-    position INTEGER NOT NULL, job_id TEXT NOT NULL, evidence_hash TEXT NOT NULL, cache_key TEXT NOT NULL,
-    decision TEXT CHECK(decision IN ('accepted','rejected','insufficient_evidence') OR decision IS NULL),
-    PRIMARY KEY(scan_id,position), UNIQUE(scan_id,job_id)) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_match_cursors (
-    token_hash TEXT PRIMARY KEY, scan_id TEXT NOT NULL REFERENCES justup_match_scans(id) ON DELETE CASCADE,
-    position INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_match_cursors_scan ON justup_match_cursors(scan_id);
+  db.exec(`
+    -- condition_key: hash of the canonical condition and the classifier version. No owner here.
     CREATE TABLE IF NOT EXISTS justup_match_verdicts (
-    cache_key TEXT PRIMARY KEY, classifier TEXT NOT NULL, decision TEXT NOT NULL,
-    created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_match_verdict_links (
-    owner_id TEXT NOT NULL, search_id TEXT NOT NULL,
-    cache_key TEXT NOT NULL REFERENCES justup_match_verdicts(cache_key) ON DELETE CASCADE,
-    PRIMARY KEY(owner_id,search_id,cache_key)) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_match_verdict_links_key ON justup_match_verdict_links(cache_key);`);
-  if(!db.prepare('PRAGMA table_info(justup_match_scans)').all().some(c=>c.name==='cohort'))db.exec("ALTER TABLE justup_match_scans ADD COLUMN cohort TEXT NOT NULL DEFAULT 'visible'");
-  if(!db.prepare('PRAGMA table_info(justup_match_scans)').all().some(c=>c.name==='membership_hash'))db.exec("ALTER TABLE justup_match_scans ADD COLUMN membership_hash TEXT NOT NULL DEFAULT ''");
-  if(!db.prepare('PRAGMA table_info(justup_match_scans)').all().some(c=>c.name==='last_read_at'))db.exec('ALTER TABLE justup_match_scans ADD COLUMN last_read_at INTEGER');
-  const watched=scan=>scan.last_read_at!=null&&now()-scan.last_read_at<READ_WINDOW_MS;
-  const authority=(owner,locale)=>typeof ownerAuthority==='function'?ownerAuthority(owner,{locale}):null;
-  const accessHashFor=(owner,viewer)=>sha({ownerId:owner,access:viewer.access??null});
-  function searchLive(scan) {
-    if(revisionIsCurrent)return revisionIsCurrent(scan.owner_id,scan.search_id,scan.revision)===true;
-    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_searches'").get())return false;
-    const r=db.prepare('SELECT accepted_json FROM justup_searches WHERE owner_id=? AND id=? AND revision=?').get(scan.owner_id,scan.search_id,scan.revision);
-    if(!r?.accepted_json)return false;
-    const search=JSON.parse(r.accepted_json),configuration=readingPreferences?.configurationForSearch(scan.owner_id,search)??search.configuration;
-    return sha({configuration,cohort:scan.cohort})===scan.config_hash;
-  }
-  function currentJobs(scan,viewer) { return scan.cohort==='hidden'?(viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.()??[]):feed.eligibleJobs({viewer}); }
-  const scanById = (id) => db.prepare('SELECT * FROM justup_match_scans WHERE id=?').get(id);
-  const rows = (id) => db.prepare('SELECT * FROM justup_match_jobs WHERE scan_id=? ORDER BY position').all(id);
+      condition_key TEXT NOT NULL, job_id TEXT NOT NULL, evidence_key TEXT NOT NULL,
+      decision TEXT NOT NULL CHECK (decision IN ('accepted','rejected','insufficient_evidence')),
+      created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (condition_key, job_id)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS justup_match_verdicts_expiry ON justup_match_verdicts(expires_at);
+    -- Which searches use a condition. Verdicts of a condition without a link are deleted.
+    CREATE TABLE IF NOT EXISTS justup_match_links (
+      owner_id TEXT NOT NULL, search_id TEXT NOT NULL, condition_key TEXT NOT NULL, used_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_id, search_id, condition_key)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS justup_match_links_condition ON justup_match_links(condition_key);
+    -- Scheduling only. Losing a row costs nothing but a restart from the newest posting.
+    CREATE TABLE IF NOT EXISTS justup_match_work (
+      owner_id TEXT NOT NULL, search_id TEXT NOT NULL, cohort TEXT NOT NULL CHECK (cohort IN ('visible','hidden')),
+      revision INTEGER NOT NULL, condition_key TEXT NOT NULL,
+      generation TEXT NOT NULL, -- the sweep last read
+      delivered_at INTEGER, delivered_id TEXT, -- the lowest row the reader has fetched
+      read_at INTEGER NOT NULL, task_id TEXT, pause_code TEXT, retry_at INTEGER, updated_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_id, search_id, cohort)
+    ) STRICT, WITHOUT ROWID;`);
+  const tx = (work) => db.isTransaction ? work() : transaction(db, work);
+  const authority = (owner, locale) => typeof ownerAuthority === 'function' ? ownerAuthority(owner, { locale }) : null;
   const executionAvailable = () => !readOnlyProvider && provider?.available?.() === true && typeof provider.classify === 'function';
-  function available() {
-    // The API has no provider key. Its trusted same-build runner heartbeat can
-    // authorize enqueueing, never execution; missing/stale/failed reads close it.
-    if (!readOnlyProvider) return executionAvailable();
-    return runnerVersion() != null;
+  // The API has no provider key. Its trusted same-build runner heartbeat can
+  // authorize enqueueing, never execution; missing/stale/failed reads close it.
+  const available = () => readOnlyProvider ? runnerVersion() != null : executionAvailable();
+
+  // The accepted search as it is now, or null without an AI condition.
+  function acceptedSearch(ownerId, searchId) {
+    const row = db.prepare('SELECT revision,accepted_json FROM justup_searches WHERE owner_id=? AND id=?').get(ownerId, searchId);
+    if (!row?.accepted_json) return null;
+    const search = JSON.parse(row.accepted_json);
+    const { filters, residualAi } = readingPreferences?.configurationForSearch(ownerId, search) ?? search.configuration;
+    if (!residualAi) return null;
+    const condition = canonicalCondition(residualAi.condition);
+    const conditionKey = createHash('sha256').update(JSON.stringify([condition, currentVersion()])).digest('hex');
+    return { ownerId, searchId, revision: row.revision, condition, conditionKey, match: conditions(db, filters) };
   }
-  function deleteScan(scan) {
-    if (scan.task_id) tasks.delete(scan.owner_id, scan.task_id);
-    db.prepare('DELETE FROM justup_match_scans WHERE id=?').run(scan.id);
+  // First-observation bounds of the postings this reader sees, or of the newest
+  // two days, which are only counted for a reader without full access.
+  function bounds(viewer, cohort) {
+    const at = now(), limited = viewer.access?.fullAccess !== true;
+    return cohort === 'hidden' ? { lower: at - 2 * DAY_MS + 1, upper: at } : { lower: at - SOURCE_WINDOW_MS, upper: at - (limited ? 2 * DAY_MS : 0) };
   }
-  function cleanup() {
-    for (const s of db.prepare('SELECT * FROM justup_match_scans WHERE created_at<=?').all(now() - RETENTION)) deleteScan(s);
-    db.prepare('DELETE FROM justup_match_cursors WHERE created_at<=?').run(now() - CURSOR_TTL);
-    db.prepare('DELETE FROM justup_match_verdicts WHERE expires_at<=?').run(now());
-    ledger?.cleanup();
+  // The postings of a search in one state, from `lower` through `upper`, below
+  // the row `after` and above the row `before` when given ({first, id}).
+  function matching(search, { lower, upper }, { state, after = null, before = null }) {
+    const values = [search.conditionKey, now(), Math.max(lower, before?.first ?? lower), Math.min(upper, after?.first ?? upper)];
+    let sql = `FROM justup_job_feed f LEFT JOIN justup_match_verdicts v ON v.condition_key=? AND v.job_id=f.id AND v.evidence_key=f.evidence_key AND v.expires_at>?
+      WHERE f.first_seen_at>=? AND f.first_seen_at<=?`;
+    if (after) { sql += ' AND (f.first_seen_at<? OR f.id>?)'; values.push(after.first, after.id); }
+    if (before) { sql += ' AND (f.first_seen_at>? OR f.id<?)'; values.push(before.first, before.id); }
+    return { sql: `${sql}${search.match.sql} AND ${STATES[state]}`, values: [...values, ...search.match.values] };
   }
-  // Verdicts are shared by everyone whose search has the same condition, and
-  // kept while a search links to them. They hold no owner data.
-  function dropUnlinkedVerdicts(unlinked) {
-    const drop = db.prepare('DELETE FROM justup_match_verdicts WHERE cache_key=?1 AND NOT EXISTS (SELECT 1 FROM justup_match_verdict_links WHERE cache_key=?1)');
-    for (const { cache_key } of unlinked) drop.run(cache_key);
+  function count(search, range, options) {
+    const { sql, values } = matching(search, range, options);
+    return db.prepare(`SELECT count(*) AS n ${sql}`).get(...values).n;
   }
-  function deleteSearchData(ownerId, searchId) {
-    for (const s of db.prepare('SELECT * FROM justup_match_scans WHERE owner_id=? AND search_id=?').all(ownerId, searchId)) deleteScan(s);
-    dropUnlinkedVerdicts(db.prepare('DELETE FROM justup_match_verdict_links WHERE owner_id=? AND search_id=? RETURNING cache_key').all(ownerId, searchId));
+  // Newest first, at most `limit`.
+  function rows(search, range, { limit = -1, ...options }) {
+    const { sql, values } = matching(search, range, options);
+    return db.prepare(`SELECT f.first_seen_at AS first,f.id ${sql} ORDER BY f.first_seen_at DESC,f.id LIMIT ?`).all(...values, limit);
   }
-  function deleteAccountData(ownerId) {
-    for (const s of db.prepare('SELECT * FROM justup_match_scans WHERE owner_id=?').all(ownerId)) deleteScan(s);
-    dropUnlinkedVerdicts(db.prepare('DELETE FROM justup_match_verdict_links WHERE owner_id=? RETURNING cache_key').all(ownerId));
-    ledger?.deleteOwner(ownerId);
+  const some = (search, range, state) => rows(search, range, { state, limit: 1 }).length > 0;
+  // The same rows with their postings, read in one statement so that a sweep in
+  // another process cannot come between a verdict and the text it judged.
+  function postings(search, range, { limit, ...options }) {
+    const { sql, values } = matching(search, range, options);
+    return db.prepare(`SELECT p.*,j.company_id,j.data_json,j.body_text,j.evidence_hash FROM
+        (SELECT f.first_seen_at AS first,f.id,f.evidence_key,${DECISION} AS decision ${sql} ORDER BY f.first_seen_at DESC,f.id LIMIT ?) p
+      CROSS JOIN justup_jobs j INDEXED BY sqlite_autoindex_justup_jobs_1 ON j.id=p.id ORDER BY p.first DESC,p.id`).all(...values, limit)
+      .map(({ company_id, data_json, body_text, evidence_hash, ...row }) => ({ ...row,
+        job: { ...JSON.parse(data_json), companyId: feed.canonicalCompanyId?.(company_id) ?? company_id, bodyText: body_text, evidenceHash: evidence_hash } }));
   }
-  function transferOwner(from,to) {
-    // Classification is reusable evidence, never an access grant. The visitor's
-    // links move to the account; scans and leases are revoked and every
-    // subsequent read still checks current access.
-    db.prepare('INSERT OR IGNORE INTO justup_match_verdict_links SELECT ?,search_id,cache_key FROM justup_match_verdict_links WHERE owner_id=?').run(to,from);
-    deleteAccountData(from);
+
+  const workRow = (ownerId, searchId, cohort) => db.prepare('SELECT * FROM justup_match_work WHERE owner_id=? AND search_id=? AND cohort=?').get(ownerId, searchId, cohort) ?? null;
+  const watched = (work) => now() - work.read_at < READ_WINDOW_MS;
+  // A running check is paid for: it goes on, and its verdicts stay useful to the condition.
+  function dropPendingTask(work) {
+    if (work.task_id && tasks.get(work.owner_id, work.task_id)?.status === 'pending') tasks.delete(work.owner_id, work.task_id);
   }
-  function cacheDecision(scan, row, decision) {
-    db.prepare(`INSERT INTO justup_match_verdicts VALUES(?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET
-      decision=excluded.decision,created_at=excluded.created_at,expires_at=excluded.expires_at`)
-      .run(row.cache_key, scan.classifier, decision, now(), now() + RETENTION);
-    db.prepare('INSERT OR IGNORE INTO justup_match_verdict_links VALUES(?,?,?)').run(scan.owner_id, scan.search_id, row.cache_key);
-  }
-  function cached(scan, row) {
-    const r = db.prepare('SELECT decision FROM justup_match_verdicts WHERE cache_key=? AND classifier=? AND expires_at>?').get(row.cache_key, scan.classifier, now());
-    if (r) db.prepare('INSERT OR IGNORE INTO justup_match_verdict_links VALUES(?,?,?)').run(scan.owner_id, scan.search_id, row.cache_key);
-    return r?.decision ?? null;
-  }
-  function addCandidates(scan, candidates, offset) {
-    const insert = db.prepare('INSERT INTO justup_match_jobs VALUES(?,?,?,?,?,NULL)');
-    for (const [index, j] of candidates.entries()) {
-      const evidence = fingerprint(j), key = sha({ conditionHash: scan.condition_hash, evidence, version: scan.classifier });
-      insert.run(scan.id, offset + index, j.id, evidence, key);
+  // Record a read and the lowest row it fetched. A live snapshot is a read only
+  // when a sweep has ended since the last one.
+  function touch(search, cohort, { snapshot, last = null }) {
+    const at = now(), generation = feed.generation() ?? 'unavailable', key = [search.ownerId, search.searchId, cohort];
+    let work = workRow(...key);
+    if (work && (work.revision !== search.revision || work.condition_key !== search.conditionKey)) {
+      dropPendingTask(work);
+      db.prepare('DELETE FROM justup_match_work WHERE owner_id=? AND search_id=? AND cohort=?').run(...key);
+      work = null;
     }
+    if (work && snapshot && work.generation === generation) return work;
+    db.prepare('INSERT INTO justup_match_links VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET used_at=excluded.used_at').run(search.ownerId, search.searchId, search.conditionKey, at);
+    if (!work) db.prepare('INSERT INTO justup_match_work(owner_id,search_id,cohort,revision,condition_key,generation,read_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(...key, search.revision, search.conditionKey, generation, at, at);
+    const further = last && !snapshot && (work?.delivered_at == null || last.first < work.delivered_at || last.first === work.delivered_at && last.id > work.delivered_id);
+    db.prepare(`UPDATE justup_match_work SET generation=?,read_at=?,updated_at=?${further ? ',delivered_at=?,delivered_id=?' : ''} WHERE owner_id=? AND search_id=? AND cohort=?`)
+      .run(generation, at, at, ...(further ? [last.first, last.id] : []), ...key);
+    return workRow(...key);
   }
-  // Keep MATCH_WINDOW candidates ahead of the first undecided one. The
-  // membership hash fixes `eligible` for the scan's life, so positions agree.
-  function extend(scan, eligible) {
-    const inserted = db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=?').get(scan.id).n;
-    if (inserted >= eligible.length) return;
-    const frontier = db.prepare('SELECT min(position) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n ?? inserted;
-    const target = Math.min(eligible.length, frontier + MATCH_WINDOW);
-    if (target > inserted) tx(db, () => addCandidates(scan, eligible.slice(inserted, target), inserted));
-  }
-  function refresh(scan) {
-    for (const row of rows(scan.id)) if (row.decision == null) {
-      const decision = cached(scan, row);
-      if (decision) db.prepare('UPDATE justup_match_jobs SET decision=? WHERE scan_id=? AND position=?').run(decision, scan.id, row.position);
+  // The newest undecided postings to check now. The visible part stops once
+  // `lookahead` accepted rows lie below the last one fetched; the hidden count
+  // needs every posting, after the visible part has none left.
+  function nextChecks(search, work, viewer, limit) {
+    const range = bounds(viewer, work.cohort);
+    if (work.cohort === 'hidden') {
+      if (viewer.access?.fullAccess === true || some(search, bounds(viewer, 'visible'), 'undecided')) return [];
+      return postings(search, range, { state: 'undecided', limit });
     }
+    const after = work.delivered_at == null ? null : { first: work.delivered_at, id: work.delivered_id };
+    const ahead = rows(search, range, { state: 'accepted', after, limit: lookahead });
+    return postings(search, range, { state: 'undecided', before: ahead[lookahead - 1], limit });
   }
-  function readyCount(scan) {
-    const pending = db.prepare('SELECT min(position) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n;
-    return db.prepare("SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=? AND position>=? AND position<? AND decision='accepted'")
-      .get(scan.id, scan.delivered, pending ?? Number.MAX_SAFE_INTEGER).n;
-  }
-  function pendingCount(scan) { return db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n; }
-  function schedule(scan,locale) {
-    const current=authority(scan.owner_id,locale);if(!current)return;
-    if (!pendingCount(scan) || scan.cohort==='visible'&&readyCount(scan) >= lookahead || !watched(scan) || !available()) return;
-    // Count work cannot overtake unresolved visible work for this search.
-    if(scan.cohort==='hidden'&&db.prepare("SELECT 1 FROM justup_match_jobs j JOIN justup_match_scans s ON s.id=j.scan_id WHERE s.owner_id=? AND s.search_id=? AND s.revision=? AND s.cohort='visible' AND j.decision IS NULL LIMIT 1").get(scan.owner_id,scan.search_id,scan.revision))return;
-    const previous = scan.task_id ? tasks.get(scan.owner_id, scan.task_id) : null;
-    if (!terminal(previous) || (scan.retry_at != null && scan.retry_at > now())) return;
+  function schedule(search, work, viewer) {
+    if (!watched(work) || work.retry_at > now() || !available() || !terminal(work.task_id ? tasks.get(work.owner_id, work.task_id) : null)
+        || !nextChecks(search, work, viewer, 1).length) return;
+    const set = (taskId, pauseCode, retryAt) => db.prepare('UPDATE justup_match_work SET task_id=?,pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
+      .run(taskId, pauseCode, retryAt, now(), work.owner_id, work.search_id, work.cohort);
     try {
-      taskAdmission?.(scan.owner_id,locale);
-      const round = scan.round + 1;
-      const task = tasks.enqueue({ ownerId: scan.owner_id, kind: 'ai_match', requestKey: `match:${scan.id}:${round}`, payload: { scanId: scan.id,...(current.processingPolicy?{presentationLocale:current.processingPolicy.locale,policyKey:current.processingPolicy.key}:{}) } });
-      db.prepare("UPDATE justup_match_scans SET task_id=?,round=?,state='pending',pause_code=NULL,retry_at=NULL,updated_at=? WHERE id=?")
-        .run(task.id, round, now(), scan.id);
-    } catch (e) {
-      if (e.code !== 'task_limit') throw e;
-      db.prepare("UPDATE justup_match_scans SET state='paused',pause_code='task_limit',retry_at=?,updated_at=? WHERE id=?").run(now() + 60_000, now(), scan.id);
+      taskAdmission?.(work.owner_id, viewer.interfaceLocale);
+      const task = tasks.enqueue({ ownerId: work.owner_id, kind: 'ai_match', requestKey: `match:${randomUUID()}`, payload: { searchId: work.search_id, cohort: work.cohort,
+        ...(viewer.processingPolicy ? { presentationLocale: viewer.processingPolicy.locale, policyKey: viewer.processingPolicy.key } : {}) } });
+      set(task.id, null, null);
+    } catch (error) {
+      if (error.code !== 'task_limit') throw error;
+      set(null, 'task_limit', now() + 60_000);
     }
   }
-  function cursorFor(scanId, position) {
-    const token = randomBytes(32).toString('base64url');
-    db.prepare('INSERT INTO justup_match_cursors VALUES(?,?,?,?)').run(sha(token), scanId, position, now());
-    db.prepare('DELETE FROM justup_match_cursors WHERE scan_id=? AND token_hash NOT IN (SELECT token_hash FROM justup_match_cursors WHERE scan_id=? ORDER BY created_at DESC,rowid DESC LIMIT 64)').run(scanId, scanId);
-    return token;
+  // Record the read and queue the next check; returns the work row after both.
+  function readWork(search, cohort, viewer, options) {
+    return tx(() => {
+      schedule(search, touch(search, cohort, options), viewer);
+      return workRow(search.ownerId, search.searchId, cohort);
+    });
   }
-  function pageInternal({ ownerId, searchId, revision, configuration, jobs, viewer, cursor = null, limit = 12,
-    coverage = feed.coverage(), generation = feed.generation() } = {}, hidden=false,snapshot=false) {
-    const sessionDeadline = typeof viewer?.expiresAt === 'number' ? viewer.expiresAt : Date.parse(viewer?.expiresAt);
-    const suppliedOwner=viewer?.visitor?.id??viewer?.account?.id;
-    if (!suppliedOwner || (viewer.expiresAt != null && (!Number.isFinite(sessionDeadline) || sessionDeadline <= now()))) throw err('unauthenticated', 401);
-    if (suppliedOwner !== ownerId) throw err('forbidden', 403);
-    viewer=authority(ownerId,viewer?.interfaceLocale);if(!viewer)throw err('unauthenticated',401);
-    const cohort=hidden?'hidden':'visible';
-    if (typeof searchId !== 'string' || !searchId || searchId.length > 128 || !Number.isSafeInteger(revision) || revision < 1
-        || !Array.isArray(jobs) || jobs.length > MAX_CANDIDATES || (generation != null && (typeof generation !== 'string' || generation.length > 128))) throw err('invalid_input');
-    generation ??= 'unavailable';
-    if (!Number.isInteger(limit) || limit < 1 || limit > (snapshot?1000:50)) throw err('invalid_limit');
-    let condition;
-    try { condition = canonicalCondition(configuration?.residualAi?.condition); } catch { throw err('invalid_input'); }
-    const configHash = sha({configuration,cohort}), conditionHash = sha(condition), accessHash = accessHashFor(ownerId,viewer), version = currentVersion();
+
+  // The current reader and search behind one read, or the refusal of it.
+  function admit({ ownerId, searchId, revision, viewer } = {}) {
+    const deadline = typeof viewer?.expiresAt === 'number' ? viewer.expiresAt : Date.parse(viewer?.expiresAt);
+    const supplied = viewer?.visitor?.id ?? viewer?.account?.id;
+    if (!supplied || (viewer.expiresAt != null && !(deadline > now()))) throw err('unauthenticated', 401);
+    if (supplied !== ownerId) throw err('forbidden', 403);
+    const current = authority(ownerId, viewer.interfaceLocale);
+    if (!current) throw err('unauthenticated', 401);
+    const search = acceptedSearch(ownerId, searchId);
+    if (!search || search.revision !== revision) throw err('revision_conflict', 409);
+    return { viewer: current, search };
+  }
+  /**
+   * Accepted postings in feed order after `position` ({first, id}), up to the
+   * first undecided one. An empty page returns the position it was given.
+   */
+  function page({ position = null, limit = 12, snapshot = false, ...request }) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > (snapshot ? 96 : 50)) throw err('invalid_limit');
+    const { viewer, search } = admit(request), coverage = feed.coverage(), range = bounds(viewer, 'visible');
+    const envelope = { searchId: search.searchId, revision: search.revision, asOf: new Date(now()).toISOString(), coverage };
+    if (coverage.stale) return { ...envelope, items: [], continuation: { position, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'import_unavailable' },
+      ...(snapshot ? { reconciliation: { complete: false, retainedItemIds: [] } } : {}) };
     cleanup();
-    const currentPool=new Map((hidden?(viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.()??[]):feed.eligibleJobs({viewer})).map(j=>[j.id,j]));
-    const eligible=jobs.filter(j=>currentPool.has(j.id)&&fingerprint(currentPool.get(j.id))===fingerprint(j)).sort(order);
-    if (new Set(eligible.map(j=>j.id)).size !== eligible.length) throw err('invalid_input');
-    const membershipHash=sha(eligible.map(j=>[j.id,fingerprint(j)]));
-    let scan, position = 0,createdScan=false;
-    if (cursor != null) {
-      if (typeof cursor !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(cursor)) throw err('invalid_cursor');
-      const c = db.prepare('SELECT * FROM justup_match_cursors WHERE token_hash=?').get(sha(cursor));
-      scan = c ? scanById(c.scan_id) : null;
-      if (!scan || scan.owner_id !== ownerId || scan.search_id !== searchId || scan.revision !== revision
-          || scan.config_hash !== configHash || scan.condition_hash !== conditionHash || scan.classifier !== version
-          || scan.generation !== generation || scan.access_hash !== accessHash || !coverage.stale&&scan.membership_hash!==membershipHash || c.created_at > now()
-          || now() - c.created_at >= CURSOR_TTL) throw err('stale_cursor', 409);
-      position = c.position;
-    } else {
-      // Old revisions cannot continue background spending after the first read of
-      // a replacement revision. Cached exact decisions remain reusable.
-      for (const s of db.prepare('SELECT * FROM justup_match_scans WHERE owner_id=? AND search_id=? AND (revision<>? OR generation<>? OR classifier<>? OR access_hash<>?)').all(ownerId, searchId, revision, generation, version,accessHash)) deleteScan(s);
-      scan = db.prepare('SELECT * FROM justup_match_scans WHERE owner_id=? AND search_id=? AND revision=? AND config_hash=? AND classifier=? AND generation=? AND access_hash=?')
-        .get(ownerId, searchId, revision, configHash, version, generation, accessHash);
-      if(scan&&!coverage.stale&&scan.membership_hash!==membershipHash){deleteScan(scan);scan=null;}
-      if (!scan) {
-        createdScan=true;
-        if (db.prepare('SELECT count(*) AS n FROM justup_match_scans').get().n >= 96
-            || db.prepare('SELECT count(*) AS n FROM justup_match_scans WHERE owner_id=?').get(ownerId).n >= 16) throw err('task_limit', 429);
-        const id = randomUUID();
-        // Defend the module boundary again: supplied primary candidates may only
-        // narrow the current eligible feed, never reintroduce hidden records.
-        tx(db, () => {
-          // Creating a scan counts as a read, so a scan a live snapshot creates gets its first task.
-          db.prepare('INSERT INTO justup_match_scans(id,owner_id,search_id,revision,config_hash,condition_hash,condition,classifier,generation,access_hash,state,pause_code,retry_at,task_id,round,delivered,created_at,updated_at,cohort,membership_hash,last_read_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-            .run(id, ownerId, searchId, revision, configHash, conditionHash, condition, version, generation, accessHash, 'pending', null, null, null, 0, 0, now(), now(),cohort,membershipHash,now());
-          addCandidates(scanById(id), eligible.slice(0, MATCH_WINDOW), 0);
-        });
-        scan = scanById(id);
-      }
-    }
-    if(!searchLive(scan))throw err('revision_conflict',409);
-    if(!snapshot){db.prepare('UPDATE justup_match_scans SET last_read_at=? WHERE id=?').run(now(),scan.id);scan=scanById(scan.id);}
-    extend(scan, eligible);
-    refresh(scan);
-    if(hidden) {
-      const current=new Map(currentJobs(scan,viewer).map(j=>[j.id,j]));
-      const accepted=rows(scan.id).filter(r=>r.decision==='accepted'&&current.has(r.job_id)&&fingerprint(current.get(r.job_id))===r.evidence_hash).length;
-      const unresolved=rows(scan.id).some(r=>r.decision==null||r.decision==='insufficient_evidence');
-      if(!coverage.stale&&(!snapshot||createdScan))schedule(scan,viewer.interfaceLocale);
-      return coverage.stale?{status:'unavailable',count:null}:!unresolved?{status:'exact',count:accepted}:accepted?{status:'lower_bound',count:accepted}:rows(scan.id).every(r=>r.decision==null)?{status:available()?'pending':'unavailable',count:null}:{status:'lower_bound',count:0};
-    }
-    const current = new Map(feed.eligibleJobs({ viewer }).map((j) => [j.id, j]));
-    const supplied = new Map(jobs.map((j) => [j.id, j]));
-    const matchingJob = (row) => {
-      const job = current.get(row.job_id), primary = supplied.get(row.job_id);
-      return job && primary && fingerprint(job) === row.evidence_hash && fingerprint(primary) === row.evidence_hash ? job : null;
-    };
-    const items = []; let next = position;
-    for (const row of rows(scan.id)) {
-      if (row.position < position) continue;
-      if (row.decision == null) break;
-      next = row.position + 1;
-      const job = row.decision === 'accepted' ? matchingJob(row) : null;
-      if (job) items.push(feed.publicJob(job));
-      if (items.length >= limit) break;
-    }
-    if(!snapshot)db.prepare('UPDATE justup_match_scans SET delivered=max(delivered,?),updated_at=? WHERE id=?').run(next, now(), scan.id);
-    scan = scanById(scan.id);
-    if (!coverage.stale&&(!snapshot||createdScan)) schedule(scan,viewer.interfaceLocale);
-    scan = scanById(scan.id);
-    const all = rows(scan.id), remaining = all.filter((r) => r.position >= next), pending = remaining.some((r) => r.decision == null);
-    // A capped snapshot can have more confirmed rows to deliver even when the
-    // visible scan is settled. Hidden or replaced evidence never affects this.
-    const settledStatus = () => all.some(row => row.decision === 'insufficient_evidence' && matchingJob(row))
-      ? 'insufficient_evidence' : 'complete';
-    let state, status, retryAfterMs = null;
-    if (coverage.stale) { state = 'paused'; status = 'import_unavailable'; retryAfterMs = 5000; }
-    else if (!remaining.length) { state = 'exhausted'; status = settledStatus(); }
-    else if (!pending || remaining[0].decision != null) { state = 'open'; status = snapshot && !pending ? settledStatus() : 'matching'; }
-    else if (!available()) { state = 'paused'; status = 'dependency_unavailable'; retryAfterMs = 5000; }
-    else if (scan.state === 'paused' && scan.retry_at > now()) { state = 'paused'; status = scan.pause_code; retryAfterMs = scan.retry_at - now(); }
-    else { state = 'pending'; status = 'matching'; retryAfterMs = 1000; }
-    return { searchId, revision, asOf: new Date(now()).toISOString(), items,
-      continuation: { cursor: snapshot||state === 'exhausted' ? null : cursorFor(scan.id, next), state, retryAfterMs }, ai: { status }, coverage,
-      ...(snapshot?{reconciliation:{complete:!coverage.stale,retainedItemIds:all.filter(row=>row.decision==='accepted'&&matchingJob(row)).map(row=>row.job_id)}}:{}) };
+    // One row more than the page says whether it is the last.
+    const found = postings(search, range, { state: 'shown', after: position, limit: limit + 1 });
+    const undecided = found.findIndex((row) => row.decision === 'undecided');
+    const served = found.slice(0, undecided < 0 ? limit : Math.min(limit, undecided)), last = served.at(-1) ?? null;
+    const work = readWork(search, 'visible', viewer, { snapshot, last });
+    // Undecided postings can also lie above this page.
+    const settled = () => some(search, range, 'undecided') ? 'matching' : some(search, range, 'lacking') ? 'insufficient_evidence' : 'complete';
+    let state = 'pending', retryAfterMs = 1000, status = 'matching';
+    if (served.length === limit && found.length > limit) { state = 'open'; retryAfterMs = null; status = settled(); }
+    else if (undecided < 0) { state = 'exhausted'; retryAfterMs = null; status = settled(); }
+    else if (!available()) { state = 'paused'; retryAfterMs = 5000; status = 'dependency_unavailable'; }
+    else if (work.retry_at > now()) { state = 'paused'; retryAfterMs = work.retry_at - now(); status = work.pause_code; }
+    return { ...envelope, items: served.map(({ job }) => feed.publicJob(job)), ai: { status },
+      continuation: { position: state === 'exhausted' ? null : last ? { first: last.first, id: last.id } : position, state, retryAfterMs },
+      ...(snapshot ? { reconciliation: { complete: true, retainedItemIds: rows(search, range, { state: 'accepted' }).map((row) => row.id) } } : {}) };
+  }
+  /** How many accepted postings of the newest two days a reader without full access is not shown. */
+  function hiddenCount({ snapshot = false, ...request }) {
+    const { viewer, search } = admit(request), range = bounds(viewer, 'hidden');
+    if (feed.coverage().stale) return { status: 'unavailable', count: null };
+    if (viewer.access?.fullAccess === true) return { status: 'exact', count: 0 };
+    readWork(search, 'hidden', viewer, { snapshot });
+    const [undecided = null] = rows(search, range, { state: 'undecided', limit: 1 });
+    const accepted = count(search, range, { state: 'accepted', before: undecided });
+    if (!undecided && !some(search, range, 'lacking')) return { status: 'exact', count: accepted };
+    if (undecided && !some(search, range, 'decided')) return { status: available() ? 'pending' : 'unavailable', count: null };
+    return { status: 'lower_bound', count: accepted };
+  }
+
+  // Keep verdicts for the evidence that was judged. They belong to a condition,
+  // so only the search's link to it is needed, never a lease or the revision.
+  function saveVerdicts(search, verdicts) {
+    return tx(() => {
+      if (!db.prepare('SELECT 1 FROM justup_match_links WHERE owner_id=? AND search_id=? AND condition_key=?').get(search.ownerId, search.searchId, search.conditionKey)) return 0;
+      const at = now(), save = db.prepare(`INSERT INTO justup_match_verdicts VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET
+        evidence_key=excluded.evidence_key,decision=excluded.decision,created_at=excluded.created_at,expires_at=excluded.expires_at`);
+      for (const { id, evidenceKey, decision } of verdicts) save.run(search.conditionKey, id, evidenceKey, decision, at, at + RETENTION_MS);
+      db.prepare(`DELETE FROM justup_match_verdicts WHERE (condition_key,job_id) IN
+        (SELECT condition_key,job_id FROM justup_match_verdicts ORDER BY expires_at DESC LIMIT -1 OFFSET ?)`).run(MAX_VERDICTS);
+      return verdicts.length;
+    });
+  }
+  // One provider request within what is left of `workMs`. A lost lease does not
+  // cancel it: it is paid for, and its verdicts are kept.
+  async function classify(request, remainingMs, signal) {
+    const controller = new AbortController(), abort = () => { if (!LEASE_LOST.includes(signal.reason?.code)) controller.abort(); };
+    signal?.addEventListener('abort', abort, { once: true });
+    let timer;
+    try {
+      const deadline = new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(err('provider_timeout')); }, Math.max(1, remainingMs)); });
+      const result = await Promise.race([provider.classify({ ...request, signal: controller.signal }), deadline]);
+      const expected = new Set(request.jobs.map((job) => job.id));
+      if (!Array.isArray(result?.decisions) || result.decisions.length !== expected.size
+          || result.decisions.some((d) => !expected.delete(d.id) || !DECISIONS.includes(d.decision))) throw err('invalid_response');
+      return result;
+    } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
   function taskLive(task) {
     const actual = tasks.get(task.ownerId, task.id);
     return actual?.kind === 'ai_match' && actual.status === 'running' && actual.leaseToken === task.leaseToken && actual.leaseUntil > now();
   }
+  /** One task makes at most one provider request, for the newest undecided postings. */
   async function runTask(task, { signal } = {}) {
-    if (task?.kind !== 'ai_match' || typeof task.payload?.scanId !== 'string') return { status: 'failed', errorCode: 'invalid_output', output: null };
-    const scan = scanById(task.payload.scanId);
-    if (!scan || scan.owner_id !== task.ownerId || scan.task_id !== task.id || !taskLive(task)) return { status: 'failed', errorCode: 'revision_conflict', output: null };
-    const version = currentVersion(), ownVersion = scan.classifier === version;
-    let pause = null, batches = 0, evaluated = 0, cacheHits = 0, insufficient = 0;
+    const { searchId, cohort, presentationLocale, policyKey } = task?.payload ?? {}, { ownerId } = task ?? {};
+    if (task?.kind !== 'ai_match' || typeof searchId !== 'string' || !['visible', 'hidden'].includes(cohort)) return failed('invalid_output');
+    // The work this task still stands for, and the owner while it may be processed.
+    const ownWork = () => { const work = workRow(ownerId, searchId, cohort); return work?.task_id === task.id ? work : null; };
+    const admitted = () => { const viewer = authority(ownerId, presentationLocale); return viewer && (!viewer.processingPolicy || viewer.processingPolicy.key === policyKey) ? viewer : null; };
+    if (!ownWork() || !taskLive(task)) return failed('revision_conflict');
     const started = now(), usage = { inputTokens: 0, outputTokens: 0, costNanodollars: 0, attempts: 0, ambiguousAttempts: 0 };
-    const admitted=()=>{const viewer=authority(scan.owner_id,task.payload.presentationLocale);return viewer&&(!viewer.processingPolicy||viewer.processingPolicy.key===task.payload.policyKey);};
-    const interrupted=()=>({status:'failed',errorCode:admitted()?'task_interrupted':'processing_unavailable',output:null});
-    const alive = () => { const viewer=authority(scan.owner_id,task.payload.presentationLocale);return admitted()&& !signal?.aborted&&(feed.generation()??'unavailable')===scan.generation&&!feed.coverage().stale&&viewer&&accessHashFor(scan.owner_id,viewer)===scan.access_hash&&searchLive(scan)&&taskLive(task)&&scanById(scan.id)?.task_id===task.id; };
-    const viewer = authority(scan.owner_id, task.payload.presentationLocale);
-    const subject = viewer?.visitor ? { scope: 'visitor', id: scan.owner_id } : { scope: 'account', id: scan.owner_id };
-    while (alive() && now() - started < workMs && batches < 1 && watched(scanById(scan.id))) {
-      if ((feed.generation() ?? 'unavailable') !== scan.generation || feed.coverage().stale) { pause = 'import_unavailable'; break; }
-      if (!ownVersion || !executionAvailable()) {
+    let pause = null, batches = 0, evaluated = 0, insufficient = 0;
+    while (!batches && !signal?.aborted && now() - started < workMs && taskLive(task)) {
+      const work = ownWork(), search = acceptedSearch(ownerId, searchId), viewer = admitted();
+      if (!viewer || !work || search?.revision !== work.revision || !watched(work)) break;
+      if (feed.coverage().stale) { pause = 'import_unavailable'; break; }
+      if (search.conditionKey !== work.condition_key || !executionAvailable()) {
         const reason = readOnlyProvider ? null : provider?.readiness?.().reason;
         pause = ['budget_exhausted', 'budget_halted'].includes(reason) ? reason : 'dependency_unavailable'; break;
       }
-      const pending = rows(scan.id).filter((r) => r.decision == null);
-      if (!pending.length || scan.cohort==='visible'&&readyCount(scanById(scan.id)) >= lookahead) break;
-      if(scan.cohort==='hidden'&&db.prepare("SELECT 1 FROM justup_match_jobs j JOIN justup_match_scans s ON s.id=j.scan_id WHERE s.owner_id=? AND s.search_id=? AND s.revision=? AND s.cohort='visible' AND j.decision IS NULL LIMIT 1").get(scan.owner_id,scan.search_id,scan.revision))break;
-      const current = new Map(currentJobs(scan,authority(scan.owner_id,task.payload.presentationLocale)).map((j) => [j.id, j]));
-      const candidates = [], candidateKeys = new Set();
-      // Resolve missing/weak evidence and cache hits without a provider call.
-      tx(db, () => {
-        if (!alive()) return;
-        for (const row of pending) {
-          const j = current.get(row.job_id), hit = cached(scan, row);
-          if (j&&fingerprint(j)===row.evidence_hash&&hit) {
-            db.prepare('UPDATE justup_match_jobs SET decision=? WHERE scan_id=? AND position=?').run(hit, scan.id, row.position); cacheHits++;
-          } else if (!j || fingerprint(j) !== row.evidence_hash || !evidenceEligible(j)) {
-            db.prepare("UPDATE justup_match_jobs SET decision='insufficient_evidence' WHERE scan_id=? AND position=?").run(scan.id, row.position);
-            insufficient++;
-          } else if (!candidateKeys.has(row.cache_key)) { candidateKeys.add(row.cache_key); candidates.push({ row, job: j }); }
-        }
-      });
-      if (!candidates.length) break;
-      const plan = planJevBatch(scan.condition, candidates.map((c) => c.job), { maxCandidates: batchSize });
-      if (plan.skipped.length) tx(db, () => {
-        if (!alive()) return;
-        for (const id of plan.skipped) {
-          const c = candidates.find((x) => x.job.id === id);
-          insufficient += db.prepare("UPDATE justup_match_jobs SET decision='insufficient_evidence' WHERE scan_id=? AND cache_key=? AND decision IS NULL").run(scan.id, c.row.cache_key).changes;
-        }
-      });
+      const candidates = new Map(nextChecks(search, work, viewer, batchSize).map((row) => [row.id, row]));
+      if (!candidates.size) break;
+      const verdict = (id, decision) => ({ id, decision, evidenceKey: candidates.get(id).evidence_key });
+      const plan = planJevBatch(search.condition, [...candidates.values()].map((row) => row.job), { maxCandidates: batchSize });
+      // Evidence too large for a request is decided without one.
+      if (plan.skipped.length) insufficient += saveVerdicts(search, plan.skipped.map((id) => verdict(id, 'insufficient_evidence')));
       if (!plan.selected.length) { if (plan.skipped.length) continue; pause = 'invalid_evidence'; break; }
+      const subject = viewer.visitor ? { scope: 'visitor', id: ownerId } : { scope: 'account', id: ownerId };
       let result;
       try {
-        const controller = new AbortController(), abort = () => controller.abort();
-        signal?.addEventListener('abort', abort, { once: true });
-        let timer;
-        try {
-          const deadline = new Promise((_, reject) => { timer = setTimeout(() => {
-            controller.abort(); reject(err('provider_timeout'));
-          }, Math.max(1, workMs - (now() - started))); });
-          result = await Promise.race([provider.classify({ subject, condition: scan.condition,
-            jobs: plan.selected.map((j) => j.job), signal: controller.signal }), deadline]);
-        } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
-        const expected = new Set(plan.selected.map((j) => j.id));
-        if (!Array.isArray(result?.decisions) || result.decisions.length !== expected.size
-            || result.decisions.some((d) => !expected.delete(d.id) || !['accepted', 'rejected', 'insufficient_evidence'].includes(d.decision)) || expected.size) throw err('invalid_response');
+        result = await classify({ subject, condition: search.condition, jobs: plan.selected.map((j) => j.job) }, workMs - (now() - started), signal);
       } catch (e) {
         usage.attempts += e.attempts ?? 0; usage.ambiguousAttempts += e.ambiguousAttempts ?? 0;
         pause = ['budget_exhausted', 'budget_halted', 'budget_unavailable', 'usage_overrun', 'dependency_unavailable'].includes(e.code) ? e.code : 'provider_unavailable'; break;
       }
-      if (!alive()) return interrupted();
-      tx(db, () => {
-        if (!alive()) return;
-        for (const d of result.decisions) {
-          const c = candidates.find((x) => x.job.id === d.id);
-          cacheDecision(scan, c.row, d.decision);
-          db.prepare('UPDATE justup_match_jobs SET decision=? WHERE scan_id=? AND cache_key=? AND decision IS NULL').run(d.decision, scan.id, c.row.cache_key);
-        }
-      });
       batches++; evaluated += result.decisions.length;
       for (const key of ['inputTokens', 'outputTokens']) usage[key] += result.usage?.[key] ?? 0;
       for (const key of ['costNanodollars', 'attempts', 'ambiguousAttempts']) usage[key] += result[key] ?? 0;
+      if (admitted()) saveVerdicts(search, result.decisions.map((d) => verdict(d.id, d.decision)));
     }
-    if (!alive()) return interrupted();
-    const output = { schemaVersion: 1, classifierVersion: version, batches, evaluated, cacheHits, insufficient,
+    const output = { schemaVersion: 2, classifierVersion: currentVersion(), batches, evaluated, insufficient,
       ...usage, latencyMs: Math.max(0, now() - started), pause };
-    return tx(db, () => {
-      if (!alive()) return interrupted();
-      const status = pause ? 'warning' : 'succeeded';
-      db.prepare('UPDATE justup_match_scans SET state=?,pause_code=?,retry_at=?,updated_at=? WHERE id=?')
-        .run(pause ? 'paused' : 'pending', pause, pause ? now() + (pause === 'budget_exhausted' ? 60_000 : 5000) : null, now(), scan.id);
-      // Bound persistent decisions independently of queue and snapshot sizes.
-      db.prepare('DELETE FROM justup_match_verdicts WHERE cache_key NOT IN (SELECT cache_key FROM justup_match_verdicts ORDER BY created_at DESC,rowid DESC LIMIT 32768)').run();
+    return tx(() => {
+      if (!admitted()) return failed('processing_unavailable');
+      if (signal?.aborted || !taskLive(task)) return failed('task_interrupted');
+      const status = pause ? 'warning' : 'succeeded', at = now();
+      if (ownWork()) db.prepare('UPDATE justup_match_work SET pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
+        .run(pause, pause ? at + (pause === 'budget_exhausted' ? 60_000 : 5000) : null, at, ownerId, searchId, cohort);
       if (!tasks.complete(task.id, task.leaseToken, { status, output })) throw err('revision_conflict', 409);
       return { status, output, committed: true };
     });
   }
-  const page=args=>pageInternal(args);
-  const hiddenCount=args=>pageInternal({...args,cursor:null},true);
-  return { available, page, hiddenCount, snapshot:args=>pageInternal({...args,cursor:null,limit:96},false,true),snapshotHiddenCount:args=>pageInternal(args,true,true),runTask,transferOwner, deleteSearchData, deleteAccountData, cleanup,
+
+  // Delete the links a condition selects, and the verdicts no other search links.
+  function deleteLinks(where, ...values) {
+    const keys = new Set(db.prepare(`DELETE FROM justup_match_links WHERE ${where} RETURNING condition_key`).all(...values).map((row) => row.condition_key));
+    for (const key of keys) db.prepare('DELETE FROM justup_match_verdicts WHERE condition_key=? AND NOT EXISTS (SELECT 1 FROM justup_match_links WHERE condition_key=?)').run(key, key);
+  }
+  function deleteWork(where, ...values) {
+    for (const work of db.prepare(`DELETE FROM justup_match_work WHERE ${where} RETURNING owner_id,task_id`).all(...values)) if (work.task_id) tasks.delete(work.owner_id, work.task_id);
+  }
+  function cleanup() {
+    const before = now() - RETENTION_MS;
+    deleteWork('updated_at<=?', before);
+    deleteLinks('used_at<=?', before);
+    db.prepare('DELETE FROM justup_match_verdicts WHERE expires_at<=?').run(now());
+    ledger?.cleanup();
+  }
+  /** Start again from the newest posting after an option or follow change. Verdicts stay. */
+  function resetSearch(ownerId, searchId) {
+    for (const work of db.prepare('DELETE FROM justup_match_work WHERE owner_id=? AND search_id=? RETURNING owner_id,task_id').all(ownerId, searchId)) dropPendingTask(work);
+  }
+  function deleteSearchData(ownerId, searchId) {
+    deleteWork('owner_id=? AND search_id=?', ownerId, searchId);
+    deleteLinks('owner_id=? AND search_id=?', ownerId, searchId);
+  }
+  function deleteAccountData(ownerId) {
+    deleteWork('owner_id=?', ownerId);
+    deleteLinks('owner_id=?', ownerId);
+    ledger?.deleteOwner(ownerId);
+  }
+  // Verdicts are reusable evidence, never an access grant. A visitor's links and
+  // work move to the account without their tasks; every later read still checks
+  // current access.
+  function transferOwner(from, to) {
+    for (const work of db.prepare('SELECT * FROM justup_match_work WHERE owner_id=?').all(from)) if (work.task_id) tasks.delete(from, work.task_id);
+    db.prepare('UPDATE OR IGNORE justup_match_work SET owner_id=?,task_id=NULL WHERE owner_id=?').run(to, from);
+    db.prepare('INSERT OR IGNORE INTO justup_match_links SELECT ?,search_id,condition_key,used_at FROM justup_match_links WHERE owner_id=?').run(to, from);
+    deleteAccountData(from);
+  }
+  return { available, page, hiddenCount, runTask, transferOwner, resetSearch, deleteSearchData, deleteAccountData, cleanup,
     capabilities: () => ({ aiMatching: available() }), readiness: () => {
       const ready = available();
       return { ...provider?.readiness?.(), available: ready, reason: ready ? null : 'dependency_unavailable',

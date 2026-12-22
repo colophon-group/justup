@@ -6,11 +6,12 @@ read_when: Wiring the search runner, reviewing matching privacy or approving a r
 # Residual matching
 
 `server/matching.mjs` evaluates only the accepted search configuration's
-`residualAi.condition`. The intent service first applies freshness, account access
-and every primary filter. It passes only that narrowed internal candidate list to
-matching. Neither provider failure nor insufficient evidence removes a requirement
-or substitutes unprocessed jobs. `feed.publicJob` supplies the final public
-projection; raw bodies, evidence hashes, scan counts and task output stay private.
+`residualAi.condition`. Every other filter is applied by the query over the
+search tables ([job data](job-data.md)), which the page joins to stored verdicts,
+so a page always reflects the current search, access and postings. Neither
+provider failure nor insufficient evidence removes a requirement or shows a
+posting nobody checked. `feed.publicJob` supplies the final public projection;
+raw bodies, evidence hashes and task output stay private.
 
 The AI filter is off unless the runner configures a JEV client. Every provider
 request is paid for from the shared spend ledger, which stops the filter before
@@ -33,10 +34,10 @@ instance with `readOnlyProvider:true` and a `runnerClassifier` callback returnin
 the `classifierVersion` of a trusted fresh same-build heartbeat whose
 `aiMatching` capability is true, otherwise null. Only this queue/read role uses
 the callback: `available()`, capabilities and readiness reflect that heartbeat,
-scans the API creates carry the runner's version, and page reads can enqueue work
-and deliver exact cached decisions without a local provider credential. A
+the API reads and queues under the runner's version, and page reads can enqueue work
+and deliver stored verdicts without a local provider credential. A
 missing, throwing or null callback closes availability; the API then keys reads by
-the last version it saw, so a missed heartbeat replaces no scan. The worker role
+the last version it saw, so a missed heartbeat hides no verdict. The worker role
 ignores this callback and requires its actual provider to be configured. Independently, `runTask` always refuses
 provider execution in the API role, even if a provider was accidentally injected;
 it pauses unresolved work with `dependency_unavailable` and makes no request.
@@ -44,14 +45,20 @@ The API passes a ledger without JEV limits; it deletes owner spend rows and chec
 read-only when a search is submitted ([model tasks](models.md)). No
 fake successful provider is substituted for the heartbeat.
 
-The page interface is:
+The read interface is:
 
 ```js
-matching.page({ownerId,searchId,revision,configuration,jobs,viewer,cursor,limit,
-  coverage,generation,now})
+matching.page({ownerId,searchId,revision,viewer,position,limit,snapshot})
+matching.hiddenCount({ownerId,searchId,revision,viewer,snapshot})
 ```
 
-It returns the complete results envelope with `searchId`, `revision`, `asOf`,
+The service reads the accepted search itself and refuses another revision with 409.
+`position` is the last row served, `{first,id}`, or null for the start. The intent
+service turns it into an opaque cursor bound to the owner, search, revision and
+access. An empty page returns the position it was given. `snapshot` marks a live
+snapshot, which has up to 96 rows and moves no reading position.
+
+`page` returns the results envelope with `searchId`, `revision`, `asOf`,
 allowlisted `items`, `continuation`, `ai` and `coverage`. Ownership comes from the
 validated session. `available()` and `capabilities().aiMatching` report the
 role's actual worker or trusted queue readiness. Do not set a separate optimistic
@@ -60,12 +67,13 @@ module's `taskResult` deliberately returns no raw task output to the browser.
 
 Register `deleteAccountData(ownerId)` with the auth deletion transaction. The
 intent service calls `deleteSearchData(ownerId,searchId)` from its deletion
-transaction after the shared private-deletion barrier. These synchronous hooks
-open no nested transaction. They remove matching tasks, scans, cursors, the
-owner's verdict links, verdicts no other search links, and the owner's spend rows.
+transaction after the shared private-deletion barrier, and `resetSearch` after an
+option or follow change, which keeps links and verdicts. These synchronous hooks
+open no nested transaction. Deletion removes matching tasks, work rows, the
+owner's links, verdicts no other search links, and the owner's spend rows.
 App-wide spend remains without an identity, so deletion does not return spend.
 
-Run `cleanup()` at startup and at least once per minute to enforce idle retention
+Run `cleanup()` at startup and at least once per minute to enforce retention
 and prune old spend rows; page reads also invoke cleanup. The service exposes this
 hook but does not start another scheduler. The isolated database's backup and
 restore generation barrier is owned by the core/auth composition.
@@ -90,11 +98,11 @@ apply to the live client. The API process never receives the key or a client.
 Development and CI never set `TYPESAFE_API_KEY`; tests use the fake client, which
 answers the real request shape behind the ordinary client and ledger.
 
-Scans and verdicts are keyed by a classifier version, and a worker executes only
-scans of its own client's version. The fake client has its own version
-(`FAKE_CLASSIFIER_VERSION`), so its verdicts can never be served to a live scan.
+Verdicts and work are keyed by a classifier version, and a worker executes only
+work of its own client's version. The fake client has its own version
+(`FAKE_CLASSIFIER_VERSION`), so its verdicts can never be served to a live search.
 The runner publishes its client's version in its heartbeat as `classifierVersion`,
-and the API creates scans with that version, so the API and runner cannot
+and the API reads and queues with that version, so the API and runner cannot
 disagree. A heartbeat without a version reports `aiMatching` as unavailable.
 
 `server/spend-ledger.mjs` keeps spend in SQLite, shared by every paid provider:
@@ -154,8 +162,8 @@ for every paid provider; clear it only after comparing the provider's usage with
 the ledger.
 
 When the rolling month or the day is spent, or a halt is recorded, the runner's heartbeat
-reports `aiMatching:false` and scans pause with `ai.status:"dependency_unavailable"`.
-When one owner's cap is spent, that owner's scan pauses with
+reports `aiMatching:false` and searches pause with `ai.status:"dependency_unavailable"`.
+When one owner's cap is spent, that owner's search pauses with
 `ai.status:"budget_exhausted"` and retries after a minute. Both show the browser's
 existing paused state ("Search paused. There may be more matches." with "Check
 again"). Searches without an AI requirement are unaffected.
@@ -185,57 +193,54 @@ An answer needs at least 0.9 selected-option probability and 0.85 confidence for
 accept/reject; otherwise it becomes insufficient evidence. This provisional
 policy is versioned and has not been calibrated on real model output.
 
-## Ordering, recovery and retention
+## Reading, checking and retention
 
-A scan orders primary-filtered candidates by descending source first-observed
-time, then source ID, and stores them 1,000 at a time ahead of the first
-undecided one. At most 24 candidates form a request, and a work task sends one
-request. Adaptive byte/token planning can reduce the actual count.
+**Reading.** A page walks the accepted and undecided postings in feed order
+(newest first, then ID) and stops at the first undecided one, so an older
+accepted posting waits behind a newer undecided one. A posting is undecided until
+a verdict exists for its current evidence. The state is `open` when a full page
+came first, `pending` or `paused` at an undecided posting, and `exhausted` when
+none is left. Decided rows are served during a pause or an outage. A position
+survives sweeps, and an undecided arrival above it does not stop paging down.
 
-Checking follows the reader. A visible scan keeps `lookahead` accepted rows
-(`config.matching.lookahead`, 12 to 48, default 12: one page) checked beyond the
-last row the reader has fetched; a page fetch moves that point on. A scan is
-watched while a page or count read happened in the last 10 seconds; creating a
-scan counts as a read, and live snapshots do not. A read schedules one task when
-the scan is watched and below its look-ahead; a task stops before its request
-when nobody has read the scan for 10 seconds. A closed or hidden tab therefore
-stops spending within 10 seconds and one request. The hidden-count scan for
-visitors and accounts without full access follows the same watch rule, starts
-only once the visible scan has no undecided row, and has no look-ahead, because
-an exact count needs every candidate. Pending cache hits resolve before another
-network request.
+With nothing left to check, `ai.status` is `insufficient_evidence` when any
+candidate lacks evidence, otherwise `complete`. The notice holds no count, job
+identifier or hidden-cohort evidence. The hidden count takes the same walk over
+the newest two days for a reader without full access. It is `exact` only with
+nothing undecided and nothing lacking evidence.
 
-Only a resolved newest-first prefix can be delivered: an older accepted row waits
-behind any newer unresolved row. Exhaustion requires the full candidate scan to
-be resolved and its accepted buffer to be drained. Empty open/pending pages are
-not exhaustion. Provider or budget pauses retain the condition and scan position.
-Current access, primary membership and evidence are rechecked before delivery.
+**Checking.** One task makes one request, with at most 24 of the newest undecided
+postings; byte and token planning can reduce the count. It stops looking once
+`lookahead` accepted rows (`config.matching.lookahead`, 12 to 48, default 12: one
+page) lie below the lowest row the reader has fetched. New postings therefore
+come first and a sweep restarts nothing. Work for the hidden count waits until
+the visible part has no undecided posting, and has no look-ahead.
 
-An exhausted visible scan reports `ai.status:insufficient_evidence` when an
-eligible position lacked enough evidence to confirm a match. This status gives
-the browser an evidence notice while preserving any already confirmed results.
-The same status reaches live snapshots. An exhausted scan without that
-limitation reports `complete`, so explicit rejections may produce a normal
-empty result. Outages stay paused with a retry. The uncertainty notice contains
-no position count, job identifier or hidden-cohort evidence.
+Checks run only while a page or count was read in the last 10 seconds. A live
+snapshot counts as a read once after each sweep, so an open tab gets new postings
+checked and a closed one stops spending. One row per search and cohort in
+`justup_match_work` holds the reading position, the current task and a pause; it
+is reset by a new revision. A full task queue, a used-up limit and an outage pause
+the search and are tried again.
 
-Random database-backed cursors reveal no job identifiers. They bind owner,
-search/revision, exact configuration, access mode, import generation and classifier
-version, expire after ten minutes and return 409 on stale state. Each scan keeps
-at most 64 live cursors. A new revision/import/classifier read cancels older scan
-tasks. The service caps scans at 96 globally and 16 per account.
+**Verdicts.** `justup_match_verdicts` holds one decision per condition and
+posting, with the evidence it judged: a hash of the posting's ID, title, company
+name and description. The condition's key is a hash of its canonical text and the
+classifier version, without an owner, so everyone whose search has the same
+condition shares the verdicts. Changed text makes a posting undecided again; a
+withdrawn posting that returns has its verdict at once.
 
-A verdict's identity is the canonical condition, the model-visible semantic
-evidence hash and the classifier/prompt version, with no owner. Everyone whose
-search has the same rewritten request reuses the verdict for the same posting
-version, within a batch and across searches and owners; freshness timestamps
-alone do not invalidate unchanged semantic evidence. `justup_match_verdicts`
-holds no owner data; `justup_match_verdict_links` records which owner's search
-uses each verdict, and a verdict is deleted once no search links it. Verdict and
-scan lifetimes are at most seven days, with 32,768 verdicts in total. Requests,
-verdict links and spend rows are private. The provider's actual retention terms and account
-settings remain a release inventory requirement: this implementation does not
-claim zero retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/legal).
+Every paid answer is kept. The verdict is stored for the evidence that was sent
+while the search is still linked to the condition (`justup_match_links`) and its
+owner may still be processed, even if a sweep, an edited search or a lost lease
+came during the call. Only completing the task needs the lease. A posting too
+large for a request is stored as `insufficient_evidence` without one.
+
+Verdicts, links and work rows last at most seven days, links and work rows from
+their last use, with 131,072 verdicts in total. Verdicts of a condition no search
+links are deleted. Requests, links, work and spend rows are private. The
+provider's actual retention terms and account settings remain a release inventory
+requirement: this implementation does not claim zero retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/legal).
 
 ## Verification and remaining release work
 

@@ -132,7 +132,7 @@ export function useFeed(
         const next = page.continuation.cursor;
         if (
           next &&
-          page.continuation.state !== "pending" &&
+          !["pending", "paused"].includes(page.continuation.state) &&
           (next === cursor || seenCursors.current.has(next))
         )
           throw new Error("The service returned an unreadable response. Please retry.");

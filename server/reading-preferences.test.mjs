@@ -86,18 +86,20 @@ test('language OR sets and followed-only intersect text filters before residual 
   assert.equal(input.explicitSearchOptions.followedOnly,true);assert.deepEqual(input.explicitSearchOptions.postingLanguages,['en','fr']);
   const first=(await f.route('GET',`/searches/${search.id}/results?revision=1`)).body;
   await f.run('ai_match');
-  const page=(await f.route('GET',`/searches/${search.id}/results?revision=1&cursor=${first.continuation.cursor}`)).body;
-  assert.deepEqual(classified,['a-en','a-fr']);assert.deepEqual(page.items.map(j=>j.id),['a-en','a-fr']);
+  const page=(await f.route('GET',`/searches/${search.id}/results?revision=1&limit=1`)).body;assert.deepEqual(first.items,[]);
+  assert.deepEqual(classified,['a-en','a-fr']);assert.deepEqual(page.items.map(j=>j.id),['a-en']);
   const calls=f.interpretations();
   const options=await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:[]});
-  assert.equal(options.body.search.revision,2);assert.equal(f.interpretations(),calls);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
-  await assert.rejects(()=>f.route('GET',`/searches/${search.id}/results?revision=1&cursor=${first.continuation.cursor}`),{status:409});
+  assert.equal(options.body.search.revision,2);assert.equal(f.interpretations(),calls);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_work').get().n,0);
+  for(const revision of [1,2])await assert.rejects(()=>f.route('GET',`/searches/${search.id}/results?revision=${revision}&cursor=${page.continuation.cursor}`),{status:409});
+  // The verdicts stay, so the wider search checks only the postings it adds.
+  await f.route('GET',`/searches/${search.id}/results?revision=2`);await f.run('ai_match');assert.deepEqual(classified,['a-en','a-fr','a-unknown','b-en']);
 });
 
 test('a catalogue above 1,000 jobs keeps every option, and residual AI checks every primary match',async t=>{
   // The oldest job is the only German one: a bounded newest-first read would lose it.
   const rows=Array.from({length:1203},(_,i)=>[`job-${String(i).padStart(4,'0')}`,i%2?'beta':'alpha',[i===1202?'de':'en']]);
-  // The oldest job is the only accepted one, so it is found only if the scan goes past the first 1,000.
+  // The oldest job is the only accepted one, so it is found only if the checks go past the first 1,000.
   let classified=0;
   const f=fixture(t,{rows,model:()=>modelOutput({ai:true}),provider:{classifierVersion:CLASSIFIER_VERSION,available:()=>true,classify:async({jobs})=>{classified+=jobs.length;return {decisions:jobs.map(j=>({id:j.id,decision:j.id==='job-1202'?'accepted':'rejected'}))};}}});
   assert.deepEqual((await f.route('GET','/search-options')).body.postingLanguages.map(l=>l.id),['de','en']);
@@ -218,7 +220,9 @@ test('follow and option changes fence late interpretation, matching pages and cl
   const running=f.run('ai_match');await Promise.resolve();assert(finishClassify);
   const changed=f.follow('alpha',false,1);assert.deepEqual(changed.invalidatedSearchIds,[search.id]);
   finishClassify({decisions:[{id:'a-en',decision:'accepted'}]});await running;
-  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n,0);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_scans').get().n,0);
+  // The answer was paid for and stays with its condition; the changed search decides whether to show it.
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n,1);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_match_work').get().n,0);
+  assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=2`)).body.items,[]);
   holdInterpret=true;const edit=await f.route('PATCH',`/searches/${search.id}`,{query:'New text',expectedRevision:2,requestKey:'new-text'}),interpreting=f.run();await Promise.resolve();
   await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:2,followedOnly:false,postingLanguages:['fr']});
   finishInterpret(modelOutput());await interpreting;
@@ -226,7 +230,7 @@ test('follow and option changes fence late interpretation, matching pages and cl
   const current=(await f.route('GET','/searches')).body.items[0];assert.equal(current.revision,3);assert.equal(current.query,'Engineer work');assert.equal(current.draft.query,'New text');
   let releasePage;f.matching.page=()=>new Promise(r=>{releasePage=r;});
   const paging=f.route('GET',`/searches/${search.id}/results?revision=3`);await Promise.resolve();
-  await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:3,followedOnly:false,postingLanguages:['en']});releasePage({items:[{id:'late'}],continuation:{cursor:null,state:'exhausted'}});
+  await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:3,followedOnly:false,postingLanguages:['en']});releasePage({items:[{id:'late'}],continuation:{position:null,state:'exhausted'}});
   await assert.rejects(()=>paging,{status:409});
 });
 
@@ -318,18 +322,18 @@ test('live snapshots share canonical filtering without cursors, scroll advanceme
   const taskCount=()=>f.db.prepare('SELECT count(*) n FROM justup_tasks').get().n;
   const pendingCount=taskCount();await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(taskCount(),pendingCount);
   await f.run('ai_match');const accepted=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});
-  assert.equal(accepted.searches[0].items.length,4);assert.equal(accepted.searches[0].reconciliation.complete,true);assert.equal(f.db.prepare('SELECT delivered FROM justup_match_scans').get().delivered,0);
-  for(const table of ['justup_search_cursors','justup_search_delegate_cursors','justup_match_cursors'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
+  assert.equal(accepted.searches[0].items.length,4);assert.equal(accepted.searches[0].reconciliation.complete,true);assert.equal(f.db.prepare('SELECT delivered_id FROM justup_match_work').get().delivered_id,null);
+  for(const table of ['justup_search_cursors','justup_search_delegate_cursors'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
   const next=snapshot([['a-en','alpha',['en']],['a-fr','alpha',['fr']],['a-unknown','alpha',[]],['b-en','beta',['en']]]),newJob=snapshot([['new','alpha',['en']]]).jobs[0];newJob.firstObserved=iso(AT-DAY_MS);next.jobs.push(newJob);f.store.importSnapshot(next);
   const updated=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer}),state=updated.searches[0];
   assert.notEqual(updated.generation,accepted.generation);assert.equal(updated.revisionKey,JSON.stringify([[search.id,1]]));assert.deepEqual(state.items,[]);assert.equal(state.reconciliation.complete,true);assert.deepEqual(state.reconciliation.retainedItemIds,accepted.searches[0].items.map(j=>j.id));
-  const existingTasks=taskCount();await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(taskCount(),existingTasks);assert.equal(f.db.prepare('SELECT delivered FROM justup_match_scans').get().delivered,0);
-  f.db.prepare("UPDATE justup_jobs SET active=0,listed=0 WHERE id='a-fr'").run();const closed=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(closed.searches[0].reconciliation.retainedItemIds.includes('a-fr'),false);
+  const existingTasks=taskCount();await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(taskCount(),existingTasks);assert.equal(f.db.prepare('SELECT delivered_id FROM justup_match_work').get().delivered_id,null);
+  f.store.importSnapshot({...next,jobs:next.jobs.filter(j=>j.id!=='a-fr')});const closed=await f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer:f.ctx('GET','/searches').viewer});assert.equal(closed.searches[0].reconciliation.retainedItemIds.includes('a-fr'),false);
 });
 
 test('an awaited live snapshot rejects revision, source membership and authority changes before returning public rows',async t=>{
   const f=fixture(t,{model:()=>modelOutput({ai:true})}),search=await f.create();
-  let release;f.matching.snapshot=()=>new Promise(resolve=>{release=()=>resolve({items:[],continuation:{cursor:null,state:'pending'},reconciliation:{complete:false,retainedItemIds:[]}});});
+  let release;f.matching.page=()=>new Promise(resolve=>{release=()=>resolve({items:[],continuation:{position:null,state:'pending'},reconciliation:{complete:false,retainedItemIds:[]}});});
   const viewer=f.ctx('GET','/searches').viewer;
   let pending=f.intent.snapshot({ownerId:'alice',activeSearchId:search.id,activeRevision:f.db.prepare('SELECT revision FROM justup_searches WHERE id=?').get(search.id).revision,viewer});await Promise.resolve();
   await f.route('PATCH',`/searches/${search.id}/options`,{expectedRevision:1,followedOnly:false,postingLanguages:['en']});release();await assert.rejects(()=>pending,{status:409});

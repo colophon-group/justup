@@ -282,7 +282,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     const draft=current.draft_json?{...JSON.parse(current.draft_json),taskId:null,status:'interrupted'}:null;
     db.prepare('UPDATE justup_searches SET revision=revision+1,accepted_json=?,draft_json=?,task_id=NULL,updated_at=? WHERE owner_id=? AND id=?').run(accepted?JSON.stringify(accepted):null,draft?JSON.stringify(draft):null,now(),owner,id);
     for(const table of ['justup_search_proposals','justup_search_cursors','justup_search_delegate_cursors'])db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
-    matching?.deleteSearchData?.(owner,id);
+    matching?.resetSearch?.(owner,id);
   }
   readingPreferences?.setFollowInvalidator(owner=>{
     const ids=db.prepare('SELECT id FROM justup_searches WHERE owner_id=?').all(owner).filter(r=>searchOptions(owner,r.id).followedOnly).map(r=>r.id);
@@ -350,46 +350,61 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     function assertGeneration() {
       if(!snapshot&&(feed.generation?.()??null)!==generation)throw err('stale_cursor',409);
     }
-    const residual=Boolean(search.configuration.residualAi),coverage=feed.coverage();
-    const table=residual?'justup_search_delegate_cursors':'justup_search_cursors';
+    const coverage=feed.coverage();
     for(const name of ['justup_search_cursors','justup_search_delegate_cursors'])db.prepare(`DELETE FROM ${name} WHERE created_at<=?`).run(now()-600_000);
-    let position=0,delegateCursor=null;
+    if(search.configuration.residualAi)return aiResults(r,ctx,{snapshot,cursor,limit,coverage,accessHash});
+    let position=0;
     if(cursor){
       if(cursor.length>128)throw err('invalid_cursor');
-      const c=db.prepare(`SELECT * FROM ${table} WHERE id=? AND owner_id=? AND search_id=?`).get(cursor,ownerOf(ctx),r.id);
+      const c=db.prepare('SELECT * FROM justup_search_cursors WHERE id=? AND owner_id=? AND search_id=?').get(cursor,ownerOf(ctx),r.id);
       if(!c||c.revision!==r.revision||c.generation!==generation||c.access_hash!==accessHash||c.created_at>now())throw err('stale_cursor',409,'This search changed. Reload it and try again.');
-      if(residual)delegateCursor=c.delegate_cursor;else position=c.position;
+      position=c.position;
     }
-    function continuationToken(value){if(snapshot)return null;const id=randomUUID();db.prepare(`INSERT INTO ${table} VALUES(?,?,?,?,?,?,?,?)`).run(id,ownerOf(ctx),r.id,r.revision,generation,accessHash,value,now());return id;}
+    function continuationToken(value){if(snapshot)return null;const id=randomUUID();db.prepare('INSERT INTO justup_search_cursors VALUES(?,?,?,?,?,?,?,?)').run(id,ownerOf(ctx),r.id,r.revision,generation,accessHash,value,now());return id;}
     const hiddenJobs=ctx.viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.().filter(primaryFilter(configuration));
-    const hiddenMatches=coverage.stale||!coverage.verifiedAt||!hiddenJobs?{status:'unavailable',count:null}:residual?null:{status:'exact',count:hiddenJobs.length};
-    const base={searchId:r.id,revision:r.revision,asOf:new Date(now()).toISOString(),coverage,hiddenMatches:hiddenMatches??{status:'pending',count:null},...(snapshot?{reconciliation:{complete:false,retainedItemIds:[]}}:{})};
+    const hiddenMatches=coverage.stale||!coverage.verifiedAt||!hiddenJobs?{status:'unavailable',count:null}:{status:'exact',count:hiddenJobs.length};
+    const base={searchId:r.id,revision:r.revision,asOf:new Date(now()).toISOString(),coverage,hiddenMatches,...(snapshot?{reconciliation:{complete:false,retainedItemIds:[]}}:{})};
     if(coverage.stale||!coverage.verifiedAt){
       assertGeneration();
-      const id=cursor??continuationToken(residual?delegateCursor:position);
-      return {...base,items:[],continuation:{cursor:id,state:'paused',retryAfterMs:5000},ai:{status:residual?'dependency_unavailable':'not_required'},coverage:{...coverage,stale:true,state:'import_unavailable',description:STALE_LISTINGS}};
+      const id=cursor??continuationToken(position);
+      return {...base,items:[],continuation:{cursor:id,state:'paused',retryAfterMs:5000},ai:{status:'not_required'},coverage:{...coverage,stale:true,state:'import_unavailable',description:STALE_LISTINGS}};
     }
     const jobs=feed.eligibleJobs({viewer:ctx.viewer}).filter(primaryFilter(configuration));
     assertGeneration();
-    const matchingPage=snapshot?matching?.snapshot:matching?.page;
-    if(residual&&matchingPage){
-      const page=await matchingPage({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs,viewer:ctx.viewer,cursor:delegateCursor,limit,coverage,generation,now});
-      const currentAuthority=authority(ownerOf(ctx),false,ctx.interfaceLocale);
-      if(!currentAuthority||hash({accountId:ownerOf(ctx),access:currentAuthority.access??null})!==accessHash)throw err('stale_cursor',409);
-      if(row(ownerOf(ctx),r.id)?.revision!==r.revision)throw err('revision_conflict',409);
-      const next=page.continuation?.cursor;
-      if(next!=null&&(typeof next!=='string'||next.length>2048))throw err('invalid_output',503,'Matching is temporarily unavailable.');
-      const count=snapshot?matching.snapshotHiddenCount:matching.hiddenCount;
-      const confirmed=hiddenJobs?count?.({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs:hiddenJobs,viewer:ctx.viewer,coverage,generation}):null;
-      assertGeneration();
-      return {...base,...page,hiddenMatches:confirmed??{status:'unavailable',count:null},continuation:{...page.continuation,cursor:next==null?null:continuationToken(next)}};
-    }
-    if(residual){
-      const id=cursor??continuationToken(delegateCursor);
-      return {...base,items:[],continuation:{cursor:id,state:'paused',retryAfterMs:5000},ai:{status:'dependency_unavailable'}};
-    }
     const page=jobs.slice(position,position+limit),more=position+page.length<jobs.length;
     return {...base,items:page.map(j=>feed.publicJob(j)),continuation:{cursor:more?continuationToken(position+page.length):null,state:more?'open':'exhausted',retryAfterMs:null},ai:{status:'not_required'},...(snapshot?{reconciliation:{complete:true,retainedItemIds:jobs.map(j=>j.id)}}:{})};
+  }
+
+  // With an AI requirement the matching service reads the page. Its cursor holds
+  // the last row served, so it continues after a sweep.
+  async function aiResults(r,ctx,{snapshot,cursor,limit,coverage,accessHash}) {
+    const owner=ownerOf(ctx);
+    let position=null;
+    if(cursor){
+      if(cursor.length>128)throw err('invalid_cursor');
+      const c=db.prepare('SELECT * FROM justup_search_delegate_cursors WHERE id=? AND owner_id=? AND search_id=?').get(cursor,owner,r.id);
+      if(!c||c.revision!==r.revision||c.access_hash!==accessHash||c.created_at>now())throw err('stale_cursor',409,'This search changed. Reload it and try again.');
+      position=JSON.parse(c.delegate_cursor);
+    }
+    const base={searchId:r.id,revision:r.revision,asOf:new Date(now()).toISOString(),coverage,hiddenMatches:{status:'unavailable',count:null},...(snapshot?{reconciliation:{complete:false,retainedItemIds:[]}}:{})};
+    // An empty page returns the cursor it was given.
+    const paused={...base,items:[],continuation:{cursor:snapshot?null:cursor,state:'paused',retryAfterMs:5000},ai:{status:'dependency_unavailable'}};
+    if(coverage.stale||!coverage.verifiedAt)return {...paused,coverage:{...coverage,stale:true,state:'import_unavailable',description:STALE_LISTINGS}};
+    if(!matching?.page)return paused;
+    const request={ownerId:owner,searchId:r.id,revision:r.revision,viewer:ctx.viewer,snapshot};
+    const {continuation,...page}=await matching.page({...request,position,limit});
+    const current=authority(owner,false,ctx.interfaceLocale);
+    if(!current||hash({accountId:owner,access:current.access??null})!==accessHash)throw err('stale_cursor',409);
+    if(row(owner,r.id)?.revision!==r.revision)throw err('revision_conflict',409);
+    const hiddenMatches=matching.hiddenCount?.(request)??base.hiddenMatches,next=continuation.position;
+    function token(){
+      if(snapshot||next==null)return null;
+      if(!page.items.length)return cursor;
+      const id=randomUUID();
+      db.prepare('INSERT INTO justup_search_delegate_cursors VALUES(?,?,?,?,?,?,?,?)').run(id,owner,r.id,r.revision,null,accessHash,JSON.stringify(next),now());
+      return id;
+    }
+    return {...base,...page,hiddenMatches,continuation:{state:continuation.state,retryAfterMs:continuation.retryAfterMs,cursor:token()}};
   }
 
   const acceptedRows=owner=>db.prepare('SELECT * FROM justup_searches WHERE owner_id=? AND accepted_json IS NOT NULL ORDER BY id').all(owner);

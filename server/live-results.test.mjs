@@ -158,18 +158,14 @@ test('residual snapshots wait for newest resolution, retain older accepted match
   const s = await setup(t, { classifyDecision: j => j.id === 'newest' ? 'insufficient_evidence' : 'accepted' });
   s.importJobs([job('first', AT - 3 * DAY), job('second', AT - 4 * DAY), job('excluded', AT - 5 * DAY, 'Designer')]); s.search('a', 'search-a', true);
   const stream = await s.connect(); const pending = await stream.next(); assert.deepEqual(ids(pending), []); assert.equal(pending.data.searches[0].continuation.state, 'pending');
-  const scan = s.app.store.db.prepare("SELECT id FROM justup_match_scans WHERE cohort='visible'").get();
-  s.app.store.db.prepare("UPDATE justup_match_jobs SET decision='accepted' WHERE scan_id=? AND position=1").run(scan.id);
-  // Seed the durable decision a completed older batch would commit, while the
-  // newer candidate remains unresolved. Import reconciliation must reuse it.
-  s.app.store.db.prepare(`INSERT INTO justup_match_verdicts
-    SELECT j.cache_key,s.classifier,'accepted',?,?
-    FROM justup_match_jobs j JOIN justup_match_scans s ON s.id=j.scan_id WHERE s.id=? AND j.position=1`).run(AT, AT + DAY, scan.id);
+  const delivered = () => s.app.store.db.prepare("SELECT delivered_id FROM justup_match_work WHERE cohort='visible'").get().delivered_id;
+  // An older posting is decided first, for example by another search with this condition.
+  s.app.store.db.prepare(`INSERT INTO justup_match_verdicts SELECT w.condition_key,f.id,f.evidence_key,'accepted',?,?
+    FROM justup_match_work w,justup_job_feed f WHERE w.cohort='visible' AND f.id='second'`).run(AT, AT + DAY);
   const late = await stream.next(); assert.deepEqual(ids(late), []); assert(late.data.searches[0].reconciliation.retainedItemIds.includes('second'));
-  assert.equal(s.app.store.db.prepare('SELECT delivered FROM justup_match_scans WHERE id=?').get(scan.id).delivered, 0);
+  assert.equal(delivered(), null);
   await s.work(); const resolved = await stream.next(); assert.deepEqual(ids(resolved), ['first','second']);
-  assert(!JSON.stringify(resolved).includes('excluded')); assert.equal(s.app.store.db.prepare('SELECT delivered FROM justup_match_scans WHERE id=?').get(scan.id).delivered, 0);
-  assert.equal(s.app.store.db.prepare('SELECT count(*) AS n FROM justup_match_cursors').get().n, 0);
+  assert(!JSON.stringify(resolved).includes('excluded')); assert.equal(delivered(), null);
   s.importJobs([job('newest', AT - 2 * DAY), job('first', AT - 3 * DAY), job('second', AT - 4 * DAY)]);
   const refreshed = await stream.next(); assert.deepEqual(ids(refreshed), []);
   assert.equal(refreshed.data.searches[0].continuation.state, 'pending');
@@ -275,10 +271,10 @@ test('a newly pending private-deletion barrier stops an existing persistent HTTP
 test('an active revision change closes the stream and cannot initialize work for inactive saved tabs', async t => {
   const s = await setup(t); s.importJobs([job('eligible')]); s.search(); s.search('a', 'inactive-ai', true);
   const stream = await s.connect(); await stream.next();
-  assert.equal(s.app.store.db.prepare('SELECT count(*) AS n FROM justup_match_scans').get().n, 0);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) AS n FROM justup_match_work').get().n, 0);
   s.app.store.db.prepare('DELETE FROM justup_searches WHERE id=?').run('search-a');
   assert.equal((await stream.next('unavailable')).data.reason, 'search_changed');
-  assert.equal(s.app.store.db.prepare('SELECT count(*) AS n FROM justup_match_scans').get().n, 0);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) AS n FROM justup_match_work').get().n, 0);
 });
 
 test('oversize canonical events close safely without publishing a partial snapshot', async t => {
