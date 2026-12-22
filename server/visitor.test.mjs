@@ -5,16 +5,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { randomBytes,createHash } from 'node:crypto';
-import { createApplication } from './main.mjs';
+import { createApplication,prepareRestoredDatabase } from './main.mjs';
 import { createAuth } from './auth.mjs';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createVisitorIdentity,createVisitorService,visitorPrivateGeneration } from './visitor.mjs';
-import { mkdtempSync,mkdirSync,writeFileSync,rmSync,unlinkSync } from 'node:fs';
+import { existsSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname,join } from 'node:path';
 import { createProductRecords } from './product-records.mjs';
 import { createAccessReader } from './entitlements.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -272,7 +272,7 @@ test('visitor submits, edits and retries its own search with filtered exact hidd
 });
 
 test('visitor policy, Origin, CSRF, bounded admission and lifetime submission controls run before models',async t=>{
-  const s=await setup(t,{visitor:{maxVisitors:1,maxSubmissions:1}}),a=s.client();const first=await a.session();
+  const s=await setup(t,{visitor:{maxSubmissions:1},runtime:{rateLimits:{visitor:1}}}),a=s.client();const first=await a.session();
   const invalid=await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'bad'},headers:{Origin:'https://elsewhere.example'}});assert.equal(invalid.status,403);
   const csrf=await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'bad'},headers:{'X-CSRF-Token':'x'.repeat(43)}});assert.equal(csrf.status,403);
   await s.create(a);assert.equal((await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'another'}})).status,429);
@@ -416,11 +416,9 @@ test('losing the entire first search response reuses the prior stateless ownersh
   const s=await setup(t,{runtime}),c=s.client(),session=await c.session();assert.equal(session.body.visitor,null);
   const previous=c.snapshot(),pendingCookie=c.jar.get('__Host-justup_visitor');assert(pendingCookie);assert.equal(JSON.stringify(session.body).includes(pendingCookie),false);
   const body={query:'Engineer',requestKey:'lost-first-response'},first=await c.request('/visitor/searches',{method:'POST',body});assert.equal(first.status,202);
-  // Another owner's completed deletion rotates issuance while this response is
-  // lost. Existing ownership must win over validation as an unallocated hint.
-  const epoch=s.visitor.issuanceEpoch(),other=s.client();await other.session();const unrelated=await other.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'unrelated'}});assert.equal(unrelated.status,202);
+  // Another owner's completed deletion while this response is lost changes nothing here.
+  const other=s.client();await other.session();const unrelated=await other.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'unrelated'}});assert.equal(unrelated.status,202);
   assert.equal((await other.request('/visitor/session',{method:'DELETE',body:{}})).status,200);
-  assert.notEqual(s.visitor.issuanceEpoch(),epoch);
   // Both headers and body disappeared: only cookies/CSRF established before the
   // POST survive. Repeated retries must not require its Set-Cookie response.
   for(let i=0;i<3;i++){c.restore(previous);const retry=await c.request('/visitor/searches',{method:'POST',body});assert.equal(retry.status,202);assert.equal(retry.body.search.id,first.body.search.id);assert.equal(retry.body.task.id,first.body.task.id);assert.equal(c.jar.get('__Host-justup_visitor'),pendingCookie);}
@@ -488,22 +486,68 @@ test('a valid unallocated hint is stable across session reads and a live owner s
   await assertEmptyBootstrap(other);
 });
 
-test('an unallocated hint invalidated by unrelated deletion requires session bootstrap without creating private state',async t=>{
-  const s=await setup(t),pending=s.client(),other=s.client();await pending.session();const old=pending.snapshot();await other.session();await s.create(other);
-  assert.equal((await other.request('/visitor/session',{method:'DELETE',body:{}})).status,200);
-  const body={query:'Engineer',requestKey:'stale-unallocated'};
-  assert.equal((await pending.request('/visitor/searches',{method:'POST',body})).status,401);assert.deepEqual(pending.snapshot(),old);
-  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
-  await pending.session();assert.equal((await pending.request('/visitor/searches',{method:'POST',body})).status,202);
+test('an unallocated hint survives an unrelated visitor deletion',async t=>{
+  for(const storage of ['memory','file'])await t.test(storage,async t=>{
+    const s=await setup(t,{runtime:storage==='file'?diskRuntime(t):{}}),pending=s.client(),other=s.client();await pending.session();await other.session();await s.create(other);
+    assert.equal((await other.request('/visitor/session',{method:'DELETE',body:{}})).status,200);
+    assert.equal((await pending.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'first'}})).status,202);
+  });
 });
 
-test('issuance is rechecked after admission and before allocating a durable owner',async t=>{
+test('a hint retired after admission cannot allocate a durable owner',async t=>{
   const s=await setup(t),c=s.client();await c.session();const original=s.visitor.openSession;
-  s.visitor.openSession=(token,options)=>{s.identity.rotateIssuanceEpoch();return original(token,options);};
+  s.visitor.openSession=(token,options)=>{const {principal}=original(token,options);assert.equal(s.identity.remove(principal.visitor.id),true);return original(token,options);};
   const body={query:'Engineer',requestKey:'changed-during-admission'};
   assert.equal((await c.request('/visitor/searches',{method:'POST',body})).status,401);
   for(const table of ['justup_visitors','justup_searches','justup_tasks'])assert.equal(s.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
   s.visitor.openSession=original;await c.session();assert.equal((await c.request('/visitor/searches',{method:'POST',body})).status,202);
+});
+
+test('a full visitor table admits newcomers and gives up spent receipts, then the visitor idle longest',async t=>{
+  const s=await setup(t,{visitor:{maxVisitors:3}}),draft=(c,revision,text)=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:revision,activeSearchId:null,drafts:{new:text}}});
+  const [spent,active,idle,first,second]=Array.from({length:5},()=>s.client());
+  for(const c of [active,idle,spent]){await c.session();assert.equal((await draft(c,0,'Engineer')).status,200);s.advance(1000);}
+  assert.equal((await spent.login('one')).status,200);assert.equal((await draft(active,1,'Engineer in Zurich')).status,200);s.advance(1000);
+  await first.session();assert.equal((await draft(first,0,'Designer')).status,200);
+  for(const c of [active,idle])assert.equal((await c.request('/visitor/workspace')).status,200);
+  await second.session();assert.equal((await draft(second,0,'Nurse')).status,200);
+  assert.equal((await idle.request('/visitor/workspace')).status,401);
+  for(const c of [active,first,second])assert.equal((await c.request('/visitor/workspace')).status,200);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,3);
+});
+
+test('new visitors are limited per network; existing visitors, empty saves and other networks are not',async t=>{
+  const secret=Buffer.alloc(32,7).toString('base64url'),s=await setup(t,{runtime:{trustedIngressSecret:secret,rateLimits:{visitor:2}}});
+  const from=ip=>{const c=s.client(),headers={'X-Justup-Ingress':secret,'X-Justup-Client-IP':ip};return {session:()=>c.request('/session',{headers}),save:(revision,text)=>c.request('/visitor/workspace',{method:'PATCH',headers,body:{expectedRevision:revision,activeSearchId:null,drafts:text===null?{}:{new:text}}})};};
+  const crowd=Array.from({length:3},(_,index)=>from(`2001:db8::${index+1}`)),other=from('2001:db8:0:1::1');
+  for(const c of [...crowd,other]){assert.equal((await c.session()).status,200);assert.equal((await c.save(0,null)).status,200);}
+  for(const c of crowd.slice(0,2))assert.equal((await c.save(0,'Engineer')).status,200);
+  const refused=await crowd[2].save(0,'Engineer');assert.equal(refused.status,429);assert.equal(refused.body.error.code,'rate_limit');
+  assert.equal((await crowd[0].save(1,'Designer')).status,200);assert.equal((await other.save(0,'Engineer')).status,200);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,3);
+});
+
+test('no visitor deletion, expiry or handoff touches the backups or the private generation; account deletion does',async t=>{
+  const runtime=diskRuntime(t),s=await setup(t,{runtime}),backup=join(runtime.backupDir,'daily.sqlite');writeFileSync(backup,'synthetic backup');
+  const generation=()=>readFileSync(runtime.privateGenerationPath,'utf8'),before=generation(),c=s.client();
+  const save=(revision,text)=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:revision,activeSearchId:null,drafts:{new:text}}});
+  await c.session();assert.equal((await save(0,'E')).status,200);assert.equal((await save(1,'')).status,200);
+  await c.session();assert.equal((await save(0,'E')).status,200);assert.equal((await c.request('/visitor/session',{method:'DELETE',body:{}})).status,200);
+  await c.session();const id=await s.create(c);assert.equal((await c.request(`/visitor/searches/${id}`,{method:'DELETE',body:{}})).status,200);
+  await c.session();await s.create(c,'expiring');s.advance(DAY);s.visitor.cleanup();assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
+  s.visitor.refreshAvailability();await c.session();await s.create(c,'handed');assert.equal((await c.login('one')).status,200);
+  assert.equal(readFileSync(backup,'utf8'),'synthetic backup');assert.equal(generation(),before);
+  assert.equal((await c.request('/account',{method:'DELETE',body:{}})).status,200);
+  assert.equal(existsSync(backup),false);assert.notEqual(generation(),before);
+});
+
+test('a restored database reaches no visitor from its backup and the first cleanup erases them',async t=>{
+  const runtime=diskRuntime(t),s=await setup(t,{runtime}),c=s.client(),restored=join(dirname(runtime.dbPath),'restored.sqlite');await c.session();await s.create(c);
+  const cookies=c.snapshot();s.app.store.db.prepare('VACUUM INTO ?').run(restored);
+  await prepareRestoredDatabase({dbPath:restored});
+  const next=await setup(t,{runtime:{...runtime,dbPath:restored,csrfSecret:s.config.csrfSecret}}),count=table=>next.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
+  for(const table of ['justup_visitors','justup_searches','justup_workspaces','justup_tasks'])assert.equal(count(table),0,table);
+  const again=next.client();again.restore(cookies);assert.equal((await again.request('/visitor/workspace')).status,401);
 });
 
 test('removing a handoff receipt with its deleted account cannot revive the spent visitor hint in isolated storage',async t=>{
@@ -556,14 +600,12 @@ test('a draft saved while last-search deletion awaits completion prevents empty-
   assert(s.identity.principal(owner));assert.equal((await c.request('/visitor/workspace')).body.state.drafts.new,'A concurrent draft');
 });
 
-test('empty-owner reclamation respects a newly pending deletion barrier and never clears the foreign marker',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'justup-visitor-empty-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const backupDir=join(dir,'backups'),generationPath=join(dir,'private-generation');mkdirSync(backupDir);writeFileSync(generationPath,'00000000-0000-4000-8000-000000000000\n');
-  const s=await setup(t,{runtime:{dbPath:join(dir,'state.sqlite'),privateGenerationPath:generationPath,backupDir}}),c=s.client();await c.session();const id=await s.create(c),owner=s.app.store.db.prepare('SELECT owner_id FROM justup_searches WHERE id=?').get(id).owner_id;
-  const original=s.intent.route;let release,deleted;const afterDelete=new Promise(resolve=>deleted=resolve),hold=new Promise(resolve=>release=resolve);
-  s.intent.route=async ctx=>{const result=await original(ctx);if(ctx.method==='DELETE'){deleted();await hold;}return result;};
-  const removing=c.request(`/visitor/searches/${id}`,{method:'DELETE',body:{}});await afterDelete;writeFileSync(generationPath+'.pending','foreign retained marker');release();assert.equal((await removing).status,500);
-  assert(s.identity.principal(owner,{allowUnavailable:true}));assert.equal(visitorPrivateGeneration(s.config),null);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,1);
-  unlinkSync(generationPath+'.pending');assert.equal((await c.request('/visitor/session',{method:'DELETE',body:{}})).status,200);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
+test('a visitor can delete everything while an account deletion is pending, and its marker stays',async t=>{
+  const runtime=diskRuntime(t),s=await setup(t,{runtime}),c=s.client(),marker=runtime.privateGenerationPath+'.pending';await c.session();await s.create(c);
+  writeFileSync(marker,'foreign retained marker');assert.equal(visitorPrivateGeneration(s.config),null);
+  assert.equal((await c.request('/visitor/session',{method:'DELETE',body:{}})).status,200);
+  for(const table of ['justup_visitors','justup_searches','justup_tasks'])assert.equal(s.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
+  assert.equal(readFileSync(marker,'utf8'),'foreign retained marker');
 });
 
 test('current policy closure revokes existing visitor reads, query writes and queued interpretation/classification while cleanup stays available',async t=>{
