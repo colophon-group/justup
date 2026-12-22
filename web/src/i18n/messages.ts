@@ -259,12 +259,6 @@ export const messages = {
     "L’accesso non è disponibile al momento. Riprova più tardi.",
     "No se puede iniciar sesión ahora. Vuelve a intentarlo más tarde."
   ],
-  "Account access is temporarily unavailable.": [
-    "Der Kontozugriff ist vorübergehend nicht verfügbar.",
-    "L’accès au compte est temporairement indisponible.",
-    "L’accesso all’account è temporaneamente non disponibile.",
-    "El acceso a la cuenta no está disponible temporalmente."
-  ],
   "This request is not allowed.": [
     "Diese Anfrage ist nicht erlaubt.",
     "Cette demande n’est pas autorisée.",
