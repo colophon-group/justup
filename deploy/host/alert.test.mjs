@@ -21,7 +21,7 @@ async function host(t) {
     free: { [volume]: 4e9, '/': 20e9 },
     units: { 'justup-preview-api.service': healthy(), 'justup-preview-runner.service': healthy(), 'justup-preview-tunnel.service': healthy(),
       'justup-ingest.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-ingest.timer': { active: 'active', sub: 'waiting', restarts: 0 } },
-    health: { ready: true, paused: false, lastRun: { status: 'succeeded' }, acceptedAt: start, changedAt: start, journalOk: true, maintenanceOk: true, spendOk: true },
+    health: { ready: true, paused: false, lastRun: { status: 'succeeded' }, acceptedAt: start, changedAt: start, journalOk: true, maintenanceOk: true, spendOk: true, storageOk: true },
     async look(minutes = 5) {
       self.now += minutes * MINUTE;
       if (self.fresh) self.health.changedAt = self.now;
@@ -141,7 +141,7 @@ test('a site without an answer is a problem, and leaves the ingest as it was', a
 
 test('what the API reports about itself is told by kind', async t => {
   const site = await host(t);
-  for (const [field, words] of [['journalOk', /^deletion journal cannot be written/u], ['maintenanceOk', /^maintenance fails.*maintenance_failed/u], ['spendOk', /^model providers are not all in use/u]]) {
+  for (const [field, words] of [['journalOk', /^deletion journal cannot be written/u], ['maintenanceOk', /^maintenance fails.*maintenance_failed/u], ['spendOk', /^model providers are not all in use/u], ['storageOk', /^database has used three quarters.*storage_reserved/u]]) {
     site.health[field] = false;
     assert.match((await site.look())[0].text, words);
   }
@@ -269,7 +269,7 @@ test('codes that are back at the second look were not gone', async () => {
 });
 
 test('one lost request is not a problem', async () => {
-  const ok = { ok: true }, answer = { ready: true, coverage: { stale: false }, ingest: { lastRun: null, lastSuccess: null }, deletionJournal: ok, maintenance: ok, spend: ok };
+  const ok = { ok: true }, answer = { ready: true, coverage: { stale: false }, ingest: { lastRun: null, lastSuccess: null }, deletionJournal: ok, maintenance: ok, spend: ok, storage: ok };
   let calls = 0, waits = 0;
   const lose = count => ({ request: async () => { if (++calls <= count) throw new TypeError('lost'); return Response.json(answer); }, wait: async () => { waits++; } });
   assert.equal((await patientHealth('https://preview.justup.work', lose(1))).ready, true);

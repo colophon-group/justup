@@ -7,7 +7,7 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 
 | File | Role |
 | --- | --- |
-| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 60 minutes (the run sends [no request after 50](../../docs/job-data.md#deadline); the rest is for the commit), 256 MiB, half a core at `Nice=10`. |
+| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 60 minutes (the run sends [no request after 50](../../docs/job-data.md#deadline); the rest is for the writes), 256 MiB, half a core at `Nice=10`. |
 | `justup-ingest.timer` | Starts the service at minute 30 of every hour. A start that finds a run still going is skipped, which is not a failure. |
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
@@ -28,8 +28,8 @@ output goes to the `justup` [log namespace](../host/README.md#logs); a failed ru
 ## First run
 
 Run the service once before the site opens: `sudo systemctl start justup-ingest.service`. The first run of an empty
-store writes the whole window in one transaction and holds the write lock for several seconds. The API and the runner
-wait at most 5 seconds for that lock, so a write of theirs could fail meanwhile. Later runs write only what changed.
+store writes the whole window, in many [short steps](../../docs/job-data.md#staging-and-writing), and nothing is served until it has ended. If it stops in the
+middle, start it again: it writes the rest.
 
 ## Accept a genuine drop
 
@@ -47,7 +47,14 @@ sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=j
   /srv/justup_preview/current/runtime/bin/node --max-semi-space-size=4 server/ingest.mjs --accept-drop
 ```
 
-The flag applies to that run only. Do not add it to the unit.
+The flag applies to that run only. Do not add it to the unit. If the run ends before it succeeds, repeat it with the flag.
+If the hourly run came first and completed it, later runs can fail with `sweep_incomplete` again: then run it once more with the flag.
+
+## When the database is nearly full
+
+`/health` shows `storage: {ok: false}` from 1.5 GiB in use, and the [operator mail](../host/README.md#operator-mail) tells it. From 1.75 GiB the run fails with `storage_reserved`: it adds nothing more, so that readers can still
+sign in. Old and closed postings still go, and no new or changed ones come in. Listings pause 24 hours after the source's last change. Raising the ceiling (`MAX_PAGES` in `server/store.mjs`) needs a
+release and room on the volume.
 
 ## When the source changes a field
 
