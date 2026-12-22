@@ -6,7 +6,7 @@ export const postingLanguageCatalogue = { postingLanguages: [{ id: 'en', name: '
 export const company = { id: 'library', name: 'Test Library', description: 'A test-only public library.', coverage: { state: 'imported_snapshot' }, sources: [{ url: 'https://employer.test/careers' }] };
 export const job = index => ({ id: `job-${index}`, title: `Librarian ${index}`, company, sourceUrl: `https://employer.test/careers/${index}`, firstObserved: '2026-10-31T08:00:00Z', locations: [{ name: 'London', workplace: 'remote' }], employmentTypes: ['full_time'], postingLanguages: ['en'], salary: null });
 export const session = (overrides = {}) => {
-  const result = { user: { id: 'reader', email: 'tester@example.test' }, visitor: null, csrfToken: 'test-only-csrf', access: { kind: 'account', fullAccess: true, billingEnabled: false, legacy: false, until: null }, capabilities: { search: true, companyRequests: true, follows: false, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false }, authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null }, policies: { locale:'en', reviewedLocale:'en', fallback:false, reviewed: true, version: 'test-v1', privacyUrl: '/privacy.html', usageUrl: '/usage.html' }, ...overrides };
+  const result = { user: { id: 'reader', email: 'tester@example.test' }, visitor: null, csrfToken: 'test-only-csrf', access: overrides.user === null ? access.visitor : { ...access.plus, until: '9999-12-31T23:59:59.000Z' }, capabilities: { search: true, companyRequests: true, follows: false, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false }, authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null }, policies: { locale:'en', reviewedLocale:'en', fallback:false, reviewed: true, version: 'test-v1', privacyUrl: '/privacy.html', usageUrl: '/usage.html' }, ...overrides };
   if (result.user === null && result.policies.reviewed) {
     // Most browser journeys use the real clock; deadline behavior has its own clock-controlled tests.
     if (!Object.hasOwn(overrides, 'visitor')) result.visitor = { expiresAt: '9999-12-31T23:59:59.000Z' };
@@ -42,6 +42,19 @@ export async function mockApi(page, handlers = {}) {
   const emptyWorkspace = () => ({ revision: 0, state: { activeSearchId: null, drafts: {} }, viewed: [], recoveredDrafts: [] });
   const workspaces = new Map(); let owner = null;
   const currentWorkspace = key => { if (!workspaces.has(key)) workspaces.set(key, emptyWorkspace()); return workspaces.get(key); };
+  const replaceState = (key, state) => { const previous = currentWorkspace(key); workspaces.set(key, { ...previous, revision: previous.revision + 1, state }); };
+  // The server's searchCreated and searchDeleted (server/visitor.mjs): creation moves the submitted new draft to
+  // the search, unless the reader has since typed or selected something else; deletion drops the search's draft and selection.
+  const searchCreated = (key, search, rawQuery) => {
+    const { activeSearchId, drafts: { new: draft, ...drafts } } = currentWorkspace(key).state;
+    if (draft === undefined ? activeSearchId !== null : draft.trim() !== rawQuery.trim()) return;
+    replaceState(key, { activeSearchId: activeSearchId ?? search.id, drafts: { ...drafts, [search.id]: draft ?? rawQuery } });
+  };
+  const searchDeleted = (key, id) => {
+    const { activeSearchId, drafts: { [id]: draft, ...drafts } } = currentWorkspace(key).state;
+    if (draft === undefined && activeSearchId !== id) return;
+    replaceState(key, { activeSearchId: activeSearchId === id ? null : activeSearchId, drafts });
+  };
   await page.route('**/api/v1/**', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname.replace('/api/v1', '');
     const key = `${request.method()} ${path}`;
@@ -69,7 +82,14 @@ export async function mockApi(page, handlers = {}) {
       else result = { status: 503, body: { error: { code: 'unavailable', message: 'Endpoint unavailable in this test.' } } };
     }
     if (key === 'GET /companies' && Array.isArray((result.body || result).items)) { const body = result.body || result; if (!Object.hasOwn(body, 'nextCursor')) { if (result.body) result = { ...result, body: { ...body, nextCursor: null } }; else result = { ...result, nextCursor: null }; } }
-    if (key === 'GET /session' && !result.abort && (result.httpStatus || (typeof result.status === 'number' ? result.status : 200)) < 400) {
+    const status = result.httpStatus || (typeof result.status === 'number' ? result.status : 200), succeeded = !result.abort && status < 400;
+    const changedSearch = path.match(/^(\/visitor)?\/searches(?:\/([^/]+))?$/);
+    if (succeeded && changedSearch) {
+      const [, visitor, id] = changedSearch, workspaceOwner = visitor ? 'visitor' : owner;
+      if (request.method() === 'POST' && !id) searchCreated(workspaceOwner, (result.body || result).search, call.body.query);
+      if (request.method() === 'DELETE' && id) searchDeleted(workspaceOwner, id);
+    }
+    if (key === 'GET /session' && succeeded) {
       const next = (result.body || result).user?.id || 'visitor';
       if (owner === 'visitor' && next !== 'visitor') {
         const incoming = currentWorkspace('visitor'), member = currentWorkspace(next);
@@ -82,7 +102,7 @@ export async function mockApi(page, handlers = {}) {
       owner = next;
     }
     if (result.abort) { await route.abort(); return; }
-    await route.fulfill({ status: result.httpStatus || (typeof result.status === 'number' ? result.status : 200), contentType: 'application/json', headers: result.headers || {}, body: JSON.stringify(result.body || result) });
+    await route.fulfill({ status, contentType: 'application/json', headers: result.headers || {}, body: JSON.stringify(result.body || result) });
   });
   return calls;
 }

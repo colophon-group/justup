@@ -81,10 +81,11 @@ test('company report dates hydrate consistently across browser time zones', asyn
   expect(errors).toEqual([]);
 });
 
-test('sample reports retain source occupation labels and stay readable in five locales on mobile', async ({ page }) => {
+test('sample reports name role families in the interface language and stay readable in five locales on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
-  for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
+  for (const [locale, software, data] of [['en', 'Software Engineering', 'Data & AI'], ['de', 'Softwareentwicklung', 'Daten & KI'],
+    ['fr', 'Génie logiciel', 'Données et IA'], ['it', 'Ingegneria del software', 'Dati e IA'], ['es', 'Ingeniería de software', 'Datos e IA']]) {
     const response = await page.goto(`${locale === 'en' ? '' : '/' + locale}/companies/library`);
     const source = await response.text();
     const readHead = html => {
@@ -95,8 +96,8 @@ test('sample reports retain source occupation labels and stay readable in five l
     };
     const httpMetadata = await page.evaluate(readHead, source);
     await expect.poll(() => page.evaluate(readHead)).toEqual(httpMetadata);
-    await expect(page.locator('.report-role-row').first()).toContainText('Software developers');
-    await expect(page.locator('.report-role-row').last()).toContainText('Archivists & curators');
+    await expect(page.locator('.report-role-row').first()).toContainText(software);
+    await expect(page.locator('.report-role-row').last()).toContainText(data);
     await expect(page.locator('.report-metric').nth(1)).toContainText('5 / 6');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }

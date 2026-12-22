@@ -26,6 +26,12 @@ export function expiredSessionSnapshot(session: Session, requestStarted = Date.n
     || session.access.fullAccess && session.access.until && Date.parse(session.access.until) <= at);
 }
 
+/** Whether a signed-in session ran out, rather than being ended by a sign-out. Both times come from the server. */
+export function accountSessionExpired(previous: Session | null, next: Session): boolean {
+  return Boolean(previous?.user && !next.user && previous.expiresAt
+    && Date.parse(previous.expiresAt) <= (next.serverTime ? Date.parse(next.serverTime) : Date.now()));
+}
+
 export function confirmsCredentialRecovery(session: Session, attemptedEmail: string | undefined, previous: Session | null = null): boolean {
   return Boolean(attemptedEmail && session.user && sameAddress(session.user.email, attemptedEmail)
     && (previous?.user?.id !== session.user?.id || previous?.csrfToken !== session.csrfToken));

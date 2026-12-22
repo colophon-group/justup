@@ -6,10 +6,10 @@ import { translate } from '../../web/src/i18n/messages.ts';
 test.beforeEach(async ({ page }) => { await page.setViewportSize({ width: 1280, height: 1100 }); });
 
 test('account access and billing disclosures follow the session rather than a preview label', async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ access: { kind: 'account', fullAccess: false, billingEnabled: true, description: 'Your membership has expired.' } }) });
+  await mockApi(page, { 'GET /session': session({ access: { kind: 'pending', fullAccess: false, billingEnabled: true, description: 'Payment status is being checked.' } }) });
   await page.goto('/');
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await expect(page.locator('#account-access')).toHaveText('Your membership has expired.');
+  await expect(page.locator('#account-access')).toHaveText('Payment status is being checked.');
   await expect(page.locator('#settings-content')).not.toContainText('Payments are not enabled');
   await expect(page.locator('.edition-note')).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: /^Interface language/ })).toBeVisible();

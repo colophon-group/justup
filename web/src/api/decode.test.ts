@@ -151,7 +151,7 @@ test("result pages retain nullable source verification without changing continua
     ai: { status: "dependency_unavailable" },
     coverage: {
       state: "import_unavailable",
-      description: "Imported listings need verification.",
+      description: "Listings are out of date. Results return with the next update.",
       stale: true,
       verifiedAt: null,
     },
