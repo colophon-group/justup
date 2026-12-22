@@ -31,9 +31,31 @@ test('what follows a comma or stands in brackets names a place around the first'
   assert.ok(!ids('OR').includes('5744337'),'a code alone is not a name');
 });
 
+test('the word for a region, before or after the name or in brackets, gives the region',()=>{
+  for(const [id,names] of [
+    ['6115047',['Province of Quebec','province de Québec','Provincia di Quebec','Quebec (region)','Quebec (Region), Kanada','Province of Quebec, Canada']],
+    ['5128638',['New York (region)','New York State','state of New York','New York (région), États-Unis']],['2332453',['Lagos State','Lagos (Bundesstaat)']],
+    ['2657895',['Zurich (canton)','Kanton Zürich','cantone di Zurigo']],['2745909',['Province of Utrecht','Provinz Utrecht']],
+  ])for(const name of names)assert.deepEqual(places.find(name),{ids:[id],total:1},name);
+  for(const name of ['Region','state of','Reading State'])assert.deepEqual(ids(name),[],name);
+  // Alone, a name means the city, unless its region is so much larger that the reader has to say which.
+  assert.deepEqual(ids('Quebec'),['6115047','6325494']);assert.deepEqual(ids('Utrecht'),['2745912']);
+  assert.deepEqual(places.mentioned('Jobs in the canton of Zurich').map(({name})=>name),['canton of Zurich']);
+});
+
+test('no region has the label of a city in its country, and its label finds it in every language',()=>{
+  const rows=table(),regions=rows.filter(row=>row[2]==='region'),cities=new Set(rows.filter(row=>row[2]==='city').map(row=>places.label(row[0])));
+  assert.deepEqual(regions.filter(row=>cities.has(places.label(row[0]))),[]);
+  assert.equal(places.label('5128638'),'New York (region), United States');assert.equal(places.label('2745909','de'),'Utrecht (Region), Niederlande');
+  // A few names belong to two regions of one country, of which one is much larger.
+  for(const locale of LANGUAGES)assert.ok(regions.filter(row=>!ids(places.label(row[0],locale)).includes(row[0])).length<=6,locale);
+  // The name of the country has brackets of its own.
+  assert.deepEqual(ids('Andreas, Man (Île)'),['9782164']);
+});
+
 test('one place is left where another of its name is clearly larger or holds it',()=>{
   for(const [name,id] of [['Paris','2988507'],['Manchester','2643123'],['Hanover','2910831'],['Kyiv','703448'],['Moscow','524901'],['Mexico','3996063'],['Luxembourg','2960313'],['Birmingham','2655603'],['Guadalajara','4005539'],
-    ['Roma Capitale','3169070'],['Rijsel','2998324'],['Copenhagen area','area:copenhagen'],['Greater Copenhagen','area:oresund']])
+    ['Roma Capitale','3169070'],['Rijsel','2998324'],['Santo Domingo','3492908'],['Copenhagen area','area:copenhagen'],['Greater Copenhagen','area:oresund']])
     assert.deepEqual(places.find(name),{ids:[id],total:1},name);
 });
 

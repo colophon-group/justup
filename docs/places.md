@@ -30,20 +30,21 @@ first look-up by name, so a process that needs only parents and codes does not p
 | --- | --- |
 | `place(id)` | ID, type, population and names, or null. |
 | `parents(id)`, `countryCode(id)` | The region and the country; the ISO 3166-1 code of the country. |
-| `label(id, locale)` | "Zurich, Switzerland". The region stands between them only if the country has another city of that name. |
+| `label(id, locale)` | "Zurich, Switzerland". The region stands between them only if the country has another city of that name. A region that shares its name with its country or a city there is "New York (region), United States". `find` understands a label in each language. |
 | `find(text)` | `{ids, total}`: the places a name can mean, at most six of `total`. |
 | `mentioned(text)` | The runs of one to five words in a text that name a place, at most 24, as `{name, places: [{label, type}]}`. |
 | `expand(ids)` | The IDs a search for these places covers: members and their members are added, and an area is replaced by its members. |
 
 Names are compared without case, accents and punctuation, and "Koeln" equals "Köln". `find` applies these rules in order:
 
-1. The whole text is a name.
+1. The whole text is a name, or a region's name with the word for a region before it, after it or in brackets, in the five languages:
+   "Province of Quebec", "Lagos State", "Zurich (canton)".
 2. Otherwise each part after a comma or in brackets has to name the region or the country around the first part: "London,
-   Ontario", "London (Canada)", "Portland, OR". Codes count only here.
+   Ontario", "London (Canada)", "New York (region), United States", "Portland, OR". Codes count only here.
 3. A group or an area leaves out every region and city of its name: APAC is not the town in Uganda. "America" is both the
    Americas and the United States.
 4. Of places inside each other, a country wins over its parts and a city over its region and its districts. "Zurich" is the
-   city, "Canton of Zurich" the region. A city also wins over a smaller region of its name in its country: Kyiv.
+   city, "Canton of Zurich" the region. A region at least five times the size of its city stays: "Quebec" is both. A city also wins over a smaller region of its name in its country: Kyiv.
 5. A region or city is left out if another place is at least five times its size. Two limits:
    - The main name is the English one. A place is never left out of its main name because of a place that has it only as another
      name: "León" is also the city in Spain, "Valence" also the one in France.

@@ -8,7 +8,7 @@ export const PLACE_COLUMNS=['id','parent','type','population','en','de','fr','it
 export const PLACE_TYPES=['country','region','city','group','area'];
 /** An ambiguous name gives at most this many places. */
 export const MAX_MEANINGS=6;
-const [COUNTRY,REGION,CITY,GROUP,AREA]=[0,1,2,3,4],LANGUAGES=['en','de','fr','it','es'],NAMES=4,OTHER=9,CODE=10,MEMBERS=11;
+const [COUNTRY,REGION_TYPE,CITY,GROUP,AREA]=[0,1,2,3,4],LANGUAGES=['en','de','fr','it','es'],NAMES=4,OTHER=9,CODE=10,MEMBERS=11;
 const TAB=9,LINE=10,HASH=35,ROW_LIMIT=65_536,CLEARLY_LARGER=5;
 // Mentions: characters read of a query, words in one name, names returned.
 const MAX_QUERY=4_000,MAX_NAME_WORDS=5,MAX_MENTIONS=24;
@@ -18,6 +18,12 @@ const LETTERS={ß:'ss',ø:'o',æ:'ae',œ:'oe',ł:'l',đ:'d',ð:'d',þ:'th',ı:'i
 // Then the codes that readers also write small.
 const PLACE_PREPOSITIONS=new Set(['in','near','nach','bei','à','en']),LOWER_CASE_CODES=new Set(['uk','eu']);
 const ORDINARY_WORDS=new Set(JSON.parse(readFileSync(new URL('./data/ordinary-words.json',import.meta.url),'utf8')));
+
+// The word that tells a region from the city of its name, as a label writes it, and all that a reader may write.
+const REGION={en:'region',de:'Region',fr:'région',it:'regione',es:'región'};
+const REGION_WORDS=new Set(('region state province canton county department prefecture governorate bundesstaat staat provinz kanton bundesland land departement '
+  +'prafektur praefektur gouvernement etat gouvernorat regione stato provincia cantone dipartimento prefettura governatorato estado departamento prefectura gobernacion').split(' '));
+const LINKING_WORDS=new Set('of the de du des d del della di la le l von der'.split(' '));
 
 /** A name as it is compared: without case, accents and punctuation. */
 export function foldPlaceName(text) {
@@ -80,33 +86,49 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     for(;index[low]<wanted+ROW_LIMIT;low++){const row=index[low]-wanted;if(namesOf(row).some(name=>forms(name).includes(form)))rows.push(row);}
     return rows;
   }
-  // "Portland, OR": every part after the comma names a place around the first. Codes count only here.
+  /** The regions of a name with the word for one: "Province of Quebec", "Lagos State", "Kanton Zürich". */
+  function regionsOf(text) {
+    let words=foldPlaceName(text).split(' ');
+    if(REGION_WORDS.has(words[0])){words=words.slice(1);while(LINKING_WORDS.has(words[0])&&words.length>1)words=words.slice(1);}
+    else if(REGION_WORDS.has(words.at(-1)))words=words.slice(0,-1);
+    else return [];
+    return rowsOf(words.join(' ')).filter(row=>types[row]===REGION_TYPE);
+  }
+  /** The rows of a name, or the regions if it holds the word for one. */
+  const namedRows=text=>{const rows=rowsOf(foldPlaceName(text));return rows.length?rows:regionsOf(text);};
+  // "Portland, OR": what follows a comma or stands in brackets names a place around the first. Codes count only here.
+  // Names have commas and brackets of their own, as "Andreas, Man (Île)" has, so each one is tried as the division.
   function qualified(text) {
-    const [name,...around]=text.split(/[,()]/).map(part=>part.trim()).filter(Boolean);if(!around.length)return [];
     const names=(row,part)=>codesOf(row).includes(part.toUpperCase())||namesOf(row).some(value=>forms(value).includes(foldPlaceName(part)));
-    return rowsOf(foldPlaceName(name)).filter(row=>{const outer=ancestors(row);return around.every(part=>outer.some(place=>names(place,part)));});
+    for(const {index} of [...text.matchAll(/[,(]/g)].reverse()){
+      const name=text.slice(0,index).trim(),rest=text.slice(index+1).replace(/\)\s*$/,'').trim(),parts=rest.split(/[,()]/).map(part=>part.trim()).filter(Boolean);
+      const rows=parts.length?namedRows(name).filter(row=>{const outer=ancestors(row);
+        return [[rest],parts].some(around=>around.every(part=>outer.some(place=>names(place,part))));}):[];
+      if(rows.length)return {name,rows};
+    }
+    return {name:text,rows:[]};
   }
   /** What is left of the places with one name, largest first. `form` is that name. */
   function settle(rows,form) {
     if(rows.length<2)return rows;
     // A group or area leaves out every place of its name but a country: "America" is also the United States.
     if(rows.some(row=>types[row]===GROUP||types[row]===AREA))return rows.filter(row=>[GROUP,AREA,COUNTRY].includes(types[row]));
-    // Of places inside each other, a country wins over its parts, and a city over its region and its own districts. A
-    // city also wins over a smaller region of its name beside it, as Kyiv does.
+    // Of places inside each other, a country wins over its parts, and a city over its region and its own districts,
+    // unless the region is so much larger that its name may well mean the region: Quebec. A city also wins over a smaller region of its name beside it, as Kyiv does.
     const districts=new Set(rows.flatMap(row=>types[row]===CITY?membersOf(row):[])),outer=new Map(rows.map(row=>[row,ancestors(row)]));
     rows=rows.filter(row=>!outer.get(row).some(place=>types[place]===COUNTRY&&rows.includes(place))&&!districts.has(idOf(row))
-      &&!(types[row]===REGION&&rows.some(city=>types[city]===CITY&&(outer.get(city).includes(row)||countryOf(city)===countryOf(row)&&populations[city]>populations[row]))));
+      &&!(types[row]===REGION_TYPE&&rows.some(city=>types[city]===CITY&&(outer.get(city).includes(row)&&populations[row]<CLEARLY_LARGER*populations[city]||countryOf(city)===countryOf(row)&&populations[city]>populations[row]))));
     // The English name is the main one. Whoever has the name only as another one, however large, does not push that
     // place out: "León" is also the city in Spain. Nor does a region push out a city, or anything a country.
     const main=new Set(rows.filter(row=>forms(fields(row)[NAMES]).includes(form)));
     const left=rows.filter(row=>types[row]===COUNTRY||!rows.some(other=>populations[other]>0&&populations[other]>=CLEARLY_LARGER*populations[row]
-      &&(main.has(other)||!main.has(row))&&!(types[other]===REGION&&types[row]===CITY)));
+      &&(main.has(other)||!main.has(row))&&!(types[other]===REGION_TYPE&&types[row]===CITY)));
     // Size settles the name only if it leaves one place. Otherwise the reader chooses, also among the smaller cities.
     return (left.length<2?left:rows.filter(row=>left.includes(row)||types[row]===CITY&&main.has(row)))
       .sort((one,other)=>populations[other]-populations[one]||one-other);
   }
   function meanings(text) {
-    const form=foldPlaceName(text),rows=rowsOf(form),[name]=rows.length?[text]:text.split(/[,()]/),left=rows.length?settle(rows,form):settle(qualified(text),foldPlaceName(name));
+    const whole=namedRows(text),{name,rows}=whole.length?{name:text,rows:whole}:qualified(text),left=settle(rows,foldPlaceName(name));
     if(left.length<2||/^[\x00-\x7f]*$/.test(name))return left;
     // A name written with its accents means first the places written the same: "Münster" is not Munster in Ireland.
     const written=value=>value.normalize('NFC').toLowerCase().trim(),same=row=>namesOf(row).some(value=>written(value)===written(name));
@@ -123,14 +145,19 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
   function parentsOf(id) {const row=rowOf(id);return row===-1?[]:ancestors(row).map(idOf);}
   /** ISO 3166-1, null for groups, areas and the few countries without a code. */
   function countryCode(id) {const row=rowOf(id),country=row===-1?-1:countryOf(row);return country===-1?null:isoOf(country);}
-  /** "Zurich, Switzerland". The region is named only where the country has another city of that name. */
+  /**
+   * "Zurich, Switzerland". The region of a city is named only where the country has another city of that name, and a
+   * region is called one where the country or one of its cities has that name: "New York (region), United States".
+   */
   function label(id,locale='en') {
     const row=rowOf(id);if(row===-1)return null;
     const name=nameOf(row,locale),country=countryOf(row);if(country===-1||country===row)return name;
     const parts=[name],english=nameOf(row,'en');
     if(types[row]===CITY&&rowsOf(foldPlaceName(english)).some(other=>other!==row&&types[other]===CITY&&countryOf(other)===country&&nameOf(other,'en')===english))
-      for(const outer of ancestors(row))if(types[outer]===REGION)parts.push(nameOf(outer,locale));
-    const last=nameOf(country,locale);if(last!==name)parts.push(last);
+      for(const outer of ancestors(row))if(types[outer]===REGION_TYPE)parts.push(nameOf(outer,locale));
+    const last=nameOf(country,locale);
+    if(types[row]===REGION_TYPE&&(last===name||rowsOf(foldPlaceName(name)).some(other=>types[other]===CITY&&countryOf(other)===country)))parts[0]+=` (${REGION[locale]})`;
+    if(last!==name)parts.push(last);
     return parts.join(', ');
   }
   /** The places a name can mean, at most six of `total`: none, one, or several when nothing settles it. */
