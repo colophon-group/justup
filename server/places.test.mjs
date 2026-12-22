@@ -259,8 +259,9 @@ test('a text states a place and its country also apart, surely, perhaps or not a
       ['American startups','United States'],['Emplois à Londres au Royaume-Uni','London, United Kingdom'],['Zurich office of a Swiss bank','Zurich, Switzerland']]],
     [1,[['Canadian jobs, London only','London, Canada'],['Jobs in London or in Canada','London, Canada'],['Jobs in Canada: London or Toronto','London, Canada'],['Canadian city of London','London, Canada'],
       ['Kanadische Stellen, nur London','London, Canada'],['German-speaking sales manager','Germany'],['German jobs','Germany'],['French teacher','France'],['Turkish coffee','Turkey'],['polish the UI','Poland'],
-      ['Swiss German speaker','Switzerland'],['Holländisch von Vorteil','Netherlands']]],
-    [0,[['Jobs in London','London, Canada'],['Jobs in Canada','London, Canada'],['Contact us about Georgia','Georgia, US'],['Indiana jobs, Salem','Salem, India'],['Nigerian jobs, Dosso','Dosso, Niger'],
+      ['Swiss German speaker','Switzerland'],['Holländisch von Vorteil','Netherlands'],['Contact us about Georgia','Georgia, US'],
+      ['deutschlandweit','Germany'],['Berliner Startup in Germany','Berlin, Germany']]],
+    [0,[['Jobs in London','London, Canada'],['Jobs in Canada','London, Canada'],['Indiana jobs, Salem','Salem, India'],['Nigerian jobs, Dosso','Dosso, Niger'],
       ['Australian jobs, Vienna','Vienna, Austria'],['Jobs in Quebec','Canada'],['American jobs, London','London, Canada'],['Empleos estadounidenses en Portland','Portland, Oregon, United States']]],
   ])for(const [text,value] of cases)assert.equal(states(text,value),sure,`${text}: ${value}`);
 });
@@ -300,6 +301,15 @@ test('the name of a language is no hint of a place and never proves one alone, w
   assert.deepEqual([places.names('Jobs in Italien','Italien'),places.names('Jobs in Nauru','Nauru'),places.names('cours en italien','Italien')],[2,2,1]);
 });
 
+test('a word that only begins with a name, and a small-written code, may mean the place',()=>{
+  for(const [sure,cases] of [
+    [2,[['jobs in us','US'],['jobs in the us','US'],['remote US','US'],['Jobs in Italien','Italien'],['Stellen nach Georgien','Georgien'],['Jobs in Armenien','Armenien'],['jobs in indonesien','Indonesien']]],
+    [1,[['Berliner Startup','Berlin'],['European startups','Europe'],['Latin American sales','Latin America'],['europaweit','Europa'],['deutschlandweit','Deutschland'],['New Yorker Büro','New York'],
+      ['remote us','US'],['Contact us','US'],['Commercial, Italien courant','Italien'],['Vertrieb, Georgien bevorzugt','Georgien']]],
+    [0,[['Career for a woman','Oman'],['Indiana jobs','India'],['Indianapolis','India'],['Nigerian food','Niger'],['Business jobs','US'],['Romania','Oman'],['Limassol','Lima'],['Romer','Rom'],[`Berlin${'a'.repeat(900)}`,'Berlin']]],
+  ])for(const [text,name] of cases)assert.equal(places.names(text,name),sure,`${text}: ${name}`);
+});
+
 test('a name counts only as whole words',()=>{
-  assert.deepEqual([places.names('Career for a woman','Oman'),places.names('Jobs in Oman','Oman'),places.names('Romania','Oman'),places.names('Contact us','US'),places.names('Jobs in the US','US')],[0,2,0,0,2]);
+  assert.deepEqual([places.names('Career for a woman','Oman'),places.names('Jobs in Oman','Oman'),places.names('Romania','Oman'),places.names('Jobs in the US','US')],[0,2,0,2]);
 });
