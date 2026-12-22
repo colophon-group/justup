@@ -116,6 +116,9 @@ test('a sweep that changes no company leaves the catalogue unwritten', (t) => {
   const before = written(); updateCatalogue(f.db); assert.equal(written(), before);
   f.db.exec("UPDATE justup_companies SET name='Aspen' WHERE id='b'"); updateCatalogue(f.db);
   assert.ok(written() > before + 1); assert.deepEqual(f.walk({ q: 'aspen' }), ['b']);
+  // Names that an earlier release folded otherwise.
+  f.db.exec("UPDATE justup_catalogue SET name_fold='other'"); updateCatalogue(f.db);
+  assert.deepEqual(f.walk({ q: 'aspen' }), ['b']); assert.deepEqual(f.feed.companiesNamed('ALDER').map((company) => company.id), ['a']);
 });
 
 test('a page reads its own rows, however many companies there are', (t) => {

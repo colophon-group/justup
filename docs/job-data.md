@@ -128,7 +128,7 @@ first run on an empty store describes up to 10,000 postings; later hourly runs d
 The run prints one JSON line. On success:
 
 ```json
-{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"deferred":0,"compacted":false,"durationMs":61234,
+{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"deferred":0,"rebuilt":false,"compacted":false,"durationMs":61234,
  "hosts":{"key":{"requests":1,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":null},
           "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":97500,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}},
           "asset":{"requests":312,"rateLimited":0,"retries":1,"pausedMs":38875,"advertised":null}}}
@@ -140,7 +140,7 @@ The run prints one JSON line. On success:
 `updated` those whose listing fields or description text changed or that reopened, `closed` the closures and reservations recorded, `withdrawn` the postings of the window that
 lost their listing without either,
 `failed` the descriptions that could not be read plus the malformed hits and records withheld as invalid, and `deferred` the descriptions
-left for a later run. `compacted` says whether this run merged the title index: `true`, `false`, or `"failed"` when it tried and
+left for a later run. `rebuilt` says whether this run wrote the search tables anew. `compacted` says whether it merged the title index: `true`, `false`, or `"failed"` when it tried and
 could not, which only slows title searches. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).
 On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"durationMs":…,"hosts":{…}}`
@@ -229,8 +229,18 @@ transaction, and holds the queries of the company search and of the known compan
 | `justup_job_titles` | A three-character index of the folded titles. Terms of one or two characters are looked up in the feed row instead. Titles are folded when a sweep writes them and each term once per query; a term over 100 characters or with more than 30 combining marks in a row matches no title. |
 
 The commit replaces the rows of changed postings and removes sets that no posting uses. Merged companies need no change
-here: the queries resolve them. After the first successful run of each UTC day the ingest merges the title index, in its
-own transaction, because replaced titles slow title searches.
+here: the queries resolve them. Once each UTC day the ingest merges the title index after its run, because replaced
+titles slow title searches. It does so in short writes with pauses, and a merge that stops halfway goes on after the next run.
+
+`justup_search_rules` records the version of the rules that wrote these rows: `SEARCH_RULES` in `server/job-search.mjs`.
+The number in it is raised when `fold`, `languageRanges`, `evidenceKey` or the filter values of a posting give another
+result; a test fails until it is. The rest is the Unicode and locale data version of Node. A run that finds another
+version writes a second set of the tables from its whole window, in batches of 10,000 postings with pauses, and its
+commit puts that set in place. Readers see the earlier set until then and never a mix. Between a release with new rules
+and that commit, a search folds its terms by the new rules and the stored titles are folded by the earlier ones. The
+company catalogue has no second set: the commit of every run compares it with its sources and rewrites it when a row
+differs, also in how a name is folded. Such a run reads no descriptions and leaves them to later runs. A run that stops
+halfway changes nothing, and the next one starts the second set again.
 
 Each successful run deletes postings first observed before that midnight and run records older than 30 days.
 

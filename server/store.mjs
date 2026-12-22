@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { initializeCatalogue, updateCatalogue } from './catalogue.mjs';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
 import { initializeRequestedCompanies } from './requested-companies.mjs';
-import { compactTitles, dropSearchStages, initializeJobSearch, stageSearchChanges } from './job-search.mjs';
+import { buildSearchTables, dropLeftovers, dropSearchStages, initializeJobSearch, mergeTitles, searchRules, SEARCH_RULES, stageSearchChanges, swapSearchTables } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
 import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
@@ -205,7 +205,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         failed INTEGER NOT NULL, body_text TEXT) STRICT;
       CREATE TEMP TABLE swept_closures (id TEXT PRIMARY KEY, active INTEGER NOT NULL, reserved INTEGER NOT NULL, observed_at INTEGER NOT NULL) STRICT;`);
     const windowStart = startedAt - SOURCE_WINDOW_MS;
-    let staged = 0, observedThrough = startedAt;
+    let staged = 0, observedThrough = startedAt, build = null;
     const addJob = db.prepare(`INSERT INTO swept_jobs(id,company_id,first_seen_at,source_at,asset_locale,data_json)
       VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`);
     const addDescription = db.prepare('INSERT INTO swept_descriptions(id,evidence_hash,evidence_json,failed,body_text) VALUES(?,?,?,?,?)');
@@ -219,6 +219,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // is withheld and counted, so it cannot reject the sweep.
     function stage(records) {
       let added = 0, rejected = 0;
+      build = null;
       stageAll(() => {
         for (const raw of records) {
           let job;
@@ -236,6 +237,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     function describe(id, record) {
       const description = normalizedDescription(record, startedAt);
       if (!description) return;
+      build = null;
       addDescription.run(id, description.textHash, description.json, description.failed ? 1 : 0, description.text);
       observedThrough = Math.max(observedThrough, description.observedAt);
     }
@@ -272,6 +274,13 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       return { total: db.prepare(`SELECT count(*) AS n ${from}`).get(before).n,
         jobs: db.prepare(`SELECT s.id,s.asset_locale AS assetLocale ${from} ORDER BY s.position LIMIT ?`).all(before, limit) };
     }
+    const rebuildsSearch = () => searchRules(db).version !== SEARCH_RULES;
+    // Write every search row anew when other rules wrote the stored ones, in
+    // batches. Yields the milliseconds each held the write lock, so the caller
+    // can let other writers in. Nothing is visible before the commit.
+    function* rebuildSearch({ batch } = {}) {
+      if (build === null && rebuildsSearch()) build = yield* buildSearchTables(db, { transact: (work) => transaction(db, work), stage: stageAll, batch });
+    }
     // Write only what differs from the stored window. The comparison runs
     // before the transaction, so the write lock is held for the changes alone.
     // A source that answers with a fraction of its postings must not hide the
@@ -299,9 +308,11 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       const conflicts = one('SELECT count(*) AS n FROM swept_jobs s JOIN justup_jobs j ON j.id=s.id WHERE j.first_seen_at<>s.first_seen_at').n;
       const newestSourceAt = one('SELECT max(source_at) AS at FROM swept_jobs').at;
       const changes = one('SELECT count(*) FILTER (WHERE added) AS added, count(*) FILTER (WHERE updated) AS updated FROM sweep_changes');
-      const writeSearchChanges = stageAll(() => stageSearchChanges(db));
+      const rebuild = rebuildsSearch();
+      if (rebuild) for (const _ of rebuildSearch()); // Builds what the caller has not.
+      const writeSearchChanges = rebuild ? () => swapSearchTables(db, build) : stageAll(() => stageSearchChanges(db));
       const generation = randomUUID();
-      return transaction(db, () => {
+      const result = transaction(db, () => {
         // Sweeps are serial: one that overlaps a committed sweep compared
         // itself with an older window and may hold older observations.
         if (latestSweep()?.finished_at > startedAt) throw problem('stale_import', 409, 'A newer sweep is already present.');
@@ -330,10 +341,13 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
         // A posting older than the window cannot be listed again: its discovery time never changes.
         db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run((Math.floor(startedAt / DAY_MS) - POSTING_RETENTION_DAYS) * DAY_MS);
-        return { generation, ...counts, withdrawn };
+        return { generation, ...counts, withdrawn, rebuilt: rebuild };
       });
+      // The sweep is committed. Tables left here only take space, and the next sweep drops them.
+      try { dropLeftovers(db, (work) => transaction(db, work)); } catch { /* See above. */ }
+      return result;
     }
-    return { stage, describe, close, absentOpen, absence, companies, undescribed, commit, discard };
+    return { stage, describe, close, absentOpen, absence, companies, undescribed, rebuildsSearch, rebuildSearch, commit, discard };
   }
   // One complete sweep given as a single value. A malformed record rejects it.
   function importSnapshot(snapshot) {
@@ -346,13 +360,13 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       return sweep.commit({ verifiedAt: timestamp(snapshot.verifiedAt), found: snapshot.found, companyIdentities: snapshot.companyIdentities });
     } finally { sweep.discard(); }
   }
-  // After the first successful run of a UTC day, merge the title index.
-  // Returns whether it did.
-  function compactSearch() {
-    const last = latestSweep();
-    if (!last || db.prepare("SELECT 1 FROM justup_ingest_runs WHERE status='succeeded' AND id<? AND finished_at>=?").get(last.id, Math.floor(last.finished_at / DAY_MS) * DAY_MS)) return false;
-    compactTitles(db);
-    return true;
+  // Merge the title index once a UTC day, in steps. Yields the milliseconds each
+  // step took. A merge that stops halfway goes on after the next sweep.
+  function* compactSearch(options) {
+    const last = latestSweep(), day = last && Math.floor(last.finished_at / DAY_MS);
+    if (!last || searchRules(db).merged_on === day) return;
+    yield* mergeTitles(db, options);
+    db.prepare('UPDATE justup_search_rules SET merged_on=?').run(day);
   }
   // A failed run, with the source's count for the window when the source reported one.
   function recordFailedRun({ startedAt, finishedAt, error, found = null }) {

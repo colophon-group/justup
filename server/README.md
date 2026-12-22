@@ -11,7 +11,7 @@ Run focused tests with `node --test server/*.test.mjs`. The core suite owns acce
 
 ## Start and ingest
 
-The application database epoch is 8. Empty storage initializes it atomically; a populated database with another epoch is refused. Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database. `schema.mjs` owns the epoch; feature modules own additive table initialization.
+The application database epoch is 9. Empty storage initializes it atomically; a populated database with another epoch is refused. Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database. `schema.mjs` owns the epoch; feature modules own additive table initialization.
 
 The [host settings](../deploy/host/settings.md) list every setting of a deployed server, whether it is required and whether it is secret; [host configuration](../deploy/host/README.md#configuration) explains the command that writes and checks them. The paragraphs below describe what the server does with them.
 

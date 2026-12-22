@@ -53,6 +53,8 @@ export class IngestFailure extends Error {
 }
 const iso = (ms) => new Date(ms).toISOString();
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Between two short writes: the API and the runner wait for the same lock.
+const letWritersIn = (spent) => delay(Math.max(20, spent));
 
 async function readLimited(response, limit, tooLarge) {
   const reader = response.body?.getReader();
@@ -462,7 +464,8 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
     }
     // Descriptions are optional: the rest are deferred at the budget, the
     // cutoff, or after a run of consecutive failures (the host is struggling).
-    const undescribed = sweep.undescribed({ missingBefore: startedAt - MISSING_BODY_RETRY_MS, limit: maxBodyRequests });
+    // A sweep that writes the search tables anew needs the time and defers all.
+    const undescribed = sweep.undescribed({ missingBefore: startedAt - MISSING_BODY_RETRY_MS, limit: sweep.rebuildsSearch() ? 0 : maxBodyRequests });
     deferred = undescribed.total - undescribed.jobs.length;
     let budget = bodyBudgetBytes, failures = 0;
     await eachLimited(undescribed.jobs, bodyConcurrency, async (job) => {
@@ -473,12 +476,13 @@ export async function runIngest({ store, client, now = Date.now, bodyBudgetBytes
       budget -= Buffer.byteLength(outcome.record.bodyText ?? '');
       sweep.describe(job.id, outcome.record);
     });
+    for (const spent of sweep.rebuildSearch()) await letWritersIn(spent);
     const result = sweep.commit({ verifiedAt: now(), found, companyIdentities, acceptDrop });
     // The sweep is committed: a title index left unmerged only slows searches.
-    let compacted;
-    try { compacted = store.compactSearch(); } catch { compacted = 'failed'; }
+    let compacted = false;
+    try { for (const spent of store.compactSearch()) { compacted = true; await letWritersIn(spent); } } catch { compacted = 'failed'; }
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
-      closed: result.closed, withdrawn: result.withdrawn, failed: result.failed + rejected, deferred, compacted, durationMs: now() - startedAt,
+      closed: result.closed, withdrawn: result.withdrawn, failed: result.failed + rejected, deferred, rebuilt: result.rebuilt, compacted, durationMs: now() - startedAt,
       hosts: client.stats() };
     log(summary);
     return summary;

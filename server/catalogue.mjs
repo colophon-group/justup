@@ -36,11 +36,12 @@ export function updateCatalogue(db) {
     if (!companies.has(id)) companies.set(id, { id, name, hosts: new Set() });
     if (host) companies.get(id).hosts.add(bare(host));
   }
-  const rows = [...companies.values()].sort(compare).map(({ id, name, hosts }) => ({ id, name, hosts: hostLines([...hosts]) }));
-  if (JSON.stringify(rows) === JSON.stringify(db.prepare('SELECT id,name,hosts FROM justup_catalogue ORDER BY position').all())) return;
+  const rows = [...companies.values()].sort(compare).map(({ id, name, hosts }) => folded({ id, name, hosts: hostLines([...hosts]) }));
+  // The folded name is compared too: a release can fold differently.
+  if (JSON.stringify(rows) === JSON.stringify(db.prepare('SELECT id,name,name_fold AS nameFold,hosts FROM justup_catalogue ORDER BY position').all())) return;
   db.exec('DELETE FROM justup_catalogue');
   const add = db.prepare('INSERT INTO justup_catalogue(position,id,name,name_fold,hosts) VALUES(?,?,?,?,?)');
-  rows.map(folded).forEach(({ id, name, nameFold, hosts }, index) => add.run(index + 1, id, name, nameFold, hosts));
+  rows.forEach(({ id, name, nameFold, hosts }, index) => add.run(index + 1, id, name, nameFold, hosts));
 }
 
 // A company matches by a part of its name, or by its official host when the
