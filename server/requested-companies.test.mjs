@@ -13,7 +13,7 @@ import {createCompanyReports} from './company-reports.mjs';
 import {createReadingPreferencesService} from './reading-preferences.mjs';
 import {compileIntent,createIntentService} from './intent.mjs';
 import {readMonitoringApproval} from './company-monitoring.mjs';
-import {initializeRequestedCompanies,requestedCompanyId} from './requested-companies.mjs';
+import {requestedCompanyId} from './requested-companies.mjs';
 import {createHandler} from './http.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z'),DAY=86_400_000,TOKENS={alice:'a'.repeat(43),bob:'b'.repeat(43)};
@@ -295,24 +295,4 @@ test('input that could disguise what the operator reads in a terminal is refused
   const f=await fixture(t);
   for(const code of [0x1b,0x85,0x9b,0x061c,0x200e,0x200f,0x2028,0x202e,0x2066,0x2069])for(const body of [{input:`Quill${String.fromCodePoint(code)}moss`},{input:'Quillmoss',scope:`a${String.fromCodePoint(code)}b`}])
     await assert.rejects(async()=>f.route('alice','POST','/company-requests',{...body,requestKey:'control'}),{code:'invalid_input'},code.toString(16));
-});
-
-test('a store from before requested companies were private keeps public only what is monitored',async t=>{
-  const f=await fixture(t),{companyId}=await f.request('alice');f.recordMonitoring(companyId);
-  const hidden=await f.request('alice',candidate('Unmonitored',{domain:'unmonitored.example.org',websiteUrl:'https://unmonitored.example.org/',evidenceUrls:['https://unmonitored.example.org/']}));
-  const monitoredId=requestedCompanyId(f.db,companyId),hiddenId=requestedCompanyId(f.db,hidden.companyId);
-  // The earlier shape: one shared ID in requests and follows, evidence links in the entry, no handles.
-  f.db.exec(`CREATE TABLE previous(id TEXT PRIMARY KEY,domain TEXT NOT NULL UNIQUE,data_json TEXT NOT NULL) STRICT;
-    INSERT INTO previous SELECT id,domain,json_set(data_json,'$.evidence',json('[{"source":"company_request","url":"https://quillmoss.example.org/about"}]')) FROM justup_requested_companies;
-    DROP TABLE justup_requested_companies;ALTER TABLE previous RENAME TO justup_requested_companies;
-    UPDATE justup_company_requests SET candidate_json=json_set(candidate_json,'$.companyId',(SELECT company_id FROM justup_requested_company_handles WHERE handle=json_extract(candidate_json,'$.companyId')));
-    UPDATE justup_company_follows SET company_id=(SELECT company_id FROM justup_requested_company_handles WHERE handle=justup_company_follows.company_id);
-    DROP TABLE justup_requested_company_handles;`);
-  for(let i=0;i<2;i++)initializeRequestedCompanies(f.db);
-  assert.deepEqual(f.feed.publishedRequests().map(company=>[company.id,company.evidence]),[[monitoredId,[]]]);
-  assert.equal((await f.get(`/companies/${hiddenId}`,'alice')).status,404);
-  const handle=(await requestsOf(f,'alice')).find(item=>item.id===hidden.id).companyId;
-  assert.equal(requestedCompanyId(f.db,handle),hiddenId);
-  assert.equal((await f.get(`/companies/${handle}`,'alice')).body.coverage.state,'being_added');
-  assert.deepEqual(new Set(f.reading.follows('alice').items.map(item=>item.companyId)),new Set([monitoredId,handle]));
 });

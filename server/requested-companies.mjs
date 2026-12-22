@@ -21,41 +21,9 @@ const entryOf=(id,{name,websiteUrl})=>({id,name,slug:null,logoUrl:null,websiteUr
 export function requestedCompanyId(db,id) {
   return db.prepare('SELECT company_id FROM justup_requested_company_handles WHERE handle=?').get(id)?.company_id??id;
 }
-function addHandle(db,companyId) {
-  const handle=randomUUID();
-  db.prepare('INSERT INTO justup_requested_company_handles VALUES(?,?)').run(handle,companyId);
-  return handle;
-}
 
-// Needs justup_company_monitoring and justup_company_aliases. In a store from before entries were private, only
-// monitored companies and those with listed sources stay public; the requests and follows of others get handles.
 export function initializeRequestedCompanies(db) {
-  const exists=name=>Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-  const columns=()=>db.prepare('PRAGMA table_info(justup_requested_companies)').all().map(column=>column.name);
-  if(!columns().length||columns().includes('published_at')){db.exec(createTables);return;}
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    if(!columns().includes('published_at')) {
-      db.exec(`ALTER TABLE justup_requested_companies RENAME TO justup_requested_companies_public;
-        ${createTables}
-        INSERT INTO justup_requested_companies SELECT id,domain,json_set(data_json,'$.evidence',json('[]')),coalesce(
-          (SELECT min(verified_at) FROM justup_company_monitoring WHERE company_id=justup_requested_companies_public.id),
-          (SELECT min(verified_at) FROM justup_company_aliases WHERE company_id=justup_requested_companies_public.id))
-          FROM justup_requested_companies_public;
-        DROP TABLE justup_requested_companies_public;`);
-      const handles=new Map();
-      if(exists('justup_company_requests'))for(const {id,owner_id:owner,company} of db.prepare(`SELECT id,owner_id,${companyIdOf} AS company FROM justup_company_requests
-          WHERE status='accepted' AND ${companyIdOf} IN (SELECT id FROM justup_requested_companies WHERE published_at IS NULL)`).all()) {
-        const key=JSON.stringify([owner,company]);
-        if(!handles.has(key)) {
-          handles.set(key,addHandle(db,company));
-          if(exists('justup_company_follows'))db.prepare('UPDATE justup_company_follows SET company_id=? WHERE owner_id=? AND company_id=?').run(handles.get(key),owner,company);
-        }
-        db.prepare("UPDATE justup_company_requests SET candidate_json=json_set(candidate_json,'$.companyId',?) WHERE id=?").run(handles.get(key),id);
-      }
-    }
-    db.exec('COMMIT');
-  } catch(error) {db.exec('ROLLBACK');throw error;}
+  db.exec(createTables);
 }
 
 /** Puts a requested company into the catalogue for everyone; without effect for any other company. */
@@ -89,9 +57,10 @@ export function createRequestedCompanies({db}) {
     if(known&&known.published_at!==null)return known.id;
     const own=ownHandle(candidate,ownerId);
     if(own)return own;
-    const id=known?.id??randomUUID();
+    const id=known?.id??randomUUID(),handle=randomUUID();
     if(!known)db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?,NULL)').run(id,domain,JSON.stringify(entryOf(id,candidate)));
-    return addHandle(db,id);
+    db.prepare('INSERT INTO justup_requested_company_handles VALUES(?,?)').run(handle,id);
+    return handle;
   }
   // An unpublished company as one requester confirmed it. Nothing in it comes from another request.
   function privateTo(ownerId,handle) {
