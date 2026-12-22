@@ -33,6 +33,18 @@ test('independent age expiry and sweep age never invent closure', (t) => {
   advance(1); assert.equal(feed.list().items.length, 0); assert.equal(feed.coverage().stale, true);
   assert.equal(s.db.prepare("SELECT active FROM justup_jobs WHERE id='valid'").get().active, 1);
 });
+test('the feed ends at 14 days although the store keeps older postings and their company', (t) => {
+  const { s, feed, add, advance } = setup(t); add([['aged', 13.9], ['kept', 3]]);
+  advance(DAY_MS);
+  add([['kept', 3]], AT + DAY_MS);
+  // A posting can pass the limit between two sweeps, while it is still listed.
+  s.db.exec("UPDATE justup_jobs SET listed=1 WHERE id='aged'");
+  assert.deepEqual(feed.list({ viewer }).items.map((job) => job.id), ['kept']);
+  assert.deepEqual(feed.companyPositions('company', { viewer }).items.map((job) => job.id), ['kept']);
+  advance(20 * DAY_MS); add([], AT + 21 * DAY_MS);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 0);
+  assert.equal(feed.company('company').name, 'Example'); assert.equal(feed.companies().items.length, 1);
+});
 test('missing evidence pauses the feed while a fresh eligible zero completes', (t) => {
   const { feed, add } = setup(t);
   const unavailable = feed.list();

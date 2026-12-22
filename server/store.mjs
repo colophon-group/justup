@@ -11,8 +11,10 @@ import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
 export const SOURCE_WINDOW_MS = 14 * DAY_MS;
-// Run records and companies without a newer posting are kept this long.
-export const RETENTION_MS = 30 * DAY_MS;
+// Postings are kept from UTC midnight this many days ago, so 14 whole UTC days
+// can always be counted; the feed itself shows only the source window.
+export const POSTING_RETENTION_DAYS = 16;
+export const RUN_RETENTION_MS = 30 * DAY_MS;
 export const MAX_BODY_BYTES = 512 * 1024;
 export const MAX_SWEEP_JOBS = 200_000;
 export const BODY_ERRORS = Object.freeze(['body_unavailable', 'body_missing', 'body_too_large', 'body_invalid_utf8', 'body_invalid_html', 'body_invalid_source']);
@@ -168,11 +170,10 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS justup_jobs_order ON justup_jobs(first_seen_at DESC, id);
     CREATE INDEX IF NOT EXISTS justup_jobs_listed ON justup_jobs(first_seen_at DESC, id) WHERE listed = 1;
-    CREATE INDEX IF NOT EXISTS justup_jobs_listed_company ON justup_jobs(company_id, first_seen_at DESC, id) WHERE listed = 1;
+    CREATE INDEX IF NOT EXISTS justup_jobs_company ON justup_jobs(company_id, first_seen_at DESC, id);
     CREATE TABLE IF NOT EXISTS justup_companies (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT, newest_posting_at INTEGER NOT NULL
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS justup_companies_newest ON justup_companies(newest_posting_at);
     PRAGMA user_version = ${SCHEMA_VERSION};
   `));
   initializeCompanyIdentities(db);
@@ -298,10 +299,9 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed)
           VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
           newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed);
-        db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RETENTION_MS);
-        // A posting older than the window cannot return: its discovery time never changes.
-        db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run(windowStart);
-        db.prepare('DELETE FROM justup_companies WHERE newest_posting_at < ?').run(startedAt - RETENTION_MS);
+        db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
+        // A posting older than the window cannot be listed again: its discovery time never changes.
+        db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run((Math.floor(startedAt / DAY_MS) - POSTING_RETENTION_DAYS) * DAY_MS);
         return { generation, ...counts };
       });
     }

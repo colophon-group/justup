@@ -177,18 +177,19 @@ sees it again. Visitors see jobs 48 hours to 14 days old; full-access accounts s
 
 ## Store
 
-`justup_jobs` holds one row per posting of the 14-day window: its lifecycle (`active`, `reserved`,
-`closed_observed_at`), whether it is `listed`, its listing fields, evidence and description text. A `CHECK` keeps a
-listed row active and unreserved, so readers filter on `listed=1` alone; two partial indexes cover the listed rows by
-first observation and by company. A record whose first observation differs from the stored one is withheld, loses
-visibility and is counted as failed; a changed source company is applied. A `last_seen_at` later than the run's
-observation counts as the observation time.
+`justup_jobs` holds one row per posting first observed since UTC midnight 16 days ago, so the last 14 whole UTC days
+can be counted, closed postings included. The feed shows only the last 14 days. A row holds the posting's lifecycle
+(`active`, `reserved`, `closed_observed_at`), whether it is `listed`, its listing fields, evidence and description
+text. A `CHECK` keeps a listed row active and unreserved, so readers filter on `listed=1` alone. A partial index
+covers the listed rows by first observation, and a full one covers every row by company.
+
+A record whose first observation differs from the stored one is withheld, loses visibility and is counted as failed; a
+changed source company is applied. A `last_seen_at` later than the run's observation counts as the observation time.
 
 `justup_companies` holds each source company's ID, name, slug and the first observation of its newest posting. The
-company catalogue and pages read it, so a company outlives its postings.
+company catalogue and pages read it. A company is never deleted, so it outlives its postings.
 
-Each successful run deletes postings first observed before its window, companies without a posting first observed in
-the last 30 days, and run records older than 30 days.
+Each successful run deletes postings first observed before that midnight and run records older than 30 days.
 
 Each successful run gets a new generation ID. Feed cursors (`GET /jobs`, company positions) are keyset cursors on
 `(first observed, id)`, so a run does not invalidate them; they still expire after 10 minutes and are bound to the

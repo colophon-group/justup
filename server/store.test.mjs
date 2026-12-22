@@ -167,14 +167,17 @@ test('a sweep that overlaps a committed one is refused, and a later sweep reopen
   assert.equal(s.importSnapshot(snapshot([fresh], { snapshotAt: iso(AT + 2000), verifiedAt: iso(AT + 2000) })).updated, 1);
   assert.deepEqual(row(), { active: 1, listed: 1, closed_observed_at: null });
 });
-test('the store keeps postings for the source window and companies for 30 days after their newest posting', (t) => {
+test('postings are kept from UTC midnight 16 days ago and companies stay', (t) => {
   const s = openStore(); t.after(() => s.close());
-  s.importSnapshot(snapshot([fixture('edge', AT - 13 * DAY_MS), Object.assign(fixture('kept', AT - DAY_MS), { companyId: 'co-2' })]));
+  const midnight = Date.parse('2026-10-31T00:00:00Z');
+  s.importSnapshot(snapshot([fixture('before', midnight - 10 * DAY_MS - 1), fixture('edge', midnight - 10 * DAY_MS)]));
   const sweep = (at) => s.importSnapshot(snapshot([], { snapshotAt: iso(at), verifiedAt: iso(at) }));
-  const ids = (table) => s.db.prepare(`SELECT id FROM ${table} ORDER BY id`).all().map((row) => row.id);
-  sweep(AT + DAY_MS); assert.deepEqual(ids('justup_jobs'), ['edge', 'kept'], 'the window includes its lower bound');
-  sweep(AT + DAY_MS + 1); assert.deepEqual(ids('justup_jobs'), ['kept']); assert.deepEqual(ids('justup_companies'), ['co-1', 'co-2']);
-  sweep(AT + 17 * DAY_MS + 1); assert.deepEqual(ids('justup_jobs'), []); assert.deepEqual(ids('justup_companies'), ['co-2']);
+  const rows = () => s.db.prepare('SELECT id,active,listed FROM justup_jobs ORDER BY id').all().map((row) => ({ ...row }));
+  sweep(midnight + 6 * DAY_MS - 1);
+  assert.deepEqual(rows(), [{ id: 'before', active: 1, listed: 0 }, { id: 'edge', active: 1, listed: 0 }], 'past the window a posting is kept, not listed');
+  sweep(midnight + 6 * DAY_MS); assert.deepEqual(rows().map((row) => row.id), ['edge']);
+  sweep(midnight + 40 * DAY_MS); assert.deepEqual(rows(), []);
+  assert.equal(s.db.prepare('SELECT name FROM justup_companies').get().name, 'Example');
 });
 test('staging a sweep takes no lock: another process writes and reads the previous window until the commit', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-sweep-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
