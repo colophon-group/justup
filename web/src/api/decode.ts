@@ -698,6 +698,7 @@ export function decodeSession(value: unknown): Session {
             username: text(user.username, "username"),
           },
     visitor: o.visitor == null ? null : {
+      id: text(record(o.visitor, "visitor session").id, "visitor identity"),
       expiresAt: date(record(o.visitor, "visitor session").expiresAt),
     },
     csrfToken: text(o.csrfToken, "session token"),

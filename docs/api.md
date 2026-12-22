@@ -23,7 +23,7 @@ After ingress authentication, [`server/rate-limit.mjs`](../server/rate-limit.mjs
 
 All browser calls use same-origin `/api/v1` routes. Bodies and responses are JSON except the workspace event streams, which use `text/event-stream`. Times are ISO 8601 UTC; job discovery timestamps always retain their source value. IDs come from the server. Private records derive ownership from the session, never a supplied account ID.
 
-API responses use `Cache-Control: private, no-store` and `X-Robots-Tag: noindex` in every frontend mode. Do not send hidden job IDs, titles, bodies or URLs and rely on browser blur for access control. Mutation requests require the session cookie, an allowed `Origin` and `X-CSRF-Token`. Authentication uses a host-only, HttpOnly, Secure, SameSite=Lax opaque session cookie. Local test HTTP is a separately explicit configuration.
+API responses use `Cache-Control: private, no-store` and `X-Robots-Tag: noindex` in every frontend mode. Do not send hidden job IDs, titles, bodies or URLs and rely on browser blur for access control. Mutation requests require the session cookie, an allowed `Origin` and `X-CSRF-Token`. The token of a signed-out reader is bound to a cookie that lasts an hour; without it a mutation answers 403 `forbidden` before its body is read. The browser then reads `/session` for a new token and repeats the request once, unless the session now belongs to another reader. Authentication uses a host-only, HttpOnly, Secure, SameSite=Lax opaque session cookie. Local test HTTP is a separately explicit configuration.
 
 Errors use the following shape, with safe messages and no provider output or secrets:
 
