@@ -33,6 +33,10 @@ npm run local
 Open `http://127.0.0.1:5173`. `npm run local` starts the API on `127.0.0.1:8787`, the queue runner and the
 Vite dev server, which forwards `/api/v1` to the API. Ctrl-C stops all three.
 
+To run a second checkout beside the first, set `JUSTUP_LOCAL_PORT` (site) and `JUSTUP_LOCAL_API_PORT` (API) to free
+ports for both `npm run seed:local` and `npm run local`. Browsers share cookies between ports of one address, so open
+the second site in another browser profile.
+
 `npm run seed:local` replaces the local store in `.justup/local/` (ignored by Git) and prints the accounts.
 Run it again to start over; stop `npm run local` first. The store holds invented data only:
 
@@ -92,6 +96,6 @@ A single server file runs with `node --test server/auth.test.mjs`.
 ## Licence
 
 The code is MIT-licensed; see [LICENSE](LICENSE). Third-party components keep their own licences: npm
-dependencies carry theirs, and `server/model-catalogue.json` contains material from OpenAI Codex under the
+dependencies carry theirs (the built site serves those of its client bundle as `/licenses.txt`), and `server/model-catalogue.json` contains material from OpenAI Codex under the
 [Apache License 2.0](server/codex-LICENSE). The display face `web/public/fonts/anton-latin.woff2` is a subset of
 Anton by The Anton Project Authors under the [SIL Open Font License 1.1](web/public/fonts/OFL.txt).

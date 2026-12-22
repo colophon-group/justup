@@ -40,6 +40,21 @@ test('the display face is a public asset revalidated through its platform valida
   assert.match(result.headers.get('Content-Security-Policy'), /font-src 'self'/);
 });
 
+test('content-hashed assets are kept by the browser, stable names are revalidated and a missing asset is never stored', async () => {
+  const handle = createHandler(() => { throw new Error('Must not contact API'); });
+  const answer = (status, path) => { const env = environment(); env.ASSETS.fetch = async () => new Response(status === 200 ? 'bytes' : null, { status, headers: { ETag: '"v1"' } }); return handle(request(path), env); };
+  for (const status of [200, 304]) {
+    const hashed = await answer(status, '/assets/index-AbC123.js');
+    assert.equal(hashed.status, status); assert.equal(hashed.headers.get('ETag'), '"v1"');
+    assert.equal(hashed.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+    assert.equal(hashed.headers.get('Cloudflare-CDN-Cache-Control'), 'no-store');
+    const stable = await answer(status, '/fonts/anton-latin.woff2');
+    assert.equal(stable.headers.get('Cache-Control'), 'no-cache'); assert.equal(stable.headers.get('ETag'), '"v1"');
+  }
+  const missing = await answer(404, '/assets/index-gone.js');
+  assert.equal(missing.status, 404); assert.match(missing.headers.get('Cache-Control'), /no-store/); assert.equal(missing.headers.get('ETag'), null);
+});
+
 test('API paths never fall back to HTML and malformed origins fail closed', async () => {
   const handle = createHandler(() => { throw new Error('Must not fetch'); });
   for (const API_ORIGIN of [undefined, 'http://api.test', 'https://user:secret@api.test', 'https://api.test/path', 'https://api.test?q=x']) {

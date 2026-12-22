@@ -11,6 +11,8 @@ export default defineConfig(({ isSsrBuild }) => ({
     emptyOutDir: true,
     copyPublicDir: !isSsrBuild,
     sourcemap: false,
+    // The licence texts of the packages in the client bundle, served as /licenses.txt.
+    license: isSsrBuild ? false : { fileName: "licenses.txt" },
     target: "es2022",
   },
   ssr: { target: "webworker", noExternal: true, resolve: { conditions: ["workerd", "module", "production"] } },

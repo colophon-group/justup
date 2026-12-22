@@ -139,7 +139,13 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
       const assetUrl = new URL(request.url);
       if (assetUrl.pathname === '/') assetUrl.pathname = '/index.html';
       const asset = await env.ASSETS.fetch(new Request(assetUrl, request));
-      return response(asset.body, asset.status, asset.headers, asset.status < 200 || asset.status >= 300, mode === 'production' && /^\/(?:privacy|usage)(?:\.(?:de|fr|it|es))?\.html$/.test(url.pathname) && asset.status >= 200 && asset.status < 300);
+      // A 304 keeps the validator and caching of the file it confirms.
+      const served = asset.ok || asset.status === 304;
+      const result = response(asset.body, asset.status, asset.headers, !served, mode === 'production' && /^\/(?:privacy|usage)(?:\.(?:de|fr|it|es))?\.html$/.test(url.pathname) && asset.ok);
+      // Vite names every file under /assets/ by its content, so a browser may keep it for good. Files with a
+      // stable name (the template, notices, fonts) are revalidated on each load.
+      if (served && assetUrl.pathname.startsWith('/assets/')) result.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+      return result;
     } catch { return unavailable(); }
   };
 }
