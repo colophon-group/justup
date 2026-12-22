@@ -63,7 +63,7 @@ test('without keys at the Worker nobody new passes, and health says so while sig
   assert.equal(s.check.page(null, undefined), null); assert.throws(() => s.check.admit({ check: null, email: 'reader@example.test', token: 'token' }), unavailable);
   assert.deepEqual(s.events, [{ event: 'person_check_unavailable', reason: 'not_configured' }]);
   assert.deepEqual(s.check.health(null, true), { ok: false, reason: 'not_configured' }); assert.deepEqual(s.check.health(null, false), { ok: true, reason: 'not_configured' });
-  s.check.admit({ check: null, email: 'reader@example.test', knownToken: s.check.known.issue('reader@example.test').token });
+  s.check.admit({ check: null, email: 'reader@example.test', knownToken: s.check.known.issue('reader@example.test').token, codesLeft: () => true });
 });
 
 test('an API without an ingress secret believes no header', () => {

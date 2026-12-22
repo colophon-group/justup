@@ -102,7 +102,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
     if (checkFirst) { await checked(); return; }
     try { await client.requestSignInCode(body, signal); }
     catch (error) {
-      // Somebody signed in here before, but with another address.
+      // Somebody signed in here before, but with another address, or the codes without a check are used up.
       if (personCheck && error instanceof ApiError && error.code === 'person_check_required') await checked();
       else throw error;
     }

@@ -41,6 +41,7 @@ async function setup(t, { config = {}, mailbox: mailboxOptions = {} } = {}) {
     }
     const self = { jar, call, session: () => call('GET', '/session'),
       request: (email = EMAIL, acceptance = { usageVersion: 'v1', locale: 'en', adultAndCapable: true }) => { const token = randomUUID(); return call('POST', '/auth/code', { email, acceptance, personCheck: token }, token); },
+      requestUnchecked: (email = EMAIL) => call('POST', '/auth/code', { email, acceptance: { usageVersion: 'v1', locale: 'en', adultAndCapable: true } }),
       confirm: code => call('POST', '/auth/session', { code }),
       async signIn(email = EMAIL) { await self.session(); assert.equal((await self.request(email)).status, 202); return self.confirm(await mailbox.codeFor(email)); } };
     return self;
@@ -209,15 +210,33 @@ test('codes that others ask for hold up neither a browser known for the address 
   assert.equal((await reader.call('DELETE', '/account', { code: await s.mailbox.codeFor(EMAIL) })).status, 200);
 });
 
-test('a known browser has its own limit, only for its address, and an unknown one is told nothing about it', async t => {
+test('a known browser has its own codes, only for its address, and an unknown one is told nothing about them', async t => {
   const s = await setup(t), reader = s.browser(); await reader.signIn();
-  for (let hour = 0; hour < 2; hour++) { for (let i = 0; i < 5; i++) assert.equal((await reader.request()).status, 202); if (!hour) { assert.equal((await reader.request()).retryAfter, 3600); s.advance(HOUR); } }
-  s.advance(HOUR); assert.equal((await reader.request()).retryAfter, 13 * 3600);
+  for (let hour = 0; hour < 2; hour++) { for (let i = 0; i < 5; i++) assert.equal((await reader.requestUnchecked()).status, 202); assert.equal((await reader.requestUnchecked()).code, 'person_check_required'); s.advance(HOUR); }
   // The reader's own requests leave the count of the others as it is, and the cookie does not help with another address.
   const answers = {};
   for (const email of [EMAIL, 'nobody@example.test']) for (let i = 0; i < 11; i++) { const other = s.browser(`198.51.100.${i + 1}`); await other.session(); const { status, code, body, retryAfter } = await other.request(email); (answers[email] ??= []).push({ status, code, message: body.error?.message, retryAfter }); }
   assert.deepEqual(answers[EMAIL], answers['nobody@example.test']); assert.equal(answers[EMAIL].at(-1).status, 429); assert.equal(answers[EMAIL].filter(answer => answer.status === 202).length, 10);
   assert.equal((await reader.request('nobody@example.test')).status, 429);
+});
+
+test('a known browser whose own codes are used up goes on as an unknown one, and an address allows at most 150 guesses a day', async t => {
+  const s = await setup(t), phone = s.browser('203.0.113.1'), laptop = s.browser('203.0.113.2'); let site = 0, codes = 0;
+  const seen = async reply => { const { status, code, body, cookies, retryAfter } = await reply; if (status === 202) codes++; return { status, code, message: body.error?.message, cookies: cookies.length, retryAfter }; };
+  const stranger = async () => { const b = s.browser(`198.51.100.${++site}`); await b.session(); return b; };
+  for (const own of [phone, laptop]) { assert.ok([200, 201].includes((await own.signIn()).status)); codes++; }
+  // A lost phone uses up what both have without a check.
+  for (let hour = 0; hour < 2; hour++) { for (let i = 0; i < 5; i++) assert.equal((await seen(phone.requestUnchecked())).status, 202); s.advance(HOUR); }
+  await s.mailbox.mailer.sendPending();
+  const unchecked = await seen(laptop.requestUnchecked()); assert.equal(unchecked.code, 'person_check_required');
+  assert.deepEqual(unchecked, await seen((await stranger()).requestUnchecked()));
+  assert.equal((await seen(laptop.request())).status, 202); assert.equal((await laptop.confirm(await s.mailbox.codeFor(EMAIL))).status, 200);
+  // These count with the codes of all unknown browsers: two sign-ins, this one and 17 of strangers make the twenty.
+  for (const count of [9, 8]) { for (let i = 0; i < count; i++) assert.equal((await seen((await stranger()).request())).status, 202); if (count === 9) s.advance(HOUR); }
+  const refused = await seen((await stranger()).request()); assert.deepEqual([refused.status, refused.code, refused.retryAfter], [429, 'rate_limit', 12 * 3600]);
+  for (const own of [phone, laptop]) assert.deepEqual(await seen(own.request()), refused);
+  // Five entries for each code.
+  assert.equal(codes * 5, 150);
 });
 
 test('wrong entries of others leave the code of a reader on the same network working', async t => {

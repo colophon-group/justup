@@ -79,9 +79,11 @@ Code requests count in one of two ways. A **site** is an IPv4 address or an IPv6
 
 A used-up limit answers `429 rate_limit` with the longest wait of all that are used up in `Retry-After`, and the page says when to try again. A refused request counts nowhere. The answer depends only on earlier requests. It is the same with and without an account and says nothing about known browsers.
 
-What others ask for with somebody's address therefore holds up neither a browser that has signed in with that address nor the deletion of the account. One limit is accepted: strangers can use up the twenty codes of a mailbox, so its owner cannot sign in on a new browser until the next day. The owner's neighbours can do the same for a new browser with the share of their site. A quarter of all sign-in codes is kept for known browsers, so strangers who use up the rest close sign-in for new browsers only.
+When the codes of the known browsers are used up, in the hour or the day, such a browser is treated like an unknown one: it needs the check, counts in the unknown share with its limits, and gets the same answers. So a lost phone that is still known does not keep its owner's laptop from signing in. The wait in a refusal is then that of the unknown share, although codes of the known browsers may come back earlier.
 
-Guesses need no limit of their own. A code allows five entries, so the limits above leave at most 150 sign-in guesses a UTC day at one address, 100 of them from browsers that are not known for it. The codes for deleting an account are apart.
+What others ask for with somebody's address therefore holds up neither a browser that has signed in with that address nor the deletion of the account. One limit is accepted: strangers can use up the twenty codes of a mailbox, so its owner cannot sign in on a new browser until the next day, nor on a known one whose own codes are used up. The owner's neighbours can do the same for a new browser with the share of their site. A quarter of all sign-in codes is kept for known browsers, so strangers who use up the rest close sign-in for new browsers only.
+
+Guesses need no limit of their own. A code allows five entries, so the limits above leave at most 150 sign-in guesses a UTC day at one address, 100 of them with the twenty codes of the unknown share and 50 with the ten of the known browsers. The codes for deleting an account are apart.
 
 Two more limits: 10 new accounts an hour per network, and the total of the [mail settings](#configure-mail). When that is used up, `codesEnabled` is false until the next UTC day or month.
 

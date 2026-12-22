@@ -57,11 +57,12 @@ export function createPersonCheck({ config = {}, now = Date.now, report = () => 
     page: (check, knownToken) => check && { siteKey: check.siteKey, action: ACTION, required: !known.remembered(knownToken) },
     // Returns when a code may be sent to this address on behalf of this browser. The refusals are the same for every
     // address. A browser is only known for the address it signed in with, or one sign-in would open the way to any other.
-    // The result tells whether this browser is known for it.
-    admit({ check, knownToken, email, token }) {
-      const recognised = known.recognises(knownToken, email);
-      if (!recognised) verify(check, token);
-      return recognised;
+    // `codesLeft` tells whether the known browsers of the address have codes of their own left. If not, this one is
+    // treated and answered like an unknown one. The result tells whether it passed as known.
+    admit({ check, knownToken, email, token, codesLeft }) {
+      const passes = known.recognises(knownToken, email) && codesLeft();
+      if (!passes) verify(check, token);
+      return passes;
     },
     // Missing keys harm nobody while sign-in is closed. A fault counts from the second in a row, so that one slow answer
     // raises no alarm, until a check works again, at most an hour.

@@ -129,17 +129,24 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
         throw Object.assign(problem('rate_limit', 429), { retryAfter: Math.ceil((nextDay(now()) - now()) / 1000) });
     }, count: () => db.prepare('INSERT INTO justup_sign_in_day_usage VALUES(?,?,1) ON CONFLICT DO UPDATE SET requests=requests+1').run(day, hash) };
   }
-  // Refuses with the longest wait of all used-up counts, so that the wait it names is the true one. A refusal counts nowhere.
-  function countRequest(request, limit) {
+  // The counts of a request, and a refusal for each that is used up.
+  function counted(request, limit) {
     const counts = allowances(request).map(allowance => ({ ...allowance, today: daily(allowance) })), refusals = [];
     for (const { category, subject, today } of counts) for (const check of [() => limit.check(subject, category), today.check])
       try { check(); } catch (error) { if (error.code !== 'rate_limit') throw error; refusals.push(error); }
+    return { counts, refusals };
+  }
+  // Whether the browsers known for this address have codes of their own left. Without them, one goes on as if unknown.
+  const knownCodesLeft = (email, limit) => !counted({ purpose: 'sign_in', email: normalizedEmail(email), known: true }, limit).refusals.length;
+  // Refuses with the longest wait of all used-up counts, so that the wait it names is the true one. A refusal counts nowhere.
+  function countRequest(request, limit) {
+    const { counts, refusals } = counted(request, limit);
     if (refusals.length) throw refusals.reduce((longest, error) => error.retryAfter > longest.retryAfter ? error : longest);
     for (const { category, subject, today } of counts) { limit(subject, category); today.count(); }
   }
   // Nothing here looks up an account, so the answer never says whether one exists.
   // A refused request leaves the browser's previous code as it is.
-  // `known` is true for a browser that has signed in with this address before.
+  // `known` is true for a browser that has signed in with this address before, while `knownCodesLeft`.
   function request({ purpose, email, accountId = null, locale, acceptance = null, previousToken, network, known = false, limit }) {
     try { email = normalizedEmail(email); } catch { throw problem('email_invalid', 400); }
     if (!configured()) throw problem('dependency_unavailable', 503);
@@ -181,7 +188,7 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
     if (!row || row.account_id !== accountId) return null;
     return { purpose: row.purpose, email: `${row.email[0]}…${row.email.slice(row.email.indexOf('@'))}`, expiresAt: new Date(row.expires_at).toISOString() };
   }
-  return { name: 'sign_in_codes', signInCodes: true, available, resumesAt: ({ known }) => configured() ? paused(audienceOf(known))?.at ?? null : null, request, confirm, pending,
+  return { name: 'sign_in_codes', signInCodes: true, available, resumesAt: ({ known }) => configured() ? paused(audienceOf(known))?.at ?? null : null, knownCodesLeft, request, confirm, pending,
     cleanup() {
       db.prepare('DELETE FROM justup_sign_in_challenges WHERE expires_at<=?').run(now());
       db.prepare('DELETE FROM justup_sign_in_day_usage WHERE day<>?').run(periods(now()).day);

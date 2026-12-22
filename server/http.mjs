@@ -239,9 +239,10 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const { personCheck: checkToken, ...asked } = body;
         if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
         const acceptance = auth.acceptPolicy(asked.acceptance);
-        if (!personCheck) throw problem('dependency_unavailable', 503);
+        if (!personCheck || !signInCodes) throw problem('dependency_unavailable', 503);
         let known;
-        try { known = personCheck.admit({ check: browser.check, knownToken: browser.known, email: asked.email, token: checkToken }); } catch (error) {
+        try { known = personCheck.admit({ check: browser.check, knownToken: browser.known, email: asked.email, token: checkToken,
+          codesLeft: () => signInCodes.knownCodesLeft(asked.email, limit) }); } catch (error) {
           // The page repeats this one with a check, so it has a limit of its own.
           if (checkToken === undefined && error.code === 'person_check_required') { limit.release(network, category); limit(network, 'unchecked'); }
           throw error;
