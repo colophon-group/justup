@@ -63,7 +63,7 @@ test('everybody from before the opening gets one mail from the opening on, and n
   assert.deepEqual(f.got(), ['first', 'second']);
   const [mail] = f.provider.inbox; assert.equal(mail.subject, 'Your access to Justup changes on 22 January 2027'); assert.match(mail.text, /now lasts until 22 January 2027/);
   f.start(); await f.run(DAY); assert.equal(f.got().length, 2, 'a restarted runner sends nothing again');
-  assert.deepEqual(f.events.at(-1), { event: 'opening_mail', state: 'sending', settled: 2, open: 0, unanswered: 0 });
+  assert.deepEqual(f.events.at(-1), { event: 'opening_mail', state: 'sending', settled: 2, open: 0, unanswered: 0, refused: 0 });
 });
 
 test('who has bought, owes a payment or is deleted gets none; one mail leaves at a time', async t => {
@@ -100,13 +100,33 @@ test('an outage delays the mails and loses none', async t => {
 test('it stops when the sale closes and goes on when it opens again; free access keeps its end', async t => {
   const f = await opened(t, ['first', 'second']); f.set(OPENING); await f.next(); f.sale(false);
   await f.run(HOUR); assert.deepEqual(f.got(), ['first']);
-  assert.deepEqual(f.events.at(-1), { event: 'opening_mail', state: 'sale_closed', settled: 1, open: 1, unanswered: 0 });
+  assert.deepEqual(f.events.at(-1), { event: 'opening_mail', state: 'sale_closed', settled: 1, open: 1, unanswered: 0, refused: 0 });
   assert.equal(f.auth.accessForAccount(f.people.second.account.id).until, '2027-01-22T08:00:00.000Z');
   f.sale(true); await f.run(); assert.deepEqual(f.got(), ['first', 'second']);
 });
 
-test('nothing is sent once free access has ended', async t => {
-  const f = await opened(t, ['late']); f.set(OPENING + 7 * DAY); await f.run(HOUR); assert.deepEqual(f.got(), []);
+const told = (f, name) => f.events.filter(({ event }) => event === name);
+test('nothing is sent once free access has ended; the operator is warned before and told how many are left', async t => {
+  const f = await opened(t, ['late', 'paid']); f.subscribe(f.people.paid.account, 'active', OPENING + 30 * DAY); f.set(OPENING); f.sale(false); await f.run(HOUR);
+  f.set(OPENING + 5 * DAY - 2 * HOUR); await f.run(HOUR); assert.deepEqual(told(f, 'opening_mail_late'), []);
+  f.set(OPENING + 5 * DAY); await f.run(2 * HOUR); assert.deepEqual(told(f, 'opening_mail_late').map(({ state, open }) => [state, open]), [['sale_closed', 1]]);
+  f.set(OPENING + 7 * DAY); f.sale(true); await f.run(HOUR); assert.deepEqual(f.got(), []);
+  assert.deepEqual(told(f, 'opening_mail_incomplete'), [{ event: 'opening_mail_incomplete', settled: 0, open: 1 }]);
+});
+
+test('the operator hears at once when the mails do not fit into the days left', async t => {
+  // One mail a day of two code mails: at most eight on the eight days that the week touches.
+  const f = await opened(t, Array.from({ length: 9 }, (_, i) => `reader-${i}`), { maxDaily: 12, maxMonthly: 3000 }); f.set(OPENING); await f.next();
+  assert.deepEqual(told(f, 'opening_mail_late'), [{ event: 'opening_mail_late', state: 'sending', settled: 0, open: 9, room: 8 }]);
+});
+
+test('mails that Resend refuses are no tries and no mails, pause the rest and hold up nobody', async t => {
+  const f = await opened(t, ['refused', 'other-1', 'other-2', 'other-3']), send = f.provider.client.sendNotice, used = () => f.db.prepare('SELECT max(sends) n FROM justup_sign_in_mail_usage').get()?.n ?? 0; f.set(OPENING);
+  let wrongKey = true, asked = 0; f.provider.client.sendNotice = async mail => { asked++; if (wrongKey || mail.email.startsWith('refused')) failing('provider_unavailable', { refused: true }); return send(mail); };
+  await f.run(9 * 60_000); assert.equal(asked, 3); await f.run(30 * HOUR); assert.deepEqual(f.got(), []); assert.equal(used(), 0); assert.ok(asked < 600);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_account_mails').get().n, 0); assert.equal(told(f, 'opening_mail_refused').length, 2);
+  wrongKey = false; await f.run(HOUR); assert.deepEqual(f.got().sort(), ['other-1', 'other-2', 'other-3']); assert.equal(used(), 3);
+  assert.deepEqual(told(f, 'opening_mail_unconfirmed'), []); f.set(OPENING + 7 * DAY); await f.next(); assert.equal(told(f, 'opening_mail_incomplete')[0].open, 1);
 });
 
 test('codes go first and keep three tenths of the day; the rest follows the next day', async t => {
@@ -130,15 +150,23 @@ test('after a restore the mail waits until the operator names who already has it
   const f = await opened(t, ['before', 'after', 'open']); f.set(OPENING); await f.next();
   const backup = join(f.directory, 'backup.sqlite'); f.db.prepare('VACUUM INTO ?').run(backup); await f.next(); assert.deepEqual(f.got(), ['before', 'after']);
   const r = setup(t, { path: backup }); r.set(OPENING + DAY); statePlusOpening({ db: r.db, plusOpenedAt: OPENED_AT, now: r.now }); r.sale(true); r.start();
-  await r.run(HOUR); assert.deepEqual(r.got(), []); assert.deepEqual(r.events, [{ event: 'opening_mail_held', settled: 1, open: 2 }]);
+  await r.run(HOUR); assert.deepEqual(r.got(), []); assert.deepEqual(told(r, 'opening_mail_held'), [{ event: 'opening_mail_held', settled: 1, open: 2 }]);
   const list = join(f.directory, 'sent.txt'), command = (...args) => openingMailCommand({ args, env: { JUSTUP_DB_PATH: backup }, now: r.now });
   writeFileSync(list, 'before@example.test\nnot an address\n'); assert.throws(() => command('--sent-to', list), /^Error: Line 2 is not one email address\.$/);
   writeFileSync(list, '\n'); assert.throws(() => command('--sent-to', list), /names no address/); assert.ok(existsSync(list), 'a file that was not used stays');
   await r.run(); assert.deepEqual(r.got(), [], 'a command that failed releases nothing');
-  writeFileSync(list, 'Before@example.test\nafter@example.test\ngone@example.test\n');
-  assert.deepEqual(command('--sent-to', list), { openingMail: 'resumed', told: 2, unknown: 1, addressFile: 'deleted' }); assert.equal(existsSync(list), false);
+  writeFileSync(list, 'gone@example.test\nstranger@example.test\n'); assert.throws(() => command('--sent-to', list), /probably the wrong list/); assert.ok(existsSync(list));
+  assert.deepEqual(command('--sent-to-nobody'), { openingMail: 'held', told: 0, unknown: 0, wouldGetIt: 2 });
+  writeFileSync(list, 'Before@example.test\ngone@example.test\n');
+  assert.deepEqual(command('--sent-to', list), { openingMail: 'held', told: 1, unknown: 1, wouldGetIt: 2, addressFile: 'deleted' }); assert.equal(existsSync(list), false);
+  await r.run(); assert.deepEqual(r.got(), [], 'marking releases nothing');
+  writeFileSync(list, 'after@example.test\n'); assert.equal(command('--sent-to', list).wouldGetIt, 1);
+  assert.throws(() => command('--release', '2'), /^Error: 1 readers would get the mail, not 2\. Nothing was changed\.$/); assert.throws(() => command('--release'), /Usage/); await r.run(); assert.deepEqual(r.got(), []);
+  assert.deepEqual(command('--release', '1'), { openingMail: 'released', getsIt: 1 });
   await r.run(); assert.deepEqual(r.got(), ['open']);
-  assert.throws(() => command('--sent-to-nobody'), /not held/);
+  assert.throws(() => command('--release', '0'), /not held/);
+  // A list that was too short can still be completed.
+  writeFileSync(list, 'open@example.test\n'); assert.deepEqual(command('--sent-to', list), { openingMail: 'released', told: 1, unknown: 0, wouldGetIt: 0, addressFile: 'deleted' });
 });
 
 test('a restore outside the week of the opening holds nothing', t => {
@@ -157,6 +185,9 @@ test('each language names the day, the delay the notices name and the contact, i
     assert.doesNotMatch(mail.subject + mail.text, /trial|preview|beta|undefined/i);
     await client.sendNotice({ ...mail, email: 'reader@example.test', mailId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
   }
+  const it = day => openingMail('it', Date.parse(`2027-01-${day}T08:00:00Z`));
+  assert.match(it('08').subject, /cambia l’8 gennaio 2027$/); assert.match(it('11').text, /fino all’11 gennaio 2027\./); assert.match(it('09').subject, /cambia il 9 gennaio/); assert.match(it('09').text, /fino al 9 gennaio/);
+  assert.match(openingMail('fr', Date.parse('2027-02-01T08:00:00Z')).subject, /change le 1er février 2027$/);
   assert.deepEqual([...new Set(requests.map(({ headers }) => headers['Idempotency-Key']))], ['justup-notice/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']);
   assert.deepEqual(Object.keys(JSON.parse(requests[0].body)), ['from', 'to', 'subject', 'text']);
   await assert.rejects(client.sendNotice({ email: 'reader@example.test', subject: 'a\nBcc: b', text: 'x', mailId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }), { code: 'invalid_input' });
