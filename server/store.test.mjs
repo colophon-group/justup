@@ -111,7 +111,7 @@ test('inactive and reserved observations suppress independently and count as clo
   const row = (id) => s.db.prepare('SELECT * FROM justup_jobs WHERE id=?').get(id);
   assert.equal(row('absent').active, 1);
   assert.equal(row('closed').active, 0); assert.equal(row('closed').closed_observed_at, AT);
-  assert.equal(row('reserved').reserved, 1); assert.equal(row('reserved').closed_observed_at, null);
+  assert.equal(row('reserved').reserved, 1); assert.equal(row('reserved').closed_observed_at, AT);
 });
 test('unsafe links, unknown sources and pre-sweep observations fail closed', (t) => {
   const s = openStore(); t.after(() => s.close());

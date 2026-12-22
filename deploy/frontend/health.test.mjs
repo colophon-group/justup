@@ -9,7 +9,7 @@ const now = Date.parse('2026-01-01T12:00:00Z');
 const accepted = finishedAt => ({ status: 'succeeded', finishedAt, error: null }), verifiedAt = '2026-01-01T11:03:00.000Z', recent = accepted('2026-01-01T11:18:00.000Z');
 const check = async (body, status = 200) => describeHealth(await readHealth('https://preview.justup.work', async url => {
   assert.equal(url, 'https://preview.justup.work/api/v1/health');
-  return Response.json({ deletionJournal: { ok: true }, maintenance: { ok: true }, spend: { ok: true }, ...body }, { status });
+  return Response.json({ deletionJournal: { ok: true }, maintenance: { ok: true }, spend: { ok: true }, storage: { ok: true }, ...body }, { status });
 }), now);
 
 test('a healthy site reports the age of the last accepted sweep and of its listings', async () => {
@@ -37,9 +37,9 @@ test('an accepted sweep that read no source time pauses the listings and has no 
   assert.deepEqual(health, { healthy: false, lastSweepAgeMinutes: 42, listingsAgeMinutes: null, problems: ['Listings are paused.'] });
 });
 
-test('the journal, the maintenance and the model providers are required and named', async () => {
+test('the journal, the maintenance, the model providers and the storage are required and named', async () => {
   const fine = { ready: true, coverage: { verifiedAt, current: true, stale: false }, ingest: { lastRun: recent, lastSuccess: recent } };
-  for (const [field, words] of [['deletionJournal', /deletion journal/u], ['maintenance', /Maintenance fails/u], ['spend', /model provider/u]]) {
+  for (const [field, words] of [['deletionJournal', /deletion journal/u], ['maintenance', /Maintenance fails/u], ['spend', /model provider/u], ['storage', /three quarters of its allowed size/u]]) {
     const { problems } = await check({ ...fine, [field]: { ok: false } });
     assert.equal(problems.length, 1); assert.match(problems[0], words);
     await assert.rejects(check({ ...fine, [field]: null }), /not from the Justup API/u);
@@ -70,7 +70,7 @@ test('the reader understands the answer of the real API, also while maintenance 
     await new Promise(resolve => application.server.listen(0, '127.0.0.1', resolve));
     t.after(async () => { application.server.closeAllConnections(); await application.close(); });
     if (failing) createSpendLedger({ db: application.store.db }).halt('anthropic', 'provider_limit');
-    const { ready, paused, acceptedAt, journalOk, maintenanceOk, spendOk } = await readHealth(`http://127.0.0.1:${application.server.address().port}`);
-    assert.deepEqual({ ready, paused, acceptedAt, journalOk, maintenanceOk, spendOk }, { ready: true, paused: true, acceptedAt: null, journalOk: true, maintenanceOk: !failing, spendOk: !failing });
+    const { ready, paused, acceptedAt, journalOk, maintenanceOk, spendOk, storageOk } = await readHealth(`http://127.0.0.1:${application.server.address().port}`);
+    assert.deepEqual({ ready, paused, acceptedAt, journalOk, maintenanceOk, spendOk, storageOk }, { ready: true, paused: true, acceptedAt: null, journalOk: true, maintenanceOk: !failing, spendOk: !failing, storageOk: true });
   }
 });

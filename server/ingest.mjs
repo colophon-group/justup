@@ -46,6 +46,17 @@ const ATS_DOMAINS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayj
   'successfactors.com', 'oraclecloud.com'];
 
 const iso = (ms) => new Date(ms).toISOString();
+// A writer that found the database locked asks again after at most this long.
+const LOCK_RETRY_MS = 100;
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Runs the steps of a write with a pause after each, at least as long as it held the lock, for the API and the runner.
+async function paced(steps, sleep) {
+  for (;;) {
+    const { done, value } = steps.next();
+    if (done) return value;
+    await sleep(Math.max(LOCK_RETRY_MS, value));
+  }
+}
 const SQLITE_FULL = 13;
 // The class a failed run is recorded and logged under.
 function failureCode(error) {
@@ -206,7 +217,7 @@ const idFilter = (ids) => `id:=[${ids.map((id) => `\`${id}\``).join(',')}]`;
 // and companies without a known host, then commit the difference in one
 // transaction. Memory holds one page and the IDs and hosts of those companies. `acceptDrop`
 // lets one run withdraw a large share of the listed postings. `maxJobs` is below the store's own cap only in tests.
-export async function runIngest({ store, client, now = Date.now, deadlineMs = DEFAULT_RUN_DEADLINE_MS, acceptDrop = false, maxJobs = MAX_SWEEP_JOBS, log = () => {} }) {
+export async function runIngest({ store, client, now = Date.now, deadlineMs = DEFAULT_RUN_DEADLINE_MS, acceptDrop = false, maxJobs = MAX_SWEEP_JOBS, log = () => {}, sleep = delay }) {
   const startedAt = now();
   // Requests stop at the cutoff, which leaves COMMIT_MARGIN_MS of the deadline for the commit.
   const until = startedAt + deadlineMs - COMMIT_MARGIN_MS;
@@ -329,10 +340,10 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
       companyLookupError = error.code;
     }
     const answerMs = client.answerMs();
-    const result = sweep.commit({ verifiedAt: now(), found, answerMs, companyIdentities, companiesUnread, acceptDrop });
-    // The sweep is committed: a title index left unmerged only slows searches.
+    const result = await paced(sweep.write({ verifiedAt: now(), found, answerMs, companyIdentities, companiesUnread, acceptDrop }), sleep);
+    // The sweep is stored: a title index left unmerged only slows searches.
     let compacted;
-    try { compacted = store.compactSearch(); } catch { compacted = 'failed'; }
+    try { compacted = await paced(store.compactSearch(), sleep); } catch { compacted = 'failed'; }
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
       closed: result.closed, withdrawn: result.withdrawn, failed: result.failed + malformed, companiesUnread, companyLookupError, compacted, ...findings(), answerMs, durationMs: now() - startedAt,
       hosts: client.stats() };

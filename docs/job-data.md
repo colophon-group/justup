@@ -22,7 +22,7 @@ Each run is one process:
    sorted `first_seen_at:desc`, filtered to `is_active:=true && has_content:=true && tdm_reserved:!=true` and
    `first_seen_at` from 14 days before the run start through the run start. The upper bound is fixed at the start,
    so postings that arrive during the run do not shift later pages. Each page is [checked](#source-contract) and staged as it arrives
-   ([staging](#staging-and-commit)). The first page reports the size of the window, and with it the number of
+   ([staging](#staging-and-writing)). The first page reports the size of the window, and with it the number of
    pages. The run fails with `sweep_too_large` if the source reports more than 600,000
    postings (the run still records the reported count), or with `sweep_incomplete` if it received fewer distinct postings than the reported
    total by more than 2.5% (at least 25). A posting returned twice counts once. Each
@@ -70,7 +70,7 @@ page, one of these is at least 25 and above its limit:
 - the listed postings of the window that the sweep did not return, or returned with another first observation (such a
   posting is withheld, see [Store](#store)), out of all listed ones: 20%;
 - how far the sweep stays below what the last day leads to expect: 25%. That is the most postings any accepted run listed in the 24 hours
-  up to the last accepted one, without those of them that have grown too old since. Losses that each stay under 20% add up here. The limit
+  up to the last accepted one, without those of them that have grown too old since or that a later, unfinished run found closed. Losses that each stay under 20% add up here. The limit
   leaves room for one such loss and for the closures of a day. New postings make up for lost ones, so a loss of about 1% an hour, or
   a little more while postings arrive, is not noticed;
 - the hits that are malformed, out of all hits received: 20%. That is, against the [contract](#source-contract), or without a usable title, company name, address or
@@ -86,31 +86,39 @@ The log line of a refused run has `refused`: the listed postings `stored`, the n
 `malformed`, and the listed postings that were `missing` or `redated` (returned with another first observation). The unit fails. The next run with a normal answer
 is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
-The first two rules are checked before the lookups, so postings that really closed count as missing there; the commit checks them
-again. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
+The first two rules are checked before the lookups, so postings that really closed count as missing there; they are checked
+again before the first write. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
 ([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The flag lifts neither the rule for malformed hits nor the two codes for a changed source. A run that needed the flag is marked in the run
 record (`drop_accepted`), and later runs count the loss of a day from that run on.
 It does not relist redated postings either: each stays hidden until its stored row is deleted, up to 16 days later.
 
-## Staging and commit
+## Staging and writing
 
 `store.beginSweep` stages a sweep in SQLite temporary tables: postings page by page, and closures. Memory therefore
 holds one page of postings and the IDs and hosts of companies to look up, whatever the size of the window. The temporary tables live in a file outside the
 application database that SQLite deletes when the process ends (in `SQLITE_TMPDIR`, or `/var/tmp`). Staging takes no
 lock on the application database and writes nothing to it.
 
-`commit` finds the differences before it opens the write transaction, then writes only:
+`write` first checks for [incomplete answers](#incomplete-answers), then finds the differences to the stored window without holding the write lock, and writes
+only those, in this order:
 
-- new postings and postings whose listing fields changed;
-- postings that became listed or stopped being listed;
-- closures and reservations;
-- companies that are new, renamed or have a newer posting;
-- the [search rows](#search-tables) of the postings above;
-- the run record, and the deletions described under [Store](#store).
+1. the deletion of postings past their [age](#store);
+2. postings that stopped being listed, with closures and reservations;
+3. companies that are new, renamed or have a newer posting, and new official hosts;
+4. new postings, those whose listing fields changed and those that became listed;
+5. the deletion of value sets that no posting uses;
+6. the run record, which also changes the time of the last update.
+
+Each step is a short transaction. It treats its postings completely, [search rows](#search-tables) included, so a reader between two steps
+sees every posting whole, some already as in this run and some still as in the last one. A step takes as many records as
+fit in about 100 ms, at most 5,000, and the run pauses after it for as long as it took, at least 100 ms, so that the API and the runner get the write lock.
+
+A run that ends in the middle leaves its finished steps. The next run compares again and writes what is still different; its `new` then does not
+count what the earlier one had already stored. A run that started before another run ended, or that is overtaken by a later one while it
+writes, stops with `stale_import`. A company report computed during the steps can count postings of both runs; it is replaced after the next successful run.
 
 A posting that did not change is not written, so observation times are not stored per posting: the run record holds
-when the sweep started and ended and the newest source time it saw. A run that started before another run committed is
-refused with `stale_import`.
+when the sweep started and ended and the newest source time it saw.
 
 `store.importSnapshot` takes one complete sweep as a value through the same path; the local seed and tests use it.
 
@@ -142,10 +150,10 @@ A run sends requests for at most 50 minutes: until 5 minutes before `JUSTUP_INGE
 
 - if the sweep or the lookups are unfinished, the run fails with `timeout` and records the
   failure, so `/api/v1/health` shows it as the last run;
-- otherwise the remaining company reads are left to the next run, and the sweep commits.
+- otherwise the remaining company reads are left to the next run, and the sweep is written.
 
-The 5 minutes are room for the commit, which normally takes seconds. Nothing in the run interrupts it. The unit stops the process after 60 minutes; SQLite then
-keeps the old window, and the run leaves no record of itself.
+The 5 minutes are room for the [writes](#staging-and-writing). Nothing in the run interrupts them. The unit stops the process after 60 minutes; the
+finished steps stay, the run leaves no record of itself, and the next one writes the rest.
 
 | Postings | Pages | Sweep at 1.2 s a page | Slowest page that still fits |
 | --- | --- | --- | --- |
@@ -188,9 +196,12 @@ for the window once the first page has reported it, and `null` before that; the 
 `key_host_mismatch`, `source_unreachable`, `source_rate_limited`, `source_refused`, `source_unavailable`, `source_invalid_json`,
 `search_unavailable`, `search_invalid`, `source_field_missing`, `source_field_changed`, `sweep_too_large`, `sweep_incomplete`, `lookup_incomplete`, `timeout`, `stale_import`, `storage_full` and `internal_error`.
 `storage_full` means that SQLite could not write: the disk with the database or with `/var/tmp` is full, or the database
-reached its page ceiling. The old window stays.
+reached its page ceiling. `storage_reserved` means that the run stopped itself because 1.75 of the 2 GiB are in use: the rest is kept for
+readers, who could not sign in with a full database. Both leave the steps finished before. Every run deletes old postings first, so a run succeeds
+again without help once enough postings have grown too old.
 
-`GET /api/v1/health` reports the last run and the last successful run under `ingest`.
+`GET /api/v1/health` reports the last run and the last successful run under `ingest`, and `storage:{ok}`, which is false
+from 1.5 GiB in use. Pages that deletions freed do not count: they are filled again.
 
 ## Sources
 
@@ -299,11 +310,11 @@ company catalogue and pages read it. A company is never deleted, so it outlives 
 | `justup_value_set_members` | Every filter value that matches a set. `Bern, Switzerland` also matches `Switzerland`, and `de-CH` also matches `de`; such wider values have `observed=0`. |
 | `justup_job_titles` | A three-character index of the folded titles. Terms of one or two characters are looked up in the feed row instead. Titles are folded when a sweep writes them and each term once per query; a term over 100 characters or with more than 30 combining marks in a row matches no title. |
 
-The commit replaces the rows of changed postings and removes sets that no posting uses. Merged companies need no change
-here: the queries resolve them. After the first successful run of each UTC day the ingest merges the title index, in its
-own transaction, because replaced titles slow title searches.
+Each run replaces the rows of changed postings and removes sets that no posting uses. Merged companies need no change
+here: the queries resolve them. After the first successful run of each UTC day the ingest merges the title index, in short
+steps of its own, because replaced titles slow title searches.
 
-Each successful run deletes postings first observed before that midnight and run records older than 30 days.
+Each run deletes postings first observed before that midnight, and a successful one also run records older than 30 days.
 
 Every connection limits the database to 2 GiB (524,288 pages of 4 KiB); a write past that fails.
 
@@ -314,7 +325,7 @@ generation.
 
 ## Tests
 
-`npm run test:node -- server/ingest.test.mjs server/source-contract.test.mjs server/descriptions.test.mjs server/store.test.mjs server/feed.test.mjs server/job-search.test.mjs`
-covers paging, closures, lookups, description reads, retries, pacing, 429 back-off and rate-limit headers, transaction
-rollback, freshness, cursor stability and the search tables. The tests use a
+`npm run test:node -- server/ingest.test.mjs server/source-contract.test.mjs server/descriptions.test.mjs server/store.test.mjs server/feed.test.mjs server/job-search.test.mjs server/sweep-steps.test.mjs`
+covers paging, closures, lookups, description reads, retries, pacing, 429 back-off and rate-limit headers, runs
+that end after any step, freshness, cursor stability and the search tables. The tests use a
 fake source (`server/fixtures/job-source.mjs`) behind an injected `fetch`; none reaches a real host.

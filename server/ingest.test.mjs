@@ -24,7 +24,7 @@ function setup(t, { count = 3, ...options } = {}) {
   // Sleeping advances the test clock, as a real pause would.
   const client = createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, sleep: async (ms) => { at += ms; }, now: () => at, timeoutMs: 1000 });
   const lines = [];
-  const run = (extra = {}) => runIngest({ store, client, now: () => at, log: (line) => lines.push(line), ...extra });
+  const run = (extra = {}) => runIngest({ store, client, now: () => at, log: (line) => lines.push(line), sleep: async () => {}, ...extra });
   const feed = createFeed({ db: store.db, now: () => at, cursorSecret: 'x'.repeat(32) });
   const viewer = { account: { id: 'account' }, access: { fullAccess: true } };
   return { store, source, client, run, lines, feed, visible: () => feed.searchResults({}, { scope: {}, viewer, limit: 50 }).items.map((job) => job.id),
@@ -83,7 +83,7 @@ test('a later sweep adds, updates, closes and withdraws postings', async (t) => 
   const row = (id) => f.store.db.prepare('SELECT active,reserved,closed_observed_at FROM justup_jobs WHERE id=?').get(id);
   assert.equal(row(closed.id).active, 0);
   assert.ok(row(closed.id).closed_observed_at > runStart && row(closed.id).closed_observed_at <= f.now(), 'closed when the lookup observed it');
-  assert.equal(row(reserved.id).reserved, 1); assert.equal(row(reserved.id).closed_observed_at, null);
+  assert.equal(row(reserved.id).reserved, 1); assert.ok(row(reserved.id).closed_observed_at > runStart);
   assert.equal(row(emptied.id).active, 1, 'a posting without content stays open');
   assert.deepEqual(f.visible(), ['job-new', 'job-0000', 'job-0004', 'job-0005']);
   assert.deepEqual(f.feed.searchResults({}, { scope: {} }).items.map((job) => job.id), [], 'guests see nothing younger than 48 hours');
@@ -131,7 +131,7 @@ test('a failure mid-sweep commits nothing, records the failure class and logs it
   assert.equal(f.source.calls.search.filter(({ search }) => search.page === 2).length, 1 + 3, 'three bounded attempts this run');
 });
 
-test('a failure inside the SQLite transaction rolls the whole run back', async (t) => {
+test('a run that fails at its last write serves nothing, and the next one completes it', async (t) => {
   const f = setup(t, { count: 4 });
   const prepare = f.store.db.prepare.bind(f.store.db);
   t.mock.method(f.store.db, 'prepare', (sql) => {
@@ -140,9 +140,9 @@ test('a failure inside the SQLite transaction rolls the whole run back', async (
   });
   await assert.rejects(f.run(), { code: 'internal_error' });
   t.mock.restoreAll();
-  for (const table of ['justup_jobs', 'justup_companies']) assert.equal(f.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n, 0);
   assert.equal(f.store.latestRun().error, 'internal_error');
-  assert.equal(f.feed.coverage().stale, true);
+  assert.equal(f.feed.coverage().stale, true); assert.deepEqual(f.visible(), []);
+  f.advance(60_000); assert.deepEqual([(await f.run()).seen, f.visible().length], [4, 4]);
 });
 
 test('a failed title index merge is logged and leaves the run and its postings in place', async (t) => {
@@ -404,7 +404,8 @@ test('a source that repeats a page fails the first sweep of an empty store', asy
 test('a full database fails the run with its own class and keeps the old window', async (t) => {
   const f = setup(t, { count: 5 }); await f.run();
   f.source.jobs.push(...Array.from({ length: 600 }, (_, index) => sourceDocument(`more-${index}`, AT - DAY_MS - index * 1000)));
-  f.store.db.exec(`PRAGMA max_page_count=${f.store.db.prepare('PRAGMA page_count').get().page_count + 4}`); f.advance(60_000);
+  // Below the share where a sweep stops itself, and too small for its first step.
+  f.store.db.exec(`PRAGMA max_page_count=${Math.ceil(f.store.db.prepare('PRAGMA page_count').get().page_count / 0.86)}`); f.advance(60_000);
   await assert.rejects(f.run(), { code: 'storage_full' });
   assert.deepEqual([f.lines.at(-1).status, f.lines.at(-1).error, f.visible().length], ['failed', 'storage_full', 5]);
 });
