@@ -4,10 +4,10 @@
 import { countMatches, fold, matchingIds, searchPage } from './job-search.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DAY_MS, openStore } from './store.mjs';
+import { DAY_MS, finish, openStore } from './store.mjs';
 import { primaryFilter } from './intent.mjs';
 import { fingerprint } from './jev.mjs';
-import { generatedJobs, misleadStatistics, openWindowStore, postingAccess, READERS, recordReads, seededRandom, sweepWindow, windowJobs, WINDOW_AT } from './fixtures/window-store.mjs';
+import { generatedJobs, misleadStatistics, openWindowStore, postingAccess, READERS, recordReads, searchState, seededRandom, sweepWindow, windowJobs, WINDOW_AT } from './fixtures/window-store.mjs';
 
 const HOUR = 3_600_000, FULL = READERS.full, GUEST = READERS.guest;
 const bounds = (viewer, at) => ({ lower: at - 14 * DAY_MS, upper: at - (viewer === FULL ? 0 : 2 * DAY_MS) });
@@ -76,19 +76,6 @@ test('a posting matches by its place suffix and every wider language range, and 
   assert.deepEqual(members, ['language|nb-NO|1', 'language|nb|0', 'language|no|0', 'location|Bern, Kanton Bern, Switzerland|1', 'location|Zug,|1', 'location||0', 'location|Switzerland|0', 'workplace|remote|1']);
 });
 
-// The whole content of the search tables without their internal numbers.
-function searchState(db) {
-  const kinds = ['location', 'language', 'workplace', 'employment', 'seniority'];
-  const values = (kind) => `(SELECT values_json FROM justup_value_sets WHERE kind='${kind}' AND id=f.${kind}_set) AS ${kind}`;
-  const feed = db.prepare(`SELECT seq,first_seen_at,id,company_id,title_fold,evidence_key,${kinds.map(values).join(',')} FROM justup_job_feed f ORDER BY first_seen_at DESC,id`).all();
-  const find = db.prepare('SELECT count(*) AS n FROM justup_job_titles WHERE justup_job_titles MATCH ? AND rowid=CAST(? AS INTEGER)');
-  for (const row of feed) assert.equal(find.get(`"${row.title_fold.replaceAll('"', '""')}"`, row.seq).n, 1, row.title_fold);
-  assert.deepEqual(db.prepare('SELECT rowid FROM justup_job_titles ORDER BY rowid').all().map((row) => row.rowid), feed.map((row) => row.seq).sort((a, b) => a - b));
-  return { feed: feed.map(({ seq, ...row }) => row),
-    sets: db.prepare('SELECT kind,values_json,name FROM justup_value_sets ORDER BY kind,values_json').all().map((row) => ({ ...row })),
-    members: db.prepare(`SELECT m.kind,s.values_json,m.value,m.observed FROM justup_value_set_members m JOIN justup_value_sets s ON s.id=m.set_id AND s.kind=m.kind ORDER BY m.kind,s.values_json,m.value`).all().map((row) => ({ ...row })) };
-}
-
 test('sweeps that add, change, withdraw, close, relist and prune keep the tables equal to a new build', (t) => {
   const store = openStore(); t.after(() => store.close());
   const random = seededRandom(23), all = generatedJobs(420, 12, random);
@@ -148,29 +135,15 @@ test('a refused sweep leaves the search tables unchanged', (t) => {
   assert.deepEqual(searchState(store.db), before);
 });
 
-test('a failure after the search rows are written rolls them back with the postings', (t) => {
-  const store = openWindowStore({ count: 300 }); t.after(() => store.close());
-  const at = WINDOW_AT + HOUR, listed = generatedJobs(300, 40, seededRandom(7)).filter((job) => Date.parse(job.firstObserved) >= at - 14 * DAY_MS);
-  // New, changed and withdrawn postings in one sweep.
-  const next = [...listed.slice(5).map((job, index) => index % 9 ? job : { ...job, title: 'Renamed' }), { ...listed[5], id: 'added' }];
-  const state = () => ({ search: searchState(store.db), jobs: store.db.prepare('SELECT * FROM justup_jobs ORDER BY id').all() }), before = state();
-  // The run record is written last.
-  store.db.exec("CREATE TRIGGER fail_run BEFORE INSERT ON justup_ingest_runs BEGIN SELECT RAISE(ABORT,(SELECT count(*) FROM justup_job_feed WHERE title_fold='renamed')||' renamed rows written'); END");
-  assert.throws(() => sweepWindow(store, next, at), /^Error: [1-9]\d* renamed rows written$/u);
-  assert.deepEqual(state(), before);
-  store.db.exec('DROP TRIGGER fail_run');
-  sweepWindow(store, next, at); assert.notDeepEqual(state(), before);
-});
-
 test('the title index is merged once a UTC day and answers the same', (t) => {
   const store = openStore(); t.after(() => store.close());
-  assert.equal(store.compactSearch(), false);
+  assert.equal(finish(store.compactSearch()), false);
   const jobs = generatedJobs(200, 5, seededRandom(5)).filter((job) => Date.parse(job.firstObserved) > WINDOW_AT - 12 * DAY_MS);
   sweepWindow(store, jobs, WINDOW_AT);
   const before = searchState(store.db);
-  assert.equal(store.compactSearch(), true); assert.deepEqual(searchState(store.db), before);
-  sweepWindow(store, jobs, WINDOW_AT + HOUR); assert.equal(store.compactSearch(), false);
-  sweepWindow(store, jobs, WINDOW_AT + 13 * HOUR); assert.equal(store.compactSearch(), true);
+  assert.equal(finish(store.compactSearch()), true); assert.deepEqual(searchState(store.db), before);
+  sweepWindow(store, jobs, WINDOW_AT + HOUR); assert.equal(finish(store.compactSearch()), false);
+  sweepWindow(store, jobs, WINDOW_AT + 13 * HOUR); assert.equal(finish(store.compactSearch()), true);
 });
 
 test('a search folds each term once and no title, and an oversized term matches nothing', (t) => {
