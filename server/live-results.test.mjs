@@ -11,22 +11,21 @@ import { join } from 'node:path';
 import { createApplication } from './main.mjs';
 import { createIntentService } from './intent.mjs';
 import { createMatchingService } from './matching.mjs';
+import { fakeDescriptions } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createVisitorIdentity, createVisitorService } from './visitor.mjs';
 import { createLiveResultsService } from './live-results.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
+const DESCRIPTIONS = fakeDescriptions('The role provides a documented four day working week with full compensation. '.repeat(5));
 
 const DAY = 86_400_000, AT = Date.parse('2026-11-01T12:00:00Z'), ORIGIN = 'https://preview.example.org';
 const FILTERS = ['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
 const paid = { kind: 'paid', fullAccess: true, premium: false, until: null };
 function job(id, first = AT - 3 * DAY, title = 'Engineer') {
-  const bodyText = `Synthetic posting ${id}. ` + 'The role provides a documented four day working week with full compensation. '.repeat(5);
   return { id, companyId: 'example', companyName: 'Example', companySlug: 'example', title,
     sourceUrl: `https://example.org/jobs/${id}`, active: true, reserved: false, hasContent: true,
-    firstObserved: new Date(first).toISOString(), lastObserved: new Date(AT).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null, bodyText,
-    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(AT).toISOString(), bodyFetchedAt: new Date(AT).toISOString(),
-      bodyUrl: `https://example.org/jobs/${id}`, bodySha256: null, textSha256: createHash('sha256').update(bodyText).digest('hex'),
-      bodyBytes: Buffer.byteLength(bodyText), normalizationVersion: 1, truncated: false, aiEligible: true } };
+    firstObserved: new Date(first).toISOString(), lastObserved: new Date(AT).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null, salary: null,
+    evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(AT).toISOString() } };
 }
 async function setup(t, options = {}) {
   const { sweepTtlMs, persistent = false, policyLocales, classifyDecision = () => 'accepted',
@@ -43,7 +42,7 @@ async function setup(t, options = {}) {
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
-      matching = createMatchingService({ ...deps, ...ownership, provider: { classifierVersion: CLASSIFIER_VERSION, available: () => providerAvailable,
+      matching = createMatchingService({ ...deps, ...ownership, descriptions: DESCRIPTIONS, provider: { classifierVersion: CLASSIFIER_VERSION, available: () => providerAvailable,
         classify: async ({ jobs }) => ({ decisions: jobs.map(j => ({ id: j.id, decision: classifyDecision(j) })) }) } });
       intent = createIntentService({ ...deps, ...ownership, matching });
       const visitor = createVisitorService({ ...deps, identity, intent, matching });

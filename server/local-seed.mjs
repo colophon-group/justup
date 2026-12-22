@@ -90,9 +90,6 @@ export function syntheticSnapshot(at) {
         : { min: round(yearly * 0.9, 1000), max: round(yearly * 1.15, 1000), currency: place.currency, period: 'year' };
     }
     const countryLevel = rng.next() < 0.6;
-    const body = `${company.name} is hiring a ${title} in ${place.city}, ${place.country} (${workplace}). This is a synthetic posting `
-      + 'created for the local Justup run. You will work with a small team, own a clear area of responsibility and help us '
-      + `improve how we serve our customers. Requirements: ${level > 1 ? 'several years' : 'some'} of relevant experience and good communication.`;
     const id = `local-posting-${String(index + 1).padStart(4, '0')}`;
     return {
       id, companyId: company.id, companyName: company.name, companySlug: company.slug, title,
@@ -102,9 +99,8 @@ export function syntheticSnapshot(at) {
         : { id: null, name: `${place.city}, ${place.country}`, workplace, geoType: 'city' }],
       employmentTypes: [employment], seniority: { id: seniorityId, name: seniorityName },
       occupation: rng.next() < 0.85 ? { id: role.occupation[0], name: role.occupation[1] } : null,
-      salary, experience: { min: Math.round(2 * level), max: level >= 1.3 ? 99 : Math.round(2 * level) + 3 }, bodyText: body,
-      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(snapshotAt), bodyFetchedAt: iso(snapshotAt), bodyUrl: null, bodySha256: null,
-        textSha256: sha256(body), bodyBytes: Buffer.byteLength(body), normalizationVersion: 1, truncated: false },
+      salary, experience: { min: Math.round(2 * level), max: level >= 1.3 ? 99 : Math.round(2 * level) + 3 },
+      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(snapshotAt) },
     };
   });
   return { companies, snapshot: { schemaVersion: 1, snapshotAt: iso(snapshotAt), verifiedAt: iso(at), found: jobs.length, observations: [], jobs } };

@@ -346,9 +346,9 @@ function decodeSkills(value: unknown, roles: CompanyReport["hiringRoles"]): Comp
   });
   return { state: "available", sampleSize, items };
 }
-// A sweep holds at most 200,000 jobs (MAX_SWEEP_JOBS in server/store.mjs),
+// A sweep holds at most 600,000 jobs (MAX_SWEEP_JOBS in server/store.mjs),
 // independently of the historical source-check contract's 2,000 scopes.
-const COMPANY_SAMPLE_LIMIT = 200_000;
+const COMPANY_SAMPLE_LIMIT = 600_000;
 function sampleCount(value: unknown, label: string): number {
   const result = count(value, label);
   return result <= COMPANY_SAMPLE_LIMIT ? result : fail(label);

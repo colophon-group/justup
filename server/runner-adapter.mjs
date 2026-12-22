@@ -19,6 +19,7 @@ import { createProductRecords } from './product-records.mjs';
 import { SOURCE_COVERAGE_VERSIONS } from './source-coverage.mjs';
 import { createEmailVerificationRunner,validateEmailVerificationConfig } from './email-verification.mjs';
 import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-billing.mjs';
+import { createDescriptionReader,descriptionConfigFromEnv } from './descriptions.mjs';
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { ANTHROPIC_PROVIDER,createModelClient,readAnthropicApiKey,readModelChoice,readModelLimits } from './anthropic.mjs';
@@ -117,9 +118,9 @@ export async function createRunnerDependencies(){
 // configuration and limits and gets the live Claude, Claude Code harness and JEV
 // clients and the Resend client. The local launcher (server/local-runtime.mjs)
 // passes factories for the fake model client, fake company research (harness and
-// evidence fetcher) and fake JEV client over the runner's ledger, and its console
-// mail client.
-export async function composeRunnerDependencies({config,jevLimits,modelLimits,modelClient,companyResearch,jevClient,emailClient}){
+// evidence fetcher) and fake JEV client over the runner's ledger, synthetic job
+// descriptions, and its console mail client.
+export async function composeRunnerDependencies({config,jevLimits,modelLimits,modelClient,companyResearch,jevClient,descriptions,emailClient}){
   const [{openStore},{createFeed},{createTasks},{createMatchingService},{createAccessReader}]=await Promise.all([import('./store.mjs'),import('./feed.mjs'),import('./tasks.mjs'),import('./matching.mjs'),import('./entitlements.mjs')]);
   const store=openStore(config.dbPath,{sharedState:config.sharedState===true});let heartbeatTimer,cleanupTimer;
   try{
@@ -133,7 +134,7 @@ export async function composeRunnerDependencies({config,jevLimits,modelLimits,mo
     const client=modelClient?modelClient({ledger}):createModelProvider({config:config.anthropic,ledger});
     const research=companyResearch?companyResearch({ledger}):{harness:createHarnessProvider({config:config.harness,ledger})};
     const companyModel=createCompanyResolver({harness:research.harness,...(research.fetchPage?{fetchPage:research.fetchPage}:{}),onMetric:records.onModelMetric});
-    const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,config:{matching:config.matching}});
+    const matching=createMatchingService({db:store.db,feed,tasks,...ownership,readingPreferences,ledger,provider:jev,descriptions:descriptions??createDescriptionReader(descriptionConfigFromEnv()),config:{matching:config.matching}});
     const intent=createIntentService({db:store.db,feed,tasks,...ownership,readingPreferences,client,matching,records}),companies=createCompanyService({db:store.db,feed,tasks,model:companyModel,readingPreferences,...ownership,records});
     const wire=await createHiringWireRunner({db:store.db,tasks,now:Date.now,hiringWire:config.hiringWire,sourceCoverage:config.sourceCoverage,client});
     const email=createEmailVerificationRunner({db:store.db,tasks,config,now:Date.now,client:emailClient});

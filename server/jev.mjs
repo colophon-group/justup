@@ -75,15 +75,14 @@ export function canonicalCondition(value) {
   return value.normalize('NFC').replace(/\r\n?/gu, '\n').trim();
 }
 
-export function evidenceEligible(job) {
+// Whether a posting can be judged at all, before its description is read.
+export function listingEligible(job) {
   return typeof job?.id === 'string' && job.id.length > 0 && job.id.length <= 128
     && typeof job.title === 'string' && Buffer.byteLength(job.title) <= 4000
-    && typeof job.companyName === 'string' && Buffer.byteLength(job.companyName) <= 2000
-    && typeof job.bodyText === 'string' && [...job.bodyText].length >= 200
-    && job.evidence?.aiEligible === true && job.evidence?.truncated === false
-    && typeof job.evidenceHash === 'string' && job.evidenceHash.length > 0
-    && !['weak', 'missing', 'invalid'].includes(job.evidence?.quality);
+    && typeof job.companyName === 'string' && Buffer.byteLength(job.companyName) <= 2000;
 }
+// `bodyText` is the visible text of the description. Under 200 characters it says too little to judge.
+export const evidenceEligible = (job) => listingEligible(job) && typeof job.bodyText === 'string' && [...job.bodyText].length >= 200;
 
 // The fixed rules live once in the shared state; each question carries one posting.
 const sharedState = (query) => ({ query, rules: RULES });

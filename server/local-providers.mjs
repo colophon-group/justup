@@ -1,4 +1,4 @@
-// Deterministic stand-ins for search interpretation and the mail provider. The
+// Deterministic stand-ins for search interpretation, job descriptions and the mail provider. The
 // local run (scripts/local.mjs), its seed, the assembled browser runtime and the
 // fake model client (server/model-fake.mjs) use them; the deployed runner
 // composes the real providers. Company research has its own fake
@@ -53,6 +53,14 @@ export function localInterpretation({ query = '' } = {}) {
   if (mention) requirements.push({ id: 'mention', text: `Mentions ${mention}`, handling: 'ai', reason: 'Synthetic description condition.', bindings: [], companyReference: null });
   const title = [role.title, places.length ? `in ${places.join(', ')}` : null, remote ? '(remote)' : null].filter(Boolean).join(' ');
   return { title, configuration: { schemaVersion: 1, filters, residualAi }, requirements };
+}
+
+// The description of a seeded posting, for the AI filter.
+export function localDescription(job) {
+  const [place] = job.locations;
+  return `${job.companyName} is hiring a ${job.title} in ${place.name} (${place.workplace}). This is a synthetic posting `
+    + 'created for the local Justup run. You will work with a small team, own a clear area of responsibility and help us '
+    + `improve how we serve our customers. Requirements: ${job.experience.min > 2 ? 'several years' : 'some'} of relevant experience and good communication.`;
 }
 
 // The verification mail client: prints the message instead of sending it.

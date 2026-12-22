@@ -17,12 +17,18 @@ host provides the slice, the `justup-ingest` user and the `justup-preview-state`
 directory; this repository does not install them.
 
 A run stages the sweep in a temporary SQLite file in the unit's private `/var/tmp`, on the host's root file system
-rather than in the state directory. It needs about 1.1 KB per posting there, plus the descriptions fetched by the run.
+rather than in the state directory. It needs about 1.1 KB per posting there.
 
 It may reach public addresses and the local DNS stub `127.0.0.53` only: other loopback, link-local and private
 ranges are denied, so it cannot reach the API, the runner or other hosts on the private network. System calls are
-limited to `@system-service`, and it cannot create namespaces or see other processes. It needs outbound HTTPS to the three source hosts. Its
+limited to `@system-service`, and it cannot create namespaces or see other processes. It needs outbound HTTPS to the two source hosts. Its
 output goes to the journal; a failed run leaves the unit failed until the next one.
+
+## First run
+
+Run the service once before the site opens: `sudo systemctl start justup-ingest.service`. The first run of an empty
+store writes the whole window in one transaction and holds the write lock for about FIRSTFILL seconds. The API and the
+runner wait at most 5 seconds for that lock, so their writes would fail meanwhile. Later runs write only what changed.
 
 ## Accept a genuine drop
 

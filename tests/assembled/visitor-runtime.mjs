@@ -61,7 +61,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     execFileSync('tar', ['-x', '-C', source], { input: execFileSync('git', ['archive', API_COMMIT], { maxBuffer: 64 * 1024 * 1024 }), env: { ...process.env, LC_ALL: 'C' } });
   }
   const load = name => import(pathToFileURL(join(source, 'server', name)).href);
-  const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { localInterpretation } = await load('local-providers.mjs');
+  const { createConfiguredApplication } = await load('main.mjs'), { createIntentService } = await load('intent.mjs'), { createMatchingService } = await load('matching.mjs'), { CLASSIFIER_VERSION: classifierVersion } = await load('jev.mjs'), { fakeDescriptions } = await load('jev-fake.mjs'), { createFakeModelClient } = await load('model-fake.mjs'), { localInterpretation } = await load('local-providers.mjs');
   const origin = `https://127.0.0.1:${process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204}`;
   const generation = join(dir, 'private-generation'), backups = join(dir, 'backups'), status = join(dir, 'runner-status.json');
   mkdirSync(backups); writeFileSync(generation, '00000000-0000-4000-8000-000000000000\n', {mode:0o600});
@@ -90,6 +90,7 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     throw new Error('API source must include the reviewed visitor, reading-preferences and product-record composition before current-source assembly can pass.');
   const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
   const matching = createMatchingService({ db, feed: app.feed, tasks: app.tasks, now, ...ownership, readingPreferences: reading, records,
+    descriptions: fakeDescriptions('Synthetic documented four day working week with full compensation. '.repeat(5)),
     provider: { classifierVersion, available: () => matchingAvailable, classify: input => invokeModel(classify, input) } });
   const worker = createIntentService({ db, feed: app.feed, tasks: app.tasks, now, ...ownership, matching, readingPreferences: reading, records,
     client: createFakeModelClient({ db, answers: { search_intent: input => { modelCalls++; modelInputs.push(input);

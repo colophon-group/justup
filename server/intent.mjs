@@ -389,7 +389,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   const acceptedRows=owner=>db.prepare('SELECT * FROM justup_searches WHERE owner_id=? AND accepted_json IS NOT NULL ORDER BY id').all(owner);
   const revisionKey=rows=>JSON.stringify(rows.map(r=>[r.id,r.revision]));
   function evidenceKey(viewer){
-    const identity=jobs=>jobs.map(j=>[j.id,j.evidenceHash??null,j.firstObserved,j.companyId]);
+    const identity=jobs=>jobs.map(j=>[j.id,j.firstObserved,j.companyId]);
     return hash({coverage:feed.coverage(),visible:identity(feed.eligibleJobs({viewer})),hidden:viewer.access?.fullAccess===true?[]:identity(feed.restrictedLatestJobs?.()??[])});
   }
   async function snapshot({ownerId,viewer,activeSearchId,activeRevision}={}) {

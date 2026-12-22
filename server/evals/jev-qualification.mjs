@@ -34,8 +34,7 @@ function fixedSuite() {
   }
   const batches = [...groups].map(([condition, group]) => {
     const jobs = group.map(entry => ({ id: entry.id, title: 'Synthetic position', companyName: 'Synthetic employer',
-      bodyText: context + entry.evidence, evidenceHash: hash(context + entry.evidence),
-      evidence: { aiEligible: true, truncated: false } }));
+      bodyText: context + entry.evidence }));
     if (planJevBatch(condition, jobs).selected.length !== jobs.length) throw new Error('A qualification case exceeds provider bounds.');
     return { condition, group, jobs };
   });

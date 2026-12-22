@@ -1,12 +1,12 @@
 ---
-summary: How jobs reach Justup from Jobseek's public search, and when they are shown.
+summary: How jobs reach Justup from Jobseek's public search, when they are shown, and how descriptions are read.
 read_when: Changing the ingest, the source fields, freshness rules or the job store.
 ---
 
 # Job data
 
-Justup has no crawler. `server/ingest.mjs` copies Jobseek's public job postings into the application SQLite
-database. A systemd timer runs it every hour ([units](../deploy/ingest/README.md)). Nobody approves, reviews or
+Justup has no crawler. `server/ingest.mjs` copies the metadata of Jobseek's public job postings into the application SQLite
+database. Descriptions are not copied: the AI filter reads one when it checks a posting ([descriptions](#descriptions)). A systemd timer runs it every hour ([units](../deploy/ingest/README.md)). Nobody approves, reviews or
 carries files between runs. No real job content belongs in Git, issues, pull requests, test fixtures or logs.
 
 ## One run
@@ -22,7 +22,7 @@ Each run is one process:
    sorted `first_seen_at:desc`, filtered to `is_active:=true && has_content:=true && tdm_reserved:!=true` and
    `first_seen_at` from 14 days before the run start through the run start. The upper bound is fixed at the start,
    so postings that arrive during the run do not shift later pages. The run stops at the first page with fewer
-   than 250 hits (malformed hits count) and fails with `sweep_too_large` if the source reports more than 200,000
+   than 250 hits (malformed hits count) and fails with `sweep_too_large` if the source reports more than 600,000
    postings (the run still records the reported count), or with `sweep_incomplete` if it received fewer hits than the reported total by more than 5% (at
    least 25).
 3. **Lookups.** Open jobs in the store (active, unreserved, inside the window) that the sweep did not return are
@@ -30,25 +30,15 @@ Each run is one process:
    it was observed. A reserved result records a reservation. A result that is still open and eligible counts as
    seen: a posting that closed during the sweep can shift a page, and this catches what the shift skipped. A
    posting the source no longer returns at all is not closed; it simply loses visibility (see below).
-4. **Companies.** Every swept company is read from the `company` collection (`id,website`, 250 IDs per
-   request). A failed lookup fails the run. An ID the index returns more than once counts as unknown. For
-   companies without a recorded official host, the company's website is recorded if it is HTTPS on a public
-   hostname that is not an applicant-tracking-system domain. Every swept posting is kept whatever its company
-   or host ([Sources](#sources)).
-5. **Descriptions.** Only postings without a stored description are fetched, from `JUSTUP_INGEST_ASSET_ORIGIN`
-   (default `https://jobseek-assets.colophon-group.org`) at `/job/{id}/{locale}/latest.html`, using the first
-   well-formed locale string the source gives for the posting, spelled as the source spells it, or `en`. Four requests run at a time. A run makes at most 10,000 description requests
-   (`JUSTUP_INGEST_MAX_BODY_REQUESTS`) and stops once it has stored 64 MiB of description text
-   (`JUSTUP_INGEST_BODY_BUDGET_BYTES`); the rest are fetched by later runs. Fetching also stops after 20
-   consecutive failed descriptions and at the run cutoff (see [Deadline](#deadline)). An unavailable description
-   is retried by the next run, a missing one (404 or 410) after a day; an oversized, non-UTF-8 or malformed one is
-   final. A posting without a description is still listed but cannot be used for model matching. A stored
-   description is not fetched again: the search document carries no description version or update time.
-6. **Commit.** The staged sweep is compared with the store and the differences are written in one SQLite
+4. **Companies.** Companies without a recorded official host are read from the `company` collection
+   (`id,website`, 250 IDs per request). The website is recorded as the host if it is HTTPS on a public hostname
+   that is not an applicant-tracking-system domain. An ID the index returns more than once counts as unknown. The
+   host is optional: a failed read is logged, and the next run asks again. Every swept posting is kept whatever its
+   company or host ([Sources](#sources)).
+5. **Commit.** The staged sweep is compared with the store and the differences are written in one SQLite
    transaction. Either the whole run is committed or nothing is.
 
-Every request has a 20-second timeout and no redirects. A JSON response is limited to 8 MiB and a description to
-512 KiB.
+Every request has a 20-second timeout and no redirects. A JSON response is limited to 8 MiB.
 
 ## Incomplete answers
 
@@ -71,15 +61,14 @@ It does not relist redated postings either: each stays hidden until its stored r
 
 ## Staging and commit
 
-`store.beginSweep` stages a sweep in SQLite temporary tables: postings page by page, closures, and description text
-as it is fetched. Memory therefore holds one page of postings, the descriptions being read, the IDs still to describe
-and the swept company IDs, whatever the size of the window. The temporary tables live in a file outside the
+`store.beginSweep` stages a sweep in SQLite temporary tables: postings page by page, and closures. Memory therefore
+holds one page of postings and the IDs and hosts of companies to look up, whatever the size of the window. The temporary tables live in a file outside the
 application database that SQLite deletes when the process ends (in `SQLITE_TMPDIR`, or `/var/tmp`). Staging takes no
 lock on the application database and writes nothing to it.
 
 `commit` finds the differences before it opens the write transaction, then writes only:
 
-- new postings, postings whose listing fields changed, and postings with a new description observation;
+- new postings and postings whose listing fields changed;
 - postings that became listed or stopped being listed;
 - closures and reservations;
 - companies that are new, renamed or have a newer posting;
@@ -95,7 +84,7 @@ refused with `stale_import`.
 
 Requests to each host are paced (`server/source-rate.mjs`): request starts are spaced evenly, shared by concurrent
 requests, at no more than `JUSTUP_INGEST_SEARCH_REQUESTS_PER_MINUTE` (default 120) to the key endpoint and the
-search host each, and `JUSTUP_INGEST_ASSET_REQUESTS_PER_MINUTE` (default 480) to the description host.
+search host each. The runner paces the description host the same way ([descriptions](#descriptions)).
 
 - **Advertised limits.** Every response is read for `RateLimit` and `RateLimit-Policy` (IETF drafts),
   `RateLimit-Limit`/`-Remaining`/`-Reset` and `X-RateLimit-Limit`/`-Remaining`/`-Reset`. A limit with a window
@@ -113,33 +102,32 @@ search host each, and `JUSTUP_INGEST_ASSET_REQUESTS_PER_MINUTE` (default 480) to
 A run has 40 minutes (`JUSTUP_INGEST_DEADLINE_MS`; the unit stops it at 45). No request starts in the last 5
 minutes, which are kept for the commit. At that cutoff:
 
-- if the sweep, the lookups or the company reads are unfinished, the run fails with `timeout` and records the
+- if the sweep or the lookups are unfinished, the run fails with `timeout` and records the
   failure, so `/api/v1/health` shows it as the last run;
-- otherwise the remaining descriptions are deferred to the next run, and the sweep commits.
+- otherwise the remaining company reads are left to the next run, and the sweep commits.
 
-At the default rates a sweep of the largest accepted window (200,000 postings, 800 pages) needs about 7 minutes
-of search requests, plus one company read per 250 companies, and 10,000 descriptions about 21 minutes. Repeated
-429s can slow the search host to an eighth of its rate; a large sweep then does not fit and fails with `timeout` instead of committing a partial window. A
-first run on an empty store describes up to 10,000 postings; later hourly runs describe the rest.
+At the default rate the largest accepted window (600,000 postings, 2,400 pages) needs 20 minutes of search requests
+when the source answers each page within half a second, plus one company read per 250 companies without a host. Pages
+are read one after another, so a slower source or repeated 429s can push a large sweep past the cutoff; it then fails
+with `timeout` instead of committing a partial window.
 
 ## Run log
 
 The run prints one JSON line. On success:
 
 ```json
-{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"deferred":0,"durationMs":61234,
+{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"companyLookupError":null,"durationMs":61234,
  "hosts":{"key":{"requests":1,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":null},
-          "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":97500,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}},
-          "asset":{"requests":312,"rateLimited":0,"retries":1,"pausedMs":38875,"advertised":null}}}
+          "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":97500,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}}}}
 ```
 
 (Printed on one line.)
 
 `found` is the source's count for the window, `seen` the postings stored as listed, `new` those not stored before,
-`updated` those whose listing fields or description text changed or that reopened, `closed` the closures and reservations recorded, `withdrawn` the postings of the window that
+`updated` those whose listing fields changed or that reopened, `closed` the closures and reservations recorded, `withdrawn` the postings of the window that
 lost their listing without either,
-`failed` the descriptions that could not be read plus the malformed hits and records withheld as invalid, and `deferred` the descriptions
-left for a later run. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
+`failed` the malformed hits and the records withheld as invalid, and `companyLookupError` the error class that ended
+the company reads early, or `null`. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).
 On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"durationMs":…,"hosts":{…}}`
 (plus `refused` after [an incomplete answer](#incomplete-answers)),
@@ -174,11 +162,27 @@ older opaque string IDs are kept. Only `onsite`, `remote` and `hybrid` are workp
 syntactically valid company slug links to the public Jobseek company page; the official website comes only from
 the company lookup above, never from a posting URL.
 
-The description is reduced to visible text: scripts, styles, `hidden`, `aria-hidden="true"` and
+`descriptionLocale` is the first well-formed locale string the source gives for the posting, spelled as the source
+spells it, or `en`. It addresses the description and is not part of any API response.
+
+## Descriptions
+
+The runner's AI filter ([matching](matching.md)) is the only reader of descriptions (`server/descriptions.mjs`). It
+reads one when it checks a posting, from `JUSTUP_DESCRIPTION_ORIGIN` (default
+`https://jobseek-assets.colophon-group.org`) at `/job/{id}/{locale}/latest.html`. Opening a posting reads nothing, no
+API response contains a description, and none is written to disk.
+
+The HTML is reduced to visible text: scripts, styles, `hidden`, `aria-hidden="true"` and
 `display:none`/`visibility:hidden` elements are removed, block elements become lines, and whitespace collapses.
-`evidence` on each job records the metadata and description observation times, the description URL, SHA-256 of
-the received bytes and of the text, the byte count, a truncation flag, an error code and whether the text is long
-enough (200 characters) for model matching.
+The runner keeps texts in memory for an hour, at most 8 Mi characters in all, shared by every reader and dropped least
+recently used first. A posting whose title or company changed is read again.
+
+- **Rate.** At most `JUSTUP_DESCRIPTION_REQUESTS_PER_MINUTE` (default 480), paced as [above](#request-rate). A rate
+  lowered by a 429 returns to the configured one after ten minutes without another.
+- **Time.** A request has 5 seconds and one retry, and all reads of one check have 15 seconds.
+- **Failures.** A description that is unavailable, missing (404 or 410) or empty leaves its posting unchecked for an
+  hour; one that is over 512 KiB, not UTF-8, malformed or under 200 characters, for seven days. The other postings
+  are checked meanwhile. When a whole group of reads finds the host unavailable, the scan also pauses for 5 seconds.
 
 ## Freshness
 
@@ -200,8 +204,7 @@ sees it again. Visitors see jobs 48 hours to 14 days old; full-access accounts s
 
 `justup_jobs` holds one row per posting first observed since UTC midnight 16 days ago, so the last 14 whole UTC days
 can be counted, closed postings included. The feed shows only the last 14 days. A row holds the posting's lifecycle
-(`active`, `reserved`, `closed_observed_at`), whether it is `listed`, its listing fields, evidence and description
-text. A `CHECK` keeps a listed row active and unreserved, so readers filter on `listed=1` alone. A partial index
+(`active`, `reserved`, `closed_observed_at`), whether it is `listed`, and its listing fields. A `CHECK` keeps a listed row active and unreserved, so readers filter on `listed=1` alone. A partial index
 covers the listed rows by first observation, and a full one covers every row by company.
 
 A record whose first observation differs from the stored one is withheld, loses visibility and is counted as failed; a
@@ -212,13 +215,15 @@ company catalogue and pages read it. A company is never deleted, so it outlives 
 
 Each successful run deletes postings first observed before that midnight and run records older than 30 days.
 
+Every connection limits the database to 2 GiB (524,288 pages of 4 KiB); a write past that fails.
+
 Each successful run gets a new generation ID. Feed cursors (`GET /jobs`, company positions) are keyset cursors on
 `(first observed, id)`, so a run does not invalidate them; they still expire after 10 minutes and are bound to the
 access mode and company scope. Search result cursors and live snapshots follow the generation.
 
 ## Tests
 
-`node --test server/ingest.test.mjs server/store.test.mjs server/feed.test.mjs` covers paging, closures,
-lookups, description budget, retries, pacing, 429 back-off and rate-limit headers, transaction rollback, freshness
+`node --test server/ingest.test.mjs server/descriptions.test.mjs server/store.test.mjs server/feed.test.mjs` covers
+paging, closures, lookups, description reads, retries, pacing, 429 back-off and rate-limit headers, transaction rollback, freshness
 and cursor stability. The tests use a
 fake source (`server/fixtures/job-source.mjs`) behind an injected `fetch`; none reaches a real host.
