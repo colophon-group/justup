@@ -409,6 +409,54 @@ export const messages = {
     "L’accesso a pagamento è terminato.",
     "El acceso de pago ha terminado."
   ],
+  "Payments are temporarily unavailable. Please try again later.": [
+    "Zahlungen sind vorübergehend nicht möglich. Bitte versuche es später erneut.",
+    "Les paiements sont momentanément indisponibles. Veuillez réessayer plus tard.",
+    "I pagamenti sono temporaneamente non disponibili. Riprova più tardi.",
+    "Los pagos no están disponibles temporalmente. Inténtalo de nuevo más tarde."
+  ],
+  "Your last request is still being processed. Please try again in a moment.": [
+    "Deine letzte Anfrage wird noch bearbeitet. Bitte versuche es gleich noch einmal.",
+    "Votre dernière demande est encore en cours de traitement. Veuillez réessayer dans un instant.",
+    "La tua ultima richiesta è ancora in elaborazione. Riprova tra un momento.",
+    "Tu última solicitud aún se está procesando. Inténtalo de nuevo en un momento."
+  ],
+  "Your plan has changed. Reload the page and try again.": [
+    "Dein Abo hat sich geändert. Lade die Seite neu und versuche es noch einmal.",
+    "Votre abonnement a changé. Rechargez la page et réessayez.",
+    "Il tuo abbonamento è cambiato. Ricarica la pagina e riprova.",
+    "Tu plan ha cambiado. Recarga la página e inténtalo de nuevo."
+  ],
+  "This account cannot start a subscription.": [
+    "Mit diesem Konto kann kein Abo abgeschlossen werden.",
+    "Ce compte ne permet pas de souscrire un abonnement.",
+    "Con questo account non è possibile attivare un abbonamento.",
+    "Con esta cuenta no se puede contratar una suscripción."
+  ],
+  "Your subscription is being stopped. Try deleting your account again in a moment.": [
+    "Dein Abo wird gerade beendet. Versuche gleich noch einmal, dein Konto zu löschen.",
+    "Votre abonnement est en cours de résiliation. Réessayez de supprimer votre compte dans un instant.",
+    "Il tuo abbonamento è in fase di chiusura. Riprova a eliminare l’account tra un momento.",
+    "Tu suscripción se está cancelando. Intenta eliminar tu cuenta de nuevo en un momento."
+  ],
+  "Your subscription could not be stopped yet. Your account has not been deleted.": [
+    "Dein Abo konnte noch nicht beendet werden. Dein Konto wurde nicht gelöscht.",
+    "Votre abonnement n’a pas encore pu être résilié. Votre compte n’a pas été supprimé.",
+    "Non è stato ancora possibile chiudere il tuo abbonamento. Il tuo account non è stato eliminato.",
+    "Aún no se ha podido cancelar tu suscripción. Tu cuenta no se ha eliminado."
+  ],
+  "We need to check your subscription first. Your account has not been deleted.": [
+    "Wir müssen zuerst dein Abo prüfen. Dein Konto wurde nicht gelöscht.",
+    "Nous devons d’abord vérifier votre abonnement. Votre compte n’a pas été supprimé.",
+    "Dobbiamo prima verificare il tuo abbonamento. Il tuo account non è stato eliminato.",
+    "Primero tenemos que comprobar tu suscripción. Tu cuenta no se ha eliminado."
+  ],
+  "Your payment could not be confirmed yet. Please try again later.": [
+    "Deine Zahlung konnte noch nicht bestätigt werden. Bitte versuche es später erneut.",
+    "Votre paiement n’a pas encore pu être confirmé. Veuillez réessayer plus tard.",
+    "Non è stato ancora possibile confermare il tuo pagamento. Riprova più tardi.",
+    "Aún no se ha podido confirmar tu pago. Inténtalo de nuevo más tarde."
+  ],
   "Your free period is ready to start.": [
     "Dein kostenloser Zeitraum kann beginnen.",
     "Votre période gratuite est prête à commencer.",

@@ -88,6 +88,8 @@ export async function renderPublicDocument(request: Request, env: Record<string,
     if (catalogueQuery) navigation.searchParams.set('q', catalogueQuery);
     if (cursor) navigation.searchParams.set('cursor', cursor);
   }
+  // Stripe returns the reader here with this marker, which the membership page reads. It never enters the canonical URL.
+  if (route.page === 'jobs' && url.search === '?billing=return') navigation.search = url.search;
   if (route.page !== 'invalid' && (url.pathname !== navigation.pathname || url.search !== navigation.search)) return new Response(null, { status: 308, headers: { Location: navigation.href } });
   const explicitLocale = explicitRouteLocale(url.pathname);
   const initial: PublicBootstrap = { route, ...(explicitLocale ? { explicitLocale } : {}), renderedAt: new Date().toISOString(), outcome: route.page === 'invalid' ? 'not-found' : 'ready' };
