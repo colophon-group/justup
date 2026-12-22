@@ -183,6 +183,11 @@ export async function startVisitorRuntime({ now = Date.now, interpretIntent, cla
     setAvailable(value) { available = value; heartbeat(); },
     loseNext(method, path, when = () => true) { loss = { method, path, when }; },
     holdNext(method, path, when = () => true) { let reached, release, complete; const arrived = new Promise(resolve => { reached = resolve; }); const wait = new Promise(resolve => { release = resolve; }); const finished = new Promise(resolve => { complete = resolve; }); holds.push({ method, path, when, reached, wait, release, complete }); return { arrived, release, finished }; },
+    /** Gives an account a running paid period, as reconciled billing records it. */
+    grantPlus(username = 'assembled-reader') {
+      db.prepare(`INSERT INTO access_subscriptions(subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending)
+        SELECT ?,id,1,'active','monthly',?,0 FROM auth_accounts WHERE username=?`).run(`assembled-${username}`, now() + 30 * 86400000, username);
+    },
     count: table => db.prepare(`SELECT count(*) n FROM ${table}`).get().n,
     workspaces: () => db.prepare('SELECT state_json,revision FROM justup_workspaces').all().map(row => ({ revision: row.revision, ...JSON.parse(row.state_json) })),
     close,

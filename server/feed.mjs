@@ -209,14 +209,16 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     if(typeof ownerId!=='string'||!ownerId||!['followed','requested'].includes(view)||!Array.isArray(companyIds))throw problem('invalid_input');
     return companyPage({...options,privateScope:{ownerId,view,companyIds}});
   }
-  // A company being added answers its requesters only (ownerId). Everyone else gets the answer for a company that does not exist.
-  function company(id,{ownerId=null}={}) {
+  function listedCompany(id) {
     id=canonicalId(id);
     const source = db.prepare('SELECT * FROM justup_companies WHERE id=? OR id IN (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) ORDER BY newest_posting_at DESC, id LIMIT 1').get(id,id);
     if(source)return companyDto(source);
     const published=requests.published(id);
-    if(published)return {...published,setup:setup.publicSnapshot(id)};
-    const own=requests.privateTo(ownerId,id);
+    return published&&{...published,setup:setup.publicSnapshot(id)};
+  }
+  // A company being added answers its requesters only (ownerId). Everyone else gets the answer for a company that does not exist.
+  function company(id,{ownerId=null}={}) {
+    const own=listedCompany(id)??requests.privateTo(ownerId,canonicalId(id));
     if(!own)throw problem('not_found',404,'Not found.');
     return own;
   }
@@ -228,5 +230,5 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return requests.join(candidate,ownerId);
   }
   const companyPositions = (id, options) => list(options,company(id));
-  return { list, companies, accountCompanies, company, companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }
