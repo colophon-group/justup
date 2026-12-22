@@ -62,11 +62,13 @@ test('the compiler folds each catalogue text once however many values an answer 
   const label=i=>`City${i}, Region${i%5}, Country${i%3}`;
   const jobs=Array.from({length:60},(_,i)=>job(`j${i}`,{companyId:`c${i}`,sourceCompanyId:`c${i}`,companyName:`Company ${i}`,companySlug:`company-${i}`,locations:[{name:label(i),workplace:'remote'}]})),caps=intentCapabilities(jobs);
   const texts=new Set(caps.values.companies.flatMap(c=>[c.id,c.name,...c.aliases]).concat(caps.values.locations.flatMap(l=>[l,...l.split(',').flatMap(s=>[s,s.trim()])]))).size;
-  const known=n=>output({companyInclude:Array.from({length:n},(_,i)=>`company ${i}`),locations:Array.from({length:n},(_,i)=>label(i).toLowerCase())});
-  const unknown=n=>output({locations:Array.from({length:n},(_,i)=>`nowhere${i} ${'word '.repeat(20)}`.trim())},[{id:'r',text:'Somewhere',handling:'unsatisfied',reason:'Unknown.'}]);
-  for(const [make,ok] of [[known,true],[unknown,false]])for(const n of [1,32]){
+  // One requirement per field keeps each text within the schema's 1,000 characters.
+  const answer=filters=>output(filters,Object.entries(filters).map(([field,values])=>({id:field,text:values.join(' '),handling:'primary',reason:'Asked for.',bindings:[{field,values}]})));
+  const known=n=>answer({companyInclude:Array.from({length:n},(_,i)=>`company ${i}`),locations:Array.from({length:n},(_,i)=>label(i).toLowerCase())});
+  const unknown=n=>answer({locations:Array.from({length:n},(_,i)=>`nowhere${i} region${i}`)});
+  for(const [make,missing] of [[known,0],[unknown,1]])for(const n of [1,32]){
     let result;const folds=countFolds(t,()=>{result=compileIntent(make(n),caps);});
-    assert.equal(result.ok,ok,JSON.stringify(result.diagnostics));
+    assert.equal((result.diagnostics??[]).filter(d=>d.code==='unknown_value').length,missing*n);assert.equal(result.ok,!missing,JSON.stringify(result.diagnostics));
     // Beyond the catalogue: two forms of each value and the requirement texts.
     assert.ok(folds<=texts+4*n+4,`${folds} folds for ${n} values and ${texts} catalogue texts`);
   }
