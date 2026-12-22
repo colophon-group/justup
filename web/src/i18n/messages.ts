@@ -977,11 +977,11 @@ export const messages = {
     "Altri dettagli",
     "Más detalles"
   ],
-  "Name, website or industry": [
-    "Name, Website oder Branche",
-    "Nom, site ou secteur",
-    "Nome, sito o settore",
-    "Nombre, web o sector"
+  "Company name": [
+    "Name des Unternehmens",
+    "Nom de l’entreprise",
+    "Nome dell’azienda",
+    "Nombre de la empresa"
   ],
   "New": [
     "Neu",

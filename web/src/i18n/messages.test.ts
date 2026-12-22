@@ -89,8 +89,10 @@ function designText(key: string, locale: Translated): string | null {
 
 // Deliberate departures from the design's wording, each with its reason.
 const correction = 'The design\'s wording is wrong or unclear in this language, or is a second term for the same thing (D66).';
+const nameOnly = 'The design offers "Name, website or industry"; the catalogue search matches the company name only, and a field says what it does (D66).';
 const departures: Partial<Record<MessageKey, Partial<Record<Translated, string>>>> = {
   'Followed only': { de: correction },
+  'Company name': { de: nameOnly, fr: nameOnly, es: nameOnly },
   'Choose as many as you like. A posting only needs to match one.': { fr: correction },
   'Viewed': { fr: correction },
   'See monitored companies': { es: correction },
