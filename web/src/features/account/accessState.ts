@@ -47,7 +47,7 @@ export function accessText(state: AccessState, locale: InterfaceLocale): { headi
     case 'free-period': return { heading: t(state.legacy ? 'Welcome month' : 'Free week'), body: dated('Full access until {date}.', state.until) };
     case 'plus': return { heading: t('Justup Plus'), body: dated(state.renews ? 'Renews on {date}.' : 'Access continues until {date}.', state.until) };
     case 'free-period-ended': return { heading: t('Free period ended'), body: t('Your searches and followed companies stay saved. Subscribe to see the latest matches.') };
-    case 'paid-ended': return { heading: null, body: t('Paid access has ended.') };
+    case 'paid-ended': return { heading: t('Paid access ended'), body: t('Your searches and followed companies stay saved. Subscribe to see the latest matches.') };
     case 'other': return { heading: null, body: state.description ? translateNotice(locale, state.description) : null };
   }
 }

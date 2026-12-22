@@ -86,7 +86,7 @@ searches, drafts and viewed postings into the account.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the account's name and
   email address with Log out and Delete account, which is confirmed with a code sent by email. Your access: the plan the session carries, with a date only when the server
   sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
-  period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
+  period ended, or paid access ended when a subscription was the last grant to end; otherwise the
   server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus) to the membership
   page. Language & display: interface language (browser preference or one of the
   five; on a language address such as `/de/` it shows that language), and Reduce motion. Links to the privacy notice and terms sit at its foot.
