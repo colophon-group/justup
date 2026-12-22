@@ -256,8 +256,8 @@ first, and drops older texts when it stores the next one. A posting whose title 
 - **Time.** A request has 5 seconds and one retry, and all reads of one check have 15 seconds.
 - **Failures.** A description that is unavailable, missing (404 or 410) or empty leaves its posting unchecked for an
   hour; one that is over 512 KiB, not UTF-8, malformed or under 200 characters, for seven days. The other postings
-  are checked meanwhile. When a whole group of reads finds the host unavailable, the scan also pauses for 5 seconds.
-- **Not asked.** A posting that the rate, a 429 or the 15 seconds left unread stays undecided. The scan goes on when the
+  are checked meanwhile. When a whole group of reads finds the host unavailable, the search also pauses for 5 seconds.
+- **Not asked.** A posting that the rate, a 429 or the 15 seconds left unread stays undecided. Checking goes on when the
   host can be asked again.
 
 ## Freshness
@@ -305,7 +305,7 @@ company catalogue and pages read it. A company is never deleted, so it outlives 
 
 | Table | Holds |
 | --- | --- |
-| `justup_job_feed` | One narrow row per listed posting, stored newest first: source company, folded title and one value set for each of location, language, workplace, employment type and seniority. `evidence_key` identifies the version of the posting that a verdict of the AI filter belongs to: a hash of its ID, title and company name. It is null when the filter cannot judge the posting. |
+| `justup_job_feed` | One narrow row per listed posting, stored newest first: source company, folded title and one value set for each of location, language, workplace, employment type and seniority. `evidence_key` identifies the version of the posting that a verdict of the AI filter belongs to: a hash of its ID, title and company name. |
 | `justup_value_sets` | Each distinct list of values some listed posting carries. The filter values on offer are read here; a seniority set also holds its name. |
 | `justup_value_set_members` | Every filter value that matches a set. `Bern, Switzerland` also matches `Switzerland`, and `de-CH` also matches `de`; such wider values have `observed=0`. |
 | `justup_job_titles` | A three-character index of the folded titles. Terms of one or two characters are looked up in the feed row instead. Titles are folded when a sweep writes them and each term once per query; a term over 100 characters or with more than 30 combining marks in a row matches no title. |

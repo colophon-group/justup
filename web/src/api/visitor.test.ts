@@ -55,6 +55,8 @@ test("unknown and pending hidden matches never become a fabricated count or prec
     { status: "pending", count: null }, { status: "unavailable", count: null },
   ]) assert.deepEqual(decodeResults({ ...result(), hiddenMatches }).hiddenMatches, hiddenMatches);
   assert.deepEqual(decodeResults(result()).hiddenMatches, { status: "unavailable", count: null });
+  assert.equal(decodeResults({ ...result(), ai: { status: "matching", newerUnchecked: true } }).ai.newerUnchecked, true);
+  assert.throws(() => decodeResults({ ...result(), ai: { status: "matching", newerUnchecked: "yes" } }), /invalid/);
   for (const hiddenMatches of [
     { status: "pending", count: 0 }, { status: "unavailable", count: 5 },
     { status: "exact", count: null }, { status: "lower_bound", count: -1 },
