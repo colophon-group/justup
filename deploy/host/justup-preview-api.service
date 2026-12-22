@@ -1,0 +1,64 @@
+# The API. It listens on loopback and has no other network access.
+[Unit]
+Description=Justup API
+RequiresMountsFor=/srv/justup_preview
+ConditionPathExists=/srv/justup_preview/current
+
+[Service]
+User=justup-preview-api
+Group=justup-preview-api
+SupplementaryGroups=justup-preview-state
+Slice=justup-preview.slice
+WorkingDirectory=/srv/justup_preview/current/app
+Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
+Environment=JUSTUP_SHARED_STATE=true
+Environment=JUSTUP_SERVICES_ENABLED=true
+Environment=JUSTUP_PORT=8787
+EnvironmentFile=/srv/justup_preview/current/config/api.env
+EnvironmentFile=/srv/justup_preview/current/identity.env
+ExecStart=/srv/justup_preview/current/runtime/bin/node server/main.mjs
+Restart=on-failure
+# A service that keeps failing is retried ever more rarely, up to every ten minutes.
+RestartSec=5s
+RestartSteps=6
+RestartMaxDelaySec=10min
+TimeoutStopSec=30s
+MemoryMax=320M
+TasksMax=32
+LimitNOFILE=1024
+ReadWritePaths=/srv/justup_preview/state
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+UMask=0007
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+# Temporary files stay off the root disk: a small /tmp in memory, SQLite's /var/tmp on the volume.
+TemporaryFileSystem=/tmp:size=32M,mode=1777,nosuid,nodev
+BindPaths=/srv/justup_preview/tmp/api:/var/tmp
+InaccessiblePaths=-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+LimitCORE=0
+LogNamespace=justup
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
