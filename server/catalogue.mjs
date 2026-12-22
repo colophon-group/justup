@@ -1,6 +1,6 @@
 // The public companies in the order of the catalogue. Read when changing that
 // order, what the company search matches, or when a company becomes public.
-import { parentHosts } from './shared-hosts.mjs';
+import { isSharedHost, parentHosts } from './shared-hosts.mjs';
 
 const compare = (a, b) => a.name.localeCompare(b.name, 'en') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 /** Company names compare in this form. */
@@ -45,13 +45,15 @@ export function updateCatalogue(db) {
 
 // A company matches by a part of its name, or by its official host when the
 // text is a web address: the host itself, one below it, or one above it that
-// can belong to the same company.
-const MATCHES = '(instr(name_fold,$text)>0 OR instr(hosts,$host)>0 OR EXISTS(SELECT 1 FROM json_each($parents) WHERE instr(hosts,value)>0))';
+// can belong to the same company. A shared host matches only itself, and a
+// page on it belongs to a customer whom the host cannot tell.
+const MATCHES = '(instr(name_fold,$text)>0 OR instr(hosts,$host)>0 OR EXISTS(SELECT 1 FROM json_each($exact) WHERE instr(hosts,value)>0))';
 function search(text) {
-  let host = '';
-  try { host = bare(new URL(/^https?:\/\//u.test(text) ? text : `https://${text}`).hostname); } catch { /* not an address */ }
-  const address = host.includes('.');
-  return { text, host: address ? `.${host}\n` : null, parents: JSON.stringify(address ? parentHosts(host).map((parent) => `\n.${parent}\n`) : []) };
+  let url = null;
+  try { url = new URL(/^https?:\/\//u.test(text) ? text : `https://${text}`); } catch { /* not an address */ }
+  const host = url ? bare(url.hostname) : '', address = host.includes('.'), shared = isSharedHost(host);
+  const exact = !address ? [] : !shared ? parentHosts(host) : url.pathname === '/' && !url.search ? [host] : [];
+  return { text, host: address && !shared ? `.${host}\n` : null, exact: JSON.stringify(exact.map((value) => `\n.${value}\n`)) };
 }
 
 // The position of the last company that does not come after `last`. The company

@@ -87,9 +87,10 @@ test('a web address finds the company with that official host, and a plain word 
 
 test('an address on a shared host finds neither the service nor another customer of it', (t) => {
   const f = fixture(t);
-  f.sweep([['pages', 'Pages', 'github.io'], ['one', 'One', 'one.github.io'], ['board', 'Board', 'www.workable.com'], ['search', 'Search', 'www.google.com']]);
-  for (const q of ['two.github.io', 'https://apply.workable.com/two', 'https://sites.google.com/two']) assert.deepEqual(f.walk({ q }), [], q);
-  for (const [q, id] of [['one.github.io', 'one'], ['docs.one.github.io', 'one'], ['workable.com', 'board'], ['careers.google.com', 'search']]) assert.deepEqual(f.walk({ q }), [id], q);
+  f.sweep([['pages', 'Pages', 'github.io'], ['one', 'One', 'one.github.io'], ['board', 'Board', 'www.workable.com'], ['search', 'Search', 'www.google.com'],
+    ['site', 'Site', 'sites.google.com'], ['stories', 'Stories', 'medium.com'], ['applied', 'Applied', 'apply.workable.com']]);
+  for (const q of ['two.github.io', 'https://apply.workable.com/two', 'https://sites.google.com/view/two', 'https://medium.com/@two', 'medium.com/@two', 'https://sites.google.com/?two', 'https://github.io/two', 'two.medium.com']) assert.deepEqual(f.walk({ q }), [], q);
+  for (const [q, id] of [['github.io', 'pages'], ['https://www.medium.com/', 'stories'], ['sites.google.com', 'site'], ['one.github.io', 'one'], ['https://one.github.io/jobs', 'one'], ['docs.one.github.io', 'one'], ['workable.com', 'board'], ['careers.google.com', 'search']]) assert.deepEqual(f.walk({ q }), [id], q);
 });
 
 test('host rules know recruiting services and the hosts above one', () => {
