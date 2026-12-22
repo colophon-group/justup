@@ -297,7 +297,7 @@ test('candidate URLs/domain/name must be grounded in the exact retained official
 test('a stopped lookup ends only when its model process has ended and its spend is settled',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());const stop=new AbortController();let ended=false;
   const harness=createFakeHarness({db,answers:{web_discovery:(_,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>setTimeout(()=>{ended=true;reject(new Error('killed'));},600),{once:true}))}});
-  const lookup=resolveCompanyIdentity({input:'Example Company',domain:null,careerUrl:null,scope:null},{harness,signal:stop.signal});
+  const lookup=resolveIdentity({input:'Example Company',domain:null,careerUrl:null,scope:null},{harness,signal:stop.signal});
   await new Promise(resolve=>setImmediate(resolve));stop.abort();
   await assert.rejects(lookup,{code:'task_timeout'});assert.equal(ended,true);
   assert.deepEqual({...db.prepare("SELECT count(*) calls,sum(settled_nano IS NULL) open FROM justup_model_spend WHERE scope='app'").get()},{calls:1,open:0});
