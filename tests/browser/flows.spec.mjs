@@ -399,7 +399,8 @@ test('settings can open deletion confirmation and Escape restores a useful accou
   await mockApi(page); await page.goto('/');
   await page.getByRole('button', { name: 'Settings', exact: true }).click(); await expect(page.locator('#settings-dialog')).toBeVisible(); await capture(page, 'desktop-settings');
   await page.getByRole('button', { name: 'Delete account', exact: true }).click();
-  await expect(page.locator('#delete-account-dialog')).toBeVisible(); await expect(page.locator('#settings-dialog')).not.toBeVisible(); await capture(page, 'desktop-delete-confirmation');
+  await expect(page.locator('#delete-account-dialog')).toBeVisible(); await expect(page.locator('#settings-dialog')).not.toBeVisible();
+  await expect(page.locator('#delete-account-dialog .dialog-actions').getByRole('button', { name: 'Keep account' })).toBeFocused(); await capture(page, 'desktop-delete-confirmation');
   await page.keyboard.press('Escape'); await expect(page.locator('#delete-account-dialog')).not.toBeVisible(); await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeFocused();
 });
 

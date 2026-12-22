@@ -197,6 +197,29 @@ test('saving again after an outage keeps this edit and the other tab\'s draft wi
   await page.clock.runFor(6000); await expect.poll(() => state.read().state.drafts).toEqual({ 'search-1': 'Library here', 'search-2': 'Garden elsewhere' });
 });
 
+for (const again of [false, true]) test(`text typed after a question that outlived a failed read ${again ? 'keeps a way to save it while reading fails' : 'is saved'}`, async ({ page }) => {
+  await page.clock.install(); const state = twoDrafts(); let down = false;
+  const calls = await mockApi(page, {
+    'GET /session': guest(), 'GET /visitor/searches': { items: [search(), garden] }, 'GET /visitor/searches/search-1/results': completed([]),
+    'GET /visitor/workspace': () => down ? { status: 503, body: { error: { code: 'unavailable', message: 'The service could not complete this request.' } } } : state.read(),
+    'PATCH /visitor/workspace': state.save,
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Library draft');
+  elsewhere(state, { 'search-1': 'Library elsewhere' });
+  await page.locator('#query').fill('Library here'); await page.clock.runFor(6000); await expect(page.locator('#workspace-conflict')).toBeVisible();
+  down = true; await resumePage(page); await expect(page.locator('#workspace-sync-status')).toContainText('Saved workspace unavailable');
+  down = again; const before = workspaceReads(calls);
+  await page.locator('#use-saved-drafts').click(); await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+  await expect.poll(() => workspaceReads(calls)).toBe(before + 1); await expect(page.locator('#query')).toHaveValue('Library elsewhere');
+  await page.locator('#query').fill('Library afterwards'); await page.locator('#query').blur();
+  if (again) {
+    await expect(page.locator('#retry-workspace')).toBeVisible(); down = false; await page.locator('#retry-workspace').click();
+    await expect(page.locator('#retry-workspace')).toHaveCount(0);
+  }
+  await page.clock.runFor(6000); await expect.poll(() => state.read().state.drafts['search-1']).toBe('Library afterwards');
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+});
+
 for (const lost of [false, true]) test(`creating a search ${lost ? 'whose answer is lost ' : ''}leaves a draft changed elsewhere meanwhile`, async ({ page }) => {
   const state = twoDrafts(), made = { ...search(1, 'Archive jobs'), id: 'search-3', title: 'Archive desk' }; let created = false;
   let release; const held = new Promise(resolve => { release = resolve; });

@@ -282,10 +282,15 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) throw new Error("Your latest edits are still being saved. Please try again.");
   }, [save, sendViewed, project, refreshOwnedDeletion]);
-  // The reader leaves the text field. An open question or a failed read keeps its own message: another
-  // one would move its buttons away from the pointer that is pressing them, and the click would be lost.
+  const retry = () => {
+    const known = knownBase();
+    if (pendingDeletion.current || ready.current) void flush().catch(() => {});
+    else reading.current = known ? read(undefined, true, known) : read();
+  };
+  // The reader leaves the text field. While a question or the message of a failed read is shown, another
+  // message would move its buttons away from the pointer that is pressing them, and the click would be lost.
   const saveOnLeave = () => {
-    if (heldConflict.current || !ready.current && !loading && !pendingDeletion.current) return;
+    if (heldConflict.current || syncError && !ready.current && !loading && !pendingDeletion.current) return;
     void flush().catch(() => {});
   };
   const deleteOwnedSearch = async (id: string, onDeleted: () => void) => {
@@ -334,6 +339,8 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     heldConflict.current = null; setConflict(null); base.current = held.remote.state;
     apply({ type: "restored", searches: held.searches, saved, preserveLocal: false, authoritative: true });
     setSyncError("");
+    // The question may have outlived a failed read. Nothing is saved before the stored copies are read again.
+    if (!ready.current) retry();
     if (choice === "local") queueMicrotask(() => { void save().catch(() => {}); });
   };
   const recover = async (draftId: string, action: "use" | "discard") => {
@@ -390,5 +397,5 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     }
   };
   return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, saveOnLeave, deleteOwnedSearch, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
-    retry: () => { if (pendingDeletion.current) void flush().catch(() => {}); else if (!ready.current) { const known = knownBase(); reading.current = known ? read(undefined, true, known) : read(); } else void flush().catch(() => {}); } };
+    retry };
 }
