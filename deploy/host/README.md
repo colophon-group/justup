@@ -357,6 +357,10 @@ set, its copies and the replaced database. Work as root in one shell with the
    journal also has what was deleted since. When that one is damaged, even if its first line can still be read,
    [recover it](../../server/README.md#recover-the-journal) first.
 
+   It cannot tell when this host got a new journal because the old one was [lost](#when-the-journal-is-lost-everywhere). Never
+   restore a set or a journal from before the new journal: it brings back accounts deleted since. The bucket keeps such copies for
+   up to five days.
+
    Go on only when all of it succeeds. Otherwise [undo it](#undo-an-unfinished-restore) before you try again or start Justup.
 5. Compare the database with Stripe, as the runner's user with its settings. The API does not start before this has
    completed. While `restore/old` is there, the restore before it is unfinished, and both commands of this step end at once without
@@ -478,7 +482,8 @@ order it, and the site stays closed until step 7. Work as root on the host, in o
 5. Compare the database with Stripe as in step 5 [above](#restore), and handle everything it lists, or record with `--skip`
    that nobody ever paid. Then start the API and the runner with `systemctl enable --now`.
 6. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
-   `systemctl start justup-backup.service`.
+   `systemctl start justup-backup.service`. Never restore a set or a journal from before the new journal: it brings back accounts
+   deleted since. The bucket keeps such copies for up to five days.
 7. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
    `justup-deploy start-backups restored`. The first import can need an operator, as after step 5 [above](#restore).
 8. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
