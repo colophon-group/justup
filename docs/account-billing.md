@@ -199,7 +199,8 @@ but billing is off: to stop selling, keep billing on and set the switch to `fals
 deployment before the sale, so that the release before the opening can serve subscribers too.
 
 The database keeps the opening date in `justup_plus_opening`, and `plus-sales.mjs` owns it. Only the API writes it, in one
-transaction at startup; API and runner read it whenever they decide access.
+transaction at startup; API and runner read it whenever they decide access. `selling` in the same row is the switch as the API last
+started with it, for the runner's [mail about the opening](#the-mail-about-the-opening).
 
 - Plus has opened when the date has passed with Plus on sale, or when somebody has begun to buy. From then on the date stays.
 - Before that, a coming date in the setting replaces the stored one, and removing the setting removes it.
@@ -219,6 +220,35 @@ not part of the rule, so closing the sale gives nobody access back.
 
 `GET /session` carries `plusOnSale`. While it is false, a checkout is refused with 409 `plus_not_on_sale` before anything is
 written, and `canCheckout` is false. A checkout started before is finished.
+
+## The mail about the opening
+
+Everybody who had an account before Plus opened gets one mail that says when their full access ends. `opening-mail.mjs` owns
+it: who gets it, the text in five languages and the pace. The runner sends it through the [code mailer](auth.md#configure-mail), which holds the Resend client
+and counts all mails.
+
+- It goes to an account created before the opening date whose access is free and has an end. That is read again before every
+  request, so an account that is being deleted, has a subscription, owes a payment or has one being checked gets none.
+- It is sent from the opening date until seven days later, only while Plus is on sale. Closing the sale stops it within seconds, and
+  opening it again continues. The end of access does not depend on the mail.
+- One mail starts at most every five seconds, never while a code waits, and only while less than 70% of the code mails of the day and
+  the month are used. When that share or Resend's quota is used up, it goes on the next UTC day.
+- The row in `justup_account_mails` is written before the request, and `sent_at` marks the mail as settled. Its ID comes from the account,
+  and Resend answers a repeated ID for 24 hours without a second mail. So a mail without an answer is repeated with the same ID and text
+  every ten minutes for 23 hours. After that it counts as settled, because another try could be a second mail. While 20 mails are
+  without an answer, no further account is begun.
+- The row is deleted with the account. An account created again is younger than the opening and gets no mail.
+
+The runner logs these events, without addresses:
+
+| Event | Meaning |
+| --- | --- |
+| `opening_mail` | Every hour: `state` (`sending` or `sale_closed`), and how many accounts are `settled`, `open` and, among the open ones, `unanswered`. The last one has `open: 0`. |
+| `opening_mail_held` | At the start and once a day: the mail waits after a restore. |
+| `opening_mail_unconfirmed` | Resend confirmed no try for this `accountId` within 23 hours. The reader may not have the mail. |
+
+A backup does not know who was sent the mail after it was taken. A database prepared within the seven days therefore holds the
+mail until the operator [says who has it](../server/README.md#continue-the-mail-about-the-opening).
 
 ## The free week
 

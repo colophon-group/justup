@@ -1,7 +1,7 @@
 // The one mail about the opening of Plus: it tells everybody who had an account before when their full access ends. Read
 // when changing who gets it, its text, its limits, or what a restore means for it.
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { normalizedEmail } from './account-provider-clients.mjs';
 import { booleanEnv, runtimeEnv } from './config.mjs';
@@ -114,13 +114,15 @@ export function createOpeningMailer({ db, mailer, now = Date.now, logger = () =>
     }
     return null;
   }
-  // How far it has come, every hour and whenever that changes in kind, until nobody is left.
+  // How far it has come, whenever that changes in kind and then every hour, until nobody is left. That the mail is held
+  // needs the operator, so it has an event of its own, once a day.
   function report({ opensAt, onSale, held }) {
     const state = held ? 'held' : onSale ? 'sending' : 'sale_closed';
-    if (now() - reportedAt < HOUR_MS && reported.startsWith(state)) return;
+    if (now() - reportedAt < (held ? 24 : 1) * HOUR_MS && reported.startsWith(state)) return;
     const { settled, waiting } = db.prepare('SELECT count(sent_at) settled,count(*)-count(sent_at) waiting FROM justup_account_mails WHERE kind=?').get(KIND);
     const open = [...untold(db, now, opensAt)].length + waiting, line = `${state}:${settled}:${open}`;
-    if (open || line !== reported) log({ event: 'opening_mail', state, settled, open, unanswered: waiting });
+    if (held) log({ event: 'opening_mail_held', settled, open });
+    else if (open || line !== reported) log({ event: 'opening_mail', state, settled, open, unanswered: waiting });
     reportedAt = now(); reported = line;
   }
   return {
@@ -162,12 +164,14 @@ export function resumeOpeningMail({ db, addresses, now = Date.now }) {
 }
 
 function readAddresses(path) {
+  if (!lstatSync(path).isFile()) throw new Error('Name a regular file with one address per line.');
   const lines = readFileSync(path, 'utf8').split(/\r?\n/).map(line => line.trim());
   // The message names the line, never the address.
   const addresses = lines.flatMap((line, index) => { if (!line) return []; try { return [normalizedEmail(line)]; } catch { throw new Error(`Line ${index + 1} is not one email address.`); } });
   if (!addresses.length) throw new Error('The file names no address. If Resend shows no such mail, use --sent-to-nobody.');
   return addresses;
 }
+// Prints counts only. The file with the addresses is deleted once their accounts are marked, and kept when anything fails before.
 export function openingMailCommand({ args, env = process.env, now }) {
   const [mode, path] = args, nobody = mode === '--sent-to-nobody' && args.length === 1;
   if (!nobody && !(mode === '--sent-to' && args.length === 2)) throw new Error('Usage: node server/opening-mail.mjs --sent-to <file> | --sent-to-nobody');
@@ -175,7 +179,10 @@ export function openingMailCommand({ args, env = process.env, now }) {
   if (!dbPath || !lstatSync(dbPath).isFile()) throw new Error('Name the restored application database at its live path.');
   process.umask(sharedState ? 0o007 : 0o077);
   const store = openStore(dbPath, { sharedState });
-  try { return { openingMail: 'resumed', ...resumeOpeningMail({ db: store.db, addresses, now }) }; } finally { store.close(); }
+  let result; try { result = { openingMail: 'resumed', ...resumeOpeningMail({ db: store.db, addresses, now }) }; } finally { store.close(); }
+  if (nobody) return result;
+  try { unlinkSync(path); } catch { throw new Error('The accounts are marked and the mail goes on, but the file with the addresses could not be deleted. Delete it yourself.'); }
+  return { ...result, addressFile: 'deleted' };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)

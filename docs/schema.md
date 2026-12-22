@@ -21,7 +21,8 @@ values are unrelated to the database epoch.
 Restore a backup to a new separate file, then prepare it with
 `node server/main.mjs --prepare-restored-db /private/restored.sqlite --plus-opened-at 2027-01-15T08:00:00Z`, with the date on which
 Plus [opened](account-billing.md#open-and-close-the-sale), or `never`. There is no default: a backup can be older than the opening or its last
-change. The output shows both as `plusOpening:{backup,stated}`, and the API reports `plus_opening_differs` when `JUSTUP_PLUS_OPENED_AT` names another date. The command checks the epoch, repeats
+change. The output shows both as `plusOpening:{backup,stated}`, and the API reports `plus_opening_differs` when `JUSTUP_PLUS_OPENED_AT` names another date. Within seven days after
+the opening, the [mail about it](account-billing.md#the-mail-about-the-opening) is held. The command checks the epoch, repeats
 the deletions made since the backup and revokes every restored session. It refuses the live database path and never activates or overwrites the live
 database.
 

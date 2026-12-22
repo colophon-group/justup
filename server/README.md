@@ -110,6 +110,7 @@ Restore in this order:
 5. Compare the database with Stripe: `node server/restored-billing.mjs --check`, with the environment and configuration of the queue runner, which holds the Stripe key. The API does not start before this has completed. Keep the output, and handle what it lists as described below.
 6. Start the API, the queue runner and the ingest timer.
 7. Look up each account named in a `billing_check_unresolved` line in Stripe. `check_failures` in `justup_billing_accounts` counts the failures since its last successful check. Its paid access stays paused until a check succeeds.
+8. Within seven days after Plus opened, [continue the mail about it](#continue-the-mail-about-the-opening).
 
 The comparison changes one thing at Stripe: it expires every open checkout, so that nobody can pay for a checkout this database does not know. It never charges, cancels or refunds. It then links a customer, and its one live subscription, to the account that holds the same `justup_reference`, and the check that the API queues after its start settles paid access. It prints `{restoredBilling:"checked",customersLinked,subscriptionsLinked,unmatchedSubscriptions:[{subscription,customer}],unmatchedCustomers}` with Stripe IDs only:
 
@@ -126,6 +127,15 @@ Where Stripe was never used, or to open the API without the comparison, record t
 A backup can be prepared only by a release with the same [schema epoch](../docs/schema.md). Restore an older one with the release that wrote it.
 
 Never start the API on a file that was not prepared. Startup does not refuse a backup when no deletion followed it, which is the common case: the API then runs with the old sessions and the old paid access. A backup taken within three minutes before a single later deletion is not refused either, because it looks like a crash before the commit, and the deleted record stays.
+
+### Continue the mail about the opening
+
+A database prepared within seven days after Plus opened holds the [mail about it](../docs/account-billing.md#the-mail-about-the-opening), because a backup does not know who was sent it later. Nothing is sent until one of these commands has run as the API user, with `JUSTUP_DB_PATH` set and `JUSTUP_SHARED_STATE` as in the API's settings:
+
+- `node server/opening-mail.mjs --sent-to <file>`: the file names every address to which Resend shows this mail as sent, one per line. Take all of them since the opening, not only those since the backup. Their accounts count as told, and the runner continues with the others.
+- `node server/opening-mail.mjs --sent-to-nobody`: Resend shows no such mail.
+
+The command prints counts only: `told` accounts, and addresses that are `unknown` because their account is gone or younger than the backup. It deletes the file and says so (`addressFile: "deleted"`). When it refuses a line it names its number, changes nothing and keeps the file. Create the file with mode `0600` in a directory in which the API user may delete it, and delete every other copy.
 
 ### Recover the journal
 

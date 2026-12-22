@@ -1,7 +1,7 @@
 // The mail about the opening of Plus: who gets it, that nobody gets it twice, and when it waits or stops. Real SQLite and
 // the runner's mail loop with a stand-in for Resend; fixed clock; nothing is sent.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -130,12 +130,13 @@ test('after a restore the mail waits until the operator names who already has it
   const f = await opened(t, ['before', 'after', 'open']); f.set(OPENING); await f.next();
   const backup = join(f.directory, 'backup.sqlite'); f.db.prepare('VACUUM INTO ?').run(backup); await f.next(); assert.deepEqual(f.got(), ['before', 'after']);
   const r = setup(t, { path: backup }); r.set(OPENING + DAY); statePlusOpening({ db: r.db, plusOpenedAt: OPENED_AT, now: r.now }); r.sale(true); r.start();
-  await r.run(HOUR); assert.deepEqual(r.got(), []); assert.deepEqual(r.events.at(-1), { event: 'opening_mail', state: 'held', settled: 1, open: 2, unanswered: 0 });
+  await r.run(HOUR); assert.deepEqual(r.got(), []); assert.deepEqual(r.events, [{ event: 'opening_mail_held', settled: 1, open: 2 }]);
   const list = join(f.directory, 'sent.txt'), command = (...args) => openingMailCommand({ args, env: { JUSTUP_DB_PATH: backup }, now: r.now });
   writeFileSync(list, 'before@example.test\nnot an address\n'); assert.throws(() => command('--sent-to', list), /^Error: Line 2 is not one email address\.$/);
-  writeFileSync(list, '\n'); assert.throws(() => command('--sent-to', list), /names no address/);
+  writeFileSync(list, '\n'); assert.throws(() => command('--sent-to', list), /names no address/); assert.ok(existsSync(list), 'a file that was not used stays');
+  await r.run(); assert.deepEqual(r.got(), [], 'a command that failed releases nothing');
   writeFileSync(list, 'Before@example.test\nafter@example.test\ngone@example.test\n');
-  assert.deepEqual(command('--sent-to', list), { openingMail: 'resumed', told: 2, unknown: 1 });
+  assert.deepEqual(command('--sent-to', list), { openingMail: 'resumed', told: 2, unknown: 1, addressFile: 'deleted' }); assert.equal(existsSync(list), false);
   await r.run(); assert.deepEqual(r.got(), ['open']);
   assert.throws(() => command('--sent-to-nobody'), /not held/);
 });
