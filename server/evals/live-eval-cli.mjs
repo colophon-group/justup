@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { ANTHROPIC_PROVIDER, createModelClient, readAnthropicApiKey, readModelChoice } from '../anthropic.mjs';
 import { createFakeModelClient } from '../model-fake.mjs';
-import { createCompanyResolver } from '../company-resolution.mjs';
+import { createCompanyResolver, fetchCompanyEvidence } from '../company-resolution.mjs';
 import { createHarness } from '../harness.mjs';
 import { createClaudeCodeAdapter } from '../harness-claude-code.mjs';
 import { createFakeCompanyResearch } from '../harness-fake.mjs';
@@ -57,7 +57,7 @@ export async function runLiveEval(argv, { env = process.env, signal } = {}) {
       const research = dryRun ? createFakeCompanyResearch({ ledger })
         : { harness: createHarness({ ledger, adapter: createClaudeCodeAdapter({ executable: runtimeEnv(env, 'CLAUDE_CODE_PATH'), apiKey: readAnthropicApiKey(env) }) }) };
       const meter = companyMeter();
-      const model = createCompanyResolver({ ...research, onMetric: meter.onMetric });
+      const model = createCompanyResolver({ ...research, fetchPage: meter.watchFetch(research.fetchPage ?? fetchCompanyEvidence), onMetric: meter.onMetric });
       result = await evaluateCompanies({ model, db, meter, modelName: research.harness.modelFor('company_resolution'), toolVersion: research.harness.toolVersion, signal });
     } else {
       const client = dryRun ? createFakeModelClient({ ledger })

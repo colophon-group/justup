@@ -7,6 +7,7 @@ import { request as coreHttpsRequest } from 'node:https';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { COMPANY_EVIDENCE_MAX_BYTES } from './companies.mjs';
 import { createCompanyResolver, fetchCompanyEvidence, publicIpv4, resolveCompanyIdentity as resolveIdentity } from './company-resolution.mjs';
@@ -90,13 +91,46 @@ test('DNS rebinding/private results, redirects escaping origin, non-HTTPS and ov
   }),{code:'invalid_output'});
   assert.deepEqual(requests,['acme.com']);
   await assert.rejects(()=>fetchCompanyEvidence('http://acme.com/'),{code:'invalid_input'});
-  const oversized=COMPANY_EVIDENCE_MAX_BYTES+1;
+});
+const fetchOne=(response)=>fetchCompanyEvidence('https://acme.com/',{resolveAddresses:async()=>['8.8.8.8'],request:fakeHttps([response])});
+test('a body longer than the bound is cut there and marked, never split inside a character',async()=>{
+  const body='<title>Acme</title>'+'é'.repeat(COMPANY_EVIDENCE_MAX_BYTES);
+  const page=await fetchOne({body,headers:{'content-type':'text/html','content-length':String(Buffer.byteLength(body))}});
+  assert.equal(page.cut,true);assert.ok(page.bytes<=COMPANY_EVIDENCE_MAX_BYTES&&page.bytes>=COMPANY_EVIDENCE_MAX_BYTES-1);
+  assert.equal(Buffer.byteLength(page.text),page.bytes);assert.ok(!page.text.includes('\ufffd'));
+  assert.equal(page.sha256,createHash('sha256').update(page.text).digest('hex'));
+  assert.equal((await fetchOne({body:'<h1>Acme</h1>'})).cut,false);
+});
+test('gzip, deflate and br bodies are decoded with the same bound on their output',async()=>{
+  const body='<title>Acme</title><h1>Acme</h1>';
+  for(const [encoding,pack] of [['gzip',gzipSync],['deflate',deflateSync],['br',brotliCompressSync]]){
+    const page=await fetchOne({body:pack(body),headers:{'content-type':'text/html','content-encoding':encoding}});
+    assert.equal(page.text,body,encoding);assert.equal(page.cut,false);
+  }
+  const bomb=gzipSync(Buffer.alloc(64*1024*1024,'a'));
+  const started=performance.now(),page=await fetchOne({body:bomb,headers:{'content-type':'text/html','content-encoding':'gzip'}});
+  assert.equal(page.cut,true);assert.equal(page.bytes,COMPANY_EVIDENCE_MAX_BYTES);assert.ok(performance.now()-started<2000);
+  await assert.rejects(fetchOne({body:'<h1>Acme</h1>',headers:{'content-type':'text/html','content-encoding':'gzip'}}),{code:'invalid_output',reason:'encoding'});
+  await assert.rejects(fetchOne({body:'<h1>Acme</h1>',headers:{'content-type':'text/html','content-encoding':'compress'}}),{code:'invalid_output',reason:'encoding'});
+});
+test('a declared single-byte charset is decoded and kept as UTF-8 text',async()=>{
+  const latin=Buffer.from('<title>Café Acme</title>','latin1');
   for(const response of [
-    {headers:{'content-type':'text/html','content-length':String(oversized)}},
-    {body:'x'.repeat(oversized)}
-  ])await assert.rejects(()=>fetchCompanyEvidence('https://acme.com/',{
-    resolveAddresses:async()=>['8.8.8.8'],request:fakeHttps([response])
-  }),{code:'output_limit'});
+    {body:latin,headers:{'content-type':'text/html; charset=ISO-8859-1'}},
+    {body:Buffer.concat([Buffer.from('<meta charset="windows-1252">'),latin]),headers:{'content-type':'text/html'}},
+  ]){
+    const page=await fetchOne(response);
+    assert.ok(page.text.includes('Café Acme'));assert.equal(page.bytes,Buffer.byteLength(page.text));
+  }
+  await assert.rejects(fetchOne({body:'<h1>Acme</h1>',headers:{'content-type':'text/html; charset=no-such-charset'}}),{code:'invalid_output',reason:'charset'});
+});
+test('a page follows up to four redirects on its host and says why it was refused',async()=>{
+  const hops=n=>Array.from({length:n},(_,i)=>({status:302,headers:{location:`/step-${i}`}}));
+  assert.equal((await fetchCompanyEvidence('https://acme.com/',{resolveAddresses:async()=>['8.8.8.8'],request:fakeHttps([...hops(4),{body:'<h1>Acme</h1>'}])})).finalUrl,'https://acme.com/step-3');
+  await assert.rejects(fetchCompanyEvidence('https://acme.com/',{resolveAddresses:async()=>['8.8.8.8'],request:fakeHttps(hops(5))}),{code:'invalid_output',reason:'redirects'});
+  await assert.rejects(fetchOne({status:403}),{code:'invalid_output',reason:'status 403'});
+  await assert.rejects(fetchOne({body:'{}',headers:{'content-type':'application/json'}}),{code:'invalid_output',reason:'type'});
+  await assert.rejects(fetchCompanyEvidence('https://acme.com/',{resolveAddresses:async()=>['10.0.0.1']}),{code:'invalid_output',reason:'address'});
 });
 test('a full bounded official page can qualify even when its scripts exceed the inference excerpt budget',async()=>{
   const body='<title>Acme</title><script>const fixture = "<!--";'+('private-script-stays-out;'.repeat(12_000))
@@ -115,10 +149,9 @@ test('a full bounded official page can qualify even when its scripts exceed the 
   assert.equal(result.evidenceProvenance[0].bytes,Buffer.byteLength(body));
   assert.equal(result.evidenceProvenance[0].sha256,createHash('sha256').update(body).digest('hex'));
 });
-test('only complete identity-encoded UTF-8 HTML can supply heading evidence',async()=>{
+test('only HTML that decodes in its declared charset can supply heading evidence',async()=>{
   for(const response of [
     {body:'<h1>Acme</h1>',headers:{'content-type':'text/plain'}},
-    {body:'<h1>Acme</h1>',headers:{'content-type':'text/html','content-encoding':'gzip'}},
     {body:Buffer.from([0xff,0x3c])}
   ])await assert.rejects(()=>fetchCompanyEvidence('https://acme.com/',{
     resolveAddresses:async()=>['8.8.8.8'],request:fakeHttps([response])
@@ -266,10 +299,20 @@ test('discovery may make one WebSearch call and the grounded decision none, with
   assert.equal(stages,1);
 });
 test('discovered source URLs cannot bypass official-domain and trusted fetched evidence checks',async()=>{
-  for(const sourceUrls of [[],['https://other.com/'],['https://127.0.0.1/'],['https://boards.greenhouse.io/acme']]){
+  for(const sourceUrls of [[],['https://other.com/'],['https://other.com/','https://127.0.0.1/'],['https://127.0.0.1/'],['https://boards.greenhouse.io/acme']]){
     const result=()=>resolveCompanyIdentity(companyTask({domain:null}),{fetchPage:()=>assert.fail('Untrusted discovery cannot fetch.'),executeStage:async()=>({data:{status:'discovered_domain',domain:'acme.com',sourceUrls,clarification:null},usage,toolCalls:1})});
     if(!sourceUrls.length)await assert.rejects(result,{code:'invalid_output'});else assert.equal((await result()).data.status,'unresolved');
   }
+});
+
+test('a discovery source off the proposed domain is dropped and the official one is still checked',async()=>{
+  const fetched=[];
+  const result=await resolveCompanyIdentity(companyTask({domain:null}),{fetchPage:async url=>{fetched.push(url);return page(url);},
+    executeStage:async ({stage})=>stage==='web_discovery'
+      ?{data:{status:'discovered_domain',domain:'acme.com',sourceUrls:['https://www.acme.com/','https://en.wikipedia.org/wiki/Acme'],clarification:null},usage,toolCalls:1}
+      :{data:companyCandidate({websiteUrl:'https://www.acme.com/',evidenceUrls:['https://www.acme.com/']}),usage,toolCalls:0}});
+  assert.deepEqual(fetched,['https://www.acme.com/','https://acme.com/']);
+  assert.equal(result.data.status,'candidate');assert.equal(result.evidenceVerified,true);
 });
 
 test('company clarification locale is enum-only and cannot translate identity evidence or widen the tools',async()=>{

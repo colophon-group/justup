@@ -50,7 +50,7 @@ text in `observed.aiConditionText`.
 Each run spends through its own in-memory spend ledger whose every limit equals the ceiling (default 1 USD,
 at most 5 USD), so the adapter refuses the first request that would cross it and the run ends as
 `interrupted`. The output is JSON on stdout: the verdict, each case's outcome, repeat consistency, p50 and p95
-latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. `modelCalls`
+latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. Each `company` case also records its own cost (`costNanodollars`) and every official page the fetcher refused, with its reason (`fetchFailures`). `modelCalls`
 counts calls to the model client: one per search interpretation attempt, and one per Wire editorial however
 many tool turns it takes, and one per company resolution that reached the model, whatever its stages and
 searches; the tokens cover every request. It holds no key,
