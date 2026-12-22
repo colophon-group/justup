@@ -55,6 +55,17 @@ test('content-hashed assets are kept by the browser, stable names are revalidate
   assert.equal(missing.status, 404); assert.match(missing.headers.get('Cache-Control'), /no-store/); assert.equal(missing.headers.get('ETag'), null);
 });
 
+test('a revalidated production notice stays indexable like its first response', async () => {
+  const handle = createHandler(() => { throw new Error('Must not contact API'); });
+  for (const status of [200, 304, 404]) {
+    const env = { ...environment(), DEPLOYMENT_MODE: 'production' };
+    env.ASSETS.fetch = async () => new Response(status === 200 ? 'notice' : null, { status });
+    const result = await handle(request('/privacy.html'), env);
+    assert.equal(result.status, status);
+    assert.equal(result.headers.has('X-Robots-Tag'), status === 404);
+  }
+});
+
 test('API paths never fall back to HTML and malformed origins fail closed', async () => {
   const handle = createHandler(() => { throw new Error('Must not fetch'); });
   for (const API_ORIGIN of [undefined, 'http://api.test', 'https://user:secret@api.test', 'https://api.test/path', 'https://api.test?q=x']) {

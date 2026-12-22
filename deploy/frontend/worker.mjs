@@ -141,7 +141,7 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
       const asset = await env.ASSETS.fetch(new Request(assetUrl, request));
       // A 304 keeps the validator and caching of the file it confirms.
       const served = asset.ok || asset.status === 304;
-      const result = response(asset.body, asset.status, asset.headers, !served, mode === 'production' && /^\/(?:privacy|usage)(?:\.(?:de|fr|it|es))?\.html$/.test(url.pathname) && asset.ok);
+      const result = response(asset.body, asset.status, asset.headers, !served, mode === 'production' && /^\/(?:privacy|usage)(?:\.(?:de|fr|it|es))?\.html$/.test(url.pathname) && served);
       // Vite names every file under /assets/ by its content, so a browser may keep it for good. Files with a
       // stable name (the template, notices, fonts) are revalidated on each load.
       if (served && assetUrl.pathname.startsWith('/assets/')) result.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
