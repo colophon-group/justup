@@ -27,7 +27,7 @@ function setup(t, { count = 3, ...options } = {}) {
   const run = (extra = {}) => runIngest({ store, client, now: () => at, log: (line) => lines.push(line), ...extra });
   const feed = createFeed({ db: store.db, now: () => at, cursorSecret: 'x'.repeat(32) });
   const viewer = { account: { id: 'account' }, access: { fullAccess: true } };
-  return { store, source, client, run, lines, feed, visible: () => feed.list({ viewer, limit: 50 }).items.map((job) => job.id),
+  return { store, source, client, run, lines, feed, visible: () => feed.searchResults({}, { scope: {}, viewer, limit: 50 }).items.map((job) => job.id),
     advance: (ms) => { at += ms; }, now: () => at };
 }
 
@@ -86,7 +86,7 @@ test('a later sweep adds, updates, closes and withdraws postings', async (t) => 
   assert.equal(row(reserved.id).reserved, 1); assert.equal(row(reserved.id).closed_observed_at, null);
   assert.equal(row(emptied.id).active, 1, 'a posting without content stays open');
   assert.deepEqual(f.visible(), ['job-new', 'job-0000', 'job-0004', 'job-0005']);
-  assert.deepEqual(f.feed.list().items.map((job) => job.id), [], 'guests see nothing younger than 48 hours');
+  assert.deepEqual(f.feed.searchResults({}, { scope: {} }).items.map((job) => job.id), [], 'guests see nothing younger than 48 hours');
   const all = f.store.db.prepare("SELECT data_json FROM justup_jobs WHERE id='job-0000'").get();
   assert.equal(JSON.parse(all.data_json).title, 'Principal Engineer');
 });
@@ -543,7 +543,7 @@ test('a search finds the Senior posting of the fixture and reads its hourly neig
   assert.deepEqual(capabilities.values.seniority.map(({ id, name }) => [id, name]).sort(), [['1', 'Intern'], ['4', 'Senior']]);
   const senior = jobs.filter(primaryFilter({ filters: { seniority: ['4'] } }));
   assert.deepEqual(senior.map((job) => job.title), ['Senior Platform Engineer']);
-  assert.deepEqual(f.feed.list({ viewer: { account: { id: 'account' }, access: { fullAccess: true } } }).items.find((job) => job.title === 'Store Associate').salary,
+  assert.deepEqual(f.feed.searchResults({}, { scope: {}, viewer: { account: { id: 'account' }, access: { fullAccess: true } } }).items.find((job) => job.title === 'Store Associate').salary,
     { min: 19.5, max: null, currency: 'USD', period: 'hour' });
 });
 

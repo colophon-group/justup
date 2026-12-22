@@ -141,7 +141,7 @@ test('explicit stream locale requires one supported query value and binds replay
   assert.equal((await stream.next('unavailable')).data.reason,'dependency_unavailable');
   const resumed=await s.connect('a',{locale:'fr',headers:{'Last-Event-ID':first.id}});assert.equal((await resumed.next()).data.reason,'recovery');resumed.close();
   const headerOnly=await s.connect('a',{headers:{'X-Justup-Locale':'fr'}});assert.deepEqual(ids(await headerOnly.next()),['eligible']);headerOnly.close();
-  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_search_cursors').get().n,0);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_search_delegate_cursors').get().n,0);
 });
 
 test('closure, fourteen-day expiry and paid downgrade remove now-ineligible identities while fresh zero differs from outage', async t => {
