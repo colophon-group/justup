@@ -389,7 +389,7 @@ test('a first sign-in commits the visitor search and private draft in its auth t
 test('the independent queue reader honors persisted paid and free periods and rechecks expiry after inference',async t=>{
   for(const kind of ['paid','free'])await t.test(kind,async t=>{
     const s=await setup(t,{realAuth:true,residual:true}),c=s.client();await c.session();const registration=await c.login(`current-${kind}`);assert.equal(registration.status,201);const owner=registration.body.user.id,db=s.app.store.db;
-    if(kind==='paid')db.prepare('INSERT INTO access_subscriptions (subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending) VALUES(?,?,?,?,?,?,?)').run('synthetic-subscription',owner,START,'active','weekly',START+1000,0);
+    if(kind==='paid')db.prepare('INSERT INTO access_subscriptions (subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending) VALUES(?,?,?,?,?,?,?)').run('synthetic-subscription',owner,START,'cancelled','weekly',START+1000,0);
     else db.prepare('INSERT INTO access_free_periods VALUES(?,?,?,?)').run(owner,'standard',START,START+1000);
     const created=await c.request('/searches',{method:'POST',body:{query:'Engineer four day week',requestKey:'persisted'}});await s.work('search_intent');const path=`/searches/${created.body.search.id}/results?revision=1`;const initial=await c.request(path);assert.equal(initial.status,200);
     await c.request('/viewed',{method:'POST',body:{jobId:'hidden-accepted'}});assert((await c.request('/workspace')).body.viewed.some(j=>j.jobId==='hidden-accepted'));
@@ -574,6 +574,14 @@ test('new visitors are limited per IPv6 /48 across its networks',async t=>{
   assert.equal(await save('2001:db8:0:1::1'),200);assert.equal(await save('2001:db8:0:1::2'),429);
   assert.equal(await save('2001:db8:0:2::1'),200);assert.equal(await save('2001:db8:0:3::1'),429);
   assert.equal(await save('2001:db8:1:1::1'),200);assert.equal(await save('192.0.2.1'),200);
+});
+
+test('new drafts do not push a visitor with an older search out of a full table',async t=>{
+  const s=await setup(t,{visitor:{maxVisitors:3}}),searching=s.client();await searching.session();await s.create(searching);
+  for(let index=0;index<5;index++){s.advance(60_001);const c=s.client();await c.session();
+    assert.equal((await c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:0,activeSearchId:null,drafts:{new:'x'}}})).status,200);}
+  assert.equal((await searching.request('/visitor/searches')).body.items.length,1);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,3);
 });
 
 test('a recent search keeps its visitor in a full table',async t=>{

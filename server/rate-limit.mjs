@@ -23,7 +23,8 @@ const CATEGORIES = Object.freeze({
   codeAddressNetworks: { ceiling: 20, windowMs: 60 * MINUTE },
   codeAttempt: { ceiling: 15, windowMs: 60 * MINUTE },
   // New visitors of one IPv6 /64, and of one site. The site's stays below 5,000 in the
-  // visitor lifetime of 24 hours, so one site cannot replace the table.
+  // visitor lifetime of 24 hours, so one site alone cannot fill the table. A full one keeps visitors with a search
+  // longest (visitor.mjs).
   visitor: { ceiling: 20, windowMs: 60 * MINUTE },
   visitorSite: { ceiling: 200, windowMs: 60 * MINUTE },
   signup: { ceiling: 10, windowMs: 60 * MINUTE },

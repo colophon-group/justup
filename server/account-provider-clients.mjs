@@ -157,6 +157,18 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     async createPortal(fields,options){const result=await request('billing_portal/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='billing_portal.session'||!identifier(result.id,'bps'))throw failure();return result;},
     async expireCheckout(id,options){requireId(id,'cs_test');return owned(await request(`checkout/sessions/${id}/expire`,{...options,method:'POST'}),'checkout.session',id);},
     async cancelSubscription(id,options){requireId(id,'sub');return owned(await request(`subscriptions/${id}`,{...options,method:'DELETE',fields:{invoice_now:'false',prorate:'false'}}),'subscription',id);},
+    /** Makes sure that an unpaid invoice of an ended subscription is never collected. Stripe would still take a payment
+        on the page of an open one, and leaves a draft in place, which it does not let anyone delete. */
+    async stopInvoice({id,status},options){requireId(id,'in');
+      if(status==='open')owned(await request(`invoices/${id}/void`,{...options,method:'POST'}),'invoice',id);
+      if(status==='draft')owned(await request(`invoices/${id}`,{...optionsFor(options,{auto_advance:'false'}),method:'POST'}),'invoice',id);},
+    /** What could still be collected for a subscription: open invoices, and drafts Stripe would finalise by itself. */
+    async listUnpaidInvoices(subscriptionId,options){requireId(subscriptionId,'sub');
+      const lists=[];for(const status of ['open','draft'])lists.push(await listAll(`invoices?subscription=${subscriptionId}&status=${status}`,CUSTOMER_LIST,options));
+      return {object:'list',has_more:lists.some(value=>value.has_more),data:lists.flatMap(value=>value.data).filter(invoice=>invoice.status==='open'||invoice.auto_advance!==false)};},
+    /** Lets the paid period run out without another charge, or (`renews`) takes that back. */
+    async setRenewal(id,renews,options){requireId(id,'sub');const result=owned(await request(`subscriptions/${id}`,{...optionsFor(options,{cancel_at_period_end:String(!renews)}),method:'POST'}),'subscription',id);
+      if(result.cancel_at_period_end!==!renews)throw failure();return result;},
     /** One customer's subscriptions that can still charge. */
     async listLiveSubscriptions(customerId,options){requireId(customerId,'cus');const value=await listAll(`subscriptions?customer=${customerId}`,CUSTOMER_LIST,options);return {...value,data:value.data.filter(canCharge)};},
     /** One customer's checkout sessions that can still be paid. */

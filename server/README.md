@@ -84,7 +84,7 @@ A deletion calls `recordDeletion(kind, id)` once, inside its write transaction a
 
 Everything that ends by itself needs no entry: preparation expires every visitor, revokes every session and runs each service's `cleanup()`, which clears sign-in codes, checkout links, finished billing operations and rows past their age or count limit.
 
-Preparation also pauses every subscription that has not ended, because the provider may have ended or refunded it since. The serving API then queues one reconciliation per account, at most 32 at a time, and paid access returns when the provider confirms it. A check that fails for a temporary reason runs again after five minutes. The API writes `restored_subscription_unresolved` with the account ID and the reason to stderr when a check fails three times in a row, or at once when trying again cannot help, for example for a refunded payment.
+Preparation also pauses every subscription that has not ended, because the provider may have ended or refunded it since. The queue runner then checks every account, one at a time, and paid access returns when the provider confirms it. A failed check is repeated after a minute, then after twice as long each time, up to an hour. The API or the runner writes `billing_check_unresolved` with the account ID and the reason to stderr when an account's checks fail three times in a row.
 
 Entries are dropped after seven days, once every backup older than them has expired. The database stores the journal's ID, the last minute it was seen and the newest deletion in it. Preparation refuses a backup taken before the time the journal covers or bound to another journal, a journal that lacks a deletion the backup knows, and a damaged journal.
 
@@ -105,7 +105,7 @@ Restore in this order:
 4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
 5. Compare the database with Stripe: `node server/restored-billing.mjs --check`, with the environment and configuration of the queue runner, which holds the Stripe key. The API does not start before this has completed. Keep the output, and handle what it lists as described below.
 6. Start the API, the queue runner and the ingest timer.
-7. Look up each account named in a `restored_subscription_unresolved` line in Stripe. `justup_billing_restored` lists every account whose check has not succeeded, with the last failure. Its paid access stays paused until a check succeeds.
+7. Look up each account named in a `billing_check_unresolved` line in Stripe. `check_failures` in `justup_billing_accounts` counts the failures since its last successful check. Its paid access stays paused until a check succeeds.
 
 The comparison changes one thing at Stripe: it expires every open checkout, so that nobody can pay for a checkout this database does not know. It never charges, cancels or refunds. It then links a customer, and its one live subscription, to the account that holds the same `justup_reference`, and the check that the API queues after its start settles paid access. It prints `{restoredBilling:"checked",customersLinked,subscriptionsLinked,unmatchedSubscriptions:[{subscription,customer}],unmatchedCustomers}` with Stripe IDs only:
 
