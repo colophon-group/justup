@@ -188,7 +188,7 @@ test('a capped reconnect preserves settled uncertainty while leaving ordinary pa
 
   const delivered = [];
   let page;
-  for (let round = 0; round < 5; round++) {
+  for (let round = 0; round < 20; round++) {
     await s.work();
     page = await s.results(page?.continuation.cursor);
     delivered.push(...page.items.map(item => item.id));
