@@ -1,6 +1,6 @@
 ---
 summary: The Worker boundary that serves the compiled frontend and forwards API requests, and its tests.
-read_when: Changing same-origin API routing, frontend security headers or the compiled web build.
+read_when: Deploying, checking or rolling back the site, or changing same-origin API routing, frontend security headers or the compiled web build.
 ---
 
 # Frontend boundary
@@ -26,3 +26,55 @@ runtime configuration. Its `verifyArtifact` checks them against their source, tr
 `scripts/frontend-configure.mjs` writes runtime configuration for a web build. Its deployment mode
 (`preview` by default, or `production`) is bound into the configuration digest and selects the indexing rules
 for public documents and policies; private API and error responses stay protected in both modes.
+
+## Site
+
+`site.json` names the site: its Worker, its two hostnames and its mail records. `site.mjs` is the operator's
+command for it. It changes only that Worker and its public hostname, and refuses names outside `justup.work`.
+
+```sh
+node deploy/frontend/site.mjs check
+node deploy/frontend/site.mjs deploy <extracted-release> <build-id>
+node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
+node deploy/frontend/site.mjs health
+node deploy/frontend/site.mjs rollback <version-id>
+```
+
+- `check` needs no credential. It names every missing DNS record: the address of the API hostname, and SPF, MX,
+  DKIM and DMARC for sign-in mail. The API hostname is a public hostname of the Cloudflare tunnel, added in the
+  Cloudflare dashboard for `http://127.0.0.1:8787`. The command never changes a tunnel.
+- `deploy` runs the same check first. It verifies the [release](../release/README.md) against the build ID, which
+  is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
+  record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
+- `smoke` compares every served file with the release.
+- `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
+  [ingest sweep](../../docs/job-data.md) and exits with 1 when the last ingest run failed or was refused, the API no
+  longer calls the listings current or has paused them, or the API or runner is not ready.
+- `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
+  one that served before the active release, never one that was itself rolled back. It reads the last ten versions and
+  deployments; the Cloudflare dashboard lists older ones. Roll the host back as well when the release changed the API.
+
+A version keeps the ingress secret it was uploaded with. Rolling back past a change of that secret closes the API,
+unless the host is rolled back to the same secret; after a leaked secret, deploy again instead.
+
+`deploy` and `rollback` read `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment; `deploy`
+also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has. The token needs DNS and Workers Routes edit on
+`justup.work` and Workers Scripts edit on the account. Wrangler is pinned with its packages in `wrangler/`.
+
+## Smoke test
+
+After a deployment, run the file comparison and the browser checks:
+
+```sh
+node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
+JUSTUP_SMOKE_URL=https://preview.justup.work JUSTUP_SMOKE_COMMIT=<commit> npm run test:browser
+```
+
+The browser checks that the Worker, the API and the runner run that commit, and that one signed-out search shows
+listings at most four days old. Each run makes one paid model call for that search and creates a visitor, which
+it deletes.
+
+It also reads the landing page, the catalogue, one company page and both notices in every language, and fails on
+words of an unfinished product. `KNOWN` in `tests/browser/site-checks.mjs` lists the places that still have such a
+word; the check fails when one of them no longer does, so the list stays exact. Employers' own words are not
+checked. CI runs the same checks against the built app on the real server.
