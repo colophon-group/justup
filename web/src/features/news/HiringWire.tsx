@@ -32,8 +32,8 @@ function Sparkline({ daily }: { daily: readonly number[] }) {
   return <svg className="wire-spark" viewBox="0 0 34 16" aria-hidden="true"><polyline points={points} /></svg>;
 }
 /** The edition's seven days, in UTC; its period ends at midnight after the last one. */
-function periodDays(edition: HiringWireEdition, locale: InterfaceLocale): string {
-  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", timeZone: "UTC" })
+function periodDays(edition: HiringWireEdition, locale: InterfaceLocale, month: 'long' | 'short'): string {
+  return new Intl.DateTimeFormat(locale, { day: "numeric", month, timeZone: "UTC" })
     .formatRange(Date.parse(edition.period.start), Date.parse(edition.period.end) - 1);
 }
 function Story({ item, period, duplicate }: { item: HiringWireItem; period: string; duplicate: boolean }) {
@@ -57,7 +57,7 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
   edition: HiringWireEdition; reducedMotion: boolean; dialogOpen: boolean; onFocusExit: () => void;
 }) {
   const { t, locale } = useInterfaceLocale();
-  const period = periodDays(edition, locale);
+  const period = periodDays(edition, locale, "long");
   const host = useRef<HTMLElement>(null), viewport = useRef<HTMLDivElement>(null), items = useRef<HTMLUListElement>(null);
   const [measurements, setMeasurements] = useState({ width: 0, repeats: 1 }), [keyboardReading, setKeyboardReading] = useState(false);
   const [away, setAway] = useState(() => typeof document !== "undefined" && document.hidden);
@@ -113,6 +113,7 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
     onFocusCapture={onFocus}
     onBlurCapture={event => { if (!viewport.current?.contains(event.relatedTarget)) setKeyboardReading(false); }}
     onPointerDownCapture={() => setKeyboardReading(false)}>
+    <span className="wire-period">{periodDays(edition, locale, "short")}</span>
     <div ref={viewport} className="wire-viewport">
       <div className="wire-track" style={style}>
         <div className="wire-group">
