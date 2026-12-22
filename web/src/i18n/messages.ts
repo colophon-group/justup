@@ -1366,6 +1366,12 @@ export const messages = {
     "Che lavoro stai cercando?",
     "¿Qué trabajo buscas?"
   ],
+  "Search is unavailable right now. Try again later.": [
+    "Die Suche ist gerade nicht möglich. Versuche es später erneut.",
+    "La recherche est momentanément indisponible. Réessayez plus tard.",
+    "La ricerca non è disponibile al momento. Riprova più tardi.",
+    "No se puede buscar ahora. Vuelve a intentarlo más tarde."
+  ],
   "Search interpretation is unavailable right now. Your accepted searches remain available.": [
     "Die Suchauswertung ist gerade nicht verfügbar. Deine bestätigten Suchen bleiben verfügbar.",
     "L’interprétation des recherches est momentanément indisponible. Vos recherches validées restent accessibles.",
