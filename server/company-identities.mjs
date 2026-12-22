@@ -19,7 +19,7 @@ export function validateCompanyIdentities(values=[]) {
 }
 export function recordCompanyIdentities(db,values,verifiedAt) {
   for(const value of values){
-    if(!db.prepare('SELECT 1 FROM job_source_identities WHERE company_id=? LIMIT 1').get(value.companyId))throw invalid();
+    if(!db.prepare('SELECT 1 FROM justup_companies WHERE id=?').get(value.companyId))throw invalid();
     const previous=db.prepare('SELECT * FROM justup_company_aliases WHERE source_company_id=?').get(value.companyId);
     if(previous&&previous.official_domain!==value.officialDomain)throw conflict();
     const canonical=previous?.company_id??value.companyId;

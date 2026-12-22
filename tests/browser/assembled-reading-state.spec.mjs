@@ -202,7 +202,7 @@ test('a stale same-choice success reconciles another session’s invalidated fol
 
 test('accepted known-company requests refresh shared follows and searches while preserving explicit unfollow', async ({ page }) => {
   await runtime.close(); runtime = await startVisitorRuntime({ knownCompanyRequests: true });
-  runtime.app.feed.ensureCompanySetup('assembled'); // Still being set up, so its priority can be requested.
+  runtime.app.feed.ensureCompanySetup('assembled'); runtime.grantPlus(); // Still being set up, so a Plus reader can request its priority.
   await page.goto(runtime.origin); await login(page); await page.locator('#followed-only').check();
   await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
   await expect(page.locator('#search-status')).toContainText('Search saved.');
@@ -229,7 +229,7 @@ test('accepted known-company requests refresh shared follows and searches while 
 test('a company monitoring update survives reload and links to positions for that company', async ({page}) => {
   await runtime.close();
   runtime = await startVisitorRuntime({knownCompanyRequests:true});
-  runtime.app.feed.ensureCompanySetup('assembled');
+  runtime.app.feed.ensureCompanySetup('assembled'); runtime.grantPlus(); // Still being set up, so a Plus reader can request its priority.
   secondCompany();
   await page.goto(runtime.origin + '/#request');
   await login(page);

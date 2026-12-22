@@ -51,17 +51,15 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       found: r.found, seen: r.seen, new: r.new, updated: r.updated, closed: r.closed, failed: r.failed, newestSourceAt: iso(r.newest_source_at) };
     return { lastRun: run(row()), lastSuccess: run(row('succeeded')) };
   }
-  // A job is eligible while it was seen by the latest successful sweep. Jobs
-  // missing from that sweep lose visibility without an invented closure date.
+  // A job is eligible while it is listed: open, and returned by the latest
+  // successful sweep. A job missing from that sweep has no invented closure.
   function eligibleAt(viewer, at, restrictedLatest=false) {
-    const run = latest();
-    if (coverageAt(at, run).stale) return [];
+    if (coverageAt(at).stale) return [];
     const upper = restrictedLatest?at:at - (access(viewer) === 'guest' ? 2 * DAY_MS : 0);
     const lower=at-(restrictedLatest?2:14)*DAY_MS;
-    return db.prepare(`SELECT * FROM justup_jobs WHERE active=1 AND reserved=0 AND first_seen_at${restrictedLatest?'>':'>='}? AND first_seen_at<=?
-      AND verified_at>=? AND verified_at<=? ORDER BY first_seen_at DESC, id ASC`).all(lower, upper, run.started_at, at)
-      .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash,
-        verifiedAt: new Date(r.verified_at).toISOString() }));
+    return db.prepare(`SELECT * FROM justup_jobs WHERE listed=1 AND first_seen_at${restrictedLatest?'>':'>='}? AND first_seen_at<=?
+      ORDER BY first_seen_at DESC, id ASC`).all(lower, upper)
+      .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash }));
   }
   const eligibleJobs = ({ viewer = null } = {}) => eligibleAt(viewer, now());
   function sign(value) { return createHmac('sha256', cursorSecret).update(value).digest('base64url'); }
@@ -108,23 +106,19 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       state: more ? 'open' : 'exhausted', retryAfterMs: null,
     }, ai: { status: 'not_required' }, coverage: currentCoverage };
   }
-  function companyRows() {
-    return db.prepare('SELECT company_id, data_json FROM justup_jobs ORDER BY first_seen_at DESC, id ASC').all();
-  }
-  function companyDto(job,readSetup=setup.publicSnapshot) {
-    const id=canonicalId(job.companyId),known=requests.published(id);
-    return { id, name:known?.name??job.companyName, slug: job.companySlug, logoUrl: null,
+  function companyDto(source,readSetup=setup.publicSnapshot) {
+    const id=canonicalId(source.id),known=requests.published(id);
+    return { id, name:known?.name??source.name, slug: source.slug, logoUrl: null,
       websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot' }, setup:readSetup(id), history: null,
-      evidence: [{ source: 'jobseek_public', url: typeof job.companySlug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(job.companySlug)
-        ? `https://jseek.co/en/company/${job.companySlug}` : 'https://jseek.co/' }] };
+      evidence: [{ source: 'jobseek_public', url: typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug)
+        ? `https://jseek.co/en/company/${source.slug}` : 'https://jseek.co/' }] };
   }
   // privateCompanies: unpublished companies of the one account that reads this page.
   function catalogue(privateCompanies=[]) {
     const found = new Map(),readSetup=setup.publicReader();
-    for (const row of companyRows()) {
-      const j = JSON.parse(row.data_json);
-      const id=canonicalId(j.companyId),dto=companyDto(j,readSetup);
-      if (!found.has(id)) found.set(id,dto);
+    for (const source of db.prepare('SELECT * FROM justup_companies ORDER BY newest_posting_at DESC, id').all()) {
+      const id=canonicalId(source.id);
+      if (!found.has(id)) found.set(id,companyDto(source,readSetup));
     }
     for(const company of requests.allPublished())if(!found.has(company.id))found.set(company.id,{...company,setup:readSetup(company.id)});
     for(const company of privateCompanies)if(!found.has(company.id))found.set(company.id,company);
@@ -169,11 +163,10 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     if(typeof ownerId!=='string'||!ownerId||!['followed','requested'].includes(view)||!Array.isArray(companyIds))throw problem('invalid_input');
     return companyPage({...options,privateScope:{ownerId,view,companyIds}});
   }
-  const companyJob=id=>db.prepare('SELECT data_json FROM justup_jobs WHERE company_id=? OR company_id IN (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) ORDER BY first_seen_at DESC, id ASC LIMIT 1').get(id,id);
   function listedCompany(id) {
     id=canonicalId(id);
-    const row=companyJob(id);
-    if(row)return companyDto(JSON.parse(row.data_json));
+    const source = db.prepare('SELECT * FROM justup_companies WHERE id=? OR id IN (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) ORDER BY newest_posting_at DESC, id LIMIT 1').get(id,id);
+    if(source)return companyDto(source);
     const published=requests.published(id);
     return published&&{...published,setup:setup.publicSnapshot(id)};
   }
