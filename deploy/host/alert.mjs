@@ -14,7 +14,7 @@ const VOLUME = '/srv/justup_preview';
 const ASIDE = 'damaged deletion journal', SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
 const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', API = 'justup-preview-api.service', RUNNER = 'justup-preview-runner.service', BILLING_LOG = 'the log of Stripe events';
 const BACKUP = 'justup-backup.service', BACKUP_TIMER = 'justup-backup.timer', ROOM = 'room for backups';
-const ACTIVATION = 'activation', CODES = 'sign-in codes', LIMITS = 'sign-in mail', FAILURES = 'sign-in delivery', READINESS = 'readiness', UNUSED = 'use of sign-in codes', PERSON = 'check of a person';
+const ACTIVATION = 'activation', CODES = 'sign-in codes', LIMITS = 'sign-in mail', FAILURES = 'sign-in delivery', READINESS = 'readiness', UNUSED = 'use of sign-in codes', PERSON = 'check of a person', SWEEP = 'last accepted sweep';
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
 // justup-deploy counts with the same number.
 export const DEFAULT_MAX_DAILY = 6;
@@ -68,6 +68,10 @@ export const PROBLEMS = {
     todo: 'Send `status`. Unless it says `restoreUnfinished`, run `systemctl start justup-backup.timer` as root. On a new host, see "Backups" in deploy/host/README.md first.' },
   [ASIDE]: { title: 'a damaged deletion journal lies aside', effect: 'Readers notice nothing.',
     todo: 'As root, if this mail counts unreadable lines, look at them in /srv/justup_preview/journal/deletion-journal.jsonl.*.old and delete that file. Delete the earlier sets in /srv/justup_preview/backups/, which can no longer be restored, then run `systemctl start justup-backup.service` for a new one.' },
+  database: { title: 'the database is getting full', effect: 'Readers notice nothing yet. When imports add nothing more, listings get old and are then hidden.',
+    todo: 'Send `status` for the free space. A higher limit needs a release: see "When the database is nearly full" in deploy/ingest/README.md.' },
+  [SWEEP]: { title: 'many postings are left out', effect: 'The site works, but these postings are missing or stay as they were.',
+    todo: 'The format of the source has probably changed. Send `logs ingest 20`, compare a posting at the source with docs/job-data.md, and ask the maintainers of Jobseek.' },
   maintenance: { title: 'expired data is not deleted', effect: 'Readers notice nothing, but data stays longer than the privacy notice says.',
     todo: 'Send `logs api`: the lines `maintenance_failed` name the part and the error.' },
   [ROOM]: { title: 'the room for backups runs out', effect: 'Readers notice nothing. Fewer days can be restored.',
@@ -94,7 +98,7 @@ export const BILLING_EVENTS = {
     todo: 'Stripe reports customers that no account here knows, after a restore. Cancel their subscriptions, refund what was paid and ask them to subscribe again' },
   billing_check_unresolved: { title: 'a subscription cannot be settled with Stripe', todo: 'The subscription or the deletion of these accounts could not be settled with Stripe three times in a row. After a restore their paid access stays paused until a check succeeds. Look them up in Stripe. While Stripe cannot be reached, one account stands for all', where: 'the logs of the API and the runner, which name the accounts and the reason' },
   payment_in_local_currency: { title: 'readers pay in another currency', id: 'subscriptionId', form: /^sub_[A-Za-z0-9]{1,128}$/u,
-    todo: 'Stripe let readers pay in another currency than our price. They have their access and nothing is owed. Switch Adaptive Pricing off in Stripe\'s payment settings. These subscriptions keep their currency, so each is named only once' },
+    todo: 'Stripe let readers pay in another currency than our price. They have their access and nothing is owed. Switch Adaptive Pricing off in Stripe\'s payment settings. These subscriptions keep their currency' },
   account_deletion_overdue: { title: 'a confirmed deletion waits for Stripe', todo: 'Readers confirmed the deletion of their account more than a day ago, and it still waits for the end of their subscription. End it in Stripe', where: 'the log of the API, which names the accounts' },
 };
 const IDS_A_MAIL = 50;
@@ -255,12 +259,15 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   if (activatingSince !== null) found[ACTIVATION] = 'was cut off, and the running release is not proven';
   for (const [name, free] of Object.entries(disks)) if (free === null || free < DISKS[name].least) found[name] = free === null ? 'does not say how much space is free' : 'is almost full';
 
+  // Later releases of the API say more of these. What an answer does not hold is not a problem.
   const checks = { 'deletion journal': ['journalOk', 'cannot be written, so nobody can delete an account or a search'],
     maintenance: ['maintenanceOk', `fails${faults.maintenance.length ? ` for ${faults.maintenance.join(', ')}` : ''}, so expired data or deleted accounts can stay stored`],
-    'model providers': ['spendOk', `are not all in use: ${faults['model providers'].length ? `${faults['model providers'].join(', ')} is off` : 'one is off'} until an operator clears it`] };
+    'model providers': ['spendOk', `are not all in use: ${faults['model providers'].length ? `${faults['model providers'].join(', ')} is off` : 'one is off'} until an operator clears it`],
+    database: ['storageOk', 'has used three quarters of its allowed size; when it is nearly full, the ingest adds no more postings and fails with storage_reserved'],
+    [SWEEP]: ['sweepOk', 'left out many postings as unusable'] };
   if (!health) { found.site = 'does not answer'; leave(READINESS); }
   else if (!health.ready) found[READINESS] = 'is missing: the API answers that it or the runner is not ready';
-  for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
+  for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (health[field] === false) found[name] = summary;
 
   // Told by mail as soon as it exists, and as over when it is gone.
   if (!health) leave(ASIDE); else if (health.journalSetAsideUntil) found[ASIDE] = `lies aside. It names deleted records and is deleted at ${minutes(health.journalSetAsideUntil)}. The new one holds what could be read of it${health.journalUnreadable ? `, but not ${health.journalUnreadable} unreadable lines` : ''}`;
@@ -308,6 +315,8 @@ function note(previous, seen, now, logLine) {
   }
   if (found[INGEST]) Object.assign(problems[INGEST], found[INGEST].endsWith(PAUSED) ? { title: 'readers see no listings', effect: 'Readers see no listings.' } : { title: about(INGEST).title, effect: 'Readers see older listings. When these are too old, they are paused and readers see none.' });
   if (found[PERSON]) problems[PERSON].todo = personFaults(person).map(({ todo }) => todo).join(' ');
+  // The numbers change with every sweep, which is not a new problem.
+  if (found[SWEEP] && Number.isSafeInteger(health?.lastSuccess?.failed) && Number.isSafeInteger(health.lastSuccess.found)) problems[SWEEP].note = ` These were ${health.lastSuccess.failed} of ${health.lastSuccess.found}.`;
   if (problems[BACKUP] && seen.backup) problems[BACKUP].note = lastSet(seen.backup.lastSetExpiresAt);
   // Whatever is still wrong a day after it was told is told again, and everything else with it. The state says so until that
   // mail is sent, so that every try has the same log lines.

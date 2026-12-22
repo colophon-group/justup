@@ -79,6 +79,8 @@ the public site. It mails the operator through Resend, from the same address as 
 - For what the API says about itself: a deletion journal that cannot be written, a damaged one that lies aside and when
   it is deleted, failing maintenance, and a model provider that is off until an operator clears it. The mail names each part that the log names, and a further
   one gives another mail.
+- For listings: when the last accepted sweep left out many postings, or the database has used three quarters of its allowed
+  size, if the API reports them.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB.
 - At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The second
   half of them is kept for problems that were not told that day. The last one says that no more follow. The first mail of

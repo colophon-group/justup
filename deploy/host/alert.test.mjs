@@ -136,7 +136,7 @@ test('every problem says what readers notice and what to do, and a mail that get
   site.free = { [site.volume]: 1, '/': 1 }; site.unreadable = true; site.signIn = { enabled: false, resumesAt: null };
   site.runnerLog = '{"event":"sign_in_mail_quota_exhausted"}\n{"event":"sign_in_mail_failed"}\n{"event":"sign_in_mail_unused","period":"2026-01-01"}';
   site.log = '{"event":"backup","status":"failed","error":"backup_no_room","roomBeside":1}'; site.events.push({ event: 'person_check_unavailable', reason: 'invalid-input-secret' });
-  Object.assign(site.health, { ready: false, journalOk: false, maintenanceOk: false, spendOk: false, journalSetAsideUntil: start + 24 * HOUR });
+  Object.assign(site.health, { ready: false, journalOk: false, maintenanceOk: false, spendOk: false, storageOk: false, sweepOk: false, journalSetAsideUntil: start + 24 * HOUR });
   await site.look();
   site.silent = true; site.health = null; await site.look();
   const mark = join(site.volume, '.activating');
@@ -528,6 +528,20 @@ test('keys of the check that are missing while sign-in is open are told until th
   assert.match((await site.look())[0].text, /^check of a person at sign-in fails: the site has no keys for it\.[^]*Take TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY from .* set them as deploy\/frontend\/README\.md says/u);
   site.health.personCheckFault = null;
   assert.equal((await site.ends())[0].subject, 'Justup: Over: new readers cannot sign in');
+});
+
+test('a sweep that left out many postings is told once while its numbers change, and its end', async t => {
+  const site = await host(t); site.fresh = true;
+  assert.deepEqual(await site.look(), [], 'An API that does not say it has no problem');
+  Object.assign(site.health, { sweepOk: false, storageOk: true, lastSuccess: { failed: 30, found: 1000 } });
+  const [mail] = await site.look();
+  assert.equal(mail.subject, 'Justup: New: many postings are left out');
+  assert.match(mail.text, /^last accepted sweep left out many postings as unusable\. These were 30 of 1000\. The site works/u);
+  for (let failed = 31; failed < 50; failed++) { site.health.lastSuccess = { failed, found: 1000 }; assert.deepEqual(await site.look(60), []); }
+  site.health.sweepOk = true;
+  assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: Over: many postings are left out']);
+  site.health.storageOk = false;
+  assert.match((await site.look())[0].text, /^database has used three quarters of its allowed size; .*storage_reserved\. Readers notice nothing yet\./u);
 });
 
 test('every subject counts all that is wrong, and what a mail does not describe is named', async t => {
