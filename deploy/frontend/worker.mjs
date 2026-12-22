@@ -11,6 +11,20 @@ const HOP_HEADERS = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-au
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 const PRIVATE_ROBOTS = 'noindex, nofollow, noarchive';
+// Cloudflare serves these files itself, which costs no Worker request. This Worker sees such a path only when the file does
+// not exist. Vite names every file under /assets/ by its content, so a browser may keep it for good; a font has a stable
+// name and is revalidated on each load.
+const FIXED_FILES = { '/assets/*': 'public, max-age=31536000, immutable', '/fonts/*': 'no-cache' };
+const CDN_HEADERS = { 'CDN-Cache-Control': 'no-store', 'Cloudflare-CDN-Cache-Control': 'no-store' };
+export const WORKER_FIRST = ['/*', ...Object.keys(FIXED_FILES).map(pattern => `!${pattern}`)];
+// What a browser gets with a fixed file, or null for a path that this Worker answers.
+export function fixedFileHeaders(path) {
+  const pattern = Object.keys(FIXED_FILES).find(name => path.startsWith(name.slice(0, -1)));
+  return pattern ? { ...SECURITY_HEADERS, 'X-Robots-Tag': PRIVATE_ROBOTS, 'Cache-Control': FIXED_FILES[pattern] } : null;
+}
+// The same as the `_headers` file that Cloudflare reads.
+export const headersFile = () => Object.keys(FIXED_FILES).map(pattern =>
+  `${pattern}\n${Object.entries({ ...fixedFileHeaders(pattern), ...CDN_HEADERS }).map(([name, value]) => `  ${name}: ${value}\n`).join('')}`).join('\n');
 const NOTICE = /^\/(?:privacy|usage)(?:\.(?:de|fr|it|es))?\.html$/;
 // What a page tells search engines. INDEXING=allowed is the site's own switch (site.json); without it nothing is
 // indexed. `own` is the page's own rule. An outage has none: it is no reason to leave a search index.
@@ -47,8 +61,7 @@ function response(body, status, headers = {}, privateResponse = false, robots = 
   if (robots === null) result.delete('X-Robots-Tag');
   else result.set('X-Robots-Tag', robots);
   result.set('Cache-Control', privateResponse ? 'private, no-store, max-age=0' : 'no-cache');
-  result.set('CDN-Cache-Control', 'no-store');
-  result.set('Cloudflare-CDN-Cache-Control', 'no-store');
+  for (const [key, value] of Object.entries(CDN_HEADERS)) result.set(key, value);
   if (privateResponse) {
     result.delete('etag');
     result.delete('last-modified');
@@ -162,11 +175,7 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
       const served = asset.ok || asset.status === 304;
       // While nothing is indexed, a notice has no validator: a 304 would keep the noindex a crawler stored.
       if (notice) return response(asset.body, asset.status, asset.headers, !served || env.INDEXING !== 'allowed', pageRobots(env, asset.status));
-      const result = response(asset.body, asset.status, asset.headers, !served);
-      // Vite names every file under /assets/ by its content, so a browser may keep it for good. Files with a
-      // stable name (the template, fonts) are revalidated on each load.
-      if (served && assetUrl.pathname.startsWith('/assets/')) result.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-      return result;
+      return response(asset.body, asset.status, asset.headers, !served);
     } catch { return unavailable('dependency_unavailable', 503, notice ? pageRobots(env, 503) : PRIVATE_ROBOTS); }
   };
 }

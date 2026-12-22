@@ -46,13 +46,16 @@ async function serve(site) {
     const { origin, pathname } = new URL(target); asked.add(origin);
     return Response.json(pathname.endsWith('/companies') ? { items: [], nextCursor: null } : { open: false, origin: site.publicOrigin, user: null, access: {} });
   };
+  const { fixedFileHeaders } = await import(pathToFileURL(join(copy, 'deploy/frontend/worker.mjs')).href);
   const env = { ...config.vars, API_INGRESS_SECRET: 'A'.repeat(43), ASSETS: { fetch: async ({ url }) => {
     const { pathname } = new URL(url);
     try { return new Response(await readFile(join(root, 'assets', pathname)), { headers: { 'Content-Type': TYPES[extname(pathname)] ?? 'application/octet-stream' } }); } catch { return new Response('', { status: 404 }); }
   } } };
   const { createPublicHandler } = await import(pathToFileURL(join(web, 'worker.mjs')).href), handle = createPublicHandler(api);
   const visit = async url => {
-    const response = await handle(new Request(url, { headers: { 'CF-Connecting-IP': '203.0.113.25' } }), env), body = Buffer.from(await response.arrayBuffer());
+    const request = new Request(url, { headers: { 'CF-Connecting-IP': '203.0.113.25' } }), fixed = fixedFileHeaders(new URL(url).pathname), file = fixed && await env.ASSETS.fetch(request);
+    // Cloudflare serves a fixed file that exists by itself.
+    const response = file?.ok ? new Response(file.body, { headers: { ...Object.fromEntries(file.headers), ...fixed } }) : await handle(request, env), body = Buffer.from(await response.arrayBuffer());
     pages.set(url, { body, headers: Buffer.from(JSON.stringify([...response.headers])) });
     return new Response(body, response);
   };

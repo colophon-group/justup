@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { prepare, verifyArtifact, digest } from '../../scripts/frontend-prepare.mjs';
 import { smoke } from '../../scripts/frontend-smoke.mjs';
-import { createHandler } from './worker.mjs';
+import { createHandler, fixedFileHeaders, headersFile } from './worker.mjs';
 const root = new URL('../../', import.meta.url);
 const entryScript = '<script type="module" src="/assets/app.fixture.js"></script>';
 const entryStyles = '<link rel="stylesheet" href="/assets/app.fixture.css">';
@@ -35,7 +35,7 @@ test('explicit API-off preview retains bytes, refuses production and verifies un
       const path = new URL(url).pathname;
       if (path.startsWith('/api/') || path === '/__release/version' || path === '/robots.txt') return handle(new Request(url), config.vars);
       if (path === '/') return new Response(`<!doctype html><html lang="en"><head><meta name="justup-public-document" content="v1"><meta name="justup-source" content="${release.sourceSha}"><meta name="justup-runtime-config" content="${config.vars.RUNTIME_CONFIG_SHA256}"><link rel="canonical" href="${config.vars.PUBLIC_ORIGIN}/">${entryScript}${entryStyles}</head><body><div id="root">Beat the endless scroll.</div><template id="public-bootstrap" data-public="{}"></template></body></html>`, { headers });
-      return new Response(await readFile(join(artifact, 'assets', path.slice(1))), { headers });
+      return new Response(await readFile(join(artifact, 'assets', path.slice(1))), { headers: { ...headers, ...fixedFileHeaders(path) } });
     };
     const report = await smoke(config.vars.PUBLIC_ORIGIN, artifact, remote);
     assert.equal(report.result, 'passed'); assert.equal(report.apiState, 'disabled'); assert.equal(report.completeReleaseGate, false);
@@ -123,7 +123,7 @@ test('artifact builds committed source, ignores dirty input and filters operator
     await assert.rejects(prepare(sha, join(sourceAlias, 'artifact'), repository), /outside the source/);
     execFileSync(process.execPath, [new URL('scripts/frontend-configure.mjs', root).pathname, first, 'justup-preview-test', 'https://preview.justup.test', 'https://api.justup.test'], { env: { ...process.env, API_INGRESS_SECRET: 'SYNTHETIC_RUNTIME_SECRET_MUST_NOT_BE_PUBLIC' } });
     const config = JSON.parse(await readFile(join(first, 'wrangler.json'), 'utf8'));
-    assert.equal(config.assets.run_worker_first, true); assert.equal(config.compatibility_date, '2026-10-30');
+    assert.deepEqual(config.assets.run_worker_first, ['/*', '!/assets/*', '!/fonts/*']); assert.equal(await readFile(join(first, 'assets/_headers'), 'utf8'), headersFile()); assert.equal(config.compatibility_date, '2026-10-30');
     assert.equal(config.no_bundle, true); assert.equal(config.find_additional_modules, false);
     assert.equal(config.workers_dev, false); assert.equal(config.preview_urls, false);
     assert.equal(config.vars.DEPLOYMENT_MODE, 'preview');
@@ -140,7 +140,7 @@ test('artifact builds committed source, ignores dirty input and filters operator
       if (path === '/robots.txt') return new Response('User-agent: *\nDisallow: /api/\nDisallow: /__release/\n');
       if (path === '/companies') return new Response('catalogue', { headers });
       if (path === '/') return new Response(`<!doctype html><html lang="en"><head><meta name="justup-public-document" content="v1"><meta name="justup-source" content="${release.sourceSha}"><meta name="justup-runtime-config" content="${config.vars.RUNTIME_CONFIG_SHA256}"><link rel="canonical" href="${config.vars.PUBLIC_ORIGIN}/">${entryScript}${entryStyles}</head><body><div id="root">Beat the endless scroll.</div><template id="public-bootstrap" data-public="{}"></template></body></html>`, { headers });
-      return new Response(await readFile(join(first, 'assets', path.slice(1))), { headers });
+      return new Response(await readFile(join(first, 'assets', path.slice(1))), { headers: { ...headers, ...fixedFileHeaders(path) } });
     };
     // Open or closed, and indexed or not, are two questions.
     for (open of [false, true]) {
@@ -149,7 +149,10 @@ test('artifact builds committed source, ignores dirty input and filters operator
       await assert.rejects(smoke('https://preview.justup.test', first, fetchFixture, open ? 'closed' : 'open'), /Search and sign-in/);
     }
     await assert.rejects(smoke('https://preview.justup.test', first, async url => { const answer = await fetchFixture(url); return new URL(url).pathname === '/companies' ? new Response('catalogue') : answer; }), /Missing noindex: \/companies/);
+    await assert.rejects(smoke('https://preview.justup.test', first, async url => { const answer = await fetchFixture(url); if (new URL(url).pathname.startsWith('/assets/')) answer.headers.set('Cache-Control', 'public, max-age=0'); return answer; }), /Wrong Cache-Control: assets\/app\.fixture\.js/);
     await verifyArtifact(first);
+    await writeFile(join(second, 'assets/_headers'), `${headersFile()}/*\n  X-Robots-Tag: all\n`);
+    await assert.rejects(verifyArtifact(second), /Refusing public asset: _headers/);
     const production = join(temporary, 'production');
     assert.deepEqual(await prepare(sha, production, repository), release);
     execFileSync(process.execPath, [new URL('scripts/frontend-configure.mjs', root).pathname, production, 'justup-product-test', 'https://justup.test', 'https://api.justup.test', 'production', '--indexed']);

@@ -5,6 +5,7 @@ import { mkdir, writeFile, readFile, readdir, mkdtemp, rm, lstat, realpath } fro
 import { resolve, join, relative, isAbsolute, dirname, basename, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
+import { headersFile } from '../deploy/frontend/worker.mjs';
 
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const CONFIG = /^(?:package(?:-lock)?\.json|tsconfig(?:\.[\w-]+)?\.json|vite\.config\.(?:ts|mts|js|mjs))$/;
@@ -12,7 +13,8 @@ const SHARED_MODULE = /^shared\/[\w-]+\.(?:mjs|d\.mts)$/;
 function publicPath(name) {
   if (name.split('/').some(part => !part || part.startsWith('.')) || /(^|\/)(?:_worker\.js|_redirects|_headers|README(?:\.md)?)$/i.test(name) || /\.(?:env|pem|key|map|tsx?|mjs)$/i.test(name)) throw new Error(`Refusing public asset: ${name}`);
 }
-async function builtAssets(directory) {
+// A configured copy also has the `_headers` of frontend-configure.mjs, which a build may not bring.
+async function builtAssets(directory, { configured = false } = {}) {
   const metadata = await lstat(directory);
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) throw new Error('Built assets root must be a regular directory');
   const assets = [];
@@ -22,6 +24,7 @@ async function builtAssets(directory) {
       if (entry.isDirectory()) await walk(join(path, entry.name), name + '/');
       else if (entry.isFile()) {
         if (assets.length >= 200) throw new Error('Built asset count exceeds the smoke allowance');
+        if (configured && name === '_headers' && await readFile(join(path, name), 'utf8') === headersFile()) continue;
         publicPath(name);
         const bytes = await readFile(join(path, entry.name));
         if (bytes.length > 25 * 1024 * 1024) throw new Error('Built asset exceeds the hosting file limit');
@@ -40,7 +43,7 @@ export async function verifyArtifact(output) {
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) throw new Error('Artifact root must be a regular directory');
   const release = JSON.parse(await readFile(join(output, 'release.json'), 'utf8'));
   if (!/^[a-f0-9]{40}$/.test(release.sourceSha) || !/^[a-f0-9]{40}$/.test(release.treeSha)) throw new Error('Invalid source identity');
-  const assets = await builtAssets(join(output, 'assets'));
+  const assets = await builtAssets(join(output, 'assets'), { configured: true });
   if (JSON.stringify(assets) !== JSON.stringify(release.assets) || digest(JSON.stringify(assets)) !== release.assetsSha256) throw new Error('Artifact asset bytes differ from manifest');
   const workerMetadata = await lstat(join(output, 'worker.mjs'));
   if (!workerMetadata.isFile() || workerMetadata.isSymbolicLink()) throw new Error('Retained Worker must be a regular file');

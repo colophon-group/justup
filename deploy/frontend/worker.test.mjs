@@ -1,7 +1,7 @@
 // Edge contract suite, owned by frontend hosting. Read for privacy, proxy and streaming regressions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHandler, httpsOrigin } from './worker.mjs';
+import { WORKER_FIRST, createHandler, fixedFileHeaders, headersFile, httpsOrigin } from './worker.mjs';
 const ingressSecret = 'A'.repeat(43);
 const clientAddress = '203.0.113.25';
 const publicOrigin = 'https://preview.justup.test';
@@ -30,30 +30,33 @@ test('public policies remain fetchable without a session or API configuration', 
   assert.match(await (await handle(request('/robots.txt'), env)).text(), /Disallow: \//);
 });
 
-test('the display face is a public asset revalidated through its platform validator', async () => {
-  const env = environment();
-  env.ASSETS.fetch = async value => new URL(value.url).pathname === '/fonts/anton-latin.woff2' ? new Response('wOF2', { headers: { 'Content-Type': 'font/woff2', ETag: '"face"' } }) : new Response('missing', { status: 404 });
-  const result = await createHandler(() => { throw new Error('Must not contact API'); })(request('/fonts/anton-latin.woff2'), env);
-  assert.equal(result.status, 200);
-  assert.equal(result.headers.get('X-Content-Type-Options'), 'nosniff');
-  assert.equal(result.headers.get('Cache-Control'), 'no-cache');
-  assert.equal(result.headers.get('ETag'), '"face"');
-  assert.match(result.headers.get('Content-Security-Policy'), /font-src 'self'/);
+test('fixed files are served without the Worker, with every header it would set and noindex in any case', () => {
+  assert.deepEqual(WORKER_FIRST, ['/*', '!/assets/*', '!/fonts/*']);
+  const rules = Object.fromEntries(headersFile().trimEnd().split('\n\n').map(block => {
+    const [pattern, ...lines] = block.split('\n');
+    return [pattern, new Headers(lines.map(line => /^ {2}([\w-]+): (.+)$/u.exec(line).slice(1)))];
+  }));
+  assert.deepEqual(Object.keys(rules), ['/assets/*', '/fonts/*']);
+  for (const [pattern, headers] of Object.entries(rules)) {
+    assert.match(headers.get('Content-Security-Policy'), /default-src 'self'.*font-src 'self'.*frame-ancestors 'none'/);
+    assert.equal(headers.get('X-Content-Type-Options'), 'nosniff'); assert.equal(headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(headers.get('Referrer-Policy'), 'no-referrer'); assert.equal(headers.get('Strict-Transport-Security'), 'max-age=86400');
+    assert.match(headers.get('Permissions-Policy'), /camera=\(\)/); assert.match(headers.get('X-Robots-Tag'), /noindex/);
+    assert.equal(headers.get('CDN-Cache-Control'), 'no-store'); assert.equal(headers.get('Cloudflare-CDN-Cache-Control'), 'no-store');
+    assert.equal(headers.get('Cache-Control'), pattern === '/assets/*' ? 'public, max-age=31536000, immutable' : 'no-cache');
+    for (const [name, value] of Object.entries(fixedFileHeaders(pattern.replace('*', 'x')))) assert.equal(headers.get(name), value);
+  }
+  for (const line of headersFile().split('\n')) assert.ok(line.length <= 2000, 'Cloudflare reads 2,000 characters of a line');
+  for (const path of ['/', '/index.html', '/privacy.html', '/assets', '/api/v1/health']) assert.equal(fixedFileHeaders(path), null);
 });
 
-test('content-hashed assets are kept by the browser, stable names are revalidated and a missing asset is never stored', async () => {
-  const handle = createHandler(() => { throw new Error('Must not contact API'); });
-  const answer = (status, path) => { const env = environment(); env.ASSETS.fetch = async () => new Response(status === 200 ? 'bytes' : null, { status, headers: { ETag: '"v1"' } }); return handle(request(path), env); };
-  for (const status of [200, 304]) {
-    const hashed = await answer(status, '/assets/index-AbC123.js');
-    assert.equal(hashed.status, status); assert.equal(hashed.headers.get('ETag'), '"v1"');
-    assert.equal(hashed.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
-    assert.equal(hashed.headers.get('Cloudflare-CDN-Cache-Control'), 'no-store');
-    const stable = await answer(status, '/fonts/anton-latin.woff2');
-    assert.equal(stable.headers.get('Cache-Control'), 'no-cache'); assert.equal(stable.headers.get('ETag'), '"v1"');
+test('a missing fixed file reaches the Worker and is never stored', async () => {
+  const handle = createHandler(() => { throw new Error('Must not contact API'); }), env = environment();
+  env.ASSETS.fetch = async () => new Response(null, { status: 404, headers: { ETag: '"v1"' } });
+  for (const path of ['/assets/index-gone.js', '/fonts/gone.woff2']) {
+    const missing = await handle(request(path), env);
+    assert.equal(missing.status, 404); privateHeaders(missing); assert.equal(missing.headers.get('ETag'), null);
   }
-  const missing = await answer(404, '/assets/index-gone.js');
-  assert.equal(missing.status, 404); assert.match(missing.headers.get('Cache-Control'), /no-store/); assert.equal(missing.headers.get('ETag'), null);
 });
 
 test('a revalidated notice of an indexed site stays indexable like its first response', async () => {

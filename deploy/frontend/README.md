@@ -13,6 +13,17 @@ provider credentials, application data, model calls or entitlement logic.
 It serves the public origin only. A `GET` or `HEAD` for the same host over `http://` gets a 308 to the same address
 over HTTPS; every other host, port or method outside that origin gets 403.
 
+### Files served without the Worker
+
+Cloudflare serves `/assets/*` and `/fonts/*` itself. That costs no Worker request, so these files also stay available when
+the plan's daily requests are used up. `frontend-configure.mjs` writes their headers into `_headers`: the security headers of the Worker,
+`noindex` in any case, and the time a browser may keep them. The smoke test compares the bytes and headers of each. A
+file that does not exist goes to the Worker, which answers 404.
+
+The checks of the Worker do not apply to an existing file there. A former address and plain `http://` serve it
+instead of leading to the public origin, and Cloudflare's own answer to another method than `GET` or `HEAD` has none of these headers. The
+page itself always passes the Worker. No other hostname reaches the files: `workers_dev` and `preview_urls` are off.
+
 - `worker.test.mjs` covers routing, privacy headers and streaming.
 - `artifact.test.mjs` covers builds from exact committed source, secret/symlink rejection, retained
   compiled-byte packaging and drift detection.
