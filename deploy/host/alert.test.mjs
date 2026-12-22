@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
+import { OPERATOR_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
 const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, withdrawn: 300 }, durationMs: 1200, hosts: { 'example.org': 1 } };
@@ -425,19 +425,19 @@ test('what only an operator can settle at Stripe is mailed once, with the Stripe
   site.events.push(paid('sub_One'), { event: 'other' }, paid('sub_Two'), paid('reader@example.org'));
   // Nothing is lost while the log or the mail does not work.
   site.unreadable = true;
-  assert.match((await site.look())[0].text, /^the log of Stripe events cannot be read, so a refund that is owed could be missed\./u);
+  assert.match((await site.look())[0].text, /^the log of events for the operator cannot be read, so a refund that is owed or another task could be missed\./u);
   site.unreadable = false; site.broken = true;
   await assert.rejects(site.look());
   site.broken = false;
   const [mail, ...more] = await site.look();
-  assert.deepEqual([mail.subject, more], ['Justup: something to settle at Stripe', []]);
-  assert.match(mail.text, /^Stripe: A reader paid while the account was being deleted\. Refund .*\n3 since 2026-01-01 00:15 UTC: sub_One, sub_Two, 1 without a readable ID, see the log of the runner\.\n$/u);
+  assert.deepEqual([mail.subject, more], ['Justup: something to settle', []]);
+  assert.match(mail.text, /^Stripe: A reader paid while the account was being deleted\. Refund .*\n3 since 2026-01-01 00:15 UTC: sub_One, sub_Two, 1 without a readable ID, see the logs of the API and the runner\.\n$/u);
   assert.deepEqual(await site.look(), []);
 
   // Many at once are one mail; IDs that do not fit follow, and an event without one is only counted.
-  site.events.push(...Array.from({ length: 60 }, (_, index) => paid(`sub_${index}x`)), ...Array.from({ length: 40 }, () => ({ event: 'restored_subscription_unresolved', accountId: 'account-secret', reason: 'billing_evidence_invalid' })));
+  site.events.push(...Array.from({ length: 60 }, (_, index) => paid(`sub_${index}x`)), ...Array.from({ length: 40 }, () => ({ event: 'billing_check_unresolved', accountId: 'account-secret', reason: 'billing_evidence_invalid' })));
   const [first] = await site.look(), [second] = await site.look();
-  assert.match(first.text, /60 since .*: sub_0x, .*sub_49x, 10 more in the next mail\.\n\nStripe: After a restore, .*\n40 since 2026-01-01 00:\d\d UTC\. See the log of the API/u);
+  assert.match(first.text, /60 since .*: sub_0x, .*sub_49x, 10 more in the next mail\.\n\nStripe: The subscription or the deletion .*\n40 since 2026-01-01 00:\d\d UTC\. See the logs of the API and the runner/u);
   assert.match(second.text, /\n10 since .*: sub_50x, .*sub_59x\.\n$/u);
   assert.ok(site.mails.every(({ text }) => !/account-secret|reader@/u.test(text)));
 });
@@ -463,9 +463,21 @@ test('a long break without looks hides no refund, and neither does a lost state'
   assert.match((await site.look())[0].text, /: sub_One\.\n$/u);
   wait();
   assert.deepEqual(await site.look(), []);
-  assert.equal(JSON.parse(await readFile(join(site.volume, 'alert/state.json'), 'utf8')).billing.cursor, `${site.events.length}`, 'A look that finds nothing is not repeated');
+  assert.equal(JSON.parse(await readFile(join(site.volume, 'alert/state.json'), 'utf8')).events.cursor, `${site.events.length}`, 'A look that finds nothing is not repeated');
   await rm(join(site.volume, 'alert/state.json'));
   assert.match((await site.look())[0].text, /: sub_One\.\n$/u, 'The whole log is read');
+});
+
+test('a database log that is not emptied is mailed with its reason, and so is its end', async t => {
+  const site = await host(t);
+  site.fresh = true;
+  site.events.push({ event: 'database_log_not_cut', since: '2026-01-01T00:00:00.000Z', reason: 'busy' });
+  const [mail] = await site.look();
+  assert.equal(mail.subject, 'Justup: something to settle');
+  assert.match(mail.text, /^The API could not empty the log .* find it as the host guide describes .*\n1 since [^:]*:\d\d UTC: busy\.\n$/u);
+  site.events.push({ event: 'database_log_cut' });
+  assert.match((await site.look())[0].text, /^The API has emptied the log of the database again\./u);
+  assert.match(await readFile(new URL('README.md', import.meta.url), 'utf8'), /^#+ The database log is not emptied$/mu);
 });
 
 test('an event that is written twice is one thing to settle', async t => {
@@ -474,13 +486,14 @@ test('an event that is written twice is one thing to settle', async t => {
   assert.match((await site.look())[0].text, /\n1 since [^:]*:\d\d UTC: sub_One\.\n$/u);
 });
 
-test('every event that the billing code writes to the log is mailed', async () => {
+test('every event for the operator in the log is mailed', async () => {
   const server = new URL('../../server/', import.meta.url), written = new Set();
   for (const name of await readdir(server)) if (/stripe|billing/u.test(name) && name.endsWith('.mjs') && !name.includes('.test.')) {
     for (const [, event] of (await readFile(new URL(name, server), 'utf8')).matchAll(/\bevent:\s*['"`]([a-z_]+)/gu)) written.add(event);
   }
-  assert.ok(written.has('restored_subscription_unresolved'));
-  assert.deepEqual([...written].filter(event => !Object.hasOwn(BILLING_EVENTS, event)), [], 'Add it to BILLING_EVENTS, or nobody reads it');
+  for (const [, event] of (await readFile(new URL('main.mjs', server), 'utf8')).matchAll(/\bevent:\s*'(database_log_[a-z_]+)/gu)) written.add(event);
+  assert.ok(['billing_check_unresolved', 'database_log_not_cut'].every(event => written.has(event)));
+  assert.deepEqual([...written].filter(event => !Object.hasOwn(OPERATOR_EVENTS, event)), [], 'Add it to OPERATOR_EVENTS, or nobody reads it');
 });
 
 // Real entries of this machine's own log, under a name that only this test uses.

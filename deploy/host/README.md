@@ -75,8 +75,9 @@ the public site. It mails the operator through Resend, from the same address as 
 - For sign-in: when the site stops offering codes, when 80% and when all of the code mails of a day or month are used,
   when Resend refuses mail for its quota, and when the runner gave up a code mail.
 - For Stripe: what only an operator can settle there, such as a payment that arrived while the account was being deleted
-  and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them. `BILLING_EVENTS`
-  in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
+  and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them.
+- For the log of the database: when the API could not [empty it](#the-database-log-is-not-emptied) for an hour, and when it works again.
+- `OPERATOR_EVENTS` in `alert.mjs` lists the events of the last two; one that is written to the log and not in the list reaches nobody. A mail that cannot
   go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, a damaged one that lies aside and when
   it is deleted, failing maintenance, and a model provider that is off until an operator clears it. The log names the part.
@@ -107,6 +108,26 @@ A backup problem ends only with a run that succeeded. Another failure is told as
 stopped, for example for its memory, as stopped. When the newest set that can be restored is more than 27 hours old, that is
 a problem too: a set is taken every day, up to three hours later than the day before. While a backup problem lasts, a daily
 mail says when the last set that can be restored is deleted.
+
+### The database log is not emptied
+
+The API empties `state/preview.sqlite-wal` once a minute. While it cannot, the file grows until the volume is full, and it
+keeps text that readers deleted. A stuck reader fills the volume in one to two days. The mail names the reason.
+
+- `busy`: another process holds the database open. As root, list the processes and the unit of each:
+
+  ```sh
+  ls -l /srv/justup_preview/state/
+  find /proc/[0-9]*/fd -lname '/srv/justup_preview/state/preview.sqlite*' 2>/dev/null | cut -d/ -f3 | sort -u |
+    while read -r pid; do echo "$pid $(tr '\0' ' ' < /proc/$pid/cmdline) $(cut -d/ -f3- /proc/$pid/cgroup)"; done
+  ```
+
+  The API and the runner are always in the list. A backup, an ingest or an operator command ends by itself; one that is still
+  there after an hour is stuck. Stop its unit, or end the process when it has none. When only the API and the runner are
+  left, restart the runner, then the API.
+- `sqlite_13`: the volume is full. Look at `status` and the sizes in `/srv/justup_preview`. Restarting the API does not help
+  until there is room.
+- Another number is an [SQLite result code](https://sqlite.org/rescode.html), such as 10 for an error of the disk.
 
 ## Backups
 
@@ -559,7 +580,7 @@ After the first deployment, check on the host as root:
   [cannot change](#set-up-the-keys-and-the-bucket) the bucket's rules.
 - `systemctl start justup-alert.service` succeeds, so the operator mail can read unit states and the journal in its
   sandbox. The timers that were not started yet have caused its first mails.
-  A mail that the log of Stripe events cannot be read means that `journalctl` on this host cannot search it (`--grep`).
+  A mail that the log of events for the operator cannot be read means that `journalctl` on this host cannot search it (`--grep`).
 - The API and the runner use the volume for `/var/tmp`: the first loop prints `/dev/loop` twice, not the root disk.
 - With `harness` configured, the runner can execute Claude Code but not change it: the last command prints
   `root 755`, a version, and `read-only`.

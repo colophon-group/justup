@@ -12,7 +12,7 @@ import { readHealth, readSignInCodes } from '../frontend/health.mjs';
 
 const VOLUME = '/srv/justup_preview';
 const ASIDE = 'damaged deletion journal', SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
-const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', API = 'justup-preview-api.service', RUNNER = 'justup-preview-runner.service', BILLING_LOG = 'the log of Stripe events';
+const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', API = 'justup-preview-api.service', RUNNER = 'justup-preview-runner.service', EVENT_LOG = 'the log of events for the operator';
 const BACKUP = 'justup-backup.service', BACKUP_TIMER = 'justup-backup.timer', ROOM = 'room for backups';
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
 // justup-deploy counts with the same number.
@@ -29,18 +29,22 @@ export const BACKUP_AGE_MS = 3 * HOUR_MS;
 export const SET_AGE_MS = DAY_MS + BACKUP_AGE_MS;
 // Below this a sweep or a deployment soon fails. justup-deploy refuses one below 5 GB on the root disk.
 const DISKS = { 'the volume': { least: 512 * 1024 ** 2, of: volume => volume }, 'the root disk': { least: 6e9, of: () => '/' } };
-// What the API and the runner write once to their log when only an operator can settle something at Stripe. The log is
-// deleted within a week, so each one is mailed. `id` names the field with the Stripe ID that is needed for it; of an event
+// What the API and the runner write once to their log when only an operator can settle something. The log is
+// deleted within a week, so each one is mailed. `id` names the field with the Stripe ID or the reason that is needed for it; of an event
 // without one only the number is told. An account ID never is: `where` says where to find it.
-export const BILLING_EVENTS = {
+export const OPERATOR_EVENTS = {
   payment_during_deletion: { id: 'subscriptionId', form: /^sub_[A-Za-z0-9]{1,128}$/u,
-    todo: 'A reader paid while the account was being deleted. Refund the payment of each subscription in Stripe. The account is gone, so nothing else shows this' },
+    todo: 'Stripe: A reader paid while the account was being deleted. Refund the payment of each subscription in Stripe. The account is gone, so nothing else shows this' },
   stripe_customer_unknown: { id: 'customerId', form: /^cus_[A-Za-z0-9]{1,128}$/u,
-    todo: 'Stripe reports customers that no account here knows, after a restore. Cancel their subscriptions, refund what was paid and ask them to subscribe again' },
-  restored_subscription_unresolved: { todo: 'After a restore, paid access stays paused for readers whose subscription could not be checked. Look them up in Stripe', where: 'the log of the API and the table justup_billing_restored' },
+    todo: 'Stripe: It reports customers that no account here knows, after a restore. Cancel their subscriptions, refund what was paid and ask them to subscribe again' },
+  billing_check_unresolved: { todo: 'Stripe: The subscription or the deletion of these accounts could not be settled with Stripe three times in a row. After a restore their paid access stays paused until a check succeeds. Look them up in Stripe. While Stripe cannot be reached, one account stands for all', where: 'the logs of the API and the runner, which name the accounts and the reason' },
+  account_deletion_overdue: { todo: 'Stripe: Readers confirmed the deletion of their account more than a day ago, and it still waits for the end of their subscription. End it in Stripe', where: 'the log of the API, which names the accounts' },
+  database_log_not_cut: { id: 'reason', form: /^(?:busy|sqlite_[0-9]{1,5})$/u,
+    todo: 'The API could not empty the log of the database for an hour. The log grows until the volume is full, and it keeps text that readers deleted. With the reason busy another process holds the database open: find it as the host guide describes under "The database log is not emptied". With sqlite_13 the volume is full: make room' },
+  database_log_cut: { todo: 'The API has emptied the log of the database again. There is nothing left to do about it', where: 'the log of the API' },
 };
 const IDS_A_MAIL = 50;
-const EMPTY = { problems: {}, restarts: {}, codeMail: { limits: {}, failedAt: null }, billing: { cursor: null, waiting: {} }, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
+const EMPTY = { problems: {}, restarts: {}, codeMail: { limits: {}, failedAt: null }, events: { cursor: null, waiting: {} }, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
 
 const dayOf = at => new Date(at).toISOString().slice(0, 10), nextDay = at => Math.floor(at / DAY_MS) * DAY_MS + DAY_MS;
 const minutes = at => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -57,17 +61,17 @@ export function codeMailEvents(output) {
   return events;
 }
 
-// The Stripe events after the last one read, and the place of the last. A place that cannot be read keeps the old one, so
+// The events after the last one read, and the place of the last. A place that cannot be read keeps the old one, so
 // that nothing is skipped.
-export function billingEvents(output) {
+export function operatorEvents(output) {
   const events = [];
   let cursor = null;
   for (const line of output.split('\n')) {
     cursor = /^-- cursor: (\S{1,1000})$/u.exec(line)?.[1] ?? cursor;
-    if (!Object.keys(BILLING_EVENTS).some(name => line.includes(`"${name}"`))) continue;
+    if (!Object.keys(OPERATOR_EVENTS).some(name => line.includes(`"${name}"`))) continue;
     let value; try { value = JSON.parse(line); } catch { continue; }
-    if (!Object.hasOwn(BILLING_EVENTS, value?.event ?? '')) continue;
-    const { id, form } = BILLING_EVENTS[value.event];
+    if (!Object.hasOwn(OPERATOR_EVENTS, value?.event ?? '')) continue;
+    const { id, form } = OPERATOR_EVENTS[value.event];
     events.push({ name: value.event, id: form?.test(value[id]) ? value[id] : null });
   }
   return { cursor, events };
@@ -76,18 +80,18 @@ export function billingEvents(output) {
 // The log is searched by journalctl itself, because the ordinary lines of a long break do not fit into memory here. The end of
 // the log is read first: whether a search that found nothing says where it ended is not certain. A search that prints both the
 // lines and its end is exact, so no event is lost or read twice. `--lines` would reverse the order of a search.
-function readBillingEvents(journal, cursor) {
-  const units = [`--unit=${API}`, `--unit=${RUNNER}`], end = billingEvents(journal(...units, '--lines=1', '--show-cursor')).cursor;
+function readOperatorEvents(journal, cursor) {
+  const units = [`--unit=${API}`, `--unit=${RUNNER}`], end = operatorEvents(journal(...units, '--lines=1', '--show-cursor')).cursor;
   let output = '';
-  try { output = journal(...units, ...cursor ? [`--after-cursor=${cursor}`] : [], `--grep=${Object.keys(BILLING_EVENTS).join('|')}`, '--show-cursor'); }
+  try { output = journal(...units, ...cursor ? [`--after-cursor=${cursor}`] : [], `--grep=${Object.keys(OPERATOR_EVENTS).join('|')}`, '--show-cursor'); }
   // journalctl ends with 1 when nothing matches, and also when it fails, but then it says why.
   catch (error) { if (error.status !== 1 || error.stderr !== '') throw error; }
-  const found = billingEvents(output);
+  const found = operatorEvents(output);
   return { cursor: found.cursor ?? end, events: found.events };
 }
 
-// What was read and not mailed yet: for each event how often, since when, and the Stripe IDs.
-function billingState({ cursor, waiting }, seen, now) {
+// What was read and not mailed yet: for each event how often, since when, and the IDs or reasons.
+function eventState({ cursor, waiting }, seen, now) {
   if (!seen) return { cursor, waiting };
   const next = { ...waiting };
   for (const { name, id } of seen.events) {
@@ -98,8 +102,8 @@ function billingState({ cursor, waiting }, seen, now) {
   return { cursor: seen.cursor ?? cursor, waiting: next };
 }
 const describeEvent = (name, { count, since, ids }) => {
-  const { todo, id, where } = BILLING_EVENTS[name], told = ids.slice(0, IDS_A_MAIL), unnamed = count - ids.length;
-  return `Stripe: ${todo}.\n${count} since ${minutes(since)}${id ? `: ${[...told, ...ids.length > told.length ? [`${ids.length - told.length} more in the next mail`] : [], ...unnamed ? [`${unnamed} without a readable ID, see the log of the runner`] : []].join(', ')}` : `. See ${where}`}.`;
+  const { todo, id, where } = OPERATOR_EVENTS[name], told = ids.slice(0, IDS_A_MAIL), unnamed = count - ids.length;
+  return `${todo}.\n${count} since ${minutes(since)}${id ? `: ${[...told, ...ids.length > told.length ? [`${ids.length - told.length} more in the next mail`] : [], ...unnamed ? [`${unnamed} without a readable ID, see the logs of the API and the runner`] : []].join(', ')}` : `. See ${where}`}.`;
 };
 // What is left for the next mail.
 const eventsAfterMail = waiting => Object.fromEntries(Object.entries(waiting).filter(([, { ids }]) => ids.length > IDS_A_MAIL)
@@ -121,7 +125,7 @@ function codeMailState({ limits, failedAt }, events, now) {
 
 // What is wrong now. `units` is null when the service manager gave no answer, `health` when the site gave none; what they
 // would show is then left as it was. `signIn` is null when the site did not say whether codes can be sent.
-function findProblems(previous, { units, health, signIn, codeMail, activatingSince, disks, backup, billing }, now) {
+function findProblems(previous, { units, health, signIn, codeMail, activatingSince, disks, backup, events }, now) {
   const found = {}, open = name => previous.problems[name]?.wellSince === undefined ? previous.problems[name] : undefined;
   const leave = name => { if (open(name)) found[name] = open(name).summary; };
   for (const name of SERVICES) {
@@ -143,7 +147,7 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   else if (units?.[BACKUP_TIMER]?.active === 'active' && now - backup?.finishedAt >= BACKUP_AGE_MS) found[BACKUP] = 'has made no backup for three hours';
   else if (Number.isFinite(backup?.finishedAt) && now - backup.newestSetAt >= SET_AGE_MS) found[BACKUP] = `works, but the newest set that can be restored is from ${minutes(backup.newestSetAt)}`;
   else if (!units?.[BACKUP]?.succeeded) leave(BACKUP);
-  if (units && billing === null) found[BILLING_LOG] = 'cannot be read, so a refund that is owed could be missed';
+  if (units && events === null) found[EVENT_LOG] = 'cannot be read, so a refund that is owed or another task could be missed';
   if (activatingSince !== null) found.activation = 'was cut off, and the running release is not proven';
   for (const [name, free] of Object.entries(disks)) if (free === null || free < DISKS[name].least) found[name] = free === null ? 'does not say how much space is free' : 'is almost full';
 
@@ -202,7 +206,7 @@ function note(previous, seen, now, logLine) {
     const problem = problems[name];
     if (problem?.told.length && problem.wellSince === undefined && now - problem.toldAt >= DAY_MS) problem.reminder = `${name} still ${problem.summary}.${problem.note ?? ''}`;
   }
-  return { ...previous, problems, codeMail, billing: billingState(previous.billing, seen.billing, now), lookedAt: now, restarts: seen.units ? Object.fromEntries(SERVICES.map(name => [name, seen.units[name]?.restarts ?? 0])) : previous.restarts };
+  return { ...previous, problems, codeMail, events: eventState(previous.events, seen.events, now), lookedAt: now, restarts: seen.units ? Object.fromEntries(SERVICES.map(name => [name, seen.units[name]?.restarts ?? 0])) : previous.restarts };
 }
 
 const compose = (subject, text) => ({ subject, text: text.slice(0, 8000), id: createHash('sha256').update(`${subject}\n${text}`).digest('hex') });
@@ -218,7 +222,7 @@ function dueMail(state, now, maxDaily) {
   const open = Object.entries(state.problems).filter(([, { wellSince }]) => wellSince === undefined);
   const started = open.filter(([, { summary, told }]) => !told.includes(summary)), reminded = open.filter(([, { reminder }]) => reminder);
   const ended = Object.entries(state.problems).filter(([, { wellSince }]) => now - wellSince >= WELL_MS);
-  const events = Object.entries(state.billing.waiting), news = [...started, ...events].map(([name]) => name);
+  const events = Object.entries(state.events.waiting), news = [...started, ...events].map(([name]) => name);
   const kept = sent.count >= Math.ceil(maxDaily / 2) && news.every(name => sent.names.includes(name));
   if (!sent.resumes && (kept || !news.length && !reminded.length && !ended.length)) return null;
 
@@ -227,10 +231,10 @@ function dueMail(state, now, maxDaily) {
     ...reminded.map(([, { reminder }]) => reminder), ...ended.map(([name, { since, wellSince }]) => `${name} is well again since ${minutes(wellSince)}. The problem was first seen at ${minutes(since)}.`),
     ...sent.resumes ? [others.length ? `Still wrong:\n${others.map(([name, { summary, since }]) => `${name} ${summary}. First seen at ${minutes(since)}.`).join('\n')}` : started.length ? 'Nothing else is wrong now.' : 'Nothing is wrong now.'] : [],
     ...last ? [`This is the last mail today: the limit of ${maxDaily} a day is reached. The next one comes after ${minutes(nextDay(now))}. Until then, justup-deploy status and the logs show what happens.`] : []];
-  const subject = started.length ? 'Justup: a problem started' : events.length ? 'Justup: something to settle at Stripe' : reminded.length ? 'Justup: a problem goes on' : ended.length ? 'Justup: a problem ended' : 'Justup: mails go on';
+  const subject = started.length ? 'Justup: a problem started' : events.length ? 'Justup: something to settle' : reminded.length ? 'Justup: a problem goes on' : ended.length ? 'Justup: a problem ended' : 'Justup: mails go on';
   const problems = Object.fromEntries(Object.entries(state.problems).filter(entry => !ended.some(([name]) => name === entry[0])).map(([name, { reminder, ...problem }]) =>
     [name, started.some(([other]) => other === name) ? { ...problem, told: [...problem.told, problem.summary], toldAt: now } : reminder ? { ...problem, toldAt: now } : problem]));
-  return { mail: compose(subject, `${parts.join('\n\n')}\n`), after: { ...state, problems, billing: { ...state.billing, waiting: eventsAfterMail(state.billing.waiting) },
+  return { mail: compose(subject, `${parts.join('\n\n')}\n`), after: { ...state, problems, events: { ...state.events, waiting: eventsAfterMail(state.events.waiting) },
     sent: { day: sent.day, count: sent.count + 1, names: [...new Set([...sent.names, ...news])], held: last ? sent.day : null } } };
 }
 
@@ -239,7 +243,7 @@ function dueMail(state, now, maxDaily) {
 function mailWithoutState(state, now, maxDaily) {
   const parts = Math.min(6, Math.floor(maxDaily / 2)), part = Math.floor(now % DAY_MS / (DAY_MS / parts));
   const open = Object.entries(state.problems).filter(([, { wellSince }]) => wellSince === undefined);
-  return { ...compose('Justup: the operator mail lost its memory', `The state of the operator mail in alert/state.json cannot be read or written, so this mail repeats what is wrong, at most ${parts} times a day.\n\n${[...Object.entries(state.billing.waiting).map(([name, event]) => describeEvent(name, event)), ...open.map(([name, problem]) => describe(name, problem))].join('\n\n') || 'Nothing else is wrong.'}\n`),
+  return { ...compose('Justup: the operator mail lost its memory', `The state of the operator mail in alert/state.json cannot be read or written, so this mail repeats what is wrong, at most ${parts} times a day.\n\n${[...Object.entries(state.events.waiting).map(([name, event]) => describeEvent(name, event)), ...open.map(([name, problem]) => describe(name, problem))].join('\n\n') || 'Nothing else is wrong.'}\n`),
     id: createHash('sha256').update(`without state ${dayOf(now)} ${part}`).digest('hex') };
 }
 
@@ -307,11 +311,11 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
     const since = Math.floor(Math.max(state.lookedAt ?? 0, now - DAY_MS) / 1000) - 60;
     const events = quietly(() => codeMailEvents(journal(`--unit=${RUNNER}`, `--since=@${since}`, '--lines=2000')), []);
     // From where the last look ended, however long ago. The first look, or one after the state was lost, reads the whole log.
-    const billing = quietly(() => readBillingEvents(journal, state.billing.cursor), null);
+    const operator = quietly(() => readOperatorEvents(journal, state.events.cursor), null);
     const disks = Object.fromEntries(Object.entries(DISKS).map(([name, { of }]) => [name, quietly(() => free(of(volume)), null)]));
     const log = unit => quietly(() => journal(`--unit=${unit}`, '--lines=50'), ''), { active, stopped } = units?.[BACKUP] ?? {};
     const backup = readBackup(log(BACKUP), { failed: active === 'failed', stopped });
-    state = note(state, { units, health: await health(), signIn: await signIn(), codeMailEvents: events, activatingSince, billing, disks, backup }, now,
+    state = note(state, { units, health: await health(), signIn: await signIn(), codeMailEvents: events, activatingSince, events: operator, disks, backup }, now,
       unit => [INGEST, BACKUP].includes(unit) && units?.[unit]?.stopped || safeLogLine(log(unit)));
   }
   if (!broken) try { writeState(path, state); } catch (error) { broken = error; }

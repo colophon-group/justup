@@ -94,6 +94,9 @@ SLICES = ("justup-preview.slice", "justup-preview-background.slice")
 # The ingest and the backup take turns: each starts its program through this lock.
 TURN = re.compile(rf"^/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=[0-9]+ {VOLUME}/state (?=/)")
 UNITS = frozenset((*SERVICES, *INGEST, ACCEPT_DROP, *ALERT, *BACKUP, "justup.slice", *SLICES, MOUNT))
+# The user of each service, whose group has the same name: what one may read, another may not.
+USERS = {**dict(zip(SERVICES, ("justup-preview-api", "justup-preview-runner", "justup-preview-tunnel"))), INGEST[1]: "justup-ingest", ACCEPT_DROP: "justup-ingest",
+         ALERT[1]: "justup-alert", BACKUP[1]: "justup-backup"}
 # The logging service of the Justup log namespace; the host's own logging is systemd-journald.service.
 LOGGING = "systemd-journald@justup.service"
 # The transient unit in which an operator command works on the database.
@@ -308,8 +311,8 @@ def check_unit(name: str, text: str) -> None:
         return
     if len(settings.get("ExecStart", ())) != 1:
         raise Refused(f"{name} must start exactly one program")
-    users, slices = settings.get("User", []), settings.get("Slice", [])
-    if len(users) != 1 or not re.fullmatch(r"justup-[a-z-]+", users[0]) or len(slices) != 1 or slices[0] not in SLICES:
+    slices = settings.get("Slice", [])
+    if any(settings.get(key) != [USERS[name]] for key in ("User", "Group")) or len(slices) != 1 or slices[0] not in SLICES:
         raise Refused(f"{name} needs its own Justup user and a Justup slice")
     for key, values in {**HARDENING, **HARDENING_OF.get(name, {})}.items():
         if settings.get(key) != values:
