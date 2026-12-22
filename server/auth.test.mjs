@@ -96,6 +96,8 @@ test('the latest sign-in is the latest session, in the same millisecond and afte
   for (const { token } of sessions) { assert.equal(auth.logoutOthers(token), false); assert.ok(auth.session(last.token)); }
   assert.equal(auth.logoutOthers(last.token), true);
   for (const { token } of sessions) assert.equal(auth.session(token), null);
+  // Without any session left, the time from which browsers are known still counts.
+  auth.logout(last.token); setTime(START - 120_000); assert.equal(signIn().createdAt, auth.browsersOf(EMAIL).knownFrom);
 });
 
 test('any failing step of a sign-in leaves no account, session, revocation or transfer behind', t => {

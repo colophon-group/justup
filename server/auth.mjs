@@ -76,7 +76,8 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   const insertSession = db.prepare(`
     INSERT INTO auth_sessions (token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)
   `);
-  const newestSession = db.prepare('SELECT max(created_at) AS created_at FROM auth_sessions WHERE account_id = ?');
+  const earliestStart = db.prepare(`SELECT max(browsers_known_from,
+    coalesce((SELECT max(created_at) + 1 FROM auth_sessions WHERE account_id = auth_accounts.id), 0)) AS at FROM auth_accounts WHERE id = ?`);
   const removeSession = db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?');
   const removeExpired = db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?');
   const removeAllSessions = db.prepare('DELETE FROM auth_sessions');
@@ -112,8 +113,8 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     if (!Number.isSafeInteger(expiresAt) || expiresAt > MAX_TIMESTAMP) throw new TypeError('Invalid session deadline.');
     removeExpired.run(timestamp);
     // Later than every other session of the account, also in the same millisecond or after the clock was set back:
-    // logoutOthers goes by this order.
-    const createdAt = Math.max(timestamp, (newestSession.get(account.id).created_at ?? 0) + 1);
+    // logoutOthers goes by this order. And not before the time from which its known-browser cookie counts.
+    const createdAt = Math.max(timestamp, earliestStart.get(account.id).at);
     insertSession.run(digest(token), account.id, createdAt, expiresAt);
     return { account: publicAccount(account), token, createdAt, expiresAt };
   }
@@ -181,13 +182,14 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
 
   // Ends the sessions of the account that began before this one, and the codes requested before it. A later
   // sign-in proved the address again, so an older session, which may be stolen, cannot end it or its code.
-  // For the same reason it makes only the browsers unknown that signed in before it. Returns whether no other is left.
-  function logoutOthers(token) {
+  // For the same reason it makes only the browsers unknown that signed in before it. `codeToken` is this browser's own
+  // code request, which stays: after the clock was set back it can look older. Returns whether no other session is left.
+  function logoutOthers(token, codeToken) {
     return transaction(() => {
       const hash = tokenHash(token), current = hash && sessionRow.get(hash, now());
       if (!current) throw failure('unauthenticated');
       removeEarlierSessions.run(current.id, current.created_at);
-      clearSignInChallenges(db, current.email, current.created_at);
+      clearSignInChallenges(db, current.email, { before: current.created_at, keep: codeToken });
       forgetEarlierBrowsers.run(current.created_at, current.id);
       return !otherSession.get(current.id, hash, now());
     });

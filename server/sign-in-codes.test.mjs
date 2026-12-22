@@ -624,6 +624,17 @@ test('a stolen session cannot shut out the owner who is signed out everywhere', 
   assert.equal((await owner.requestUnchecked()).status, 202); assert.equal((await owner.confirm(await s.mailbox.codeFor(EMAIL))).status, 200);
 });
 
+test('after the clock was set back a new sign-in still counts: its browser is known and its own code stays', async t => {
+  const s = await setup(t), other = s.browser('198.51.100.4'), here = s.browser(), end = () => here.call('POST', '/session/logout-others', {});
+  await other.signIn(); s.advance(1400); await here.signIn(); assert.deepEqual((await end()).body, { othersLoggedOut: true });
+  await here.call('POST', '/session/logout', {}); s.advance(-HOUR);
+  assert.equal((await here.signIn()).status, 200); assert.equal((await here.requestUnchecked()).status, 202);
+  await other.session(); assert.equal((await other.requestUnchecked()).code, 'person_check_required');
+  await here.requestDeletionUnchecked(); const own = await s.mailbox.codeFor(EMAIL);
+  assert.deepEqual((await end()).body, { othersLoggedOut: true });
+  assert.deepEqual((await here.call('DELETE', '/account', { code: own })).body, { deleted: true });
+});
+
 test('signing out other devices needs a session and its CSRF token and counts as an account write', async t => {
   const s = await setup(t, { config: { rateLimits: { mutation: 3 } } }), here = s.browser(), guest = s.browser('198.51.100.4');
   await here.signIn(); await guest.session();

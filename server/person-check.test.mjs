@@ -81,7 +81,9 @@ test('a known browser is recognised for its own address until its time is over, 
   for (const email of ['other@example.test', 'not an address', undefined]) assert.equal(browsers.recognises(token, email), false);
   assert.equal(createKnownBrowsers({ key: 'another-key-of-thirty-two-characters', now, browsersOf }).recognises(token, 'reader@example.test'), false);
   const later = Buffer.from(token, 'base64url'); later.writeUInt32BE(later.readUInt32BE(0) - 1); assert.equal(browsers.recognises(later.toString('base64url'), 'reader@example.test'), false);
-  for (const value of [undefined, null, '', 'x'.repeat(43), 'A'.repeat(43)]) { assert.equal(browsers.remembered(value), false); assert.equal(browsers.recognises(value, 'reader@example.test'), false); }
+  for (const value of [undefined, null, '', 'x'.repeat(42), 'A'.repeat(43)]) { assert.equal(browsers.remembered(value), false); assert.equal(browsers.recognises(value, 'reader@example.test'), false); }
+  assert.equal(browsers.recognises('x'.repeat(43), 'reader@example.test'), false, 'an invented end proves nothing');
+  time = START - HOUR_MS; assert.equal(browsers.recognises(token, 'reader@example.test'), true, 'also after the clock was set back');
   time = expiresAt; assert.equal(browsers.remembered(token), false); assert.equal(browsers.recognises(token, 'reader@example.test'), false);
   const none = createKnownBrowsers({ key: undefined, now, browsersOf }); assert.equal(none.issue('reader@example.test'), null); assert.equal(none.recognises(token, 'reader@example.test'), false);
 });

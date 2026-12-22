@@ -15,7 +15,7 @@ export function createKnownBrowsers({ key, now = Date.now, browsersOf }) {
   function read(token) {
     if (key === undefined || typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
     const bytes = Buffer.from(token, 'base64url'), end = bytes.readUInt32BE(0);
-    return end * 1000 > now() && end * 1000 <= now() + KNOWN_BROWSER_TTL_MS ? { end, hash: bytes.subarray(END_BYTES) } : null;
+    return end * 1000 > now() ? { end, hash: bytes.subarray(END_BYTES) } : null;
   }
   return {
     // `at` is the start of the session that the sign-in began. Null without a key or an account: then no browser is known.

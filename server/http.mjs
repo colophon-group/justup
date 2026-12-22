@@ -293,7 +293,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if (method === 'POST' && path === '/session/logout-others') {
         if (Object.keys(body).length) throw problem('invalid_input');
-        return finish(200, { othersLoggedOut: auth.logoutOthers(sessionToken) });
+        return finish(200, { othersLoggedOut: auth.logoutOthers(sessionToken, parsedCookies[codeCookie]) });
       }
       if (method === 'POST' && path === '/account/deletion-code') {
         const { personCheck: checkToken, ...rest } = body;
