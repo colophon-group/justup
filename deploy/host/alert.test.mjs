@@ -3,61 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BILLING_EVENTS, FOOT, PROBLEMS, UNSTARTED_MS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
-
-const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
-const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, missing: 290, redated: 10 }, durationMs: 1200, hosts: { 'example.org': 1 } };
-
-// A host with settable unit states, a clock and a mailbox. Everything the notifier keeps is in its files.
-async function host(t) {
-  const volume = await mkdtemp(join(tmpdir(), 'justup-alert-test-')); t.after(() => rm(volume, { recursive: true, force: true }));
-  await mkdir(join(volume, 'alert'));
-  const healthy = () => ({ active: 'active', sub: 'running', restarts: 0 });
-  const self = {
-    volume, now: start, mails: [], attempts: [], broken: false, silent: false, fresh: false, log: JSON.stringify(refusal), runnerLog: '', events: [], unreadable: false, commands: [], maxDaily: 50, signIn: { enabled: true, resumesAt: null },
-    free: { [volume]: 4e9, '/': 20e9 },
-    units: { 'justup-preview-api.service': healthy(), 'justup-preview-runner.service': healthy(), 'justup-preview-tunnel.service': healthy(),
-      'justup-ingest.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-ingest.timer': { active: 'active', sub: 'waiting', restarts: 0 },
-      'justup-backup.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-backup.timer': { active: 'active', sub: 'waiting', restarts: 0 } },
-    health: { ready: true, paused: false, lastRun: { status: 'succeeded' }, acceptedAt: start, changedAt: start, journalOk: true, maintenanceOk: true, spendOk: true },
-    async look(minutes = 5) {
-      self.now += minutes * MINUTE;
-      if (self.fresh) self.health.changedAt = self.now;
-      const before = self.mails.length;
-      await check({ volume, now: self.now, maxDaily: self.maxDaily, free: path => self.free[path], signIn: async () => self.signIn,
-        // The API calls listings current for three hours after the source's last change.
-        health: async () => self.health && { outdated: self.now - self.health.changedAt >= 3 * HOUR, ...self.health }, command: (program, ...args) => {
-        self.commands.push([program, ...args]);
-        if (self.silent) throw new Error('no answer');
-        if (args.includes('--show-cursor')) {
-          if (self.unreadable) throw new Error('too long');
-          // As journalctl does: a search that finds nothing ends with 1 and need not say where it ended.
-          const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3), lines = self.events.map(value => typeof value === 'string' ? value : JSON.stringify(value));
-          assert.ok(!option('grep') || !option('lines'), 'Together they reverse the order');
-          const found = lines.slice(Number(option('after-cursor') ?? 0)).filter(line => new RegExp(option('grep') ?? '', 'u').test(line)).slice(-(option('lines') ?? Infinity));
-          if (option('grep') && !found.length) throw Object.assign(new Error('Nothing matches'), { status: 1, stdout: '-- No entries --\n', stderr: '' });
-          const output = found.length ? `${found.join('\n')}\n-- cursor: ${lines.length}\n` : '-- No entries --\n';
-          if (output.length > 4 * 1024 * 1024) throw Object.assign(new Error('ENOBUFS'), { code: 'ENOBUFS', status: null, stderr: '' });
-          return output;
-        }
-        if (program.endsWith('journalctl')) return args.some(arg => arg.startsWith('--since=')) ? self.runnerLog : self.log;
-        return Object.entries(self.units).map(([id, unit]) => `Id=${id}\nActiveState=${unit.active}\nSubState=${unit.sub}\nNRestarts=${unit.restarts}\nResult=${unit.result ?? (unit.active === 'failed' ? 'exit-code' : 'success')}\nExecMainStatus=${unit.status ?? 0}\nExecMainExitTimestampMonotonic=${unit.ended ?? 0}`).join('\n\n');
-      }, send: async mail => { self.attempts.push(mail); assert.match(mail.subject, /^Justup: [\x20-\x7e]{1,90}$/u); assert.ok(mail.text.length <= 8000); if (self.broken) throw Object.assign(new Error('down'), { code: 'provider_unavailable' }); self.mails.push(mail); } });
-      return self.mails.slice(before);
-    },
-    sweep(accepted) {
-      self.units['justup-ingest.service'] = { active: accepted ? 'inactive' : 'failed', sub: accepted ? 'dead' : 'failed', restarts: 0 };
-      self.health.lastRun = { status: accepted ? 'succeeded' : 'failed' };
-      if (accepted) self.health.acceptedAt = self.health.changedAt = self.now;
-    },
-    // A problem that stays away for ninety minutes has ended.
-    async ends() { assert.deepEqual(await self.look(), []); return self.look(90); },
-  };
-  return self;
-}
+import { HOUR, MINUTE, host, refusal, start } from './alert-test-helper.mjs';
 
 test('refused sweeps are told at once, every day with the latest numbers and at the end, across a restart of the host', async t => {
   const site = await host(t);
@@ -490,12 +439,12 @@ test('what only an operator can settle at Stripe is mailed once, with the Stripe
   assert.ok(site.mails.every(({ text }) => !/account-secret|reader@/u.test(text)));
 });
 
-test('a refund is mailed once however often it is written, and a waiting account once a day', async t => {
+test('a refund is mailed once however often it is written, and a waiting account again when its line comes after most of a day', async t => {
   const site = await host(t), refund = { event: 'payment_during_deletion', accountId: 'account-secret', subscriptionId: 'sub_One' }, waiting = { event: 'account_deletion_overdue', accountId: 'account-secret' }, sent = [];
   site.fresh = true;
   // A cancellation that keeps failing writes the line again every hour, and each restart of the API the other.
   for (let hour = 0; hour < 240; hour++) { site.events.push(refund, waiting); sent.push(...await site.look(60)); }
-  assert.equal(sent.length, 10); assert.equal(sent.filter(({ text }) => /sub_One/u.test(text)).length, 1);
+  assert.equal(sent.length, 12); assert.equal(sent.filter(({ text }) => /sub_One/u.test(text)).length, 1);
   assert.ok(sent.every(({ text }) => /1 since [^\n]*See the log of the API/u.test(text)));
   assert.doesNotMatch(await readFile(join(site.volume, 'alert/state.json'), 'utf8'), /account-secret/u);
   site.events.push({ ...waiting, accountId: 'account-other' });
@@ -587,6 +536,9 @@ test('an account that recovers and fails again is told again, at once for anothe
   site.events.push(monday); assert.deepEqual(await site.look(60), [], 'A restart writes it again');
   site.events.push(failed('billing_evidence_invalid')); assert.equal((await site.look()).length, 1);
   site.events.push(monday); assert.equal((await site.look(2 * 24 * 60)).length, 1);
+  // While no mail goes out, an account counts once, whatever its lines say.
+  site.broken = true; site.events.push(failed('one')); await assert.rejects(site.look(24 * 60)); site.events.push(failed('two'), { ...failed('one'), accountId: 'account-other' }); await assert.rejects(site.look(24 * 60));
+  site.events.push(failed('one')); site.broken = false; assert.match((await site.look())[0].text, /\n2 since [^\n]*See the logs/u);
   assert.ok(site.mails.every(({ text }) => !/account-secret/u.test(text)));
 });
 
@@ -692,4 +644,47 @@ test('journalctl finds the events between ordinary lines, in order and once', { 
   write(`${paid('sub_Three')}five\n`);
   assert.match((await look()).join(), /\n1 since [^:]*:\d\d UTC: sub_Three\.\n$/u);
   assert.deepEqual(await look(), []);
+});
+
+test('a refund comes first among the Stripe events, and another currency last', async t => {
+  const site = await host(t); site.fresh = true;
+  site.events.push({ event: 'payment_in_local_currency', subscriptionId: 'sub_Euro' }, { event: 'account_deletion_overdue', accountId: 'account-secret' }, { event: 'payment_during_deletion', subscriptionId: 'sub_Refund' });
+  const [mail] = await site.look();
+  assert.equal(mail.subject, 'Justup: New: a refund is owed (2 more wrong)');
+  assert.match(mail.text, /sub_Refund[^]*confirmed the deletion[^]*sub_Euro/u);
+});
+
+test('a closed site is told once, and every other fault as always', async t => {
+  const site = await host(t); site.fresh = true;
+  site.signIn = { enabled: false, closed: true, resumesAt: null };
+  const [mail] = await site.look();
+  assert.equal(mail.subject, 'Justup: New: sign-in and search are closed'); assert.match(mail.text, /is expected and is not mailed again/u);
+  for (let hour = 0; hour < 72; hour++) assert.deepEqual(await site.look(60), []);
+  site.health.maintenanceOk = false; assert.equal((await site.look())[0].subject, 'Justup: New: expired data is not deleted');
+  const [daily] = await site.look(24 * 60); assert.equal(daily.subject, 'Justup: Still wrong: expired data is not deleted'); assert.doesNotMatch(daily.text, /closed/u);
+  site.health.maintenanceOk = true; assert.equal((await site.ends())[0].subject, 'Justup: Over: expired data is not deleted');
+  // Open, but without codes: that is a fault, and is repeated.
+  site.signIn = { enabled: false, closed: false, resumesAt: null };
+  assert.equal((await site.look())[0].subject, 'Justup: New: nobody can sign in'); assert.equal((await site.look(24 * 60))[0].subject, 'Justup: Still wrong: nobody can sign in');
+});
+
+test('the end of a closed site is told, and a closed site needs no second request', async t => {
+  const site = await host(t); site.fresh = true;
+  site.signIn = { enabled: false, closed: true, resumesAt: null }; await site.look();
+  site.signIn = { enabled: true, closed: false, resumesAt: null }; assert.equal((await site.ends())[0].subject, 'Justup: Over: sign-in and search are closed');
+  let asked = 0; const answer = reason => async () => { asked++; return Response.json({ authentication: { codesEnabled: false, codesResumeAt: null, reason } }); };
+  assert.deepEqual(await patientSignIn('https://site.example.test', { request: answer('policy_unavailable'), wait: async () => {} }), { enabled: false, closed: true, resumesAt: null }); assert.equal(asked, 1);
+  assert.equal((await patientSignIn('https://site.example.test', { request: answer('dependency_unavailable'), wait: async () => {} })).closed, false); assert.equal(asked, 3);
+});
+
+test('a time still to come hides neither a cut-off activation nor that no backup is made', async t => {
+  const site = await host(t); site.fresh = true;
+  const mark = join(site.volume, '.activating'), at = time => utimes(mark, new Date(time), new Date(time)); await writeFile(mark, '');
+  await at(site.now); assert.deepEqual(await site.look(), []);
+  await at(site.now + 24 * HOUR); assert.equal((await site.look())[0].subject, 'Justup: New: a deployment was cut off');
+  await rm(mark); await site.ends();
+  const backup = finishedAt => { site.log = JSON.stringify({ event: 'backup', status: 'succeeded', finishedAt: new Date(finishedAt).toISOString() }); };
+  backup(site.now + 24 * HOUR); const [mail] = await site.look();
+  assert.equal(mail.subject, 'Justup: New: no backup is made'); assert.match(mail.text, /names a time still to come/u);
+  site.units['justup-backup.service'].ended = 5; backup(site.now); assert.equal((await site.ends())[0].subject, 'Justup: Over: no backup is made');
 });

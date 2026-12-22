@@ -16,6 +16,7 @@ import {composeRunnerDependencies,createBillingRunnerHooks} from './runner-adapt
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
+import {host} from '../deploy/host/alert-test-helper.mjs';
 
 const ORIGIN='https://preview.justup.work';
 const offers={weekly:{priceId:'price_Weekly',currency:'usd',amount:100},monthly:{priceId:'price_Monthly',currency:'usd',amount:400}};
@@ -911,7 +912,7 @@ for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['re
   assert.deepEqual(f.events.map(({event,provider,reason})=>[event,provider,reason]).sort(),prepared.spendHalted.map(provider=>['provider_halted',provider,'restored_database']).sort());
 });
 
-test('an account whose check keeps failing is told to the operator once, and stays paused after a restore',async t=>{
+test('an account whose check keeps failing is told to the operator once a day, and stays paused after a restore',async t=>{
   const f=await subscriber(t);f.api.pauseRestoredSubscriptions();f.state.charge.currency='eur';
   for(let failure=0;failure<6;failure++){await f.settle();f.advance(3_600_000);}
   assert.equal(f.access().kind,'pending');assert.deepEqual(f.events,[{event:'billing_check_unresolved',accountId:f.owner.account.id,reason:'billing_evidence_invalid'}]);
@@ -1130,4 +1131,40 @@ test('a first payment left open is owed instead of offered again, and a paid che
   const f=await fixture(t);f.start();await f.settle();f.paid();f.state.subscription.status='incomplete';Object.assign(f.state.invoice,{status:'open',attempt_count:1});f.api.handleWebhook(f.notification());await f.settle();
   assert.equal(f.access().kind,'past_due');assert.throws(()=>f.start('again'),{code:'billing_payment_due'});
   f.state.invoice.status='paid';f.state.subscription.status='active';f.state.calls.length=0;f.api.handleWebhook(f.notification('evt_Paid'));await f.settle();assert.equal(f.access().kind,'paid');assert.equal(f.state.calls.includes('checkout-read'),false);
+});
+
+// Lets hours pass with the queue, maintenance and the operator mail at work. `during` changes what is wrong at an hour.
+// Returns the hours in which the operator was told of an account.
+async function hoursTold(t,f,hours,during={}){
+  const site=await host(t),told=[];Object.assign(site,{fresh:true,events:f.events});f.events.length=0;
+  for(let hour=0;hour<hours;hour++){
+    during[hour]?.();await f.settle();f.api.cleanup();site.now=f.now();
+    for(const mail of await site.look(0)){assert.match(mail.text,/^Stripe: /u);assert.equal(mail.text.includes(f.owner.account.id),false);told.push(hour);}
+    f.advance(3_600_000);
+  }
+  return told;
+}
+const breaks=f=>()=>{f.api.pauseRestoredSubscriptions();f.state.charge.currency='eur';};
+
+test('the operator is mailed each day while an account cannot be settled',async t=>{
+  const f=await subscriber(t);assert.deepEqual(await hoursTold(t,f,75,{0:breaks(f)}),[2,26,50,74]);assert.equal(f.access().kind,'pending');
+  // Each mail points to a line with the account.
+  assert.equal(f.events.length,4);assert.ok(f.events.every(({event,accountId})=>event==='billing_check_unresolved'&&accountId===f.owner.account.id));
+});
+
+test('an account that recovers and fails again within a day is mailed again a day after the first time',async t=>{
+  const f=await subscriber(t),kinds=[];
+  assert.deepEqual(await hoursTold(t,f,51,{0:breaks(f),4:()=>{f.state.charge.currency='usd';},6:()=>kinds.push(f.access().kind),8:breaks(f)}),[2,26,50]);assert.deepEqual(kinds,['paid']);
+});
+
+test('another reason is mailed at once, without a success in between',async t=>{
+  const f=await subscriber(t);
+  assert.deepEqual(await hoursTold(t,f,30,{0:()=>{f.api.pauseRestoredSubscriptions();f.state.unavailable=true;},5:()=>{f.state.unavailable=false;f.state.charge.currency='eur';}}),[2,5,29]);
+  assert.deepEqual(f.events.map(({reason})=>reason),['billing_unavailable','billing_evidence_invalid','billing_evidence_invalid']);
+});
+
+test('a deletion that waits for Stripe is mailed each day',async t=>{
+  const f=await subscriber(t);f.app.tasks.enqueue=()=>{throw Object.assign(new Error('synthetic full queue'),{code:'task_limit',status:429});};
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});
+  assert.deepEqual(await hoursTold(t,f,73),[24,48,72]);assert.deepEqual([...new Set(f.events.map(({event})=>event))],['account_deletion_overdue']);
 });

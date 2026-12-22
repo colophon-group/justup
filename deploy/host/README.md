@@ -63,7 +63,7 @@ the public site. It mails the operator through Resend, from the same address as 
   hours without any run ever starting. When the listings are then paused, that is another mail. Listings that grow old while a run is in progress are judged when it ends.
 - For the ingest, an accepted sweep of a source that stands still counts as none once the API calls the listings
   out of date.
-- For sign-in: when the site stops offering codes, when 80% and when all of the code mails of a day or month are used,
+- For sign-in: when the site stops offering codes, when sign-in and search are closed (once, neither repeated nor counted with what is wrong), when 80% and when all of the code mails of a day or month are used,
   when Resend refuses mail for its quota, and when the runner gave up a code mail.
 - For the check of a person at sign-in: missing keys while sign-in is open and a secret key that Cloudflare does not accept,
   at once, and an answer that does not come, when it is still missing an hour later. New readers then get no code. The log does not say when the check works
@@ -73,7 +73,7 @@ the public site. It mails the operator through Resend, from the same address as 
   only on the [Metrics page](https://resend.com/metrics) of Resend, which allows less than 4%.
 - For Stripe: what only an operator can settle there, such as a payment that arrived while the account was being deleted
   and has to be refunded. The mail names the Stripe IDs, each once however often the log repeats it, or the
-  number of accounts and where to find them, each at most once a day for the same reason. `BILLING_EVENTS`
+  number of accounts and where to find them, told again at once for another reason and each day while the problem lasts. `BILLING_EVENTS`
   in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
   go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, a damaged one that lies aside and when

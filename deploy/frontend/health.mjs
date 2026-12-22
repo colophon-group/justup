@@ -15,13 +15,14 @@ export async function readHealth(origin, request = fetch) {
     changedAt, acceptedAt, journalOk: deletionJournal.ok, journalSetAsideUntil: Number.isNaN(setAsideUntil) ? null : setAsideUntil, journalUnreadable: Number(deletionJournal.unreadableLines) || 0, maintenanceOk: maintenance.ok, spendOk: spend.ok };
 }
 
-// Whether people can request sign-in codes now, and when they can again if the API knows.
+// Whether people can request sign-in codes now, when they can again if the API knows, and whether sign-in and search are closed
+// because the notices are not approved.
 export async function readSignInCodes(origin, request = fetch) {
   const response = await request(`${origin}/api/v1/session`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
   const authentication = response.ok ? (await response.json()).authentication : undefined;
   if (typeof authentication?.codesEnabled !== 'boolean') throw new Error('The session answer does not say whether codes can be sent');
   const resumesAt = Date.parse(authentication.codesResumeAt ?? '');
-  return { enabled: authentication.codesEnabled, resumesAt: Number.isNaN(resumesAt) ? null : resumesAt };
+  return { enabled: authentication.codesEnabled, closed: authentication.reason === 'policy_unavailable', resumesAt: Number.isNaN(resumesAt) ? null : resumesAt };
 }
 
 export function describeHealth({ ready, paused, outdated, lastRun, changedAt, acceptedAt, journalOk, maintenanceOk, spendOk }, now = Date.now()) {
