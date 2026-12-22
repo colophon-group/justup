@@ -61,6 +61,8 @@ test('the run that accepts a drop equals the ingest but for its names, its order
   const number = accepting.indexOf('EnvironmentFile=/srv/justup_preview/accepted-drop.env');
   assert.equal(number, accepting.findLastIndex(line => line.startsWith('Environment')));
   accepting.splice(number, 1);
+  // The number is gone after the run, however it ended.
+  accepting.splice(accepting.indexOf('ExecStopPost=+/usr/bin/rm -f /srv/justup_preview/accepted-drop.env'), 1);
   assert.equal(accepting.length, ingest.length);
   assert.deepEqual(accepting.filter((line, index) => line !== ingest[index]), ['Description=Justup job ingest that accepts a drop', 'After=network-online.target justup-ingest.service',
     `${ingest.find(line => line.startsWith('ExecStart='))} --accept-drop \${JUSTUP_ACCEPTED_DROP}`]);

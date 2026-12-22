@@ -2,7 +2,7 @@ import type { InterfaceLocale } from "../i18n/locales.ts";
 // Public API models. Decode network data before placing it into application state.
 export interface User {
   id: string;
-  username: string;
+  email: string;
 }
 export interface Coverage {
   state?: string;
@@ -29,7 +29,7 @@ export interface Session {
   user: User | null;
   serverTime?: string;
   expiresAt?: string | null;
-  visitor: { expiresAt: string } | null;
+  visitor: { id: string; expiresAt: string } | null;
   csrfToken: string;
   access: {
     kind: string;
@@ -40,6 +40,8 @@ export interface Session {
     until?: string | null;
     /** On an `expired` account: the grant that ended last. */
     ended?: 'free_period' | 'paid';
+    /** True while a subscription exists that deleting the account would end, paid or not. */
+    subscribed?: boolean;
     /** True when this account can start its free week now (`POST /access/activate`). */
     canActivateFreePeriod?: boolean;
     description?: string;
@@ -48,8 +50,12 @@ export interface Session {
   authentication: {
     method: string;
     loginEnabled: boolean;
-    registrationEnabled: boolean;
-    requiresInvitation: boolean;
+    /** Whether a sign-in code can be requested now. */
+    codesEnabled: boolean;
+    /** When codes are sent again after the mail limit is used up. */
+    codesResumeAt: string | null;
+    /** The code this browser has requested and not used; the address is shortened. */
+    pendingCode: { purpose: 'sign_in' | 'delete_account'; email: string; expiresAt: string } | null;
     reason: string | null;
   };
   policies: SessionPolicies;
@@ -286,7 +292,7 @@ export interface ResultPage {
   hiddenMatches: HiddenMatches;
   coverage?: Coverage;
 }
-export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable";
+export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable" | "official_website_needed" | "websites_conflict";
 export interface CompanyRequest {
   id: string;
   input: string;
@@ -295,7 +301,7 @@ export interface CompanyRequest {
   previewRevision: number | null;
   clarification?: string | null;
   message?: string;
-  /** Why research ended unresolved without a model answer. */
+  /** Why research ended unresolved without a model answer, or what the server asks about the links in the lead. */
   reason?: CompanyRequestReason;
   companyId?: string;
   company?: Company;
@@ -333,15 +339,15 @@ export interface RequestSubmission {
 
 export interface HiringWireItem {
   company: { id: string; name: string; url: string };
-  /** The edition's editorial phrase in every interface language. Absent until the edition carries one. */
-  headlines?: Readonly<Record<InterfaceLocale, string>>;
+  /** The edition's editorial phrase in every interface language. */
+  headlines: Readonly<Record<InterfaceLocale, string>>;
   activity: {
     current: number;
     previous: number;
     change: number;
     percentageChange: number | null;
     /** New listings per UTC day of the current week, oldest first; seven entries summing to `current`. */
-    daily?: readonly number[];
+    daily: readonly number[];
   };
   scope: "Comparable career pages";
 }
