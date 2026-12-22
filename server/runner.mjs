@@ -68,6 +68,7 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   const shutdown=new AbortController();process.once('SIGTERM',()=>shutdown.abort());process.once('SIGINT',()=>shutdown.abort());let deps;
   try{const module=await import('./runner-adapter.mjs');deps=await module.createRunnerDependencies();await createRunner(deps).run({signal:shutdown.signal});}
-  catch{console.error('Runner could not start.');process.exitCode=1;}
+  // Of the startup errors only the AI filter's fixed refusals are printed; others can hold configuration.
+  catch(error){console.error(error?.code==='jev_not_qualified'?`Runner could not start. ${error.message}`:'Runner could not start.');process.exitCode=1;}
   finally{await deps?.close?.();}
 }
