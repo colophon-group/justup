@@ -170,7 +170,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(used)
         for command in used:
             self.assertLessEqual(set(command[2:]), tool.MANAGED)
-        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "visudo", "systemd-sysusers", "journalctl"})
+        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "visudo", "systemd-sysusers", "journalctl", "openssl"})
 
     def test_rollback_returns_to_the_previous_release(self):
         self.install()
