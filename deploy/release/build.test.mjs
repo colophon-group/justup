@@ -9,9 +9,10 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARCHIVE, RUNTIMES, buildRelease, fetchPinned } from './build.mjs';
+import { ARCHIVE, ENTRY_POINTS, RUNTIMES, buildRelease, fetchPinned } from './build.mjs';
 import { verifyRelease } from './release.mjs';
 
+process.umask(0o022);
 const cwd = fileURLToPath(new URL('../../', import.meta.url));
 const git = (...args) => execFileSync('git', args, { cwd }).toString().trim();
 const elf = Buffer.alloc(64); elf.writeUInt32BE(0x7f454c46, 0); elf.writeUInt16LE(0xb7, 18);
@@ -61,9 +62,12 @@ test('the archive carries the server, web build, units and runtimes of one commi
   assert.equal(release.buildId, built.buildId);
   assert.deepEqual(release.runtimes, Object.fromEntries(Object.entries(RUNTIMES).map(([name, { version }]) => [name, version])));
   const paths = new Set(release.files.map(file => file.path));
-  for (const path of ['app/server/main.mjs', 'app/server/runner.mjs', 'app/server/ingest.mjs', 'app/scripts/company-requests/setup.mjs', 'app/scripts/hiring-wire/enqueue.mjs', 'units/justup-ingest.service', 'units/justup-ingest.timer',
+  for (const path of [...ENTRY_POINTS.map(name => `app/${name}`), 'app/server/composition.mjs', 'app/server/runner-adapter.mjs', 'app/server/model-schemas/intent.schema.json',
+    'app/server/evals/matching-cases-v1.json', 'units/justup-ingest.service', 'units/justup-ingest.timer',
     'web/assets/index.html', 'runtime/bin/node', 'runtime/LICENSE', 'cloudflared/bin/cloudflared', 'cloudflared/LICENSE']) assert.ok(paths.has(path), path);
-  assert.deepEqual([...paths].filter(path => /\.test\.|\.md$|^app\/(?!server\/|scripts\/(?:company-requests|hiring-wire)\/)/u.test(path)), []);
+  assert.deepEqual([...paths].filter(path => /\.test\.|\.md$|fixture|-fake\.|\/local-|live-eval|model-eval/u.test(path)), []);
+  assert.deepEqual([...paths].filter(path => path.startsWith('app/server/evals/')),
+    ['app/server/evals/jev-qualification-cli.mjs', 'app/server/evals/jev-qualification.mjs', 'app/server/evals/matching-cases-v1.json']);
   assert.deepEqual(release.files.filter(file => file.mode === '755').map(file => file.path), ['cloudflared/bin/cloudflared', 'runtime/bin/node']);
   assert.equal((await stat(join(extracted, 'runtime/bin/node'))).mode & 0o777, 0o755);
   assert.equal(await readFile(join(extracted, 'app/server/main.mjs'), 'utf8'), `${git('show', 'HEAD:server/main.mjs')}\n`);
@@ -112,6 +116,38 @@ test('verification refuses changed, added, linked and re-moded files', async () 
     await change(root);
     await assert.rejects(verifyRelease(root), /differ|Refusing|nonregular/u, name);
   }
+});
+
+test('verification refuses set-ID, sticky and shared-writable modes on files and directories', async () => {
+  for (const path of ['app/server/main.mjs', 'app/server', 'release.json', '.']) for (const bit of [0o4000, 0o2000, 0o1000, 0o020, 0o002]) {
+    const root = await extract(built.archive), target = join(root, path), wanted = (await stat(target)).mode & 0o777 | bit;
+    // Some systems refuse or drop a bit an unprivileged user may not set; only a mode that took effect is a case.
+    await chmod(target, wanted).catch(() => {});
+    if (((await stat(target)).mode & 0o7777) !== wanted) continue;
+    await assert.rejects(verifyRelease(root), /Unsafe mode/u, `${path} ${wanted.toString(8)}`);
+  }
+});
+
+test('the build ships what an entry point reaches and refuses references it cannot ship', async () => {
+  const repository = join(temporary, 'repository');
+  await mkdir(join(repository, 'server'), { recursive: true });
+  const run = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], { cwd: repository }).toString().trim();
+  run('init', '-q');
+  const build = async (name, source) => {
+    await writeFile(join(repository, 'server/main.mjs'), source);
+    run('add', '-A'); run('commit', '-qm', name);
+    return buildRelease(run('rev-parse', 'HEAD'), join(temporary, `reach-${name}`), { ...options, cwd: repository, entryPoints: ['server/main.mjs'] });
+  };
+  await writeFile(join(repository, 'server/lazy.mjs'), 'export const data = new URL("./data.json", import.meta.url);');
+  await writeFile(join(repository, 'server/data.json'), '{}');
+  await writeFile(join(repository, 'server/unreached.mjs'), '');
+  const { archive } = await build('dynamic', "export const load = () => import('./lazy.mjs');");
+  const { files } = await verifyRelease(await extract(archive));
+  assert.deepEqual(files.map(file => file.path).filter(path => path.startsWith('app/')), ['app/server/data.json', 'app/server/lazy.mjs', 'app/server/main.mjs']);
+  await assert.rejects(build('missing', "export const load = () => import('./absent.mjs');"), /absent\.mjs, named by server\/main\.mjs/u);
+  await assert.rejects(build('missing-data', "export const data = new URL('./absent.json', import.meta.url);"), /absent\.json, named by server\/main\.mjs/u);
+  await assert.rejects(build('computed', 'export const load = name => import(name);'), /Computed module or data path/u);
+  await assert.rejects(build('package', "export const load = () => import('react');"), /package that is not shipped: react/u);
 });
 
 test('a failed build leaves no output', async () => {

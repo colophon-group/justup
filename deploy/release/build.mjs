@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { prepare } from '../../scripts/frontend-prepare.mjs';
 import { describeRelease, packRelease } from './release.mjs';
@@ -12,6 +12,14 @@ import { describeRelease, packRelease } from './release.mjs';
 export const RUNTIMES = JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
 export const ARCHIVE = 'justup-release.tar.gz';
 const UNIT = /^deploy\/(?:[^/]+\/)+([^/]+\.(?:service|timer|slice|socket|mount))$/u;
+// What runs on the host. The archive holds these modules, everything they reach and nothing else.
+export const ENTRY_POINTS = [
+  'server/main.mjs', 'server/runner.mjs', 'server/model-broker.mjs', 'server/ingest.mjs',
+  // Operator commands on the application database.
+  'server/product-records-cli.mjs', 'scripts/company-requests/setup.mjs', 'scripts/hiring-wire/enqueue.mjs', 'scripts/hiring-wire/check-snapshot.mjs',
+  // Qualifies the JEV provider with the runner's key, limits and database; it refuses to run anywhere but the host.
+  'server/evals/jev-qualification-cli.mjs',
+];
 
 async function place(root, path, bytes, mode = 0o644) {
   await mkdir(dirname(join(root, path)), { recursive: true });
@@ -19,26 +27,45 @@ async function place(root, path, bytes, mode = 0o644) {
   await chmod(join(root, path), mode);
 }
 
-// The server and the operator commands that work on its database go to app/, unit files to units/.
-function releasePath(name) {
-  if (/^(?:server|scripts\/company-requests|scripts\/hiring-wire)\//u.test(name)) return /\.test\.mjs$|\.md$|\.d\.mts$/u.test(name) ? null : `app/${name}`;
-  const unit = UNIT.exec(name);
-  return unit ? `units/${unit[1]}` : null;
+// The files a module names: static and dynamic imports, and data read beside it through import.meta.url.
+// A name computed at run time cannot be followed, so it is refused.
+function references(name, source) {
+  if (/\bimport\(\s*[^'"\s]|\bnew URL\(\s*[^'"\s][^,()]*,\s*import\.meta\.url/u.test(source)) throw new Error(`Computed module or data path: ${name}`);
+  const found = [];
+  for (const [, , specifier] of source.matchAll(/(?:\bfrom\s*|\bimport\s*|\bimport\(\s*)(['"])([^'"\n]+)\1/gu)) {
+    if (specifier.startsWith('node:')) continue;
+    if (!/^\.{1,2}\//u.test(specifier)) throw new Error(`Import of a package that is not shipped: ${specifier} in ${name}`);
+    found.push(specifier);
+  }
+  for (const [, , path] of source.matchAll(/\bnew URL\(\s*(['"])([^'"\n]+)\1\s*,\s*import\.meta\.url/gu)) found.push(path);
+  return found.map(path => posix.join(posix.dirname(name), path));
 }
 
-async function placeSource(root, git, sourceSha) {
+async function placeSource(root, git, sourceSha, entryPoints) {
+  const blobs = new Map();
   for (const entry of git('ls-tree', '-rz', '--full-tree', sourceSha).toString().split('\0').filter(Boolean)) {
-    const [description, name] = [entry.slice(0, entry.indexOf('\t')), entry.slice(entry.indexOf('\t') + 1)];
-    const path = releasePath(name);
-    if (!path) continue;
-    const blob = /^100(?:644|755) blob ([a-f0-9]+)$/u.exec(description);
-    if (!blob) throw new Error(`Release inputs must be regular committed files: ${name}`);
-    if (/\.(?:env|pem|key|sqlite)$/iu.test(name)) throw new Error(`Refusing release input: ${name}`);
-    await place(root, path, git('cat-file', 'blob', blob[1]));
+    const split = entry.indexOf('\t');
+    blobs.set(entry.slice(split + 1), /^100(?:644|755) blob ([a-f0-9]+)$/u.exec(entry.slice(0, split))?.[1]);
+  }
+  const read = (name, from) => {
+    if (!blobs.get(name)) throw new Error(`Not a regular committed file: ${name}${from ? `, named by ${from}` : ''}`);
+    if (/\.test\.mjs$|\.(?:env|pem|key|sqlite)$/iu.test(name)) throw new Error(`Refusing release input: ${name}`);
+    return git('cat-file', 'blob', blobs.get(name));
+  };
+  const reached = new Map(entryPoints.map(name => [name, null]));
+  // A Map visits the entries added while it is iterated, so this follows every reference once.
+  for (const [name, from] of reached) {
+    const bytes = read(name, from);
+    await place(root, `app/${name}`, bytes);
+    if (name.endsWith('.mjs')) for (const next of references(name, bytes.toString())) if (!reached.has(next)) reached.set(next, name);
+  }
+  for (const name of blobs.keys()) {
+    const unit = UNIT.exec(name);
+    if (unit) await place(root, `units/${unit[1]}`, read(name));
   }
 }
 
-// Import every shipped module away from the checkout, so a missing file or package fails the build, not the host.
+// Import every shipped module away from the checkout, so one that cannot load fails the build, not the host.
 async function importModules(app) {
   const modules = (await readdir(app, { recursive: true })).filter(name => name.endsWith('.mjs')).sort();
   // Entry points start themselves when argv names them, so the list arrives on standard input.
@@ -79,7 +106,7 @@ async function unpack(bytes, members, scratch) {
 }
 
 // Tests pass their own runtimes, download and web build; the command line uses the pinned ones.
-export async function buildRelease(source, output, { cwd = process.cwd(), runtimes = RUNTIMES, download = fetchPinned, buildWeb = prepare } = {}) {
+export async function buildRelease(source, output, { cwd = process.cwd(), runtimes = RUNTIMES, download = fetchPinned, buildWeb = prepare, entryPoints = ENTRY_POINTS } = {}) {
   if (!/^[a-f0-9]{40}$/u.test(source)) throw new Error('Source must be an exact 40-character commit SHA');
   const git = (...args) => execFileSync('git', args, { cwd, maxBuffer: 32 * 1024 * 1024 });
   const sourceSha = git('rev-parse', '--verify', `${source}^{commit}`).toString().trim();
@@ -91,7 +118,7 @@ export async function buildRelease(source, output, { cwd = process.cwd(), runtim
   const scratch = await mkdtemp(join(tmpdir(), 'justup-release-build-'));
   try {
     const root = join(scratch, 'release');
-    await placeSource(root, git, sourceSha);
+    await placeSource(root, git, sourceSha, entryPoints);
     await importModules(join(root, 'app'));
     await placeRuntimes(root, runtimes, scratch, download);
     await buildWeb(sourceSha, join(root, 'web'), cwd);
@@ -106,6 +133,8 @@ export async function buildRelease(source, output, { cwd = process.cwd(), runtim
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  // Release files and directories are writable by their owner only.
+  process.umask(0o022);
   if (process.argv.length !== 4) throw new Error('Usage: node deploy/release/build.mjs <exact-commit> <new-output-directory>');
   console.log(JSON.stringify(await buildRelease(process.argv[2], process.argv[3]), null, 2));
 }

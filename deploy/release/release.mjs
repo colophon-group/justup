@@ -18,17 +18,27 @@ async function fileDigest(path) {
   return hash.digest('hex');
 }
 
-// Every regular file under the release root except the manifest. Links, devices and hidden names are refused.
+// Set-ID and sticky bits, and write access for group or others.
+const UNSAFE_MODE = 0o7022;
+async function checkedMode(root, path) {
+  const metadata = await lstat(join(root, path));
+  if (metadata.mode & UNSAFE_MODE) throw new Error(`Unsafe mode ${(metadata.mode & 0o7777).toString(8)}: ${path || 'release root'}`);
+  return metadata;
+}
+
+// Every regular file under the release root except the manifest. Links, devices, hidden names and unsafe modes are refused.
 async function inventory(root) {
   const files = [];
+  await checkedMode(root, MANIFEST).catch(error => { if (error.code !== 'ENOENT') throw error; });
   async function walk(prefix) {
+    await checkedMode(root, prefix);
     for (const entry of await readdir(join(root, prefix), { withFileTypes: true })) {
       const path = prefix + entry.name;
       if (path === MANIFEST) continue;
       if (!/^[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*$/u.test(entry.name)) throw new Error(`Refusing release file name: ${path}`);
       if (entry.isDirectory()) { await walk(`${path}/`); continue; }
       if (!entry.isFile()) throw new Error(`Release contains a nonregular file: ${path}`);
-      const metadata = await lstat(join(root, path));
+      const metadata = await checkedMode(root, path);
       files.push({ path, mode: metadata.mode & 0o111 ? '755' : '644', bytes: metadata.size, sha256: await fileDigest(join(root, path)) });
     }
   }
@@ -36,7 +46,7 @@ async function inventory(root) {
   return files.sort(byPath);
 }
 
-// The build ID names the content: equal source, runtimes and files give an equal ID on every machine.
+// The build ID names the content: equal source, runtimes and files give an equal ID.
 const buildIdOf = ({ sourceSha, treeSha, platform, runtimes, files }) =>
   createHash('sha256').update(JSON.stringify({ sourceSha, treeSha, platform, runtimes, files })).digest('hex');
 

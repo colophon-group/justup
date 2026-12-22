@@ -17,27 +17,37 @@ archive's SHA-256. A failed build leaves no output directory.
 
 | Path in the archive | Holds |
 | --- | --- |
-| `app/server/` | The server modules and data, without tests. |
-| `app/scripts/` | The operator commands for [company setup](../../scripts/company-requests/README.md) and the [Hiring Wire](../../scripts/hiring-wire/README.md). |
+| `app/` | The entry points that run on the host, and the modules and data files they reach. |
 | `web/` | The [web build](../frontend/README.md#web-build). |
 | `units/` | Every systemd unit under `deploy/`. |
 | `runtime/` | Node for linux-arm64 and its licence. |
 | `cloudflared/` | `cloudflared` for linux-arm64 and its licence. |
 | `release.json` | Source commit and tree, runtime versions, and the mode, size and SHA-256 of every file. |
 
-The build imports every packaged module outside the checkout, so a missing file fails the build.
+`ENTRY_POINTS` in `build.mjs` lists what runs on the host: the API, the runner, the company research broker, the
+ingest, the operator commands for [company setup](../../scripts/company-requests/README.md), the
+[Hiring Wire](../../scripts/hiring-wire/README.md) and [product records](../../docs/product-records.md), and the
+JEV qualification command, which runs only on the host with the runner's key and database. Tests, fixtures, fakes
+and the local launcher are not shipped.
+
+The build follows static imports, dynamic imports and `new URL(…, import.meta.url)` data paths from the entry
+points. A missing file, an npm package or a path computed at run time fails the build. It then imports every
+shipped module outside the checkout.
 
 ## Build ID
 
 The build ID is the SHA-256 of the content of `release.json`. It is the `JUSTUP_BUILD_ID` of the API and the
-runner, beside `JUSTUP_SOURCE_COMMIT`. The `Release build` workflow builds each push to `main` and shows its
-build ID in the run summary. Compare a local build ID with it before using the archive. Compare build IDs,
-not archive digests: compression can differ between machines.
+runner, beside `JUSTUP_SOURCE_COMMIT`. The `Release build` workflow builds each push to `main` and
+shows its build ID in the run summary. Another machine can produce different web bytes, and so another build ID,
+from the same commit. Archive digests also depend on the compression library.
 
-`release.mjs` checks an extracted archive and refuses a changed, added, linked or missing file:
+`release.mjs` checks an extracted archive and refuses a changed, added, linked or missing file, and any
+file or directory with a set-ID or sticky bit or write access for group or others. The archive has no directory
+entries, so extract it under `umask 022`:
 
 ```sh
-node deploy/release/release.mjs <extracted-directory>
+(umask 022 && tar -xzf justup-release.tar.gz -C <empty-directory>)
+node deploy/release/release.mjs <empty-directory>
 ```
 
 ## Pinned runtimes
