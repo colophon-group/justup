@@ -396,6 +396,14 @@ for (const width of [1411, 390]) {
       release();
     });
 
+    test('a resume that is refused while a cancellation is under way says so', async ({ page }) => {
+      const { membership } = await openMembership(page, () => account({ ...access.plus, cancelling: true }), {
+        'POST /account/billing/resume-renewal': { status: 409, body: { error: { code: 'billing_pending', message: 'Your last request is still being processed. Please try again in a moment.' } } },
+      });
+      await membership.getByRole('button', { name: 'Keep subscription', exact: true }).click();
+      await expect(membership.locator('#membership-status')).toHaveText('Your last request is still being processed. Please try again in a moment.');
+    });
+
     test('a cancellation that was taken back in another tab is no longer shown here', async ({ page }) => {
       let current = account(access.plus);
       const { membership } = await openMembership(page, () => current, {

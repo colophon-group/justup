@@ -94,7 +94,7 @@ subscription to see whether it arrived.
 
 An accepted cancellation holds until Stripe has it. If the operation fails, `access.cancelling` is true, and every later check
 of the account tries again, also after the billing configuration has changed, on the schedule for [failed checks](#when-the-state-is-checked), until the renewal has stopped, the
-subscription has ended or been replaced, or the reader resumes. The page then says that the cancellation is not confirmed yet and offers to keep the subscription. A
+subscription has ended, the reader resumes, or the reader starts a new purchase. That includes a subscription whose first check has not succeeded yet. The page then says that the cancellation is not confirmed yet and offers to keep the subscription. A
 resume that fails is not repeated, because it leads to a charge. Signing out does not stop a change that was accepted; account deletion does. An account can start 10 changes
 in an hour. A cancellation is never refused by that limit, nor by a full queue: above the limit, another press gets the last
 cancellation and has the account checked at once.
@@ -107,7 +107,7 @@ page goes on offering it. No checks run meanwhile, so cancellations Stripe does 
 operator then cancels by hand:
 
 1. Find who is waiting. `SELECT account_id,subscription_id,customer_id FROM justup_billing_accounts WHERE cancel_requested=1`
-   lists cancellations that have not reached Stripe. For a reader who writes instead, look up the `account_id` by username in `auth_accounts`,
+   lists cancellations that have not reached Stripe. For a reader who writes instead, look up the account's `id` by `email` in `auth_accounts`,
    after making sure that the message comes from the account's owner.
 2. Open that `subscription_id` in the Stripe Dashboard and choose **Cancel subscription**, at the end of the current period. If
    its last payment failed, cancel it immediately.

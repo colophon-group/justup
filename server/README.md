@@ -125,7 +125,7 @@ Never start the API on a file that was not prepared. Startup does not refuse a b
 
 ### Cancel a renewal by hand
 
-While billing is closed, readers cannot cancel but Stripe goes on charging. Follow [When billing is closed](../docs/account-billing.md#when-billing-is-closed).
+While billing is closed, a reader's cancellation is stored and waits, and Stripe goes on charging. To cancel by hand, follow [When billing is closed](../docs/account-billing.md#when-billing-is-closed).
 
 ### Recover the journal
 

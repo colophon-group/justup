@@ -52,6 +52,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const [confirming, setConfirming] = useState(false);
   // The change just made. What it means for the reader's access is read from the session.
   const [changed, setChanged] = useState<RenewalChange | null>(null);
+  const [resumeFailed, setResumeFailed] = useState(false);
   // One key per plan, one for the portal and one for the payment check, kept until their operation is spent: a
   // retry, or a press after coming back from Stripe, gets the same operation (and its URL) instead of a second one.
   const requestKeys = useRef<Record<BillingPlan | 'portal' | 'payment', string>>({ weekly: crypto.randomUUID(), monthly: crypto.randomUUID(), portal: crypto.randomUUID(), payment: crypto.randomUUID() });
@@ -63,7 +64,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const focusNext = useRef(false);
   const owner = session?.user?.id ?? null;
   useEffect(() => {
-    setBusy(null); setStatus(''); setChanged(null); setConfirming(false); setFailedChecks(0);
+    setBusy(null); setStatus(''); setChanged(null); setResumeFailed(false); setConfirming(false); setFailedChecks(0);
     return () => { controller.current?.abort(); controller.current = null; interrupted.current = null; };
   }, [owner]);
   // Coming back from Checkout through the browser's history restores this page as it was left.
@@ -99,7 +100,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     const abort = new AbortController();
     controller.current = abort;
     interrupted.current = null;
-    setChanged(null);
+    setChanged(null); setResumeFailed(false);
     return abort.signal;
   }
   /** After a failure: true when nothing is to be shown, because the page has moved on or `again` runs once the session is read. */
@@ -186,7 +187,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     focusNext.current = document.activeElement === renewalButton.current;
     // Also after a failure: Stripe may have made the change although the answer was lost.
     await onSessionRefresh();
-    if (!signal.aborted) { setStatus(result); setChanged(result || replaced ? null : change); setBusy(null); }
+    if (!signal.aborted) { setStatus(result); setChanged(result || replaced ? null : change); setResumeFailed(result !== '' && change === 'resume'); setBusy(null); }
   }
   async function activate() {
     if (busy) return;
@@ -205,8 +206,8 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   // Buying again could look like the only way on for someone who has just paid.
   const action = unconfirmed && view.action === 'checkout' ? null : view.action, hint = unconfirmed ? null : view.hint;
   const box = view.box, current = membershipPlans.find(option => option.plan === view.current);
-  // Said instead of the error of the attempt: the reader's cancellation stands, and the server repeats it.
-  const cancelling = busy === null && session?.access.cancelling === true;
+  // Said instead of the error of a cancellation, which stands and is repeated by the server. A refused resume shows its error.
+  const cancelling = busy === null && !resumeFailed && session?.access.cancelling === true;
   // What this tab did last is shown only while the access agrees: another tab may have changed the renewal since.
   const stopped = session?.access.renewalStopped === true, subscribed = session?.access.subscribed === true;
   const done = changed === 'resume' && subscribed && !stopped ? t('Renewal resumed.')

@@ -1229,13 +1229,30 @@ test('a cancellation outlives a changed price, although no access can be recorde
   assert.equal(status(),false);assert.equal(f.access().kind,'cancelled');
 });
 
+// The reader pays for another subscription after the first one has ended.
+function paidAgain(f){
+  const previous=f.state.subscription;f.paid();
+  f.state.previousSubscription=previous;f.state.subscription.id='sub_Next';f.state.checkouts[0].subscription='sub_Next';f.state.subscription.items.data[0].subscription='sub_Next';
+  f.state.invoice.parent.subscription_details.subscription='sub_Next';f.state.invoice.lines.data[0].parent.subscription_item_details.subscription='sub_Next';
+}
+for(const purchase of ['first','second'])test(`a cancellation after a ${purchase} purchase whose check failed is stored and carried out`,async t=>{
+  const hooks={},f=purchase==='first'?await durableFixture(t,{hooks,storage:{sessionTtlMs:60*DAY}}):await changing(t,{hooks}),cancelled=()=>f.state.subscription.cancel_at_period_end;
+  if(purchase==='first'){f.start();await f.settle();f.paid();}
+  else{f.state.subscription.status='canceled';f.advance(f.end()-f.now()+60_000);await f.settle();assert.equal(f.access().kind,'expired');f.start('again');await f.settle();paidAgain(f);}
+  hooks.subscription=()=>{throw Object.assign(new Error('synthetic outage'),{code:'provider_unavailable'});};
+  f.api.handleWebhook(f.notification('evt_Bought'));await f.settle();
+  assert.deepEqual([f.access().kind,f.access().subscribed,f.access().renewalStopped],['pending',true,undefined]);
+  f.api.refreshAvailability();const {operation}=f.api.handleBilling(f.ctx({requestKey:'stop'},'/account/billing/cancel-renewal')).body;assert.equal(operation.status,'pending');
+  await f.settle();assert.equal(f.access().cancelling,true);assert.equal(cancelled(),false);
+  delete hooks.subscription;f.advance(3_600_000);await f.settle();
+  assert.equal(cancelled(),true);assert.equal(f.access().kind,'cancelled');assert.equal('cancelling' in f.access(),false);
+});
+
 test('a wish to cancel ends with its subscription and never reaches the next one',async t=>{
   const f=await changing(t),{db}=f.app.store;
   f.state.subscription.status='canceled';f.advance(f.end()-f.now()+60_000);await f.settle();assert.equal(f.access().kind,'expired');
   db.prepare('UPDATE justup_billing_accounts SET cancel_requested=1').run();
-  f.start('again');await f.settle();const previous=f.state.subscription;f.paid();
-  f.state.previousSubscription=previous;f.state.subscription.id='sub_Next';f.state.checkouts[0].subscription='sub_Next';f.state.subscription.items.data[0].subscription='sub_Next';
-  f.state.invoice.parent.subscription_details.subscription='sub_Next';f.state.invoice.lines.data[0].parent.subscription_item_details.subscription='sub_Next';
+  f.start('again');await f.settle();paidAgain(f);
   const asked=f.renewals();f.advance(DAY);await f.settle();
   assert.equal(f.renewals(),asked);assert.equal(f.state.subscription.cancel_at_period_end,false);assert.equal(f.access().kind,'paid');
   assert.equal(db.prepare('SELECT cancel_requested FROM justup_billing_accounts').get().cancel_requested,0);
