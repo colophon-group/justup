@@ -28,6 +28,17 @@ for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
   });
 }
 
+for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
+  test(`the ${locale} sign-in dialog with its declaration fits a phone without scrolling`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockApi(page, { 'GET /session': accountSession(locale) });
+    await openSignIn(page, locale);
+    const dialog = page.locator('#sign-in-dialog');
+    for (const part of ['#registration-age-notice', '#auth-submit']) await expect(dialog.locator(part)).toBeInViewport({ ratio: 1 });
+    expect(await dialog.evaluate(node => [node.scrollWidth <= node.clientWidth, node.scrollHeight <= node.clientHeight])).toEqual([true, true]);
+  });
+}
+
 test('an approved English document fallback records the requested German scope', async ({ page }) => {
   const calls = await mockApi(page, { 'GET /session': accountSession('de', { reviewedLocale: 'en', fallback: true, privacyUrl: '/privacy.html', usageUrl: '/usage.html' }), 'POST /auth/code': stopped });
   await openSignIn(page, 'de');

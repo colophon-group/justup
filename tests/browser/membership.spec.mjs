@@ -162,6 +162,7 @@ for (const width of [1411, 390]) {
       await buy.click();
       await expect(membership.locator('#membership-status')).toHaveText('Accept the current Terms to continue.');
       await expect(terms).toHaveText('By continuing, you accept the Terms and confirm that you are at least 18 and legally able to do so. Read the Terms');
+      expect(await terms.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
       await expect(terms.getByRole('link', { name: 'Read the Terms' })).toHaveAttribute('href', /\/usage\.html$/);
       await buy.click();
       await page.waitForURL(checkoutUrl);
