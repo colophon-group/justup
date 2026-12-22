@@ -173,10 +173,10 @@ A subscription ends at once and nothing is refunded; a refund is made in Stripe.
 
 ## Cleanup and restore
 
-The API removes expired sessions and challenges at startup and once a minute. If cleanup fails, sign-in closes until it succeeds. Accounts have no age limit.
+The API removes expired sessions and challenges at startup and once a minute. While expired sessions cannot be removed, sign-in is closed; an expired challenge that cannot be removed only shows in the [maintenance state](../server/README.md#maintenance), because a code is refused by its date. Accounts have no age limit.
 
 Preparing a restored database [repeats the deletions](../server/README.md#private-deletion-and-recovery) made since the backup, revokes every session and outstanding code, counts at least half of the current day's and month's code mails as used, clears hosted billing URLs and invalidates billing-termination proof. Accounts and acceptance records remain.
 
 ## Tests
 
-Run `node --test server/sign-in-codes.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs server/delete-account.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.
+Run `npm run test:node -- server/sign-in-codes.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs server/delete-account.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.

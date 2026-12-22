@@ -39,8 +39,9 @@ MEMORY_LIMIT = 256 * 1024**2
 CONFIG_FILES = 16
 SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
+ALERT = ("justup-alert.timer", "justup-alert.service")
 MOUNT = "srv-justup_preview.mount"
-UNITS = frozenset((*SERVICES, *INGEST, "justup.slice", "justup-preview.slice", MOUNT))
+UNITS = frozenset((*SERVICES, *INGEST, *ALERT, "justup.slice", "justup-preview.slice", MOUNT))
 # The logging service of the Justup log namespace; the host's own logging is systemd-journald.service.
 LOGGING = "systemd-journald@justup.service"
 MANAGED = UNITS | {LOGGING}
@@ -515,7 +516,7 @@ class Host:
             self.systemctl("restart", *SERVICES)
             if not self.healthy(slot):
                 return False
-            self.systemctl("start", INGEST[0])
+            self.systemctl("start", INGEST[0], ALERT[0])
             return True
         except Exception:
             return False
@@ -605,7 +606,7 @@ class Host:
         return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
-                "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0])},
+                "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0], *ALERT)},
                 "rootFreeBytes": self.free(self.root), "volumeFreeBytes": self.free(self.volume)}
 
     def install(self, release_directory: str, expected: str) -> dict:
@@ -641,7 +642,7 @@ class Host:
         if not self.mounted(self.volume):
             raise Refused(f"{VOLUME} is not mounted")
         self.prepare_volume()
-        self.systemctl("enable", MOUNT, *SERVICES, INGEST[0])
+        self.systemctl("enable", MOUNT, *SERVICES, INGEST[0], ALERT[0])
         return {"installed": sorted(target for target, _ in wanted.values())}
 
     def install_claude(self, program: str) -> dict:
@@ -676,7 +677,8 @@ class Host:
     def prepare_volume(self) -> None:
         directories = [(self.volume, 0o755, 0, 0), (self.releases, 0o755, 0, 0), (self.volume / "tmp", 0o755, 0, 0),
                        (self.volume / "claude", 0o755, 0, 0),
-                       (self.volume / "state", 0o2770, 0, self.group("justup-preview-state"))]
+                       (self.volume / "state", 0o2770, 0, self.group("justup-preview-state")),
+                       (self.volume / "alert", 0o700, *self.account("justup-alert"))]
         directories += [(self.volume / "tmp" / name, 0o700, *self.account(user)) for name, user in TEMPORARY.items()]
         for path, mode, user, group in directories:
             path.mkdir(exist_ok=True)

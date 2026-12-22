@@ -1,11 +1,14 @@
-// No route interception: compiled frontend/Worker → selected real HTTP API/SQLite → deterministic local queue.
+// No route interception, except to cut one tab's session checks: compiled frontend/Worker → selected real HTTP API/SQLite → deterministic local queue.
 import { expect, test } from '@playwright/test';
 import { READER, signInWithCode } from './sign-in.mjs';
 import { SCHEMA_VERSION } from '../../server/schema.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 test.use({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 1100 } });
 let runtime;
-test.beforeEach(async () => { runtime = undefined; runtime = await startVisitorRuntime(); });
+test.beforeEach(async ({ context }) => {
+  await context.route('https://example.org/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
+  runtime = undefined; runtime = await startVisitorRuntime();
+});
 test.afterEach(async () => { await runtime?.close(); });
 async function login(page) {
   await page.locator('#header-sign-in').click();
@@ -158,6 +161,199 @@ test('acknowledged last deletion with a lost renewal keeps writes blocked until 
   await expect(page.getByRole('tab')).toHaveCount(0);
   expect(runtime.calls.slice(beforeRetry).filter(call => call.path === '/api/v1/visitor/workspace' && call.method === 'PATCH').every(call => call.status === 200)).toBe(true);
   expect(runtime.modelCalls()).toBe(1); expect(runtime.count('justup_searches')).toBe(0);
+});
+
+test('a deletion whose answer is lost is finished by pressing again', async ({ page }) => {
+  await page.goto(runtime.origin);
+  await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
+  await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toBeVisible();
+  const { id } = runtime.db.prepare('SELECT id FROM justup_searches').get();
+  runtime.loseNext('DELETE', `/visitor/searches/${id}`);
+  const dialog = page.locator('#delete-search-dialog');
+  await page.locator('.search-tab .tab-remove').click(); await page.locator('#confirm-delete-search').click();
+  await expect(dialog.getByRole('alert')).not.toBeEmpty();
+  expect(runtime.count('justup_searches')).toBe(0);
+  await page.locator('#confirm-delete-search').click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('tab')).toHaveCount(0);
+  await expect(page.locator('#workspace-sync-status')).toBeEmpty();
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+});
+
+for (const written of [true, false]) test(`Retry saving after a lost deletion of the only search ${written ? 'keeps the text written since' : 'finishes the deletion'}`, async ({ page }) => {
+  await page.goto(runtime.origin);
+  await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
+  await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toBeVisible();
+  const { id } = runtime.db.prepare('SELECT id FROM justup_searches').get(), text = 'Engineer in Lugano';
+  runtime.loseNext('DELETE', `/visitor/searches/${id}`);
+  const dialog = page.locator('#delete-search-dialog');
+  await page.locator('.search-tab .tab-remove').click(); await page.locator('#confirm-delete-search').click();
+  await expect(dialog.getByRole('alert')).not.toBeEmpty();
+  await dialog.getByRole('button', { name: 'Keep search' }).click();
+  if (written) await page.locator('#query').fill(text);
+  await page.locator('#retry-workspace').click();
+  if (written) {
+    await expect(page.locator('#deleted-search-drafts')).toContainText(text);
+    await expect(page.locator('#query')).toHaveValue(text);
+    await page.locator('#use-saved-drafts').click();
+  }
+  await expect(page.getByRole('tab')).toHaveCount(0);
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+  await expect(page.locator('#workspace-sync-status')).toBeEmpty();
+  // The page still works for the renewed visitor.
+  await page.locator('#query').fill('A new draft');
+  await expect.poll(() => runtime.workspaces()[0]?.drafts.new).toBe('A new draft');
+});
+
+async function openSearch(page) {
+  await page.goto(runtime.origin);
+  await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
+  await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toBeVisible();
+  await expect(page.locator('[data-job="assembled-engineer"]')).toBeVisible();
+}
+/** Deletes the only search, loses the answer, closes the dialog and writes on. */
+async function writeAfterLostDeletion(page, text) {
+  const { id } = runtime.db.prepare('SELECT id FROM justup_searches').get();
+  runtime.loseNext('DELETE', `/visitor/searches/${id}`);
+  const dialog = page.locator('#delete-search-dialog');
+  await page.locator('.search-tab .tab-remove').click(); await page.locator('#confirm-delete-search').click();
+  await expect(dialog.getByRole('alert')).not.toBeEmpty();
+  expect(runtime.count('justup_visitors')).toBe(0);
+  await dialog.getByRole('button', { name: 'Keep search' }).click();
+  await page.locator('#query').fill(text);
+}
+const checkSession = page => page.evaluate(() => window.dispatchEvent(new Event('online')));
+async function failSessionCheck(page) {
+  runtime.loseNext('GET', '/session'); await checkSession(page);
+  await expect(page.locator('#live-label')).toHaveText('SERVICE UNAVAILABLE');
+}
+async function expectWrittenText(page, text) {
+  await expect(page.locator('#deleted-search-drafts')).toContainText(text);
+  await expect(page.locator('#live-label')).toHaveText('LIVE EDITION');
+  await expect(page.locator('#query')).toHaveValue(text);
+  await page.locator('#use-saved-drafts').click();
+  await expect(page.getByRole('tab')).toHaveCount(0);
+  await expect(page.locator('#workspace-sync-status')).toBeEmpty();
+  // The page still works for the new visitor.
+  await page.locator('#query').fill('A new draft');
+  await expect.poll(() => runtime.workspaces()[0]?.drafts.new).toBe('A new draft');
+}
+for (const [name, check] of [
+  ['a session check', checkSession],
+  ['a session check after a failed one', async page => { await failSessionCheck(page); await checkSession(page); }],
+  ['Reconnect after a failed session check', async page => { await failSessionCheck(page); await page.locator('#retry-session').click(); }],
+]) test(`${name} keeps the text written after a lost deletion of the only search`, async ({ page }) => {
+  const text = 'Engineer in Lugano';
+  await openSearch(page); await writeAfterLostDeletion(page, text);
+  await check(page);
+  await expectWrittenText(page, text);
+});
+
+const refused = path => () => runtime.calls.some(call => call.path.startsWith('/api/v1/visitor/') && call.path.endsWith(path) && call.status === 401);
+test('opening a position after a lost deletion of the only search keeps the text written since', async ({ page }) => {
+  const text = 'Engineer in Lugano';
+  await openSearch(page); await writeAfterLostDeletion(page, text);
+  const popup = page.waitForEvent('popup');
+  await page.locator('[data-job="assembled-engineer"] .posting-link').click(); await (await popup).close(); await page.bringToFront();
+  await expect.poll(refused('/viewed')).toBe(true);
+  await expectWrittenText(page, text);
+});
+
+test('changing posting languages after a lost deletion of the only search keeps the text written since', async ({ page }) => {
+  const text = 'Engineer in Lugano';
+  await openSearch(page); await writeAfterLostDeletion(page, text);
+  await page.locator('#posting-languages').click();
+  await page.locator('#posting-language-choices input[value="en"]').check(); await page.locator('#posting-language-done').click();
+  await expect.poll(refused('/options')).toBe(true);
+  await expect(page.locator('#deleted-search-drafts')).toContainText(text);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#posting-language-dialog')).toBeHidden();
+  await expectWrittenText(page, text);
+});
+
+test('Check again after a lost deletion of the only search keeps the text written since', async ({ page }) => {
+  const text = 'Engineer in Lugano';
+  await openSearch(page);
+  runtime.app.store.db.prepare('UPDATE justup_ingest_runs SET finished_at=finished_at-?').run(30 * 86400000);
+  await page.locator('#refresh-results').click();
+  await expect(page.locator('#resume-results')).toBeVisible();
+  await writeAfterLostDeletion(page, text);
+  await page.locator('#resume-results').click();
+  await expect.poll(refused('/results')).toBe(true);
+  await expectWrittenText(page, text);
+});
+
+test('a session check finishes an acknowledged deletion whose renewal was lost and keeps later typing', async ({ page }) => {
+  await page.goto(runtime.origin);
+  await page.locator('#query').fill('Engineer'); await page.locator('#job-search button[type=submit]').click();
+  await expect(page.getByRole('tab', { name: 'Engineering', exact: true })).toBeVisible();
+  runtime.loseNext('GET', '/session');
+  await page.locator('.search-tab .tab-remove').click(); await page.locator('#confirm-delete-search').click();
+  await expect(page.locator('#workspace-sync-status')).toContainText('Reconnect');
+  const text = 'Written while the renewal is missing';
+  await page.locator('#query').fill(text);
+  await checkSession(page);
+  // Saves in the background keep five seconds between them.
+  await expect.poll(() => runtime.workspaces()[0]?.drafts.new, { timeout: 10_000 }).toBe(text);
+  await expect(page.locator('#query')).toHaveValue(text);
+  await expect(page.locator('#workspace-sync-status')).toBeEmpty();
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+});
+
+test('a sign-in in another tab clears the text written after a lost deletion', async ({ page, context }) => {
+  await openSearch(page); await writeAfterLostDeletion(page, 'Engineer in Lugano');
+  const other = await context.newPage();
+  await other.goto(runtime.origin); await login(other);
+  await expect(page.locator('#header-sign-in')).toBeHidden();
+  await expect(page.locator('#query')).toHaveValue('');
+  await expect(page.locator('#deleted-search-drafts')).toHaveCount(0);
+});
+
+test('a sign-in and sign-out in another tab between two session checks clear the text written after a lost deletion', async ({ page, context }) => {
+  await openSearch(page); await writeAfterLostDeletion(page, 'Engineer in Lugano');
+  await page.route('**/api/v1/session', route => route.abort());
+  const other = await context.newPage();
+  await other.goto(runtime.origin); await login(other);
+  await expect(page.locator('#live-label')).toHaveText('SERVICE UNAVAILABLE');
+  await expect(page.locator('#query')).toBeHidden();
+  await other.locator('#account-open').click(); await other.getByRole('button', { name: 'Log out ↗', exact: true }).click();
+  await expect(other.locator('#header-sign-in')).toBeVisible();
+  await page.unroute('**/api/v1/session'); await checkSession(page);
+  await expect(page.locator('#live-label')).toHaveText('LIVE EDITION');
+  await expect(page.locator('#query')).toHaveValue('');
+  await expect(page.locator('#deleted-search-drafts')).toHaveCount(0);
+});
+
+test('a request token that lapsed while writing after a lost deletion does not clear the text', async ({ page, context }) => {
+  const text = 'Engineer in Lugano';
+  await openSearch(page); await writeAfterLostDeletion(page, text);
+  // The browser drops this cookie after an hour.
+  await context.clearCookies({ name: '__Host-justup_csrf' });
+  const popup = page.waitForEvent('popup');
+  await page.locator('[data-job="assembled-engineer"] .posting-link').click(); await (await popup).close(); await page.bringToFront();
+  await expect.poll(() => runtime.calls.some(call => call.path === '/api/v1/visitor/viewed' && call.status === 403)).toBe(true);
+  await expectWrittenText(page, text);
+});
+
+test('an account found when a request token is renewed hides and clears the text written after a lost deletion', async ({ page, context }) => {
+  await openSearch(page); await writeAfterLostDeletion(page, 'Engineer in Lugano');
+  // A sign-in in this browser that sends the page no signal.
+  const other = await context.newPage();
+  await other.addInitScript(() => { Object.defineProperty(window, 'BroadcastChannel', { value: undefined }); Storage.prototype.setItem = () => {}; });
+  await other.goto(runtime.origin); await login(other); await other.close();
+  await expect(page.locator('#query')).toHaveValue('Engineer in Lugano');
+  const renewal = runtime.holdNext('GET', '/session');
+  // The click marks the position viewed; no other tab takes the page's place.
+  await page.evaluate(() => document.addEventListener('click', event => event.preventDefault(), { capture: true, once: true }));
+  await page.locator('[data-job="assembled-engineer"] .posting-link').click();
+  await renewal.arrived;
+  const check = runtime.holdNext('GET', '/session');
+  renewal.release(); await check.arrived;
+  await expect(page.locator('#query')).toBeHidden();
+  check.release();
+  await expect(page.locator('#header-sign-in')).toBeHidden();
+  await expect(page.locator('#query')).toBeVisible(); await expect(page.locator('#query')).toHaveValue('');
+  await expect(page.locator('#deleted-search-drafts')).toHaveCount(0);
 });
 
 test('owned deletion retains a genuine remote conflict when newer local text predates the hydration read', async ({ page }) => {

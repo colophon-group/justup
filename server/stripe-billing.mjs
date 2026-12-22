@@ -5,6 +5,7 @@ import {createProcessingAdmission} from './processing-admission.mjs';
 import {createStripeTestClient,verifyStripeWebhook,STRIPE_API_VERSION,STRIPE_TEST_KEY} from './account-provider-clients.mjs';
 import {stripeEventReference,stripeOffer,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,stripeHostedUrl,
   STRIPE_GIVE_UP_MS,stripeSettledPeriod,stripeRenewalStopped,stripeRequiredStop,stripeSubscriptionLive,stripeEntitlementSnapshot,stripeTerminationReady} from './stripe-billing-protocol.mjs';
+import {tidy} from './maintenance.mjs';
 import {createEntitlements} from './entitlements.mjs';
 import {RENEWAL_KINDS,changeRenewal,renewalCancelled,renewalUnderWay,resumeReplaced} from './stripe-renewal.mjs';
 import {noDeletionJournal} from './deletion-journal.mjs';
@@ -82,7 +83,7 @@ function initialize(db) {
     locale TEXT NOT NULL,policy_key TEXT NOT NULL,closing_revision INTEGER NOT NULL DEFAULT 0,
     termination_revision INTEGER,termination_verified_at INTEGER,current_checkout_operation_id TEXT,
     next_check_at INTEGER,check_failures INTEGER NOT NULL DEFAULT 0,period_ends_at INTEGER,renewal_stopped INTEGER NOT NULL DEFAULT 0,
-    cancel_requested INTEGER NOT NULL DEFAULT 0) STRICT;
+    cancel_requested INTEGER NOT NULL DEFAULT 0,cancel_subscription_id TEXT) STRICT;
     CREATE TABLE IF NOT EXISTS justup_billing_operations(
     id TEXT PRIMARY KEY,account_id TEXT NOT NULL REFERENCES auth_accounts(id) ON DELETE RESTRICT,
     kind TEXT NOT NULL,request_key TEXT NOT NULL,input_hash TEXT NOT NULL,plan TEXT,
@@ -107,6 +108,7 @@ function initialize(db) {
   if(!renewing())transaction(db,()=>{if(!renewing())db.exec(`ALTER TABLE justup_billing_accounts ADD COLUMN period_ends_at INTEGER;
     ALTER TABLE justup_billing_accounts ADD COLUMN renewal_stopped INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE justup_billing_accounts ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE justup_billing_accounts ADD COLUMN cancel_subscription_id TEXT;
     UPDATE justup_billing_accounts SET next_check_at=0 WHERE closing_revision=0;`);});
   db.exec('CREATE INDEX IF NOT EXISTS justup_billing_accounts_check ON justup_billing_accounts(next_check_at)');
   const anchored=()=>db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='current_checkout_operation_id');
@@ -177,8 +179,10 @@ function settleInterrupted(db,at,unresolved){
     if(settled.changes&&CHECKING_KINDS.includes(row.kind))retryCheck(db,row.account_id,at,'task_interrupted',unresolved);
   }});
 }
+// The hashes of the subscriptions that are not over, as `access.subscribed` counts them: one whose paid time is over after a
+// cancellation is not among them.
+const openSubscriptions=(db,owner,at)=>db.prepare("SELECT subscription_hash FROM access_subscriptions WHERE account_id=? AND status<>'ended' AND NOT(status='cancelled' AND coalesce(paid_through_at,0)<=?)").all(owner,at).map(row=>row.subscription_hash);
 // Why the reader cannot buy: a subscription still exists. Its own rows say so; a free period gives access without one.
-const subscriptionOpen=(db,owner)=>Boolean(db.prepare("SELECT 1 FROM access_subscriptions WHERE account_id=? AND status<>'ended'").get(owner));
 function purchaseObstacle(db,owner,at){
   const rows=db.prepare('SELECT status,paid_through_at FROM access_subscriptions WHERE account_id=?').all(owner);
   if(rows.some(row=>row.status==='past_due'))return 'billing_payment_due';
@@ -322,11 +326,14 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
       // Nothing was ever asked of Stripe for this account, so there is nothing to check.
       if(kind==='reconcile'&&!binding?.customer_id)return {id:randomUUID(),account_id:ctx.accountId,kind,status:'ready',locale:ctx.interfaceLocale,policy_key:policy.key,configuration_hash:configurationHash(settings),url:null,expires_at:null,error_code:null};
       if(kind!=='checkout'&&!binding?.customer_id)fail('billing_unavailable',503);
-      // A subscription is linked to the account once a check of it succeeds. Its access row is there from the first attempt.
-      if(renewal&&!binding.subscription_id&&!subscriptionOpen(db,ctx.accountId))fail('billing_subscription_ended',409);
+      // The access row decides, also before a first check has linked the subscription to the account.
+      const open=renewal?openSubscriptions(db,ctx.accountId,now()):[];if(renewal&&!open.length)fail('billing_subscription_ended',409);
       if(['checkout','portal'].includes(kind)&&db.prepare("SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind IN ('checkout','portal') AND status IN ('pending','running')").get(ctx.accountId))fail('billing_pending',409);
       // The reader's last word on the renewal. A cancellation holds until Stripe has it, whatever becomes of this operation.
-      if(renewal)db.prepare('UPDATE justup_billing_accounts SET cancel_requested=? WHERE account_id=?').run(kind==='cancel_renewal'?1:0,ctx.accountId);
+      // It names its subscription, so that it never reaches another one. After a purchase whose first check has not
+      // succeeded, the linked one is the one before, or none: the wish then takes the first one that is linked.
+      if(renewal)db.prepare('UPDATE justup_billing_accounts SET cancel_requested=?,cancel_subscription_id=? WHERE account_id=?')
+        .run(cancel?1:0,cancel&&open.includes(hash(`subscription:${binding.subscription_id}`))?binding.subscription_id:null,ctx.accountId);
       // A check that has not started yet will read the same state as another one.
       const waiting=kind==='reconcile'?waitingCheck(db,ctx.accountId):renewal?renewalUnderWay(db,ctx.accountId,kind):null;if(waiting)return waiting;
       if(kind==='cancel_renewal'){
@@ -337,7 +344,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
       // Only a cancellation gets here without a current policy; it keeps the account's last one.
       if(policy)db.prepare('UPDATE justup_billing_accounts SET locale=?,policy_key=? WHERE account_id=?').run(ctx.interfaceLocale,policy.key,ctx.accountId);
       // Both are about the subscription before this purchase.
-      if(kind==='checkout')db.prepare('UPDATE justup_billing_accounts SET cancel_requested=0,renewal_stopped=0 WHERE account_id=?').run(ctx.accountId);
+      if(kind==='checkout')db.prepare('UPDATE justup_billing_accounts SET cancel_requested=0,cancel_subscription_id=NULL,renewal_stopped=0 WHERE account_id=?').run(ctx.accountId);
       const operation=insertOperation(db,tasks,{owner:ctx.accountId,kind,key:ctx.body.requestKey,inputHash:fingerprint,plan:ctx.body.plan??null,
         locale:policy?ctx.interfaceLocale:binding.locale,policyKey:policy?.key??binding.policy_key,
         // Signing out does not take back a change of the renewal, and its operation carries no URL.
@@ -352,7 +359,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   function prepareDeletion({accountId,token,byOperator=false}) {
     const confirmed=()=>byOperator?liveOwner(db,accountId)??fail('not_found',404):current({accountId,sessionHash:hash(token),interfaceLocale:'en'},{cleanup:true});
     confirmed();
-    cleanup();
+    tidy(cleanup);
     let binding=accountRow(db,accountId);if(!binding)return true;
     if(terminationProven(binding)&&!hasTerminationReceipt(db,accountId))return true;
     if(!enabled())fail('billing_termination_unavailable',503);
@@ -420,7 +427,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   }
   function handleBilling(ctx) {
     if(!ctx.path.startsWith('/account/billing'))return null;
-    if([...ctx.url.searchParams].length)fail('invalid_query',400);cleanup();current(ctx,{cleanup:ctx.method==='GET'});
+    if([...ctx.url.searchParams].length)fail('invalid_query',400);tidy(cleanup);current(ctx,{cleanup:ctx.method==='GET'});
     if(ctx.method==='GET'&&ctx.path==='/account/billing'){
       const binding=accountRow(db,ctx.accountId),available=enabled()&&Boolean(admission.processingPolicy(ctx.interfaceLocale)),closing=Boolean(binding?.closing_revision>0);
       const operation=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='terminate' ORDER BY created_at DESC LIMIT 1").get(ctx.accountId);
@@ -439,7 +446,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
     if(ctx.method==='POST'&&ctx.path==='/account/billing/resume-renewal')return {status:202,body:{operation:view(start(ctx,'resume_renewal'))}};
     fail('not_found',404);
   }
-  return {stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,terminatedAccounts,deleteAccountData,replayDeletion:{account_closing:replayClosing},pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
+  return {name:'billing',stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,terminatedAccounts,deleteAccountData,replayDeletion:{account_closing:replayClosing},pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
     capabilities:()=>({billing:enabled(),cancelRenewal:configured}),refreshAvailability:admission.refreshAvailability};
 }
 
@@ -670,8 +677,8 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
         // Current checkout ownership supersedes older generations atomically.
         // Their reservations must not revive access or leave a permanent pause.
         db.prepare("UPDATE access_subscriptions SET state_version=state_version+1,status='ended',plan=NULL,reconcile_pending=0 WHERE account_id=? AND subscription_hash<>?").run(task.ownerId,hash(`subscription:${subscriptionId}`));
-        db.prepare('UPDATE justup_billing_accounts SET subscription_id=?,period_ends_at=?,cancel_requested=CASE WHEN ?=0 THEN cancel_requested ELSE 0 END,renewal_stopped=?,settled_invoice_id=? WHERE account_id=?')
-          .run(subscriptionId,subscription.items.data[0].current_period_end*1000,renewalCancelled(subscription)?1:0,stripeRenewalStopped(subscription)?1:0,settled.reduce((newest,period)=>!newest||period.paidThroughAt>newest.paidThroughAt?period:newest,null)?.invoiceId??localBinding.settledInvoiceId,task.ownerId);
+        db.prepare('UPDATE justup_billing_accounts SET subscription_id=?,period_ends_at=?,cancel_requested=CASE WHEN ?=0 AND coalesce(cancel_subscription_id,?)=? THEN cancel_requested ELSE 0 END,cancel_subscription_id=coalesce(cancel_subscription_id,?),renewal_stopped=?,settled_invoice_id=? WHERE account_id=?')
+          .run(subscriptionId,subscription.items.data[0].current_period_end*1000,renewalCancelled(subscription)?1:0,subscriptionId,subscriptionId,subscriptionId,stripeRenewalStopped(subscription)?1:0,settled.reduce((newest,period)=>!newest||period.paidThroughAt>newest.paidThroughAt?period:newest,null)?.invoiceId??localBinding.settledInvoiceId,task.ownerId);
         for(const period of settled){
           // A dispute was reported before this check recorded the charge, possibly after it was read.
           if(db.prepare('SELECT 1 FROM justup_billing_charges WHERE charge_id=? AND account_id IS NULL').get(period.chargeId))requestCheck(db,task.ownerId,now());
@@ -686,7 +693,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
       // Any check carries out a cancellation Stripe does not have, before anything that a changed price or unclear
       // evidence can fail on. A failed resume is not repeated: it leads to a charge.
       const latest=accountRow(db,task.ownerId);
-      if(operation.kind==='cancel_renewal'||operation.kind!=='resume_renewal'&&latest.cancel_requested){
+      if(operation.kind!=='resume_renewal'&&latest.cancel_requested&&[null,subscriptionId].includes(latest.cancel_subscription_id)){
         if(ref(subscription.customer)!==binding.customer_id)fail('billing_evidence_invalid');
         ({subscription}=await changeRenewal({client,change:'cancel_renewal',operationId:operation.id,subscription,signal}));
       }
@@ -710,6 +717,8 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
       if(stop==='at_period_end')subscription=await client.setRenewal(subscriptionId,false,options);
       if(operation.kind==='resume_renewal'&&resumeReplaced(db,operation))refused='billing_renewal_replaced';
       else if(operation.kind==='resume_renewal')({subscription,refused}=await changeRenewal({client,change:operation.kind,operationId:operation.id,subscription,settledPeriods:settled,earlierDispute,now:now(),signal}));
+      // The cancellation was for an earlier subscription.
+      if(operation.kind==='cancel_renewal'&&!renewalCancelled(subscription))refused='billing_subscription_ended';
       if(!stripeSubscriptionLive(subscription))await stopInvoices(subscription,operation,signal);
       return stripeEntitlementSnapshot({subscription,settledPeriods:settled,newestInvoice:newest,binding:localBinding,
         prices:Object.fromEntries(Object.entries(settings.offers).map(([plan,offer])=>[plan,offer.priceId])),observedAt:now()});
