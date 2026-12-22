@@ -21,7 +21,7 @@ async function host(t) {
     free: { [volume]: 4e9, '/': 20e9 },
     units: { 'justup-preview-api.service': healthy(), 'justup-preview-runner.service': healthy(), 'justup-preview-tunnel.service': healthy(),
       'justup-ingest.service': { active: 'inactive', sub: 'dead', restarts: 0 }, 'justup-ingest.timer': { active: 'active', sub: 'waiting', restarts: 0 } },
-    health: { ready: true, paused: false, lastRun: { status: 'succeeded' }, acceptedAt: start, changedAt: start, journalOk: true, maintenanceOk: true, spendOk: true, storageOk: true },
+    health: { ready: true, paused: false, lastRun: { status: 'succeeded' }, acceptedAt: start, changedAt: start, journalOk: true, maintenanceOk: true, spendOk: true, storageOk: true, sweepOk: true },
     async look(minutes = 5) {
       self.now += minutes * MINUTE;
       if (self.fresh) self.health.changedAt = self.now;
@@ -141,7 +141,7 @@ test('a site without an answer is a problem, and leaves the ingest as it was', a
 
 test('what the API reports about itself is told by kind', async t => {
   const site = await host(t);
-  for (const [field, words] of [['journalOk', /^deletion journal cannot be written/u], ['maintenanceOk', /^maintenance fails.*maintenance_failed/u], ['spendOk', /^model providers are not all in use/u], ['storageOk', /^database has used three quarters.*storage_reserved/u]]) {
+  for (const [field, words] of [['journalOk', /^deletion journal cannot be written/u], ['maintenanceOk', /^maintenance fails.*maintenance_failed/u], ['spendOk', /^model providers are not all in use/u], ['storageOk', /^database has used three quarters.*storage_reserved/u], ['sweepOk', /^last accepted ingest left out many postings/u]]) {
     site.health[field] = false;
     assert.match((await site.look())[0].text, words);
   }
@@ -281,7 +281,7 @@ test('one lost request is not a problem', async () => {
 test('a log line keeps codes and counts only', () => {
   assert.equal(safeLogLine('plain text\n{"message":"reader@example.org"}\n'), null);
   assert.equal(safeLogLine(''), null);
-  assert.equal(safeLogLine('{"error":"timeout","found":"reader@example.org","refused":{"stored":1,"token":"secret"}}'), '{"error":"timeout","refused":{"stored":1}}');
+  assert.equal(safeLogLine('{"error":"timeout","found":"reader@example.org","refused":{"stored":1,"closedBefore":2,"token":"secret"}}'), '{"error":"timeout","refused":{"stored":1,"closedBefore":2}}');
   assert.equal(safeLogLine('{"error":"source_field_changed","fields":{"seniority_id":{"type":41800,"note":"secret"},"reader@example.org":{"type":1}}}'),
     '{"error":"source_field_changed","fields":{"seniority_id":{"type":41800}}}');
 });

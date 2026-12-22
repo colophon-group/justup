@@ -170,19 +170,42 @@ test('an accepted loss whose run ends early is recorded by the repeat with the f
   }
 });
 
-test('what a run closed before it ended early is no loss to the run after the next one either', async (t) => {
+test('an accepted number lets the same postings go after a run that ended early, however far the source falls meanwhile', async (t) => {
   const start = Date.parse('2026-11-01T12:00:00Z');
-  // The run without the flag completes the accepted one that ended.
-  for (const [size, ...runs] of [[2000, [1620, { ends: 2 }], [1330], [1330], [1330]], [1000, [600, { ends: 2, acceptedDrop: 400 }], [600], [600], [590]]]) {
+  // 1,000 postings, 600 left, 400 accepted. The rule holds for the other 600: 480 of them have to stay, and not 280 or 160 after a cut.
+  for (const ends of [0, 1, 2]) {
+    const f = importer(t, Array.from({ length: 1000 }, (_, index) => sourceDocument(`job-${index}`, start - DAY_MS - index * 1000)), start);
+    let hour = 0; const all = [...f.source.jobs], next = (count, options) => { f.set(start + ++hour * HOUR); f.source.jobs.splice(0, Infinity, ...all.slice(0, count)); return f.run(options); };
+    assert.equal((await f.run()).result, 1000);
+    if (ends) assert.equal((await next(600, { acceptedDrop: 400, ends })).result, 'ended_early');
+    const closed = f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE active=0').get().n;
+    assert.ok([closed === 0, closed > 0 && closed < 400, closed === 400][ends], `${closed} closed`);
+    for (const left of [160, 280, 479]) assert.equal((await next(left, { acceptedDrop: 400 })).result, 'sweep_incomplete', `${left} left, ended after step ${ends}`);
+    // The line of a refusal without a number has what a number needs to cover, with what is already closed.
+    assert.equal((await next(400)).result, 'sweep_incomplete');
+    const { expected, distinct, missing, redated, closedBefore } = f.lines.at(-1).refused, needed = Math.max(missing + redated, expected - distinct + redated) + closedBefore;
+    assert.deepEqual([closedBefore, needed], [closed, 600]);
+    if (ends === 1) { assert.equal((await next(400, { acceptedDrop: needed })).result, 400); continue; }
+    assert.equal((await next(480, { acceptedDrop: 400 })).result, 480);
+  }
+});
+
+test('what runs closed before they ended early is ordinary for later runs only if the whole loss is', async (t) => {
+  const start = Date.parse('2026-11-01T12:00:00Z'), REFUSED = 'sweep_incomplete', cut = (ends = 2, acceptedDrop = 0) => ({ ends, acceptedDrop });
+  for (const [size, ...runs] of [
+    // 380 of 2,000 are ordinary, so the day counts on from 1,800, and 1,480 are enough.
+    [2000, [1800, cut(1)], [1620, 1620], [1480, 1480]],
+    // Each loss is under a fifth, but together they are 47%: the run after the accepted one asks.
+    [2000, [1620, cut()], [1313, cut()], [1064, 1064], [1064, REFUSED], [1064, 1064, { acceptedDrop: 936 }], [1050, 1050]],
+    // The hourly run completes an accepted one that was cut: the operator accepts once more.
+    [1000, [600, cut(2, 400)], [600, 600], [600, REFUSED], [600, 600, { acceptedDrop: 400 }], [590, 590]],
+  ]) {
     const f = importer(t, Array.from({ length: size }, (_, index) => sourceDocument(`job-${index}`, start - DAY_MS - index * 1000)), start);
     assert.equal((await f.run()).result, size);
-    for (const [index, [count, options]] of runs.entries()) {
-      f.set(start + (index + 1) * HOUR); f.source.jobs.splice(count);
-      assert.equal((await f.run(options)).result, options ? 'ended_early' : count, `run ${index + 2} of ${size}`);
+    for (const [index, [left, result, options = result]] of runs.entries()) {
+      f.set(start + (index + 1) * HOUR); f.source.jobs.splice(left);
+      assert.equal((await f.run(typeof options === 'object' ? options : {})).result, typeof result === 'object' ? 'ended_early' : result, `run ${index + 2} of ${size}`);
     }
-    assert.equal(f.store.latestSweep().drop_accepted, 0);
-    // The day still counts from the postings that are left.
-    f.set(start + 6 * HOUR); f.source.jobs.splice(Math.round(size * 0.4)); assert.equal((await f.run()).result, 'sweep_incomplete');
   }
 });
 

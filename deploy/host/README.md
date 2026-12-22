@@ -56,6 +56,7 @@ operator through Resend, from the same address as account mail.
   that is off until an operator clears it. The log names the part.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB, and when the database has used
   [three quarters of its allowed size](../ingest/README.md#when-the-database-is-nearly-full).
+- For an accepted ingest that left out many postings as unusable, by the [rule of the health answer](../../docs/job-data.md#run-log).
 - At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The second
   half of them is kept for problems that were not told that day. The last one says that no more follow. The first mail of
   the next day lists what is wrong then.

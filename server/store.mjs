@@ -259,7 +259,9 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // that a sweep since the last one found closed, before it ended early. It does
     // not fade while runs are refused. `large` tells whether a sweep needs an operator: against the last run, or
     // against `expected`, which a slow loss cannot lower. Closures staged by a lookup explain a loss, and so do the
-    // `accepted` postings an operator lets go: they count neither as lost nor in the total.
+    // `accepted` postings an operator lets go: they count neither as lost nor in the total. That number is measured
+    // from the state before a sweep that ended early, so that repeating it lets no more go: it includes `closedBefore`,
+    // what such sweeps closed since the last accepted run.
     // An accepted sweep that ended early has already closed what it lost. For the run record that loss still counts:
     // later sweeps are compared with runs that listed those postings, unless this one is marked.
     let dropNeeded = false;
@@ -276,13 +278,14 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
           (SELECT count(*) FROM justup_jobs j WHERE j.closed_observed_at>$last AND j.first_listed_at<=r.finished_at AND j.first_seen_at>=$windowStart
             AND NOT EXISTS(SELECT 1 FROM swept_jobs s WHERE s.id=j.id)) AS closed
         FROM justup_ingest_runs r WHERE r.status='succeeded' AND r.finished_at>=$last-${DAY_MS}
-        AND r.id>=(SELECT coalesce(max(id),0) FROM justup_ingest_runs WHERE drop_accepted=1))`).get({ windowStart, last }), expected = day.expected ?? 0;
+        AND r.id>=(SELECT coalesce(max(id),0) FROM justup_ingest_runs WHERE drop_accepted=1))`).get({ windowStart, last });
+      const expected = day.expected ?? 0, before = day.before ?? 0, closedBefore = day.closed ?? 0;
       const closed = db.prepare('SELECT count(*) AS n FROM swept_closures').get().n;
       const tooMany = (from, closedBefore, accepted) => largeShare(counts.missing + counts.redated + closedBefore - accepted, counts.listed + closedBefore - accepted)
         || largeShare(from - (staged - counts.redated) - closed - accepted, from - accepted, DAY_LOSS_SHARE);
       // Remembered for the run record, without the accepted number: after the lookups, their closures may explain the whole loss.
-      dropNeeded ||= tooMany(expected, 0, 0) || tooMany(day.before ?? 0, day.closed ?? 0, 0);
-      return { ...counts, expected, large: tooMany(expected, 0, accepted) };
+      dropNeeded ||= tooMany(before, closedBefore, 0);
+      return { ...counts, expected, closedBefore, large: accepted ? tooMany(before, closedBefore, accepted) : tooMany(expected, 0, 0) };
     }
     // The IDs of the staged companies without a recorded official host.
     const unidentifiedCompanies = () => db.prepare(`SELECT DISTINCT company_id AS id FROM swept_jobs s
@@ -387,12 +390,13 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       db.exec(`CREATE TEMP TABLE sweep_unused AS ${UNUSED_SETS}`);
       const dropSets = db.prepare('DELETE FROM justup_value_sets WHERE id IN (SELECT id FROM sweep_unused WHERE rowid>? AND rowid<=?)');
       yield* inSteps(count('sweep_unused'), (from, to) => dropSets.run(from, to));
-      // What sweeps that ended early closed since the last run was no loss to this one, and stays none for the next.
+      // What sweeps that ended early closed since the last run was no loss to this one. It stays none for the next if the
+      // whole loss since then is ordinary. Otherwise the next run counts it, and an operator has to decide.
       db.exec(`CREATE TEMP TABLE sweep_closed_before AS SELECT first_listed_at,count(*) AS n FROM justup_jobs j WHERE closed_observed_at>${last}
         AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id) GROUP BY 1`);
       const generation = randomUUID();
       step(() => {
-        db.prepare(`UPDATE justup_ingest_runs AS r SET expired=expired+coalesce((SELECT sum(n) FROM sweep_closed_before WHERE first_listed_at<=r.finished_at),0)
+        if (!dropNeeded) db.prepare(`UPDATE justup_ingest_runs AS r SET expired=expired+coalesce((SELECT sum(n) FROM sweep_closed_before WHERE first_listed_at<=r.finished_at),0)
           WHERE r.status='succeeded' AND r.finished_at>=?`).run(last - DAY_MS);
         db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,answer_ms_median,answer_ms_max,drop_accepted,baseline)
           VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,

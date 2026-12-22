@@ -280,7 +280,7 @@ test('a sweep that loses a large share of the listed postings fails before any l
     const before = lookups(), good = f.store.latestSweep(); f.advance(60_000);
     await assert.rejects(f.run(), { code });
     assert.deepEqual([listed(), lookups(), f.store.latestRun().error], [300, before, code]);
-    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, expected: 300, malformed: 0, redated: 0, ...counts });
+    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, expected: 300, malformed: 0, redated: 0, closedBefore: 0, ...counts });
     // The last good set stays visible, and its age is what health reports.
     assert.equal(f.visible().length, 50); assert.deepEqual(f.store.latestSweep(), good);
     assert.deepEqual([f.feed.ingestStatus().lastRun.error, f.feed.ingestStatus().lastSuccess.finishedAt], [code, iso(good.finished_at)]);

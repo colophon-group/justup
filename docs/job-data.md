@@ -70,7 +70,7 @@ page, one of these is at least 25 and above its limit:
 - the listed postings of the window that the sweep did not return, or returned with another first observation (such a
   posting is withheld, see [Store](#store)), out of all listed ones: 20%;
 - how far the sweep stays below what the last day leads to expect: 25%. That is the most postings any accepted run listed in the 24 hours
-  up to the last accepted one, without those of them that have grown too old since or that a later, unfinished run found closed. Losses that each stay under 20% add up here. The limit
+  up to the last accepted one, without those of them that have grown too old since or that a later, unfinished run found closed. Once a run succeeds, those closures stay left out only if the loss since the last accepted run is within both limits with them; otherwise the next run counts them, and an operator decides. Losses that each stay under 20% add up here. The limit
   leaves room for one such loss and for the closures of a day. New postings make up for lost ones, so a loss of about 1% an hour, or
   a little more while postings arrive, is not noticed;
 - the hits that are malformed, out of all hits received: 20%. That is, against the [contract](#source-contract), or without a usable title, company name, address or
@@ -83,12 +83,12 @@ A changed source has codes of its own, because only a changed contract helps ([w
 - `source_field_missing`: more than 20%, and at least 25, of the hits lack an always-sent field, or none of at least 1,000 hits has a value for one of the others.
 
 The log line of a refused run has `refused`: the listed postings `stored`, the number `expected` from the last day, the hits `received`, the `distinct` usable postings among them, how many hits were
-`malformed`, and the listed postings that were `missing` or `redated` (returned with another first observation). The unit fails. The next run with a normal answer
+`malformed`, and the listed postings that were `missing` or `redated` (returned with another first observation), and `closedBefore`: how many postings of the last day runs that ended early have already closed since the last accepted one. The unit fails. The next run with a normal answer
 is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
 The first two rules are checked before the lookups, so postings that really closed count as missing there; they are checked
 again before the first write. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop <postings>`
-([units](../deploy/ingest/README.md#accept-a-genuine-drop)). Both rules then leave that many postings out of the loss and of the total, so a larger loss is still refused. The flag lifts neither the rule for malformed hits nor the two codes for a changed source. A run that needed the flag is marked in the run
+([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The run may lose so many postings by either count, and both rules hold for the rest. The number is measured from the last accepted run: it includes what a run that ended early has closed since, so repeating such a run lets no more go. The flag lifts neither the two codes for a changed source nor a `sweep_incomplete` that comes from malformed hits or from an answer shorter than the source's own count, whatever the number. A run that needed the flag is marked in the run
 record (`drop_accepted`), and later runs count the loss of a day from that run on. That includes a loss whose closures an earlier run wrote before it ended early.
 It does not relist redated postings either: each stays hidden until its stored row is deleted, up to 16 days later.
 

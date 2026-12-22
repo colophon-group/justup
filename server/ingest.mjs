@@ -275,9 +275,9 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     // pages a little; far fewer distinct postings than `found` means pages were
     // lost or repeated. This comes before the lookups, which would ask for every
     // missing posting.
-    const { listed, missing, redated, expected, large } = sweep.absence(acceptedDrop);
+    const { listed, missing, redated, expected, closedBefore, large } = sweep.absence(acceptedDrop);
     const refuse = (code) => {
-      refused = { stored: listed, expected, received, distinct, malformed, missing, redated };
+      refused = { stored: listed, expected, received, distinct, malformed, missing, redated, closedBefore };
       throw new SourceFailure(code);
     };
     const dropped = received >= OPTIONAL_FIELD_HITS ? OPTIONAL_FIELDS.filter((field) => !carriers[field]) : [];

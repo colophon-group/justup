@@ -38,7 +38,7 @@ when it finds 25% fewer than the last day leads to expect
 ([incomplete answers](../../docs/job-data.md#incomplete-answers)). First check that the source really holds that many
 fewer postings, for example after a long outage of the ingest or a planned removal of boards. Then run the ingest once
 with the unit's identity and limits and the flag, and in place of `<postings>` the number that may go: from the `refused` part of its log line
-the larger of `missing + redated` and `expected - distinct + redated`.
+the larger of `missing + redated` and `expected - distinct + redated`, plus `closedBefore`.
 
 ```sh
 sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=justup-preview.slice \
@@ -50,6 +50,7 @@ sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=j
 
 That number does not count as lost; a larger loss is refused by the same two rules, so the run does not accept a source that answers with much less by then.
 The flag applies to that run only. Do not add it to the unit. If the run ends before it succeeds, repeat it with the flag.
+If the hourly run came first and completed it, the next one fails with `sweep_incomplete` again: then run it once more with the flag and the number of that refusal.
 
 ## When the database is nearly full
 
