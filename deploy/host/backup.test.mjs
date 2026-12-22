@@ -305,6 +305,8 @@ test('the drill of the guide starts the API on an opened backup', async t => {
   const prepared = spawnSync(process.execPath, [main, '--prepare-restored-db', join(drill, 'restored.sqlite')], { env, encoding: 'utf8' });
   assert.equal(prepared.status, 0, prepared.stderr);
   renameSync(join(drill, 'restored.sqlite'), join(drill, DATABASE));
+  const skipped = spawnSync(process.execPath, [fileURLToPath(new URL('../../server/restored-billing.mjs', import.meta.url)), '--skip'], { env, encoding: 'utf8' });
+  assert.equal(skipped.status, 0, skipped.stderr);
   const api = spawn(process.execPath, [main], { env, stdio: 'ignore' }), ended = once(api, 'exit');
   t.after(async () => { api.kill('SIGTERM'); await ended; });
   let health;

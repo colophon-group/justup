@@ -71,6 +71,32 @@ test('Stripe test client pins API version and sandbox account before resource ac
   await assert.rejects(wrong.retrieveSubscription('sub_test'),{code:'provider_account_mismatch'});
 });
 
+test('only a rejected Stripe request counts as refused, never one whose outcome is unknown',async()=>{
+  const outcome=async respond=>{
+    const client=createStripeTestClient({apiKey:'sk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>url.endsWith('/account')?new Response('{"id":"acct_Sandbox","object":"account"}'):respond()});
+    return client.createCheckout({mode:'subscription'},{idempotencyKey:'justup/synthetic-operation/checkout'}).then(()=>null,error=>[error.code,error.refused]);
+  };
+  for(const status of [400,402,403,404])assert.deepEqual(await outcome(()=>new Response('{"error":{}}',{status})),['provider_unavailable',true],String(status));
+  for(const status of [409,500,503])assert.deepEqual(await outcome(()=>new Response('{"error":{}}',{status})),['provider_unavailable',false],String(status));
+  assert.deepEqual(await outcome(()=>new Response('{}',{status:429})),['provider_rate_limit',false]);
+  assert.deepEqual(await outcome(()=>{throw new Error('synthetic lost response');}),['provider_unavailable',false]);
+});
+
+test('lists are read page by page, bounded, and hold only what can still charge',async()=>{
+  const urls=[];let total=25;
+  const client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>{
+    if(url.endsWith('/account'))return new Response('{"id":"acct_Sandbox","object":"account"}');
+    urls.push(url);const after=/starting_after=\w+?(\d+)$/.exec(url),from=after?Number(after[1])+1:0;
+    const data=Array.from({length:Math.min(10,total-from)},(_,index)=>({id:`${url.includes('sessions')?'cs_test_':'sub_'}${from+index}`,livemode:false,status:from+index===3?'incomplete_expired':'open',padding:'x'.repeat(5000)}));
+    return new Response(JSON.stringify({object:'list',has_more:from+data.length<total,data}));
+  }});
+  const sessions=await client.listOpenCheckouts('cus_Owner');
+  assert.equal(sessions.data.length,25);assert.equal(sessions.has_more,false);
+  assert.deepEqual(urls,['','&starting_after=cs_test_9','&starting_after=cs_test_19'].map(tail=>`https://api.stripe.com/v1/checkout/sessions?customer=cus_Owner&status=open&limit=10${tail}`));
+  assert.equal((await client.listLiveSubscriptions('cus_Owner')).data.length,24);
+  total=1000;assert.equal((await client.listOpenCheckouts('cus_Owner')).has_more,true);
+});
+
 test('Stripe mutations preserve stable keys and fixed form fields while invoice evidence requests payments',async()=>{
   const requests=[],reference='b'.repeat(43),client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async(url,options)=>{
     requests.push({url,options});let result;
@@ -91,9 +117,24 @@ test('Stripe mutations preserve stable keys and fixed form fields while invoice 
   await client.retrieveInvoice('in_Owner');assert.equal(requests.at(-1).url,'https://api.stripe.com/v1/invoices/in_Owner?expand%5B%5D=payments');
   await client.cancelSubscription('sub_Owner',{idempotencyKey:'justup/synthetic-operation/cancel'});
   assert.equal(requests.at(-1).options.method,'DELETE');assert.equal(requests.at(-1).options.body,'invoice_now=false&prorate=false');
-  await client.listSubscriptions('cus_Owner');assert.equal(requests.at(-1).url,'https://api.stripe.com/v1/subscriptions?customer=cus_Owner&status=all&limit=32');
+  await client.listLiveSubscriptions('cus_Owner');assert.equal(requests.at(-1).url,'https://api.stripe.com/v1/subscriptions?customer=cus_Owner&limit=10');
   const before=requests.length;
   await assert.rejects(client.retrieveInvoice('in_../Other'),{code:'invalid_input'});assert.equal(requests.length,before);
   const controller=new AbortController();controller.abort();
   await assert.rejects(client.retrieveInvoice('in_Owner',{signal:controller.signal}));assert.equal(requests.length,before);
+});
+
+test('complete customer and live subscription lists follow every page and refuse a broken one',async()=>{
+  const requests=[],pages={customers:[['cus_A','cus_B'],['cus_C']],subscriptions:[['sub_A'],['sub_B']],sessions:[['cs_test_A'],['cs_test_B']]};let stuck=false;
+  const client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>{
+    if(url.endsWith('/account'))return new Response('{"id":"acct_Sandbox","object":"account"}');
+    requests.push(url.slice('https://api.stripe.com/v1/'.length));const kind=new URL(url).pathname.split('/').at(-1),page=url.includes('starting_after')&&!stuck?1:0;
+    return new Response(JSON.stringify({object:'list',has_more:page===0,data:pages[kind][page].map(id=>({id,livemode:false,status:id==='sub_B'?'incomplete_expired':'active',padding:'x'.repeat(20_000)}))}));
+  }});
+  assert.deepEqual((await client.everyCustomer()).map(value=>value.id),['cus_A','cus_B','cus_C']);
+  assert.deepEqual(requests,['customers?limit=100','customers?limit=100&starting_after=cus_B']);
+  assert.deepEqual((await client.everyLiveSubscription()).map(value=>value.id),['sub_A']);
+  assert.deepEqual((await client.everyOpenCheckout()).map(value=>value.id),['cs_test_A','cs_test_B']);
+  assert.equal(requests.at(-1),'checkout/sessions?status=open&limit=100&starting_after=cs_test_A');
+  stuck=true;await assert.rejects(client.everyCustomer(),{code:'provider_unavailable'});
 });
