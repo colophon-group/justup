@@ -54,6 +54,9 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   const bounds = (viewer, at) => ({ lower: at - SOURCE_WINDOW_MS, upper: at - (access(viewer) === 'guest' ? 2 * DAY_MS : 0) });
   const SHOWN = 'listed=1 AND first_seen_at>=$lower AND first_seen_at<=$upper';
   const ORDER = 'ORDER BY first_seen_at DESC,id';
+  // Each read names its index: with statistics from another store size SQLite
+  // can prefer the feed-order index and walk the whole window.
+  const BY_COMPANY = 'INDEXED BY justup_jobs_company', BY_ID = 'INDEXED BY sqlite_autoindex_justup_jobs_1';
   const storedJob = (row) => ({ ...JSON.parse(row.data_json), companyId: canonicalId(row.company_id) });
   // At most `limit` postings in feed order, after `position` when one is given:
   // of the whole window, or of the given source companies.
@@ -62,24 +65,24 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const values = { lower: visible.lower, upper: Math.min(visible.upper, first), first, id: position?.id ?? '', limit };
     const shown = `${SHOWN} AND (first_seen_at<$first OR id>$id)`;
     const rows = sources
-      ? db.prepare(`SELECT j.company_id,j.data_json FROM json_each($sources) s CROSS JOIN justup_jobs j ON j.id IN
-          (SELECT id FROM justup_jobs WHERE company_id=s.value AND ${shown} ${ORDER} LIMIT $limit)
+      ? db.prepare(`SELECT j.company_id,j.data_json FROM json_each($sources) s CROSS JOIN justup_jobs j ${BY_ID} ON j.id IN
+          (SELECT id FROM justup_jobs ${BY_COMPANY} WHERE company_id=s.value AND ${shown} ${ORDER} LIMIT $limit)
           ORDER BY j.first_seen_at DESC,j.id LIMIT $limit`).all({ ...values, sources: JSON.stringify(sources) })
-      : db.prepare(`SELECT company_id,data_json FROM justup_jobs WHERE ${shown} ${ORDER} LIMIT $limit`).all(values);
+      : db.prepare(`SELECT company_id,data_json FROM justup_jobs INDEXED BY justup_jobs_listed WHERE ${shown} ${ORDER} LIMIT $limit`).all(values);
     return rows.map(storedJob);
   }
   // Every posting of one public company this reader may see, in feed order.
   function companyJobs(companyId, { viewer = null } = {}) {
     const at = now();
     if (coverageAt(at).stale) return [];
-    return db.prepare(`SELECT data_json FROM justup_jobs WHERE company_id IN (SELECT value FROM json_each($sources)) AND ${SHOWN} ${ORDER}`)
+    return db.prepare(`SELECT data_json FROM justup_jobs ${BY_COMPANY} WHERE company_id IN (SELECT value FROM json_each($sources)) AND ${SHOWN} ${ORDER}`)
       .all({ ...bounds(viewer, at), sources: JSON.stringify(sourceCompanyIds(db, [companyId])) }).map((row) => ({ ...JSON.parse(row.data_json), companyId }));
   }
   // Which of these postings this reader may see.
   function visibleIds(ids, { viewer = null } = {}) {
     const at = now();
     if (coverageAt(at).stale) return new Set();
-    return new Set(db.prepare(`SELECT id FROM justup_jobs WHERE id IN (SELECT value FROM json_each($ids)) AND ${SHOWN}`)
+    return new Set(db.prepare(`SELECT id FROM justup_jobs ${BY_ID} WHERE id IN (SELECT value FROM json_each($ids)) AND ${SHOWN}`)
       .all({ ...bounds(viewer, at), ids: JSON.stringify(ids) }).map((row) => row.id));
   }
   // A job is eligible while it is listed: open, and returned by the latest

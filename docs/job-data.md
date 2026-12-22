@@ -83,7 +83,7 @@ lock on the application database and writes nothing to it.
 - postings that became listed or stopped being listed;
 - closures and reservations;
 - companies that are new, renamed or have a newer posting;
-- the [search rows](#search-tables) of the postings above, except where only the description is new;
+- the [search rows](#search-tables) of the postings above; a new description alone changes only `evidence_key`;
 - the run record, and the deletions described under [Store](#store).
 
 A posting that did not change is not written, so observation times are not stored per posting: the run record holds
@@ -219,10 +219,10 @@ company catalogue and pages read it. A company is never deleted, so it outlives 
 
 | Table | Holds |
 | --- | --- |
-| `justup_job_feed` | One narrow row per listed posting, stored newest first: source company, folded title and one value set for each of location, language, workplace, employment type and seniority. |
+| `justup_job_feed` | One narrow row per listed posting, stored newest first: source company, folded title and one value set for each of location, language, workplace, employment type and seniority. `evidence_key` identifies the text the AI filter would judge; it is null when the filter cannot judge the posting. |
 | `justup_value_sets` | Each distinct list of values some listed posting carries. |
 | `justup_value_set_members` | Every filter value that matches a set. `Bern, Switzerland` also matches `Switzerland`, and `de-CH` also matches `de`; such wider values have `observed=0`. |
-| `justup_job_titles` | A three-character index of the folded titles. Terms of one or two characters are looked up in the feed row instead. |
+| `justup_job_titles` | A three-character index of the folded titles. Terms of one or two characters are looked up in the feed row instead. Titles are folded when a sweep writes them and each term once per query; a term over 100 characters or with more than 30 combining marks in a row matches no title. |
 
 The commit replaces the rows of changed postings and removes sets that no posting uses. Merged companies need no change
 here: the queries resolve them. After the first successful run of each UTC day the ingest merges the title index, in its

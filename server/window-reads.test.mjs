@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFeed, SWEEP_TTL_MS } from './feed.mjs';
 import { createCompanyReports } from './company-reports.mjs';
-import { openWindowStore, READERS, recordReads, windowJobs, windowScans, WINDOW_AT } from './fixtures/window-store.mjs';
+import { misleadStatistics, openWindowStore, READERS, recordReads, windowJobs, windowScans, WINDOW_AT } from './fixtures/window-store.mjs';
 
 function setup(t) {
   const store = openWindowStore(); t.after(() => store.close());
@@ -90,6 +90,21 @@ test('indexed reads close when the last sweep is stale', (t) => {
   f.advance(SWEEP_TTL_MS);
   assert.deepEqual(f.feed.companyJobs('company-0'), []); assert.equal(f.feed.visibleIds([id]).size, 0);
   assert.equal(f.feed.list().continuation.state, 'paused'); assert.equal(f.feed.companyPositions('company-0', {}).continuation.state, 'paused');
+});
+
+test('company and ID reads keep their index with misleading statistics', (t) => {
+  const f = setup(t), id = f.expected(READERS.full)[0].id; misleadStatistics(f.db);
+  // Without a named index these statistics do make SQLite walk the window.
+  assert.notDeepEqual(windowScans(f.db, "SELECT data_json FROM justup_jobs WHERE company_id IN (SELECT value FROM json_each('[]')) AND listed=1 AND first_seen_at>=1 AND first_seen_at<=2 ORDER BY first_seen_at DESC,id"), []);
+  const recorded = recordReads(f.db), feed = createFeed({ db: recorded.db, now: f.now, cursorSecret: 'x'.repeat(32) });
+  for (const [index, read] of [['justup_jobs_company', () => feed.companyPositions('company-0', {})], ['justup_jobs_company', () => feed.companyJobs('company-0')],
+    ['sqlite_autoindex_justup_jobs_1', () => feed.visibleIds([id])], ['justup_jobs_listed', () => feed.list()]]) {
+    recorded.reads(); read();
+    const statements = recorded.reads().filter(({ sql }) => /\bjustup_jobs\b/u.test(sql)); assert.equal(statements.length, 1);
+    const plan = f.db.prepare(`EXPLAIN QUERY PLAN ${statements[0].sql}`).all().map((step) => step.detail);
+    assert.ok(plan.some((step) => step.startsWith('SEARCH') && step.includes(`INDEX ${index} `)), plan.join('; '));
+    assert.deepEqual(windowScans(f.db, statements[0].sql), []);
+  }
 });
 
 test('the scan guard recognises a read of the whole window', (t) => {

@@ -4,8 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DAY_MS, openStore } from './store.mjs';
 import { primaryFilter } from './intent.mjs';
+import { evidenceKey } from './jev.mjs';
 import { countMatches, fold, searchPage } from './job-search.mjs';
-import { generatedJobs, openWindowStore, READERS, recordReads, seededRandom, sweepWindow, windowJobs, windowScans, WINDOW_AT } from './fixtures/window-store.mjs';
+import { generatedJobs, misleadStatistics, openWindowStore, READERS, recordReads, seededRandom, sweepWindow, windowJobs, windowScans, WINDOW_AT } from './fixtures/window-store.mjs';
 
 const HOUR = 3_600_000, FULL = READERS.full, GUEST = READERS.guest;
 const bounds = (viewer, at) => ({ lower: at - 14 * DAY_MS, upper: at - (viewer === FULL ? 0 : 2 * DAY_MS) });
@@ -44,6 +45,20 @@ test('random filters give the postings, order, pages and counts of the filter de
   assert.ok(matched > cases.length / 2, `${matched} of ${cases.length} cases match postings`);
 });
 
+test('a search page and count walk the narrow table in order whatever the statistics say', (t) => {
+  const store = openWindowStore({ count: 300 }); t.after(() => store.close()); misleadStatistics(store.db);
+  const recorded = recordReads(store.db), at = WINDOW_AT + 60_000;
+  const filters = { companyInclude: ['company-0', 'company-7'], companyExclude: ['company-3'], titleAny: ['engineer', 'ux'], locations: ['Germany'], workplaces: ['remote'], employmentTypes: ['full_time'], postingLanguages: ['de'], seniority: ['senior'] };
+  searchPage(recorded.db, filters, { ...bounds(FULL, at), limit: 13 }); countMatches(recorded.db, filters, { after: at - 2 * DAY_MS, upper: at });
+  const searches = recorded.reads().filter(({ sql }) => sql.includes('justup_job_feed')); assert.equal(searches.length, 2);
+  for (const { sql } of searches) {
+    const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => step.detail);
+    assert.ok(plan.includes('SEARCH f USING PRIMARY KEY (first_seen_at>? AND first_seen_at<?)'), plan.join('; '));
+    assert.equal(plan.filter((step) => step === 'SEARCH justup_value_set_members USING PRIMARY KEY (kind=? AND value=?)').length, 5, plan.join('; '));
+    assert.equal(plan.some((step) => /^SCAN (?:[fj]$|justup_)|AUTOMATIC|USE TEMP B-TREE FOR (?:LAST TERM OF )?ORDER BY/u.test(step) && !step.startsWith('SCAN justup_job_titles VIRTUAL')), false, plan.join('; '));
+  }
+});
+
 test('a posting matches by its place suffix and every wider language range, and offers only its own values', (t) => {
   const store = openStore(); t.after(() => store.close());
   const [job] = generatedJobs(1, 1, seededRandom(1));
@@ -56,7 +71,7 @@ test('a posting matches by its place suffix and every wider language range, and 
 function searchState(db) {
   const kinds = ['location', 'language', 'workplace', 'employment', 'seniority'];
   const values = (kind) => `(SELECT values_json FROM justup_value_sets WHERE kind='${kind}' AND id=f.${kind}_set) AS ${kind}`;
-  const feed = db.prepare(`SELECT seq,first_seen_at,id,company_id,title_fold,${kinds.map(values).join(',')} FROM justup_job_feed f ORDER BY first_seen_at DESC,id`).all();
+  const feed = db.prepare(`SELECT seq,first_seen_at,id,company_id,title_fold,evidence_key,${kinds.map(values).join(',')} FROM justup_job_feed f ORDER BY first_seen_at DESC,id`).all();
   const find = db.prepare('SELECT count(*) AS n FROM justup_job_titles WHERE justup_job_titles MATCH ? AND rowid=CAST(? AS INTEGER)');
   for (const row of feed) assert.equal(find.get(`"${row.title_fold.replaceAll('"', '""')}"`, row.seq).n, 1, row.title_fold);
   assert.deepEqual(db.prepare('SELECT rowid FROM justup_job_titles ORDER BY rowid').all().map((row) => row.rowid), feed.map((row) => row.seq).sort((a, b) => a - b));
@@ -65,7 +80,7 @@ function searchState(db) {
     members: db.prepare(`SELECT m.kind,s.values_json,m.value,m.observed FROM justup_value_set_members m JOIN justup_value_sets s ON s.id=m.set_id AND s.kind=m.kind ORDER BY m.kind,s.values_json,m.value`).all().map((row) => ({ ...row })) };
 }
 
-test('sweeps that add, change, withdraw, close, relist and prune keep the tables equal to a new build', (t) => {
+test('sweeps that add, change, describe, withdraw, close, relist and prune keep the tables equal to a new build', (t) => {
   const store = openStore(); t.after(() => store.close());
   const random = seededRandom(23), all = generatedJobs(420, 12, random);
   let at = WINDOW_AT, listed = all.slice(0, 300), waiting = all.slice(300);
@@ -80,16 +95,22 @@ test('sweeps that add, change, withdraw, close, relist and prune keep the tables
       .map((job, index) => index % 13 !== round ? job : { ...job, title: `${job.title} ${round}`, companyId: `company-${round % 5}`,
         locations: [{ id: null, name: `Town ${round}, Austria`, workplace: 'hybrid', geoType: 'city' }], locales: ['de-AT'], seniority: null });
     away = [...away.filter((job) => !returning.includes(job)), ...leaving];
-    sweepWindow(store, listed, at, leaving.filter((_, index) => index % 2).map((job) => ({ id: job.id, active: false, reserved: false, observedAt: new Date(at).toISOString() })));
+    // Descriptions are read some sweeps after their posting and change now and
+    // then; a sweep that reads none keeps what is stored.
+    const described = new Set(listed.filter((job, index) => index % 11 === round).map((job) => job.id));
+    listed = listed.map((job) => described.has(job.id) ? { ...job, bodyText: `Text ${round}. `.repeat(job.id.length % 2 ? 40 : 5) } : job);
+    sweepWindow(store, listed.map((job, index) => described.has(job.id) || index % 5 === 0 || returning.some((back) => back.id === job.id) ? job : { ...job, bodyText: null }), at, leaving.filter((_, index) => index % 2).map((job) => ({ id: job.id, active: false, reserved: false, observedAt: new Date(at).toISOString() })));
     seen.withdrawn += leaving.length; seen.relisted += returning.length;
     seen.pruned = all.length - waiting.length - store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n;
     const rebuilt = openStore();
     try { sweepWindow(rebuilt, listed, at); assert.deepEqual(searchState(store.db), searchState(rebuilt.db), `round ${round}`); } finally { rebuilt.close(); }
   }
+  const keys = store.db.prepare('SELECT count(evidence_key) AS some,count(*) AS n FROM justup_job_feed').get();
+  assert.ok(keys.some > 10 && keys.some < keys.n);
   for (const [name, count] of Object.entries(seen)) assert.ok(count > 0, name);
 });
 
-test('an unchanged sweep and a new description write no search row', (t) => {
+test('an unchanged sweep and an unreadable description change no search row', (t) => {
   const store = openStore(); t.after(() => store.close());
   const jobs = generatedJobs(40, 5, seededRandom(3)).filter((job) => Date.parse(job.firstObserved) > WINDOW_AT - 13 * DAY_MS);
   sweepWindow(store, jobs, WINDOW_AT);
@@ -100,6 +121,21 @@ test('an unchanged sweep and a new description write no search row', (t) => {
   sweep.describe(jobs[0].id, { bodyText: null, evidence: { ...jobs[0].evidence, bodyFetchedAt: at, bodyError: 'body_missing' } });
   sweep.commit({ verifiedAt: WINDOW_AT + 2 * HOUR, found: jobs.length }); sweep.discard();
   assert.deepEqual(rows(), before);
+});
+
+test('a new description changes only the evidence key, which follows what the AI filter would judge', (t) => {
+  const store = openStore(); t.after(() => store.close());
+  const job = { ...generatedJobs(1, 1, seededRandom(1))[0], firstObserved: new Date(WINDOW_AT - DAY_MS).toISOString() };
+  const row = () => ({ ...store.db.prepare('SELECT * FROM justup_job_feed').get() }), text = 'Repairs glacier instruments. '.repeat(10);
+  sweepWindow(store, [job], WINDOW_AT); const bare = row(); assert.equal(bare.evidence_key, null);
+  sweepWindow(store, [{ ...job, bodyText: text }], WINDOW_AT + HOUR); const first = row();
+  assert.match(first.evidence_key, /^[a-f0-9]{64}$/u); assert.deepEqual({ ...first, evidence_key: null }, bare);
+  sweepWindow(store, [{ ...job, bodyText: text }], WINDOW_AT + 2 * HOUR); assert.deepEqual(row(), first);
+  sweepWindow(store, [{ ...job, bodyText: `${text}!` }], WINDOW_AT + 3 * HOUR); const edited = row(); assert.notEqual(edited.evidence_key, first.evidence_key);
+  sweepWindow(store, [{ ...job, title: 'Renamed' }], WINDOW_AT + 4 * HOUR); assert.notEqual(row().evidence_key, edited.evidence_key);
+  sweepWindow(store, [{ ...job, bodyText: 'Too short.' }], WINDOW_AT + 5 * HOUR); assert.equal(row().evidence_key, null);
+  const stored = store.db.prepare('SELECT data_json,body_text,evidence_hash FROM justup_jobs').get();
+  assert.equal(evidenceKey({ ...JSON.parse(stored.data_json), bodyText: stored.body_text, evidenceHash: stored.evidence_hash }), null);
 });
 
 test('a refused sweep leaves the search tables unchanged', (t) => {
@@ -121,6 +157,22 @@ test('the title index is merged once a UTC day and answers the same', (t) => {
   assert.equal(store.compactSearch(), true); assert.deepEqual(searchState(store.db), before);
   sweepWindow(store, jobs, WINDOW_AT + HOUR); assert.equal(store.compactSearch(), false);
   sweepWindow(store, jobs, WINDOW_AT + 13 * HOUR); assert.equal(store.compactSearch(), true);
+});
+
+test('a search folds each term once and no title, and an oversized term matches nothing', (t) => {
+  const store = openWindowStore({ count: 300 }); t.after(() => store.close());
+  const at = WINDOW_AT + 60_000, terms = ['Engineer', 'ＵＸ', 'manager'], range = { ...bounds(FULL, at), limit: 13 };
+  const normalize = String.prototype.normalize; let folds = 0;
+  String.prototype.normalize = function (...form) { folds++; return normalize.apply(this, form); };
+  t.after(() => { String.prototype.normalize = normalize; });
+  const folded = (read) => { folds = 0; read(); return folds; };
+  assert.equal(folded(() => assert.equal(searchPage(store.db, { titleAny: terms }, range).length, 13)), terms.length);
+  assert.equal(folded(() => assert.ok(countMatches(store.db, { titleAny: terms }, { after: at - 14 * DAY_MS, upper: at }) > 13)), terms.length);
+  const marks = `e${'\u0315'.repeat(50)}${'\u0316'.repeat(49)}`;
+  for (const oversized of [marks, 'engineer '.repeat(12)]) {
+    assert.equal(folded(() => assert.deepEqual(searchPage(store.db, { titleAny: [oversized] }, range), [])), 0);
+    assert.deepEqual(searchPage(store.db, { titleAny: [oversized, 'Engineer'] }, range), searchPage(store.db, { titleAny: ['Engineer'] }, range));
+  }
 });
 
 test('titles and terms fold width, case and surrounding space', () => assert.equal(fold(' ＵＸ Lead '), 'ux lead'));

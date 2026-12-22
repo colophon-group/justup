@@ -1,5 +1,6 @@
 // A small generated posting window and read accounting for the feed read tests.
 // Read when adding a read of the window: it must return what `windowJobs` defines.
+import { createHash } from 'node:crypto';
 import { openStore, DAY_MS } from '../store.mjs';
 import { canonicalCompanyId } from '../company-identities.mjs';
 
@@ -45,10 +46,11 @@ export function generatedJobs(count, companies, random) {
   });
 }
 
-/** One successful sweep at `at` that returns exactly `jobs`. */
+/** One successful sweep at `at` that returns exactly `jobs`, and reads the description of each that has a `bodyText`. */
 export function sweepWindow(store, jobs, at, observations = []) {
   return store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), found: jobs.length,
-    jobs: jobs.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: iso(at) } })), observations });
+    jobs: jobs.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: iso(at), ...(job.bodyText && { bodyFetchedAt: iso(at),
+      textSha256: createHash('sha256').update(job.bodyText).digest('hex'), bodyBytes: Buffer.byteLength(job.bodyText) }) } })), observations });
 }
 
 /**
@@ -96,6 +98,19 @@ export function recordReads(db) {
     } });
   } });
   return { db: recorded, reads() { const taken = reads; reads = []; return taken; } };
+}
+
+/**
+ * Give SQLite statistics as if gathered when the window was nearly empty, the
+ * worst case for a plan: the feed-order index then looks cheaper than a lookup.
+ */
+export function misleadStatistics(db) {
+  db.exec("ANALYZE; DELETE FROM sqlite_stat1 WHERE tbl IN ('justup_jobs','justup_job_feed')");
+  const add = db.prepare('INSERT INTO sqlite_stat1 VALUES(?,?,?)');
+  add.run('justup_jobs', 'justup_jobs_listed', '2 1 1'); add.run('justup_jobs', 'justup_jobs_order', '2 1 1');
+  add.run('justup_jobs', 'justup_jobs_company', '900000 900000 900000 1'); add.run('justup_jobs', 'sqlite_autoindex_justup_jobs_1', '900000 900000');
+  add.run('justup_job_feed', 'justup_job_feed', '2 1 1');
+  db.exec('ANALYZE sqlite_schema');
 }
 
 /**
