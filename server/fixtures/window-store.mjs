@@ -38,7 +38,7 @@ function generatedJobs(count, companies, random) {
       locales: pick([['en'], ['de'], ['de-CH'], ['fr', 'en'], ['pt-BR'], []]),
       locations: Array.from({ length: Math.floor(random() * 3) }, () => ({ id: null, name: pick(places), workplace: pick(['onsite', 'remote', 'hybrid', null]), geoType: 'city' })),
       employmentTypes: pick([['full_time'], ['part_time'], ['full_time', 'contract'], []]), seniority: seniority && { id: seniority, name: seniority },
-      occupation: random() < 0.7 ? { id: `role-${Math.floor(random() * 6)}`, name: 'Role' } : null,
+      occupation: random() < 0.7 ? { id: String(1 + Math.floor(random() * 6)), name: 'Role' } : null,
       salary: random() < 0.4 ? { min, max: min + 10_000, currency: 'EUR', period: 'year' } : null, bodyText: null,
       evidence: { source: 'jobseek_public', metadataFetchedAt: iso(WINDOW_AT), bodyFetchedAt: null, bodyUrl: null, bodySha256: null,
         textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } };
