@@ -2,7 +2,7 @@
 // changing anonymous retention, admission, workspace state or shared-browser isolation.
 import { createHash, randomUUID } from 'node:crypto';
 import { POLICY_LOCALES } from './policies.mjs';
-import { problem,transaction } from './store.mjs';
+import { lastingLimit,problem,transaction } from './store.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { createProcessingAdmission } from './processing-admission.mjs';
 
@@ -81,9 +81,9 @@ export function createVisitorIdentity({db,now=Date.now,config={},accessForAccoun
   }
   function admit(owner,{creating=false}={}) {
     const row=visitorRow(owner);if(!row)throw problem('unauthenticated',401);
-    if(row.submissions>=maxSubmissions || creating&&db.prepare('SELECT count(*) AS n FROM justup_searches WHERE owner_id=?').get(owner).n>=maxSearches)throw problem('task_limit',429);
+    if(row.submissions>=maxSubmissions || creating&&db.prepare('SELECT count(*) AS n FROM justup_searches WHERE owner_id=?').get(owner).n>=maxSearches)throw lastingLimit();
   }
-  function recordSubmission(owner) { if(db.prepare('UPDATE justup_visitors SET submissions=submissions+1 WHERE id=? AND handed_to IS NULL AND expires_at>? AND submissions<?').run(owner,now(),maxSubmissions).changes!==1)throw problem('task_limit',429); }
+  function recordSubmission(owner) { if(db.prepare('UPDATE justup_visitors SET submissions=submissions+1 WHERE id=? AND handed_to IS NULL AND expires_at>? AND submissions<?').run(owner,now(),maxSubmissions).changes!==1)throw lastingLimit(); }
   // AI filter spend per visitor is limited by the spend ledger's daily cap.
   function admitMatching(owner,locale) {
     if(!principal(owner,{locale}))throw problem('policy_unavailable',503);
@@ -206,7 +206,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
   }
   function recoveryBudget(owner) {
     const budget=db.prepare('SELECT count(*) AS n,coalesce(sum(length(CAST(text AS BLOB))),0) AS bytes FROM justup_recovered_drafts WHERE owner_id=?').get(owner);
-    if(budget.n>100||budget.bytes>128_000)throw problem('task_limit',429);
+    if(budget.n>100||budget.bytes>128_000)throw lastingLimit();
   }
   function deleteAccountData(owner) {
     records?.deleteAccountData(owner);
@@ -231,7 +231,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
       // remove old leases before moving state so late anonymous replies are inert.
       const visitorState=workspace(row.id).state, accountWorkspace=workspace(accountId),accountState=accountWorkspace.state;
       const total=db.prepare('SELECT count(*) AS n FROM justup_searches WHERE owner_id IN (?,?)').get(row.id,accountId).n;
-      if(total>100)throw problem('task_limit',429);
+      if(total>100)throw lastingLimit();
       intent.transferOwner(row.id,accountId);
       matching?.transferOwner?.(row.id,accountId);tasks.cancelOwner(row.id);tasks.deleteOwner(row.id);
       for(const viewed of db.prepare('SELECT job_id,first_viewed_at FROM justup_viewed WHERE owner_id=?').all(row.id))db.prepare('INSERT INTO justup_viewed VALUES(?,?,?) ON CONFLICT(owner_id,job_id) DO UPDATE SET first_viewed_at=min(first_viewed_at,excluded.first_viewed_at)').run(accountId,viewed.job_id,viewed.first_viewed_at);
@@ -242,13 +242,13 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
       let recoveredDraftId;
       if(newDraft!=null&&!Object.hasOwn(state.drafts,'new'))state.drafts.new=newDraft;
       else if(newDraft!=null&&newDraft!==state.drafts.new) {
-        if(db.prepare('SELECT count(*) n FROM justup_recovered_drafts WHERE owner_id=?').get(accountId).n>=100)throw problem('task_limit',429);
+        if(db.prepare('SELECT count(*) n FROM justup_recovered_drafts WHERE owner_id=?').get(accountId).n>=100)throw lastingLimit();
         recoveredDraftId=randomUUID();
         db.prepare('INSERT INTO justup_recovered_drafts VALUES(?,?,?,?)').run(recoveredDraftId,accountId,newDraft,now());
       }
       db.prepare('UPDATE justup_recovered_drafts SET owner_id=? WHERE owner_id=?').run(accountId,row.id);
       recoveryBudget(accountId);
-      if(Object.keys(state.drafts).length>100||Buffer.byteLength(JSON.stringify(state))>60_000)throw problem('task_limit',429);
+      if(Object.keys(state.drafts).length>100||Buffer.byteLength(JSON.stringify(state))>60_000)throw lastingLimit();
       db.prepare('INSERT INTO justup_workspaces(owner_id,state_json,updated_at,revision) VALUES(?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at,revision=excluded.revision').run(accountId,JSON.stringify(state),now(),accountWorkspace.revision+1);
       records?.transferOwner(row.id,accountId);
       deleteAccountData(row.id);
@@ -298,7 +298,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
           db.prepare('DELETE FROM justup_recovered_drafts WHERE owner_id=? AND id=?').run(owner,id);
         }
         recoveryBudget(owner);
-        if(Buffer.byteLength(JSON.stringify(state))>60_000)throw problem('task_limit',429);
+        if(Buffer.byteLength(JSON.stringify(state))>60_000)throw lastingLimit();
         db.prepare('INSERT INTO justup_workspaces(owner_id,state_json,updated_at,revision) VALUES(?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at,revision=excluded.revision').run(owner,JSON.stringify(state),now(),current.revision+1);
         return workspace(owner);
       })};
@@ -317,7 +317,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
         const current=identity.principal(owner,{allowUnavailable:true});if(!current)throw problem('unauthenticated',401);
         // The caller cannot use this write to probe withheld identifiers.
         if(!feed.eligibleJobs({viewer:current}).some(j=>j.id===ctx.body.jobId))throw problem('not_found',404);
-        if(db.prepare('SELECT count(*) n FROM justup_viewed WHERE owner_id=?').get(owner).n>=1000&&!db.prepare('SELECT 1 FROM justup_viewed WHERE owner_id=? AND job_id=?').get(owner,ctx.body.jobId))throw problem('task_limit',429);
+        if(db.prepare('SELECT count(*) n FROM justup_viewed WHERE owner_id=?').get(owner).n>=1000&&!db.prepare('SELECT 1 FROM justup_viewed WHERE owner_id=? AND job_id=?').get(owner,ctx.body.jobId))throw lastingLimit();
         db.prepare('INSERT OR IGNORE INTO justup_viewed VALUES(?,?,?)').run(owner,ctx.body.jobId,now());
         try{records?.observe({ownerId:owner,event:'source_open_reported',key:ctx.body.jobId,viewer:current,locale:ctx.interfaceLocale,outcome:'accepted'});}catch{}
         return {status:200,body:{viewed:true}};

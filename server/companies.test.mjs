@@ -328,7 +328,7 @@ test('missing deletion journal leaves private state intact and advertises tempor
 test('bounded requests and malformed task projections fail without publishing private payloads', async (t) => {
   const f = fixture(t, { maxPerOwner: 1 });
   const created = await f.create(body());
-  await assert.rejects(f.create(body('new', { input: 'Another Company' })), rejectCode('task_limit', 429));
+  await assert.rejects(f.create(body('new', { input: 'Another Company' })), (error) => rejectCode('task_limit', 429)(error) && error.retryAfter === null);
   const task = f.claim(created.body.task.id);
   assert.equal(f.service.taskResult({ ...task, status: 'succeeded', output: null }, { accountId: 'owner-a' }), null);
   assert.equal(f.service.taskResult({ ...task, kind: 'search_intent' }, { accountId: 'owner-a' }), undefined);
