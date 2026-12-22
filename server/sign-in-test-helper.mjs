@@ -2,8 +2,10 @@
 import { createSignInMailer } from './sign-in-codes.mjs';
 
 const CODE_KEY = 'synthetic-sign-in-code-key-0123456789';
+// Creating an account needs this key.
+export const FREE_WEEK_CONFIG = Object.freeze({ freeWeekKey: 'synthetic-free-week-key-0123456789012' });
 // Application settings that let codes be requested without a runner process.
-export const SIGN_IN_CONFIG = Object.freeze({ signInCodeKey: CODE_KEY,
+export const SIGN_IN_CONFIG = Object.freeze({ ...FREE_WEEK_CONFIG, signInCodeKey: CODE_KEY,
   readiness: () => ({ ready: true, runner: { ready: true, identity: 'synthetic-runner' }, capabilities: { signInCodes: true } }) });
 
 // Waiting moves the clock, so pauses are measurable and take no time.
@@ -16,6 +18,11 @@ export function createCodeMailbox({ db, now = Date.now, client, logger, maxDaily
   return { mails, mailer,
     // The newest code sent to an address, or to anyone.
     async codeFor(email) { await mailer.sendPending(); return mails.findLast(mail => email === undefined || mail.email === email)?.code; } };
+}
+
+// A new account has full access for a week. This ends it, for a test that needs an account without access.
+export function endFreeWeek(db, accountId) {
+  db.prepare('UPDATE access_free_periods SET started_at=1,ends_at=2 WHERE account_id=?').run(accountId);
 }
 
 // Both sign-in steps. `post(path, body)` sends JSON as one browser and returns

@@ -19,8 +19,9 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_TRUSTED_INGRESS_SECRET` | api.env | Yes | Secret | 32 random bytes as base64url. The Worker has the same value as `API_INGRESS_SECRET`. |
 | `JUSTUP_CSRF_SECRET` | api.env | Yes | Secret | At least 32 random characters that protect form requests. |
 | `JUSTUP_CURSOR_SECRET` | api.env | Yes | Secret | At least 32 random characters that sign list positions. |
-| `JUSTUP_SESSION_TTL_MS` | api.env | No: 604800000 |  | How long a session lasts, in milliseconds. |
 | `JUSTUP_SIGN_IN_CODE_KEY` | api.env, runner.json | Yes | Secret | At least 32 random characters that protect the stored sign-in codes. |
+| `JUSTUP_FREE_WEEK_KEY` | api.env | Yes | Secret | At least 32 random characters that protect the record of used free weeks. Never change it without keeping the old one as the previous key. |
+| `JUSTUP_FREE_WEEK_PREVIOUS_KEY` | api.env | No: none | Secret | The key before a change, until no record needs it. |
 | `JUSTUP_SIGN_IN_RESEND_API_KEY` | runner.json | Yes | Secret | The Resend sending key. |
 | `JUSTUP_MAIL_MAX_DAILY` | runner.json | Yes |  | The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number. |
 | `JUSTUP_MAIL_MAX_MONTHLY` | runner.json | Yes |  | The mails a month that the Resend plan allows. |

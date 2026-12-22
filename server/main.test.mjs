@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SCHEMA_VERSION } from './schema.mjs';
+import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
 import { mkdtempSync, rmSync, statSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -83,17 +84,32 @@ test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects u
   } finally { process.umask(oldMask); }
 });
 
-test('runtime configuration reads the session lifetime and the sign-in code key', () => {
+test('runtime configuration reads the session lifetime and the sign-in keys', () => {
   const defaults = configFromEnv(INGRESS);
-  assert.equal(defaults.sessionTtlMs, undefined); assert.equal(defaults.signInCodeKey, undefined);
-  const config = configFromEnv({ ...INGRESS, JUSTUP_SESSION_TTL_MS: '1000', JUSTUP_SIGN_IN_CODE_KEY: 'k'.repeat(32) });
-  assert.equal(config.sessionTtlMs, 1000); assert.equal(config.signInCodeKey, 'k'.repeat(32));
+  assert.equal(defaults.signInCodeKey, undefined);
+  const config = configFromEnv({ ...INGRESS, JUSTUP_SIGN_IN_CODE_KEY: 'k'.repeat(32), JUSTUP_FREE_WEEK_KEY: 'f'.repeat(32) });
+  assert.equal(config.signInCodeKey, 'k'.repeat(32)); assert.equal(config.freeWeekKey, 'f'.repeat(32));
+});
+
+test('serving with sign-in needs a free-week key, and no two of the keys may be equal', () => {
+  const read = keys => configFromEnv({ ...INGRESS, ...keys }), key = letter => letter.repeat(32);
+  assert.throws(() => read({ JUSTUP_SIGN_IN_CODE_KEY: key('k') }), /needs a free-week key/);
+  assert.throws(() => read({ JUSTUP_FREE_WEEK_PREVIOUS_KEY: key('p') }), /needs a current one/);
+  for (const invalid of ['short', 'x'.repeat(513), `${key('f')} `, `${key('f')}é`]) {
+    assert.throws(() => read({ JUSTUP_FREE_WEEK_KEY: invalid }), /Invalid free-week key/);
+    assert.throws(() => read({ JUSTUP_FREE_WEEK_KEY: key('f'), JUSTUP_FREE_WEEK_PREVIOUS_KEY: invalid }), /Invalid free-week key/);
+  }
+  for (const [code, current, previous] of [['a', 'a', 'b'], ['a', 'b', 'a'], ['a', 'b', 'b']]) {
+    assert.throws(() => read({ JUSTUP_SIGN_IN_CODE_KEY: key(code), JUSTUP_FREE_WEEK_KEY: key(current), JUSTUP_FREE_WEEK_PREVIOUS_KEY: key(previous) }), /must differ/);
+  }
+  const config = read({ JUSTUP_SIGN_IN_CODE_KEY: key('a'), JUSTUP_FREE_WEEK_KEY: key('b'), JUSTUP_FREE_WEEK_PREVIOUS_KEY: key('c') });
+  assert.deepEqual([config.freeWeekKey, config.freeWeekPreviousKey], [key('b'), key('c')]);
 });
 
 test('disk restore preparation invalidates sessions while preserving durable identities and private work', async (t) => {
   const dir=mkdtempSync(join(tmpdir(),'justup-durable-restore-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=join(dir,'live.sqlite'),restored=join(dir,'restored.sqlite');let clock=Date.UTC(2026,9,31);
-  const application=await createApplication({config:{dbPath:path,allowedOrigin:'https://preview.example'},now:()=>clock});
+  const application=await createApplication({config:{...FREE_WEEK_CONFIG,dbPath:path,allowedOrigin:'https://preview.example'},now:()=>clock});
   const signedUp=application.auth.signIn({email:'durable@example.test'});
   const task=application.tasks.enqueue({ownerId:signedUp.account.id,kind:'search_intent',requestKey:'durable-task',payload:{query:'A synthetic query'}});
   application.store.db.prepare('VACUUM INTO ?').run(restored);await application.close();

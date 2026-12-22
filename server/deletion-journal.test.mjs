@@ -14,7 +14,7 @@ import { createApiServices } from './composition.mjs';
 import { createMaintenance } from './maintenance.mjs';
 import { openStore } from './store.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
-import { createCodeMailbox, SIGN_IN_CONFIG, signInWithCode } from './sign-in-test-helper.mjs';
+import { createCodeMailbox, FREE_WEEK_CONFIG, SIGN_IN_CONFIG, signInWithCode } from './sign-in-test-helper.mjs';
 
 const AT = Date.parse('2026-12-01T12:00:00Z'), ORIGIN = 'https://preview.example';
 
@@ -25,7 +25,7 @@ function storage(t) {
 }
 async function start(t, files, { now = () => AT, report, signIn = false } = {}) {
   const sourceCommit = 'a'.repeat(40);
-  const app = await createConfiguredApplication({ now, report, ...(signIn ? { serviceFactories: [createApiServices] } : {}), config: { ...(signIn ? SIGN_IN_CONFIG : { servicesEnabled: true }), dbPath: files.dbPath, allowedOrigin: ORIGIN,
+  const app = await createConfiguredApplication({ now, report, ...(signIn ? { serviceFactories: [createApiServices] } : {}), config: { ...(signIn ? SIGN_IN_CONFIG : { ...FREE_WEEK_CONFIG, servicesEnabled: true }), dbPath: files.dbPath, allowedOrigin: ORIGIN,
     sourceCommit, buildIdentity: 'synthetic-build', policiesReviewed: true, policyVersion: 'synthetic', privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`,
     policyAssetProof: syntheticPolicyProof({ origin: ORIGIN, sourceCommit, version: 'synthetic' }) } });
   let closed = false;

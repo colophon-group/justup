@@ -1,6 +1,6 @@
 ---
-summary: Stripe test-mode checkout, paid-access reconciliation and provider termination before account deletion.
-read_when: Changing account billing or billing data handling.
+summary: The free week, Stripe test-mode checkout, paid-access reconciliation and provider termination before account deletion.
+read_when: Changing the free week, account billing or billing data handling.
 ---
 
 # Account billing
@@ -181,6 +181,24 @@ the replacement; while the new session is unpaid, a check settles the
 previous subscription. An ended or replaced subscription keeps the time it was
 paid through. One that never settled a payment has none, and counts neither as
 ended paid access nor against the free period.
+
+## The free week
+
+The first sign-in with an address creates the account and its free week in one transaction. The week gives full
+access for seven days. Nothing else starts one, and paid access neither stops nor extends it.
+
+An address gets one week. When a week starts, `free-week.mjs` writes an HMAC-SHA-256 of the address and the date the
+week ends (the next 00:00 UTC) to `access_free_week_uses`, without a link to the account. Deleting the account leaves that row. An account created
+again has access until that date, but never longer than a week, or none. A row counts until 365 days after that date
+(`FREE_WEEK_RECORD_DAYS`, the number the privacy notice names) and is then removed by maintenance. For this check alone,
+`name+anything@` counts as `name@`, and Gmail addresses count without dots and as `gmail.com`; accounts stay separate.
+
+`JUSTUP_FREE_WEEK_KEY` is the HMAC key. It must differ from the sign-in code key. Without it the server can read,
+delete and prepare a restored database, but a first sign-in answers `dependency_unavailable`. To change it, set the old
+key as `JUSTUP_FREE_WEEK_PREVIOUS_KEY`, set the new one and restart: new rows use the new key and old ones are still
+found. Remove the previous key once no row carries its `key_id`, at the latest after 372 days. When rows that count
+belong to a key the API does not have, it writes `free_week_key_unknown` with their number to stderr at startup and
+starts anyway; those addresses can have another week.
 
 ## Check subscriptions after a restore
 

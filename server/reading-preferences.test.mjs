@@ -2,7 +2,7 @@
 // pre-inference search options. No native model, provider or external requests.
 import { createFakeModelClient } from './model-fake.mjs';
 import test from 'node:test';
-import { createCodeMailbox,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
+import { createCodeMailbox,FREE_WEEK_CONFIG,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -276,7 +276,7 @@ test('followed-only and live results take nothing from a company that is still b
 
 test('real account deletion, rollback, reopen and restored-session invalidation include reading state without affecting another owner',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'justup-reading-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'state.sqlite');let reading,intent;
-  const config={dbPath:path,allowedOrigin:'https://preview.example'};
+  const config={...FREE_WEEK_CONFIG,dbPath:path,allowedOrigin:'https://preview.example'};
   const factory=deps=>{const ownerAuthority=id=>{const access=deps.accessForAccount(id);return access?{account:{id},access}:null;};reading=createReadingPreferencesService({...deps,ownerAuthority});intent=createIntentService({...deps,ownerAuthority,readingPreferences:reading,client:createFakeModelClient({db:deps.db,answers:{search_intent:()=>modelOutput()}})});return [intent,reading];};
   let app=await createApplication({config,now:()=>AT,serviceFactories:[factory]});
   const alice=app.auth.signIn({email:'alice@example.test'}),bob=app.auth.signIn({email:'bob@example.test'});

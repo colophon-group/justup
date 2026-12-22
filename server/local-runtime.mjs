@@ -40,11 +40,11 @@ export function localPaths(root = LOCAL_ROOT) {
     runnerStatusPath: join(directory, 'runner-status.json'), keysPath: join(directory, 'keys.json') };
 }
 
-// Stable per-store secrets, written by the seed so cursors, CSRF tokens and
-// sign-in codes survive a restart of the local run.
+// Stable per-store secrets, written by the seed so cursors, CSRF tokens, sign-in
+// codes and used free weeks survive a restart of the local run.
 export function newLocalKeys() {
   const key = () => randomBytes(32).toString('base64url');
-  return { csrfSecret: key(), cursorSecret: key(), signInCodeKey: key() };
+  return { csrfSecret: key(), cursorSecret: key(), signInCodeKey: key(), freeWeekKey: key() };
 }
 
 function sourceCommit(root) {
@@ -74,7 +74,7 @@ export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, ke
   const identity = { dbPath: paths.dbPath, runnerStatusPath: paths.runnerStatusPath, sourceCommit: commit, buildIdentity: BUILD_IDENTITY };
   const api = { ...identity, ...freshness, ...await localPolicies(origin, commit), servicesEnabled: true,
     allowedOrigin: origin, allowInsecureLocalhost: true,
-    csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey,
+    csrfSecret: keys.csrfSecret, cursorSecret: keys.cursorSecret, signInCodeKey: keys.signInCodeKey, freeWeekKey: keys.freeWeekKey,
     // Every local browser shares one loopback address; the deployed per-client limits would block a reviewer switching accounts.
     rateLimits: { auth: 60, signup: 60, code: 60, codeAddress: 60, codeAttempt: 60, visitor: 300, mutation: 300, read: 1200 } };
   // The runner gets its model, company research, AI filter and mail clients from openLocalRunner, so its

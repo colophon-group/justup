@@ -19,12 +19,14 @@ import {createCompanyProgress} from './company-progress.mjs';
 import {readMonitoringApproval} from './company-monitoring.mjs';
 import {companySetupCommand} from '../scripts/company-requests/setup.mjs';
 import {createHandler} from './http.mjs';
+import { createFreeWeekRecords } from './free-week.mjs';
+import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z');
 function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   const store=openStore(path,{sharedState});let clock=at;const db=store.db;t.after(()=>{if(db.isOpen)store.close();});
   db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY) STRICT; INSERT INTO auth_accounts VALUES('alice'),('bob');");
-  const entitlements=createEntitlements({db,now:()=>clock}),access=createAccessReader({db,now:()=>clock});
+  const entitlements=createEntitlements({db,now:()=>clock,freeWeeks:createFreeWeekRecords({db,config:FREE_WEEK_CONFIG})}),access=createAccessReader({db,now:()=>clock});
   let policy=true;
   const authority=(id,{allowUnavailable=false,locale}={})=>{const current=access(id);return current&&(allowUnavailable||policy&&locale==='fr')?{account:{id},access:current}:null;};
   const feed=createFeed({db,now:()=>clock}),tasks=createTasks({db,now:()=>clock}),reading=createReadingPreferencesService({db,feed,ownerAuthority:authority,now:()=>clock});
@@ -35,7 +37,7 @@ function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   const ctx=(method,path,body,owner='alice',extra={})=>({method,path,url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:{account:{id:owner},access:{fullAccess:false,premium:true}},interfaceLocale:'fr',...extra});
   const priority=(key='priority',owner='alice',companyId=id)=>companies.route(ctx('POST',`/account/companies/${companyId}/priority`,{requestKey:key},owner));
   function paid(owner,until=clock+60_000) {db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'cancelled','monthly',?,0) ON CONFLICT(subscription_hash) DO UPDATE SET paid_through_at=excluded.paid_through_at").run(`subscription-${owner}`,owner,until);}
-  const free=owner=>entitlements.activateFreePeriod(owner);
+  const free=owner=>entitlements.startFreeWeek(owner,`${owner}@example.test`,clock);
   async function accept(owner='bob',{name='Shared Company',key=`ordinary-${owner}`,scope}={}) {
     const request=(await companies.route(ctx('POST','/company-requests',{input:name,requestKey:key,...(scope===undefined?{}:{scope})},owner))).body.request;
     return (await companies.route(ctx('POST',`/company-requests/${request.id}/accept`,{candidateId:request.candidate.id,previewRevision:request.previewRevision},owner,{idempotencyKey:`accept-${key}`}))).body.request;

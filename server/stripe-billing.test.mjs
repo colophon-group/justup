@@ -16,6 +16,7 @@ import {createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
+import { FREE_WEEK_CONFIG, endFreeWeek } from './sign-in-test-helper.mjs';
 
 const ORIGIN='https://preview.justup.work';
 const offers={weekly:{priceId:'price_Weekly',currency:'usd',amount:100},monthly:{priceId:'price_Monthly',currency:'usd',amount:400}};
@@ -24,7 +25,7 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 async function fixture(t,{storage={},hooks={}}={}) {
   let at=Date.parse('2026-11-01T15:00:00.000Z');const now=()=>at;
   const base={enabled:true,accountId:'acct_Sandbox',offers,portalConfigurationId:'bpc_Justup',origin:ORIGIN};
-  const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
+  const config={...FREE_WEEK_CONFIG,dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
     allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),
     stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
   const events=[],report=event=>events.push(event);let app=await createApplication({config,now,report});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
@@ -57,7 +58,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   };
   const queueConfig={...config,stripeBilling:{...base,apiKey:'rk_test_Synthetic'}};
   let queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report});
-  const owner=app.auth.signIn({email:'person@example.test'});
+  const owner=app.auth.signIn({email:'person@example.test'});endFreeWeek(app.store.db,owner.account.id);
   const ctx=(body,path='/account/billing/checkout',method='POST',person=owner)=>({method,path,url:new URL(`${ORIGIN}/api/v1${path}`),body,accountId:person.account.id,sessionHash:hash(person.token),interfaceLocale:'en'});
   const start=(requestKey='first',plan='weekly')=>api.handleBilling(ctx({plan,requestKey}));
   async function work({observe=true,...options}={}){queue.scheduleChecks();const task=app.tasks.claim({workerId:'test-worker',kinds:queue.kinds,leaseMs:90_000});assert.ok(task);const result=await queue.runTask(task,options);const completed=app.tasks.complete(task.id,task.leaseToken,{status:result.status,errorCode:result.errorCode??null,output:result.output??null});if(completed&&observe)queue.taskFinished?.(task);return {task,result};}
@@ -1070,9 +1071,11 @@ test('a check whose runner stopped after the access was written is not lost',asy
   f.advance(120_000);f.api.refreshAvailability();assert.equal((await f.work()).result.status,'succeeded');assert.equal(due(),at);assert.equal(f.access().kind,'paid');
 });
 
+// The fixture has ended the week that came with the account.
+const startFreeWeek=f=>f.app.store.db.prepare('UPDATE access_free_periods SET started_at=?,ends_at=? WHERE account_id=?').run(f.now(),f.now()+7*DAY,f.owner.account.id);
 for(const [status,time,code] of [['past_due',null,'billing_payment_due'],['past_due',1,'billing_payment_due'],['unknown',null,'billing_conflict'],['active',null,'billing_conflict'],['active',1,'billing_conflict'],
   ['cancelled',1,'billing_conflict'],['cancelled',-1,null],['ended',null,null],['ended',1,null],[null,null,null]])test(`in the free week a subscription that is ${status} (${time}) ${code?`refuses another purchase with ${code}`:'leaves the reader free to buy'}`,async t=>{
-  const f=await fixture(t),{db}=f.app.store;db.prepare("INSERT INTO access_free_periods(account_id,kind,started_at,ends_at) VALUES(?,'standard',?,?)").run(f.owner.account.id,f.now(),f.now()+7*DAY);
+  const f=await fixture(t),{db}=f.app.store;startFreeWeek(f);
   if(status)db.prepare('INSERT INTO access_subscriptions(subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending) VALUES(?,?,1,?,?,?,0)').run('a'.repeat(64),f.owner.account.id,status,'weekly',time===null?null:f.now()+time*DAY);
   assert.equal(f.access().fullAccess,true);assert.equal(f.access().paymentDue,status==='past_due'&&time===null?true:undefined);
   assert.equal(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing.canCheckout,code===null);
@@ -1080,7 +1083,7 @@ for(const [status,time,code] of [['past_due',null,'billing_payment_due'],['past_
 });
 
 test('a reader whose first payment was refunded in the free week buys again',async t=>{
-  const f=await subscriber(t),{db}=f.app.store;db.prepare("INSERT INTO access_free_periods(account_id,kind,started_at,ends_at) VALUES(?,'standard',?,?)").run(f.owner.account.id,f.now(),f.now()+7*DAY);
+  const f=await subscriber(t);startFreeWeek(f);
   Object.assign(f.state.charge,{amount_refunded:100,refunded:true});f.api.handleWebhook(f.notification('evt_Refund'));await f.settle();assert.equal(f.access().kind,'free');
   assert.equal(f.start('again').status,202);
 });

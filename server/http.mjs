@@ -18,7 +18,6 @@ const SAFE_ERRORS = new Map([
   ['deletion_unavailable', 'Deletion is temporarily unavailable.'],
   ['forbidden', 'This request is not allowed.'], ['invalid_json', 'Send a bounded JSON object.'],
   ['access_denied','Active free or paid access is required for company priority.'],
-  ['free_period_unavailable','The free period is unavailable.'],
   ['email_invalid','Check the email address.'],
   ['codes_paused','We can’t send more codes right now.'],
   ['code_invalid','That code didn’t work. Check it and try again.'],
@@ -246,12 +245,6 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         if(!viewer)throw problem('unauthenticated',401);
         const result=await billing.handleBilling({method,path,url,body,accountId:viewer.account.id,sessionHash:sessionHash(sessionToken),interfaceLocale});
         return finish(result.status,result.body);
-      }
-      if(method==='POST'&&path==='/access/activate') {
-        if(Object.keys(body).length)throw problem('invalid_input');
-        if(typeof auth.activateFreePeriod!=='function')throw problem('dependency_unavailable',503);
-        auth.activateFreePeriod(sessionToken);
-        return finish(200,sessionBody(auth.session(sessionToken),sessionToken,guestToken,null,interfaceLocale));
       }
       if (method === 'POST' && path === '/session/logout') {
         // Body consumption yields: a competing logout may already have revoked

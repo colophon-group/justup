@@ -19,6 +19,7 @@ import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropi
 import { assertRestoredBillingSettled } from './restored-billing.mjs';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createSignInCodes } from './sign-in-codes.mjs';
+import { createFreeWeekRecords, validateFreeWeekConfig } from './free-week.mjs';
 import { expireRestoredVisitors } from './visitor.mjs';
 import { createStripeBillingApi,stripeBillingFromEnv } from './stripe-billing.mjs';
 
@@ -35,6 +36,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const visitorAvailability=()=>available()&&Object.values(policyScopes(config)).some(p=>p.reviewed);
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
+  const freeWeeks=createFreeWeekRecords({db:store.db,config,now,report});services.push(freeWeeks);
   const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,
     availability:()=>config.readiness?.().capabilities?.stripeBilling===true,processingAvailability:visitorAvailability});
   services.push(billing);
@@ -48,7 +50,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
     tasks.deleteOwner(ownerId);
   };
   const createAuth = authFactory ?? (await import('./auth.mjs')).createAuth;
-  auth = createAuth({ db: store.db, config, now, deleteAccountData,recordDeletion,
+  auth = createAuth({ db: store.db, config, now, freeWeeks, deleteAccountData,recordDeletion,
     beforeAccountDelete:billing.prepareDeletion,
     onAccessTransition:data=>{try{services.find(s=>typeof s.observe==='function'&&typeof s.onModelMetric==='function')?.observe(data);}catch{}} });
   return { feed, tasks, services, auth };
@@ -124,11 +126,12 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
   } finally { store.close(); }
 }
 export function configFromEnv(env = process.env) {
-  return validatePolicyConfig(validateTrustedIngressConfig({
+  const config = validateFreeWeekConfig(validatePolicyConfig(validateTrustedIngressConfig({
     servicesEnabled: booleanEnv(env, 'SERVICES_ENABLED'), runnerStatusPath: runtimeEnv(env, 'RUNNER_STATUS_PATH'),
     dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
     allowInsecureLocalhost: booleanEnv(env, 'ALLOW_LOCAL_HTTP'),
-    sessionTtlMs: integerEnv(env, 'SESSION_TTL_MS'), signInCodeKey: runtimeEnv(env, 'SIGN_IN_CODE_KEY'),
+    signInCodeKey: runtimeEnv(env, 'SIGN_IN_CODE_KEY'),
+    freeWeekKey: runtimeEnv(env, 'FREE_WEEK_KEY'), freeWeekPreviousKey: runtimeEnv(env, 'FREE_WEEK_PREVIOUS_KEY'),
     privacyUrl: runtimeEnv(env, 'PRIVACY_URL'), usageUrl: runtimeEnv(env, 'USAGE_URL'), policyVersion: runtimeEnv(env, 'POLICY_VERSION'),
     policiesReviewed: booleanEnv(env, 'POLICIES_REVIEWED'),
     policyLocales: policyJson(runtimeEnv(env,'POLICY_LOCALES')), policyFallbacks: policyJson(runtimeEnv(env,'POLICY_FALLBACKS')),
@@ -140,7 +143,10 @@ export function configFromEnv(env = process.env) {
     stripeBilling:stripeBillingFromEnv(env),
     // The same limits the runner enforces, so a search it would refuse fails at submission.
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
-  }, { secretRequired: true }));
+  }, { secretRequired: true })));
+  // Whoever can sign in for the first time gets a free week, so its record must be kept from then on.
+  if (config.signInCodeKey !== undefined && config.freeWeekKey === undefined) throw new TypeError('Signing in needs a free-week key.');
+  return config;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const args = process.argv.slice(2);

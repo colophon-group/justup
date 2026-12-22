@@ -64,7 +64,7 @@ test('the local seed fills postings, catalogue, history and accounts in every ac
   const accounts = db.prepare('SELECT id, email FROM auth_accounts').all();
   const access = Object.fromEntries(accounts.map(account => [account.email, application.auth.accessForAccount(account.id)]));
   assert.deepEqual(Object.keys(access).sort(), LOCAL_ACCOUNTS.map(account => account.email).sort());
-  assert.equal(access['new-reader@example.test'].kind, 'ready');
+  assert.equal(access['free-period-ended@example.test'].kind, 'expired');
   assert.equal(access['free-week@example.test'].kind, 'free');
   assert.equal(access['free-week@example.test'].fullAccess, true);
   assert.ok(Date.parse(access['free-week@example.test'].until) - at > 6 * DAY);

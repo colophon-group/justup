@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { READER, signInWithCode } from './sign-in.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
+import { endFreeWeek } from '../../server/sign-in-test-helper.mjs';
 import { createHash } from 'node:crypto';
 import { liveResultsPath, validEventId } from '../../web/src/api/liveResults.ts';
 import { decodeResults } from '../../web/src/api/decode.ts';
@@ -308,6 +309,7 @@ test('real visitor arrivals preserve the reader and resume the actual event iden
 });
 
 test('real account streams remove closed rows, never expose withheld arrivals and pause stale source evidence without zero claims', async ({ page }) => {
+  endFreeWeek(runtime.db, runtime.db.prepare('SELECT id FROM auth_accounts WHERE email=?').get(READER).id);
   const rows = baseline(); importJobs(rows);
   const opening = await startSearch(page, true);
   const { items: [accepted] } = await (await page.request.get(runtime.origin + '/api/v1/searches')).json();

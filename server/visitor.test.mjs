@@ -10,7 +10,7 @@ import { skipRestoredBilling } from './restored-billing.mjs';
 import { openStore } from './store.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createAuth } from './auth.mjs';
-import { createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
+import { createCodeMailbox,deleteAccountWithCode,endFreeWeek,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
@@ -380,9 +380,9 @@ test('insufficient or unavailable hidden classification never claims a final cou
 
 test('a first sign-in commits the visitor search and private draft in its auth transaction',async t=>{
   const s=await setup(t,{realAuth:true}),c=s.client();await c.session();const id=await s.create(c);await c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:1,activeSearchId:id,drafts:{[id]:'Keep this unsent draft'}}});
-  const result=await c.login('visitor-handoff');assert.equal(result.status,201);assert.equal(result.body.visitorHandoff.status,'complete');assert.equal(result.body.access.fullAccess,false);
+  const result=await c.login('visitor-handoff');assert.equal(result.status,201);assert.equal(result.body.visitorHandoff.status,'complete');assert.equal(result.body.access.fullAccess,true);
   const searches=await c.request('/searches');assert.equal(searches.body.items[0].id,id);assert.equal((await c.request('/workspace')).body.state.drafts[id],'Keep this unsent draft');
-  const page=await c.request(`/searches/${id}/results?revision=1`);assert.deepEqual(page.body.items.map(j=>j.id),['visible-accepted','visible-rejected']);assert.deepEqual(page.body.hiddenMatches,{status:'exact',count:2});
+  const page=await c.request(`/searches/${id}/results?revision=1`);assert.deepEqual(page.body.items.map(j=>j.id),['hidden-accepted','hidden-rejected','visible-accepted','visible-rejected']);assert.deepEqual(page.body.hiddenMatches,{status:'exact',count:0});
   assert.equal(s.modelCalls(),1);
 });
 
@@ -390,7 +390,7 @@ test('the independent queue reader honors persisted paid and free periods and re
   for(const kind of ['paid','free'])await t.test(kind,async t=>{
     const s=await setup(t,{realAuth:true,residual:true}),c=s.client();await c.session();const registration=await c.login(`current-${kind}`);assert.equal(registration.status,201);const owner=registration.body.user.id,db=s.app.store.db;
     if(kind==='paid')db.prepare('INSERT INTO access_subscriptions (subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending) VALUES(?,?,?,?,?,?,?)').run('synthetic-subscription',owner,START,'cancelled','weekly',START+1000,0);
-    else db.prepare('INSERT INTO access_free_periods VALUES(?,?,?,?)').run(owner,'standard',START,START+1000);
+    if(kind==='paid')endFreeWeek(db,owner);else db.prepare('UPDATE access_free_periods SET ends_at=? WHERE account_id=?').run(START+1000,owner);
     const created=await c.request('/searches',{method:'POST',body:{query:'Engineer four day week',requestKey:'persisted'}});await s.work('search_intent');const path=`/searches/${created.body.search.id}/results?revision=1`;const initial=await c.request(path);assert.equal(initial.status,200);
     await c.request('/viewed',{method:'POST',body:{jobId:'hidden-accepted'}});assert((await c.request('/workspace')).body.viewed.some(j=>j.jobId==='hidden-accepted'));
     const queueIdentity=createVisitorIdentity({db,now:s.time,config:s.config,accessForAccount:createAccessReader({db,now:s.time})});let release,selected;

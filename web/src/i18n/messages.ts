@@ -107,12 +107,6 @@ export const messages = {
     "Questa funzione non è al momento disponibile. Riprova più tardi.",
     "Esta función no está disponible ahora. Vuelve a intentarlo más tarde."
   ],
-  "The free period is unavailable.": [
-    "Der kostenlose Zeitraum ist nicht verfügbar.",
-    "La période gratuite est indisponible.",
-    "Il periodo gratuito non è disponibile.",
-    "El periodo gratuito no está disponible."
-  ],
   "Choose a supported interface language.": [
     "Wähle eine unterstützte Sprache für die Oberfläche.",
     "Choisissez une langue d’interface prise en charge.",
@@ -429,12 +423,6 @@ export const messages = {
     "Votre paiement n’a pas encore pu être confirmé. Veuillez réessayer plus tard.",
     "Non è stato ancora possibile confermare il tuo pagamento. Riprova più tardi.",
     "Aún no se ha podido confirmar tu pago. Inténtalo de nuevo más tarde."
-  ],
-  "Your free period is ready to start.": [
-    "Dein kostenloser Zeitraum kann beginnen.",
-    "Votre période gratuite est prête à commencer.",
-    "Il tuo periodo gratuito è pronto per iniziare.",
-    "Tu periodo gratuito está listo para empezar."
   ],
 
 "Interface preferences are unavailable.": ["Spracheinstellungen sind nicht verfügbar.", "Les préférences de langue sont indisponibles.", "Le preferenze di lingua non sono disponibili.", "Las preferencias de idioma no están disponibles."],
