@@ -841,8 +841,10 @@ deploy the same release there.
 The site and the host are deployed one after the other. So that nobody is admitted under notices they cannot read, a
 release starts with sign-in and search closed when it is the first, when its notices differ from those of the release that
 proved healthy last, or when that one was closed. Only `open` opens them: a deployment, a rollback or a restore never does.
-`deploy`, `rollback` and `status` print `"open": true` or `false`. With unchanged notices an open site stays open, and there
-is nothing to do. While `JUSTUP_POLICIES_REVIEWED` is `false`, `open` is refused. To open:
+`deploy`, `rollback` and `status` print `"open": true` or `false`, or `"unknown"` when the API does not answer, does not do
+what the release is marked as, or the volume is not mounted. `"unknown"` does not mean closed: send `close` to be sure.
+With unchanged notices an open site stays open, and there is nothing to do. While `JUSTUP_POLICIES_REVIEWED` is `false`,
+`open` is refused. To open:
 
 1. Deploy the [site](../frontend/README.md#site) from the same release, and run
    `node deploy/frontend/site.mjs smoke <extracted-release> <build-id> closed`.
@@ -870,8 +872,9 @@ closed, the next one is too. When `open` itself was cut off, send it again.
 ### Close the site
 
 `close` closes sign-in and search of the current release at once and restarts the API. Listings stay visible, and data stays.
-It also works after an activation that was cut off. While a restore has not ended it starts nothing, and the restore then
-ends closed. `open` opens them again.
+It answers `"open": false` once the running API says so. It also works after an activation that was cut off. While a restore
+has not ended nothing runs: `close` makes sure of it, answers `"open": "unknown"` and says in `next` that nothing runs, and
+the restore then ends closed. `open` opens them again.
 
 `close` is refused with "another justup-deploy is running" while a deployment, a restore or another request is under way.
 Send it again until it is through. When that takes too long, stop the API as root, and send `close` as soon as it is
@@ -882,7 +885,8 @@ systemctl stop justup-preview-api.service
 ```
 
 `/srv/justup_preview/.was-open` is there from the moment before sign-in and search open for the first time, and after
-`restore-opened`. `close` leaves it, and so does an `open` that fails. `status` prints it as `wasOpen`.
+`restore-opened`. `close` leaves it, and so does an `open` that fails. `status` prints it as `wasOpen`, `null` while the volume is
+not mounted.
 
 `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.

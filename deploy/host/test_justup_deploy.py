@@ -451,6 +451,13 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((status["open"], status["wasOpen"], self.started()[0], states[0]), (False, True, tool.SERVICES[:1], False))
         self.assertRegex("".join(self.mails), rf"close: started\n.*close: closing sign-in and search of build {RELEASES[0][1]}[^$]*close: done")
         self.assertEqual((self.deploy(1)["open"], self.back()["open"]), (False, False))
+        # The answer is the one of the running API, not of the mark.
+        self.ask(f"open {RELEASES[0][1]}")
+        version = self.host.version
+        self.host.version = lambda slot: {**version(slot), "open": True}
+        with self.assertRaisesRegex(tool.Refused, "marked as closed, but"):
+            self.ask("close")
+        self.host.version = version
         # What does not start is closed all the same.
         self.ask(f"open {RELEASES[0][1]}")
         self.broken = {RELEASES[0][1]}
@@ -556,7 +563,9 @@ class DeployTest(unittest.TestCase):
                 self.assertEqual((self.ask("status")["restoreUnfinished"], self.ask("status")["open"], self.api_open), (True, "unknown", None))
                 verbs = [command[1] for command in self.commands if tool.SERVICES[1] in command and command[1] in ("enable", "disable", "restart", "stop")]
                 self.assertEqual(verbs, ["disable", "stop", "restart", "disable", "stop"])
-                self.assertEqual((self.ask("close")["open"], self.api_open), ("unknown", None))
+                closed = self.ask("close")
+                self.assertEqual((closed["open"], self.api_open), ("unknown", None))
+                self.assertRegex(closed["next"], "^Nothing runs.*check-billing")
                 self.broken = set()
                 self.ask("check-billing")
                 self.assertEqual((self.ask("status")["open"], self.api_open), (False, False))
@@ -597,8 +606,9 @@ class DeployTest(unittest.TestCase):
             return systemctl(verb, *units, **options)
 
         self.host.systemctl = failing
-        with self.assertRaisesRegex(tool.Refused, "could not be stopped. As root, stop it: systemctl disable --now"):
-            self.ask("check-billing")
+        for request in ("check-billing", "close"):
+            with self.assertRaisesRegex(tool.Refused, "could not be stopped. As root, stop it: systemctl disable --now"):
+                self.ask(request)
         self.assertTrue(self.ask("status")["restoreUnfinished"])
 
     def test_a_kill_at_any_step_of_open_never_leaves_an_open_site_without_its_mark(self):

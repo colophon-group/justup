@@ -73,6 +73,7 @@ BACKUP = ("justup-backup.timer", "justup-backup.service")
 # Timers that run only after root has started them once, and the file on the volume that remembers it.
 STARTED = {INGEST[0]: ".ingest-started", BACKUP[0]: ".backups-started"}
 MOUNT = "srv-justup_preview.mount"
+NOT_STOPPED = f"A restore has not ended, and Justup could not be stopped. As root, stop it: systemctl disable --now {' '.join(reversed(SERVICES))}"
 # The one mark that keeps sign-in and search closed. The API reads identity.env after api.env, so this line wins.
 CLOSED = "JUSTUP_POLICIES_REVIEWED=false\n"
 # There from before sign-in and search open for the first time, and never removed by this program: from then on the database
@@ -1072,12 +1073,20 @@ class Host:
         slot, restoring, failed = self.link("current"), self.restoring(), False
         try:
             # Nothing runs while a restore has not ended, except after its request was killed at the start of the services.
-            self.systemctl("stop" if restoring else "restart", SERVICES[0])
-        except subprocess.CalledProcessError:
+            if restoring:
+                self.stop_all()
+            else:
+                self.systemctl("restart", SERVICES[0])
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             failed = True
         self.announce("close", f"closing sign-in and search of {self.describe(slot)}", self.note)
-        if failed or not restoring and not self.healthy(slot):
-            raise Refused("The release is marked as closed, but Justup did not become healthy; read the logs")
+        if restoring:
+            if failed:
+                raise Refused(NOT_STOPPED)
+            return {**self.status(), "next": "Nothing runs, because a restore has not ended. Send check-billing; Justup then starts closed"}
+        # The answer waits for the running API to say it.
+        if failed or not self.healthy(slot) or self.is_open() is not False:
+            raise Refused("The release is marked as closed, but Justup did not become healthy and say so; read the logs")
         return self.status()
 
     def reset_failures(self) -> None:
@@ -1411,7 +1420,7 @@ class Host:
         try:
             self.stop_all()
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            raise Refused(f"The restore has not ended, and Justup could not be stopped. As root, stop it: systemctl disable --now {' '.join(reversed(SERVICES))}") from None
+            raise Refused(NOT_STOPPED) from None
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, waiting)
 
