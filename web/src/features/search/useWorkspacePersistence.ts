@@ -1,6 +1,6 @@
 // One owner-scoped CAS writer saves drafts without letting delayed replies replace current typing.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MutableRefObject } from "react";
+import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { flushSync } from "react-dom";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
@@ -20,6 +20,11 @@ interface Props {
   current: MutableRefObject<Workspace>;
   serial: MutableRefObject<number>;
   apply: (action: Action) => void;
+  /** The positions the reader has opened, kept by the app for every list that shows them. */
+  viewed: ReadonlySet<string>;
+  setViewed: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  /** Those of them the server has not confirmed. The app keeps them through a sign-in and clears them for another reader. */
+  unsentViewed: Set<string>;
 }
 interface Conflict { remote: WorkspaceSnapshot; searches: Search[]; base: SavedWorkspaceState }
 /** A deletion that ended without the server's answer, with the search's text as it was then. */
@@ -38,29 +43,41 @@ function deletedSearchDrafts(conflict: Conflict, local: Workspace) {
     drafts.set(local.selectedId, local.searches.find(search => search.id === local.selectedId)?.query ?? "");
   return [...drafts].map(([id, text]) => ({ id, text, title: local.searches.find(search => search.id === id)?.title || null }));
 }
-// Every flush repeats marks that failed. More at once would use up the reader's own requests.
+// Marks go out in groups of this size, one group per flush. More at once would use up the reader's own requests.
 const VIEWED_PER_FLUSH = 5;
 const fingerprint = (state: SavedWorkspaceState) => JSON.stringify({
   activeSearchId: state.activeSearchId,
   drafts: Object.fromEntries(Object.entries(state.drafts).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
 });
+/** Whether the same draft was changed to different texts on both sides. */
+const draftsClash = (base: SavedWorkspaceState, local: SavedWorkspaceState, remote: SavedWorkspaceState) =>
+  [...new Set([base, local, remote].flatMap(state => Object.keys(state.drafts)))]
+    .some(id => local.drafts[id] !== base.drafts[id] && remote.drafts[id] !== base.drafts[id] && local.drafts[id] !== remote.drafts[id]);
+/** The search open on this page stays open. The stored one, which another device may have changed, counts only once this one is gone. */
+const keepingOpen = (saved: SavedWorkspaceState, openId: string | null, searches: Search[]): SavedWorkspaceState =>
+  openId === null || searches.some(search => search.id === openId) ? { ...saved, activeSearchId: openId } : saved;
 const withoutSearch = (saved: SavedWorkspaceState, id: string): SavedWorkspaceState => ({
   activeSearchId: saved.activeSearchId === id ? null : saved.activeSearchId,
   drafts: Object.fromEntries(Object.entries(saved.drafts).filter(([key]) => key !== id)),
 });
-export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, keptText, state, current, serial, apply }: Props) {
+export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, keptText, state, current, serial, apply, viewed, setViewed, unsentViewed }: Props) {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [syncError, setSyncError] = useState("");
   const [viewError, setViewError] = useState("");
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [loading, setLoading] = useState(false), [recovering, setRecovering] = useState(false);
-  const [viewed, setViewed] = useState<ReadonlySet<string>>(() => new Set());
   const guard = useRef({ generation: 0, controller: new AbortController() });
   const stored = useRef<WorkspaceSnapshot | null>(null), base = useRef<SavedWorkspaceState>({ activeSearchId: null, drafts: {} });
   const invalidatedSearch = useRef<{ id: string; revision: number } | null>(null);
   const heldConflict = useRef<Conflict | null>(null), ready = useRef(false);
   const reading = useRef<Promise<void> | null>(null), saving = useRef<Promise<void> | null>(null);
-  const pendingViewed = useRef(new Map<string, Promise<void> | null>());
+  const sendingViewed = useRef(new Map<string, Promise<boolean>>());
+  // A signed-out reader has nothing on the server before the first draft or search. A position opened
+  // earlier, on a company's page, is marked in the page and sent once there is a workspace to hold it.
+  const owned = scope === "account" || scope === "visitor" && (state.searches.length > 0
+    || (snapshot ? snapshot.revision > 0 || snapshot.viewed.length > 0 || snapshot.recoveredDrafts.length > 0 : hasVisitor));
+  const ownedNow = useRef(owned);
+  ownedNow.current = owned;
   const lastSaveAt = useRef(0);
   const reclaimed = useRef(false);
   const recoveredCreate = useRef<RecoveredCreate | null>(null);
@@ -91,7 +108,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   const noteSnapshot = useCallback((next: WorkspaceSnapshot) => {
     stored.current = next; setSnapshot(next);
     setViewed(previous => new Set([...previous, ...next.viewed.map(item => item.jobId)]));
-  }, []);
+  }, [setViewed]);
   // The first save makes a signed-out reader a visitor, whose searches end at a deadline. A failed read is repeated after the next save.
   useEffect(() => {
     if (scope === "visitor" && !hasVisitor && snapshot && snapshot.revision > 0) void client.learnVisitor().catch(() => {});
@@ -137,20 +154,17 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       // A question about two copies waits for the reader's answer while they still differ.
       const unanswered = !!heldConflict.current && Object.entries(projected.drafts).some(([id, text]) => remote.state.drafts[id] !== undefined && remote.state.drafts[id] !== text);
       const clashes = canonical.orphaned || unanswered || (rebaseStored
-        ? [...new Set([...Object.keys(projected.drafts), ...Object.keys(remote.state.drafts), ...Object.keys(initialStored.drafts)])]
-          .some(id => projected.drafts[id] !== initialStored.drafts[id] && remote.state.drafts[id] !== initialStored.drafts[id] && projected.drafts[id] !== remote.state.drafts[id])
-          || projected.activeSearchId !== initialStored.activeSearchId && remote.state.activeSearchId !== initialStored.activeSearchId && projected.activeSearchId !== remote.state.activeSearchId
-        : edited && (Object.entries(local.drafts).some(([id, text]) => remote.state.drafts[id] !== undefined && remote.state.drafts[id] !== text
-        && !(creation && remote.state.drafts[id] === initialStored.drafts[id]) && !(creation?.id === id && remote.state.drafts[id] === creation.submitted))
-        || !!creation && remote.state.activeSearchId !== null && remote.state.activeSearchId !== creation.id
-          && remote.state.activeSearchId !== initialStored.activeSearchId));
+        ? draftsClash(initialStored, projected, remote.state)
+        : edited && Object.entries(local.drafts).some(([id, text]) => remote.state.drafts[id] !== undefined && remote.state.drafts[id] !== text
+        && !(creation && remote.state.drafts[id] === initialStored.drafts[id]) && !(creation?.id === id && remote.state.drafts[id] === creation.submitted)));
       // Merge actual saved-state deltas first, then retain only the transient
       // unresolved-request footprint that is still needed for same-key retry.
-      const saved = rebaseStored && !clashes
+      const merged = rebaseStored && !clashes
         ? mergeWorkspaceEdits(projected, local, mergeWorkspaceEdits(initialStored, projected, remote.state)) : remote.state;
+      const saved = stored.current ? keepingOpen(merged, current.current.selectedId, canonical.searches) : merged;
       if (scope === "visitor" && remote.revision === 0 && !searches.length) {
-        // Nothing is stored for this visitor. Positions opened under a retired one can no longer be marked.
-        pendingViewed.current.clear(); setViewError("");
+        // Nothing is stored for this visitor. Positions opened under a retired one wait for the next workspace.
+        setViewError("");
       }
       const held = clashes ? { remote, searches, base: questionBase ?? remote.state } : null;
       base.current = remote.state; ready.current = true;
@@ -178,7 +192,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     reclaimed.current = false;
     recoveredCreate.current = null;
     pendingDeletion.current = null; refreshingDeletion.current = null; noteDeletion(null);
-    pendingViewed.current.clear(); heldConflict.current = null; setConflict(null); setSnapshot(null); setViewed(new Set()); setViewError("");
+    sendingViewed.current.clear(); heldConflict.current = null; setConflict(null); setSnapshot(null); setViewError("");
     if (scope) reading.current = read();
     return () => { controller.abort(); ready.current = false; };
   }, [scope, owner, noteDeletion, read]);
@@ -243,28 +257,30 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     if (!scope || guard.current.controller.signal.aborted || renewingVisitor.current) return;
     continueWorkspace();
   }), [client, scope, continueWorkspace]);
-  const sendViewed = useCallback(async (jobId: string) => {
-    if (!scope) return;
-    const running = pendingViewed.current.get(jobId);
+  /** Answers whether the mark is settled and never rejects: one that fails stays unsent with a notice. */
+  const sendViewed = useCallback((jobId: string): Promise<boolean> => {
+    if (!scope || !ownedNow.current) return Promise.resolve(false);
+    const running = sendingViewed.current.get(jobId);
     if (running) return running;
     const generation = guard.current.generation, signal = guard.current.controller.signal;
     const request = client.markViewed(jobId, scope, signal).then(() => {
-      if (valid(generation)) { pendingViewed.current.delete(jobId); if (!pendingViewed.current.size) setViewError(""); }
-    }).catch(error => {
-      if (valid(generation)) {
-        if (error instanceof ApiError && error.status === 404) {
-          pendingViewed.current.delete(jobId);
-          setViewError("This position is no longer available to sync.");
-          return;
-        }
-        // Behind the others, so that a mark that keeps failing does not hold them back.
-        pendingViewed.current.delete(jobId); pendingViewed.current.set(jobId, null);
+      if (valid(generation)) { unsentViewed.delete(jobId); if (!unsentViewed.size) setViewError(""); }
+      return true;
+    }, error => {
+      // Forgotten meanwhile, when the session ended: the next reader must not get it back.
+      if (!valid(generation) || !unsentViewed.delete(jobId)) return false;
+      if (error instanceof ApiError && error.status === 404) {
+        setViewError("This position is no longer available to sync.");
+        return true;
       }
-      throw error;
-    });
-    pendingViewed.current.set(jobId, request);
+      // Behind the others, so that a mark that keeps failing does not hold them back.
+      unsentViewed.add(jobId);
+      if (!isAbortError(error)) setViewError(`Viewed status is not synced yet. ${errorText(error)}`);
+      return false;
+    }).finally(() => { if (valid(generation)) sendingViewed.current.delete(jobId); });
+    sendingViewed.current.set(jobId, request);
     return request;
-  }, [client, scope, owner]);
+  }, [client, scope, owner, unsentViewed]);
   const save = useCallback(async (): Promise<void> => {
     if (!scope) return;
     if (saving.current) return saving.current;
@@ -326,6 +342,23 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
               noteSnapshot(remote); base.current = remote.state; setSyncError("");
               return;
             }
+            const local = savedWorkspace(current.current), projected = project();
+            if (error.status === 409 && !deletedSearchDrafts(held, current.current).length && !draftsClash(held.base, projected, remote.state)) {
+              // Each side changed something else. Both changes stay, and the next save stores them over the new revision.
+              const merged = mergeWorkspaceEdits(projected, local, mergeWorkspaceEdits(held.base, projected, remote.state));
+              const newest = searches.map(search => {
+                const here = current.current.searches.find(other => other.id === search.id);
+                return here && here.revision >= search.revision ? here : search;
+              });
+              base.current = remote.state;
+              if (recoveredCreate.current) recoveredCreate.current.remote = remote.state;
+              flushSync(() => {
+                noteSnapshot(remote);
+                apply({ type: "restored", searches: newest, saved: keepingOpen(merged, current.current.selectedId, newest), preserveLocal: false, authoritative: true });
+                setSyncError("");
+              });
+              return;
+            }
             // A removed search can fail ownership validation before the server
             // reaches its revision check. Only turn that error into a conflict
             // when the authoritative list actually confirms a missing search.
@@ -363,14 +396,12 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     // flush. Save the latest edits once more, rather than sending credentials
     // with a draft still waiting behind that request.
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) await save();
-    // Marks travel with the drafts so that sign-in moves them too. One that fails
-    // stays pending with its own notice and never holds back the caller.
-    const waiting = [...pendingViewed.current].filter(([, running]) => !running).slice(0, VIEWED_PER_FLUSH);
-    const running = [...pendingViewed.current].filter(([, request]) => request);
-    await Promise.all([...running, ...waiting].map(([jobId]) => sendViewed(jobId).catch(() => {})));
+    // Marks travel with the drafts so that sign-in moves them too. One that fails never holds back the caller.
+    const waiting = [...unsentViewed].filter(jobId => !sendingViewed.current.has(jobId)).slice(0, VIEWED_PER_FLUSH);
+    await Promise.all([...sendingViewed.current.keys(), ...waiting].map(sendViewed));
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) throw new Error("Your latest edits are still being saved. Please try again.");
-  }, [save, sendViewed, project, refreshOwnedDeletion]);
+  }, [save, sendViewed, unsentViewed, project, refreshOwnedDeletion]);
   // During a conflict the server holds the other tab's copy, whatever was saved from here before.
   const unsavedTexts = useCallback(() => textsMissingIn(current.current.drafts, heldConflict.current?.remote.state ?? base.current), [current]);
   const retry = () => {
@@ -438,7 +469,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       activeSearchId: held.remote.state.activeSearchId && known.has(held.remote.state.activeSearchId) ? held.remote.state.activeSearchId : null,
       drafts: Object.fromEntries(Object.entries(held.remote.state.drafts).filter(([id]) => id === "new" || known.has(id))),
     };
-    const saved = choice === "saved" ? remote : mergeWorkspaceEdits(held.base, savedWorkspace(current.current), remote);
+    const saved = keepingOpen(choice === "saved" ? remote : mergeWorkspaceEdits(held.base, savedWorkspace(current.current), remote), current.current.selectedId, held.searches);
     recoveredCreate.current = null; invalidatedSearch.current = null;
     heldConflict.current = null; setConflict(null); base.current = held.remote.state;
     apply({ type: "restored", searches: held.searches, saved, preserveLocal: false, authoritative: true });
@@ -469,16 +500,27 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       return false;
     } finally { if (valid(generation)) setRecovering(false); }
   };
-  const markViewed = (jobId: string) => {
-    if (viewed.has(jobId) && !pendingViewed.current.has(jobId)) return;
-    const generation = guard.current.generation;
+  const markViewed = useCallback((jobId: string) => {
+    if (viewed.has(jobId) && !unsentViewed.has(jobId)) return;
     setViewed(previous => new Set([...previous, jobId]));
-    if (pendingViewed.current.get(jobId)) return;
-    pendingViewed.current.set(jobId, null);
-    void sendViewed(jobId).catch(error => {
-      if (valid(generation) && !isAbortError(error)) setViewError(`Viewed status is not synced yet. ${errorText(error)}`);
-    });
-  };
+    unsentViewed.add(jobId);
+    void sendViewed(jobId);
+  }, [viewed, setViewed, unsentViewed, sendViewed]);
+  // Marks kept from before the workspace, and those a sign-in or a session check cut off. Each is
+  // tried once, until the server refuses a whole group.
+  useEffect(() => {
+    if (!owned || !snapshot) return;
+    const generation = guard.current.generation;
+    const work = async () => {
+      const waiting = [...unsentViewed];
+      while (waiting.length && valid(generation)) {
+        const group = waiting.splice(0, VIEWED_PER_FLUSH).filter(jobId => unsentViewed.has(jobId));
+        const settled = await Promise.all(group.map(sendViewed));
+        if (group.length && !settled.includes(true)) return;
+      }
+    };
+    void work();
+  }, [owned, snapshot, unsentViewed, sendViewed]);
   // Another tab has moved a search on: read the stored copies and keep the edits made here.
   const reload = useCallback(async () => {
     const generation = guard.current.generation;
@@ -500,6 +542,6 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       recoveredCreate.current = { local: { ...local, drafts: { ...local.drafts, new: unresolvedSubmitted } }, remote: base.current };
     }
   };
-  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, unsavedTexts, saveOnLeave, deleteOwnedSearch, deletionUnanswered, mayRetireVisitor, visitorRefused, visitorRetired: continueWorkspace, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
+  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, unsavedTexts, saveOnLeave, deleteOwnedSearch, deletionUnanswered, mayRetireVisitor, visitorRefused, visitorRetired: continueWorkspace, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, markViewed,
     retry };
 }

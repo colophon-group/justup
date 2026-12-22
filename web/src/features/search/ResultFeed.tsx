@@ -58,7 +58,7 @@ export function ResultFeed({
     } });
   useEffect(() => { setLiveConnected(stream.status === 'live'); }, [stream.status, setLiveConnected]);
   const access = feedAccess(session), limitedAccess = access.kind === "visitor" || access.kind === "member";
-  const newJobs = feed.jobs.filter(job => job.isNew && !viewed.has(job.id) && !job.viewed);
+  const newJobs = feed.jobs.filter(job => job.isNew && !viewed.has(job.id));
   const canContinue =
     !feed.error &&
     ["open", "pending"].includes(feed.continuation.state);
@@ -195,7 +195,7 @@ export function ResultFeed({
             <JobRow
               key={job.id}
               job={job}
-              viewed={viewed.has(job.id) || job.viewed === true}
+              viewed={viewed.has(job.id)}
               onViewed={onViewed}
               animated={!feed.immediateIds.has(job.id) && index >= initialCount}
               liveArrival={current && feed.immediateIds.has(job.id)}
