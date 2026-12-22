@@ -69,6 +69,21 @@ not a reason.
   short header comment.
 - Keep motivation, history and decisions in issues and commits, not in guides.
 
+## Tests stay local
+
+No test can reach another machine. `scripts/stay-local.mjs` refuses every connection, datagram and name lookup outside
+loopback in the test process, its threads and the Node processes it starts; the error names the host and the test. In a
+browser run it also covers the servers Playwright starts, and a rule makes every other host unknown to the browser. An
+attempt fails the run even when the code under test swallows the error. There is no list of allowed hosts: use a local
+server, a passed-in function or `page.route`.
+
+- Start Node tests with `npm run test:node -- <files>` or a suite command. A plain `node --test <file>` works, but is not
+  protected. In CI, each suite has a `stay-local` test that fails when its runner was started without the block.
+- Specs need nothing: `playwright.config.mjs` loads the block, and the run fails at its end with every attempt and its
+  test. `deployed.spec.mjs` checks a deployed site and does go out.
+- Programs that are not Node, such as `git` or Python, are not covered, nor is a Node process that such a program starts
+  without its environment, as `env -i node` in a shell does.
+
 ## How CI selects suites
 
 Every PR gets one required check, `CI / decision`, from `.github/workflows/ci.yml`. The workflow has these

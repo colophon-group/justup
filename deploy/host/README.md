@@ -14,6 +14,7 @@ swap) and its files stay on a fixed-size volume at `/srv/justup_preview`.
 | `justup-preview-runner.service` | The task runner, with the provider keys | Public addresses and the local DNS stub |
 | `justup-preview-tunnel.service` | `cloudflared`, which forwards the tunnel to the API | Public addresses and loopback |
 | `justup-ingest.service`, `.timer` | The [job ingest](../ingest/README.md) | Public addresses and the local DNS stub |
+| `justup-alert.service`, `.timer` | The [operator mail](#operator-mail) | Public addresses and the local DNS stub |
 | `justup-preview.slice` | The shared limits, inside `justup.slice`, which holds the CPU and IO weights | |
 | `srv-justup_preview.mount` | The volume image `/var/lib/justup-preview.disk` | |
 
@@ -32,6 +33,39 @@ The services log to the journal namespace `justup` (`justup.journald.conf`), apa
 limited to 128 MB on the root disk. Files rotate daily and are deleted once their first entry is six days old, so
 entries go within the seven days the privacy notice names. A deployment is refused when that file differs, is
 overridden, or older entries remain. Read the logs as root with `journalctl --namespace=justup`.
+
+## Operator mail
+
+`alert.mjs` looks at Justup every five minutes, and at once when an ingest run fails: the services, the ingest and its
+timer, a release activation that was cut off, the sign-in mail, and the health answer of the public site. It mails the
+operator through Resend, from the same address as account mail.
+
+- One mail when a problem starts or changes, and one when it has been away for 90 minutes. A problem that comes back
+  sooner is still the same and is not told again. Problems found together share a mail.
+- For the ingest: one mail at the first failed, refused or overdue sweep, one reminder when the listings are 12 hours
+  old, and one after a newer sweep is accepted. Listings that grow old while a run is in progress are judged when it ends.
+- For the ingest, an accepted sweep of a source that stands still counts as none once the API calls the listings
+  out of date.
+- For sign-in: when the site stops offering codes, when 80% and when all of the code mails of a day or month are used,
+  when Resend refuses mail for its quota, and when the runner gave up a code mail.
+- For Stripe: what only an operator can settle there, such as a payment that arrived while the account was being deleted
+  and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them. `BILLING_EVENTS`
+  in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
+  go out today goes out later, also when the log line is deleted by then.
+- For what the API says about itself: a deletion journal that cannot be written, failing maintenance, and a model provider
+  that is off until an operator clears it. The log names the part.
+- For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB.
+- At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The second
+  half of them is kept for problems that were not told that day. The last one says that no more follow. The first mail of
+  the next day lists what is wrong then.
+- A mail names the unit, the time and the codes and counts of its last structured log line, never other log text.
+
+What it found and told is kept in `/srv/justup_preview/alert/state.json`, so a restart of the host repeats nothing. While
+no mail can be sent, every look tries again and `justup-alert.service` is `failed` in `status`; then one mail tells what is
+wrong by that time. When the state itself cannot be read or stored, for example on a full volume, a mail lists everything
+that is wrong, up to six times a day and at most half as often as the daily limit allows. These mails are not counted in the
+lost state, so on the day it breaks the host can send its daily limit and half as many again: 9 mails instead of 6.
+Backups are not watched, because no unit makes them.
 
 ## justup-deploy
 
@@ -75,8 +109,8 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    mkfs.ext4 -q /var/lib/justup-preview.disk
    ```
 
-2. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the run
-   that built it. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
+2. Copy the [archive](#get-the-release) to the host and compare it with the `archiveSha256` in the summary of the job
+   `Build and verify release` that built it, not of another job of the run. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
    archive as root.
 
    ```sh
@@ -123,6 +157,9 @@ To change the Claude Code version, verify the signature of that version's `manif
 
 After the first deployment, check on the host as root:
 
+- `systemctl start justup-alert.service` succeeds, so the operator mail can read unit states and the journal in its
+  sandbox. Its first mail arrives with the first real problem.
+  A mail that the log of Stripe events cannot be read means that `journalctl` on this host cannot search it (`--grep`).
 - systemd is version 254 or newer, which the growing restart delays need.
 - The API and the runner use the volume for `/var/tmp`: the first loop prints `/dev/loop` twice, not the root disk.
 - With `harness` configured, the runner can execute Claude Code but not change it: the last command prints
@@ -183,6 +220,7 @@ node deploy/host/config.mjs check release <private-directory>/config
 | `api.env` | The API; `justup-deploy` reads the origin, the ingress secret and the approved notices. |
 | `runner.env`, `runner.json` | The runner. |
 | `tunnel.env` | The tunnel connector. |
+| `alert.env` | The operator mail. |
 | `ingest.env` | The ingest. |
 
 `justup-deploy` compares the names once more. The release carries the settings list as `settings.json`, and a
@@ -199,7 +237,8 @@ page and what the code reads differ, or when the list names other files than the
 ### Get the release
 
 The `Release build` workflow builds each commit on `main` without any credential and keeps the archive for 30 days.
-Do not build a release on a machine that holds the deployment key: the build runs the code of npm packages.
+Do not build a release on a machine that holds the deployment key: its web build runs the code of npm packages.
+On GitHub only the job `Build the web files` does; the archive is made by the job `Build and verify release`.
 
 ```sh
 gh run list --workflow release-build.yml --event push --branch main --commit <commit>
@@ -208,8 +247,8 @@ gh run download <run-id> --name justup-release --dir <new-directory>
 shasum -a 256 <new-directory>/justup-release.tar.gz
 ```
 
-The run has to be green. The checksum has to be the `archiveSha256` in its summary, and `buildId` there is the build ID
-to deploy. The host checks every file against it.
+The run has to be green. The checksum has to be the `archiveSha256` in the summary of the job `Build and verify release`,
+and `buildId` there is the build ID to deploy. Every job of a run can write a summary, so take it from no other. The host checks every file against it.
 
 GitHub deletes the archive after 30 days and refuses to
 [re-run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) a workflow after

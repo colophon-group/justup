@@ -57,6 +57,7 @@ test('follows filter real saved results; unfollow refreshes revisions without ch
   await posting.evaluate(link => { window.readingHeld = { row: link.closest('[data-job]'), link, height: link.closest('[data-job]').getBoundingClientRect().height }; });
   // Real native target=_blank navigation opens a page while the same-origin POST records the outbound event.
   await posting.focus(); await expect(posting).toBeFocused();
+  await page.context().route('https://example.org/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
   const popupPromise = page.waitForEvent('popup'); await posting.click(); const popup = await popupPromise; await popup.close();
   await page.bringToFront(); await expect(page.locator('[data-job="assembled-engineer"]')).toHaveClass(/viewed/); await expect(posting).toBeFocused();
   expect(await posting.evaluate(link => ({ same: link === window.readingHeld.link, row: link.closest('[data-job]') === window.readingHeld.row, height: link.closest('[data-job]').getBoundingClientRect().height === window.readingHeld.height }))).toEqual({ same: true, row: true, height: true });

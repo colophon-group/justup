@@ -197,7 +197,10 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .button { display: inline-flex; align-items: center; justify-content: space-between; gap: 24px; font-size: var(--text-control); font-weight: 700; padding: 13px 18px; border: 1.5px solid; min-height: 43px; }
 .dark { background: var(--ink); color: var(--cream); border-color: var(--ink); }
 .outline { background: transparent; }
-.button:hover:not(:disabled) { background: var(--cream); color: var(--ink); text-decoration: none; box-shadow: 2px 2px 0 var(--ink); }
+/* An action that runs, and what cannot be done meanwhile. Both keep the focus. */
+.button[aria-busy="true"] { opacity: .6; cursor: wait; }
+.button[aria-disabled="true"], .icon-close[aria-disabled="true"] { opacity: .6; cursor: not-allowed; }
+.button:hover:not(:disabled, [aria-busy="true"], [aria-disabled="true"]) { background: var(--cream); color: var(--ink); text-decoration: none; box-shadow: 2px 2px 0 var(--ink); }
 .account:hover, .header-sign-in:hover { background: var(--cream); color: var(--ink); text-decoration: none; }
 .text-link { font-size: var(--text-control); font-weight: 700; text-decoration: underline; text-underline-offset: 4px; border: 0; padding: 0; }
 .intro-grid { display: flex; gap: 35px; justify-content: space-between; align-items: center; padding: 0 0 28px; }
@@ -449,6 +452,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .report-pending-mark { font: 900 140px/1 var(--display); color: var(--cream); }
 .report-pending h2 { margin: 14px 0 17px; font: 900 55px/1 var(--display); }
 .report-pending p { margin: 0; font-size: 13px; line-height: 1.8; }
+.report-pending .text-link { margin-top: 25px; }
 @media (min-width: 721px) and (max-width: 1000px) {
   .report-market { grid-template-columns: 210px minmax(0, 1fr); }
   .report-quote { padding: 24px 20px; }

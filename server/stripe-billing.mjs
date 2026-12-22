@@ -5,6 +5,7 @@ import {createProcessingAdmission} from './processing-admission.mjs';
 import {createStripeTestClient,verifyStripeWebhook,STRIPE_API_VERSION,STRIPE_TEST_KEY} from './account-provider-clients.mjs';
 import {stripeEventReference,stripeOffer,stripeReturnUrl,stripeCheckoutFields,stripePortalFields,stripeHostedUrl,
   STRIPE_GIVE_UP_MS,stripeSettledPeriod,stripeRenewalStopped,stripeRequiredStop,stripeSubscriptionLive,stripeEntitlementSnapshot,stripeTerminationReady} from './stripe-billing-protocol.mjs';
+import {tidy} from './maintenance.mjs';
 import {createEntitlements} from './entitlements.mjs';
 import {RENEWAL_KINDS,changeRenewal,renewalCancelled,renewalUnderWay,resumeReplaced} from './stripe-renewal.mjs';
 import {noDeletionJournal} from './deletion-journal.mjs';
@@ -356,7 +357,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   }
   function prepareDeletion({accountId,token}) {
     const ctx={accountId,sessionHash:hash(token),interfaceLocale:'en'};current(ctx,{cleanup:true});
-    cleanup();
+    tidy(cleanup);
     let binding=accountRow(db,accountId);if(!binding)return true;
     if(terminationProven(binding)&&!hasTerminationReceipt(db,accountId))return true;
     if(!enabled())fail('billing_termination_unavailable',503);
@@ -424,7 +425,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   }
   function handleBilling(ctx) {
     if(!ctx.path.startsWith('/account/billing'))return null;
-    if([...ctx.url.searchParams].length)fail('invalid_query',400);cleanup();current(ctx,{cleanup:ctx.method==='GET'});
+    if([...ctx.url.searchParams].length)fail('invalid_query',400);tidy(cleanup);current(ctx,{cleanup:ctx.method==='GET'});
     if(ctx.method==='GET'&&ctx.path==='/account/billing'){
       const binding=accountRow(db,ctx.accountId),available=enabled()&&Boolean(admission.processingPolicy(ctx.interfaceLocale)),closing=Boolean(binding?.closing_revision>0);
       const operation=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='terminate' ORDER BY created_at DESC LIMIT 1").get(ctx.accountId);
@@ -443,7 +444,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
     if(ctx.method==='POST'&&ctx.path==='/account/billing/resume-renewal')return {status:202,body:{operation:view(start(ctx,'resume_renewal'))}};
     fail('not_found',404);
   }
-  return {stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,terminatedAccounts,deleteAccountData,replayDeletion:{account_closing:replayClosing},pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
+  return {name:'billing',stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,terminatedAccounts,deleteAccountData,replayDeletion:{account_closing:replayClosing},pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reportOverdue();},
     capabilities:()=>({billing:enabled(),cancelRenewal:configured}),refreshAvailability:admission.refreshAvailability};
 }
 

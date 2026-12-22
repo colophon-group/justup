@@ -241,7 +241,7 @@ claim zero retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/
 Run Node.js 24.24.0:
 
 ```sh
-node --test server/spend-ledger.test.mjs server/jev.test.mjs server/matching.test.mjs
+npm run test:node -- server/spend-ledger.test.mjs server/jev.test.mjs server/matching.test.mjs
 ```
 
 The focused suite uses fixed clocks, SQLite and the fake JEV client or fake

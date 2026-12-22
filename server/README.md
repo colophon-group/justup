@@ -7,7 +7,7 @@ read_when: Adding a feature service, wiring a route, running focused backend tes
 
 This directory serves Jobseek postings through same-origin `/api/v1` routes and composes accounts from `auth.mjs` and `sign-in-codes.mjs`. It uses Node.js **24.24.0**, built-in HTTP/crypto/SQLite and no application packages. The API, one leased queue runner and the hourly job ingest form the runtime ([architecture](../docs/architecture.md)). The [data guide](../docs/job-data.md) describes the ingest. [Stripe test billing](../docs/account-billing.md) reuses the queue and defaults off. The API holds the billing webhook verification secret and the sign-in code key, and no provider key.
 
-Run focused tests with `node --test server/*.test.mjs`. The core suite owns access/freshness, public projections, cursors, task leases, HTTP security and service composition. It uses fixed clocks, isolated SQLite and local fake services, completes in seconds and makes no public requests. The reading-preferences suite owns follow/locale compare-and-set, search-option filtering and revision fences, canonical request publication, deletion/reopen and local HTTP handoff; it normally takes a few seconds with no external providers. CI recursively discovers these adjacent server contracts separately from browser journeys.
+Run focused tests with `npm run test:node -- server/*.test.mjs`. The core suite owns access/freshness, public projections, cursors, task leases, HTTP security and service composition. It uses fixed clocks, isolated SQLite and local fake services, completes in seconds and makes no public requests. The reading-preferences suite owns follow/locale compare-and-set, search-option filtering and revision fences, canonical request publication, deletion/reopen and local HTTP handoff; it normally takes a few seconds with no external providers. CI recursively discovers these adjacent server contracts separately from browser journeys.
 
 ## Start and ingest
 
@@ -70,7 +70,7 @@ Health reports process readiness and a separate runner availability state. The c
 
 `company-reports.mjs` serves keyless public report reads from guest-eligible structured listing samples and the existing published frozen source-history table. A report is computed 500 postings per turn of the event loop, one company at a time, shared by the requests that arrive meanwhile, and kept in memory until the next sweep or Hiring Wire edition for the 256 companies read last. It never opens source files or queues work. The [company report guide](../docs/company-hiring-reports.md) defines sampled role/salary coverage, unknown periods, canonical identity, provenance and separate listing/history freshness. Its adjacent suite uses real SQLite and synthetic source/publication evidence, including the ingest run against a fake public source; it normally completes in under one second without providers.
 
-Diagnostics are optional metadata-only callbacks: request ID, route category, status and duration. There is no raw query/body/IP/token logging. Rate limits (`rate-limit.mjs`) key on ephemeral HMACs of the client network that ingress authentication returns, in one bounded table per category; sign-up, code and new-visitor counts run by the hour and every other category by the minute. Only explicit unprotected local mode uses the network of the direct socket peer instead; other forwarding headers are ignored. No durable diagnostic log or model trace is created by core code.
+Diagnostics are optional metadata-only callbacks: request ID, route category, status and duration. An answer of 500 adds the route with its IDs left out, the error's class and code, and the first place in `server/` (`error-facts.mjs`), never the message. There is no raw query/body/IP/token logging. Rate limits (`rate-limit.mjs`) key on ephemeral HMACs of the client network that ingress authentication returns, in one bounded table per category; sign-up, code and new-visitor counts run by the hour and every other category by the minute. Only explicit unprotected local mode uses the network of the direct socket peer instead; other forwarding headers are ignored. No durable diagnostic log or model trace is created by core code.
 
 The fixed feature composition adds bounded private journey/execution metadata and an explicit operator-reviewed synthetic/redacted evaluation collection. [Product records](../docs/product-records.md) defines the events, incomplete cohort denominators, seven-day private retention, owner deletion/handoff and aggregate-only default CLI. There is no public telemetry route or automatic user-text sampling. The existing `/viewed` write reports an outbound activation; the metric is a client report of a source opening, never an application or hire.
 
@@ -140,6 +140,18 @@ Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUS
 ### Prepare a restored database
 
 `node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+
+## Maintenance
+
+`maintenance.mjs` runs once a minute and at startup: the `cleanup()` of the accounts, then of each service, then the deletions that waited for the end of a subscription, each on its own. A cleanup that fails stops nothing but itself, with one exception: while the accounts' cleanup fails, expired sessions stay stored, so sign-in and private processing answer 503 until it works again. Requests that tidy up on their way, such as a visitor's, go on when that fails.
+
+`GET /health` is public, so it reports only `maintenance: {ok}` and `spend: {ok}`; neither changes `ready` or the status. The names are in the API's log on stderr:
+
+| Event | Meaning |
+|---|---|
+| `maintenance_failed` | The cleanup of `service` starts to fail, with the error's class and code and the source line. The message is left out because it can quote private text. `unnamed` is a service without a name; `account_deletions` means that a deletion that waited for the end of a subscription could not be finished; `database` means that another process has held the write lock for two minutes. A pass never waits for a lock; a locked database is tried again every five seconds. |
+| `maintenance_recovered` | The cleanup of `service` works again. |
+| `provider_halted` | A model provider stays off until an operator clears it, with `provider`, `reason` and `since` from the spend ledger. Written once, and again after a restart. |
 
 ## Storage compatibility
 
