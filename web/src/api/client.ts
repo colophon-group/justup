@@ -214,6 +214,8 @@ export class ApiClient {
       cancel = () => reject(new DOMException('Request cancelled', 'AbortError'));
       controller.signal.addEventListener('abort', cancel, { once: true });
     });
+    // Call it only once the caller's own cancellation is ruled out: what is left is the time limit.
+    const timedOut = () => { if (controller.signal.aborted) throw new ApiError(0, "request_timeout", "The request timed out. Please try again."); };
     const abort = () => controller.abort(options.signal?.reason);
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
@@ -247,18 +249,14 @@ export class ApiClient {
       }
       if (options.signal?.aborted || stale())
         throw new DOMException("Request cancelled", "AbortError");
-      if (controller.signal.aborted)
-        throw new ApiError(
-          0,
-          "request_timeout",
-          "The request timed out. Please try again.",
-        );
+      timedOut();
       let value: unknown;
       try {
         value = response.status === 204 ? undefined : await Promise.race([response.json(), cancellation]);
       } catch {
         if (options.signal?.aborted || stale())
           throw new DOMException("Request cancelled", "AbortError");
+        timedOut();
         throw new ApiError(
           response.status,
           "invalid_response",
@@ -267,12 +265,7 @@ export class ApiClient {
       }
       if (options.signal?.aborted || stale())
         throw new DOMException("Request cancelled", "AbortError");
-      if (controller.signal.aborted)
-        throw new ApiError(
-          0,
-          "request_timeout",
-          "The request timed out. Please try again.",
-        );
+      timedOut();
       if (!response.ok) {
         const envelope =
           value !== null && typeof value === "object" && !Array.isArray(value)

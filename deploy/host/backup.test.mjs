@@ -605,40 +605,75 @@ function guide(site) {
   const functions = block('Run a program of a release', 'run_as()'), stand = `
     umask 022
     chown() { :; }
+    systemctl() { local name; for name in "$@"; do case "$name" in
+      # A pattern names only the units that are loaded.
+      *@*) grep -q "^\${name%%\\**}" '${site.volume}/running' 2>/dev/null && echo activating;;
+      *.service) grep -qxF "$name" '${site.volume}/running' 2>/dev/null && echo active || echo inactive;; esac; done; return 0; }
     install() {
       local kept=()
       while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2;; *) kept+=("$1"); shift;; esac; done
       command install "\${kept[@]}"
     }
     run_as() (
-      set -o pipefail; [ "$1" = justup-preview-api ] || exit 9; shift; environment=(); umask 007; cd '${checkout}'
-      while [ $# -gt 0 ]; do case "$1" in -p) shift 2;; -E) environment+=("$2"); shift 2;; *) break;; esac; done
+      set -o pipefail; [ "$1" = justup-preview-api ] || exit 9; shift
+      # What only root may read.
+      if [ -f '${site.volume}/root-only' ]; then chmod 0 '${site.volume}/root-only'; trap "chmod 600 '${site.volume}/root-only'" EXIT; fi
+      environment=(); umask 007; cd '${checkout}'
+      # Like systemd, which starts nothing when a directory of the unit is missing.
+      while [ $# -gt 0 ]; do case "$1" in -p) case "$2" in
+        BindPaths=*) directory="\${2#*=}"; [ -d "\${directory%%:*}" ] || { echo "no \$directory" >&2; exit 226; };;
+        ReadWritePaths=*) for directory in \${2#*=}; do [ -d "\$directory" ] || { echo "no \$directory" >&2; exit 226; }; done;; esac; shift 2;; -E) environment+=("$2"); shift 2;; *) break;; esac; done
       env "\${environment[@]}" "$@" 2>&1 | cat -v
     )`;
-  const run = script => spawnSync('bash', ['-c', `${here(functions)}\n${stand}\n${here(script)}`], { encoding: 'utf8', env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1' } });
-  return { block, run, works: script => { const done = run(script); assert.equal(done.status, 0, done.stdout + done.stderr); return done.stdout; } };
+  // `shell` is what the root shell knows: without the functions it is a new one.
+  const run = (script, shell = functions) => spawnSync('bash', ['-c', `${here(shell)}\n${stand}\n${here(script)}`], { encoding: 'utf8', env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1' } });
+  return { block, run, works: (script, shell) => { const done = run(script, shell); assert.equal(done.status, 0, done.stdout + done.stderr); return done.stdout; } };
 }
-// A set of a database with these accounts, where a restore expects it.
+test('the programs that the guide starts reach no more of the network than the units do', t => {
+  const { works } = guide(host(t)), text = readFileSync(new URL('./README.md', import.meta.url), 'utf8'), unit = readFileSync(new URL('./justup-preview-runner.service', import.meta.url), 'utf8');
+  // One option for each range: systemd-run reads no list that has a name in it. `hostname` stands for GNU's, which prints the host's own addresses.
+  const options = works('hostname() { echo "203.0.113.7 2001:db8::7 "; }\n' + /^public=\([^]*?^done$/mu.exec(text)[0] + '\nprintf "%s\\n" "${public[@]}"').trim().split('\n').filter(line => line !== '-p');
+  const of = name => options.filter(line => line.startsWith(`${name}=`)).map(line => line.slice(name.length + 1)), given = name => new RegExp(`^${name}=(.+)$`, 'mu').exec(unit)[1];
+  for (const name of ['RestrictAddressFamilies', 'IPAddressAllow']) assert.deepEqual(of(name), [given(name)]);
+  assert.deepEqual(of('IPAddressDeny'), [...given('IPAddressDeny').split(' '), '203.0.113.7', '2001:db8::7']);
+  // `as_api` has no network at all.
+  const calls = [...text.matchAll(/^.*\brun_as justup-(?:[^\n]*\\\n)*[^\n]*/gmu)].map(([call]) => call);
+  assert.equal(calls.length, 2);
+  for (const call of calls) assert.match(call, /-p PrivateNetwork=yes|"\$\{public\[@\]\}"/u);
+});
+
+// A host with a set of a database with these accounts, whose journal is lost everywhere.
 async function restorable(t, ids) {
-  const site = host(t), steps = guide(site);
+  const site = host(t), { block, run, works } = guide(site), heading = 'When the journal is lost everywhere';
   site.store.db.exec('CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL) STRICT');
   // The table of server/stripe-billing.mjs in which the guide looks a customer up.
   site.store.db.exec(`CREATE TABLE justup_billing_accounts(account_id TEXT PRIMARY KEY,billing_reference TEXT NOT NULL UNIQUE,customer_id TEXT UNIQUE,subscription_id TEXT UNIQUE,
     settled_invoice_id TEXT,locale TEXT NOT NULL,policy_key TEXT NOT NULL,closing_revision INTEGER NOT NULL DEFAULT 0,termination_revision INTEGER,termination_verified_at INTEGER,
     current_checkout_operation_id TEXT,next_check_at INTEGER,check_failures INTEGER NOT NULL DEFAULT 0) STRICT`);
   for (const id of ids) site.store.db.prepare('INSERT INTO auth_accounts VALUES(?,?,1)').run(id, `${id}@example.test`);
-  site.now = Date.now(); await site.run();
-  renameSync(site.open(site.keys('sets')[0]), join(site.volume, 'restore/set'));
-  return { ...steps, site, accounts: () => reading(join(site.state, DATABASE), db => db.prepare('SELECT id FROM auth_accounts ORDER BY id').all().map(({ id }) => id)) };
+  site.now = Date.now() - HOUR; await site.run();
+  rmSync(site.journalPath);
+  const [name] = site.sets();
+  return { block: mark => block(heading, mark), undoing: mark => block('Undo an unfinished restore', mark), run, works, site, name,
+    bring: block(heading, 'cp -RP /srv/justup_preview/backups/').replace('<UTC time>', name), check: block(heading, 'hand_over'), place: block(heading, 'mv -T $state'),
+    start: block(heading, '--new-deletion-journal'), prepare: block(heading, '--prepare-restored-db'), finish: block(heading, 'rm -f preview.sqlite-wal'), undo: block('Undo an unfinished restore', '/refused-'),
+    found: id => {
+      assert.equal(block(heading, 'record-deletion').trim(), 'justup-deploy record-deletion <account-id>');
+      return recordDeletion({ dbPath: join(site.state, DATABASE), journalPath: site.journalPath, id }).deletionsToRepeat;
+    },
+    aside: prefix => readdirSync(join(site.volume, 'restore')).filter(name => name.startsWith(prefix)),
+    accounts: () => reading(join(site.state, DATABASE), db => db.prepare('SELECT id FROM auth_accounts ORDER BY id').all().map(({ id }) => id)) };
 }
 
 test('the guide restores a set without any journal, keeps what only the log holds, and follows no link in the state directory', async t => {
-  const { block, run, works, site, accounts } = await restorable(t, ['also', 'gone', 'stays']), heading = 'When the journal is lost everywhere';
-  const secret = join(site.volume, 'root-only'), place = block(heading, 'mv -T $state'), start = block(heading, '--new-deletion-journal');
+  const { block, run, works, site, name, bring, check, place, start, prepare, finish, undo, found, aside, accounts } = await restorable(t, ['also', 'gone', 'stays']);
+  const secret = join(site.volume, 'root-only');
   writeFileSync(secret, 'root');
   // What a service that was broken into can leave there.
   symlinkSync(secret, join(site.state, 'restored.sqlite'));
-  rmSync(site.journalPath);
+  writeFileSync(join(site.volume, 'restore/checked'), 'lost\n');
+  works(bring); assert.ok(!existsSync(join(site.volume, 'restore/checked')), 'a check counts only for its own set');
+  assert.ok(works(check).includes(`"set": "${name}"`));
   works(place);
   assert.equal(statSync(site.state).mode & 0o7777, 0o2770);
   // A second time it would replace the only copy of the database that was there before.
@@ -647,21 +682,93 @@ test('the guide restores a set without any journal, keeps what only the log hold
   assert.match(run(start).stdout, /preview.sqlite-wal is there already/u);
   rmSync(join(site.state, `${DATABASE}-wal`));
   assert.match(works(start), /"deletionJournal":"new"/u);
-  assert.equal(block(heading, 'record-deletion').trim(), 'justup-deploy record-deletion <account-id>');
-  const lookUp = address => works(block(heading, 'Address or number').replace(/read -rp '[^']*' known/u, `known='${address}'`));
+  const lookUp = address => works(block('Address or number').replace(/read -rp '[^']*' known/u, `known='${address}'`));
   // Whoever opens the database last without writing leaves its log there, and the next command has to take it for what it is.
   for (const [index, id] of ['gone', 'also'].entries()) {
     assert.match(lookUp(`${id}@Example.test`), new RegExp(`id: '${id}'`, 'u'));
     assert.ok(existsSync(join(site.state, `${DATABASE}-wal`)));
-    assert.equal(recordDeletion({ dbPath: join(site.state, DATABASE), journalPath: site.journalPath, id }).deletionsToRepeat, index + 1);
+    assert.equal(found(id), index + 1);
   }
   // A process that is killed leaves its last writes in the -wal alone.
   spawnSync(process.execPath, ['--no-warnings', '-e', `const db = new (require('node:sqlite').DatabaseSync)(${JSON.stringify(join(site.state, DATABASE))});
     db.exec("PRAGMA journal_mode=WAL; INSERT INTO auth_accounts VALUES('late','late@example.test',1)"); process.kill(process.pid, 'SIGKILL');`]);
   symlinkSync(secret, join(site.state, 'restored.sqlite'));
-  assert.match(works(block(heading, '--prepare-restored-db')), /"deletionsRepeated":2/u);
-  works(block(heading, 'rm -f preview.sqlite-wal'));
-  assert.deepEqual([accounts(), readFileSync(secret, 'utf8')], [['late', 'stays'], 'root']);
+  assert.match(works(prepare), /"deletionsRepeated":2/u);
+  assert.deepEqual(aside('old'), ['old']);
+  works(finish);
+  assert.deepEqual([accounts(), readFileSync(secret, 'utf8'), aside('old'), aside('replaced-').length], [['late', 'stays'], 'root', [], 1]);
+  // The comparison with Stripe and the services open it as other users of the group.
+  assert.equal(statSync(join(site.state, DATABASE)).mode & 0o777, 0o660);
+  // `restore-opened` deletes the directory that the unit shows as /var/tmp.
+  rmSync(join(site.volume, 'restore/work'), { recursive: true });
   assert.match(lookUp('Stays@Example.test'), /id: 'stays'/u);
-  assert.match(works(block(heading, '--skip')), /"restoredBilling": "skipped"/u);
+  assert.match(works(block('--skip')), /"restoredBilling": "skipped"/u);
+  // Neither a repeated step nor an undo that comes too late touches the restored database.
+  writeFileSync(join(site.state, `${DATABASE}-wal`), '');
+  for (const step of [place, finish]) assert.notEqual(run(step).status, 0);
+  assert.ok(existsSync(join(site.state, `${DATABASE}-wal`)));
+  assert.match(works(undo), /Nothing to put back/u);
+  assert.deepEqual(accounts(), ['late', 'stays']);
+  // Another restore within the seven days, with the set of the first one still there.
+  assert.notEqual(run(bring).status, 0); assert.ok(!existsSync(join(site.volume, 'restore/set', name)));
+  rmSync(join(site.volume, 'restore/set'), { recursive: true });
+  works(bring); works(check); works(place);
+  assert.deepEqual([aside('old'), aside('replaced-').length], [['old'], 1]);
+});
+
+test('in a new shell without the functions, no step of the restore without a journal changes anything', async t => {
+  const { run, site, accounts } = await restorable(t, ['stays']), text = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
+  const part = text.slice(text.indexOf('\n### When the journal is lost everywhere\n'), text.indexOf('\n## justup-deploy\n'));
+  const steps = [...part.matchAll(/^ *```sh\n([^]*?)^ *```$/gmu)].map(([, script]) => script).filter(script => /\$\{?(?:state|aside)\b/u.test(script));
+  assert.equal(steps.length, 9);
+  for (const step of steps) {
+    assert.notEqual(run(step, '').status, 0, step);
+    assert.deepEqual([accounts(), readdirSync(join(site.volume, 'restore')), readdirSync(join(site.volume, 'journal'))], [['stays'], [], []]);
+  }
+});
+
+test('an unfinished restore without any journal is undone without deleting a database, and the next attempt keeps the deletions that were found', async t => {
+  const { block, undoing, run, works, site, bring, check, place, start, prepare, finish, undo, found, aside, accounts } = await restorable(t, ['gone', 'stays']);
+  works(bring); works(check); works(place);
+  rmSync(join(site.volume, 'restore/work/set', DATABASE));
+  assert.notEqual(run(start).status, 0);
+  const skip = run(block('--skip')); assert.deepEqual([skip.status, skip.stdout], [1, ''], 'the comparison waits for the end of the restore');
+  // Not under running services, and in a new shell without the functions.
+  for (const service of ['preview-api', 'preview-runner', 'ingest', 'ingest-accept-drop@305', 'backup']) {
+    writeFileSync(join(site.volume, 'running'), `justup-${service}.service`);
+    assert.match(run(undo, '').stderr, /Justup runs/u, service); assert.deepEqual(aside('old'), ['old']);
+    assert.match(run('stopped').stderr, /Justup runs/u, service);
+  }
+  rmSync(join(site.volume, 'running'));
+  works(undo, '');
+  assert.deepEqual([accounts(), aside('old'), aside('refused-').length], [['gone', 'stays'], [], 1]);
+  // Cut off between the two moves.
+  renameSync(site.state, join(site.volume, 'restore/old'));
+  works(undo);
+  assert.deepEqual([accounts(), aside('old'), aside('refused-').length], [['gone', 'stays'], [], 1]);
+  // Without a new check nothing moves.
+  assert.notEqual(run(place).status, 0); assert.deepEqual(aside('old'), []);
+  works(check); works(undo); assert.notEqual(run(place).status, 0, 'the undo took the copies');
+  works(check);
+  writeFileSync(join(site.volume, 'running'), 'justup-preview-api.service'); assert.notEqual(run(place).status, 0); rmSync(join(site.volume, 'running'));
+  assert.deepEqual(aside('old'), []);
+  works(place); works(start); found('gone');
+  // The names of what goes aside have the second in them.
+  rmSync(join(site.volume, 'restore', aside('refused-')[0]), { recursive: true });
+  works(undo); works(check); works(place);
+  const refused = run(start);
+  assert.notEqual(refused.status, 0); assert.match(refused.stdout, /does not fit this database is there and stays/u);
+  works(undoing('mv -T /srv/justup_preview/journal/')); rmSync(join(site.state, DATABASE)); works(start);
+  // An earlier attempt left the same deletion, and a line that was cut off is none.
+  const again = undoing('begun-*.jsonl'), begun = join(site.volume, 'restore', aside('begun-')[0]), secret = join(site.volume, 'root-only');
+  writeFileSync(join(site.volume, 'restore/begun-20260101T000000Z.jsonl'), readFileSync(begun, 'utf8') + '{"at":1,"ki');
+  // A service could have left a link to what only root may read.
+  writeFileSync(secret, '{"at":1,"kind":"account","id":"secret"}\n'); const link = join(site.volume, 'restore/begun-20260101T000001Z.jsonl'), before = readFileSync(site.journalPath, 'utf8');
+  symlinkSync(secret, link);
+  assert.notEqual(run(again).status, 0); assert.equal(readFileSync(site.journalPath, 'utf8'), before);
+  rmSync(link);
+  assert.equal(works(again).trim(), '1');
+  assert.match(works(prepare), /"deletionsRepeated":1/u);
+  works(finish);
+  assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['stays'], [], 1]);
 });

@@ -85,7 +85,7 @@ function list<T>(
   return Array.isArray(value) ? value.map(decode) : fail(label);
 }
 // An unknown reason from a newer server reads as no reason: the page then shows the general text.
-const REQUEST_REASONS: readonly CompanyRequestReason[] = ["research_limit_day", "research_limit_month", "research_unavailable", "official_website_needed", "websites_conflict"];
+const REQUEST_REASONS: readonly CompanyRequestReason[] = ["research_limit_day", "research_limit_month", "research_unavailable", "research_interrupted", "official_website_needed", "websites_conflict"];
 function requestReason(value: unknown): { reason?: CompanyRequestReason } {
   const reason = REQUEST_REASONS.find(known => known === value);
   return reason ? { reason } : {};
@@ -393,7 +393,7 @@ function decodeCompanyListingMixes(o: Record<string, unknown>, roles: CompanyRep
 }
 function decodeHiringFootprint(value: unknown, roles: CompanyReport["hiringRoles"]): CompanyHiringFootprint {
   const footprint = record(value, "hiring footprint");
-  const source = "jobseek_direct_country_locations_v1";
+  const source = "geonames_place_countries_v1";
   const sampleSize = sampleCount(footprint.sampleSize, "country sample size");
   const knownSampleSize = sampleCount(footprint.knownSampleSize, "known country sample size");
   const unknownSampleSize = sampleCount(footprint.unknownSampleSize, "unknown country sample size");

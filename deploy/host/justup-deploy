@@ -879,10 +879,11 @@ class Host:
         return current
 
     def restore_mark(self) -> dict:
-        """What is known of a restore that has not ended, or nothing. `proven` is the release that ran before it, empty on a host
-        where none has proved healthy."""
-        mark = self.volume / RESTORING
-        return json.loads(mark.read_text()) if mark.exists() else {}
+        """What is known of a restore that has begun to stop Justup and has not ended, or nothing. `proven` is the release that ran
+        before it, empty on a host where none has proved healthy. A restore that was cut off earlier stopped nothing: it has only
+        left copies, so everything else goes on as without it."""
+        mark = json.loads((self.volume / RESTORING).read_text()) if self.restore_unfinished() else {}
+        return mark if mark.get("stopping") else {}
 
     def mark_open(self) -> None:
         if not (self.volume / WAS_OPEN).exists():
@@ -905,6 +906,10 @@ class Host:
                           f"send restore {name} {name} {last['endedAt']}")
         if ended and not same:
             raise Refused("The time belongs only to a repeated restore; status shows the last one. Nothing was done")
+
+    def restore_unfinished(self) -> bool:
+        """True from before the first copy of a restore until it has ended and its copies are deleted."""
+        return (self.volume / RESTORING).exists()
 
     def restoring(self) -> bool:
         return bool(self.restore_mark())
@@ -1059,8 +1064,8 @@ class Host:
         return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
-                # True from before a restore stops anything until everything runs again, also after one that was cut off.
-                "restoreUnfinished": self.restoring(), "lastRestore": self.last_restore(),
+                # True from before a restore copies anything until everything runs again, also after one that was cut off.
+                "restoreUnfinished": self.restore_unfinished(), "lastRestore": self.last_restore(),
                 # `live`, or why no program of the current release opens the database.
                 "database": (self.database_refusal(self.link("current")) or "live") if self.link("current") else None,
                 "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0], *ALERT, *BACKUP)},
@@ -1265,6 +1270,11 @@ class Host:
         """Finish a restore that a failed comparison, an error or a restart of the host has left with everything stopped."""
         self.check_mounted()
         slot, mark = self.link("current"), self.restore_mark()
+        if self.restore_unfinished() and not mark:
+            shutil.rmtree(self.volume / "restore/work", ignore_errors=True)
+            self.end_restore()
+            print("Note: the restore was cut off before it stopped anything; its copies are deleted, and nothing was started", file=sys.stderr, flush=True)
+            return {"restoredBilling": "not_restored"}
         if not slot:
             raise Refused("There is no release")
         self.return_logs(mark)
@@ -1349,9 +1359,15 @@ class Host:
             except BaseException:
                 # The release from before runs again, or there is none: nothing is left to finish.
                 if not self.activating():
-                    (self.volume / RESTORING).unlink()
+                    self.end_restore()
                 raise
-        (self.volume / RESTORING).unlink()
+        self.end_restore()
+
+    def end_restore(self) -> None:
+        """What was enabled is on disk before the mark goes, so a power loss never leaves disabled services without it."""
+        os.sync()
+        (self.volume / RESTORING).unlink(missing_ok=True)
+        self.sync(self.volume)
 
     def start_all(self, slot: Path) -> None:
         self.reset_failures()
@@ -1470,7 +1486,8 @@ class Host:
             raise Refused(f"Only the deletion journal of a database is there (database_journal_left); nothing was changed. {JOURNAL_LEFT}")
         # A restore that was cut off before it put anything in place is given up.
         shutil.rmtree(self.volume / "restore/work", ignore_errors=True)
-        (self.volume / RESTORING).unlink(missing_ok=True)
+        if self.restore_unfinished():
+            self.end_restore()
         with self.unpacked_release(directory, expected) as slot:
             try:
                 result = json.loads(self.transient(("server/main.mjs", "--create-database"), user="justup-preview-api", temporary=f"{VOLUME}/tmp/api", seconds=120, release=f"{VOLUME}/releases/{slot.name}", more={
@@ -1499,7 +1516,7 @@ class Host:
             raise Refused("There is no such backup; status lists those of this host")
         # Without an entry nothing was put in place, so the present database is still the one from before.
         proven, earlier = mark["proven"] if mark else good.name if good else "", bool(mark.get("restored"))
-        self.replaced, stopping, result = False, False, {}
+        self.replaced, result = False, {}
         root, work = self.volume / "restore", self.volume / "restore/work"
         self.make_directory(root, 0o700, 0, 0)
         if not program:
@@ -1509,7 +1526,7 @@ class Host:
         try:
             if not mark:
                 # Before the first copy, so that check-billing also deletes what is left when this is cut off early.
-                self.write(self.volume / RESTORING, json.dumps({"proven": proven, "billing": "none"}).encode(), 0o600)
+                self.write(self.volume / RESTORING, json.dumps({"stopping": False}).encode(), 0o600)
                 self.sync(self.volume)
             self.make_directory(work, 0o700, *self.account("justup-preview-api"))
             unpacked = self.copy_backup(chosen, work / "set")
@@ -1530,9 +1547,8 @@ class Host:
             previous = self.link("previous")
             sold = (earlier or stripe == "unknown") and previous is not None and self.sells(previous)
             billing = "compare" if sells or sold or stripe == "found" or mark.get("billing") == "compare" else "unknown" if earlier or program or stripe == "unknown" else "none"
-            stopping = True
             try:
-                self.write(self.volume / RESTORING, json.dumps({**mark, "proven": proven, "billing": billing}).encode(), 0o600)
+                self.write(self.volume / RESTORING, json.dumps({**mark, "stopping": True, "proven": proven, "billing": billing}).encode(), 0o600)
                 self.sync(self.volume)
                 # Disabled too, so that a restart of the host starts nothing before the restore has ended or was undone.
                 self.systemctl("disable", *SERVICES, *STARTED)
@@ -1553,7 +1569,7 @@ class Host:
                     if proven:
                         self.start_old_database(error)
                     else:
-                        (self.volume / RESTORING).unlink(missing_ok=True)
+                        self.end_restore()
                 raise
         finally:
             if self.replaced:
@@ -1561,8 +1577,8 @@ class Host:
                 self.audit(f"restore {name}", "database replaced: " + ", ".join(f"{key} {result.get(key)}" for key in ("set", "journal", "journalCopiedAt", "journalLastEntryAt")))
             for directory in (work, *((chosen, journal) if self.replaced and name == "opened" else ())):
                 shutil.rmtree(directory, ignore_errors=True)
-            if not mark and not stopping:
-                (self.volume / RESTORING).unlink(missing_ok=True)
+            if self.restore_unfinished() and not self.restoring():
+                self.end_restore()
         if program:
             return {**result, "next": "Deploy this release with its configuration, which starts nothing yet. Then send check-billing" + (
                 ", or skip-billing if nobody ever paid" if billing == "unknown" else ". The backup has customers of Stripe, so the configuration needs the key")}
