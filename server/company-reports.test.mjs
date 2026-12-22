@@ -76,6 +76,40 @@ test('current snapshot supports sampled roles and separate salary units without 
   assert.equal((await f.reports.report('company-1')).provenance.sampleObservedThrough, null);
 });
 
+test('without full access a breakdown of fewer than five listings is left out of the answer, never of the kept report', async t => {
+  const place = { id: '2657896', name: 'Zurich', workplace: 'remote' };
+  const listing = (id, currency = 'CHF') => job(id, 3, { occupation: { id: '1', name: 'Software Engineer' }, experience: { min: 2, max: 4 }, locations: [place], salary: { min: 100, max: 200, currency, period: 'year' } });
+  const four = ['a', 'b', 'c', 'd'].map(id => listing(id)), readers = { visitor: null, limited: { access: { fullAccess: false } }, full: { access: { fullAccess: true } } };
+  const read = async (f, reader) => (await f.reports.publicRoute({ method: 'GET', path: '/companies/company-1/report', url: new URL('https://justup.example/'), viewer: readers[reader] })).body;
+  const mixes = ['hiringRoles', 'experienceMix', 'workplaceMix', 'hiringFootprint'];
+  for (const order of [['visitor', 'full', 'limited'], ['full', 'limited', 'visitor']]) {
+    const f = fixture(t, four), complete = structuredClone(await f.reports.report('company-1'));
+    for (const reader of order) {
+      const report = await read(f, reader);
+      if (reader === 'full') { assert.deepEqual(report, complete); continue; }
+      for (const name of mixes) assert.deepEqual(report[name], { state: 'too_few', sampleSize: 4, minimum: 5 }, `${reader} ${name}`);
+      assert.deepEqual(report.reportedSalaries, { state: 'too_few', sampleSize: 4, minimum: 5, reportedSampleSize: 4 });
+      assert.doesNotMatch(JSON.stringify(report), /software-engineering|"CH"|"remote"|CHF/);
+    }
+    assert.deepEqual(await f.reports.report('company-1'), complete);
+  }
+  // Five listings show the mixes; a pay range still needs five of its own.
+  const five = fixture(t, [...four, listing('e', 'EUR')]), complete = await read(five, 'full'), report = await read(five, 'visitor');
+  for (const name of mixes) assert.deepEqual(report[name], complete[name], name);
+  assert.deepEqual(report.reportedSalaries.groups.map(group => [group.currency, group.sampleSize, group.min, group.max]), [['CHF', 4, null, null], ['EUR', 1, null, null]]);
+  assert.deepEqual((await read(fixture(t, [...four, listing('e')]), 'visitor')).reportedSalaries.groups, [{ currency: 'CHF', period: 'year', sampleSize: 5, min: 100, max: 200 }]);
+  // Where nothing is known, nothing is withheld: full access would show no more.
+  const mixed = fixture(t, [job('role', 3, { occupation: { id: '1', name: 'Software Engineer' } }), job('unit', 3, { salary: { min: 1, max: 2, currency: null, period: 'year' } })]);
+  const known = await read(mixed, 'full'), limited = await read(mixed, 'visitor');
+  assert.deepEqual(limited, { ...known, hiringRoles: { state: 'too_few', sampleSize: 2, minimum: 5 } });
+  assert.equal(known.experienceMix.labelledSampleSize, 0); assert.equal(known.hiringFootprint.state, 'unknown');
+  // No listing at all is not a thin breakdown.
+  const none = fixture(t, [listing('a'), job('other', 3, { companyId: 'company-2' })]);
+  none.load([job('other', 3, { companyId: 'company-2' })], { observations: [{ id: 'a', active: false, observedAt: iso(AT), reserved: false }] });
+  assert.deepEqual((await read(none, 'visitor')).hiringRoles, { state: 'available', sampleSize: 0, labelledSampleSize: 0, unknownSampleSize: 0, items: [] });
+  five.setNow(AT + DAY_MS); assert.equal((await read(five, 'visitor')).hiringRoles.state, 'unavailable');
+});
+
 test('roles roll up to occupation domains and an unlisted occupation counts as unlabelled', async t => {
   const occupied = (id, occupationId, name) => job(id, 3, { occupation: { id: occupationId, name } });
   const f = fixture(t, [occupied('scientist', '8', 'Data Scientist'), occupied('engineer', '7', 'Data Engineer'), occupied('designer', '13', 'Designer'),
