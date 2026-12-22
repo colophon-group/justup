@@ -83,10 +83,13 @@ export const PROBLEMS = {
   'service manager': { title: 'the host does not say what runs', effect: 'Whether readers notice something is unknown: open the site.',
     todo: 'Send `status`. As root, `systemctl is-system-running` shows whether systemd answers.' },
 };
-// A closed site is told once and then left out: neither repeated nor counted. Every other problem goes on as always.
-const CLOSED = 'cannot be requested, because sign-in and search are closed';
+// Before the first opening a closed site is told once and then left out: neither repeated nor counted. A site that was open
+// before is closed again by a deployment with other notices, until somebody opens it. That is a problem like any other.
+const CLOSED = 'cannot be requested, because sign-in and search are closed', CLOSED_AGAIN = `${CLOSED} again`;
 const CLOSED_TEXTS = { title: 'sign-in and search are closed', effect: 'Listings stay visible, but nobody can sign in or search.',
   todo: 'Before the site opens and while new notices are not approved, this is expected and is not mailed again. Otherwise send `status` and `logs api`.' };
+const CLOSED_AGAIN_TEXTS = { title: 'sign-in and search are closed again', effect: CLOSED_TEXTS.effect,
+  todo: 'Unless you closed it, or new notices wait for approval, send `status`, then `open <build-id>`.' };
 const settled = ({ summary, told }) => summary === CLOSED && told.includes(CLOSED);
 // The state may name a problem that only another release knows.
 const about = name => PROBLEMS[name] ?? { title: name.replaceAll(/[^ -~]/gu, '').slice(0, 45), effect: 'What readers notice is unknown.', todo: 'Send `status`.' };
@@ -197,7 +200,8 @@ function billingState({ cursor, waiting, known, key }, seen, now) {
   for (const { name, id, account, reason } of seen.events) {
     const thing = id ?? (account === null ? null : hash(`${account} ${reason}`)), told = `${name} ${thing}`;
     if (thing !== null) { const again = Object.hasOwn(known, told); if (!again || id !== null) known[told] = now; if (again) continue; }
-    const { count, since, ids, accounts } = next[name] ?? { count: 0, since: now, ids: [], accounts: [] }, person = id === null && account !== null ? hash(account) : null;
+    // An entry that an earlier release wrote has no accounts.
+    const { count, since, ids, accounts = [] } = next[name] ?? { count: 0, since: now, ids: [], accounts: [] }, person = id === null && account !== null ? hash(account) : null;
     if (accounts.includes(person)) continue;
     next[name] = { count: count + 1, since, ids: id === null ? ids : [...ids, id], accounts: person === null ? accounts : [...accounts, person] };
   }
@@ -249,7 +253,7 @@ function codeMailState({ limits, failedAt, unusedUntil }, events, now) {
 
 // What is wrong now. `units` is null when the service manager gave no answer, `health` when the site gave none; what they
 // would show is then left as it was. `signIn` is null when the site did not say whether codes can be sent.
-function findProblems(previous, { units, health, signIn, codeMail, activatingSince, disks, backup, billing, faults, person, unstartedSince }, now) {
+function findProblems(previous, { units, health, signIn, codeMail, activatingSince, wasOpen, disks, backup, billing, faults, person, unstartedSince }, now) {
   const found = {}, open = name => previous.problems[name]?.wellSince === undefined ? previous.problems[name] : undefined;
   const leave = name => { if (open(name)) found[name] = open(name).summary; };
   for (const name of SERVICES) {
@@ -296,7 +300,7 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   const paused = health ? health.paused : Boolean(known?.summary.endsWith(PAUSED));
   if (failed || (known ? old || !(health?.acceptedAt > known.from) : old && !running)) found[INGEST] = `has no accepted sweep: the last one failed, was refused, did not start or is overdue, or the source stands still${paused ? PAUSED : ''}`;
 
-  if (signIn?.closed) found[CODES] = CLOSED;
+  if (signIn?.closed) found[CODES] = wasOpen ? CLOSED_AGAIN : CLOSED;
   else if (signIn?.enabled === false) found[CODES] = `cannot be requested${signIn.resumesAt === null ? '' : ` before ${minutes(signIn.resumesAt)}`}`;
   else if (!signIn) leave(CODES);
   const refused = personFaults(person);
@@ -321,17 +325,20 @@ function note(previous, seen, now, logLine) {
   const unstartedSince = unstarted ? previous.unstartedSince ?? now : null;
   const found = findProblems(previous, { ...seen, codeMail, faults, person, unstartedSince }, now), problems = {};
   for (const name of new Set([...Object.keys(previous.problems), ...Object.keys(found)])) {
-    const known = previous.problems[name], summary = found[name];
+    let known = previous.problems[name]; const summary = found[name];
+    // Once the site says that it is open, a later closing is news, however soon it comes.
+    if (name === CODES && known && seen.signIn && !seen.signIn.closed) known = { ...known, told: known.told.filter(told => ![CLOSED, CLOSED_AGAIN].includes(told)) };
     if (summary === undefined) {
-      if (known.told.length) problems[name] = { ...known, wellSince: known.wellSince ?? now };
+      if (previous.problems[name].told.length || known.wellSince !== undefined) problems[name] = { ...known, wellSince: known.wellSince ?? now };
       continue;
     }
-    const { wellSince, ...rest } = known ?? { since: now, from: now, told: [] };
+    // One that is away and of which nothing told still counts starts anew.
+    const { wellSince, ...rest } = known && (known.wellSince === undefined || known.told.length) ? known : { since: now, from: now, told: [] };
     problems[name] = { ...rest, summary, from: wellSince === undefined ? rest.from : now,
       log: known?.summary === summary ? known.log : name.endsWith('.service') ? logLine(name) ?? 'no structured line; read the journal' : null };
   }
   if (found[INGEST]) Object.assign(problems[INGEST], found[INGEST].endsWith(PAUSED) ? { title: 'readers see no listings', effect: 'Readers see no listings.' } : { title: about(INGEST).title, effect: 'Readers see older listings. When these are too old, they are paused and readers see none.' });
-  if (found[CODES]) Object.assign(problems[CODES], found[CODES] === CLOSED ? CLOSED_TEXTS : PROBLEMS[CODES]);
+  if (found[CODES]) Object.assign(problems[CODES], { [CLOSED]: CLOSED_TEXTS, [CLOSED_AGAIN]: CLOSED_AGAIN_TEXTS }[found[CODES]] ?? PROBLEMS[CODES]);
   if (found[PERSON]) problems[PERSON].todo = personFaults(person).map(({ todo }) => todo).join(' ');
   // The numbers change with every sweep, which is not a new problem.
   if (found[SWEEP] && Number.isSafeInteger(health?.lastSuccess?.failed) && Number.isSafeInteger(health.lastSuccess.found)) problems[SWEEP].note = ` These were ${health.lastSuccess.failed} of ${health.lastSuccess.found}.`;
@@ -460,6 +467,9 @@ const freeBytes = path => { const { bavail, bsize } = statfsSync(path); return b
 export async function check({ volume = VOLUME, now = Date.now(), command = run, free = freeBytes, health, signIn, send, maxDaily }) {
   const path = join(volume, 'alert/state.json'), quietly = (read, otherwise) => { try { return read(); } catch { return otherwise; } };
   const activatingSince = quietly(() => statSync(join(volume, '.activating')).mtimeMs, null);
+  // justup-deploy leaves this mark when it opens the site for the first time. One that cannot be read counts as there.
+  let wasOpen = true;
+  try { statSync(join(volume, '.was-open')); } catch (error) { wasOpen = error.code !== 'ENOENT'; }
   let state = EMPTY, broken = null;
   try { state = readState(path, now); } catch (error) { broken = error; }
   if (activatingSince === null || now - activatingSince >= ACTIVATION_MS || activatingSince > now + AHEAD_MS) {
@@ -473,7 +483,7 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
     const disks = Object.fromEntries(Object.entries(DISKS).map(([name, { of }]) => [name, quietly(() => free(of(volume)), null)]));
     const log = unit => quietly(() => journal(`--unit=${unit}`, '--lines=50'), ''), { active, stopped } = units?.[BACKUP] ?? {};
     const backup = readBackup(log(BACKUP), { failed: active === 'failed', stopped });
-    state = note(state, { units, health: await health(), signIn: await signIn(), codeMailEvents: events, activatingSince, billing, disks, backup }, now,
+    state = note(state, { units, health: await health(), signIn: await signIn(), codeMailEvents: events, activatingSince, wasOpen, billing, disks, backup }, now,
       unit => [INGEST, BACKUP].includes(unit) && units?.[unit]?.stopped || safeLogLine(log(unit)));
   }
   if (!broken) try { writeState(path, state); } catch (error) { broken = error; }

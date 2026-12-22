@@ -76,7 +76,7 @@ What this gives for two plan sizes:
 
 | Plan | Reserve, day and month | Code mails a day | Sign-in codes a day | One network a day |
 | --- | --- | --- | --- | --- |
-| 100 a day, 3,000 a month | 10 and 300 | 90 | 86 | 10 |
+| 100 a day, 3,000 a month | 15 and 465 | 85 | 81 | 10 |
 | 50,000 a month, no daily limit | 100 and 1,000 | 4,900 | 4,655 | 232 |
 
 The runner stores the result at its start and the API reads it from there. When the sign-in codes are used up, nobody can request one until the next UTC day or month. If Resend reports a used-up quota, which mail outside this service can cause, all code requests close until the next UTC day and are then tried again; restarting the runner tries at once. `apiKey` is the Resend sending key; the API never holds it. `codeKey` is a random printable ASCII secret of 32 to 512 bytes. The API reads the same value from `JUSTUP_SIGN_IN_CODE_KEY`. The runner stores the key's SHA-256; if the API's key differs, `codesEnabled` stays false.

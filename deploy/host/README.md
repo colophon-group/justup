@@ -63,7 +63,7 @@ the public site. It mails the operator through Resend, from the same address as 
   hours without any run ever starting. When the listings are then paused, that is another mail. Listings that grow old while a run is in progress are judged when it ends.
 - For the ingest, an accepted sweep of a source that stands still counts as none once the API calls the listings
   out of date.
-- For sign-in: when the site stops offering codes, when sign-in and search are closed (once, neither repeated nor counted with what is wrong), when 80% and when all of the code mails of a day or month are used,
+- For sign-in: when the site stops offering codes, when sign-in and search are closed (before the first opening once, neither repeated nor counted with what is wrong; once `.was-open` is on the volume, like any other problem and again after each opening), when 80% and when all of the code mails of a day or month are used,
   when Resend refuses mail for its quota, and when the runner gave up a code mail.
 - For the check of a person at sign-in: missing keys while sign-in is open and a secret key that Cloudflare does not accept,
   at once, and an answer that does not come, when it is still missing an hour later. New readers then get no code. The log does not say when the check works
@@ -102,7 +102,9 @@ What the five-minute look found and told is kept in `/srv/justup_preview/alert/s
 no mail can be sent, every look tries again and `justup-alert.service` is `failed` in `status`; then one mail tells what is
 wrong by that time. When the state itself cannot be read or stored, for example on a full volume, a mail lists everything
 that is wrong, up to six times a day and at most half as often as the daily limit allows. These mails are not counted in the
-lost state, so on the day it breaks the host can send its daily limit and half as many again: 9 mails instead of 6.
+lost state, so on the day it breaks the host can send its daily limit and half as many again: 9 mails instead of 6. When the file was lost after
+the mails of a day, the count of that day starts again; with the mails about deployments that is 21 at worst, more than the 15 of
+the reserve.
 
 A backup problem ends only with a run that succeeded. Another failure is told as a changed problem, and a run that was
 stopped, for example for its memory, as stopped. Each of these mails says when the last set that can be restored is deleted.

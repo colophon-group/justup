@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BILLING_EVENTS, FOOT, PROBLEMS, UNSTARTED_MS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
 import { HOUR, MINUTE, host, refusal, start } from './alert-test-helper.mjs';
@@ -654,7 +654,7 @@ test('a refund comes first among the Stripe events, and another currency last', 
   assert.match(mail.text, /sub_Refund[^]*confirmed the deletion[^]*sub_Euro/u);
 });
 
-test('a closed site is told once, and every other fault as always', async t => {
+test('a site that was never open is told as closed once, and every other fault as always', async t => {
   const site = await host(t); site.fresh = true;
   site.signIn = { enabled: false, closed: true, resumesAt: null };
   const [mail] = await site.look();
@@ -666,6 +666,55 @@ test('a closed site is told once, and every other fault as always', async t => {
   // Open, but without codes: that is a fault, and is repeated.
   site.signIn = { enabled: false, closed: false, resumesAt: null };
   assert.equal((await site.look())[0].subject, 'Justup: New: nobody can sign in'); assert.equal((await site.look(24 * 60))[0].subject, 'Justup: Still wrong: nobody can sign in');
+});
+
+const OPEN = { enabled: true, closed: false, resumesAt: null }, SHUT = { enabled: false, closed: true, resumesAt: null }, NO_CODES = { enabled: false, closed: false, resumesAt: null };
+const again = ['Justup: New: sign-in and search are closed again', ...Array(4).fill('Justup: Still wrong: sign-in and search are closed again')];
+// The subjects of the mails of so many hours, with a look every five minutes.
+const hours = async (site, count) => { const subjects = []; for (let look = 0; look < count * 12; look++) subjects.push(...(await site.look()).map(({ subject }) => subject)); return subjects; };
+const mark = site => writeFile(join(site.volume, '.was-open'), '');
+
+test('a site that was open and is closed again is told every day, ranked where the sign-in codes stand', async t => {
+  const site = await host(t); site.fresh = true; await mark(site);
+  site.signIn = OPEN; assert.deepEqual(await hours(site, 24), []);
+  site.signIn = SHUT; assert.deepEqual(await hours(site, 5 * 24), again);
+  assert.match(site.mails[0].text, /^sign-in codes cannot be requested, because sign-in and search are closed again\. Listings stay visible, but nobody can sign in or search\.\nWhat to do: Unless you closed it, or new notices wait for approval, send `status`, then `open <build-id>`\.\n/u);
+  site.health.maintenanceOk = false; assert.equal((await site.look())[0].subject, 'Justup: New: expired data is not deleted (1 more wrong)');
+  assert.equal((await hours(site, 24))[0], 'Justup: Still wrong: sign-in and search are closed again (1 more wrong)');
+});
+
+test('a site that is closed again an hour after its first opening is told as a new problem', async t => {
+  const site = await host(t); site.fresh = true;
+  site.signIn = SHUT; assert.deepEqual(await hours(site, 48), ['Justup: New: sign-in and search are closed']);
+  await mark(site); site.signIn = OPEN; assert.deepEqual(await hours(site, 1), []);
+  const closedAt = site.now; site.signIn = SHUT; assert.deepEqual(await hours(site, 5 * 24), again);
+  assert.ok(site.mails[1].text.includes(`First seen at ${new Date(closedAt + 5 * MINUTE).toISOString().slice(0, 16).replace('T', ' ')} UTC.`));
+  // Each further opening counts too, and one that lasts is told as the end.
+  site.signIn = OPEN; assert.deepEqual(await hours(site, 1), []); site.signIn = SHUT; assert.deepEqual(await hours(site, 1), again.slice(0, 1));
+  site.signIn = OPEN; assert.deepEqual(await hours(site, 3), ['Justup: Over: sign-in and search are closed again']);
+});
+
+test('a site that opens without codes and is closed again is told each time', async t => {
+  const site = await host(t); site.fresh = true;
+  site.signIn = SHUT; assert.deepEqual(await hours(site, 1), ['Justup: New: sign-in and search are closed']);
+  await mark(site); site.signIn = NO_CODES; assert.deepEqual(await hours(site, 1), ['Justup: New: nobody can sign in']);
+  site.signIn = SHUT; assert.deepEqual(await hours(site, 1), again.slice(0, 1));
+  site.signIn = NO_CODES; await hours(site, 1); site.signIn = SHUT; assert.deepEqual(await hours(site, 1), again.slice(0, 1));
+  // An answer that does not come says nothing about an opening.
+  site.signIn = null; assert.deepEqual(await hours(site, 1), []); site.signIn = SHUT; assert.deepEqual(await hours(site, 1), []);
+});
+
+test('a Stripe event that an earlier release noted without accounts is counted on', async t => {
+  const site = await host(t), path = join(site.volume, 'alert/state.json'); await site.look();
+  const state = JSON.parse(await readFile(path, 'utf8'));
+  state.billing.waiting = { account_deletion_overdue: { count: 2, since: start, ids: [] } }; await writeFile(path, JSON.stringify(state));
+  site.events.push({ event: 'account_deletion_overdue', accountId: 'account-1' });
+  const [mail] = await site.look(); assert.match(mail.text, /\n3 since 2026-01-01 00:00 UTC\./u);
+});
+
+test('a mark of the first opening that cannot be read counts as there', async t => {
+  const site = await host(t); await symlink('.was-open', join(site.volume, '.was-open'));
+  site.signIn = SHUT; assert.equal((await site.look())[0].subject, again[0]);
 });
 
 test('the end of a closed site is told, and a closed site needs no second request', async t => {
