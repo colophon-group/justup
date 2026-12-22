@@ -22,8 +22,7 @@ EnvironmentFile=/srv/justup_preview/current/config/ingest.env
 ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop
 # The run ends itself at JUSTUP_INGEST_DEADLINE_MS (default 40 min), before this stop.
 TimeoutStartSec=45min
-# Gives memory back before its limit, and is the first to be stopped when the slice is full: the next run repeats the work.
-MemoryHigh=448M
+# The first to be stopped when the slice is full: the next run repeats the work.
 MemoryMax=512M
 OOMScoreAdjust=1000
 UMask=0007

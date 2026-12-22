@@ -15,6 +15,8 @@ const SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service',
 const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer', RUNNER = 'justup-preview-runner.service';
 const BACKUP = 'justup-backup.service', BACKUP_TIMER = 'justup-backup.timer', ROOM = 'room for backups';
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
+// justup-deploy counts with the same number.
+export const DEFAULT_MAX_DAILY = 6;
 export const REMINDER_AGE_MS = 12 * HOUR_MS;
 // An activation ends within minutes. Until then its restarts are not problems; after that it was cut off.
 export const ACTIVATION_MS = 15 * 60_000;
@@ -268,8 +270,8 @@ export const patientSignIn = (origin, { request = fetch, wait } = {}) => patient
 // The host starts this through the link to the active release.
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
-    const { JUSTUP_ALERT_EMAIL: email, JUSTUP_ALERT_RESEND_API_KEY: apiKey } = process.env, maxDaily = Number(process.env.JUSTUP_ALERT_MAX_DAILY);
-    if (!email || !apiKey || !Number.isSafeInteger(maxDaily) || maxDaily < 2) throw new Error('Set JUSTUP_ALERT_EMAIL, JUSTUP_ALERT_RESEND_API_KEY and JUSTUP_ALERT_MAX_DAILY, at least 2');
+    const { JUSTUP_ALERT_EMAIL: email, JUSTUP_ALERT_RESEND_API_KEY: apiKey } = process.env, maxDaily = Number(process.env.JUSTUP_ALERT_MAX_DAILY ?? DEFAULT_MAX_DAILY);
+    if (!email || !apiKey || !Number.isSafeInteger(maxDaily) || maxDaily < 2) throw new Error('Set JUSTUP_ALERT_EMAIL, JUSTUP_ALERT_RESEND_API_KEY and, if at all, JUSTUP_ALERT_MAX_DAILY to at least 2');
     const { publicOrigin } = JSON.parse(readFileSync(new URL('../frontend/site.json', import.meta.url), 'utf8')), client = createResendClient({ apiKey });
     await check({ health: () => patientHealth(publicOrigin), signIn: () => patientSignIn(publicOrigin), maxDaily, send: mail => client.sendAlert({ email, ...mail }) });
   } catch (error) {

@@ -234,14 +234,7 @@ Without its journal a set cannot be restored in the usual way, and no command ov
 back every account, search and company request that people deleted after the set was taken. Only the owner may
 order it, and the site stays closed until step 7. Work as root on the host:
 
-1. Close the site and stop everything that writes. `disable` keeps it stopped after a restart of the host:
-
-   ```sh
-   systemctl disable --now justup-preview-tunnel.service justup-ingest.timer justup-backup.timer \
-     justup-preview-runner.service justup-preview-api.service
-   systemctl stop justup-ingest.service justup-backup.service
-   ```
-
+1. [Stop Justup](#stop-justup).
 2. Put the set into `/srv/justup_preview/restore/set` and check it. Put the present database and journal aside. Then
    place the set's database and start a journal for it:
 
@@ -352,6 +345,18 @@ never formats or resizes a file that is there. It is refused, before anything is
 - something is mounted at `/srv/justup_preview`, or the image has another size
 - less than 5 GB of the root disk would stay free.
 
+Look at the host first, as root:
+
+```sh
+systemctl --version | head -1
+df -h /var/lib
+sshd -T -C user=justup-deploy,host=localhost,addr=127.0.0.1 |
+  grep -E '^(allow|deny)(users|groups) |^(pubkeyauthentication|authorizedkeysfile) '
+```
+
+systemd must be 254 or newer, which the growing restart delays need, and 13.6 GB must be free for the image. A list of
+allowed users or groups must let `justup-deploy` in, and key login must be on.
+
 1. Copy the archive to the host and compare it with the SHA-256 the [release build](../release/README.md) printed
    on the operator's machine. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
    archive as root.
@@ -387,11 +392,12 @@ never formats or resizes a file that is there. It is refused, before anything is
    When `runner.json` has `harness` and the program is missing or older than 2.1.286, the runner does not start and
    the deployment is rejected.
 
-4. Give the deployment key one forced command, in `/home/justup-deploy/.ssh/authorized_keys`. Root owns the
-   file and its directories; `justup-deploy` can read them.
+4. Give the deployment key one forced command. Root owns the file and its directories; `justup-deploy` can read them:
 
-   ```text
-   restrict,command="sudo -n /usr/local/sbin/justup-deploy" ssh-ed25519 <public key>
+   ```sh
+   install -d -m 755 /home/justup-deploy /home/justup-deploy/.ssh
+   echo 'restrict,command="sudo -n /usr/local/sbin/justup-deploy" ssh-ed25519 <public key>' > /home/justup-deploy/.ssh/authorized_keys
+   chmod 644 /home/justup-deploy/.ssh/authorized_keys
    ```
 
 To change the Claude Code version, verify the signature of that version's `manifest.json` as its
@@ -406,13 +412,11 @@ After the first deployment, check on the host as root:
   [cannot change](#set-up-the-keys-and-the-bucket) the bucket's rules.
 - `systemctl start justup-alert.service` succeeds, so the operator mail can read unit states and the journal in its
   sandbox. The timers that were not started yet have caused its first mails.
-- systemd is version 254 or newer, which the growing restart delays need.
 - The API and the runner use the volume for `/var/tmp`: the first loop prints `/dev/loop` twice, not the root disk.
 - With `harness` configured, the runner can execute Claude Code but not change it: the last command prints
   `root 755`, a version, and `read-only`.
 
 ```sh
-systemctl --version | head -1
 for unit in api runner; do
   nsenter -t "$(systemctl show -p MainPID --value justup-preview-$unit)" -m findmnt -n -o SOURCE --target /var/tmp
 done
@@ -453,6 +457,20 @@ systemctl show -p NRestarts -p ActiveEnterTimestamp justup-preview-api justup-pr
 A count that is still above zero means that its next failure starts with a longer delay. `systemctl reset-failed <unit>`
 sets it back; a deployment or rollback does so for all three.
 
+### Stop Justup
+
+As root. `disable` keeps it stopped after a restart of the host, and the data stays. The tunnel goes first, so nobody
+reaches a site that is half stopped:
+
+```sh
+systemctl disable --now justup-preview-tunnel.service justup-ingest.timer justup-backup.timer \
+  justup-preview-runner.service justup-preview-api.service
+systemctl stop justup-ingest.service justup-backup.service
+```
+
+A deployment starts the services again. So does `systemctl enable --now` with the first five names, the API first. A
+backup that fails is no reason to stop it: the copies that exist are deleted within seven days.
+
 ### Remove an earlier installation
 
 This deletes the earlier database for good, so only the owner may order it. Work as root. Stop its timers and sockets
@@ -478,6 +496,10 @@ systemctl disable --now srv-justup_preview.mount &&
 Delete its unit files, which the installer names when it refuses, and their `.d` directories from
 `/etc/systemd/system`. Then run `systemctl daemon-reload` and `systemctl reset-failed 'justup*'`.
 
+To take this installation away, do the same and also delete the four files outside the volume that `justup-deploy install`
+lists: the program, the user list, the log settings and the login rule. `/etc/justup` holds the key that signs backups:
+delete it only when no backup of this host is needed any more, and keep its public half until then.
+
 ## Deploy
 
 The archive an operator builds from a commit on `main` is the authoritative build, and its build ID is the one to
@@ -493,7 +515,7 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | `runner.env` | Provider keys and limits of the runner. |
 | `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. Without `harness`, company research is off. With it, the value is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
 | `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
-| `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key, and `JUSTUP_ALERT_MAX_DAILY`, how many alert mails may go out in a day: at least 2, and the same number as `signInMail.alertReserveDaily` in `runner.json`, whose `alertReserveMonthly` is at least 31 times as large. |
+| `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key, and `JUSTUP_ALERT_MAX_DAILY`, how many alert mails may go out in a day: at least 2, and 6 when it is not given. That number and the 3 of the check that runs outside this host must fit into `signInMail.alertReserveDaily` of `runner.json`, and 31 times as many into `alertReserveMonthly`. |
 | `backup.env` | `JUSTUP_BACKUP_RECIPIENT`, the public `age1…` key of the [owner's pair](#set-up-the-keys-and-the-bucket); `JUSTUP_BACKUP_ENDPOINT`, `https://<account-id>.r2.cloudflarestorage.com`; `JUSTUP_BACKUP_ACCESS_KEY_ID` and `JUSTUP_BACKUP_SECRET_ACCESS_KEY`, limited to the bucket. |
 | `ingest.env` | `JUSTUP_INGEST_*` settings. A file with only a comment keeps the defaults. |
 
