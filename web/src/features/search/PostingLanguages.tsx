@@ -54,6 +54,8 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [client, scope, attempt, locale]);
+  const activeNow = useRef(active);
+  activeNow.current = active;
   useEffect(() => { if (!active) setOpen(false); }, [active]);
   useEffect(() => { if (open && active) find.current?.focus(); }, [open, active]);
   const names = useMemo(() => browserLanguageNames(locale), [locale]);
@@ -78,7 +80,7 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
     setLanguagesState("loading");
     loadLanguageCatalogue().then(value => { setLanguages(value); setLanguagesState("idle"); }, () => { setLanguagesState("failed"); setFocusIndex(null); });
   };
-  const close = () => { if (!saving) { setOpen(false); trigger.current?.focus(); } };
+  const close = (closed = false) => { if (closed || !saving) { setOpen(false); trigger.current?.focus(); } };
   const selectedNames = selected.map(nameOf);
   const summary = selectedNames.length
     ? selectedNames.slice(0, 2).join(", ") + (selectedNames.length > 2 ? ` +${selectedNames.length - 2}` : "")
@@ -102,7 +104,7 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
       {!loading && scope ? <> <button type="button" className="text-link" onClick={() => setAttempt(value => value + 1)}>{t("Try again")}</button></> : null}
     </span> : null}
     <Dialog open={open && active} onClose={close} labelledBy="posting-language-title" describedBy="posting-language-help" id="posting-language-dialog">
-      <div className="dialog-heading"><span className="eyebrow">{t("Your edition")}</span><button type="button" className="icon-close" disabled={saving} onClick={close} aria-label={t("Cancel language selection")}>×</button></div>
+      <div className="dialog-heading"><span className="eyebrow">{t("Your edition")}</span><button type="button" className="icon-close" disabled={saving} onClick={() => close()} aria-label={t("Cancel language selection")}>×</button></div>
       <h2 id="posting-language-title">{t("Posting languages.")}</h2>
       <p id="posting-language-help">{t("Choose as many as you like. A posting only needs to match one.")}</p>
       {revision === undefined ? <p className="posting-language-note">{t("For a new search, language choices stay in this page until you submit Search. Reloading or signing in clears these unsaved choices.")}</p> : null}
@@ -158,10 +160,12 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
           // snapshot. A concurrent revision still needs a new CAS acknowledgement.
           setDraft([...selected]); setBaseRevision(revision); setFilter(""); setFailed(false);
         }}>{t("Review saved choices")}</button> : null}
-        <button type="button" className="button outline" disabled={saving} onClick={close}>{t("Cancel")}</button>
+        <button type="button" className="button outline" disabled={saving} onClick={() => close()}>{t("Cancel")}</button>
         <button type="button" id="posting-language-done" className="button dark" disabled={failed || locked} onClick={async () => {
           const success = await onSave([...draft].sort(), baseRevision);
-          if (success) { setOpen(false); trigger.current?.focus(); } else setFailed(true);
+          if (success) { setOpen(false); trigger.current?.focus(); }
+          // Opened again with the message if the browser closed the dialog meanwhile.
+          else { setFailed(true); if (activeNow.current) setOpen(true); }
         }}>{t(saving ? "Saving…" : "Done")}</button>
       </div>
     </Dialog>
