@@ -59,7 +59,7 @@ An option change is a local transaction and spends no interpretation call. It in
 
 The model receives explicit options as independent server-applied context and must still account for every text requirement. A large selected set has a bounded context projection with its full count and hash; omitting examples from model context never removes a server constraint. Settings are separate from the query-derived `configuration` DTO. The same compiler filter operators and matching configuration fingerprint enforce their intersection.
 
-Live delivery uses `intent.snapshot({ownerId,viewer,searchId,revision})` for one active accepted search. It returns that search's first page with at most 96 rows and its hidden count, and no cursor. `intent.snapshotKey` takes the same request and changes when the import, coverage, access or the search's AI scan changes, so the transport recomputes only then or after a set time. Neither marks a posting viewed or counts as a read of the search. Only an initial or changed AI scan may enqueue work through the existing scheduler. Access is checked again after asynchronous waits.
+Live delivery uses `intent.snapshot({ownerId,viewer,searchId,revision})` for one active accepted search. It returns that search's first page with at most 96 rows and its hidden count, and no cursor. `intent.snapshotKey` takes the same request and changes when the import, coverage, access or the state of the search's AI checks changes, so the transport recomputes only then or after a set time. Neither marks a posting viewed or moves the reading position. With an AI condition it may queue the next check. Access is checked again after asynchronous waits.
 
 ## Choose the interface language
 

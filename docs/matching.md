@@ -11,7 +11,7 @@ search tables ([job data](job-data.md)), which the page joins to stored verdicts
 so a page always reflects the current search, access and postings. Neither
 provider failure nor insufficient evidence removes a requirement or shows a
 posting nobody checked. `feed.publicJob` supplies the final public projection;
-raw bodies, evidence hashes and task output stay private.
+descriptions, evidence hashes and task output stay private.
 
 The AI filter is off unless the runner configures a JEV client. Every provider
 request is paid for from the shared spend ledger, which stops the filter before
@@ -20,9 +20,10 @@ the test suite.
 
 ## Compose the service
 
-Create `createMatchingService({db,feed,tasks,provider,ledger,config,now})`, then pass
-the instance to the intent service as `matching`. The runner passes the JEV client
-as `provider` and the spend ledger as `ledger`. Register
+Create `createMatchingService({db,feed,tasks,provider,descriptions,ledger,config,now})`,
+then pass the instance to the intent service as `matching`. The runner passes the JEV
+client as `provider`, the spend ledger as `ledger` and the reader of
+`server/descriptions.mjs` as `descriptions`; a provider needs one. Register
 `ai_match: (task, options) => matching.runTask(task, options)` with the shared
 runner. That runner must claim one global model task at a time and heartbeat its
 lease. Its 90-second task bound contains matching's 60-second work deadline.
@@ -50,13 +51,18 @@ The read interface is:
 ```js
 matching.page({ownerId,searchId,revision,viewer,position,limit,snapshot})
 matching.hiddenCount({ownerId,searchId,revision,viewer,snapshot})
+matching.progress(ownerId,searchId)
+matching.acceptedIds(condition,ids)
 ```
 
 The service reads the accepted search itself and refuses another revision with 409.
 `position` is the last row served, `{first,id}`, or null for the start. The intent
 service turns it into an opaque cursor bound to the owner, search, revision and
 access. An empty page returns the position it was given. `snapshot` marks a live
-snapshot, which has up to 96 rows and moves no reading position.
+snapshot, which has up to 96 rows and moves no reading position. `progress` changes
+when such a snapshot could differ: with each kept verdict, pause and change of
+availability. `acceptedIds` returns the given postings that are accepted for their
+current text; it writes nothing.
 
 `page` returns the results envelope with `searchId`, `revision`, `asOf`,
 allowlisted `items`, `continuation`, `ai` and `coverage`. Ownership comes from the
@@ -90,7 +96,8 @@ the provider. The runner chooses the client from `jev` in its configuration:
 Any other value stops the runner at startup. The fake client, `createFakeJevClient`
 from `server/jev-fake.mjs`, cannot be selected by configuration. The local run
 passes it to `composeRunnerDependencies` as `jevClient`, a factory that receives the
-runner's spend ledger; tests pass it to the matching service directly.
+runner's spend ledger, with synthetic `descriptions`; tests pass both to the matching
+service directly.
 
 `timeoutMs` (default 15,000, at most 20,000) and `maxRetries` (0 or 1, default 1)
 apply to the live client. The API process never receives the key or a client.
@@ -181,53 +188,77 @@ used when JEV is unavailable.
 
 The transport pins `jev-1.14.0` and leaves long context disabled. Recheck the current TypeSafe [model limits](https://docs.typesafe.ai/models), [Choice behavior](https://docs.typesafe.ai/primitives/choice), [API envelope](https://docs.typesafe.ai/api/system-one) and [request rules](https://docs.typesafe.ai/api/errors) before benchmarking. Confirm organization limits and actual account pricing privately; public documentation does not approve spending.
 
-The local planner is stricter: at most 24 candidates, 28,000 UTF-8 request bytes,
+The local planner is stricter: at most 9 candidates (`JEV_MAX_CANDIDATES`), 28,000 UTF-8 request bytes,
 14,000 bytes for one question with shared state and a reservation of twice the
 request bytes plus 1,024 input tokens. This is a conservative estimate, not an
 official tokenizer or measured usage. It stays below the documented default
 context limits under the estimator; the real benchmark must validate its margin.
-Missing, weak, truncated and oversized evidence resolves to insufficient evidence
-without a confident acceptance. Evidence is never cut down silently to fit.
+The runner reads descriptions in feed order, six at a time, until they fill one
+request ([descriptions](job-data.md#descriptions)). A description that cannot be
+read, is under 200 characters or does not fit one question resolves to insufficient
+evidence. A posting whose description was not asked for, because the host's rate or
+the time for reads was used up, stays undecided, and the search pauses until the
+host can be asked again. No provider call starts in the last 15 seconds of a task.
+Evidence is never cut down silently to fit.
 An answer needs at least 0.9 selected-option probability and 0.85 confidence for
 accept/reject; otherwise it becomes insufficient evidence. The
 thresholds are part of the classifier version.
 
 ## Reading, checking and retention
 
-**Reading.** A page walks the accepted and undecided postings in feed order
-(newest first, then ID) and stops at the first undecided one, so an older
-accepted posting waits behind a newer undecided one. A posting is undecided until
-a verdict exists for its current evidence. The state is `open` when a full page
-came first, `pending` or `paused` at an undecided posting, and `exhausted` when
-none is left. Decided rows are served during a pause or an outage. A position
-survives sweeps, and an undecided arrival above it does not stop paging down.
+**Reading.** A page holds the accepted postings after its position in feed order
+(newest first, then ID), whatever is undecided above or between them. A posting is
+undecided until a verdict exists for its current evidence, and an undecided one is
+never shown. Known matches are served during a pause or an outage too.
 
-With nothing left to check, `ai.status` is `insufficient_evidence` when any
-candidate lacks evidence, otherwise `complete`. The notice holds no count, job
-identifier or hidden-cohort evidence. The hidden count takes the same walk over
-the newest two days for a reader without full access. It is `exact` only with
-nothing undecided and nothing lacking evidence.
+| `continuation.state` | When |
+|---|---|
+| `open` | More accepted postings follow this page |
+| `pending`, `paused` | None follow, but some posting is undecided, above or below the position |
+| `exhausted` | Nothing is undecided and no accepted posting follows |
 
-**Checking.** One task makes one request, with at most 24 of the newest undecided
-postings; byte and token planning can reduce the count. It stops looking once
-`lookahead` accepted rows (`config.matching.lookahead`, 12 to 48, default 12: one
-page) lie below the lowest row the reader has fetched. New postings therefore
-come first and a sweep restarts nothing. Work for the hidden count waits until
-the visible part has no undecided posting, and has no look-ahead.
+`ai.newerUnchecked` is true when an undecided posting lies above the last row of the
+page, or above the position of an empty page. The browser then says that these are
+the matches so far and that newer positions are still being checked or, once the
+day's limit is used up, that checking continues tomorrow. "No matches" appears only
+with `exhausted`, when everything in the window was checked.
+
+`ai.status` is `matching` or the reason of the pause while anything is undecided.
+With nothing left to check it is `insufficient_evidence` when any candidate lacks
+evidence, otherwise `complete`. The notice holds no count, job identifier or
+hidden-cohort evidence.
+
+The hidden count covers all known matches of the newest two days for a reader
+without full access. It is `exact` only with nothing undecided and nothing lacking
+evidence, and otherwise a `lower_bound`, shown as "at least". Before the first
+verdict it is `pending`.
+
+**Checking.** One task makes one request, with at most `JEV_MAX_CANDIDATES` of the
+newest undecided postings; byte and token planning can reduce the count. Every
+filter of the search applies first, so a posting outside them is never sent. A task
+stops looking once `lookahead` accepted rows (`config.matching.lookahead`, 12 to 48,
+default 12: one page) lie below the lowest row the reader has fetched. New postings
+therefore come first and a sweep restarts nothing. Work for the hidden count waits
+until the visible part has no undecided posting, and has no look-ahead.
 
 Checks run only while a page or count was read in the last 10 seconds. A live
 snapshot counts as a read once after each sweep, so an open tab gets new postings
 checked and a closed one stops spending. One row per search and cohort in
 `justup_match_work` holds the reading position, the current task and a pause; it
 is reset by a new revision. A full task queue, a used-up limit and an outage pause
-the search and are tried again.
+the search and are tried again. A read never waits for the write lock of a sweep: it
+answers, and a later read records its mark and queues the check.
 
-**Verdicts.** `justup_match_verdicts` holds one decision per condition and
-posting, with the evidence it judged: a hash of the posting's ID, title, company
-name and description. The condition's key is a hash of its canonical text and the
-classifier version, without an owner, so everyone whose search has the same
-condition shares the verdicts. Changed text makes a posting undecided again; a
-withdrawn posting that returns has its verdict at once.
+**Verdicts.** `justup_match_conditions` gives each condition a number. Its key is a
+hash of the canonical text and the classifier version, without an owner, so everyone
+whose search has the same condition shares the verdicts and no posting is paid for
+twice. `justup_match_verdicts` holds one decision per condition and posting in feed
+order, with 16 bytes that identify the posting's ID, title and company name. A new
+title makes a posting undecided again; a change of the description alone is not seen
+until the verdict expires. A withdrawn posting that returns has its verdict at once.
+
+The service remembers in memory, per search and until the next sweep, how far down
+everything is decided, so a page does not pass the same rejected postings again.
 
 Every paid answer is kept. The verdict is stored for the evidence that was sent
 while the search is still linked to the condition (`justup_match_links`) and its
@@ -236,10 +267,12 @@ came during the call. Only completing the task needs the lease. A posting too
 large for a request is stored as `insufficient_evidence` without one.
 
 Verdicts, links and work rows last at most seven days, links and work rows from
-their last use, with 131,072 verdicts in total. Verdicts of a condition no search
-links are deleted. Requests, links, work and spend rows are private. The
-provider's actual retention terms and account settings remain a release inventory
-requirement: this implementation does not claim zero retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/legal).
+their last use. A verdict for a posting whose description was unavailable or missing
+lasts one hour. At most 131,072 verdicts are kept; those closest to their expiry go
+first. Verdicts of a condition no search links are deleted. Requests, links, work and
+spend rows are private. The provider's actual retention terms and account settings
+remain a release inventory requirement: this implementation does not claim zero
+retention. See TypeSafe's [legal reference](https://docs.typesafe.ai/legal).
 
 ## Verification and remaining release work
 
@@ -256,8 +289,8 @@ actual usage and at the full reservation, retries, usage-overrun halts, the
 rolling 32-day, daily, visitor and account limits at UTC boundaries, a billing
 cycle starting at 08:00 UTC, a clock stepping back, the startup refusal one
 full-context bill below 5 USD, the restore and
-rejected-key halts, fake and live verdicts kept apart, chronological blocking, look-ahead and the watch rule, one request per
-task, stale/expired/access-bound cursors, verdicts shared across owners,
+rejected-key halts, fake and live verdicts kept apart, known matches above, between and below unchecked postings, also with 4,000 of them,
+look-ahead and the watch rule, one request per task, access-bound positions, verdicts shared across owners,
 evidence/version invalidation, cancellation and private deletion. Concurrent
 reservations from separate SQLite connections never pass a limit. API-role tests
 also prove trusted-heartbeat queueing without credentials, an independent

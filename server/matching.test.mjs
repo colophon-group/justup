@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createFeed } from './feed.mjs';
 import { createIntentService, primaryFilter } from './intent.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
-import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch, readJevLimits } from './jev.mjs';
+import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_MAX_CANDIDATES, JEV_PROVIDER, planJevBatch, readJevLimits } from './jev.mjs';
 import { createMatchingService, READ_WINDOW_MS, UNREAD_RETRY_MS } from './matching.mjs';
 import { createDescriptionReader } from './descriptions.mjs';
 import { createFakeSource, FAKE_SOURCE } from './fixtures/job-source.mjs';
@@ -23,11 +23,12 @@ const posting = (i, extra = {}) => ({ id: `job-${String(i).padStart(4, '0')}`, t
   locales: ['en'], locations: [], employmentTypes: [], seniority: null, occupation: null, salary: null, evidence: { source: 'jobseek_public' }, ...extra });
 const id = (i) => posting(i).id, ids = (page) => page.items.map((job) => job.id);
 const RECENT = { firstObserved: new Date(START - DAY_MS).toISOString() };
+const FULL = JEV_MAX_CANDIDATES; // one full request
 const postings = (count) => Array.from({ length: count }, (_, i) => posting(i));
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
 // `decide` answers by posting title, `read` with the description of a posting. `hold` keeps a request open until released.
-function setup(t, { jobs = postings(10), decide = () => 'accepted', matching = {}, read = () => ({ text: TEXT }), provider: supplied, limits = readJevLimits({}) } = {}) {
+function setup(t, { jobs = postings(FULL), decide = () => 'accepted', matching = {}, read = () => ({ text: TEXT }), provider: supplied, limits = readJevLimits({}) } = {}) {
   const store = openStore(), { db } = store; t.after(() => store.close());
   let time = START, version = 1;
   const now = () => time, checked = [], viewers = new Map(), hold = { until: null };
@@ -124,15 +125,15 @@ test('a search that only the AI filter answers works at the size of the whole wi
     INSERT INTO justup_jobs SELECT printf('wide-%06d',n.i),j.company_id,j.first_seen_at-n.i*2000,1,0,1,NULL,json_set(j.data_json,'$.id',printf('wide-%06d',n.i),'$.title','Engineer '||n.i) FROM numbers n,justup_jobs j;
     INSERT INTO justup_job_feed SELECT f.first_seen_at-n.i*2000,printf('wide-%06d',n.i),1+n.i,f.company_id,f.location_set,f.language_set,f.workplace_set,f.employment_set,f.seniority_set,'engineer '||n.i,x'00' FROM numbers n,justup_job_feed f`);
   const first = s.page(); assert.equal(first.continuation.state, 'pending');
-  await s.run();
-  assert.deepEqual(ids(s.page()), ['wide-000007', 'wide-000017']); assert.equal(s.checked.length, 1);
+  await s.run(); s.page(); await s.run();
+  assert.deepEqual(ids(s.page()), ['wide-000007', 'wide-000017']); assert.equal(s.checked.length, 2);
 });
 
 test('a hundred readers with AI searches are all served', async (t) => {
   const s = setup(t);
   for (let i = 0; i < 100; i++) { s.save({ owner: s.signIn(`reader-${i}`), search: `search-of-${i}` }); assert.doesNotThrow(() => s.page({ owner: `reader-${i}`, search: `search-of-${i}` })); }
   await s.run();
-  for (let i = 0; i < 100; i++) assert.equal(s.page({ owner: `reader-${i}`, search: `search-of-${i}` }).items.length, 10);
+  for (let i = 0; i < 100; i++) assert.equal(s.page({ owner: `reader-${i}`, search: `search-of-${i}` }).items.length, FULL);
   assert.equal(s.checked.length, 1);
 });
 
@@ -163,7 +164,7 @@ for (const budget of [true, false]) test(`4,000 unchecked postings above known m
   if (!budget) s.exhaust();
   const first = s.page(); assert.deepEqual(ids(first), known.slice(0, 12)); assert.deepEqual([first.continuation.state, first.ai.newerUnchecked], ['open', true]);
   if (budget) {
-    for (let i = 0; i < 3; i++) { await s.run(); s.page(); }
+    for (let i = 0; i < 5; i++) { await s.run(); s.page(); }
     assert.deepEqual(s.checked.slice(calls).flat(), arrivals.slice(0, s.checked.slice(calls).flat().length).map((job) => job.id), 'the newest are checked first');
     const found = s.checked.slice(calls).flat().filter((job) => Number(job.slice(-4)) % 3 === 0);
     assert.ok(found.length > 12); assert.deepEqual(s.pages({ limit: 50 }), [...found, ...known], 'matches found meanwhile join in their place');
@@ -213,24 +214,24 @@ test('verdicts, postings and positions survive a sweep, and new postings are che
 });
 
 test('a sweep before the first check or during a call loses no verdict', async (t) => {
-  const s = setup(t); s.page();
-  s.advance(1000); s.sweep(postings(11)); s.hold.until = deferred();
+  const s = setup(t, { jobs: postings(FULL - 1) }); s.page();
+  s.advance(1000); s.sweep(postings(FULL)); s.hold.until = deferred();
   const running = s.run(); await new Promise(setImmediate);
-  s.advance(1000); s.sweep([posting(900, RECENT), ...postings(11)]); s.hold.until.resolve(); s.hold.until = null;
-  assert.equal((await running).committed, true); assert.equal(s.verdicts(), 11);
-  const waiting = s.page(); assert.equal(waiting.items.length, 11); assert.deepEqual([waiting.continuation.state, waiting.ai.newerUnchecked], ['pending', true]);
-  await s.run(); assert.deepEqual(s.checked[1], [id(900)]); assert.equal((await s.walk()).length, 12);
+  s.advance(1000); s.sweep([posting(900, RECENT), ...postings(FULL)]); s.hold.until.resolve(); s.hold.until = null;
+  assert.equal((await running).committed, true); assert.equal(s.verdicts(), FULL);
+  const waiting = s.page(); assert.equal(waiting.items.length, FULL); assert.deepEqual([waiting.continuation.state, waiting.ai.newerUnchecked], ['pending', true]);
+  await s.run(); assert.deepEqual(s.checked[1], [id(900)]); assert.equal((await s.walk()).length, FULL + 1);
 });
 
 test('a withdrawn posting goes with the sweep and comes back with its verdict', async (t) => {
   const s = setup(t); await s.walk(); const calls = s.checked.length;
-  s.advance(MINUTE); s.sweep(postings(10).slice(1)); assert.equal(ids(s.page()).includes(id(0)), false);
-  s.advance(MINUTE); s.sweep(postings(10)); assert.equal(ids(s.page())[0], id(0)); assert.equal(s.queued(), 0); assert.equal(s.checked.length, calls);
+  s.advance(MINUTE); s.sweep(postings(FULL).slice(1)); assert.equal(ids(s.page()).includes(id(0)), false);
+  s.advance(MINUTE); s.sweep(postings(FULL)); assert.equal(ids(s.page())[0], id(0)); assert.equal(s.queued(), 0); assert.equal(s.checked.length, calls);
 });
 
 test('a renamed posting is undecided until checked again, and a title that leaves the filters disappears at once', async (t) => {
   const s = setup(t); s.save({ filters: { titleAny: ['engineer'] } }); await s.walk(); const calls = s.checked.length;
-  s.advance(MINUTE); s.sweep(postings(10).map((job, i) => i === 2 ? { ...job, title: 'Engineer 2 (new)' } : i === 1 ? { ...job, title: 'Designer 1' } : job));
+  s.advance(MINUTE); s.sweep(postings(FULL).map((job, i) => i === 2 ? { ...job, title: 'Engineer 2 (new)' } : i === 1 ? { ...job, title: 'Designer 1' } : job));
   const page = s.page(); assert.deepEqual(ids(page), [0, 3, 4, 5, 6, 7, 8, 9].map(id)); assert.equal(page.continuation.state, 'pending');
   await s.run(); assert.deepEqual(s.checked.slice(calls), [[id(2)]]);
   assert.deepEqual(ids(s.page()), [0, 2, 3, 4, 5, 6, 7, 8, 9].map(id));
@@ -266,11 +267,11 @@ test('the hidden count waits for the visible part and says when it is not exact'
 test('no second purchase after an option change or an edit that keeps the condition', async (t) => {
   const s = setup(t); await s.walk(); const calls = s.checked.length;
   s.service.resetSearch('one', 'search-1'); s.save({ filters: { postingLanguages: ['en'] } });
-  assert.equal(s.total('justup_match_work'), 0); assert.equal(s.verdicts(), 10);
-  assert.equal(s.page().items.length, 10); s.save({ filters: { titleAny: ['engineer'] } }); assert.equal(s.page().items.length, 10); assert.equal(s.checked.length, calls);
+  assert.equal(s.total('justup_match_work'), 0); assert.equal(s.verdicts(), FULL);
+  assert.equal(s.page().items.length, FULL); s.save({ filters: { titleAny: ['engineer'] } }); assert.equal(s.page().items.length, FULL); assert.equal(s.checked.length, calls);
   // Another condition is checked on its own, and the first one's verdicts wait for its return.
   s.save({ condition: 'Another condition.' }); assert.deepEqual(s.page().items, []); await s.run(); assert.equal(s.checked.length, calls + 1);
-  s.save(); assert.equal(s.page().items.length, 10); assert.equal(s.checked.length, calls + 1);
+  s.save(); assert.equal(s.page().items.length, FULL); assert.equal(s.checked.length, calls + 1);
 });
 
 test('a paid answer is kept when the search changed or the lease was lost during the call', async (t) => {
@@ -284,7 +285,7 @@ test('a paid answer is kept when the search changed or the lease was lost during
     const s = setup(t), runner = new AbortController(); s.page(); s.hold.until = deferred();
     const task = s.claim(), running = s.service.runTask(task, { signal: runner.signal }); await new Promise(setImmediate);
     lose(s, runner); s.hold.until.resolve(); s.hold.until = null; await running;
-    assert.equal(s.verdicts(), 10, lose.toString()); s.save(); assert.equal(s.page().items.length, 10);
+    assert.equal(s.verdicts(), FULL, lose.toString()); s.save(); assert.equal(s.page().items.length, FULL);
   }
 });
 
@@ -306,10 +307,10 @@ test('nothing is kept for a search or owner deleted during the call, or whose pr
 test('verdicts are shared by condition and go with the last search that uses it', async (t) => {
   const s = setup(t); await s.walk(); s.signIn('two');
   s.save({ search: 'search-2' }); s.save({ owner: 'two', search: 'search-3' });
-  assert.equal(s.page({ search: 'search-2' }).items.length, 10); assert.equal(s.page({ owner: 'two', search: 'search-3' }).items.length, 10); assert.equal(s.checked.length, 1);
+  assert.equal(s.page({ search: 'search-2' }).items.length, FULL); assert.equal(s.page({ owner: 'two', search: 'search-3' }).items.length, FULL); assert.equal(s.checked.length, 1);
   assert.equal(s.db.prepare("SELECT count(*) AS n FROM pragma_table_info('justup_match_verdicts') WHERE name LIKE '%owner%' OR name LIKE '%search%'").get().n, 0);
-  s.service.deleteSearchData('one', 'search-1'); assert.equal(s.verdicts(), 10);
-  s.service.deleteAccountData('one'); assert.equal(s.verdicts(), 10); assert.equal(s.total('justup_match_links', "owner_id='one'"), 0);
+  s.service.deleteSearchData('one', 'search-1'); assert.equal(s.verdicts(), FULL);
+  s.service.deleteAccountData('one'); assert.equal(s.verdicts(), FULL); assert.equal(s.total('justup_match_links', "owner_id='one'"), 0);
   s.service.deleteSearchData('two', 'search-3');
   for (const table of ['justup_match_verdicts', 'justup_match_links', 'justup_match_work']) assert.equal(s.total(table), 0, table);
 });
@@ -329,19 +330,19 @@ test('checks stay one page of accepted rows ahead of the lowest row the reader f
     s.page(); await ahead(); assert.equal(s.checked.length, expected, `look-ahead ${lookahead ?? 12}`);
     s.page({ limit: 5 }); assert.equal(s.queued(), 1); await ahead(); assert.equal(s.checked.length, expected + 1);
   }
-  for (const matching of [{ lookahead: 11 }, { lookahead: 49 }, { lookahead: 12.5 }, { batchSize: 0 }, { workMs: 60_001 }]) assert.throws(() => setup(t, { matching }), /Invalid matching bounds/);
+  for (const matching of [{ lookahead: 11 }, { lookahead: 49 }, { lookahead: 12.5 }, { batchSize: 0 }, { batchSize: JEV_MAX_CANDIDATES + 1 }, { workMs: 60_001 }]) assert.throws(() => setup(t, { matching }), /Invalid matching bounds/);
   const { db, feed, tasks } = setup(t);
   assert.throws(() => createMatchingService({ db, feed, tasks, config: { matching: { batchSize: 12 } } }), /Invalid matching bounds/, 'postings per request are no setting');
 });
 
 test('an open idle tab gets new postings checked after a sweep, and a closed one spends nothing after ten seconds', async (t) => {
   const s = setup(t); const snapshot = () => s.page({ snapshot: true, limit: 96 });
-  await s.walk(); s.advance(HOUR); s.sweep([posting(900, RECENT), ...postings(10)]);
-  const waiting = snapshot(); assert.deepEqual(ids(waiting), postings(10).map((job) => job.id)); assert.equal(waiting.ai.newerUnchecked, true); assert.equal(s.queued(), 1); const work = () => ({ ...s.db.prepare('SELECT * FROM justup_match_work').get() });
-  await s.run(); assert.equal(snapshot().items.length, 11); assert.equal(work().delivered_id, id(9), 'a snapshot is no fetched page');
+  await s.walk(); s.advance(HOUR); s.sweep([posting(900, RECENT), ...postings(FULL)]);
+  const waiting = snapshot(); assert.deepEqual(ids(waiting), postings(FULL).map((job) => job.id)); assert.equal(waiting.ai.newerUnchecked, true); assert.equal(s.queued(), 1); const work = () => ({ ...s.db.prepare('SELECT * FROM justup_match_work').get() });
+  await s.run(); assert.equal(snapshot().items.length, FULL + 1); assert.equal(work().delivered_id, id(FULL - 1), 'a snapshot is no fetched page');
   const settled = work(); snapshot(); assert.deepEqual(work(), settled, 'an unchanged snapshot writes nothing');
   // Nobody reads any more: neither a queued task nor a snapshot of the same sweep spends.
-  s.advance(MINUTE); s.sweep([posting(901, RECENT), posting(900, RECENT), ...postings(10)]); s.page(); s.advance(READ_WINDOW_MS);
+  s.advance(MINUTE); s.sweep([posting(901, RECENT), posting(900, RECENT), ...postings(FULL)]); s.page(); s.advance(READ_WINDOW_MS);
   const calls = s.checked.length, left = await s.run(); assert.equal(left.status, 'succeeded'); assert.equal(left.output.batches, 0); assert.equal(s.checked.length, calls);
   snapshot(); assert.equal(s.queued(), 0); s.page(); assert.equal(s.queued(), 1);
 });
@@ -357,10 +358,10 @@ test('a used-up daily limit pauses that reader each minute, keeps decided rows a
   assert.deepEqual([page.items, page.ai.status, page.continuation], [[], 'budget_exhausted', { position: head.continuation.position, state: 'paused', retryAfterMs: 60_000 }]);
   assert.equal(s.page().items.length, 5); assert.equal(s.queued(), 0);
   s.save({ owner: s.signIn('two'), search: 'theirs' }); assert.equal(s.page({ owner: 'two', search: 'theirs' }).items.length, 5, 'stored verdicts are free'); await s.run();
-  assert.equal(s.page().items.length, 10); s.advance(MINUTE); s.page(); assert.equal(s.queued(), 1);
+  assert.equal(s.page().items.length, FULL); s.advance(MINUTE); s.page(); assert.equal(s.queued(), 1);
   // A durable halt closes the provider for everyone.
   s.db.prepare("INSERT INTO justup_model_spend_halts VALUES('typesafe','usage_overrun',0)").run();
-  const halted = s.page(); assert.deepEqual([halted.items.length, halted.continuation.state, halted.ai.status], [10, 'paused', 'dependency_unavailable']);
+  const halted = s.page(); assert.deepEqual([halted.items.length, halted.continuation.state, halted.ai.status], [FULL, 'paused', 'dependency_unavailable']);
   assert.equal(s.service.available(), false); assert.equal(s.service.readiness().reason, 'dependency_unavailable');
 });
 
@@ -431,7 +432,7 @@ test('no provider call starts without the time to finish it; the next task makes
 });
 test('a check reads descriptions in feed order, only as many as one request holds', async (t) => {
   const s = setup(t, { jobs: postings(60), read: () => ({ text: 'A documented four day week. '.repeat(170) }) }); s.page(); await s.run();
-  assert.ok(s.checked[0].length >= 4 && s.checked[0].length < 12, `${s.checked[0].length} long postings fit one request`);
+  assert.ok(s.checked[0].length >= 4 && s.checked[0].length < JEV_MAX_CANDIDATES, `${s.checked[0].length} long postings fit one request`);
   assert.deepEqual(s.reads, postings(s.reads.length).map((job) => job.id)); assert.ok(s.reads.length <= s.checked[0].length + 6);
 });
 
@@ -450,7 +451,7 @@ test('the API queues by the runner\'s heartbeat and never executes; work runs un
     provider: { classifierVersion: CLASSIFIER_VERSION, available: () => true, classify: async () => { executed++; return { decisions: [] }; } } });
   assert.deepEqual([api.available(), api.readiness().executionAvailable, api.readiness().role], [true, false, 'queue']);
   api.page(s.request()); const refused = await api.runTask(s.claim()); assert.equal(refused.output.pause, 'dependency_unavailable'); assert.equal(executed, 0);
-  s.advance(5001); api.page(s.request()); await s.run(); assert.equal(api.page(s.request()).items.length, 10);
+  s.advance(5001); api.page(s.request()); await s.run(); assert.equal(api.page(s.request()).items.length, FULL);
   // Without a heartbeat nothing new is queued, and decided rows stay readable.
   published = null; assert.equal(api.available(), false); assert.equal(api.page(s.request()).continuation.state, 'exhausted');
   s.save({ search: 'other', condition: 'Another condition.' }); assert.equal(api.page(s.request({ search: 'other' })).ai.status, 'dependency_unavailable'); assert.equal(s.queued(), 0);

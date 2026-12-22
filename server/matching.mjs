@@ -2,7 +2,7 @@
 // a page shows, and one small work row per search schedules the next checks.
 // Read when changing how postings are checked, delivered or kept.
 import { randomUUID } from 'node:crypto';
-import { canonicalCondition, CLASSIFIER_VERSION, planJevBatch } from './jev.mjs';
+import { canonicalCondition, CLASSIFIER_VERSION, JEV_MAX_CANDIDATES, planJevBatch } from './jev.mjs';
 import { conditions } from './job-search.mjs';
 import { conditionHash, createVerdicts, DECISIONS, precedes, RETENTION_MS } from './match-verdicts.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, transaction } from './store.mjs';
@@ -35,9 +35,9 @@ const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].in
 // (server/descriptions.mjs), needed with a provider. runnerClassifier (API role): returns the
 // classifier version the same-build runner publishes in its heartbeat while it
 // can execute AI matching, otherwise null. ledger: the shared spend ledger, whose
-// owner rows go with the owner's other matching data. batchSize: postings per request, below 24 only in tests.
+// owner rows go with the owner's other matching data. batchSize: postings per request, fewer than JEV_MAX_CANDIDATES only in tests.
 export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider = null, descriptions = null, ledger = null,
-  batchSize = 24, runnerClassifier, readOnlyProvider = false, ownerAuthority, taskAdmission, readingPreferences } = {}) {
+  batchSize = JEV_MAX_CANDIDATES, runnerClassifier, readOnlyProvider = false, ownerAuthority, taskAdmission, readingPreferences } = {}) {
   if (!db || !feed?.coverage || !feed?.publicJob || !tasks?.enqueue || !tasks?.get || !tasks?.complete) throw new TypeError('Matching dependencies are required.');
   if (typeof readOnlyProvider !== 'boolean' || (runnerClassifier != null && typeof runnerClassifier !== 'function')) throw new TypeError('Invalid matching role configuration.');
   // Verdicts are keyed by the classifier version. A worker uses its provider's
@@ -59,7 +59,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   const workMs = config.matching?.workMs ?? 60_000;
   // Accepted rows kept checked ahead of what the reader has fetched: one page by default.
   const lookahead = config.matching?.lookahead ?? 12;
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 24
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > JEV_MAX_CANDIDATES
       || !Number.isInteger(lookahead) || lookahead < 12 || lookahead > 48
       || !Number.isInteger(workMs) || workMs < 1 || workMs > 60_000) throw new TypeError('Invalid matching bounds.');
   db.exec(`
