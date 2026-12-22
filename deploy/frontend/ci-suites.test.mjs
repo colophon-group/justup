@@ -1,4 +1,4 @@
-// Test backend suite availability without pretending an absent backend has passed its contracts.
+// Suites find every test file, and a directory that is missing or has no tests fails.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
@@ -8,10 +8,10 @@ import { deploymentTests } from '../../scripts/test-deployment.mjs';
 import { serverTests } from '../../scripts/test-server.mjs';
 import { webTests } from '../../scripts/test-web.mjs';
 
-test('server absence is explicit, while a present server without tests fails closed and nested tests are discovered', () => {
+test('a missing server directory and one without tests fail, and nested tests are discovered', () => {
   const root = mkdtempSync(join(tmpdir(), 'justup-suite-'));
   try {
-    assert.equal(serverTests(root), null);
+    assert.throws(() => serverTests(root), /server directory is missing/);
     mkdirSync(join(root, 'server'));
     writeFileSync(join(root, 'server/auth.mjs'), '// fixture');
     assert.throws(() => serverTests(root), /without registered/);
