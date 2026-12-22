@@ -5,7 +5,7 @@ read_when: Changing durable SQL names, the schema epoch or restoring a database.
 
 # Database schema
 
-The application SQLite schema epoch is **12**. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
+The application SQLite schema epoch is **13**. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
 auth-owned restore receipt report this same epoch. `server/schema.mjs` owns the epoch; each feature module
 creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 
@@ -85,7 +85,8 @@ new one, for example for a release with another epoch. It runs as the API's user
 earlier one, reads `JUSTUP_DB_PATH` and `JUSTUP_SHARED_STATE`, and prints
 `{"database":"created","schemaVersion":<epoch>,"setAside":"<folder>","removals":<count>}`.
 
-- `<file>` is the one the host writes when the site first opens.
+- `<file>` is `.was-open` on the database's volume, which the host writes when the site first opens. No other name is
+  taken, because a wrong one would look like a site that was never open.
 - `<folder>` is an empty folder for the old files, `set-aside-<time>` with a time like `20261222T074135116Z`. It belongs to
   the API's user, who alone can read it. With shared state its parent has to belong to root and be writable by nobody
   else, so that no service can put another folder or a link in its place.
@@ -101,7 +102,7 @@ The command refuses when readers may have been there, and then moves nothing:
 
 | Cause | When |
 |---|---|
-| `site_was_opened` | The host's file exists, or the deletion journal says that the site was open. The API writes that line before it lets the first reader in. A journal that `--new-deletion-journal` made has it too, because only the lost one knew |
+| `site_was_opened` | The host's file exists, or the deletion journal or the database says that the site was open. The API writes that before it lets the first reader in. A journal that `--new-deletion-journal` made has it too, because only the lost one knew |
 | `opening_unknown` | The folder of the host's file cannot be read, or is not on the volume of the database |
 | `database_has_accounts`, `database_has_visitors`, `database_has_billing` | One account, one visitor or workspace, or one billing record |
 | `database_has_other_data` | A row in a table that a closed site does not fill |
@@ -117,7 +118,7 @@ database, and `--create-database` refuses with `database_recreation_begun`.
 
 `--delete-set-aside <folder>` deletes the old files in one such folder, by their names and never a whole tree. It
 refuses with `database_has_no_import` until the live database holds a finished import that began after the folder's
-time. The empty folder goes too where the user may remove it; on the host root removes it.
+time and brought postings. The empty folder goes too where the user may remove it; on the host root removes it.
 
 A table that a closed site fills has to be named in `recreate-database.mjs`; a row in any other table stops the command.
 

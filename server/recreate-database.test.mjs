@@ -31,7 +31,7 @@ const edit = (path, text) => { const db = new DatabaseSync(path); try { db.exec(
 function newFolder(volume, at) { const path = join(volume, `set-aside-${new Date(at).toISOString().replace(/[-:.]/g, '')}`); mkdirSync(path, { mode: 0o700 }); return path; }
 // A volume like the host's, with everything the programs of a closed site write.
 async function closedSite(t) {
-  const volume = temporary(t), state = join(volume, 'state'), dbPath = join(state, NAME), openedPath = join(volume, '.opened');
+  const volume = temporary(t), state = join(volume, 'state'), dbPath = join(state, NAME), openedPath = join(volume, '.was-open');
   createDatabase(dbPath);
   const app = await start(dbPath); sweepWindow(app.store, generatedJobs(20, 4, seededRandom(1)), WINDOW_AT); await app.close();
   edit(dbPath, "INSERT INTO justup_model_spend VALUES('anthropic',20000,'app','','hiring_wire',3,0,70)");
@@ -54,9 +54,9 @@ test('a closed site starts over, keeps its old files until the next import, and 
   recreate(site);
   const db = new DatabaseSync(site.dbPath); assert.equal(db.prepare('SELECT settled_nano FROM justup_model_spend').get().settled_nano, 70); db.close();
   await assertRecreated(site, journal);
-  const old = site.folder, run = (status, at) => edit(site.dbPath, `INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,error) VALUES(${status === 'failed' ? 'NULL' : `'g${at}'`},'${status}',${at},${at + 1},${status === 'failed' ? "'x'" : 'NULL'})`);
-  for (const [status, at] of [[null], ['failed', AT + 1], ['succeeded', AT]]) { if (status) run(status, at); assert.throws(() => deleteSetAside(site), { code: 'database_has_no_import' }); assert.ok(existsSync(join(old, NAME))); }
-  run('succeeded', AT + 1); assert.equal(deleteSetAside(site), 2); assert.equal(existsSync(old), false); assert.throws(() => deleteSetAside(site), { code: 'set_aside_unsafe' });
+  const old = site.folder, run = (status, at, seen = 1) => edit(site.dbPath, `INSERT INTO justup_ingest_runs(seen,generation,status,started_at,finished_at,error) VALUES(${seen},${status === 'failed' ? 'NULL' : `'g${at}'`},'${status}',${at},${at + 1},${status === 'failed' ? "'x'" : 'NULL'})`);
+  for (const [status, at, seen] of [[null], ['failed', AT + 1], ['succeeded', AT], ['succeeded', AT + 2, 0]]) { if (status) run(status, at, seen); assert.throws(() => deleteSetAside(site), { code: 'database_has_no_import' }); assert.ok(existsSync(join(old, NAME))); }
+  run('succeeded', AT + 5); assert.equal(deleteSetAside(site), 2); assert.equal(existsSync(old), false); assert.throws(() => deleteSetAside(site), { code: 'set_aside_unsafe' });
   await (await start(site.dbPath)).close();
 });
 
@@ -64,6 +64,8 @@ test('the database of the release before, one no service has opened and one with
   for (const prepare of [site => edit(site.dbPath, `PRAGMA user_version = ${SCHEMA_VERSION - 1}`), site => writeFileSync(`${site.dbPath}-journal`, '')]) {
     const site = await closedSite(t), journal = readFileSync(site.journalPath, 'utf8'); prepare(site); recreate(site); await assertRecreated(site, journal);
   }
+  // Tables to carry over that this release does not know or knows otherwise, but without a row.
+  const odd = await closedSite(t); edit(odd.dbPath, 'CREATE TABLE justup_removals(id TEXT); ALTER TABLE justup_model_spend_halts ADD COLUMN extra TEXT'); assert.equal(recreate(odd).removals, 0);
   const volume = temporary(t), dbPath = join(volume, NAME); createDatabase(dbPath); recreateDatabase({ dbPath }); openStore(dbPath).close();
 });
 
@@ -83,7 +85,9 @@ test('whatever shows that readers were there is named, and nothing is moved', as
     ['database_has_other_data', sql("INSERT INTO justup_viewed VALUES('v','j',1)")],
     // A table that nobody has sorted yet, and one that this release has no place for.
     ['database_has_other_data', sql('CREATE TABLE justup_new(id INTEGER); INSERT INTO justup_new VALUES(1)')],
-    ['database_carry_failed', sql("ALTER TABLE justup_model_spend ADD COLUMN extra TEXT")],
+    // Rows to carry over with a column this release does not know, without one it needs, and with a value it refuses.
+    ['database_carry_failed', sql('ALTER TABLE justup_model_spend ADD COLUMN extra TEXT')], ['database_carry_failed', sql('ALTER TABLE justup_model_spend DROP COLUMN calls')],
+    ['database_carry_failed', sql("DROP TABLE justup_model_spend_halts; CREATE TABLE justup_model_spend_halts(provider TEXT, reason TEXT, created_at); INSERT INTO justup_model_spend_halts VALUES('anthropic','x','yesterday')")],
     ['database_has_deletions', line('{"at":1,"kind":"account","id":"someone"}\n')],
     ['deletion_journal_unknown', line('{"at":1,"ki')], ['deletion_journal_unknown', line('damaged\n')], ['deletion_journal_unknown', () => rmSync(site.journalPath)],
     ['database_damaged', sql('DROP TABLE auth_accounts')],
@@ -97,7 +101,8 @@ test('whatever shows that readers were there is named, and nothing is moved', as
   }
   // Who cannot see the volume cannot know that the site was never open.
   restore();
-  for (const openedPath of ['.opened', join(site.volume, 'missing', '.opened'), join(temporary(t), '.opened')]) assert.throws(() => recreate({ ...site, openedPath }), { code: 'opening_unknown' });
+  for (const openedPath of ['.was-open', join(site.volume, 'missing', '.was-open'), join(temporary(t), '.was-open')]) assert.throws(() => recreate({ ...site, openedPath }), { code: 'opening_unknown' });
+  assert.throws(() => recreate({ ...site, openedPath: join(site.volume, '.was-opened') }), { code: 'opening_unknown' });
   recreate(site);
 });
 
@@ -155,7 +160,7 @@ test('nothing goes where somebody else put a link, another folder or a file', as
   renameSync(site.state, `${site.state}-real`); symlinkSync(`${site.state}-real`, site.state); assert.throws(() => recreate(site), { code: 'set_aside_unsafe' }); unlinkSync(site.state); renameSync(`${site.state}-real`, site.state);
   recreate(site);
   // Deleting follows no link, takes no other folder, and leaves what it does not know.
-  edit(site.dbPath, `INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at) VALUES('new','succeeded',${AT + 1},${AT + 2})`);
+  edit(site.dbPath, `INSERT INTO justup_ingest_runs(generation,status,seen,started_at,finished_at) VALUES('new','succeeded',1,${AT + 1},${AT + 2})`);
   const remains = given => { assert.throws(() => deleteSetAside({ ...site, folder: given }), { code: 'set_aside_unsafe' }); assert.equal(readdirSync(site.folder).length >= 2 && readFileSync(join(elsewhere, 'file'), 'utf8'), 'kept'); };
   remains(elsewhere); remains(site.state); remains(join(site.volume, 'again', 'set-aside-20261031T120100000Z'));
   const linked = join(site.volume, 'set-aside-20261031T120200000Z'); symlinkSync(elsewhere, linked); remains(linked);
@@ -172,6 +177,9 @@ test('the opening is in the journal before the API is there, once and for good',
   // Entries expire, the opening does not.
   writeFileSync(site.journalPath, `${JSON.stringify({ at: Date.now() - 8 * day, kind: 'account', id: 'gone' })}\n`, { flag: 'a' });
   await (await start(site.dbPath)).close(); assert.deepEqual(lines().map(line => Object.keys(line)[0]), ['journal', 'opened']);
+  // An older copy of the journal does not know of the opening. The database does.
+  const latest = readFileSync(site.journalPath, 'utf8'); writeFileSync(site.journalPath, latest.split('\n').filter(line => !line.includes('opened')).join('\n'));
+  await assert.rejects(start(site.dbPath), /before the site opened/); assert.throws(() => recreate(site), { code: 'site_was_opened' }); writeFileSync(site.journalPath, latest);
   // Without its journal the API does not open the site.
   const text = readFileSync(site.journalPath); rmSync(site.journalPath); await assert.rejects(start(site.dbPath, open)); writeFileSync(site.journalPath, text, { mode: 0o600 });
 });
@@ -236,6 +244,6 @@ test('the commands print what they did, or one line with the reason', async t =>
   const { status, stdout } = run(['--recreate-database', site.openedPath, site.folder]), result = JSON.parse(stdout);
   assert.equal(status, 0); assert.deepEqual([result.database, result.schemaVersion, result.removals, jobs(join(result.setAside, NAME))], ['created', SCHEMA_VERSION, null, 20]);
   assert.deepEqual(run(['--delete-set-aside', site.folder]), refused('database_has_no_import'));
-  edit(site.dbPath, `INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at) VALUES('new','succeeded',${Date.now() + 1000},${Date.now() + 2000})`);
+  edit(site.dbPath, `INSERT INTO justup_ingest_runs(generation,status,seen,started_at,finished_at) VALUES('new','succeeded',1,${Date.now() + 1000},${Date.now() + 2000})`);
   assert.deepEqual(JSON.parse(run(['--delete-set-aside', site.folder]).stdout), { setAside: 'deleted', files: 2 });
 });

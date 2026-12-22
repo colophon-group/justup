@@ -75,16 +75,17 @@ function exists(path) {
 // What the database noted about its journal: the identity, when it last saw it, and
 // the newest deletion in it. A backup carries the note as of the time it was taken.
 const createNote = db => db.exec(`CREATE TABLE IF NOT EXISTS justup_deletion_journal(id INTEGER PRIMARY KEY CHECK(id=1),
-  journal_id TEXT NOT NULL,seen_at INTEGER NOT NULL,last_at INTEGER,last_id TEXT) STRICT`);
+  journal_id TEXT NOT NULL,seen_at INTEGER NOT NULL,last_at INTEGER,last_id TEXT,opened_at INTEGER) STRICT`);
 const readNote = db => db.prepare('SELECT * FROM justup_deletion_journal WHERE id=1').get();
-const writeNote = (db, { journal, at, last }) => db.prepare('INSERT OR REPLACE INTO justup_deletion_journal VALUES(1,?,?,?,?)').run(journal, at, last?.at ?? null, last?.id ?? null);
+const writeNote = (db, { journal, at, last, opened }) => db.prepare('INSERT OR REPLACE INTO justup_deletion_journal VALUES(1,?,?,?,?,?)').run(journal, at, last?.at ?? null, last?.id ?? null, opened);
 const newest = entries => entries.findLast(entry => !entry.kept);
 // Why this journal cannot be the noted one, or null. The noted deletion must be in
 // it unless it has expired; otherwise the file is an old or shortened copy.
-function mismatch(note, { journal, since, entries }) {
+function mismatch(note, { journal, since, opened, entries }) {
   if (note.journal_id !== journal) return 'The deletion journal belongs to another database.';
   if (note.last_id !== null && note.last_at >= since && !entries.some(entry => entry.at === note.last_at && entry.id === note.last_id))
     return 'The deletion journal lacks deletions that the database knows. Put its latest copy back.';
+  if (opened === null && (note.opened_at ?? null) !== null) return 'The deletion journal is from before the site opened. Put its latest copy back.';
   return null;
 }
 
@@ -151,7 +152,8 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
       const entry = { at: currentTime(), kind, id };
       append(entry);
       // Commits or rolls back with the deletion itself.
-      writeNote(db, { journal: readNote(db).journal_id, at: entry.at, last: entry });
+      const { journal_id: journal, opened_at: opened } = readNote(db);
+      writeNote(db, { journal, at: entry.at, last: entry, opened });
       setWorking(true);
     } catch (error) { setWorking(false, error); throw unavailable(); }
     // Transactions are synchronous: this one has ended when the callback runs.
@@ -164,7 +166,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
       settle();
       transaction(db, () => {
         const state = current(), at = currentTime(), cutoff = now() - DELETION_RETENTION_MS;
-        writeNote(db, { journal: state.journal, at, last: newest(state.entries) });
+        writeNote(db, { journal: state.journal, at, last: newest(state.entries), opened: state.opened });
         if (state.entries.some(entry => entry.at <= cutoff)) write(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1), opened: state.opened,
           entries: state.entries.filter(entry => entry.at > cutoff && !entry.kept) });
         end = null;
@@ -187,11 +189,16 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     // after the database last saw the journal. Anything else is an older copy.
     if (kept.some(entry => entry !== last || entry.at > note.seen_at + SEEN_WINDOW_MS)) throw new Error('The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.');
     if (kept.length) { append({ kept: last.id }); last.kept = true; }
-    writeNote(db, { journal: state.journal, at: currentTime(), last: newest(state.entries) });
+    writeNote(db, { journal: state.journal, at: currentTime(), last: newest(state.entries), opened: state.opened });
   });
   // Before the first reader is let in. It stays in the journal for good, also when a restored database is older.
   function noteOpening() {
-    transaction(db, () => { if (current().opened === null) append({ opened: now() }); });
+    transaction(db, () => {
+      if (current().opened !== null) return;
+      const { journal_id: journal, seen_at: at, last_at, last_id } = readNote(db), opened = now();
+      append({ opened });
+      writeNote(db, { journal, at, last: last_id === null ? null : { at: last_at, id: last_id }, opened });
+    });
   }
   return { ok: () => working, noteOpening, record, settle, maintain };
 }
@@ -200,7 +207,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
 export function noteNewDeletionJournal({ db, now = Date.now }) {
   const journal = randomUUID(), at = now();
   createNote(db);
-  writeNote(db, { journal, at, last: null });
+  writeNote(db, { journal, at, last: null, opened: null });
   return { journal, since: at, opened: null, entries: [] };
 }
 export const placeNewDeletionJournal = (path, state) => place(path, state, linkSync);
@@ -222,7 +229,7 @@ export function startNewDeletionJournal({ db, path, now = Date.now }) {
     const journal = randomUUID(), at = Math.max(now(), note?.seen_at ?? 0);
     // Only the old one knew whether the site was ever open.
     write(path, { journal, since: at, opened: at, entries: [] });
-    writeNote(db, { journal, at, last: null });
+    writeNote(db, { journal, at, last: null, opened: at });
   });
 }
 
@@ -236,10 +243,13 @@ export function deletionsToReplay({ db, path }) {
   return { deletions: state.entries.filter(entry => !entry.kept && stored(db, entry)), lastEntryAt: newest(state.entries)?.at ?? null };
 }
 
-// What the journal knows of readers: whether the site was open, and whether somebody deleted something. Throws when the
+// What the journal and the note of it know of readers: whether the site was open, and whether somebody deleted something. Throws when the
 // journal is not whole or is not the one the database noted.
 export function readerTraces({ db, path }) {
-  const state = read(path), note = readNote(db), problem = note ? mismatch(note, state) : 'The database has no note of its deletion journal.';
+  const note = readNote(db);
+  // Also when the journal is an older copy. The release before may have had no such column.
+  if ((note?.opened_at ?? null) !== null) return { opened: true, deletions: false };
+  const state = read(path), problem = note ? mismatch(note, state) : 'The database has no note of its deletion journal.';
   if (problem || state.torn) throw new Error(problem ?? 'The deletion journal ends in the middle of a line.');
   return { opened: state.opened !== null, deletions: state.entries.some(entry => Object.hasOwn(TABLES, entry.kind)) };
 }

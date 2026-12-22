@@ -34,12 +34,12 @@ const hasRows = (db, table) => Boolean(db.prepare(`SELECT 1 FROM "${table}" LIMI
 function carry(from, to) {
   try {
     createSpendLedger({ db: to });
-    const old = tablesOf(from), known = tablesOf(to), counts = new Map();
+    const old = tablesOf(from), counts = new Map();
     transaction(to, () => {
       for (const table of CARRIED) if (old.includes(table)) {
         const columns = columnsOf(from, table).map(name => `"${name}"`), rows = from.prepare(`SELECT ${columns} FROM "${table}"`).all();
         counts.set(table, rows.length);
-        if (!known.includes(table) && !rows.length) continue;
+        if (!rows.length) continue;
         const insert = to.prepare(`INSERT INTO "${table}"(${columns}) VALUES(${columns.map(() => '?')})`);
         for (const row of rows) insert.run(...Object.values(row));
       }
@@ -52,6 +52,8 @@ function carry(from, to) {
 // of the database's volume, would look like a site that was never open.
 function assertNeverOpened(path, dbPath) {
   if (path === undefined) return;
+  // Any other name would never be there.
+  if (basename(path) !== '.was-open') throw refusal('opening_unknown');
   let opened;
   try {
     const folder = dirname(path);
@@ -171,7 +173,7 @@ export function recreateDatabase({ dbPath, openedPath, folder: given, sharedStat
   } finally { try { built?.discard(); } finally { db?.close(); } }
 }
 
-// Deletes the old files in one such folder, once the live database holds a finished import that began later. It deletes the
+// Deletes the old files in one such folder, once the live database holds a finished import that began later and brought postings. It deletes the
 // files it knows by name and never a tree. The empty folder goes too where this user may remove it; on the host root does.
 export function deleteSetAside({ dbPath, folder, sharedState = false }) {
   const target = resolve(dbPath), names = [deletionJournalPath(target), target, ...SIDE_FILES.map(end => target + end)].map(path => basename(path));
@@ -179,7 +181,7 @@ export function deleteSetAside({ dbPath, folder, sharedState = false }) {
   const db = connectDatabase(target, { readOnly: true });
   try {
     assertFolder(folder, target, sharedState);
-    const last = db.prepare("SELECT max(started_at) AS at FROM justup_ingest_runs WHERE status='succeeded'").get().at;
+    const last = db.prepare("SELECT max(started_at) AS at FROM justup_ingest_runs WHERE status='succeeded' AND seen>0").get().at;
     if (last === null || stamp(last) <= NAME.exec(basename(folder))[1]) throw refusal('database_has_no_import');
   } finally { db.close(); }
   const found = readdirSync(folder);
