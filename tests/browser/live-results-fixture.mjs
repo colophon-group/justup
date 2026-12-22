@@ -53,8 +53,8 @@ export async function liveFixture() {
     catch { res.writeHead(404); res.end(); }
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  const snapshot = ({ items = current.slice(0, 96), reason = 'changed', revision = searches[0].revision, id = Buffer.from(String(++sequence).padStart(32, '0')).toString('base64url'), asOf = new Date(Date.UTC(2026, 10, 2, 12, 0, sequence)).toISOString() } = {}) => {
-    const event = { schemaVersion: 1, scope: 'active_search', searchId: 'search-1', revision, asOf, reason, basis: `import-${generation}`, access: 'full', searches: [{ searchId: 'search-1', revision, items, continuation: { state: current.length > items.length ? 'open' : 'exhausted', cursor: null, retryAfterMs: null }, ai: { status: settledAi }, hiddenMatches: { status: 'exact', count: 0 } }] };
+  const snapshot = ({ items = current.slice(0, 96), reason = 'changed', revision = searches[0].revision, id = Buffer.from(String(++sequence).padStart(32, '0')).toString('base64url'), asOf = new Date(Date.UTC(2026, 10, 2, 12, 0, sequence)).toISOString(), page = {} } = {}) => {
+    const event = { schemaVersion: 1, scope: 'active_search', searchId: 'search-1', revision, asOf, reason, basis: `import-${generation}`, access: 'full', searches: [{ searchId: 'search-1', revision, items, continuation: { state: current.length > items.length ? 'open' : 'exhausted', cursor: null, retryAfterMs: null }, ai: { status: settledAi }, hiddenMatches: { status: 'exact', count: 0 }, ...page }] };
     for (const stream of connections) stream.res.write(`id: ${id}\nevent: snapshot\ndata: ${JSON.stringify(event)}\n\n`);
     return { id, event };
   };
