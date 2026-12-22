@@ -366,6 +366,7 @@ class Host:
         missing = [name for name in CONFIG if name not in config]
         if missing:
             raise Refused(f"The request lacks configuration: {', '.join(missing)}")
+        self.check_alert_share(config["alert.env"], config["runner.json"])
         directory = slot / "config"
         directory.mkdir()
         directory.chmod(0o711)
@@ -381,6 +382,20 @@ class Host:
                     # The runner accepts only a path without links.
                     "JUSTUP_RUNNER_CONFIG": f"{VOLUME}/releases/{slot.name}/config/runner.json"}
         self.write(slot / "identity.env", "".join(f"{key}={value}\n" for key, value in identity.items()).encode(), 0o644)
+
+    @staticmethod
+    def check_alert_share(alert: bytes, runner: bytes) -> None:
+        """Alert mails and sign-in codes share one mail plan, so alerts stay below the part kept for them."""
+        daily = re.findall(rb"^JUSTUP_ALERT_MAX_DAILY=([1-9][0-9]{0,4})$", alert, re.MULTILINE)
+        if len(daily) != 1:
+            raise Refused("config/alert.env needs JUSTUP_ALERT_MAX_DAILY, a whole number")
+        try:
+            sign_in = json.loads(runner).get("signInMail")
+            reserve = None if sign_in is None else int(sign_in["alertReserve"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise Refused("config/runner.json is not a configuration with signInMail.alertReserve") from None
+        if reserve is not None and int(daily[0]) >= reserve:
+            raise Refused("JUSTUP_ALERT_MAX_DAILY in config/alert.env must be below signInMail.alertReserve in config/runner.json")
 
     @staticmethod
     def group(name: str) -> int:

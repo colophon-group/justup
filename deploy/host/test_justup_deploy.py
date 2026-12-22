@@ -30,7 +30,7 @@ tool = importlib.util.module_from_spec(spec)
 loader.exec_module(tool)
 
 CONFIG = {"api.env": b"JUSTUP_TRUSTED_INGRESS_SECRET=synthetic\n", "runner.env": b"# none\n", "runner.json": b"{}", "tunnel.env": b"TUNNEL_TOKEN=synthetic\n",
-          "alert.env": b"JUSTUP_ALERT_EMAIL=operator@example.org\n", "backup.env": b"# none\n", "ingest.env": b"# defaults\n"}
+          "alert.env": b"JUSTUP_ALERT_EMAIL=operator@example.org\nJUSTUP_ALERT_MAX_DAILY=5\n", "backup.env": b"# none\n", "ingest.env": b"# defaults\n"}
 
 
 def request(archive, config=None, extra=()):
@@ -240,6 +240,9 @@ class DeployTest(unittest.TestCase):
             "manifest does not match": lambda: tool.handle(self.host, [], f"deploy {'a' * 64}", request(archive.read_bytes())),
             "lacks configuration: tunnel.env": lambda: self.deploy(config={name: value for name, value in CONFIG.items() if name != "tunnel.env"}),
             "not a setting": lambda: self.deploy(config={**CONFIG, "api.env": f"JUSTUP_BUILD_ID={build}\n".encode()}),
+            "needs JUSTUP_ALERT_MAX_DAILY": lambda: self.deploy(config={**CONFIG, "alert.env": b"JUSTUP_ALERT_EMAIL=operator@example.org\n"}),
+            "must be below signInMail.alertReserve": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{"alertReserve":5}}'}),
+            "not a configuration with signInMail": lambda: self.deploy(config={**CONFIG, "runner.json": b'{"signInMail":{}}'}),
             "Unexpected entry in the request: ../escape": lambda: self.deploy(extra=[("../escape", b"")]),
             "Unexpected entry in the request: config/other": lambda: self.deploy(extra=[("config/other", b"")]),
             "could not be stored|lacks files|ends early": lambda: tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes()[:-2000])),

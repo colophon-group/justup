@@ -38,13 +38,19 @@ overridden, or older entries remain. Read the logs as root with `journalctl --na
 
 ## Operator mail
 
-`alert.mjs` looks at Justup every five minutes, and at once when an ingest run or a backup fails: the services, the ingest, the
-backup and their timers, a release activation that was cut off, and the health answer of the public site. It mails the operator through
-Resend, from the same address as account mail.
+`alert.mjs` looks at Justup every five minutes, and at once when an ingest run or a backup fails: the services, the
+ingest, the backup and their timers, a release activation that was cut off, the sign-in mail, and the health answer of
+the public site. It mails the operator through Resend, from the same address as account mail.
 
 - One mail when a problem starts or changes, and one when it ends. Problems found together share a mail.
 - For the ingest: one mail at the first failed, refused or overdue sweep, one reminder when the last accepted sweep is
   12 hours old, and one when a newer sweep is accepted.
+- For the ingest, an accepted sweep of a source that stands still counts as none once the API calls the listings
+  out of date.
+- For sign-in: when the site stops offering codes, when 80% and when all of the code mails of a day or month are used,
+  when Resend refuses mail for its quota, and when the runner gave up a code mail.
+- At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The last
+  one says that no more follow. The first mail of the next day lists what is wrong then.
 - A mail names the unit, the time and the codes and counts of its last structured log line, never other log text.
 
 What it found is kept in `/srv/justup_preview/alert/state.json`, so a restart of the host repeats nothing. A mail that
@@ -395,7 +401,7 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | `runner.env` | Provider keys and limits of the runner. |
 | `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. Without `harness`, company research is off. With it, the value is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
 | `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
-| `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, and `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key. |
+| `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key, and `JUSTUP_ALERT_MAX_DAILY`, how many alert mails may go out in a day: at least 2 and less than `signInMail.alertReserve` in `runner.json`. |
 | `backup.env` | `JUSTUP_BACKUP_RECIPIENT`, the public `age1…` key of the [owner's pair](#set-up-the-keys-and-the-bucket); `JUSTUP_BACKUP_ENDPOINT`, `https://<account-id>.r2.cloudflarestorage.com`; `JUSTUP_BACKUP_ACCESS_KEY_ID` and `JUSTUP_BACKUP_SECRET_ACCESS_KEY`, limited to the bucket. |
 | `ingest.env` | `JUSTUP_INGEST_*` settings. A file with only a comment keeps the defaults. |
 

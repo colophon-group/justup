@@ -6,15 +6,17 @@ import { policyDocuments } from '../../web/policies/render.ts';
 const PREFIXES = ['', '/de', '/fr', '/it', '/es'];
 // The landing page and catalogue of every language, and every notice. checkCompanyPages adds the company pages.
 export const PAGES = [...PREFIXES.map(prefix => `${prefix}/`), ...PREFIXES.map(prefix => `${prefix}/companies`), ...policyDocuments().keys()];
-// The site reads as a finished product in every language.
+// The site reads as a finished product in every language. Italian "prova" and Spanish "prueba" also mean "evidence" and
+// "try", so they count only in phrases that speak of a trial.
 const UNFINISHED = new RegExp(`(?<![\\p{L}])(?:${[
   'preview', 'beta', 'prototype', 'illustrative', 'coming soon', 'not open yet', 'trial', 'invite code', 'invitation code',
   'Vorschauversion', 'Testversion', 'Testzeitraum', 'demnächst', 'Einladungscode',
   'essai', 'bientôt disponible', 'code d’invitation',
-  'versione di prova', 'periodo di prova', 'prova gratuita', 'prossimamente', 'codice di invito',
-  'versión de prueba', 'período de prueba', 'prueba gratuita', 'próximamente', 'código de invitación'].join('|')})(?![\\p{L}])`, 'giu');
+  '(?:versione|periodo|giorni|settimana|mese) di prova', 'eventuale prova', 'in prova', 'prova gratuita', 'prossimamente', 'codice di invito',
+  '(?:versión|per[ií]odo|días|semana|mes) de prueba', 'cualquier prueba', 'a prueba', 'prueba gratuita', 'próximamente', 'código de invitación'].join('|')})(?![\\p{L}])`, 'giu');
 // Places that still have such a word. An entry whose word is gone fails the check and is deleted.
-const KNOWN = { '/usage.html': ['trial'], '/usage.de.html': ['Testzeitraum'], '/usage.fr.html': ['essai'] };
+const KNOWN = { '/usage.html': ['trial'], '/usage.de.html': ['Testzeitraum'], '/usage.fr.html': ['essai'],
+  '/usage.it.html': ['eventuale prova'], '/usage.es.html': ['cualquier prueba'] };
 // Employers' own words: listings, company names and descriptions, roles and skills.
 const EMPLOYERS = ['[data-job]', '.company-info', '.company-industry', '.report-identity h1', '.company-subtitle', '.report-description',
   '.report-role-list', '.report-skills', 'a[rel="noopener noreferrer"]'];
