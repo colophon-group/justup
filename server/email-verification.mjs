@@ -4,6 +4,7 @@ import { createHash,createHmac,randomUUID,timingSafeEqual } from 'node:crypto';
 import { createProcessingAdmission } from './processing-admission.mjs';
 import { normalizedEmail,createResendClient } from './account-provider-clients.mjs';
 import { problem,transaction } from './store.mjs';
+import { readerAdmission } from './tasks.mjs';
 
 const TTL=600_000,COOLDOWN=60_000,MAX_ATTEMPTS=5;
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -116,7 +117,7 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
         requireCurrent(ctx);
         if(previous){beforePrivateDelete();tasks.cancel(ctx.accountId,previous.task_id);db.prepare('DELETE FROM justup_email_challenges WHERE account_id=?').run(ctx.accountId);}
         if(db.prepare('SELECT count(*) n FROM justup_email_challenges').get().n>=100)throw problem('rate_limit',429);
-        const id=randomUUID(),task=tasks.enqueue({ownerId:ctx.accountId,kind:'email_verification',requestKey:ctx.body.requestKey,payload:{challengeId:id,locale:ctx.interfaceLocale,policyKey:current.key}});
+        const id=randomUUID(),task=tasks.enqueue({ownerId:ctx.accountId,kind:'email_verification',requestKey:ctx.body.requestKey,admission:readerAdmission(ctx),payload:{challengeId:id,locale:ctx.interfaceLocale,policyKey:current.key}});
         db.prepare('INSERT INTO justup_email_challenges(id,account_id,session_hash,email,status,created_at,expires_at,locale,policy_key,task_id,request_key,input_hash) VALUES(?,?,?,?,\'queued\',?,?,?,?,?,?,?)')
           .run(id,ctx.accountId,ctx.sessionHash,email,now(),now()+TTL,ctx.interfaceLocale,current.key,task.id,ctx.body.requestKey,inputHash);
       });

@@ -21,18 +21,39 @@ const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';
 export const BACKGROUND_KINDS = Object.freeze(['company_resolution', WIRE_KIND]);
 const RANK = "CASE kind WHEN 'company_resolution' THEN 1 WHEN 'hiring_wire' THEN 2 ELSE 0 END";
 const CLEANUP_KIND = 'billing_terminate';
-export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStoredTasks = 2048, maxCleanupReceipts = 16, maxPendingPerOwner = 4, maxAttempts = 3, retentionMs = 30 * DAY_MS } = {}) {
-  if (!db || ![maxActiveTasks, maxStoredTasks, maxCleanupReceipts, maxPendingPerOwner, maxAttempts, retentionMs].every((n) => Number.isSafeInteger(n) && n > 0)
-      || maxActiveTasks > 96 || maxStoredTasks > 2048 || maxCleanupReceipts > 96 || maxStoredTasks < maxActiveTasks || retentionMs > 30 * DAY_MS)
+// Billing receipts are evidence until billing absorbs them, so an owner's receipt
+// limit never removes them; the 30-day sweep still does, except for termination.
+const EVIDENCE = "kind LIKE 'billing\\_%' ESCAPE '\\'";
+const ACTIVE = "status IN ('pending','running')";
+const limitReached = () => Object.assign(problem('task_limit', 429, 'The task limit has been reached.'), { retryAfter: 60 });
+// One subscriber usually holds a whole IPv6 /48, so its /64s count as one network.
+function fairnessNetwork(network) {
+  if (network == null) return null;
+  if (typeof network !== 'string' || !network || network.length > 64) throw problem('invalid_input');
+  const v6 = /^([0-9a-f]{1,4}:[0-9a-f]{1,4}:[0-9a-f]{1,4}):[0-9a-f]{1,4}::\/64$/.exec(network);
+  return v6 ? `${v6[1]}::/48` : network;
+}
+// The admission of work a signed-in reader or visitor asked for in a request.
+export const readerAdmission = (ctx) => ({ network: ctx.network ?? null, fullAccess: ctx.viewer?.access?.fullAccess === true });
+export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxSharedTasks = 48, maxTasksPerNetwork = 8, maxReceiptsPerOwner = 64,
+  maxCleanupReceipts = 16, maxPendingPerOwner = 4, maxAttempts = 3, retentionMs = 30 * DAY_MS } = {}) {
+  if (!db || ![maxActiveTasks, maxSharedTasks, maxTasksPerNetwork, maxReceiptsPerOwner, maxCleanupReceipts, maxPendingPerOwner, maxAttempts, retentionMs]
+    .every((n) => Number.isSafeInteger(n) && n > 0)
+      || maxActiveTasks > 96 || maxSharedTasks > maxActiveTasks || maxTasksPerNetwork > maxSharedTasks || maxReceiptsPerOwner > 256
+      || maxReceiptsPerOwner < maxPendingPerOwner || maxCleanupReceipts > 96 || retentionMs > 30 * DAY_MS)
     throw new TypeError('Invalid task configuration.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_tasks (
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL, request_key TEXT NOT NULL,
     payload_json TEXT NOT NULL, output_json TEXT, status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','warning','failed','cancelled')),
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, lease_until INTEGER, lease_token TEXT, worker_id TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0, error_code TEXT, UNIQUE(owner_id,kind,request_key)
+    attempts INTEGER NOT NULL DEFAULT 0, error_code TEXT, shared INTEGER NOT NULL DEFAULT 0 CHECK(shared IN (0,1)), network TEXT,
+    UNIQUE(owner_id,kind,request_key)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS justup_tasks_owner ON justup_tasks(owner_id);
   CREATE INDEX IF NOT EXISTS justup_tasks_queue ON justup_tasks(status,created_at);`);
+  const columns = new Set(db.prepare('PRAGMA table_info(justup_tasks)').all().map((column) => column.name));
+  if (!columns.has('shared')) db.exec('ALTER TABLE justup_tasks ADD COLUMN shared INTEGER NOT NULL DEFAULT 0 CHECK(shared IN (0,1))');
+  if (!columns.has('network')) db.exec('ALTER TABLE justup_tasks ADD COLUMN network TEXT');
   // Called in the same transaction as each terminal failure of their kind, with
   // {id, ownerId, kind, errorCode}, however the task failed: by its handler, by
   // the runner, or by recovery of an expired lease.
@@ -59,11 +80,15 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     const task = byId(id);
     return task?.ownerId === ownerId ? task : null;
   }
-  function enqueue({ ownerId, kind, requestKey, payload }) {
+  // admission is {network, fullAccess} for work a reader asked for, and absent for
+  // system work. Work without full access shares a smaller pool, split by network.
+  function enqueue({ ownerId, kind, requestKey, payload, admission = null }) {
     if (typeof ownerId !== 'string' || !ownerId || ownerId.length > 128 || !KIND.test(kind ?? '')
         || typeof requestKey !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(requestKey)
-        || (kind === WIRE_KIND) !== (ownerId === WIRE_OWNER)) throw problem('invalid_input');
+        || (kind === WIRE_KIND) !== (ownerId === WIRE_OWNER)
+        || admission !== null && (typeof admission !== 'object' || typeof admission.fullAccess !== 'boolean')) throw problem('invalid_input');
     const json = boundedJson(payload, 16_384);
+    const shared = admission !== null && !admission.fullAccess, network = shared ? fairnessNetwork(admission.network ?? null) : null;
     const work=() => {
       const existing = db.prepare('SELECT * FROM justup_tasks WHERE owner_id=? AND kind=? AND request_key=?').get(ownerId, kind, requestKey);
       if (existing) {
@@ -72,19 +97,24 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
       }
       db.prepare("DELETE FROM justup_tasks WHERE updated_at<=? AND kind<>? AND status IN ('succeeded','warning','failed','cancelled')")
         .run(now() - retentionMs, CLEANUP_KIND);
-      // Account termination has a small bounded reserve alongside ordinary
-      // receipts. Its receipt can be released only after billing has absorbed
-      // the outcome; ordinary request-key receipts are never evicted.
-      const stored = kind === CLEANUP_KIND
-        ? db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE kind=?').get(CLEANUP_KIND).n
-        : db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE kind<>?').get(CLEANUP_KIND).n;
-      if (stored >= (kind === CLEANUP_KIND ? maxCleanupReceipts : maxStoredTasks)
-          || db.prepare("SELECT count(*) AS n FROM justup_tasks WHERE status IN ('pending','running')").get().n >= maxActiveTasks
-          || db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE owner_id=? AND status IN (\'pending\',\'running\')').get(ownerId).n >= maxPendingPerOwner) {
-        throw Object.assign(problem('task_limit', 429, 'The task limit has been reached.'), { retryAfter: 60 });
+      if (kind === CLEANUP_KIND) {
+        // Account termination has a small bounded reserve. Its receipt can be released
+        // only after billing has absorbed the outcome.
+        if (db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE kind=?').get(CLEANUP_KIND).n >= maxCleanupReceipts) throw limitReached();
+      } else {
+        // Each owner keeps its newest receipts; making room never touches another owner.
+        const stored = () => db.prepare('SELECT count(*) AS n FROM justup_tasks WHERE owner_id=? AND kind<>?').get(ownerId, CLEANUP_KIND).n;
+        const excess = stored() - maxReceiptsPerOwner + 1;
+        if (excess > 0) db.prepare(`DELETE FROM justup_tasks WHERE id IN (SELECT id FROM justup_tasks WHERE owner_id=? AND NOT ${ACTIVE} AND NOT ${EVIDENCE}
+          ORDER BY updated_at,id LIMIT ?)`).run(ownerId, excess);
+        if (stored() >= maxReceiptsPerOwner) throw limitReached();
       }
+      const active = (where = '1', ...values) => db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${ACTIVE} AND ${where}`).get(...values).n;
+      if (active() >= maxActiveTasks || active('owner_id=?', ownerId) >= maxPendingPerOwner
+          || shared && (active('shared=1') >= maxSharedTasks || network !== null && active('shared=1 AND network=?', network) >= maxTasksPerNetwork)) throw limitReached();
       const id = randomUUID(), at = now();
-      db.prepare('INSERT INTO justup_tasks (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at) VALUES (?,?,?,?,?,\'pending\',?,?)').run(id, ownerId, kind, requestKey, json, at, at);
+      db.prepare('INSERT INTO justup_tasks (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at,shared,network) VALUES (?,?,?,?,?,\'pending\',?,?,?,?)')
+        .run(id, ownerId, kind, requestKey, json, at, at, shared ? 1 : 0, network);
       return byId(id);
     };
     return db.isTransaction?work():transaction(db,work);
@@ -92,8 +122,8 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
   function recoverWithinTransaction() {
     const exhausted = db.prepare("SELECT id FROM justup_tasks WHERE status='running' AND lease_until<=? AND attempts>=?").all(now(), maxAttempts);
     db.prepare(`UPDATE justup_tasks SET status=CASE WHEN attempts>=? THEN 'failed' ELSE 'pending' END,
-      error_code=CASE WHEN attempts>=? THEN 'task_interrupted' ELSE NULL END,updated_at=?,lease_until=NULL,lease_token=NULL,worker_id=NULL
-      WHERE status='running' AND lease_until<=?`).run(maxAttempts, maxAttempts, now(), now());
+      error_code=CASE WHEN attempts>=? THEN 'task_interrupted' ELSE NULL END,network=CASE WHEN attempts>=? THEN NULL ELSE network END,updated_at=?,lease_until=NULL,lease_token=NULL,worker_id=NULL
+      WHERE status='running' AND lease_until<=?`).run(maxAttempts, maxAttempts, maxAttempts, now(), now());
     failed(exhausted.map(({ id }) => db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(id)).filter((row) => row?.status === 'failed'));
   }
   function recover() { return transaction(db, recoverWithinTransaction); }
@@ -122,7 +152,7 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     if (!TERMINAL.has(status) || status === 'cancelled' || (errorCode != null && !KIND.test(errorCode))) throw problem('invalid_input');
     const json = boundedJson(output);
     const work = () => {
-      const changed = db.prepare(`UPDATE justup_tasks SET status=?,output_json=?,error_code=?,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?
+      const changed = db.prepare(`UPDATE justup_tasks SET status=?,output_json=?,error_code=?,network=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?
         WHERE id=? AND status='running' AND lease_token=? AND lease_until>?`).run(status, json, errorCode, now(), id, leaseToken, now()).changes === 1;
       if (changed && status === 'failed') failed([db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(id)]);
       return changed;
@@ -162,11 +192,17 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
     return db.prepare('DELETE FROM justup_tasks WHERE owner_id=? AND id=? AND kind=? AND status=?')
       .run(ownerId, id, CLEANUP_KIND, row.status).changes === 1;
   }
+  // A cancelled task that no worker ever claimed leaves nothing to report, so it is
+  // deleted; one that ran keeps a cancelled receipt.
+  const CANCEL = "SET status='cancelled',payload_json='null',output_json=NULL,network=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=?";
+  const UNCLAIMED = "status='pending' AND attempts=0 AND kind<>?";
   function cancelOwner(ownerId) {
-    db.prepare("UPDATE justup_tasks SET status='cancelled',payload_json='null',output_json=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=? WHERE owner_id=? AND status IN ('pending','running')").run(now(), ownerId);
+    db.prepare(`DELETE FROM justup_tasks WHERE owner_id=? AND ${UNCLAIMED}`).run(ownerId, CLEANUP_KIND);
+    db.prepare(`UPDATE justup_tasks ${CANCEL} WHERE owner_id=? AND ${ACTIVE}`).run(now(), ownerId);
   }
   function cancel(ownerId, id) {
-    return db.prepare("UPDATE justup_tasks SET status='cancelled',payload_json='null',output_json=NULL,lease_until=NULL,lease_token=NULL,worker_id=NULL,updated_at=? WHERE owner_id=? AND id=? AND status IN ('pending','running')").run(now(), ownerId, id).changes === 1;
+    return db.prepare(`DELETE FROM justup_tasks WHERE owner_id=? AND id=? AND ${UNCLAIMED}`).run(ownerId, id, CLEANUP_KIND).changes === 1
+      || db.prepare(`UPDATE justup_tasks ${CANCEL} WHERE owner_id=? AND id=? AND ${ACTIVE}`).run(now(), ownerId, id).changes === 1;
   }
   function publicView(task, result = null) {
     if (task.kind === WIRE_KIND || task.ownerId === WIRE_OWNER) throw problem('not_found',404,'Task not found.');

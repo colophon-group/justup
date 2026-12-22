@@ -80,7 +80,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
 function retainSyntheticHistory(f,count){
   const receipts=[];
   for(let index=0;index<count;index++){
-    const input={ownerId:'retained-history-owner',kind:'synthetic_history',requestKey:`history-${index}`,payload:{entry:index}};
+    const input={ownerId:`retained-history-owner-${index%32}`,kind:'synthetic_history',requestKey:`history-${index}`,payload:{entry:index}};
     const task=f.app.tasks.enqueue(input),lease=f.app.tasks.claim({workerId:'history-worker',kinds:['synthetic_history'],leaseMs:90_000});
     assert.equal(lease.id,task.id);assert.equal(f.app.tasks.complete(task.id,lease.leaseToken,{status:'succeeded',output:{recorded:index}}),true);
     receipts.push({input,id:task.id});
