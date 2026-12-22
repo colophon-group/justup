@@ -23,7 +23,7 @@ import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
-import { focusWhenLost, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
+import { focusWhenLost, shown, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
 import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, retiredVisitor, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
@@ -106,9 +106,12 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const topLink = useRef<HTMLAnchorElement>(null),
     mainRef = useRef<HTMLElement>(null),
     accountButton = useRef<HTMLButtonElement>(null),
+    signInOpener = useRef<HTMLElement | null>(null),
     justSignedIn = useRef(false);
   const focusMain = useCallback(() => mainRef.current?.focus({ preventScroll: true }), []);
   const openSignIn = useCallback((reason = DEFAULT_SIGN_IN_REASON) => {
+    const opener = document.activeElement;
+    signInOpener.current = opener instanceof HTMLElement && opener !== document.body ? opener : null;
     setSignInReason(reason);
     setDialog("sign-in");
   }, []);
@@ -265,11 +268,13 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     }
     if (held.scroll) window.scrollTo({ ...held.scroll, behavior: 'instant' });
   }, [quarantined, session]);
-  // The control that opened the sign-in may be gone with it.
+  // Back to the control that opened the sign-in, or to the account button if it is gone.
   useLayoutEffect(() => {
     if (!justSignedIn.current) return;
     justSignedIn.current = false;
-    focusWhenLost(() => accountButton.current);
+    const opener = signInOpener.current;
+    signInOpener.current = null;
+    focusWhenLost(() => opener && shown(opener) ? opener : accountButton.current);
   }, [session]);
   const keepFocus = useFocusAfterRemoval();
   useEffect(() => {

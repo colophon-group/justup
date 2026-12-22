@@ -348,16 +348,18 @@ test('a lost committed sign-in reply restores both durable drafts and never repe
       return { abort: true };
     },
     'GET /workspace': member.read, 'PATCH /workspace': member.save,
-    'POST /workspace/recovered-drafts/recovery-1': call => {
-      const state = member.read(); expect(call.body.expectedRevision).toBe(state.revision);
-      if (call.body.action === 'use') {
-        const previous = state.state.drafts.new;
-        state.state.drafts.new = state.recoveredDrafts[0].text;
-        state.recoveredDrafts = [{ ...state.recoveredDrafts[0], text: previous }];
-      } else state.recoveredDrafts = [];
-      state.revision++; member.replace(state); return state;
-    },
+    'POST /workspace/recovered-drafts/recovery-1': call => recover(call), 'POST /workspace/recovered-drafts/recovery-2': call => recover(call),
   });
+  // As on the server, the text that a used draft replaces becomes another record.
+  function recover(call) {
+    const state = member.read(); expect(call.body.expectedRevision).toBe(state.revision);
+    if (call.body.action === 'use') {
+      const previous = state.state.drafts.new;
+      state.state.drafts.new = state.recoveredDrafts[0].text;
+      state.recoveredDrafts = [{ ...state.recoveredDrafts[0], id: 'recovery-2', text: previous }];
+    } else state.recoveredDrafts = [];
+    state.revision++; member.replace(state); return state;
+  }
   await page.goto('/'); await page.locator('#query').fill('Visitor draft before sign-in'); await page.locator('#header-sign-in').click(); await signInWithCode(page);
   await expect(page.locator('#header-sign-in')).toBeHidden();
   await expect(page.locator('#query')).toHaveValue('Existing member draft');

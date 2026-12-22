@@ -4,7 +4,7 @@ import { useCallback, useLayoutEffect, useRef, type SyntheticEvent } from "react
 
 type Target = () => HTMLElement | null | undefined;
 
-const shown = (element: Element) => element.getClientRects().length > 0;
+export const shown = (element: Element) => element.getClientRects().length > 0;
 /** Focuses the target unless the focus is already on something visible. Returns whether the focus is now settled. */
 export function focusWhenLost(target: Target): boolean {
   const active = document.activeElement;
