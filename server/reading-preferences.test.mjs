@@ -254,7 +254,7 @@ test('exact-preview acceptance creates one canonical company and follows once wh
 
 test('followed-only and live results take nothing from a company that is still being added',async t=>{
   // An imported company has the same name and official host, and a listing.
-  const f=fixture(t),rows=snapshot([['a-en','alpha',['en']],['new-role','source-uuid',['en']]]);
+  const f=fixture(t,{rows:[['a-en','alpha',['en']]]}),rows=snapshot([['a-en','alpha',['en']],['new-role','source-uuid',['en']]]);
   Object.assign(rows.jobs[1],{companyName:'New Company',companySlug:'new-company'});rows.companyIdentities=[{companyId:'source-uuid',officialDomain:'newcompany.com'}];f.store.importSnapshot(rows);
   const {request}=(await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company Ltd',requestKey:'private'}))).body;await f.run('company_resolution');
   const {candidate,previewRevision}=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0];
