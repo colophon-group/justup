@@ -1,5 +1,5 @@
-// Cloudflare Turnstile, which checks that a person asks for a sign-in code. Its script comes from Cloudflare, only once
-// the sign-in dialog needs it (https://developers.cloudflare.com/turnstile/get-started/client-side-rendering/).
+// Cloudflare Turnstile, which checks that a person asks for a code by email. Its script comes from Cloudflare, only once
+// a dialog needs it (https://developers.cloudflare.com/turnstile/get-started/client-side-rendering/).
 import { ApiError } from '../../api/client.ts';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
 

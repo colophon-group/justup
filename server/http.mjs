@@ -139,9 +139,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   function authentication(locale, browser = {}, accountId = null) {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
       : typeof auth.cleanup !== 'function' || config.authMaintenanceReady?.() === false ? 'dependency_unavailable' : null;
-    const resumesAt = reason == null ? signInCodes?.resumesAt() ?? null : null;
-    const check = personCheck?.page(browser.check ?? null, browser.known) ?? null, checkable = check !== null || personCheck?.known.remembered(browser.known) === true;
-    return { loginEnabled: reason == null, codesEnabled: reason == null && checkable && signInCodes?.available() === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
+    const known = personCheck?.known.remembered(browser.known) === true, resumesAt = reason == null ? signInCodes?.resumesAt({ known }) ?? null : null;
+    const check = personCheck?.page(browser.check ?? null, browser.known) ?? null, checkable = check !== null || known;
+    return { loginEnabled: reason == null, codesEnabled: reason == null && checkable && signInCodes?.available({ known }) === true, codesResumeAt: resumesAt === null ? null : new Date(resumesAt).toISOString(),
       method: 'email_code', reason, personCheck: check, pendingCode: signInCodes?.pending({ token: browser.code, accountId }) ?? null };
   }
   const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -263,24 +263,25 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         }
         return finish(200, sessionBody(viewer, sessionToken, guestToken,visitor,interfaceLocale,browser));
       }
-      const requestCode = options => {
-        if (!signInCodes) throw problem('dependency_unavailable', 503);
-        const { token: codeToken, expiresAt } = signInCodes.request({ ...options, locale: interfaceLocale, previousToken: parsedCookies[codeCookie], network, limit });
-        res.setHeader('Set-Cookie', cookie(codeCookie, codeToken, expiresAt));
-        return finish(202, { requested: true });
-      };
-      const confirmCode = options => signInCodes.confirm({ ...options, token: parsedCookies[codeCookie], code: body.code, network, limit });
-      if (path === '/auth/code' && authRoute) {
-        const { personCheck: checkToken, ...asked } = body;
-        if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
-        const acceptance = auth.acceptPolicy(asked.acceptance);
-        if (!personCheck) throw problem('dependency_unavailable', 503);
-        try { personCheck.admit({ check: browser.check, knownToken: browser.known, email: asked.email, token: checkToken }); } catch (error) {
+      const requestCode = ({ checkToken, signedIn, ...options }) => {
+        if (!personCheck || !signInCodes) throw problem('dependency_unavailable', 503);
+        let admitted;
+        try { admitted = personCheck.admit({ check: browser.check, knownToken: browser.known, email: options.email, token: checkToken, signedIn,
+          codesLeft: () => signInCodes.uncheckedCodesLeft({ ...options, network }, limit) }); } catch (error) {
           // The page repeats this one with a check, so it has a limit of its own.
           if (checkToken === undefined && error.code === 'person_check_required') { limit.release(network, category); limit(network, 'unchecked'); }
           throw error;
         }
-        return requestCode({ purpose: 'sign_in', email: asked.email, acceptance });
+        const { token: codeToken, expiresAt } = signInCodes.request({ ...options, ...admitted, locale: interfaceLocale, previousToken: parsedCookies[codeCookie], network, limit });
+        res.setHeader('Set-Cookie', cookie(codeCookie, codeToken, expiresAt));
+        return finish(202, { requested: true });
+      };
+      const confirmCode = options => signInCodes.confirm({ ...options, token: parsedCookies[codeCookie], code: body.code });
+      if (path === '/auth/code' && authRoute) {
+        const { personCheck: checkToken, ...asked } = body;
+        if (Object.keys(asked).sort().join(',') !== 'acceptance,email' || asked.acceptance?.locale !== interfaceLocale) throw problem('invalid_input');
+        const acceptance = auth.acceptPolicy(asked.acceptance);
+        return requestCode({ purpose: 'sign_in', email: asked.email, acceptance, checkToken });
       }
       if (authRoute) {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');
@@ -319,8 +320,9 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         return finish(200, { loggedOut: true });
       }
       if (method === 'POST' && path === '/account/deletion-code') {
-        if (Object.keys(body).length) throw problem('invalid_input');
-        return requestCode({ purpose: 'delete_account', email: viewer.account.email, accountId: viewer.account.id });
+        const { personCheck: checkToken, ...rest } = body;
+        if (Object.keys(rest).length) throw problem('invalid_input');
+        return requestCode({ purpose: 'delete_account', email: viewer.account.email, accountId: viewer.account.id, signedIn: true, checkToken });
       }
       if (method === 'DELETE' && path === '/account') {
         if (Object.keys(body).join(',') !== 'code') throw problem('invalid_input');

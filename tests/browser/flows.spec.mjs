@@ -106,13 +106,22 @@ test('an unavailable service during sign-in keeps the entered code and says so',
   failing = false; await page.locator('#sign-in-confirm').click(); await expect(page.locator('#header-sign-in')).toBeHidden();
 });
 
-test('a refused sixth request says how long to wait and keeps the code step', async ({ page }) => {
-  let refuse = false;
+const localTime = (page, at) => page.evaluate(value => new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(value)), at);
+test('a refused sixth request says when codes are sent again and keeps the code step', async ({ page }) => {
+  let refuse = false; await page.clock.setFixedTime(new Date('2026-12-22T09:00:00Z'));
   await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/code': () => refuse ? { httpStatus: 429, headers: { 'Retry-After': '3540' }, body: { error: { code: 'rate_limit', message: 'Synthetic limit.' } } } : { requested: true } });
   await page.goto('/'); await page.locator('#header-sign-in').click(); await requestSignInCode(page); refuse = true;
   await page.locator('#sign-in-code').fill('1234'); await page.locator('#sign-in-resend').click();
-  await expect(page.locator('#auth-status')).toHaveText('Too many tries. Try again in 59 min.'); await expect(page.locator('#sign-in-code')).toHaveValue('1234'); await expect(page.locator('#sign-in-code')).toHaveAttribute('aria-invalid', 'false');
+  await expect(page.locator('#auth-status')).toHaveText(`We can’t send more codes right now. Codes are sent again from ${await localTime(page, '2026-12-22T09:59:00Z')}.`); await expect(page.locator('#sign-in-code')).toHaveValue('1234'); await expect(page.locator('#sign-in-code')).toHaveAttribute('aria-invalid', 'false');
   await page.locator('#sign-in-change-email').click(); await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
+});
+
+test('a refusal for the rest of the day names the time from which codes are sent again', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-22T09:00:00Z'));
+  await mockApi(page, { 'GET /session': session({ user: null }), 'POST /auth/code': { httpStatus: 429, headers: { 'Retry-After': '54000' }, body: { error: { code: 'rate_limit', message: 'Synthetic limit.', requestId: 'synthetic' } } } });
+  await page.goto('/'); await page.locator('#header-sign-in').click();
+  await page.locator('#sign-in-email').fill('tester@example.test'); await page.locator('#auth-submit').click();
+  await expect(page.locator('#auth-status')).toHaveText(`We can’t send more codes right now. Codes are sent again from ${await localTime(page, '2026-12-23T00:00:00Z')}.`);
 });
 
 for (const done of [true, false]) test(`a deletion whose answer is lost ${done ? 'says that the account is gone, not that a session expired' : 'keeps the account and the code when it did not happen'}`, async ({ page }) => {
@@ -141,10 +150,11 @@ test('the code step ends with the code, ten minutes after the request, on a page
 });
 
 test('after a reload, a refused new code returns to the one that still works', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-22T09:00:00Z'));
   await mockApi(page, { 'GET /session': session({ user: null, authentication: { ...session().authentication, pendingCode: pendingCode() } }), 'POST /auth/code': { status: 429, headers: { 'Retry-After': '600' }, body: { error: { code: 'rate_limit', message: 'Synthetic limit.' } } } });
   await page.goto('/'); await page.locator('#header-sign-in').click(); await page.locator('#sign-in-resend').click();
   await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click();
-  await expect(page.locator('#sign-in-code')).toBeFocused(); await expect(page.locator('#auth-status')).toHaveText('Too many tries. Try again in 10 min.');
+  await expect(page.locator('#sign-in-code')).toBeFocused(); await expect(page.locator('#auth-status')).toHaveText(`We can’t send more codes right now. Codes are sent again from ${await localTime(page, '2026-12-22T09:10:00Z')}.`);
 });
 
 for (const [state, current, text] of [

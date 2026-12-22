@@ -11,13 +11,12 @@ const CATEGORIES = Object.freeze({
   webhook: { ceiling: 30, windowMs: MINUTE },
   // Requests for a code that only lacked the person check. They do not count as `auth`: the page repeats them with it.
   unchecked: { ceiling: 12, windowMs: MINUTE },
-  // Sign-in codes: requests per network, per address and network, networks with
-  // the full allowance per address, and codes entered per address and network.
-  // The daily limit per network is durable (sign-in-codes.mjs).
+  // Code mails. After a person check: for one network, and for signing in from one site to one mailbox and from all to it.
+  // To the owner of a mailbox: for known browsers without a check, and for deleting an account. The days are in sign-in-codes.mjs.
   code: { ceiling: 30, windowMs: 60 * MINUTE },
-  codeAddress: { ceiling: 5, windowMs: 60 * MINUTE },
-  codeAddressNetworks: { ceiling: 20, windowMs: 60 * MINUTE },
-  codeAttempt: { ceiling: 15, windowMs: 60 * MINUTE },
+  codeSite: { ceiling: 5, windowMs: 60 * MINUTE },
+  codeMailbox: { ceiling: 10, windowMs: 60 * MINUTE },
+  codeOwner: { ceiling: 5, windowMs: 60 * MINUTE },
   visitor: { ceiling: 20, windowMs: 60 * MINUTE },
   // Below 5,000 in the visitor lifetime of 24 hours, so one site cannot replace the table.
   visitorSite: { ceiling: 200, windowMs: 60 * MINUTE },
@@ -29,7 +28,7 @@ export function createRateLimiter({ ceilings = {}, maxNetworks = 10_000, keyOf =
   // Renewed windows move to the end: the first entry is always the next to expire.
   const tables = new Map(Object.keys(CATEGORIES).map(category => [category, new Map()]));
 
-  // The key is a network, or for code limits an address with or without one.
+  // The key is a network, or for code limits a mailbox, address or account.
   function bucketFor(network, category) {
     const table = tables.get(category), key = keyOf(`${category}:${network}`), at = now();
     let bucket = table.get(key);
@@ -50,11 +49,8 @@ export function createRateLimiter({ ceilings = {}, maxNetworks = 10_000, keyOf =
     }
     return bucket;
   }
-  // Counts one use, or all that are left, and returns the count so far. Throws 429 above the ceiling.
-  function limit(network, category, { all = false } = {}) {
-    const bucket = check(network, category);
-    return bucket.count += all ? Infinity : 1;
-  }
+  // Counts one use. Throws 429 above the ceiling.
+  function limit(network, category) { check(network, category).count++; }
   // Takes back one use of a request that turned out to belong to another category.
   function release(network, category) {
     const bucket = bucketFor(network, category);

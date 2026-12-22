@@ -1,7 +1,9 @@
-// Asks Cloudflare Turnstile whether a person wants a sign-in code. Read when changing that check or what the API is told
+// Asks Cloudflare Turnstile whether a person wants a code by email. Read when changing that check or what the API is told
 // of it. The Worker asks because the API opens no connections; the API decides (server/person-check.mjs).
 const SITEVERIFY = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 export const PERSON_CHECK_HEADER = 'X-Justup-Person-Check';
+// The requests that can carry a token: a code for signing in, and one for deleting an account.
+const CODE_REQUESTS = ['/api/v1/auth/code', '/api/v1/account/deletion-code'];
 const TIMEOUT_MS = 5000, MAX_BODY_BYTES = 16_384;
 const KEY = /^[\x21-\x7e]{20,512}$/, TOKEN = /^[\x21-\x7e]{1,2048}$/, TEXT = /^[\x21-\x7e]{1,255}$/;
 // Answers that say something about our keys or Cloudflare, not about the visitor.
@@ -40,7 +42,7 @@ async function readBody(request) {
 export async function checkPerson(request, path, env, ask) {
   const { TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET_KEY: secret } = env;
   if (![siteKey, secret].every(key => typeof key === 'string' && KEY.test(key))) return { header: null };
-  if (request.method !== 'POST' || path !== '/api/v1/auth/code') return { header: JSON.stringify({ siteKey }) };
+  if (request.method !== 'POST' || !CODE_REQUESTS.includes(path)) return { header: JSON.stringify({ siteKey }) };
   const body = await readBody(request);
   if (body === null) return { header: null, body };
   let token;
