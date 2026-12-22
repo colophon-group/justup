@@ -144,9 +144,9 @@ test('whatever the source sends, every stored posting reaches the page through t
   const feed = createFeed({ db: store.db, now: () => AT, cursorSecret: 'x'.repeat(32) }), viewer = { account: { id: 'a' }, access: { fullAccess: true } };
   const items = [];
   for (let cursor; ;) {
-    const page = feed.list({ viewer, limit: 50, ...(cursor && { cursor }) });
+    const page = feed.searchResults({}, { scope: {}, viewer, limit: 50, cursor });
     items.push(...JSON.parse(JSON.stringify(page.items)));
-    cursor = page.nextCursor ?? page.continuation?.cursor;
+    cursor = page.continuation.cursor;
     if (!cursor) break;
   }
   assert.equal(items.length, summary.seen); assert.ok(summary.seen > 500 && summary.failed > 0, `${summary.seen} stored, ${summary.failed} malformed`);
