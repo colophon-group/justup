@@ -36,6 +36,7 @@ command for it. It changes only that Worker and its public hostname, and refuses
 node deploy/frontend/site.mjs check
 node deploy/frontend/site.mjs deploy <extracted-release> <build-id>
 node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
+node deploy/frontend/site.mjs health
 node deploy/frontend/site.mjs rollback [version-id]
 ```
 
@@ -46,6 +47,9 @@ node deploy/frontend/site.mjs rollback [version-id]
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
   record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
 - `smoke` compares every served file with the release.
+- `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
+  [ingest sweep](../../docs/job-data.md) and exits with 1 when the API or runner is not ready, listings are paused
+  because the sweep or its source data is past the coverage limit, or the last ingest run failed.
 - `rollback` returns to the newest version before the active one that holds another commit; a second rollback goes
   one release further back. It looks at the last ten versions; name a version ID from the Cloudflare dashboard to
   reach others. Roll the host back as well when the release changed the API.

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { digest } from '../../scripts/frontend-prepare.mjs';
 import { describeRelease, verifyRelease } from '../release/release.mjs';
-import { SITE, checkSite, deploySite, missingRecords, previousVersion, rollbackSite, smokeSite } from './site.mjs';
+import { SITE, checkSite, deploySite, missingRecords, previousVersion, rollbackSite, siteHealth, smokeSite } from './site.mjs';
 
 const secret = Buffer.alloc(32, 7).toString('base64url');
 const env = { PATH: process.env.PATH, HOME: '/operator', CLOUDFLARE_API_TOKEN: 'synthetic-token', CLOUDFLARE_ACCOUNT_ID: 'synthetic-account',
@@ -166,6 +166,23 @@ test('a rollback takes a named version and guesses nothing', async () => {
   assert.throws(() => previousVersion(site.versions, id(99)), /No earlier release/u, 'The active version is not listed');
   assert.equal(previousVersion(site.versions.toReversed(), id(3)), id(1), 'A version without a commit is skipped');
   await assert.rejects(rollbackSite('--name=murmur', { env, run }), /version ID is a UUID/u);
+});
+
+test('the health check reports the age of the last accepted sweep and names each problem', async () => {
+  const now = () => Date.parse('2026-01-01T12:00:00Z'), accepted = { status: 'succeeded', finishedAt: '2026-01-01T11:18:00.000Z', error: null };
+  const check = (body, status = 200) => siteHealth({ now, request: async url => {
+    assert.equal(url, 'https://preview.justup.work/api/v1/health');
+    return Response.json(body, { status });
+  } });
+  assert.deepEqual(await check({ ready: true, coverage: { stale: false }, ingest: { lastRun: accepted, lastSuccess: accepted } }), { healthy: true, lastSweepAgeMinutes: 42, problems: [] });
+  const failed = await check({ ready: true, coverage: { stale: false }, ingest: { lastRun: { status: 'failed', error: 'sweep_incomplete' }, lastSuccess: accepted } });
+  assert.deepEqual([failed.healthy, failed.problems], [false, ['The last ingest run failed: sweep_incomplete']]);
+  const old = await check({ ready: true, coverage: { stale: true }, ingest: { lastRun: accepted, lastSuccess: { ...accepted, finishedAt: '2026-01-01T08:00:00.000Z' } } });
+  assert.equal(old.healthy, false); assert.match(old.problems[0], /ended 240 minutes ago/u);
+  const empty = await check({ ready: false, coverage: { stale: true }, ingest: { lastRun: null, lastSuccess: null } }, 503);
+  assert.equal(empty.lastSweepAgeMinutes, null); assert.equal(empty.problems.length, 2);
+  await assert.rejects(check({ error: {} }, 503), /not from the Justup API/u);
+  await assert.rejects(check({}, 404), /answered with 404/u);
 });
 
 test('the smoke test runs only the deployed checks, records nothing and starts no local server', () => {
