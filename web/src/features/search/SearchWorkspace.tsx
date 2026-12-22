@@ -269,21 +269,21 @@ export function SearchWorkspace({
                 ? t("Search interpretation is unavailable right now. Your accepted searches remain available.")
                 : "")}
             {workspace.accountSuggested ? <button id="visitor-sign-in" className="text-link" onClick={() => onSignIn("Sign in to keep your searches and continue.")}>{t('Sign in to continue')}</button> : null}
-            {state.proposal ? (
+            {workspace.proposal ? (
               <>
                 <strong>{t("This search needs your decision.")}</strong>
                 <p>
-                  {state.proposal.message ||
+                  {workspace.proposal.message ||
                     t("Some requirements cannot be applied.")}
                 </p>
-                {state.proposal.requirements
+                {workspace.proposal.requirements
                   .filter((item) => item.handling === "unsatisfied")
                   .map((item, index) => (
                     <p key={item.id ?? index}>
                       {item.text}: {item.reason || t("not supported")}
                     </p>
                   ))}
-                {state.proposal.warnings.map((warning, index) => (
+                {workspace.proposal.warnings.map((warning, index) => (
                   <SearchWarning
                     key={index}
                     warning={warning}

@@ -4,6 +4,8 @@ import type { ApiClient } from "../../api/client.ts";
 import { pollTask, SEARCH_CHECK, TaskFailure } from "../../api/tasks.ts";
 import type { Search, SearchOptions, SearchScope, SearchSubmission, Session, TaskResult } from "../../api/types.ts";
 import {
+  currentProposal,
+  draftKey,
   emptyWorkspace,
   queryText,
   selectedSearch,
@@ -17,14 +19,10 @@ interface Mutation {
   attempted?: boolean;
   submittedText?: string;
 }
-interface Operation { controller: AbortController; token: symbol; taskId?: string }
+interface Operation { controller: AbortController; token: symbol }
 const INTERRUPTED = "Your earlier check was interrupted. Submit this text when you want to try again.";
-// A check that failed, was cancelled or whose record is deleted has no result to wait for.
-const checkEnded = (error: unknown): boolean => error instanceof TaskFailure || error instanceof ApiError && error.status === 404;
-function checkErrorText(error: unknown): string {
-  if (error instanceof ApiError && error.code === "task_pending") return "This check is taking longer than usual. Press Search to see whether it has finished.";
-  return error instanceof ApiError && error.status === 404 ? INTERRUPTED : errorText(error);
-}
+// The record of the check is deleted, or another change of its search ended it.
+const checkGone = (error: unknown): boolean => error instanceof ApiError && (error.status === 404 || error.code === "task_superseded");
 export function useWorkspace(
   client: ApiClient,
   session: Session | null,
@@ -49,6 +47,8 @@ export function useWorkspace(
     dispatch(action);
   }, []);
   const operation = useRef<Operation | null>(null);
+  // Submissions without an answer, by the tab they were sent from.
+  const sending = useRef(new Map<string, Operation>());
   const resumedTasks = useRef(new Set<string>());
   const mutations = useRef(new Map<string, Mutation>()),
     confirmationKeys = useRef(new Map<string, string>());
@@ -56,17 +56,25 @@ export function useWorkspace(
     operation.current?.controller.abort();
     operation.current = null;
   }, []);
-  // Leaving a tab stops reading its check. Opening the tab again reads it on; it is never submitted again.
+  // Leaving a tab stops reading its check; opening it again reads the recorded check on and never submits it again.
+  // A submission without its answer goes on, or its check would be unknown here.
   const leaveTab = useCallback(() => {
-    const taskId = operation.current?.taskId;
-    cancel();
+    if (![...sending.current.values()].some(active => active === operation.current)) operation.current?.controller.abort();
+    operation.current = null;
+  }, []);
+  const enterTab = useCallback(() => {
+    const taskId = selectedSearch(current.current)?.draft?.taskId;
     if (taskId) resumedTasks.current.delete(taskId);
-  }, [cancel]);
-  // The next press of Search submits the text anew.
-  const endCheck = useCallback((searchId: string, taskId: string) => {
-    for (const [key, value] of mutations.current) if (value.submission?.task?.id === taskId) mutations.current.delete(key);
-    apply({ type: "taskFailed", id: searchId });
+    const active = sending.current.get(draftKey(current.current.selectedId));
+    if (!active || active.controller.signal.aborted) return;
+    operation.current = active;
+    apply({ type: "status", text: "Checking every requirement…", busy: true });
   }, [apply]);
+  const readOn = useCallback(() => { enterTab(); setResumption(value => value + 1); }, [enterTab]);
+  const stopSending = useCallback(() => {
+    for (const active of sending.current.values()) active.controller.abort();
+    sending.current.clear();
+  }, []);
   const userId = session?.user?.id;
   const scope: SearchScope | null = session?.user ? "account" : session?.capabilities.visitorSearch ? "visitor" : null;
   const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, state, current, serial, apply });
@@ -77,13 +85,9 @@ export function useWorkspace(
       cancel();
       apply({ type: 'busy', value: false });
     });
-    const restart = client.onSessionResumed(() => {
-      const task = selectedSearch(current.current)?.draft?.taskId;
-      if (task) resumedTasks.current.delete(task);
-      setResumption(value => value + 1);
-    });
+    const restart = client.onSessionResumed(readOn);
     return () => { stop(); restart(); };
-  }, [client, cancel, apply]);
+  }, [client, cancel, apply, readOn]);
   useEffect(() => {
     optionsOperation.current?.abort();
     optionsOperation.current = null;
@@ -93,60 +97,75 @@ export function useWorkspace(
     confirmationKeys.current.clear();
     resumedTasks.current.clear();
     setAccountSuggested(false);
-    return cancel;
-  }, [userId, scope, cancel]);
-  useEffect(() => () => { cancel(); optionsOperation.current?.abort(); }, [cancel]);
+    return () => { cancel(); stopSending(); };
+  }, [userId, scope, cancel, stopSending]);
+  useEffect(() => () => { cancel(); stopSending(); optionsOperation.current?.abort(); }, [cancel, stopSending]);
   // Opening the tab that is already selected keeps its running request.
   const select = (id: string) => {
     if (current.current.selectedId === id) return;
     leaveTab();
     apply({ type: "select", id });
+    enterTab();
   };
   const newSearch = () => {
     if (current.current.selectedId === null && current.current.drafts.new !== undefined) return;
     leaveTab();
     apply({ type: "new" });
+    enterTab();
   };
   const discardNew = () => {
-    if (current.current.selectedId === null) cancel();
+    const shown = current.current.selectedId === null;
+    if (shown) cancel();
     setNewOptions({ followedOnly: false, postingLanguages: [] });
     apply({ type: "discardNew" });
+    if (shown) enterTab();
   };
-  const applyResult = useCallback((active: Operation, result: TaskResult, targetId: string, expectedRevision: number, submitted: string, previousId: string | null) => {
-    if (active !== operation.current) return;
+  const applyResult = useCallback((result: TaskResult, targetId: string, expectedRevision: number, submitted: string, previousId: string | null) => {
     const query = submitted.trim();
     if ("proposal" in result) {
       if (result.proposal.searchId !== targetId || result.proposal.expectedRevision !== expectedRevision)
         throw new ApiError(409, "unexpected_proposal", "The service returned an outdated proposal. Please retry.");
-      if (queryText(current.current).trim() === query) apply({ type: "proposal", proposal: result.proposal });
-      else apply({ type: "status", text: "The earlier search needs clarification. Submit your updated text to continue.", busy: false });
+      apply({ type: "proposal", proposal: result.proposal });
+      if (!currentProposal(current.current)) apply({ type: "status", text: "The earlier search needs clarification. Submit your updated text to continue.", busy: false });
     } else if ("search" in result) {
       if (result.search.id !== targetId || result.search.status !== "ready" || result.search.query !== query || result.search.revision <= expectedRevision)
         throw new ApiError(409, "unexpected_revision", "The service returned an unexpected search revision. Please reconnect.");
       apply({ type: "accepted", search: result.search, submitted, previousId });
     } else throw new Error("The search task returned an unrelated result.");
   }, [apply]);
+  // A failed or gone check is over: the next press of Search submits its text anew. Returns the text for the reader.
+  const checkFailed = useCallback(async (active: Operation, search: Search, error: unknown): Promise<string> => {
+    if (error instanceof ApiError && error.code === "task_pending") return "This check is taking longer than usual. Press Search to see whether it has finished.";
+    const gone = checkGone(error);
+    if (gone || error instanceof TaskFailure) apply({ type: "taskFailed", id: search.id });
+    if (!gone) return errorText(error);
+    await persistence.reload();
+    if (active !== operation.current) return "";
+    const stored = selectedSearch(current.current);
+    return stored?.id === search.id && stored.revision > search.revision ? "" : INTERRUPTED;
+  }, [apply, persistence.reload]);
   const resume = useCallback(async (search: Search) => {
     const draft = search.draft;
     if (!scope || !draft?.taskId) return;
     cancel();
-    const active = { controller: new AbortController(), token: Symbol("resumed search"), taskId: draft.taskId };
+    const active = { controller: new AbortController(), token: Symbol("resumed search") };
     operation.current = active; resumedTasks.current.add(draft.taskId);
     const displayed = queryText(current.current);
     const submitted = displayed.trim() === draft.query ? displayed : draft.query;
     apply({ type: "status", text: "Checking the existing search…", busy: true });
     try {
       const result = await pollTask(client, draft.taskId, active.controller.signal, scope, SEARCH_CHECK);
-      applyResult(active, result, search.id, search.revision, submitted, search.id);
+      if (active !== operation.current) return;
+      applyResult(result, search.id, search.revision, submitted, search.id);
     } catch (error) {
       if (active === operation.current && !isAbortError(error)) {
-        if (checkEnded(error)) endCheck(search.id, draft.taskId);
-        apply({ type: "status", text: checkErrorText(error), busy: false });
+        const text = await checkFailed(active, search, error);
+        if (active === operation.current) apply({ type: "status", text, busy: false });
       }
     } finally {
       if (active === operation.current) { operation.current = null; apply({ type: "busy", value: false }); }
     }
-  }, [client, scope, cancel, apply, applyResult, endCheck]);
+  }, [client, scope, cancel, apply, applyResult, checkFailed]);
   const submit = async () => {
     if (optionsOperation.current) return;
     // The page itself says when search is unavailable, and stops saying it when it returns.
@@ -167,7 +186,8 @@ export function useWorkspace(
       controller: new AbortController(),
       token: Symbol("submission"),
     };
-    operation.current = active;
+    const tab = draftKey(snapshot.selectedId), gone = () => active.controller.signal.aborted;
+    operation.current = active; sending.current.set(tab, active);
     const fingerprint = JSON.stringify([
       search?.id ?? null,
       search?.revision ?? null,
@@ -185,7 +205,7 @@ export function useWorkspace(
     });
     try {
       if (search || !mutation.attempted) await persistence.flush(active.controller.signal);
-      if (active !== operation.current) return;
+      if (gone()) return;
       mutation.submittedText ??= submittedText;
       mutation.attempted = true;
       mutation.submission ??= search
@@ -204,12 +224,14 @@ export function useWorkspace(
             active.controller.signal,
             scope,
           );
-      if (active !== operation.current) return;
+      if (gone()) return;
       if (search && mutation.submission.search.id !== search.id)
         throw new ApiError(409, "unexpected_search", "The service returned a different search. Please reconnect.");
+      sending.current.delete(tab);
       if (mutation.submission.task) {
-        active.taskId = mutation.submission.task.id;
-        resumedTasks.current.add(active.taskId);
+        // The search now records its check, so nothing else has to remember this submission.
+        mutations.current.delete(fingerprint);
+        if (active === operation.current) resumedTasks.current.add(mutation.submission.task.id);
         apply({ type: "submitted", search: { ...mutation.submission.search, draft: { query, taskId: mutation.submission.task.id } }, previousId: snapshot.selectedId });
       } else if (!search && mutation.submission.search.status !== "ready") {
         apply({ type: "submitted", search: mutation.submission.search, previousId: snapshot.selectedId });
@@ -219,8 +241,9 @@ export function useWorkspace(
         setNewOptions({ followedOnly: false, postingLanguages: [] });
         if (!mutation.submission.task && mutation.submission.search.status === "ready") apply({ type: "submitted", search: mutation.submission.search, previousId: snapshot.selectedId });
         await persistence.refreshAfterCreate({ id: mutation.submission.search.id, submitted: mutation.submittedText ?? submittedText });
-        if (active !== operation.current) return;
       }
+      // The reader has left this tab. Opening it again reads the recorded check.
+      if (gone() || active !== operation.current && mutation.submission.task) return;
       const result = mutation.submission.task
         ? await pollTask(
             client,
@@ -230,25 +253,27 @@ export function useWorkspace(
             SEARCH_CHECK,
           )
         : { search: mutation.submission.search };
-      if (active !== operation.current) return;
-      applyResult(active, result, mutation.submission.search.id, search?.revision ?? 0, submittedText,
+      if (gone() || active !== operation.current && mutation.submission.task) return;
+      applyResult(result, mutation.submission.search.id, search?.revision ?? 0, submittedText,
         search?.id ?? mutation.submission.search.id);
       if ("search" in result)
         for (const [key, value] of mutations.current) if (value === mutation) mutations.current.delete(key);
     } catch (error) {
-      if (active !== operation.current || isAbortError(error)) return;
+      if (gone() || isAbortError(error)) return;
       if (!search && mutation.attempted && !mutation.submission && error instanceof ApiError && (error.status === 0 || error.status >= 500 || error.code === "invalid_response")) {
         await persistence.refreshAfterCreate(undefined, mutation.submittedText);
-        if (active !== operation.current) return;
       }
-      if (active.taskId && mutation.submission && checkEnded(error)) endCheck(mutation.submission.search.id, active.taskId);
+      if (active !== operation.current) return;
+      const text = mutation.submission?.task ? await checkFailed(active, mutation.submission.search, error) : errorText(error);
+      if (active !== operation.current) return;
       if (scope === "visitor" && error instanceof ApiError && error.code === "task_limit") setAccountSuggested(true);
       apply({
         type: "status",
-        text: `${active.taskId ? checkErrorText(error) : errorText(error)}${search ? " The last accepted revision and its results are unchanged." : ""}`,
+        text: `${text}${search && text ? " The last accepted revision and its results are unchanged." : ""}`,
         busy: false,
       });
     } finally {
+      if (sending.current.get(tab) === active) sending.current.delete(tab);
       if (active === operation.current) {
         operation.current = null;
         apply({ type: "busy", value: false });
@@ -319,7 +344,7 @@ export function useWorkspace(
     }
   }, [client, scope, cancel, apply]);
   const confirm = async () => {
-    const proposal = current.current.proposal;
+    const proposal = currentProposal(current.current);
     if (!proposal || !scope) return;
     cancel();
     const active = {
@@ -375,8 +400,11 @@ export function useWorkspace(
   };
   const remove = async (id: string) => {
     await persistence.deleteOwnedSearch(id, () => {
-      if (current.current.selectedId === id) cancel();
+      const shown = current.current.selectedId === id;
+      sending.current.get(id)?.controller.abort();
+      if (shown) cancel();
       apply({ type: "deleted", id });
+      if (shown) enterTab();
     });
   };
   const flushForAuthentication = useCallback(async (signal?: AbortSignal) => {
@@ -395,11 +423,14 @@ export function useWorkspace(
     flush: flushForAuthentication,
     recover: async (draftId: string, action: "use" | "discard") => {
       leaveTab(); apply({ type: "busy", value: false });
-      return persistence.recover(draftId, action);
+      const recovered = await persistence.recover(draftId, action);
+      readOn();
+      return recovered;
     },
     resolveConflict: (choice: "local" | "saved") => {
       leaveTab(); apply({ type: "busy", value: false });
       persistence.resolveConflict(choice);
+      readOn();
     },
     scope,
     accountSuggested,
@@ -411,6 +442,7 @@ export function useWorkspace(
     refreshFollowedSearches,
     state,
     search: selectedSearch(state),
+    proposal: currentProposal(state),
     query: queryText(state),
     beginEditing: () => apply({ type: "editing" }),
     setQuery: (value: string) => apply({ type: "query", value }),

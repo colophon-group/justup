@@ -49,8 +49,11 @@ test("a company check keeps its minute and reports a failed read at once", async
   t.mock.timers.reset();
   assert.equal((await read(t, down)).reads, 1);
 });
-test("a check that the server cancelled reads as an interrupted one", async t => {
-  const cancelled = decodeTask({ id: "check", kind: "search_intent", status: "cancelled", result: null, error: null });
-  const { error } = await read(t, () => cancelled, SEARCH_CHECK);
-  assert.ok(error instanceof TaskFailure && error.retryable && /was interrupted/u.test(error.message));
+test("a check that another change ended reads as an interrupted one", async t => {
+  for (const status of ["cancelled", "succeeded", "warning"]) {
+    const ended = decodeTask({ id: "check", kind: "search_intent", status, result: null, error: null });
+    const { error } = await read(t, () => ended, SEARCH_CHECK);
+    assert.ok(error instanceof TaskFailure && error.retryable && error.code === "task_superseded" && /was interrupted/u.test(error.message));
+    t.mock.timers.reset();
+  }
 });

@@ -878,11 +878,8 @@ export function decodeCompanyRequest(value: unknown): CompanyRequest {
 export function decodeTask(value: unknown): Task {
   const o = record(value, "task"),
     status = text(o.status, "task status");
-  // Another change of the same search ended this check. For the reader it failed and can be sent again.
-  if (status === "cancelled") return { id: text(o.id, "task identity"), kind: text(o.kind, "task kind"), status: "failed", result: null,
-    error: { code: "task_cancelled", message: "Your earlier check was interrupted. Submit this text when you want to try again.", retryable: true } };
   if (
-    !["pending", "running", "succeeded", "warning", "failed"].includes(status)
+    !["pending", "running", "succeeded", "warning", "failed", "cancelled"].includes(status)
   )
     fail("task status");
   let result: TaskResult | null = null;
@@ -897,10 +894,14 @@ export function decodeTask(value: unknown): Task {
           ? { proposal: decodeProposal(r.proposal) }
           : { request: decodeCompanyRequest(r.request) };
   }
+  // Another change of the same search ended this check: it was cancelled, or its result belongs to a past revision.
+  if (status === "cancelled" || (status === "succeeded" || status === "warning") && o.result == null && o.error == null)
+    return { id: text(o.id, "task identity"), kind: text(o.kind, "task kind"), status: "failed", result: null,
+      error: { code: "task_superseded", message: "Your earlier check was interrupted. Submit this text when you want to try again.", retryable: true } };
   const error = o.error == null ? null : record(o.error, "task failure");
   if (
     (status === "succeeded" || status === "warning") &&
-    (result === null || error !== null)
+    error !== null
   )
     fail("task completion");
   if (status === "failed" && (result !== null || error === null))
