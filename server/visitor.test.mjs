@@ -716,7 +716,8 @@ test('company policy revocation during provider wait discards clarification and 
   let release,seen;const s=await setup(t,{companyModel:args=>{seen=args;return new Promise(resolve=>release=()=>resolve({status:'unresolved',candidate:null,clarification:'Must not commit'}));}}),c=s.client();await c.session();await c.login('one');
   const created=await c.request('/company-requests',{method:'POST',body:{input:'Synthetic Private Company',scope:null,requestKey:'waiting-company'}});assert.equal(created.status,202);
   const work=s.work('company_resolution');await Promise.resolve();assert.equal(seen.presentationLocale,'en');assert.equal(seen.input,'Synthetic Private Company');s.config.policiesReviewed=false;s.identity.refreshAvailability();release();assert.equal((await work).committed,undefined);
-  const row=s.app.store.db.prepare('SELECT status,clarification FROM justup_company_requests WHERE id=?').get(created.body.request.id);assert.equal(row.status,'pending');assert.equal(row.clarification,null);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_company_evidence').get().n,0);
+  // The failed task stops the request waiting, with no model answer kept.
+  const row=s.app.store.db.prepare('SELECT status,clarification,reason FROM justup_company_requests WHERE id=?').get(created.body.request.id);assert.equal(row.status,'unresolved');assert.equal(row.reason,'research_unavailable');assert.equal(row.clarification,null);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_company_evidence').get().n,0);
 });
 
 

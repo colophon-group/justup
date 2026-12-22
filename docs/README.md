@@ -31,7 +31,7 @@ code in their directory: [web](../web/README.md), [server](../server/README.md),
 | [Reading preferences](reading-preferences.md) | Follows, posting-language options and interface language. |
 | [Live results](live-results.md) | Server-Sent Events for result arrivals and reconnects. |
 | [Motion](motion-design.md) | Result reveal, new-row marking and reduced motion. |
-| [Model tasks](models.md) | The Claude adapter and spend limits for search and Hiring Wire, and the company lookup broker. |
+| [Model tasks](models.md) | The Claude adapter for search and Hiring Wire, the Claude Code harness for company lookup, and their spend limits. |
 | [Residual matching](matching.md) | The JEV filter that runs after ordinary filters. |
 | [Job data](job-data.md) | The hourly job ingest from Jobseek and when jobs are shown. |
 | [Source coverage](source-coverage.md) | Approved career-page links from coverage snapshots. |

@@ -11,6 +11,8 @@ const ATS = ['greenhouse.io', 'lever.co', 'workdayjobs.com', 'myworkdayjobs.com'
 const problem = (code, status = 400, message = 'Invalid request.') => Object.assign(new Error(message), { code, status });
 const fold = (value) => value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en');
 const plain = (value) => value != null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+// Why a request ended unresolved without a model answer.
+export const UNRESOLVED_REASONS = Object.freeze(['research_limit_day', 'research_limit_month', 'research_unavailable']);
 function exactKeys(value, required, optional = []) {
   if (!plain(value) || required.some((key) => !Object.hasOwn(value, key))
       || Object.keys(value).some((key) => !required.includes(key) && !optional.includes(key))) throw problem('invalid_input');
@@ -144,6 +146,13 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       db.exec("ALTER TABLE justup_company_requests ADD COLUMN acceptance_priority TEXT NOT NULL DEFAULT 'standard' CHECK(acceptance_priority IN ('premium','standard'))");
     if (!columns.has('monitoring_boards_json')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_boards_json TEXT');
     if (!columns.has('monitoring_started_at')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_started_at INTEGER');
+    // Why research ended unresolved without a model answer, as a code the browser words.
+    if (!columns.has('reason')) db.exec(`ALTER TABLE justup_company_requests ADD COLUMN reason TEXT CHECK(reason IN (${UNRESOLVED_REASONS.map(reason => `'${reason}'`).join(',')}))`);
+  });
+  // However a research task fails for good, its request stops waiting, so the same input can be requested again.
+  tasks.onTerminalFailure?.('company_resolution', (task) => {
+    db.prepare("UPDATE justup_company_requests SET status='unresolved',candidate_json=NULL,clarification=NULL,reason=?,preview_revision=preview_revision+1 WHERE owner_id=? AND task_id=? AND status='pending'")
+      .run('research_unavailable', task.ownerId, task.id);
   });
   if(feed.ensureCompanySetup)transaction(db,()=>{
     for(const found of db.prepare("SELECT candidate_json FROM justup_company_requests WHERE status='accepted' AND candidate_json IS NOT NULL").all()) {
@@ -159,7 +168,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       companyId,setup:found.status==='accepted'&&companyId&&feed.companySetup?{...feed.companySetup(companyId,found),priority:found.acceptance_priority}:null,
       ...(found.monitoring_started_at == null ? {} : {monitoringStartedAt:new Date(found.monitoring_started_at).toISOString()}),
       candidate:candidate?{...candidate,companyId}:null, previewRevision: found.preview_revision,
-      clarification: found.clarification, taskId: found.task_id, createdAt: new Date(found.created_at).toISOString() };
+      clarification: found.clarification, ...(found.status === 'unresolved' && found.reason ? { reason: found.reason } : {}),
+      taskId: found.task_id, createdAt: new Date(found.created_at).toISOString() };
   }
   const requireOwner = (ctx) => {
     if (!ctx.viewer || typeof ctx.accountId !== 'string' || !ctx.accountId) throw problem('unauthenticated', 401, 'Sign in to continue.');
@@ -195,7 +205,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       if(duplicate.status==='unresolved'){
         const retry=tasks.enqueue({ownerId,kind:'company_resolution',requestKey:body.requestKey,payload:{requestId:duplicate.id,...policyPayload}});
         try{transaction(db,()=>{
-          db.prepare("UPDATE justup_company_requests SET status='pending',candidate_json=NULL,clarification=NULL,task_id=? WHERE id=? AND owner_id=? AND status='unresolved'").run(retry.id,duplicate.id,ownerId);
+          db.prepare("UPDATE justup_company_requests SET status='pending',candidate_json=NULL,clarification=NULL,reason=NULL,task_id=? WHERE id=? AND owner_id=? AND status='unresolved'").run(retry.id,duplicate.id,ownerId);
           insertKey(ownerId,body.requestKey,json,duplicate.id);
           db.prepare('INSERT INTO justup_company_request_tasks VALUES(?,?,?)').run(ownerId,duplicate.id,retry.id);
         });}catch(error){tasks.delete(ownerId,retry.id);throw error;}
@@ -378,13 +388,17 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if(!taskAdmitted(task))return {status:'failed',output:null,errorCode:'processing_unavailable'};
     const found = row(task.ownerId, task.payload?.requestId);
     if ( !found || found.task_id !== task.id || found.status !== 'pending' || !live(task, signal)) return { status: 'failed', output: null, errorCode: 'preview_conflict' };
-    let resolution, failure = null;
+    let resolution, failure = null, reason = null;
     try {
       if (typeof model?.resolveCompany !== 'function' || (typeof model.available === 'function' && !model.available('company_resolution'))) throw problem('dependency_unavailable', 503);
-      resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) }, { signal }));
+      resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) },
+        { signal, subject: { scope: 'account', id: task.ownerId } }));
     } catch (error) {
-      failure = error.code === 'dependency_unavailable' ? 'dependency_unavailable' : error.code === 'invalid_input' || error.code === 'invalid_output' ? 'invalid_output' : 'provider_unavailable';
-      resolution = { status: 'unresolved', candidate: null, clarification: failure === 'invalid_output' ? 'The company evidence could not be verified.' : 'Company research is temporarily unavailable. Try again later.' };
+      // A spend limit says when research resumes: the rolling 32-day limit or a daily one, which resets at 00:00 UTC.
+      const spendLimit = error.code === 'budget_exhausted';
+      failure = spendLimit ? 'company_research_limit' : error.code === 'dependency_unavailable' ? 'dependency_unavailable' : error.code === 'invalid_input' || error.code === 'invalid_output' ? 'invalid_output' : 'provider_unavailable';
+      reason = spendLimit ? (error.scope === 'month' ? 'research_limit_month' : 'research_limit_day') : failure === 'invalid_output' ? null : 'research_unavailable';
+      resolution = { status: 'unresolved', candidate: null, clarification: failure === 'invalid_output' ? 'The company evidence could not be verified.' : null };
     }
     try {
       return transaction(db, () => {
@@ -392,8 +406,8 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         if (!live(task, signal)) return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         const current = row(task.ownerId, found.id);
         if (!current || current.task_id !== task.id || current.status !== 'pending') return { status: 'failed', output: null, errorCode: 'preview_conflict' };
-        db.prepare('UPDATE justup_company_requests SET status=?,candidate_json=?,preview_revision=preview_revision+1,clarification=? WHERE owner_id=? AND id=? AND task_id=? AND status=\'pending\'')
-          .run(resolution.status, resolution.candidate ? JSON.stringify(resolution.candidate) : null, resolution.clarification, task.ownerId, found.id, task.id);
+        db.prepare('UPDATE justup_company_requests SET status=?,candidate_json=?,preview_revision=preview_revision+1,clarification=?,reason=? WHERE owner_id=? AND id=? AND task_id=? AND status=\'pending\'')
+          .run(resolution.status, resolution.candidate ? JSON.stringify(resolution.candidate) : null, resolution.clarification, reason, task.ownerId, found.id, task.id);
         if(resolution.provenance?.length)db.prepare('INSERT OR REPLACE INTO justup_company_evidence VALUES(?,?,?,?)').run(found.id,task.ownerId,current.preview_revision+1,JSON.stringify(resolution.provenance));
         const outcome = { status: failure ? 'failed' : resolution.status === 'candidate' ? 'succeeded' : 'warning',
           output: failure ? null : { requestId: found.id, previewRevision: current.preview_revision + 1 }, ...(failure ? { errorCode: failure } : {}) };
