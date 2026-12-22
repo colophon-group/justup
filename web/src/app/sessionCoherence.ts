@@ -47,17 +47,17 @@ export function retiredVisitor(previous: Session | null, next: Session): boolean
   return Boolean(previous && !previous.user && !next.user && next.visitor === null);
 }
 
-/**
- * What the page does with the previous session's content until a session read succeeds.
- * `open`: usable. `inert`: visible, but nothing on it can act. `hidden`: not shown either, because the content
- * may belong to someone else or its session or access has ended.
- */
 /** Whether a session read beside the page would show the reader something else: another owner, access or offer. */
 export function sessionOfferChanged(previous: Session, next: Session): boolean {
   const shown = (session: Session) => JSON.stringify([sessionOwner(session), session.access, session.plusOnSale]);
   return shown(previous) !== shown(next);
 }
 
+/**
+ * What the page does with the previous session's content until a session read succeeds.
+ * `open`: usable. `inert`: visible, but nothing on it can act. `hidden`: not shown either, because the content
+ * may belong to someone else or its session or access has ended.
+ */
 export type SessionBarrier = 'open' | 'inert' | 'hidden';
 export function sessionBarrier(previous: Session | null, { keepEditor, ownerInDoubt, requestStarted, now }: {
   keepEditor: boolean; ownerInDoubt: boolean; requestStarted: number; now: number;
