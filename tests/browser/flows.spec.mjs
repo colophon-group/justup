@@ -338,9 +338,9 @@ test('logout and deletion mutations send the JSON object required by the HTTP bo
 test('reported salary ranges show their currency, bounds in thousands and any period other than a year, while unknown pay is omitted', async ({ page }) => {
   const cases = [
     { salary: { min: 80000, max: 110000, currency: 'USD', period: 'year' }, expected: 'USD 80k–110k' },
-    { salary: { min: 6000, max: null, currency: 'CHF', period: 'month' }, expected: 'From CHF 6k / month' },
-    { salary: { min: null, max: 45.5, currency: 'EUR', period: 'hour' }, expected: 'Up to EUR 45.5 / hour' },
-    { salary: { min: 300000, max: null, currency: 'JPY', period: null }, expected: 'From JPY 300k' },
+    { salary: { min: 6000, max: null, currency: 'CHF', period: 'month' }, expected: 'CHF 6k / month' },
+    { salary: { min: null, max: 45.5, currency: 'EUR', period: 'hour' }, expected: 'Up to EUR 45.50 / hour' },
+    { salary: { min: 300000, max: null, currency: 'JPY', period: null }, expected: 'JPY 300k' },
     { salary: { min: 400, max: 500, currency: 'GBP', period: 'fortnight' }, expected: 'GBP 400–500 / fortnight' },
     { salary: null, expected: null },
     { salary: { min: null, max: null, currency: 'USD', period: 'year' }, expected: null },

@@ -346,7 +346,7 @@ test('the scheduled ingest preserves source reports separately from a request sh
   const f = fixture(t, []), id = listRequestedCompany(f, { name: 'Example', domain: 'employer.example', websiteUrl: 'https://employer.example/', evidenceUrls: ['https://employer.example/about'] });
   const reading = createReadingPreferencesService({ db: f.db, feed: f.feed, now: f.now, ownerAuthority: owner => ({ account: { id: owner }, access: { fullAccess: true } }) });
   reading.followAcceptedCompany('synthetic-owner', id);
-  const source = createFakeSource({ jobs: [sourceDocument('posting-1', AT - 3 * DAY_MS, { last_seen_at: AT / 1000 })],
+  const source = createFakeSource({ jobs: [sourceDocument('posting-1', AT - 3 * DAY_MS, { company_id: 'company-1', last_seen_at: AT / 1000 })],
     companies: [{ id: 'company-1', name: 'Example', slug: 'example', website: 'https://employer.example/' }] });
   await runIngest({ store: f.store, now: f.now, client: createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, now: f.now, sleep: async () => {} }) });
   assert.equal(f.feed.company('company-1').id, 'company-1'); assert.equal(f.feed.companies().items.length, 2);

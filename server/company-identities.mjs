@@ -18,12 +18,15 @@ export function validateCompanyIdentities(values=[]) {
   }).sort((a,b)=>a.companyId.localeCompare(b.companyId));
 }
 export function recordCompanyIdentities(db,values,verifiedAt) {
+  // Prepared once: a first ingest records thousands of companies, and a statement keeps its memory until it is collected.
+  const known=db.prepare('SELECT 1 FROM justup_companies WHERE id=?'),recorded=db.prepare('SELECT * FROM justup_company_aliases WHERE source_company_id=?');
+  const record=db.prepare('INSERT INTO justup_company_aliases VALUES(?,?,?,?) ON CONFLICT(source_company_id) DO UPDATE SET verified_at=max(verified_at,excluded.verified_at)');
   for(const value of values){
-    if(!db.prepare('SELECT 1 FROM justup_companies WHERE id=?').get(value.companyId))throw invalid();
-    const previous=db.prepare('SELECT * FROM justup_company_aliases WHERE source_company_id=?').get(value.companyId);
+    if(!known.get(value.companyId))throw invalid();
+    const previous=recorded.get(value.companyId);
     if(previous&&previous.official_domain!==value.officialDomain)throw conflict();
     const canonical=previous?.company_id??value.companyId;
-    db.prepare('INSERT INTO justup_company_aliases VALUES(?,?,?,?) ON CONFLICT(source_company_id) DO UPDATE SET verified_at=max(verified_at,excluded.verified_at)').run(value.companyId,canonical,value.officialDomain,verifiedAt);
+    record.run(value.companyId,canonical,value.officialDomain,verifiedAt);
   }
 }
 // Every source company whose public identity is one of `companyIds`.

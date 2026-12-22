@@ -139,6 +139,8 @@ Results example:
 }
 ```
 
+A location's `name` is `null` when the source sends a place without a name; its `workplace` still counts.
+
 Use continuation states `open`, `pending`, `paused`, `exhausted`, `failed`. Empty pending/open batches are not exhaustion. Cursors bind revision, scan position, access mode and imported evidence generation; stale cursors return 409. Ordering is descending source first-observed time with stable posting ID as tie-breaker.
 
 For residual matching, an exhausted visible scan reports `ai.status:"complete"`

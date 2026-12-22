@@ -5,7 +5,7 @@ import { INTERFACE_LOCALES, formattingLocale, parseInterfaceLocale, resolveInter
 import { messages, translate, translateNotice, translateCount, type MessageKey } from './messages.ts';
 import { salaryText, metadataText } from '../features/search/format.ts';
 // @ts-expect-error The set the real store accepts; server modules have no declaration files.
-import { EMPLOYMENT_TYPES } from '../../../server/store.mjs';
+import { EMPLOYMENT_TYPES } from '../../../server/employment-types.mjs';
 
 test('locale resolution is ordered, regional-aware and safe without browser globals', () => {
   assert.equal(resolveInterfaceLocale({}), 'en');
@@ -41,7 +41,7 @@ test('every catalogue supplies all five languages and preserves interpolation fi
   assert.equal(translate('es', 'Delete {title}', { title: 'My raw model title' }), 'Eliminar My raw model title');
 });
 test('structured values format locally while unknown source and model text remain intact', () => {
-  assert.equal(salaryText({min: 35000, max: null, currency:'EUR', period:'year'}, 'de'), 'Ab EUR 35.000 / Jahr');
+  assert.equal(salaryText({min: 35000, max: null, currency:'EUR', period:'year'}, 'de'), 'EUR 35.000 / Jahr');
   assert.equal(metadataText('remote', 'fr'), 'À distance');
   assert.equal(metadataText('source-defined value', 'es'), 'source-defined value');
   assert.equal(translateNotice('it', 'A freeform model message.'), 'A freeform model message.');

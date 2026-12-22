@@ -170,6 +170,34 @@ test('postings are kept from UTC midnight 16 days ago and companies stay', (t) =
   sweep(midnight + 40 * DAY_MS); assert.deepEqual(rows(), []);
   assert.equal(s.db.prepare('SELECT name FROM justup_companies').get().name, 'Example');
 });
+test('a posting keeps the time it was first listed through changes, a closure, a return and a restore; the first import is the baseline', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'justup-first-listed-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let s = openStore(join(directory, 'live.sqlite')); t.after(() => s.close());
+  const sweep = (at, jobs, observations = []) => s.importSnapshot(snapshot(jobs.map((job) => ({ ...job, lastObserved: iso(at), evidence: { ...job.evidence, metadataFetchedAt: iso(at) } })),
+    { snapshotAt: iso(at), verifiedAt: iso(at + 1000), observations }));
+  const listed = () => Object.fromEntries(s.db.prepare('SELECT id,first_listed_at AS at FROM justup_jobs ORDER BY id').all().map((row) => [row.id, row.at]));
+  const baselines = () => s.db.prepare('SELECT finished_at AS at FROM justup_ingest_runs WHERE baseline=1').all().map((row) => row.at);
+  const hour = 3_600_000, start = AT + 1000;
+  sweep(AT - hour, []); assert.deepEqual(baselines(), [], 'an empty import lists nothing');
+  s.recordFailedRun({ startedAt: AT - 2000, finishedAt: AT - 1000, error: 'search_failed' });
+  sweep(AT, [fixture('a'), fixture('b')]);
+  assert.deepEqual([listed(), baselines()], [{ a: start, b: start }, [start]]);
+  // Discovered by the source long before, but complete only now.
+  sweep(AT + hour, [{ ...fixture('a'), title: 'Changed', companyId: 'co-2' }, fixture('b'), fixture('late', AT - 5 * DAY_MS)]);
+  const expected = { a: start, b: start, late: start + hour };
+  assert.deepEqual(listed(), expected);
+  sweep(AT + 2 * hour, [fixture('late', AT - 5 * DAY_MS)], [{ id: 'a', active: false, observedAt: iso(AT + 2 * hour) }]); assert.deepEqual(listed(), expected);
+  sweep(AT + 3 * hour, ['a', 'b'].map((id) => fixture(id)).concat(fixture('late', AT - 5 * DAY_MS))); assert.deepEqual(listed(), expected, 'closed or hidden, then listed again');
+  const backup = join(directory, 'backup.sqlite'); s.db.exec(`VACUUM INTO '${backup}'`); s.close(); s = openStore(backup);
+  sweep(AT + 4 * hour, [fixture('a'), fixture('b'), fixture('c')]);
+  assert.deepEqual([listed(), baselines()], [{ ...expected, c: start + 4 * hour }, [start]]);
+  // Once age has deleted the row, the same ID is a new posting.
+  sweep(AT + 12 * DAY_MS, [fixture('a', AT + 11 * DAY_MS)]);
+  assert.equal(listed().a, start, 'the row is still kept, so the changed discovery is withheld');
+  sweep(AT + 20 * DAY_MS, [fixture('d', AT + 19 * DAY_MS)]); assert.deepEqual(Object.keys(listed()), ['d']);
+  sweep(AT + 20 * DAY_MS + hour, [fixture('a', AT + 19 * DAY_MS), fixture('d', AT + 19 * DAY_MS)]);
+  assert.deepEqual([listed().a, baselines()], [start + 20 * DAY_MS + hour, [start]]);
+});
 test('the commit refuses to withdraw a large share of listed postings unless they closed or the drop is accepted', (t) => {
   const s = openStore(); t.after(() => s.close());
   const jobs = Array.from({ length: 100 }, (_, index) => fixture(`job-${index}`));

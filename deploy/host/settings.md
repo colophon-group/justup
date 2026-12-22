@@ -59,5 +59,5 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_INGEST_KEY_URL` | ingest.env | No: https://jseek.co/api/typesense-key |  | Where the ingest gets its public search key. |
 | `JUSTUP_INGEST_SEARCH_ORIGIN` | ingest.env | No: https://typesense.colophon-group.org |  | The search service of the job source. |
 | `JUSTUP_INGEST_SEARCH_REQUESTS_PER_MINUTE` | ingest.env | No: 120 |  | The request rate to the search service. |
-| `JUSTUP_INGEST_DEADLINE_MS` | ingest.env | No: 3900000 |  | When a run ends itself, in milliseconds. More than five minutes. |
+| `JUSTUP_INGEST_DEADLINE_MS` | ingest.env | No: 3300000 |  | Length of a run in milliseconds, more than five minutes. The last five are for the commit; no request is sent in them. |
 | `TUNNEL_TOKEN` | tunnel.env | Yes | Secret | The connector token of the Cloudflare tunnel. |
