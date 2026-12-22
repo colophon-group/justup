@@ -66,14 +66,15 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
           (SELECT id FROM justup_jobs WHERE company_id=s.value AND ${shown} ${ORDER} LIMIT $limit)
           ORDER BY j.first_seen_at DESC,j.id LIMIT $limit`).all({ ...values, sources: JSON.stringify(sources) })
       : db.prepare(`SELECT company_id,data_json FROM justup_jobs WHERE ${shown} ${ORDER} LIMIT $limit`).all(values);
-    return rows.map(storedJob);
+    return rows;
   }
-  // Every posting of one public company this reader may see, in feed order.
-  function companyJobs(companyId, { viewer = null } = {}) {
-    const at = now();
+  // At most `limit` postings of one public company that every reader may see at
+  // `at`, in feed order, after the posting `after` when one is given.
+  function companyJobs(companyId, { at, after = null, limit }) {
     if (coverageAt(at).stale) return [];
-    return db.prepare(`SELECT data_json FROM justup_jobs WHERE company_id IN (SELECT value FROM json_each($sources)) AND ${SHOWN} ${ORDER}`)
-      .all({ ...bounds(viewer, at), sources: JSON.stringify(sourceCompanyIds(db, [companyId])) }).map((row) => ({ ...JSON.parse(row.data_json), companyId }));
+    const position = after && { first: Date.parse(after.firstObserved), id: after.id };
+    return pageRows(null, at, { position, limit, sources: sourceCompanyIds(db, [companyId]) })
+      .map((row) => ({ ...JSON.parse(row.data_json), companyId }));
   }
   // Which of these postings this reader may see.
   function visibleIds(ids, { viewer = null } = {}) {
@@ -125,7 +126,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const position = cursor == null ? null : decode(cursor, viewer, companyId, companyScope);
     if (currentCoverage.stale) return { asOf: new Date(at).toISOString(), items: [],
       continuation: { cursor, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'not_required' }, coverage: currentCoverage };
-    const matches = pageRows(viewer, at, { position, limit: limit + 1, sources: company && sourceCompanyIds(db, [companyId, ...sourceIds]) });
+    const matches = pageRows(viewer, at, { position, limit: limit + 1, sources: company && sourceCompanyIds(db, [companyId, ...sourceIds]) }).map(storedJob);
     const page = matches.slice(0, limit), last = page.at(-1), more = matches.length > limit;
     const items = page.map(job => publicJob(company && job.companyId !== companyId
       ? {...job, companyId, companyName:company.name} : job));

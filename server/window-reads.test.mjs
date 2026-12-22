@@ -3,7 +3,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFeed, SWEEP_TTL_MS } from './feed.mjs';
-import { createCompanyReports } from './company-reports.mjs';
 import { openWindowStore, READERS, recordReads, windowJobs, windowScans, WINDOW_AT } from './fixtures/window-store.mjs';
 
 function setup(t) {
@@ -63,14 +62,16 @@ test('company pages cover merged and separately tracked source companies', (t) =
   }
 });
 
-test('a company report reads only the public sample of its own postings', (t) => {
-  const f = setup(t), reports = createCompanyReports({ db: f.db, feed: f.feed, now: f.now });
+test('a company\'s public jobs come in chunks that read only their own postings', (t) => {
+  const f = setup(t), at = f.now();
   for (const id of ['company-0', 'company-2', 'company-20']) {
-    const expected = f.expected(READERS.guest).filter((job) => job.companyId === id);
-    const { result } = f.read(expected.length, () => reports.report(id));
-    assert.equal(result.hiringRoles.sampleSize, expected.length);
-    assert.equal(result.hiringRoles.labelledSampleSize, expected.filter((job) => job.occupation).length);
-    assert.deepEqual(f.feed.companyJobs(id).map((job) => job.id), expected.map((job) => job.id));
+    const expected = f.expected(READERS.guest).filter((job) => job.companyId === id), ids = [];
+    for (let jobs = [], first = true; first || jobs.length === 20; first = false) {
+      const after = jobs.at(-1), { result, statements } = f.read(20, () => f.feed.companyJobs(id, { at, after, limit: 20 }));
+      assert.equal(statements, 1);
+      jobs = result; ids.push(...jobs.map((job) => job.id)); assert.ok(jobs.every((job) => job.companyId === id));
+    }
+    assert.ok(expected.length); assert.deepEqual(ids, expected.map((job) => job.id));
   }
 });
 
@@ -88,7 +89,7 @@ test('indexed reads close when the last sweep is stale', (t) => {
   const f = setup(t), id = f.expected(READERS.guest)[0].id;
   assert.equal(f.feed.visibleIds([id]).size, 1);
   f.advance(SWEEP_TTL_MS);
-  assert.deepEqual(f.feed.companyJobs('company-0'), []); assert.equal(f.feed.visibleIds([id]).size, 0);
+  assert.deepEqual(f.feed.companyJobs('company-0', { at: f.now(), limit: 20 }), []); assert.equal(f.feed.visibleIds([id]).size, 0);
   assert.equal(f.feed.list().continuation.state, 'paused'); assert.equal(f.feed.companyPositions('company-0', {}).continuation.state, 'paused');
 });
 

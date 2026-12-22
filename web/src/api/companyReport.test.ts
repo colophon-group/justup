@@ -138,7 +138,7 @@ test('unknown aggregate bounds retain reported group counts and units without nu
   }
   assert.deepEqual(decodeCompanyReport(value, 'company'), value);
 });
-test('a report dates its listings by the latest successful sweep', () => {
+test('a report dates its listings by the latest successful sweep', async () => {
   const store = openStore(), earlierAt = at - 2 * 3_600_000, sweptAt = at - 3_600_000;
   const job = (observedAt: number) => ({ id: 'changed-record', companyId: 'company', companyName: 'Sample company', companySlug: 'sample', title: 'Sample role', sourceUrl: 'https://example.org/jobs/changed-record',
     firstObserved: iso(at - 3 * 86_400_000), lastObserved: iso(observedAt), active: true, reserved: false, hasContent: true, locales: [], locations: [], employmentTypes: [], seniority: null,
@@ -147,7 +147,7 @@ test('a report dates its listings by the latest successful sweep', () => {
   try {
     load(earlierAt); load(sweptAt);
     const feed = createFeed({ db: store.db, now: () => at });
-    const raw = createCompanyReports({ db: store.db, feed, now: () => at }).report('company');
+    const raw = await createCompanyReports({ db: store.db, feed, now: () => at }).report('company');
     assert.equal(raw.provenance.importVerifiedAt, '2026-11-01T11:00:00.000Z');
     assert.equal(raw.provenance.sampleObservedThrough, '2026-11-01T11:00:00.000Z');
     const value = decodeCompanyReport(raw, 'company');
@@ -193,7 +193,7 @@ test('partial, inconsistent, unbounded or misleading current sample evidence is 
   ];
   for (const [label, change] of cases) { const raw = currentReport(); change(raw); assert.throws(() => decodeCompanyReport(raw, 'company'), label); }
 });
-test('sample bounds follow the whole sweep rather than a fixed retention cap', () => {
+test('sample bounds follow the whole sweep rather than a fixed retention cap', async () => {
   const store = openStore(), now = at;
   const job = (id: string) => ({ id, companyId: 'company', companyName: 'Sample company', companySlug: 'sample', title: 'Sample role', sourceUrl: 'https://example.org/jobs/' + id,
     firstObserved: iso(at - 3 * 86_400_000), lastObserved: iso(now), active: true, reserved: false, hasContent: true, locales: [], locations: [], employmentTypes: [], seniority: null,
@@ -201,7 +201,7 @@ test('sample bounds follow the whole sweep rather than a fixed retention cap', (
   try {
     store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(now), verifiedAt: iso(now), observations: [], jobs: Array.from({ length: 1001 }, (_, index) => job('swept-' + index)) });
     const feed = createFeed({ db: store.db, now: () => now });
-    const raw = createCompanyReports({ db: store.db, feed, now: () => now }).report('company');
+    const raw = await createCompanyReports({ db: store.db, feed, now: () => now }).report('company');
     const decoded = decodeCompanyReport(raw, 'company');
     assert.equal(decoded.hiringRoles?.state, 'available');
     if (decoded.hiringRoles?.state === 'available') assert.equal(decoded.hiringRoles.sampleSize, 1001);
