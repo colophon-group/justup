@@ -20,10 +20,14 @@ import { RUNNER_BASE } from './settings.mjs';
 const ORIGIN = 'https://site.example.test', VERSION = 'synthetic-1', RELEASE = { sourceSha: 'a'.repeat(40), buildId: 'b'.repeat(64) };
 const [NEW_READER, FREE_WEEK, PLUS] = LOCAL_ACCOUNTS.map(({ email }) => email);
 
-async function host(t) {
+// The seed is a tool of this machine and asks Git for the commit, so it runs before the API is watched.
+async function seeded(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'justup-api-stays-local-')));
   const open = []; t.after(async () => { for (const close of open.reverse()) await close(); await rm(root, { recursive: true, force: true }); });
-  const { paths: { dbPath } } = await seedLocalStore({ root });
+  return { root, open, dbPath: (await seedLocalStore({ root })).paths.dbPath };
+}
+
+async function host({ root, open, dbPath }) {
   const notices = await describeNotices(path => `<title>${path}</title><meta name="justup-policy-version" content="${VERSION}"><meta name="justup-policy-reviewed" content="true">`);
   const values = exampleSettings(ORIGIN, notices), files = render(values), unit = await unitEnvironment('justup-preview-api.service');
   assert.equal(unit.JUSTUP_DB_PATH, RUNNER_BASE.dbPath);
@@ -64,7 +68,7 @@ async function host(t) {
     await call('POST', '/auth/code', { body: { email, acceptance: { usageVersion: VERSION, locale: 'en', adultAndCapable: true } }, status: 202 });
     return call('POST', '/auth/session', { body: { code: await code(email) }, status });
   }
-  return { db: app.store.db, secrets, called, browser, work, code, signIn };
+  return { db: app.store.db, maintenance: app.maintenance, secrets, called, browser, work, code, signIn };
 }
 const identity = ({ sourceCommit, buildIdentity }) => ({ sourceCommit, buildIdentity });
 
@@ -93,7 +97,7 @@ async function searchAndRead(call, work, prefix) {
 // Every route that a guide names, without the prefix, the query and the names of the variable parts.
 async function documentedRoutes() {
   const directory = new URL('../../docs/', import.meta.url), found = new Set();
-  for (const name of await readdir(directory)) if (name.endsWith('.md')) for (const [, method, path] of (await readFile(new URL(name, directory), 'utf8')).matchAll(/`(GET|POST|PATCH|DELETE) (\/[^`?]+)[^`]*`/gu)) found.add(plain(`${method} ${path}`));
+  for (const name of await readdir(directory)) if (name.endsWith('.md')) for (const [, method, path] of (await readFile(new URL(name, directory), 'utf8')).matchAll(/`(GET|POST|PUT|PATCH|DELETE) (\/[^`?]+)[^`]*`/gu)) found.add(plain(`${method} ${path}`));
   // The search service of the job source has this one.
   found.delete('POST /multi_search');
   return found;
@@ -101,8 +105,9 @@ async function documentedRoutes() {
 const plain = route => route.replace('/api/v1/', '/').replace(/:\w+|\{\w+\}|YYYY-MM-DD/gu, ':id');
 
 test('no route of the API tries to reach another machine', async t => {
-  const { db, secrets, called, browser, work, code, signIn } = await host(t);
+  const data = await seeded(t); let called;
   const found = await attemptsDuring(async () => {
+    const { db, maintenance, secrets, browser, work, code, signIn, ...api } = await host(data); called = api.called;
     const visitor = browser();
     const health = await visitor('GET', '/health'); assert.equal(health.ready, true);
     await visitor('GET', '/version');
@@ -112,6 +117,10 @@ test('no route of the API tries to reach another machine', async t => {
     await visitor('GET', '/companies'); await visitor('GET', '/companies/:id', { ids: [company.id] });
     await visitor('GET', '/companies/:id/positions', { ids: [company.id] }); await visitor('GET', '/companies/:id/report', { ids: [company.id] });
     const { edition } = await visitor('GET', '/hiring-wire'); await visitor('GET', '/hiring-wire/editions/:id', { ids: [edition.id] });
+    // As a visitor who has a kept draft.
+    db.prepare("INSERT INTO justup_recovered_drafts SELECT 'kept', id, 'A kept draft', 0 FROM justup_visitors").run();
+    const { revision: drafted } = await visitor('GET', '/visitor/workspace');
+    await visitor('POST', '/visitor/workspace/recovered-drafts/:id', { ids: ['kept'], body: { expectedRevision: drafted, action: 'use' } });
     await visitor('DELETE', '/visitor/session');
 
     const plus = browser(); await signIn(plus, PLUS);
@@ -145,7 +154,9 @@ test('no route of the API tries to reach another machine', async t => {
 
     const leaving = browser(); await signIn(leaving, FREE_WEEK);
     await leaving('POST', '/account/deletion-code', { status: 202 }); await leaving('DELETE', '/account', { body: { code: await code(FREE_WEEK) } });
-  });
+    // The cleanup that runs by itself, on what the calls left.
+    maintenance.run(); assert.equal(maintenance.state().ok, true);
+  }, { asUnit: true });
   assert.equal(describe(found), '');
   const reached = new Set([...called].map(plain));
   assert.deepEqual([...await documentedRoutes()].filter(route => !reached.has(route)), [], 'These routes are in a guide, but not called here');
