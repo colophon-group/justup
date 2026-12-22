@@ -1890,7 +1890,7 @@ export const messages = {
   ],
   "Company research has reached today’s limit. Try again after {time}.": [
     "Die Unternehmensrecherche hat ihr Tageslimit erreicht. Versuche es nach {time} Uhr erneut.",
-    "La recherche d’entreprises a atteint sa limite du jour. Réessayez après {time}.",
+    "L’identification de nouvelles entreprises a atteint sa limite du jour. Réessayez après {time}.",
     "L’identificazione di nuove aziende ha raggiunto il limite di oggi. Riprova dopo le ore {time}.",
     "La identificación de empresas nuevas ha alcanzado el límite de hoy. Próxima renovación: {time}."
   ],
@@ -1908,9 +1908,9 @@ export const messages = {
   ],
   "Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.": [
     "Die Unternehmensrecherche hat das Limit von Justup für die letzten 32 Tage erreicht. Versuche es in ein paar Tagen erneut; jeden Tag um 00:00 UTC wird wieder Spielraum frei.",
-    "La recherche d’entreprises a atteint la limite de Justup pour les 32 derniers jours. Réessayez dans quelques jours ; de la marge se libère chaque jour à 00 h 00 UTC.",
-    "La ricerca delle aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
-    "La búsqueda de empresas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
+    "L’identification de nouvelles entreprises a atteint la limite de Justup pour les 32 derniers jours. Réessayez dans quelques jours ; de la marge se libère chaque jour à 00 h 00 UTC.",
+    "L’identificazione di nuove aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
+    "La identificación de empresas nuevas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
   ],
   "We couldn’t confidently identify this company. Try its website or full name.": [
     "Wir konnten dieses Unternehmen nicht eindeutig identifizieren. Versuche es mit seiner Website oder dem vollständigen Namen.",
