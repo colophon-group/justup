@@ -257,6 +257,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // that a sweep since the last one found closed, before it ended early. It does
     // not fade while runs are refused. `large` tells whether a sweep needs an operator: against the last run, or
     // against `expected`, which a slow loss cannot lower. Closures staged by a lookup explain a loss.
+    // An accepted sweep that ended early has already closed what it lost. For the run record that loss still counts:
+    // later sweeps are compared with runs that listed those postings, unless this one is marked.
     let dropNeeded = false;
     function absence() {
       const counts = db.prepare(`SELECT count(*) AS listed,
@@ -264,17 +266,20 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       count(*) FILTER (WHERE s.first_seen_at<>j.first_seen_at) AS redated
       FROM justup_jobs j LEFT JOIN swept_jobs s ON s.id=j.id WHERE j.listed=1 AND j.first_seen_at>=?`).get(windowStart);
       const last = latestSweep()?.finished_at ?? 0;
-      const expected = db.prepare(`SELECT max(r.seen-r.expired
+      const day = db.prepare(`SELECT max(kept-closed) AS expected, max(kept) AS before, max(closed) AS closed FROM (SELECT r.seen-r.expired
           -(SELECT count(*) FROM justup_jobs j WHERE j.first_seen_at>=r.started_at-${SOURCE_WINDOW_MS} AND j.first_seen_at<$windowStart
             AND j.active=1 AND j.reserved=0 AND j.first_listed_at<=r.finished_at)
-          -(SELECT count(*) FROM justup_jobs j WHERE j.closed_observed_at>$last AND j.first_listed_at<=r.finished_at
-            AND NOT EXISTS(SELECT 1 FROM swept_jobs s WHERE s.id=j.id))) AS expected
+          -(SELECT count(*) FROM justup_jobs j WHERE j.closed_observed_at>$last AND j.first_listed_at<=r.finished_at AND j.first_seen_at<$windowStart) AS kept,
+          (SELECT count(*) FROM justup_jobs j WHERE j.closed_observed_at>$last AND j.first_listed_at<=r.finished_at AND j.first_seen_at>=$windowStart
+            AND NOT EXISTS(SELECT 1 FROM swept_jobs s WHERE s.id=j.id)) AS closed
         FROM justup_ingest_runs r WHERE r.status='succeeded' AND r.finished_at>=$last-${DAY_MS}
-        AND r.id>=(SELECT coalesce(max(id),0) FROM justup_ingest_runs WHERE drop_accepted=1)`).get({ windowStart, last }).expected ?? 0;
-      const closed = db.prepare('SELECT count(*) AS n FROM swept_closures').get().n, lost = expected - (staged - counts.redated) - closed;
-      const large = largeShare(counts.missing + counts.redated, counts.listed) || largeShare(lost, expected, DAY_LOSS_SHARE);
+        AND r.id>=(SELECT coalesce(max(id),0) FROM justup_ingest_runs WHERE drop_accepted=1))`).get({ windowStart, last }), expected = day.expected ?? 0;
+      const closed = db.prepare('SELECT count(*) AS n FROM swept_closures').get().n;
+      const tooMany = (from, closedBefore) => largeShare(counts.missing + counts.redated + closedBefore, counts.listed + closedBefore)
+        || largeShare(from - (staged - counts.redated) - closed, from, DAY_LOSS_SHARE);
+      const large = tooMany(expected, 0);
       // Remembered for the run record: after the lookups, their closures may explain the whole loss.
-      dropNeeded ||= large;
+      dropNeeded ||= large || tooMany(day.before ?? 0, day.closed ?? 0);
       return { ...counts, expected, large };
     }
     // The IDs of the staged companies without a recorded official host.
