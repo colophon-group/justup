@@ -90,7 +90,7 @@ test('settlement uses the actual service line and current successful charge',()=
   const f=fixture(),period=stripeSettledPeriod(f);
   assert.deepEqual(period,{invoiceId:'in_Current',chargeId:f.charge.id,paidThroughAt:AT+(WEEK-100)*1000,refunded:false,disputed:false});
   const projected=stripeEntitlementSnapshot({...f,settledPeriods:[period],observedAt:AT});
-  assert.deepEqual(projected,{accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt:AT,status:'active',plan:'weekly',paidThroughAt:period.paidThroughAt});
+  assert.deepEqual(projected,{accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt:AT,status:'active',plan:'weekly',renewalStopped:false,paidThroughAt:period.paidThroughAt});
   assert.equal(JSON.stringify(projected).includes('synthetic-not-to-be-projected'),false);
 });
 
@@ -148,7 +148,7 @@ test('a full refund of the newest period ends a subscription; a dispute on any p
 test('a subscription whose paid period is over ends at once if it is disputed, unwanted or unpaid too long',()=>{
   const f=fixture(),DAY=86_400_000,period=stripeSettledPeriod(f),end=period.paidThroughAt,stop=(now,extra)=>stripeRequiredStop({subscription:f.subscription,settledPeriods:[period],now,...extra});
   assert.equal(stop(end-1,{earlierDispute:true}),'at_period_end');assert.equal(stop(end,{earlierDispute:true}),'now');assert.equal(stop(end),null);
-  f.subscription.status='past_due';
+  f.subscription.status='past_due';f.subscription.items.data[0].current_period_start=end/1000;
   for(const [interval,days] of [['week',3],['month',14]]){
     f.subscription.items.data[0].price.recurring.interval=interval;assert.equal(stop(end+days*DAY-1),null);assert.equal(stop(end+days*DAY),'now');
   }
