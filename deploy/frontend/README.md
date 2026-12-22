@@ -18,7 +18,7 @@ over HTTPS; every other host, port or method outside that origin gets 403.
   compiled-byte packaging and drift detection.
 
 The public-document suite imports the built Worker, so run `npm run build` first. Then run
-`node --test deploy/frontend/*.test.mjs`.
+`npm run test:node -- deploy/frontend/*.test.mjs`.
 
 ## Web build
 

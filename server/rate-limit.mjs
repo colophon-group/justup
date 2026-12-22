@@ -15,6 +15,8 @@ const CATEGORIES = Object.freeze({
   readGuestSite: { ceiling: 6000, windowMs: MINUTE },
   mutationGuest: { ceiling: 300, windowMs: MINUTE },
   mutationGuestSite: { ceiling: 600, windowMs: MINUTE },
+  // Requests to the Stripe webhook without a well-formed signature header, per site.
+  webhook: { ceiling: 30, windowMs: MINUTE },
   // Sign-in codes: requests per network, per address and network, networks with
   // the full allowance per address, and codes entered per address and network.
   // The daily limit per network is durable (sign-in-codes.mjs).

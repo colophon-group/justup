@@ -5,7 +5,10 @@ import { SCHEMA_VERSION } from '../../server/schema.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 test.use({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 1100 } });
 let runtime;
-test.beforeEach(async () => { runtime = undefined; runtime = await startVisitorRuntime(); });
+test.beforeEach(async ({ context }) => {
+  await context.route('https://example.org/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
+  runtime = undefined; runtime = await startVisitorRuntime();
+});
 test.afterEach(async () => { await runtime?.close(); });
 async function login(page) {
   await page.locator('#header-sign-in').click();

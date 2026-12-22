@@ -3,7 +3,10 @@ import { test, expect } from '@playwright/test';
 import { liveFixture } from './live-results-fixture.mjs';
 import { job, session, search } from './api-fixture.mjs';
 let fixture;
-test.beforeEach(async ({ page }) => { fixture = await liveFixture(); await page.setViewportSize({ width: 1280, height: 900 }); });
+test.beforeEach(async ({ page, context }) => {
+  fixture = await liveFixture(); await page.setViewportSize({ width: 1280, height: 900 });
+  await context.route('https://employer.test/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
+});
 test.afterEach(async () => { await fixture?.close(); });
 async function open(page) {
   await page.goto(fixture.origin);
@@ -517,9 +520,45 @@ test('without a stream a manual check removes withdrawn rows below the first pag
   await expect(page.locator('#live-status')).toContainText('Live results paused.');
   fixture.setJobs(fixture.jobs.filter(item => !['job-2', 'job-14'].includes(item.id)));
   await page.locator('#refresh-results').click();
-  // The refused stream makes the page check its session, which can cancel the first question.
-  await expect(page.locator('[data-job="job-2"], [data-job="job-14"]')).toHaveCount(0, { timeout: 15_000 });
+  // The refused stream makes the page check its session. A question that this cancels is asked again after it.
+  await expect(page.locator('[data-job="job-2"], [data-job="job-14"]')).toHaveCount(0);
   await expect(page.locator('[data-job="job-13"]')).toHaveCount(1);
+});
+const sessionReads = () => fixture.calls.filter(call => call.path === '/api/v1/session').length;
+test('rows held back while the page moves are shown although a session check came and went meanwhile', async ({ page }) => {
+  await page.clock.install(); await open(page); await reveal(page, 8);
+  const refusal = Promise.withResolvers(), answer = Promise.withResolvers();
+  await page.route('**/workspace/events?*', async route => { await refusal.promise; await route.fallback(); });
+  fixture.rejectStreams(403, Infinity); fixture.answerShown(() => answer.promise); fixture.disconnect();
+  await expect(page.locator('#live-status')).not.toContainText('Live results connected.');
+  // Timers stand still from here on, so the page does not come to rest.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  fixture.setJobs(fixture.jobs.filter(item => item.id !== 'job-2'));
+  await page.locator('#refresh-results').click(); await expect.poll(() => fixture.questions().length).toBe(1);
+  await page.evaluate(() => window.dispatchEvent(new Event('scroll')));
+  const answered = page.waitForResponse('**/results/shown'); answer.resolve(); await answered; await page.waitForTimeout(100);
+  await expect(page.locator('[data-job="job-2"]')).toHaveCount(1);
+  const before = sessionReads(); refusal.resolve();
+  await expect.poll(sessionReads).toBe(before + 1); await expect(page.locator('#session-private-surfaces')).toHaveAttribute('aria-busy', 'false');
+  await page.waitForTimeout(100);
+  await page.clock.runFor(1000);
+  await expect(page.locator('[data-job="job-2"]')).toHaveCount(0); await expect(page.locator('#refresh-results')).toBeEnabled();
+  expect(fixture.questions()).toHaveLength(1);
+});
+test('a question cancelled by a long session check is asked again once the session is confirmed', async ({ page }) => {
+  await page.clock.install(); await open(page); await reveal(page, 8);
+  const answer = Promise.withResolvers(), confirmed = Promise.withResolvers();
+  fixture.answerShown(() => answer.promise); fixture.setJobs(fixture.jobs.filter(item => item.id !== 'job-6'));
+  fixture.snapshot({ items: fixture.jobs.slice(0, 2) }); await expect.poll(() => fixture.questions().length).toBe(1);
+  await page.route('**/api/v1/session', async route => { await confirmed.promise; await route.fallback(); });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.locator('#session-private-surfaces')).toHaveAttribute('aria-busy', 'true');
+  answer.resolve(); fixture.answerShown(null);
+  // Longer than the page waits before it repeats a question that failed.
+  await page.clock.runFor(8000); expect(fixture.questions()).toHaveLength(1);
+  confirmed.resolve();
+  await expect(page.locator('[data-job="job-6"]')).toHaveCount(0);
+  expect(fixture.questions()).toHaveLength(2); expect(fixture.questions()[1]).toEqual(fixture.questions()[0]);
 });
 test('a failed question is repeated once after a few seconds', async ({ page }) => {
   await open(page); await reveal(page, 8);

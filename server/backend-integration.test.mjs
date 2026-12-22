@@ -49,7 +49,7 @@ async function fixture(t){
     return {close:()=>controller.abort(),async next(type){let timer;try{return await Promise.race([(async()=>{while(true){const end=buffer.indexOf('\n\n');if(end>=0){const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);if(frame.includes(`event: ${type}\n`))return JSON.parse(frame.split('\n').find(line=>line.startsWith('data: ')).slice(6));continue;}const chunk=await reader.read();if(chunk.done)throw Error('Stream ended before event');buffer+=new TextDecoder().decode(chunk.value);}})(),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('Stream event deadline')),3000))]);}finally{clearTimeout(timer);}}};
   }
   const mailbox=createCodeMailbox({db,now:()=>AT});
-  const count=table=>db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
+  const count=table=>{records.flush();return db.prepare(`SELECT count(*) n FROM ${table}`).get().n;};
   const privateCounts=()=>['justup_journey_events','justup_model_executions','justup_evaluation_candidates'].map(count);
   return {app,db,mailbox,records,reading,identity,policy,client,work,load,stream,count,privateCounts,modelCalls:()=>modelCalls};
 }
@@ -93,7 +93,7 @@ test('composed known-company priority stores its access grant and measures setup
   await a.call('/company-requests');await a.call('/company-requests');
   const progress=createCompanyProgress({db:f.db,canonicalCompanyId:f.app.feed.canonicalCompanyId,accessForAccount:f.app.auth.accessForAccount,now:()=>AT});
   progress.update({companyId:target,expectedRevision:1,state:'in_progress',reason:'source_validation_pending'});await a.call('/company-requests');await a.call('/company-requests');
-  assert.equal(f.db.prepare("SELECT count(*) n FROM justup_journey_events WHERE owner_id=? AND event='company_progress'").get(account.id).n,2);
+  f.records.flush();assert.equal(f.db.prepare("SELECT count(*) n FROM justup_journey_events WHERE owner_id=? AND event='company_progress'").get(account.id).n,2);
   const publicCompany=(await a.call(`/companies/${target}`)).body;assert.equal(publicCompany.setup.state,'in_progress');for(const word of ['priority','premium','scope',account.id])assert.equal(JSON.stringify(publicCompany).includes(word),false);
   f.policy.reviewed=false;const before=f.privateCounts();await a.call('/company-requests');await a.call('/account/companies?view=requested');await a.call(`/companies/${target}/report`);assert.deepEqual(f.privateCounts(),before);
   f.policy.reviewed=true;f.db.prepare("UPDATE access_subscriptions SET status='ended',paid_through_at=NULL WHERE account_id=?").run(account.id);

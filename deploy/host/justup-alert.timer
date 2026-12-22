@@ -1,0 +1,13 @@
+# Looks for problems every five minutes, also for those that no failed unit shows.
+[Unit]
+Description=Check Justup and mail the operator about problems
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+Persistent=false
+Unit=justup-alert.service
+
+[Install]
+WantedBy=timers.target

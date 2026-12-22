@@ -20,7 +20,7 @@ async function setup(t, config = {}, services = []) {
     authFactory: () => ({ cleanup() {},
       session(value) { calls.sessions++; return value === TOKEN ? { account: { id: 'account-a' }, expiresAt: Date.now() + 60_000, access: {} } : null; },
       acceptPolicy() { calls.acceptances++; return null; } }),
-    serviceFactories: [() => [{ stripeBilling: true, handleWebhook({ body, signature }) {
+    serviceFactories: [() => [{ stripeBilling: true, receivesWebhooks: true, checkWebhook() {}, handleWebhook({ body, signature }) {
       calls.webhooks.push({ body, signature }); return { status: 200, body: { accepted: true } };
     } }, ...services]], logger: value => logs.push(value) });
   await new Promise(resolve => application.server.listen(0, '127.0.0.1', resolve));
@@ -139,14 +139,13 @@ test('all networks of one IPv6 /48 share a ceiling', async t => {
 });
 
 test('authentication and webhook mutation caps use the same authenticated client identity', async t => {
-  const s = await setup(t, { rateLimits: { mutationGuest: 1 } });
-  // Both count as changes, so each path uses its own addresses.
-  for (const [path, net] of [['/auth/session', '192.0.2'], ['/billing/stripe/webhook', '198.51.100']]) {
+  const s = await setup(t, { rateLimits: { mutationGuest: 1, webhook: 1 } });
+  for (const path of ['/auth/session', '/billing/stripe/webhook']) {
     const send = ip => fetch(s.base + '/api/v1' + path, { method: 'POST',
       headers: { ...ingress(ip), Origin: 'https://foreign.example', 'Content-Type': 'application/json' }, body: '{}' });
-    assert.equal((await send(`${net}.1`)).status, path === '/auth/session' ? 403 : 400);
-    assert.equal((await send(`${net}.2`)).status, path === '/auth/session' ? 403 : 400);
-    assert.equal((await send(`${net}.1`)).status, 429);
+    assert.equal((await send('192.0.2.1')).status, path === '/auth/session' ? 403 : 400);
+    assert.equal((await send('192.0.2.2')).status, path === '/auth/session' ? 403 : 400);
+    assert.equal((await send('192.0.2.1')).status, 429);
   }
   assert.equal(s.calls.acceptances, 0); assert.deepEqual(s.calls.webhooks, []);
 });
