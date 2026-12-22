@@ -1113,6 +1113,7 @@ export const messages = {
     "Prova un’altra segnalazione",
     "Probar otra pista"
   ],
+  "Licences": ["Lizenzen", "Licences", "Licenze", "Licencias"],
   "Terms": [
     "Nutzungsbedingungen",
     "Conditions d’utilisation",
