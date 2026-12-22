@@ -1,8 +1,8 @@
 // Real public response contracts are fixtures here; no edition data ships in web assets.
 import { expect, test } from '@playwright/test';
 import { completed, job, mockApi, search } from './api-fixture.mjs';
-import { editorialWireEdition, serverWireEdition } from './hiring-wire-fixture.mjs';
-const published = serverWireEdition;
+import { variedWireEdition, wireEdition } from './hiring-wire-fixture.mjs';
+const published = wireEdition;
 const motion = page => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationPlayState);
 test.beforeEach(async ({ page }) => { await page.clock.install({ time: new Date('2026-10-27T12:00:00.000Z') }); });
 
@@ -18,8 +18,8 @@ test('published facts move past hover and click while company links stay interna
   await expect(first.locator('.wire-change')).toHaveText('↑ +50%');
   await expect(wire.getByRole('link').nth(1).locator('.wire-change')).toHaveText('0 → 3');
   await expect(first).toHaveAttribute('href', '/companies/library');
-  await expect(first.locator('.wire-headline')).toHaveText('6 newly observed listings, compared with 4 the previous week');
-  await expect(wire.locator('.wire-spark')).toHaveCount(0);
+  await expect(first.locator('.wire-headline')).toHaveText('More roles on the board');
+  await expect(wire.locator('.wire-items').first().locator('.wire-spark')).toHaveCount(2);
   await expect(wire).not.toContainText('WoW');
   await expect(wire.getByRole('button')).toHaveCount(0);
   const before = await page.locator('.wire-track').evaluate(node => getComputedStyle(node).transform);
@@ -94,7 +94,7 @@ test('a late published response preserves the search position, focus and unsent 
 
 test('keyboard reading freezes the ordinary-motion tape and reveals the focused company', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 780 });
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
+  await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
   await expect.poll(() => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName)).toBe('wire-ride');
   await page.locator('.brand').focus(); await page.keyboard.press('Tab');
@@ -198,7 +198,7 @@ for (const response of [{ state: 'unavailable', edition: null }, { abort: true }
 
 test('an editorial edition shows the phrase, a seven-day sparkline and a whole-percent chip at desktop width', async ({ page }) => {
   await page.setViewportSize({ width: 1411, height: 900 });
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
+  await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
   await page.goto('/');
   const links = page.locator('#hiring-wire').getByRole('link');
   await expect(links).toHaveCount(3);
@@ -221,7 +221,7 @@ test('an editorial edition shows the phrase, a seven-day sparkline and a whole-p
 
 test('the phrase follows the interface language and the headline column is hidden at 390px', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
+  await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
   await page.goto('/de/');
   const first = page.locator('#hiring-wire').getByRole('link').first();
   await expect(first.locator('.wire-headline')).toHaveText('Stellenaktivität nimmt zu');
@@ -234,7 +234,7 @@ test('the phrase follows the interface language and the headline column is hidde
 
 test('Reduce motion in Settings survives a reload and keeps the tape static over the system preference', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition() });
+  await mockApi(page, { 'GET /hiring-wire': variedWireEdition() });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
   const animation = () => page.locator('.wire-track').evaluate(node => getComputedStyle(node).animationName);
   await expect.poll(animation).toBe('wire-ride');
@@ -268,7 +268,7 @@ test('with the Settings flag off, the system reduced-motion preference still hol
   });
   await page.setViewportSize({ width: 1280, height: 550 });
   const first = { ...completed(Array.from({ length: 6 }, (_, index) => job(index))), continuation: { state: 'open', cursor: 'next', retryAfterMs: null } };
-  await mockApi(page, { 'GET /hiring-wire': editorialWireEdition(), 'GET /searches': { items: [search()] },
+  await mockApi(page, { 'GET /hiring-wire': variedWireEdition(), 'GET /searches': { items: [search()] },
     'GET /searches/search-1/results': call => call.url.searchParams.get('cursor') ? completed(Array.from({ length: 4 }, (_, index) => job(index + 6))) : first });
   const revealSecondPage = async () => {
     await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();

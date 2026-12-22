@@ -52,18 +52,6 @@ export const messages = {
   "{count} new matching position added.": ["{count} neue passende Stelle hinzugefügt.", "{count} nouvelle offre correspondante ajoutée.", "{count} nuova posizione corrispondente aggiunta.", "Se añadió {count} nueva oferta coincidente."],
   "{count} new matching positions added.": ["{count} neue passende Stellen hinzugefügt.", "{count} nouvelles offres correspondantes ajoutées.", "{count} nuove posizioni corrispondenti aggiunte.", "Se añadieron {count} nuevas ofertas coincidentes."],
   "{count} new ↑": ["{count} neu ↑", "Nouveautés : {count} ↑", "Novità: {count} ↑", "Novedades: {count} ↑"],
-  "{current} newly observed listing, compared with {previous} the previous week": [
-    "{current} neu erfasste Stellenanzeige, gegenüber {previous} in der Vorwoche",
-    "{current} nouvelle offre repérée, contre {previous} la semaine précédente",
-    "{current} nuovo annuncio rilevato, rispetto a {previous} la settimana precedente",
-    "{current} nueva oferta detectada, frente a {previous} la semana anterior"
-  ],
-  "{current} newly observed listings, compared with {previous} the previous week": [
-    "{current} neu erfasste Stellenanzeigen, gegenüber {previous} in der Vorwoche",
-    "{current} nouvelles offres repérées, contre {previous} la semaine précédente",
-    "{current} nuovi annunci rilevati, rispetto a {previous} la settimana precedente",
-    "{current} nuevas ofertas detectadas, frente a {previous} la semana anterior"
-  ],
   "Last checked": ["Zuletzt geprüft", "Dernière vérification", "Ultima verifica", "Última comprobación"],
   "A listing can report more than one workplace mode.": ["Eine Anzeige kann mehrere Arbeitsmodelle nennen.", "Une offre peut indiquer plusieurs modes de travail.", "Un annuncio può indicare più modalità di lavoro.", "Una oferta puede indicar varias modalidades de trabajo."],
   "{labelled} labelled · {unknown} unlabelled": ["{labelled} zugeordnet · {unknown} ohne Zuordnung", "{labelled} catégorisées · {unknown} sans catégorie", "{labelled} con categoria · {unknown} senza categoria", "{labelled} con categoría · {unknown} sin categoría"],

@@ -167,16 +167,13 @@ export function decodeHiringWire(value: unknown): HiringWire {
     const percentageChange = previous === 0 ? null : Math.round(change / previous * 1000) / 10;
     if (current + previous === 0 || activity.change !== change || activity.percentageChange !== percentageChange
       || item.scope !== "Comparable career pages") fail("listing comparison");
-    let daily: number[] | undefined;
-    if (activity.daily !== undefined) {
-      daily = Array.isArray(activity.daily) && activity.daily.length === 7
-        ? activity.daily.map(value => count(value, "daily listing activity")) : fail("daily listing activity");
-      if (daily.reduce((sum, value) => sum + value, 0) !== current) fail("daily listing activity");
-    }
+    const daily = Array.isArray(activity.daily) && activity.daily.length === 7
+      ? activity.daily.map(value => count(value, "daily listing activity")) : fail("daily listing activity");
+    if (daily.reduce((sum, value) => sum + value, 0) !== current) fail("daily listing activity");
     return {
       company: { id, name: bounded(company.name, "news company name", 200), url: homepage(company.url) },
-      ...(item.headlines === undefined ? {} : { headlines: isWireHeadlines(item.headlines) ? { ...item.headlines } : fail("news headlines") }),
-      activity: { current, previous, change, percentageChange, ...(daily ? { daily } : {}) },
+      headlines: isWireHeadlines(item.headlines) ? { ...item.headlines } : fail("news headlines"),
+      activity: { current, previous, change, percentageChange, daily },
       scope: "Comparable career pages",
     } satisfies HiringWireItem;
   }, "company news items");

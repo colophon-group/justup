@@ -127,9 +127,7 @@ interface language, a seven-point sparkline of `daily`, and a chip with the dire
 whole percent (`↑ +35%`, `↓ −25%`, `→ 0%`), worked out from `current` and `previous`. A zero previous week
 shows the two counts (`0 → 3`). The strip appears only while a current edition decodes.
 
-The decoder (`web/src/api/decode.ts`) accepts an item without `headlines`, shown as the sentence "{current} newly
-observed listings, compared with {previous} the previous week", and one without `daily`, shown without a sparkline.
-The service always sends both.
+The decoder (`web/src/api/decode.ts`) requires every field, five phrases and daily counts that add up to `current`.
 
 ## Verification
 

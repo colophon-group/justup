@@ -36,16 +36,13 @@ function Story({ item, duplicate }: { item: HiringWireItem; duplicate: boolean }
   const { t, locale } = useInterfaceLocale();
   const { previous, current, daily } = item.activity;
   const counts = { current: current.toLocaleString(locale), previous: previous.toLocaleString(locale) };
-  const headline = item.headlines?.[locale] ?? t(new Intl.PluralRules(locale).select(current) === "one"
-    ? "{current} newly observed listing, compared with {previous} the previous week"
-    : "{current} newly observed listings, compared with {previous} the previous week", counts);
   const { chip, change } = comparison(item, locale);
   return <li>
     <a className="wire-item" href={pageHref("company", locale, item.company.id)} tabIndex={duplicate ? -1 : undefined}
       onMouseDown={event => { if (duplicate) event.preventDefault(); }}>
       <span className="wire-company">{item.company.name}</span>
-      <span className="wire-headline">{headline}</span>
-      {daily ? <Sparkline daily={daily} /> : null}
+      <span className="wire-headline">{item.headlines[locale]}</span>
+      <Sparkline daily={daily} />
       <span className="wire-change" aria-label={change === null
         ? t("Newly observed listings: {previous} previous week, {current} current week", counts)
         : t("Newly observed listings changed {change}; {previous} previous week, {current} current week", { change, ...counts })}>{chip}</span>
