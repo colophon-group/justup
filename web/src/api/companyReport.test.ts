@@ -89,7 +89,7 @@ test('listing mixes validate experience bounds, workplace overlap and the same p
 });
 
 test('current report keeps exact role/sample denominators and separate currency-period bounds without private history', () => {
-  const raw = { ...sampled(), privateScopeId: 'PRIVATE_CANARY' };
+  const raw: Raw = { ...sampled(), privateScopeId: 'PRIVATE_CANARY' };
   raw.provenance.history = { privateSourceId: 'PRIVATE_HISTORY_CANARY' }; raw.freshness.history = 'unavailable';
   const value = decode(raw);
   assert.deepEqual(value.hiringRoles, raw.hiringRoles);
