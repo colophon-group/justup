@@ -19,9 +19,16 @@ const KNOWN = { '/usage.html': ['trial'], '/usage.de.html': ['Testzeitraum'], '/
 const EMPLOYERS = ['[data-job]', '.company-info', '.company-industry', '.report-identity h1', '.company-subtitle', '.report-description',
   '.report-role-list', '.report-skills', 'a[rel="noopener noreferrer"]'];
 
+// The catalogue adds its rows when they scroll into view.
+async function showCompanies(page) {
+  await page.locator('.policy-footer').scrollIntoViewIfNeeded();
+  await expect(page.locator('#company-list a.company-name').first()).toBeVisible();
+}
+
 export async function checkWording(page, path) {
   const response = await page.goto(path);
   expect(response.status(), path).toBe(200);
+  if (path.endsWith('/companies')) await showCompanies(page);
   const text = await page.evaluate(employers => {
     const body = document.body.cloneNode(true), company = document.querySelector('#company-page');
     body.querySelectorAll(['script', 'style', 'template', ...employers].join(',')).forEach(element => element.remove());
@@ -35,6 +42,7 @@ export async function checkWording(page, path) {
 // The first company of the catalogue, in every language.
 export async function checkCompanyPages(page) {
   await page.goto('/companies');
+  await showCompanies(page);
   const link = await page.locator('#company-list a.company-name').first().getAttribute('href');
   expect(link).toMatch(/^\/companies\/[^/]+$/);
   for (const prefix of PREFIXES) {
