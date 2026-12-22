@@ -33,7 +33,7 @@ test('a full sweep pages the whole window, describes every new job and commits o
   const f = setup(t, { count: PAGE_SIZE * 2 + 7 });
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 507, seen: 507, new: 507,
-    updated: 0, closed: 0, withdrawn: 0, failed: 0, deferred: 0, compacted: true, durationMs: undefined, hosts: undefined });
+    updated: 0, closed: 0, withdrawn: 0, failed: 0, deferred: 0, rebuilt: false, compacted: true, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.lines, [summary]);
   // Request counts per host are in the log line; with a frozen clock every paced start is a recorded pause.
   // Three sweep pages and one company lookup, 500 ms apart at 120/min.
@@ -77,7 +77,7 @@ test('a later sweep updates, closes and withdraws postings and describes only ne
   const bodiesBefore = f.source.calls.body.length, runStart = f.now();
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 4, seen: 4, new: 1,
-    updated: 1, closed: 2, withdrawn: 1, failed: 0, deferred: 0, compacted: false, durationMs: undefined, hosts: undefined });
+    updated: 1, closed: 2, withdrawn: 1, failed: 0, deferred: 0, rebuilt: false, compacted: false, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.source.calls.body.slice(bodiesBefore), ['job-new']);
   const lookups = f.source.calls.search.filter(({ search }) => search.collection === 'job_posting' && search.filter_by.startsWith('id:='));
   assert.equal(lookups.length, 1);
@@ -154,6 +154,17 @@ test('a failed title index merge is logged and leaves the run and its postings i
   const summary = await f.run();
   assert.equal(summary.status, 'succeeded'); assert.equal(summary.new, 4); assert.equal(summary.compacted, 'failed'); assert.deepEqual(f.lines, [summary]);
   assert.equal(f.store.latestRun().status, 'succeeded'); assert.equal(f.feed.coverage().stale, false); assert.equal(f.visible().length, 4);
+});
+
+test('a run that finds rows of other search rules writes them anew and leaves descriptions to the next run', async (t) => {
+  const f = setup(t, { count: 4 }); await f.run(); f.advance(3_600_000);
+  f.store.db.exec("UPDATE justup_job_feed SET title_fold='other'; UPDATE justup_search_rules SET version='0'");
+  f.store.db.exec("UPDATE justup_jobs SET data_json=json_remove(data_json,'$.evidence.bodyFetchedAt') WHERE id='job-0001'");
+  const summary = await f.run();
+  assert.deepEqual([summary.status, summary.rebuilt, summary.compacted, summary.deferred], ['succeeded', true, true, 1]);
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM justup_job_feed WHERE title_fold<>'other'").get().n, 4); assert.equal(f.visible().length, 4);
+  f.advance(3_600_000); const next = await f.run();
+  assert.deepEqual([next.rebuilt, next.compacted, next.deferred], [false, false, 0]);
 });
 
 test('rate limits and timeouts retry within a bound; a renewed key replaces a rejected one', async (t) => {
