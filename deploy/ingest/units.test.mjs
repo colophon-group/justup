@@ -41,3 +41,12 @@ test('the run deadline ends a run before systemd stops it, and the service is co
     assert.deepEqual(service.get(name), [value], name);
   }
 });
+
+test('the run that accepts a drop differs from the ingest in its flag only, waits for it, and has no timer', () => {
+  const lines = name => readFileSync(new URL(name, import.meta.url), 'utf8').split('\n').filter(line => !line.startsWith('#') && !line.startsWith('Description='));
+  const usual = lines('justup-ingest.service'), accepting = lines('justup-ingest-accept-drop.service');
+  assert.deepEqual(accepting.filter((line, index) => line !== usual[index]),
+    ['After=network-online.target justup-ingest.service', 'ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop']);
+  assert.equal(accepting.length, usual.length);
+  assert.ok(!existsSync(new URL('justup-ingest-accept-drop.timer', import.meta.url)));
+});

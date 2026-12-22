@@ -24,7 +24,7 @@ const listSets = backups => readdirSync(backups).filter(name => SET.test(name)).
 function sync(path) { const descriptor = openSync(path, 'r'); try { fsyncSync(descriptor); } finally { closeSync(descriptor); } }
 function reading(path, work) { const db = new DatabaseSync(path, { readOnly: true }); try { return work(db); } finally { db.close(); } }
 
-function checkDatabase(db) {
+export function checkDatabase(db) {
   assertCurrentSchema(db);
   if (db.prepare('PRAGMA integrity_check(1)').get().integrity_check !== 'ok') throw new Error('The copied database is damaged.');
 }
@@ -72,14 +72,24 @@ function addJournal(backups, set) {
 
 // Off the host there are two objects for sets, used on alternate days, and one for the journal.
 const setObject = name => `set-${Math.floor(takenAt(name) / (24 * HOUR_MS)) % 2 ? 'odd' : 'even'}.tar.gz.age`;
+// What a restore replaced lies in the state directory under this prefix and the time, and leaves like a set.
+export const REPLACED = 'replaced-';
 const freeBytes = path => { const { bavail, bsize } = statfsSync(path); return bavail * bsize; };
+// The work files of a restore, which stay behind when it is cut off. No restore runs while a backup does.
+export const RESTORING = 'restored.sqlite', UPLOAD = '.upload';
+export function clearRestore(volume) {
+  for (const suffix of ['', '-wal', '-shm']) rmSync(join(volume, 'state', RESTORING + suffix), { force: true });
+  rmSync(join(volume, 'backups', UPLOAD), { recursive: true, force: true });
+}
+export function needRoom(directory, bytes, free = freeBytes) {
+  if (free(directory) < bytes + RESERVE_BYTES) throw Object.assign(new Error('The volume has too little free space.'), { code: 'backup_no_room' });
+}
 
 // `seal(directory, names, output)` writes an encrypted archive; `put(key, file)` stores it. A failure carries the step it
 // happened in, because its own message may name data.
-export async function backUp({ volume = VOLUME, now = Date.now(), seal, put, free = freeBytes }) {
+export async function backUp({ volume = VOLUME, now = Date.now(), seal, put, free }) {
   const state = join(volume, 'state'), backups = join(volume, 'backups'), name = setName(now), sealed = join(backups, '.sealed');
   const step = async (code, work) => { try { return await work(); } catch (cause) { throw Object.assign(new Error('The backup failed.', { cause }), { code }); } };
-  const needRoom = bytes => step('backup_no_room', () => { if (free(backups) < bytes + RESERVE_BYTES) throw new Error('The volume has too little free space.'); });
   const send = async (directory, names, key) => {
     try { await seal(directory, names, sealed); await put(key, sealed); } finally { rmSync(sealed, { force: true }); }
   };
@@ -87,14 +97,16 @@ export async function backUp({ volume = VOLUME, now = Date.now(), seal, put, fre
   const due = !listSets(backups).some(set => day(set) === day(name));
   await step('backup_expiry_failed', () => {
     // A set leaves before it is seven days old, also when no new one can be taken. The next run may be an hour away.
-    const sets = listSets(backups), recent = sets.filter(set => now - takenAt(set) < DELETION_RETENTION_MS - 2 * HOUR_MS);
+    const stays = set => now - takenAt(set) < DELETION_RETENTION_MS - 2 * HOUR_MS, sets = listSets(backups), recent = sets.filter(stays);
     const keep = new Set(recent.slice(due ? 1 - KEPT_SETS : -KEPT_SETS));
     for (const set of sets) if (!keep.has(set)) rmSync(join(backups, set), { recursive: true });
+    for (const name of readdirSync(state)) if (name.startsWith(REPLACED) && !stays(name.slice(REPLACED.length))) rmSync(join(state, name), { recursive: true });
+    clearRestore(volume);
   });
   if (due) {
     const bytes = ['', '-wal'].reduce((sum, suffix) => sum + (statSync(join(state, DATABASE + suffix), { throwIfNoEntry: false })?.size ?? 0), 0);
     // For the copy and for its encrypted archive.
-    await needRoom(2 * bytes);
+    needRoom(backups, 2 * bytes, free);
     await step('backup_copy_failed', () => copyDatabase({ state, backups, name }));
   }
 
@@ -109,7 +121,7 @@ export async function backUp({ volume = VOLUME, now = Date.now(), seal, put, fre
     });
   } catch (error) { journalFailure = error; }
   if (!existsSync(join(newest, SENT))) {
-    await needRoom(statSync(join(newest, DATABASE)).size);
+    needRoom(backups, statSync(join(newest, DATABASE)).size, free);
     await step('backup_upload_failed', () => send(newest, [DATABASE, JOURNAL].filter(file => existsSync(join(newest, file))), setObject(newest.slice(-name.length))));
     writeFileSync(join(newest, SENT), '', { mode: 0o600 });
   }

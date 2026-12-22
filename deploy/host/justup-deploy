@@ -4,7 +4,11 @@
 Over SSH it is a forced command without arguments and reads its request from SSH_ORIGINAL_COMMAND:
   deploy <build-id>   read config/ and justup-release.tar.gz as a tar stream on standard input, then activate
   rollback            activate the previous release again
-  status              print the current and previous release, unit states and free disk
+  status              print the current and previous release, unit states, backups and free disk
+  logs <service> [<lines>]          print the last log lines of a service, or of audit
+  restore <set> <set>               replace the database with a backup; "upload" reads one from standard input
+  accept-drop justup-ingest justup-ingest   run one ingest that may withdraw more listings than usual
+  clear-halt <provider> <reason>    let a halted model provider work again
 Only an operator who is root on the host can run:
   justup-deploy install <extracted-release> <build-id>
   justup-deploy install-claude <downloaded-program>
@@ -41,11 +45,20 @@ SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "just
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
 ALERT = ("justup-alert.timer", "justup-alert.service")
 BACKUP = ("justup-backup.timer", "justup-backup.service")
+ACCEPT_DROP = "justup-ingest-accept-drop.service"
 MOUNT = "srv-justup_preview.mount"
-UNITS = frozenset((*SERVICES, *INGEST, *ALERT, *BACKUP, "justup.slice", "justup-preview.slice", MOUNT))
+UNITS = frozenset((*SERVICES, *INGEST, ACCEPT_DROP, *ALERT, *BACKUP, "justup.slice", "justup-preview.slice", MOUNT))
 # The logging service of the Justup log namespace; the host's own logging is systemd-journald.service.
 LOGGING = "systemd-journald@justup.service"
-MANAGED = UNITS | {LOGGING}
+# The transient unit in which an operator command works on the database.
+OPERATOR = "justup-operator.service"
+MANAGED = UNITS | {LOGGING, OPERATOR}
+# Services whose logs an operator can read, and the units that write them.
+LOGS = {"api": SERVICES[:1], "runner": SERVICES[1:2], "tunnel": SERVICES[2:], "ingest": (INGEST[1], ACCEPT_DROP), "alert": ALERT[1:], "backup": BACKUP[1:]}
+LOG_LINES = 200
+SET = re.compile(r"[0-9]{8}T[0-9]{6}Z")
+AUDIT = f"{VOLUME}/audit.log"
+RESTORE_SECONDS = 30 * 60
 # Services with temporary files on the volume, and the users that own them.
 TEMPORARY = {"api": "justup-preview-api", "runner": "justup-preview-runner", "ingest": "justup-ingest"}
 # A stalled upload must not hold the lock against a rollback.
@@ -187,7 +200,7 @@ class Host:
     def __init__(self, root="/", run=None, version=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90,
                  api="http://127.0.0.1:8787", request_seconds=5):
         self.root = Path(root)
-        self._run = run or (lambda *command, stdin="": subprocess.run(command, check=True, capture_output=True, text=True, timeout=180, input=stdin).stdout)
+        self._run = run or self.execute
         self.version = version or self.request_version
         self.free = free or (lambda path: (lambda s: s.f_bavail * s.f_frsize)(os.statvfs(path)))
         self.chown = chown
@@ -197,6 +210,12 @@ class Host:
         self.api, self.request_seconds = api, request_seconds
         self.volume = self.path(VOLUME)
         self.releases = self.volume / "releases"
+
+    @staticmethod
+    def execute(*command, stdin="", seconds=180) -> str:
+        """Run a program with a text, or an open file descriptor, as its standard input."""
+        source = {"input": stdin} if isinstance(stdin, str) else {"stdin": stdin}
+        return subprocess.run(command, check=True, capture_output=True, text=True, timeout=seconds, **source).stdout
 
     def path(self, absolute: str) -> Path:
         """Map a path this program may write; every other path belongs to someone else."""
@@ -227,9 +246,12 @@ class Host:
 
     # Checks
 
-    def check_ready(self) -> None:
+    def check_mounted(self) -> None:
         if not self.mounted(self.volume):
             raise Refused(f"{VOLUME} is not mounted")
+
+    def check_ready(self) -> None:
+        self.check_mounted()
         free = self.free(self.root)
         if free < ROOT_DISK_FLOOR:
             raise Refused(f"The root disk has {free / 1000**3:.1f} GB free; a deployment needs {ROOT_DISK_FLOOR / 1000**3:.0f} GB")
@@ -498,8 +520,7 @@ class Host:
 
     def rollback(self) -> dict:
         # The disk floor protects against new files; a rollback writes none.
-        if not self.mounted(self.volume):
-            raise Refused(f"{VOLUME} is not mounted")
+        self.check_mounted()
         previous = self.link("previous")
         if not previous:
             raise Refused("There is no previous release")
@@ -523,7 +544,100 @@ class Host:
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
                 "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0], *ALERT, *BACKUP)},
+                "backups": sorted(path.name for path in (self.volume / "backups").glob("*") if SET.fullmatch(path.name)),
                 "rootFreeBytes": self.free(self.root), "volumeFreeBytes": self.free(self.volume)}
+
+    # Operator commands. Root starts and stops units; what touches the database runs as the API's user.
+
+    def audit(self, request: str, outcome: str) -> None:
+        """Add a line that says what was asked for. The volume's top directory is writable by root only."""
+        self.check_mounted()
+        descriptor = os.open(self.path(AUDIT), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "w", encoding="ascii") as file:
+            file.write(json.dumps({"at": f"{self.clock():%Y-%m-%dT%H:%M:%SZ}", "request": request, "outcome": outcome}) + "\n")
+            file.flush()
+            os.fsync(file.fileno())
+
+    def logs(self, service: str, lines: int) -> dict:
+        if service == "audit":
+            path = self.path(AUDIT)
+            return {"lines": path.read_text(encoding="ascii").splitlines()[-lines:] if path.is_file() else []}
+        units = [f"--unit={unit}" for unit in LOGS[service]]
+        output = self._run("journalctl", "--namespace=justup", *units, f"--lines={lines}", "--output=short-iso", "--no-pager", "--quiet")
+        return {"lines": output.splitlines()}
+
+    def application(self, *words: str, stdin="", seconds=120) -> dict:
+        """Run an operator command of the current release as the API's user, without a network or settings."""
+        if not self.link("current"):
+            raise Refused("No release is active")
+        properties = {
+            "User": "justup-preview-api", "Group": "justup-preview-api", "SupplementaryGroups": "justup-preview-state", "Slice": "justup-preview.slice",
+            "WorkingDirectory": f"{VOLUME}/current/app", "UMask": "0007", "MemoryMax": "640M", "TasksMax": "32", "RuntimeMaxSec": str(seconds),
+            # No file may be larger than the largest database.
+            "LimitFSIZE": "1100M", "LimitCORE": "0",
+            "PrivateNetwork": "yes", "NoNewPrivileges": "yes", "CapabilityBoundingSet": "", "ProtectSystem": "strict", "ProtectHome": "yes",
+            "PrivateDevices": "yes", "ReadWritePaths": f"{VOLUME}/state {VOLUME}/backups", "TemporaryFileSystem": "/tmp:size=32M,mode=1777,nosuid,nodev",
+            "BindPaths": f"{VOLUME}/tmp/api:/var/tmp",
+            "InaccessiblePaths": "-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home",
+            "ProtectKernelTunables": "yes", "ProtectKernelModules": "yes", "ProtectKernelLogs": "yes", "ProtectControlGroups": "yes", "ProtectProc": "invisible",
+            "RestrictSUIDSGID": "yes", "RestrictNamespaces": "yes", "LockPersonality": "yes", "SystemCallFilter": "@system-service", "SystemCallArchitectures": "native",
+        }
+        command = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={OPERATOR}", *(f"--property={key}={value}" for key, value in properties.items()),
+                   f"{VOLUME}/current/runtime/bin/node", "deploy/host/operator.mjs", *words]
+        try:
+            return json.loads(self._run(*command, stdin=stdin, seconds=seconds + 60))
+        except subprocess.CalledProcessError as error:
+            try:
+                code = json.loads(error.stdout)["error"]
+            except (ValueError, KeyError, TypeError):
+                code = "the command could not run"
+            raise Refused(f"{words[0]} failed: {code}") from None
+        except BaseException:
+            # Without this client the unit would go on by itself.
+            self.systemctl("stop", OPERATOR)
+            raise
+
+    def restore_backup(self, source: str, stdin) -> dict:
+        self.check_mounted()
+        slot = self.link("current")
+        if not slot or self.activating():
+            raise Refused("A restore needs a release that has proved healthy")
+        if source != "upload" and not (self.volume / "backups" / source).is_dir():
+            raise Refused("There is no such backup; status lists them")
+        timers = (INGEST[0], BACKUP[0])
+        self.systemctl("stop", *timers, INGEST[1], ACCEPT_DROP, BACKUP[1], *reversed(SERVICES))
+        try:
+            result = self.application("restore", source, stdin=stdin, seconds=RESTORE_SECONDS)
+        finally:
+            # Without a database the API would start with an empty one.
+            if not (self.volume / "state/preview.sqlite").is_file():
+                raise Refused("There is no database in place; Justup is stopped and needs an operator")
+            self.systemctl("start", *SERVICES)
+            self.systemctl("start", *timers)
+        if not self.healthy(slot):
+            raise Refused("The backup is in place, but Justup did not become healthy; read the logs")
+        return result
+
+    def accept_drop(self) -> dict:
+        """Only the last run of the ingest having been refused for its drop makes this a sensible request."""
+        self.check_mounted()
+        output = self._run("journalctl", "--namespace=justup", f"--unit={INGEST[1]}", "--lines=50", "--output=cat", "--no-pager", "--quiet")
+        last = {}
+        for line in output.splitlines():
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict) and value.get("event") == "ingest":
+                last = value
+        if last.get("error") != "sweep_incomplete":
+            raise Refused("The last ingest was not refused for withdrawing too many listings")
+        self.systemctl("start", "--no-block", ACCEPT_DROP)
+        return {"started": ACCEPT_DROP, "found": last.get("found"), "refused": last.get("refused")}
+
+    def clear_halt(self, provider: str, reason: str) -> dict:
+        self.check_mounted()
+        return self.application("clear-halt", provider, reason)
 
     def install(self, release_directory: str, expected: str) -> dict:
         """Put the units, users, login rule and this program in place. Starts nothing but the volume."""
@@ -620,14 +734,39 @@ def handle(host: Host, arguments: list, request: str, stream) -> dict:
         if len(arguments) == 2 and arguments[0] == "install-claude":
             return host.install_claude(arguments[1])
         raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program>")
-    words = request.split(" ")
-    if len(words) == 2 and words[0] == "deploy" and re.fullmatch(r"[a-f0-9]{64}", words[1]):
-        return host.deploy(words[1], stream)
-    if words == ["rollback"]:
-        return host.rollback()
-    if words == ["status"]:
+    if request == "status":
         return host.status()
-    raise Refused("Send one of: deploy <build-id>, rollback, status")
+    logs = re.fullmatch(r"logs ([a-z]+)(?: ([1-9][0-9]{0,2}))?", request, re.ASCII)
+    if logs and logs[1] in (*LOGS, "audit"):
+        return host.logs(logs[1], int(logs[2] or LOG_LINES))
+    work = changing(host, request, stream)
+    host.audit(request, "started")
+    try:
+        result = work()
+    except BaseException as error:
+        host.audit(request, f"refused: {error}" if isinstance(error, Refused) else f"failed: {type(error).__name__}")
+        raise
+    host.audit(request, "done")
+    return result
+
+
+def changing(host: Host, request: str, stream):
+    """The work of a request that changes something. Every word is matched here; nothing else reaches a program."""
+    if match := re.fullmatch(r"deploy ([a-f0-9]{64})", request):
+        return lambda: host.deploy(match[1], stream)
+    if request == "rollback":
+        return host.rollback
+    # What can lose data names its target twice.
+    if (match := re.fullmatch(r"(restore|accept-drop) ([A-Za-z0-9-]{1,40}) ([A-Za-z0-9-]{1,40})", request)):
+        if match[2] != match[3]:
+            raise Refused("The two names differ; nothing was done")
+        if match[1] == "restore" and (match[2] == "upload" or SET.fullmatch(match[2])):
+            return lambda: host.restore_backup(match[2], stream.descriptor if match[2] == "upload" else "")
+        if match[1] == "accept-drop" and match[2] == "justup-ingest":
+            return host.accept_drop
+    if match := re.fullmatch(r"clear-halt ([a-z]{1,40}) ([a-z_]{1,40})", request):
+        return lambda: host.clear_halt(match[1], match[2])
+    raise Refused("Send one of: deploy <build-id>, rollback, status, logs <service> [<lines>], restore <set> <set>, accept-drop justup-ingest justup-ingest, clear-halt <provider> <reason>")
 
 
 def main() -> int:
@@ -644,8 +783,8 @@ def main() -> int:
     request = os.environ.get("SSH_ORIGINAL_COMMAND", "")
     try:
         with open("/run/justup-deploy.lock", "w", encoding="ascii") as lock:
-            # Status changes nothing, so it also answers during a deployment.
-            if sys.argv[1:] or request != "status":
+            # Status and logs change nothing, so they also answer during a deployment.
+            if sys.argv[1:] or request.split(" ")[0] not in ("status", "logs"):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             result = handle(Host(), sys.argv[1:], request, Upload(sys.stdin.fileno()))
     except BlockingIOError:
@@ -662,6 +801,9 @@ def main() -> int:
         return 1
     except subprocess.CalledProcessError as error:
         print(f"Failed: {error.cmd[0]} exited with {error.returncode}", file=sys.stderr)
+        return 1
+    except subprocess.TimeoutExpired as error:
+        print(f"Failed: {error.cmd[0]} took too long; run status to see what is active", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2))
     return 0

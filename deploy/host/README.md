@@ -34,7 +34,7 @@ writes, is a directory on the volume.
 The services log to the journal namespace `justup` (`justup.journald.conf`), apart from the host's journal and
 limited to 128 MB on the root disk. Files rotate daily and are deleted once their first entry is six days old, so
 entries go within the seven days the privacy notice names. A deployment is refused when that file differs, is
-overridden, or older entries remain. Read the logs as root with `journalctl --namespace=justup`.
+overridden, or older entries remain. Read them with the request `logs`.
 
 ## Operator mail
 
@@ -75,7 +75,33 @@ to open an object from R2, on the owner's machine:
 age --decrypt --identity <private-key-file> set-odd.tar.gz.age | tar -xzf -
 ```
 
-The restore itself is in [Operate backups](../../server/README.md#operate-backups).
+### Restore
+
+`status` lists the sets on the volume. A restore closes the site for some minutes:
+
+```sh
+ssh justup-deploy@<host> restore <set> <set>
+```
+
+It stops everything that writes, prepares a copy of the set with the live deletion journal, exchanges the databases and
+starts the services. When the copy cannot be prepared, the old database runs again. The replaced database stays in
+`state/replaced-<UTC time>/` and leaves like a set before it is seven days old. If the live journal is missing, the latest
+copy on the volume takes its place, and `journalLastEntryAt` in the output says how far it goes.
+
+After losing the host, install Justup and deploy a release, then send the last set with the latest journal from the
+owner's machine, where the private key is:
+
+```sh
+age --decrypt --identity <private-key-file> set-odd.tar.gz.age | tar -xzf -
+age --decrypt --identity <private-key-file> deletion-journal.jsonl.tar.gz.age | tar -xzf -
+COPYFILE_DISABLE=1 tar --format=ustar -czf - preview.sqlite deletion-journal.jsonl | ssh justup-deploy@<host> restore upload upload
+```
+
+An uploaded journal is used only when the live one belongs to another database, which is the empty one of the new host.
+Do not upload a set to get around a refused restore: its journal can lack later deletions.
+
+Then do the Stripe steps of [Operate backups](../../server/README.md#operate-backups), and clear the
+`restored_database` halt of each model provider after comparing its console with the totals that `clear-halt` prints.
 
 ### When the journal is lost everywhere
 
@@ -126,13 +152,20 @@ order it, and the site stays closed until the last step. Work as root:
 
 `justup-deploy` is the only program that changes the installation. It refuses every service and path that is not
 Justup's own, and units that name another service. The login `justup-deploy` may run it through `sudo` without
-arguments; it reads one request from `SSH_ORIGINAL_COMMAND`:
+arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can lose data name their target twice:
 
 | Request | Does |
 | --- | --- |
 | `deploy <build-id>` | Reads `config/` and `justup-release.tar.gz` from standard input, checks every file, switches `current` and restarts Justup's services. |
 | `rollback` | Activates the previous release with the configuration it was deployed with. |
-| `status` | Prints the releases, unit states and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. |
+| `logs <service> [<lines>]` | Prints the last 200, or up to 999, log lines of `api`, `runner`, `tunnel`, `ingest`, `alert` or `backup`, or of `audit`. |
+| `restore <set> <set>` | [Restores](#restore) a backup, or one from standard input when the name is `upload`. |
+| `accept-drop justup-ingest justup-ingest` | Starts one [ingest](../ingest/README.md) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete`. |
+| `clear-halt <provider> <reason>` | Lets `anthropic` or `typesafe` work again after a [halt](../../docs/models.md#spend-limits). With another reason than the recorded one it clears nothing and prints the reason and the ledger's totals. |
+| `status` | Prints the releases, unit states, backups and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. |
+
+Every request except `status` and `logs` adds a line with the time, the request and its outcome to
+`/srv/justup_preview/audit.log`. What works on the database runs as the API's user in a sandbox without a network.
 
 A deployment is refused when the root disk has less than 5 GB free, the volume is not mounted or lacks room, or
 the units or host files differ from the installed ones. An upload that stalls for a minute or takes over

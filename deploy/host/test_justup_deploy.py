@@ -50,6 +50,7 @@ class DeployTest(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="justup-host-"))
         self.addCleanup(shutil.rmtree, self.root)
         self.commands, self.broken, self.free, self.ticks = [], set(), 20 * 1000**3, 0
+        self.ingest_log, self.answer, self.lose_database, self.streams = "", {"event": "restore", "status": "succeeded"}, False, []
         self.old_logs, self.dead_units, self.version_error = "", set(), None
         (self.root / "etc/systemd/system").mkdir(parents=True)
         (self.root / "var/lib").mkdir(parents=True)
@@ -67,10 +68,17 @@ class DeployTest(unittest.TestCase):
         self.ticks += 1
         return datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(seconds=self.ticks)
 
-    def run_command(self, *command, stdin=""):
+    def run_command(self, *command, stdin="", seconds=180):
         self.commands.append(command)
         if command[0] == "journalctl":
-            return self.old_logs
+            return self.old_logs if "--until=-7days" in command else self.ingest_log
+        if command[0] == "systemd-run":
+            self.streams.append(stdin)
+            if self.lose_database:
+                self.database.unlink()
+            if isinstance(self.answer, BaseException):
+                raise self.answer
+            return json.dumps(self.answer)
         # Like the real one: several units are active when any one of them is.
         if command[1] == "is-active" and self.dead_units.issuperset(command[2:]):
             raise subprocess.CalledProcessError(3, command, output="inactive\n")
@@ -454,8 +462,108 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, "Not a Justup unit"):
             tool.check_unit("cloudflared.service", api)
 
+    def with_backup(self):
+        """A running release with a database and one backup."""
+        self.install()
+        self.deploy()
+        self.database = self.root / "srv/justup_preview/state/preview.sqlite"
+        self.database.touch()
+        (self.root / "srv/justup_preview/backups/20260101T002000Z").mkdir()
+        self.commands.clear()
+
+    def ask(self, words, stream=None):
+        return tool.handle(self.host, [], words, stream)
+
+    def outcomes(self):
+        return [(entry["request"], entry["outcome"]) for entry in map(json.loads, self.ask("logs audit")["lines"])]
+
+    def test_a_restore_runs_confined_while_everything_that_writes_is_stopped(self):
+        self.with_backup()
+        self.assertEqual(self.ask("status")["backups"], ["20260101T002000Z"])
+        self.commands.clear()
+        self.assertEqual(self.ask("restore 20260101T002000Z 20260101T002000Z"), self.answer)
+        verbs = [command[:2] if command[0] == "systemctl" else command[:1] for command in self.commands]
+        self.assertEqual(verbs[:4], [("systemctl", "stop"), ("systemd-run",), ("systemctl", "start"), ("systemctl", "start")])
+        self.assertEqual(set(self.commands[0][2:]), {*tool.SERVICES, *tool.INGEST, tool.ACCEPT_DROP, *tool.BACKUP})
+        self.assertEqual(self.commands[2][2:], tool.SERVICES)
+        run = self.commands[1]
+        self.assertEqual(run[-4:], ("/srv/justup_preview/current/runtime/bin/node", "deploy/host/operator.mjs", "restore", "20260101T002000Z"))
+        for value in ("User=justup-preview-api", "PrivateNetwork=yes", "ProtectSystem=strict", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "Slice=justup-preview.slice"):
+            self.assertIn(f"--property={value}", run)
+        self.assertEqual(self.outcomes()[-2:], [("restore 20260101T002000Z 20260101T002000Z", "started"), ("restore 20260101T002000Z 20260101T002000Z", "done")])
+        self.assertEqual((self.root / "srv/justup_preview/audit.log").stat().st_mode & 0o777, 0o600)
+
+    def test_only_an_uploaded_backup_reads_standard_input(self):
+        self.with_backup()
+        self.ask("restore upload upload", mock.Mock(descriptor=7))
+        self.ask("restore 20260101T002000Z 20260101T002000Z", mock.Mock(descriptor=7))
+        self.assertEqual(self.streams, [7, ""])
+
+    def test_a_failed_restore_starts_the_old_database_again(self):
+        self.with_backup()
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"event":"operator","status":"failed","error":"journal_missing"}\n')
+        with self.assertRaisesRegex(tool.Refused, "journal_missing"):
+            self.ask("restore 20260101T002000Z 20260101T002000Z")
+        self.assertEqual([command[2:] for command in self.commands if command[:2] == ("systemctl", "start")], [tool.SERVICES, (tool.INGEST[0], tool.BACKUP[0])])
+        self.assertEqual(self.outcomes()[-1][1], "refused: restore failed: journal_missing")
+
+    def test_an_interrupted_restore_stops_its_unit_before_starting_again(self):
+        self.with_backup()
+        self.answer = tool.Interrupted(15)
+        with self.assertRaises(tool.Interrupted):
+            self.ask("restore 20260101T002000Z 20260101T002000Z")
+        after = self.commands[[command[0] for command in self.commands].index("systemd-run") + 1:]
+        self.assertEqual(after[0], ("systemctl", "stop", tool.OPERATOR))
+        self.assertEqual(after[1][:2], ("systemctl", "start"))
+
+    def test_nothing_starts_without_a_database(self):
+        self.with_backup()
+        self.lose_database = True
+        with self.assertRaisesRegex(tool.Refused, "needs an operator"):
+            self.ask("restore 20260101T002000Z 20260101T002000Z")
+        self.assertFalse([command for command in self.commands if command[:2] == ("systemctl", "start")])
+
+    def test_a_restore_needs_the_same_existing_backup_twice(self):
+        self.with_backup()
+        for words, message in {"restore 20260101T002000Z 20260102T002000Z": "names differ", "restore 20260102T002000Z 20260102T002000Z": "no such backup",
+                               "restore 20260101T002000Z": "Send one of", "restore replaced replaced": "Send one of"}.items():
+            with self.subTest(words), self.assertRaisesRegex(tool.Refused, message):
+                self.ask(words)
+        self.assertEqual(self.commands, [])
+
+    def test_a_drop_is_accepted_only_after_a_run_refused_for_it(self):
+        self.with_backup()
+        self.ingest_log = 'plain\n{"event":"ingest","status":"failed","error":"timeout"}\n'
+        with self.assertRaisesRegex(tool.Refused, "was not refused"):
+            self.ask("accept-drop justup-ingest justup-ingest")
+        self.ingest_log = '{"event":"ingest","status":"failed","error":"sweep_incomplete","found":700,"refused":{"stored":1000,"received":700}}\n'
+        self.assertEqual(self.ask("accept-drop justup-ingest justup-ingest")["refused"], {"stored": 1000, "received": 700})
+        self.assertEqual(self.commands[-1], ("systemctl", "start", "--no-block", tool.ACCEPT_DROP))
+        self.ingest_log += '{"event":"ingest","status":"succeeded","found":990}\n'
+        with self.assertRaisesRegex(tool.Refused, "was not refused"):
+            self.ask("accept-drop justup-ingest justup-ingest")
+
+    def test_a_halt_is_cleared_by_provider_and_reason(self):
+        self.with_backup()
+        self.answer = {"event": "clear_halt", "cleared": True}
+        self.assertEqual(self.ask("clear-halt anthropic provider_auth"), self.answer)
+        self.assertEqual(self.commands[-1][-3:], ("clear-halt", "anthropic", "provider_auth"))
+
+    def test_logs_name_a_justup_service_and_leave_no_audit_line(self):
+        self.with_backup()
+        before = self.outcomes()
+        self.ingest_log = "one\ntwo\n"
+        self.assertEqual(self.ask("logs ingest 50"), {"lines": ["one", "two"]})
+        self.assertEqual(self.commands[-1], ("journalctl", "--namespace=justup", "--unit=justup-ingest.service", f"--unit={tool.ACCEPT_DROP}", "--lines=50",
+                                             "--output=short-iso", "--no-pager", "--quiet"))
+        for words in ("logs docker", "logs api 5000", "logs api -f", "logs"):
+            with self.subTest(words), self.assertRaisesRegex(tool.Refused, "Send one of"):
+                self.ask(words)
+        self.assertEqual(self.outcomes(), before)
+
     def test_a_remote_request_cannot_install_or_pass_other_commands(self):
-        for words in ("", "install /tmp/x " + "a" * 64, "status; id", "deploy", "rollback now", "deploy ABC"):
+        for words in ("", "install /tmp/x " + "a" * 64, "status; id", "deploy", "rollback now", "deploy ABC", "status\n", "logs api\n", "rollback\n",
+                      "clear-halt anthropic provider_auth --help", "clear-halt --db provider_auth", "restore ../state ../state", "accept-drop api api"):
             with self.subTest(words), self.assertRaisesRegex(tool.Refused, "Send one of"):
                 tool.handle(self.host, [], words, None)
 
