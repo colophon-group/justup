@@ -110,12 +110,6 @@ export const messages = {
     "Questa funzione non è disponibile al momento. Riprova più tardi.",
     "Esta función no está disponible ahora. Vuelve a intentarlo más tarde."
   ],
-  "The free period is unavailable.": [
-    "Der kostenlose Zeitraum ist nicht verfügbar.",
-    "La période gratuite est indisponible.",
-    "Il periodo gratuito non è disponibile.",
-    "El periodo gratuito no está disponible."
-  ],
   "Choose a supported interface language.": [
     "Wähle eine unterstützte Sprache für die Oberfläche.",
     "Choisissez une langue d’interface prise en charge.",
@@ -434,12 +428,6 @@ export const messages = {
     "Votre paiement n’a pas encore pu être confirmé. Veuillez réessayer plus tard.",
     "Non è stato ancora possibile confermare il tuo pagamento. Riprova più tardi.",
     "Aún no se ha podido confirmar tu pago. Inténtalo de nuevo más tarde."
-  ],
-  "Your free period is ready to start.": [
-    "Dein kostenloser Zeitraum kann beginnen.",
-    "Votre période gratuite est prête à commencer.",
-    "Il tuo periodo gratuito è pronto per iniziare.",
-    "Tu periodo gratuito está listo para empezar."
   ],
 
 "Interface preferences are unavailable.": ["Spracheinstellungen sind nicht verfügbar.", "Les préférences de langue sont indisponibles.", "Le preferenze di lingua non sono disponibili.", "Las preferencias de idioma no están disponibles."],
@@ -2082,7 +2070,8 @@ export const messages = {
   "Plus priority": ["Plus-Priorität", "Priorité Plus", "Priorità Plus", "Prioridad Plus"],
   "Standard request": ["Standardanfrage", "Demande standard", "Richiesta standard", "Solicitud estándar"],
   "Requested {date}": ["Angefragt am {date}", "Demandée le {date}", "Richiesta: {date}", "Solicitada el {date}"],
-  "Active free or paid access is required for company priority.": ["Priorität für Unternehmen gibt es nur mit aktivem kostenlosem oder bezahltem Zugang.", "La priorité pour une entreprise nécessite un accès gratuit ou payant actif.", "La priorità per un’azienda richiede un accesso gratuito o a pagamento attivo.", "La prioridad para una empresa requiere un acceso gratuito o de pago activo."],
+  "Your access does not include priority for companies.": ["Dein Zugang umfasst keine Priorität für Unternehmen.", "Votre accès ne comprend pas la priorité pour les entreprises.", "Il tuo accesso non include la priorità per le aziende.", "Tu acceso no incluye la prioridad para empresas."],
+  "Plus is not on sale. Nothing was charged.": ["Plus wird nicht verkauft. Es wurde nichts abgebucht.", "Plus n’est pas en vente. Rien n’a été débité.", "Plus non è in vendita. Non è stato addebitato nulla.", "Plus no está a la venta. No se ha cobrado nada."],
   "Your companies start here.": ["Deine Unternehmen beginnen hier.", "Vos entreprises commencent ici.", "Le tue aziende iniziano qui.", "Tus empresas empiezan aquí."],
   "Follow companies to find them here.": ["Folge Unternehmen, um sie hier zu finden.", "Suivez des entreprises pour les retrouver ici.", "Segui le aziende per trovarle qui.", "Sigue empresas para encontrarlas aquí."],
   "No followed companies match.": ["Kein Unternehmen, dem du folgst, passt.", "Aucune entreprise suivie ne correspond.", "Nessuna azienda seguita corrisponde.", "Ninguna empresa seguida coincide."],

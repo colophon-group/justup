@@ -5,15 +5,16 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createAuth } from './auth.mjs';
+import { FREE_WEEK_CONFIG } from './sign-in-test-helper.mjs';
 
 const EMAIL = 'reader@example.test';
 const START = Date.UTC(2026, 9, 31, 12);
-const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
+const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000;
 
 function fixture(t, options = {}) {
   const db = new DatabaseSync(':memory:');
   let timestamp = START;
-  const auth = createAuth({ db, now: () => timestamp, config: options.config, beforeAccountDelete: options.beforeAccountDelete,
+  const auth = createAuth({ db, now: () => timestamp, config: { ...FREE_WEEK_CONFIG, ...options.config }, beforeAccountDelete: options.beforeAccountDelete,
     deleteAccountData: options.deleteAccountData?.(db) });
   t.after(() => db.close());
   const count = table => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
@@ -27,7 +28,7 @@ test('the first sign-in creates one account per normalised address and later one
   assert.equal(first.account.email, EMAIL);
   assert.match(first.account.id, /^[a-f0-9-]{36}$/);
   assert.match(first.token, /^[A-Za-z0-9_-]{43}$/);
-  assert.equal(first.expiresAt, START + SEVEN_DAYS);
+  assert.equal(first.expiresAt, START + THIRTY_DAYS);
   const second = signIn();
   assert.equal(second.created, false);
   assert.deepEqual(second.account, first.account);
@@ -60,7 +61,7 @@ test('a session expires at its fixed deadline and cannot be extended by reads', 
   await assert.rejects(auth.deleteAccount(token), { code: 'unauthenticated', status: 401 });
   assert.deepEqual(auth.cleanup(), { sessionsDeleted: 1 });
   assert.equal(count('auth_accounts'), 1, 'accounts have no age limit');
-  assert.equal(signIn().expiresAt, expiresAt + SEVEN_DAYS);
+  assert.equal(signIn().expiresAt, expiresAt + THIRTY_DAYS);
 });
 
 test('logout revokes only its own session and repeated or invalid logout is harmless', t => {

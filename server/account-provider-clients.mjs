@@ -38,6 +38,14 @@ export function normalizedEmail(value) {
   // Do not collapse plus addressing, dots, aliases or provider-specific domains.
   return `${local.toLowerCase()}@${domain.toLowerCase()}`;
 }
+// The spelling under which a free week counts: one mailbox, however its address is written.
+// Never find an account with it. Elsewhere two such spellings can be two people.
+export function freeWeekAddress(email) {
+  let [local,domain]=normalizedEmail(email).split('@');
+  local=local.replace(/^([^+]+)\+.*$/,'$1');
+  if(['gmail.com','googlemail.com'].includes(domain)){local=local.replaceAll('.','');domain='gmail.com';}
+  return `${local}@${domain}`;
+}
 async function boundedText(response,maxResponse) {
   const chunks=[];let bytes=0;
   for await(const chunk of response.body){bytes+=chunk.byteLength;if(bytes>maxResponse)throw failure();chunks.push(Buffer.from(chunk));}

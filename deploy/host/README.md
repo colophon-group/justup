@@ -216,6 +216,9 @@ be read by its service. `check` in place of `write` repeats all of this for exis
 node deploy/host/config.mjs check release <private-directory>/config
 ```
 
+Neither sees the live database, so both accept a `JUSTUP_PLUS_OPENED_AT` that is already past. The API refuses it when no opening date is
+stored yet, or when the sale begins with it: set a later one, run `write` and deploy again ([sale](../../docs/account-billing.md#open-and-close-the-sale)).
+
 | File | Read by |
 | --- | --- |
 | `api.env` | The API; `justup-deploy` reads the origin, the ingress secret and the approved notices. |

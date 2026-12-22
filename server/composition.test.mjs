@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApiServices,createApiReadiness,readRunnerObservation,readRunnerStatus } from './composition.mjs';
 import { writeRunnerStatus,readRunnerConfig } from './runner-adapter.mjs';
-import { createCodeMailbox,SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
+import { createCodeMailbox,FREE_WEEK_CONFIG,SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
 import { listRequestedCompany } from './company-test-fixtures.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 const AT=Date.parse('2026-10-31T16:00:00Z'),sourceCommit='a'.repeat(40),buildIdentity='sha256:immutable';
@@ -81,7 +81,7 @@ test('assembled core/auth/matching API consumes heartbeat, exposes real services
   try{({createConfiguredApplication}=await import('./main.mjs'));({createAuth}=await import('./auth.mjs'));await import('./matching.mjs');}
   catch(error){if(error.code==='ERR_MODULE_NOT_FOUND'){t.skip('Core/auth/matching dependency PRs must be assembled for this cross-module contract.');return;}throw error;}
   const f=fixture(t),capabilities={search:true,companyRequests:true,aiMatching:false,signInCodes:true};f.write({capabilities});const origin='http://127.0.0.1:18787';
-  const application=await createConfiguredApplication({config:{...f.config,dbPath:':memory:',servicesEnabled:true,allowedOrigin:origin,allowInsecureLocalhost:true,policiesReviewed:true,privacyUrl:origin+'/privacy.html',usageUrl:origin+'/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin,sourceCommit,version:'fixture'}),signInCodeKey:SIGN_IN_CONFIG.signInCodeKey,jev:{token:'must-never-enter-api-response'}},now:()=>AT,authFactory:createAuth});
+  const application=await createConfiguredApplication({config:{...f.config,dbPath:':memory:',servicesEnabled:true,allowedOrigin:origin,allowInsecureLocalhost:true,policiesReviewed:true,privacyUrl:origin+'/privacy.html',usageUrl:origin+'/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin,sourceCommit,version:'fixture'}),...FREE_WEEK_CONFIG,signInCodeKey:SIGN_IN_CONFIG.signInCodeKey,jev:{token:'must-never-enter-api-response'}},now:()=>AT,authFactory:createAuth});
   t.after(()=>application.close());await new Promise(resolve=>application.server.listen(0,'127.0.0.1',resolve));const endpoint=`http://127.0.0.1:${application.server.address().port}/api/v1`;
   const account=application.auth.signIn({email:'reader@example.test'}),headers={cookie:`justup_session=${account.token}`};
   // Cookie name is part of the core boundary, not a provider/session substitute.
