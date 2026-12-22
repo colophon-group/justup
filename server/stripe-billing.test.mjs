@@ -188,6 +188,18 @@ test('a check that is waiting, fails or is interrupted leaves settled access alo
   f.queue.scheduleChecks();f.advance(60_000);assert.equal(await f.settle(),1);assert.equal(f.access().kind,'paid');
 });
 
+test('a reader who pays in another currency has access like any other, and the operator hears of it once per subscription',async t=>{
+  const f=await fixture(t),euros=()=>{for(const value of [f.state.intent,f.state.charge])value.presentment_details={presentment_amount:97,presentment_currency:'eur'};};
+  const told=()=>f.events.filter(event=>event.event==='payment_in_local_currency');
+  f.start();await f.settle();f.paid();euros();f.api.handleWebhook(f.notification());await f.settle();
+  assert.equal(f.access().kind,'paid');assert.deepEqual(told(),[{event:'payment_in_local_currency',accountId:f.owner.account.id,subscriptionId:'sub_Owner'}]);
+  const end=f.state.subscription.items.data[0].current_period_end*1000;
+  f.advance(end-f.now()+60_000);f.renew('paid');euros();await f.settle();
+  assert.equal(f.access().kind,'paid');assert.ok(Date.parse(f.access().until)>end);assert.equal(told().length,1);
+  f.state.charge.amount_refunded=100;f.state.charge.refunded=true;f.api.handleWebhook(f.notification('evt_Refund',f.state.charge,'charge.refunded'));await f.settle();
+  assert.equal(f.access().fullAccess,false);assert.equal(f.state.subscription.status,'canceled');assert.equal(told().length,1);
+});
+
 test('a full refund ends access and the subscription, a partial refund changes nothing',async t=>{
   const f=await fixture(t);f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();
   f.state.charge.amount_refunded=40;f.state.invoice.post_payment_credit_notes_amount=40;f.api.handleWebhook(f.notification('evt_Partial',f.state.charge,'charge.refunded'));

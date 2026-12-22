@@ -88,7 +88,7 @@ test('hosted URLs and checkout fields cannot redirect to arbitrary or live sessi
 
 test('settlement uses the actual service line and current successful charge',()=>{
   const f=fixture(),period=stripeSettledPeriod(f);
-  assert.deepEqual(period,{invoiceId:'in_Current',chargeId:f.charge.id,paidThroughAt:AT+(WEEK-100)*1000,refunded:false,disputed:false});
+  assert.deepEqual(period,{invoiceId:'in_Current',chargeId:f.charge.id,paidThroughAt:AT+(WEEK-100)*1000,refunded:false,disputed:false,localCurrency:false});
   const projected=stripeEntitlementSnapshot({...f,settledPeriods:[period],observedAt:AT});
   assert.deepEqual(projected,{accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt:AT,status:'active',plan:'weekly',paidThroughAt:period.paidThroughAt});
   assert.equal(JSON.stringify(projected).includes('synthetic-not-to-be-projected'),false);
@@ -116,6 +116,14 @@ test('unpaid, out-of-band, mismatched and incomplete evidence cannot establish p
     'unbounded service':f=>f.invoice.lines.data[0].period.end=SECOND+63*86_400,
   };
   for(const [name,mutate] of Object.entries(cases)){const f=fixture();mutate(f);assert.throws(()=>stripeSettledPeriod(f),{code:'billing_evidence_invalid'},name);}
+});
+
+test('a payment shown in another currency is judged by the amounts of our price alone',()=>{
+  // As Stripe answers when the reader pays in euros: only the intent and the charge name the euros.
+  const presented={presentment_amount:97,presentment_currency:'eur'},euro=()=>{const f=fixture();f.paymentIntent.presentment_details={...presented};f.charge.presentment_details={...presented};return f;};
+  assert.deepEqual(stripeSettledPeriod(euro()),{...stripeSettledPeriod(fixture()),localCurrency:true});
+  for(const mutate of [f=>{f.invoice.currency='eur';},f=>{f.invoice.amount_paid=97;},f=>{f.paymentIntent.currency='eur';},f=>{f.paymentIntent.amount_received=97;},
+    f=>{f.charge.currency='eur';f.charge.amount=97;f.charge.amount_captured=97;}]){const f=euro();mutate(f);assert.throws(()=>stripeSettledPeriod(f),{code:'billing_evidence_invalid'});}
 });
 
 test('cancelled and past-due states retain only freshly verified settled periods, not event-suggested extensions',()=>{

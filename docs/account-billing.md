@@ -167,6 +167,12 @@ A check that is waiting, running or failing leaves the last settled access in pl
 within the same limits. The access, the finished check and the next check time are written
 together. A new subscription gives access only once its payment is confirmed.
 
+Prices are charged in their own currency: the checkout switches conversion off, and the Stripe account must too
+([catalogue](../deploy/stripe/README.md)). When Stripe lets a reader pay in another currency anyway, the invoice, the
+payment and the charge still carry the amounts of our price, and `presentment_details` names what the reader saw. The
+check uses the first and never the second, so the reader has access. The runner writes `payment_in_local_currency` with
+the account and subscription ID, once per subscription, because Stripe keeps that currency for its renewals.
+
 When a subscription has ended, the check voids each of its open invoices, so that their pages take
 no late payment, and switches off the collection of a draft. Account deletion does the same.
 

@@ -37,6 +37,8 @@ the day the server goes live; until then every delivery fails.
 Other products and prices in the account are left alone and not reported. The exception: while the product is not settled, a
 warning names every active product under another name with a price that fits a plan.
 
+Adaptive Pricing must be off, in the [payment settings](https://dashboard.stripe.com/settings/adaptive-pricing). Stripe's API does not show this setting, so the command cannot check it. While it is on, the page of an unpaid invoice offers the reader's own currency. The payment still counts, and the server reports `payment_in_local_currency` ([billing](../../docs/account-billing.md)).
+
 The command shows the tax code and the prices' tax behaviour without comparing them. It does not see the settings of the
 account. Check these by eye in the Dashboard: the public business name, the support address, and the text on card statements, which is
 `JUSTUP PLUS` on the product (`STATEMENT_TEXT`).
