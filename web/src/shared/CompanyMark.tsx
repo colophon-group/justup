@@ -4,10 +4,11 @@ import type { Company } from "../api/types.ts";
 export function CompanyMark({ company }: { company: Company }) {
   const source = safePublicCompanyURL(company.logoUrl);
   if (source) return <img className="mark company-logo" src={source} alt="" loading="lazy" referrerPolicy="no-referrer" />;
+  // Not the host's locale: the server and the browser must render the same letter.
   const initial = Array.from(company.name.trim())[0] ?? "";
   return (
     <span className={`mark${lightMark(company.id) ? " light" : ""}`} aria-hidden="true">
-      {initial.toLocaleUpperCase()}
+      {initial.toUpperCase()}
     </span>
   );
 }
