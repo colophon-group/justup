@@ -2105,7 +2105,7 @@ export function translateNotice(locale: InterfaceLocale, text: string): string {
   const retry = text.match(/^(.*) Try again after (\d+) (seconds|minutes|hours)\.$/u);
   if (retry) {
     const count = Number(retry[2]).toLocaleString(locale);
-    const wait = retry[3] === 'hours' ? translate(locale, 'Try again after {hours} hours.', { hours: count }) 
+    const wait = retry[3] === 'hours' ? translate(locale, 'Try again after {hours} hours.', { hours: count })
       : retry[3] === 'minutes' ? translate(locale, 'Try again after {minutes} minutes.', { minutes: count }) : translate(locale, 'Try again after {seconds} seconds.', { seconds: count });
     return `${translateNotice(locale, retry[1] ?? '')} ${wait}`;
   }
