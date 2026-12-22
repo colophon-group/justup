@@ -84,8 +84,8 @@ function setup(t, { jobs = postings(FULL), decide = () => 'accepted', matching =
     }
     assert.fail('the walk did not end');
   }
-  // The next reservations are refused as if today's budget were spent.
-  const exhaust = () => { refused.active = true; };
+  // Until `exhaust(false)`, reservations are refused as if today's budget were spent.
+  const exhaust = (active = true) => { refused.active = active; };
   const total = (table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
   const queued = () => total('justup_tasks', "status='pending'");
   signIn('one'); sweep(jobs); save();
@@ -395,6 +395,21 @@ test('a used-up daily limit pauses that reader each minute, keeps decided rows a
   assert.equal(s.service.available(), false); assert.equal(s.service.readiness().reason, 'dependency_unavailable');
 });
 
+test('the reason of a pause stays until a check succeeds, also while the retry waits or runs', async (t) => {
+  const s = setup(t, { matching: { batchSize: 5 }, jobs: postings(12) }), both = () => [s.page(), s.page({ snapshot: true, limit: 96 })];
+  const says = (state, status) => { for (const read of both()) assert.deepEqual([read.continuation.state, read.ai.status, read.items.length], [state, status, 0]); };
+  s.exhaust(); s.page(); await s.run(); says('paused', 'budget_exhausted');
+  for (const code of ['budget_exhausted', 'free_checks_used', 'free_checks_used_month', 'budget_exhausted_month']) {
+    // Whatever the limit is called, its name stays.
+    s.db.prepare('UPDATE justup_match_work SET pause_code=?').run(code); s.advance(MINUTE - 1000); says('paused', code);
+    s.advance(1000); says('pending', code); assert.equal(s.queued(), 1); says('pending', code);
+    const task = s.claim(); says('pending', code); s.tasks.complete(task.id, task.leaseToken, await s.service.runTask(task)); says('paused', 'budget_exhausted');
+  }
+  // A task that checked nothing, because nobody read any more, is no success.
+  s.advance(MINUTE); s.page(); s.advance(READ_WINDOW_MS); assert.equal((await s.run()).output.batches, 0); says('pending', 'budget_exhausted');
+  s.exhaust(false); await s.run(); for (const read of both()) assert.deepEqual([read.ai.status, read.items.length], ['matching', 5]);
+});
+
 test('a visitor is held to the visitor limit', async (t) => {
   const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 }, limits: { ...readJevLimits({}), visitorDailyNanodollars: oneBatch() } }), owner = s.signIn('visitor:one');
   s.save({ owner, search: 'theirs' }); s.page({ owner, search: 'theirs' }); await s.run(); s.page({ owner, search: 'theirs' });
@@ -515,6 +530,32 @@ test('verdicts, links and work end seven days after their last use, and the olde
   s.advance(7 * DAY_MS); s.service.cleanup();
   for (const table of ['justup_match_links', 'justup_match_work']) assert.equal(s.total(table), 0, table);
   assert.equal(s.total('justup_match_verdicts', 'condition_id<>0'), 0);
+});
+
+test('a verdict stops counting the moment it expires, without a sweep in between', async (t) => {
+  const s = setup(t, { jobs: postings(5) }); await s.walk();
+  s.advance(7 * DAY_MS - MINUTE); s.sweep(postings(5)); assert.deepEqual([s.page().items.length, s.page().continuation.state], [5, 'exhausted']);
+  s.advance(MINUTE); for (const read of [s.page(), s.page({ snapshot: true, limit: 96 })]) assert.deepEqual([read.items, read.continuation.state, read.ai.status], [[], 'pending', 'matching']);
+  await s.run(); assert.deepEqual([s.page().items.length, s.page().continuation.state], [5, 'exhausted']); assert.equal(s.checked.length, 2);
+});
+
+test('a posting whose description was unreadable is checked again after an hour, for the page and the hidden count', async (t) => {
+  let missing = true; const jobs = [posting(0, RECENT), posting(1), posting(2)];
+  const s = setup(t, { jobs, read: (job) => missing && job.id !== id(2) ? { error: 'missing' } : { text: TEXT } }); s.signIn('one', false);
+  await s.walk(); s.hidden(); await s.run(); assert.deepEqual([s.page().ai.status, s.hidden()], ['insufficient_evidence', { status: 'lower_bound', count: 0 }]); assert.equal(s.queued(), 0);
+  missing = false; s.advance(UNREAD_RETRY_MS); const page = s.page(); assert.deepEqual([ids(page), page.continuation.state, page.ai.newerUnchecked], [[id(2)], 'pending', true]);
+  await s.run(); s.hidden(); await s.run(); assert.deepEqual([ids(s.page()), s.page().continuation.state, s.hidden()], [[id(1), id(2)], 'exhausted', { status: 'exact', count: 1 }]);
+});
+
+test('two processes on one database both notice verdicts that expire or are deleted early', async (t) => {
+  const s = setup(t, { jobs: postings(5) }), start = () => createMatchingService({ db: s.db, feed: s.feed, tasks: s.tasks, provider: s.provider, descriptions: s.descriptions, ownerAuthority: s.ownerAuthority, now: s.now });
+  await s.walk(); s.advance(7 * DAY_MS - MINUTE); s.sweep(postings(5)); s.page(); s.advance(MINUTE);
+  // The API restarted and knows nothing; the runner remembers that all was decided.
+  const api = start(); assert.equal(api.page(s.request()).continuation.state, 'pending'); assert.equal((await s.run()).output.evaluated, 5);
+  for (const service of [api, s.service]) assert.equal(service.page(s.request()).continuation.state, 'exhausted');
+  s.db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${MAX_VERDICTS}) INSERT INTO justup_match_verdicts SELECT 0,${START},'job-'||i,x'00','rejected',${START + 30 * DAY_MS} FROM n`);
+  api.cleanup(); for (const service of [api, s.service]) assert.deepEqual([service.page(s.request()).items, service.page(s.request()).continuation.state], [[], 'pending']);
+  assert.equal((await s.run()).output.evaluated, 5);
 });
 
 test('every read walks the narrow table in order and takes only the postings of its page, whatever the statistics say', async (t) => {

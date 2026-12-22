@@ -40,7 +40,8 @@ export function createVerdicts({ db, now, generation }) {
     -- One number for each condition and classifier version, never reused. No owner here.
     CREATE TABLE IF NOT EXISTS justup_match_conditions (
       id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL UNIQUE,
-      changes INTEGER NOT NULL DEFAULT 0 -- grows whenever verdicts are kept
+      changes INTEGER NOT NULL DEFAULT 0, -- grows whenever verdicts are kept
+      removals INTEGER NOT NULL DEFAULT 0 -- grows whenever verdicts are deleted before they expire
     ) STRICT;
     -- Stored in feed order, so a walk down the feed reads neighbouring verdicts.
     CREATE TABLE IF NOT EXISTS justup_match_verdicts (
@@ -89,20 +90,27 @@ export function createVerdicts({ db, now, generation }) {
 
   // Without a memory every read would pass all rejected postings again. For each
   // search and range: every matching posting from `upper` down to `place` is
-  // decided. A sweep, a new revision or another condition starts over. A verdict
-  // that expires meanwhile is noticed after the next sweep.
+  // decided, until `expires`, when the first of the verdicts there may end. A
+  // sweep, a new revision, another condition or an early deletion starts over.
   const remembered = new Map();
+  // The first expiry among the condition's verdicts in a stretch, whatever else the search filters.
+  const firstExpiry = (id, lower, upper) => db.prepare('SELECT min(expires_at) AS at FROM justup_match_verdicts WHERE condition_id=? AND first_seen_at>=? AND first_seen_at<=? AND expires_at>?')
+    .get(id, lower, upper, now()).at ?? Infinity;
   /** The newest undecided posting, or null when all are decided. */
   function firstUndecided(search, range) {
+    const { id = null, changes, removals } = db.prepare('SELECT id,changes,removals FROM justup_match_conditions WHERE hash=?').get(search.conditionHash) ?? {};
     const key = JSON.stringify([search.ownerId, search.searchId, range.name]);
-    const version = JSON.stringify([search.revision, search.conditionHash, generation()]);
-    const known = remembered.get(key)?.version === version ? remembered.get(key) : null;
+    const version = JSON.stringify([search.revision, id, removals, generation()]);
+    const last = remembered.get(key), known = last?.version === version && last.expires > now() ? last : null;
     const next = (within, after) => walk(search, within, ['undecided'], { after, limit: 1 })[0] ?? null;
     let row = null;
     if (known && range.upper > known.upper) row = next({ ...range, lower: known.upper + 1 });
     if (!row && !(known && known.place === null)) row = next(range, known?.place);
+    // Kept verdicts can end sooner than those they replace, so any new one means looking at all of them.
+    const expires = known && known.changes === changes ? Math.min(known.expires, firstExpiry(id, known.upper + 1, range.upper))
+      : firstExpiry(id, row?.first ?? range.lower, range.upper);
     remembered.delete(key);
-    remembered.set(key, { version, upper: range.upper, place: row && justAbove(row) });
+    remembered.set(key, { version, changes, expires, upper: range.upper, place: row && justAbove(row) });
     if (remembered.size > REMEMBERED_SEARCHES) remembered.delete(remembered.keys().next().value);
     return row;
   }
@@ -165,7 +173,8 @@ export function createVerdicts({ db, now, generation }) {
     /** Delete expired verdicts and those over the limit, by the expiry index. */
     prune() {
       db.prepare('DELETE FROM justup_match_verdicts WHERE expires_at<=?').run(now());
-      db.prepare('DELETE FROM justup_match_verdicts WHERE expires_at<=(SELECT expires_at FROM justup_match_verdicts ORDER BY expires_at DESC LIMIT 1 OFFSET ?)').run(MAX_VERDICTS);
+      const early = db.prepare('DELETE FROM justup_match_verdicts WHERE expires_at<=(SELECT expires_at FROM justup_match_verdicts ORDER BY expires_at DESC LIMIT 1 OFFSET ?) RETURNING condition_id').all(MAX_VERDICTS);
+      for (const id of new Set(early.map((row) => row.condition_id))) db.prepare('UPDATE justup_match_conditions SET removals=removals+1 WHERE id=?').run(id);
     },
     /** Delete the links a condition selects, and what no other search links. */
     unlink(where, ...values) {

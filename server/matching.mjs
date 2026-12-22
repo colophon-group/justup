@@ -170,7 +170,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       taskAdmission?.(work.owner_id, viewer.interfaceLocale);
       const task = tasks.enqueue({ ownerId: work.owner_id, kind: 'ai_match', requestKey: `match:${randomUUID()}`, payload: { searchId: work.search_id, cohort: work.cohort,
         ...(viewer.processingPolicy ? { presentationLocale: viewer.processingPolicy.locale, policyKey: viewer.processingPolicy.key } : {}) } });
-      set(task.id, null, null);
+      // What stopped the last check stays the reason until one succeeds.
+      set(task.id, work.task_id && work.pause_code !== 'import_unavailable' ? work.pause_code : null, null);
     } catch (error) {
       if (error.code !== 'task_limit') throw error;
       set(null, 'task_limit', now() + 60_000);
@@ -223,7 +224,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const checks = !undecided ? { state: 'exhausted', status: lacking ? 'insufficient_evidence' : 'complete', retryAfterMs: null }
       : !available() ? { state: 'paused', status: 'dependency_unavailable', retryAfterMs: 5000 }
       : work?.retry_at > now() ? { state: 'paused', status: work.pause_code, retryAfterMs: work.retry_at - now() }
-      : { state: 'pending', status: 'matching', retryAfterMs: 1000 };
+      : { state: 'pending', status: work?.pause_code ?? 'matching', retryAfterMs: 1000 };
     const { state, retryAfterMs } = rows.length > limit ? { state: 'open', retryAfterMs: null } : checks;
     return { ...envelope, items, ai: { status: checks.status, newerUnchecked },
       continuation: { position: state === 'exhausted' ? null : last ? { first: last.first, id: last.id } : position, state, retryAfterMs } };
@@ -345,8 +346,9 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       if (!admitted()) return failed('processing_unavailable');
       if (signal?.aborted || !taskLive(task)) return failed('task_interrupted');
       const status = pause ? 'warning' : 'succeeded', at = now();
-      if (ownWork()) db.prepare('UPDATE justup_match_work SET pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
-        .run(pause, pause ? Math.max(resumeAt, at + (pause === 'budget_exhausted' ? 60_000 : PAUSE_MS)) : null, at, ownerId, searchId, cohort);
+      const work = ownWork();
+      if (work) db.prepare('UPDATE justup_match_work SET pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
+        .run(pause ?? (batches || insufficient ? null : work.pause_code), pause ? Math.max(resumeAt, at + (pause === 'budget_exhausted' ? 60_000 : PAUSE_MS)) : null, at, ownerId, searchId, cohort);
       if (!tasks.complete(task.id, task.leaseToken, { status, output })) throw err('revision_conflict', 409);
       return { status, output, committed: true };
     });
@@ -355,13 +357,13 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function deleteWork(where, ...values) {
     for (const work of db.prepare(`DELETE FROM justup_match_work WHERE ${where} RETURNING owner_id,task_id`).all(...values)) if (work.task_id) tasks.delete(work.owner_id, work.task_id);
   }
-  function cleanup() {
+  const cleanup = () => tx(() => {
     const before = now() - RETENTION_MS;
     deleteWork('updated_at<=?', before);
     verdicts.unlink('used_at<=?', before);
     verdicts.prune();
     ledger?.cleanup();
-  }
+  });
   /** Start again from the newest posting after an option or follow change. Verdicts stay. */
   function resetSearch(ownerId, searchId) {
     for (const work of db.prepare('DELETE FROM justup_match_work WHERE owner_id=? AND search_id=? RETURNING owner_id,task_id').all(ownerId, searchId)) dropPendingTask(work);

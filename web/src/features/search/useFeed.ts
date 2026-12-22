@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
-import { isArrival, jobOrder, NO_MEMORY, reconcileLive } from "./liveFeed.ts";
+import { isArrival, jobOrder, newerUnchecked, NO_MEMORY, reconcileLive, uncheckedStatus } from "./liveFeed.ts";
 import { SHOWN_ROWS_LIMIT, type LiveSnapshot } from "../../api/liveResults.ts";
 import type { Job, ResultPage, Search, SearchScope } from "../../api/types.ts";
 interface Feed {
@@ -190,21 +190,13 @@ export function useFeed(
         if (awaitsMore(feedRef.current)) for (const job of fresh) if (!arrived.has(job.id)) pendingJoined.current.add(job.id);
         memory.current = { ...memory.current, seen: new Set([...memory.current.seen, ...fresh.map(job => job.id)]) };
         if (!deferredCommit.current) before.current();
-        updateFeed((current) =>
-          current.key === key
-            ? {
-                ...current,
-                received: true,
-                jobs: [...(replace ? [] : current.jobs), ...fresh.map(job => ({ ...job, isNew: current.jobs.find(existing => existing.id === job.id)?.isNew ?? arrived.has(job.id) }))].sort(jobOrder),
-                continuation: page.continuation,
-                ai: page.ai,
-                hiddenMatches: page.hiddenMatches,
-                coverage: page.coverage,
-                loading: false,
-                error: null,
-              }
-            : current,
-        );
+        updateFeed((current) => {
+          if (current.key !== key) return current;
+          const jobs = [...(replace ? [] : current.jobs), ...fresh.map(job => ({ ...job, isNew: current.jobs.find(existing => existing.id === job.id)?.isNew ?? arrived.has(job.id) }))].sort(jobOrder);
+          return { ...current, received: true, jobs, continuation: page.continuation,
+            ai: { ...page.ai, newerUnchecked: newerUnchecked(jobs, page, current.ai.newerUnchecked === true) },
+            hiddenMatches: page.hiddenMatches, coverage: page.coverage, loading: false, error: null };
+        });
       } catch (error) {
         if (epoch === generation.current && !isAbortError(error)) hiddenChecks.current = 30;
         if (epoch === generation.current && cursor && error instanceof ApiError && ['stale_cursor', 'invalid_cursor'].includes(error.code)) {
@@ -327,7 +319,7 @@ export function useFeed(
       seenIds.current = new Set(reconciled.jobs.map(job => job.id));
       for (const id of reconciled.arrivals) pendingArrivals.current.add(id);
       // A row checked late joins above the last one shown even while more rows follow below.
-      const last = current.ai.status === 'matching' ? current.jobs.at(-1) : undefined;
+      const last = uncheckedStatus(current.ai.status) !== null ? current.jobs.at(-1) : undefined;
       for (const job of event.page.items) if (reconciled.joined.includes(job.id) && (awaitsMore(current) || last && jobOrder(job, last) < 0)) pendingJoined.current.add(job.id);
       const currentIds = new Set(reconciled.jobs.map(job => job.id));
       const immediateIds = new Set([...current.immediateIds, ...reconciled.arrivals].filter(id => currentIds.has(id)));
@@ -336,7 +328,7 @@ export function useFeed(
         ? { state: 'exhausted', cursor: null, retryAfterMs: null }
         : { ...snapshot, cursor: unavailable || reconciled.restart ? null : current.continuation.cursor };
       const updated = { ...current, received: true, loading: false, jobs: reconciled.jobs, immediateIds,
-        continuation, ai: event.page.ai, coverage: event.page.coverage,
+        continuation, ai: { ...event.page.ai, newerUnchecked: newerUnchecked(reconciled.jobs, event.page, current.ai.newerUnchecked === true) }, coverage: event.page.coverage,
         hiddenMatches: unavailable ? { status: 'unavailable' as const, count: null } : event.page.hiddenMatches, error: null };
       updateFeed(() => updated, !deferred);
     },

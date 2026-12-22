@@ -220,10 +220,13 @@ never shown. Known matches are served during a pause or an outage too.
 `ai.newerUnchecked` is true when an undecided posting lies above the last row of the
 page, or above the position of an empty page. The browser then says that these are
 the matches so far and that newer positions are still being checked or, once the
-day's limit is used up, that checking continues tomorrow. "No matches" appears only
+day's limit is used up, that checking continues tomorrow. On a list longer than a live
+snapshot the browser keeps this line until checking ends or a page reaches its last row. "No matches" appears only
 with `exhausted`, when everything in the window was checked.
 
 `ai.status` is `matching` or the reason of the pause while anything is undecided.
+The reason stays until a check succeeds, also while the retry waits or runs: then the
+state is `pending` with that status, so the text does not change with every retry.
 With nothing left to check it is `insufficient_evidence` when any candidate lacks
 evidence, otherwise `complete`. The notice holds no count, job identifier or
 hidden-cohort evidence.
@@ -257,8 +260,11 @@ order, with 16 bytes that identify the posting's ID, title and company name. A n
 title makes a posting undecided again; a change of the description alone is not seen
 until the verdict expires. A withdrawn posting that returns has its verdict at once.
 
-The service remembers in memory, per search and until the next sweep, how far down
-everything is decided, so a page does not pass the same rejected postings again.
+The service remembers in memory, per search, how far down everything is decided, so a
+page does not pass the same rejected postings again. It forgets this at the next sweep,
+when the first verdict in that stretch expires, and when a verdict of the condition is
+deleted before its expiry. The last is counted in `justup_match_conditions.removals`, so
+the API and the runner both notice.
 
 Every paid answer is kept. The verdict is stored for the evidence that was sent
 while the search is still linked to the condition (`justup_match_links`) and its

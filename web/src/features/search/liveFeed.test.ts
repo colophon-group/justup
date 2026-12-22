@@ -1,13 +1,13 @@
 // How a snapshot of the first results changes the rows a page holds; browser journeys own DOM and motion evidence.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isArrival, jobOrder, NO_MEMORY, reconcileLive } from './liveFeed.ts';
+import { isArrival, jobOrder, newerUnchecked, NO_MEMORY, reconcileLive } from './liveFeed.ts';
 import { decodeLiveSnapshot } from '../../api/liveResults.ts';
 // `row(5)` was first observed five hours before `row(0)`, so feed order is numeric.
 const row = (hours: number, id = `r${String(hours).padStart(3, '0')}`) => ({ id, firstObserved: new Date(Date.UTC(2026, 10, 1) - hours * 3_600_000).toISOString(), title: id, company: { id: 'c', name: 'Company' }, sourceUrl: 'https://example.test/jobs/' + id, locations: [], employmentTypes: [], salary: null });
 const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => row(from + index));
-const event = (items: ReturnType<typeof row>[], { state = 'exhausted', basis = 'one', reason = 'changed', access = 'guest', status = state === 'pending' ? 'matching' : 'not_required', newestVisible = items[0]?.firstObserved ?? null }: { state?: string; basis?: string; reason?: string; access?: string; status?: string; newestVisible?: string | null } = {}) => decodeLiveSnapshot({ schemaVersion: 1, scope: 'active_search', searchId: 's', revision: 1, asOf: '2026-11-02T12:00:00Z', reason, basis, access, newestVisible,
-  searches: [{ searchId: 's', revision: 1, items, continuation: { state, cursor: null }, ai: { status } }] }, 's', 1);
+const event = (items: ReturnType<typeof row>[], { state = 'exhausted', basis = 'one', reason = 'changed', access = 'guest', status = state === 'pending' ? 'matching' : 'not_required', newestVisible = items[0]?.firstObserved ?? null, unchecked = false }: { state?: string; basis?: string; reason?: string; access?: string; status?: string; newestVisible?: string | null; unchecked?: boolean } = {}) => decodeLiveSnapshot({ schemaVersion: 1, scope: 'active_search', searchId: 's', revision: 1, asOf: '2026-11-02T12:00:00Z', reason, basis, access, newestVisible,
+  searches: [{ searchId: 's', revision: 1, items, continuation: { state, cursor: null }, ai: { status, newerUnchecked: unchecked } }] }, 's', 1);
 const ids = (jobs: { id: string }[]) => jobs.map(job => job.id);
 const start = (held: ReturnType<typeof row>[], ...[items, options]: Parameters<typeof event>) => reconcileLive(held, event(items, { reason: 'initial', ...options }), NO_MEMORY, false);
 
@@ -45,6 +45,19 @@ test('paging restarts once when checking ends or pauses, if the reader is below 
   assert.equal(reconcileLive(first.jobs, event(rows(0, 3), checking), first.memory, false).restart, false, 'not after each batch');
   assert.equal(reconcileLive(rows(0, 3), event(rows(0, 3), { state: 'open', status: 'complete' }), first.memory, false).restart, false, 'the snapshot holds every row shown');
   assert.equal(reconcileLive(first.jobs, event(rows(0, 3), { state: 'open', status: 'complete', basis: 'two' }), first.memory, false).restart, false, 'another import');
+});
+test('a retry that keeps the reason of the pause restarts nothing, and the end of the checks does', () => {
+  const paused = { state: 'open', status: 'budget_exhausted' }, first = start(rows(0, 6), rows(0, 3), paused);
+  const again = reconcileLive(first.jobs, event(rows(0, 3), paused), first.memory, false); assert.equal(again.restart, false);
+  assert.equal(reconcileLive(again.jobs, event(rows(0, 3), { state: 'open', status: 'matching' }), again.memory, false).restart, false);
+  assert.equal(reconcileLive(again.jobs, event(rows(0, 3), { state: 'open', status: 'complete' }), again.memory, false).restart, true);
+});
+test('what was known of unchecked rows stays while a snapshot or page ends above the last held row', () => {
+  const read = (items: ReturnType<typeof row>[], options: Parameters<typeof event>[1], before = true) => newerUnchecked(rows(0, 6), event(items, options).page, before);
+  assert.equal(read(rows(0, 3), { state: 'open', status: 'matching' }), true); assert.equal(read(rows(0, 3), { state: 'open', status: 'budget_exhausted' }), true);
+  assert.equal(read(rows(0, 3), { state: 'open', status: 'matching' }, false), false); assert.equal(read(rows(0, 3), { state: 'open', status: 'matching', unchecked: true }, false), true);
+  assert.equal(read(rows(0, 3), { state: 'open', status: 'complete' }), false); assert.equal(read(rows(0, 6), { state: 'open', status: 'matching' }), false, 'it reaches the last held row');
+  assert.equal(read(rows(0, 3), { state: 'exhausted', status: 'complete' }), false);
 });
 test('a gap stays open until a snapshot reaches the rows below it or paging restarts', () => {
   const first = start(rows(200, 212), rows(200, 212), { state: 'open' });
