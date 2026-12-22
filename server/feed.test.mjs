@@ -52,7 +52,7 @@ test('missing evidence pauses the feed while a fresh eligible zero completes', (
   assert.deepEqual(unavailable.items, []);
   assert.deepEqual(unavailable.continuation, { cursor: null, state: 'paused', retryAfterMs: 5000 });
   assert.deepEqual(unavailable.coverage, { kind: 'imported_snapshot', verifiedAt: null, stale: true,
-    state: 'import_unavailable', description: 'Imported listings need verification.' });
+    state: 'import_unavailable', description: 'Listings are out of date. Results return with the next update.' });
   assert.equal(unavailable.ai.status, 'not_required');
   add([['too-recent-for-guest', 1]]);
   const completed = feed.list();

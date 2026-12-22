@@ -419,7 +419,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
         if(!taskAdmitted(task))return {status:'failed',output:null,errorCode:'processing_unavailable'};
         if (!live(task, signal)) return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         const current = row(task.ownerId, found.id);
-        if (resolution.candidate) resolution.candidate.companyId = feed.publishedMatch?.(resolution.candidate) ?? null;
+        if (resolution.candidate) resolution.candidate.companyId = feed.publishedMatch?.(resolution.candidate, task.ownerId) ?? null;
         if (!current || current.task_id !== task.id || current.status !== 'pending') return { status: 'failed', output: null, errorCode: 'preview_conflict' };
         db.prepare('UPDATE justup_company_requests SET status=?,candidate_json=?,preview_revision=preview_revision+1,clarification=?,reason=? WHERE owner_id=? AND id=? AND task_id=? AND status=\'pending\'')
           .run(resolution.status, resolution.candidate ? JSON.stringify(resolution.candidate) : null, resolution.clarification, reason, task.ownerId, found.id, task.id);
