@@ -20,7 +20,8 @@ const CAUSES = ['database_missing', 'database_empty', 'database_unreadable', 'da
   'database_has_old_wal', 'database_no_journal_note', 'database_exists', 'database_journal_left',
   // From --recreate-database and --delete-set-aside, the first also from --create-database.
   'database_recreation_begun', 'site_was_opened', 'opening_unknown', 'database_in_use', 'database_damaged', 'database_has_accounts', 'database_has_visitors',
-  'database_has_billing', 'database_has_other_data', 'database_has_deletions', 'deletion_journal_unknown', 'database_has_no_import'];
+  'database_has_billing', 'database_has_other_data', 'database_has_deletions', 'deletion_journal_unknown', 'database_has_no_import',
+  'database_carry_failed', 'set_aside_unsafe'];
 export const refusal = code => Object.assign(new Error(`The application database was refused: ${code}.`), { code });
 
 export const isThere = path => { try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };

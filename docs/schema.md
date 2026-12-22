@@ -80,14 +80,22 @@ No response contains these fields.
 
 ## Start over before the site opens
 
-`node server/main.mjs --recreate-database <file>` replaces the live database of a site that was never open with a new
-one, for example for a release with another epoch. It takes a database of its own epoch or an earlier one, reads
-`JUSTUP_DB_PATH` and `JUSTUP_SHARED_STATE`, and prints `{"database":"created","schemaVersion":<epoch>,"setAside":"<folder>"}`.
-`<file>` is the one the host writes when the site first opens; it has to be named with shared state.
+`node server/main.mjs --recreate-database <file> <folder>` replaces the live database of a site that was never open with a
+new one, for example for a release with another epoch. It runs as the API's user, takes a database of its own epoch or an
+earlier one, reads `JUSTUP_DB_PATH` and `JUSTUP_SHARED_STATE`, and prints
+`{"database":"created","schemaVersion":<epoch>,"setAside":"<folder>","removals":<count>}`.
 
-The old database, its side files and its deletion journal move to `set-aside/<time>/` beside the database, which only
-their owner can read. Nothing is deleted. The new database takes over the rows about removed postings and the ledger of
-what the paid providers have cost, with its halts. No earlier backup fits the new database.
+- `<file>` is the one the host writes when the site first opens.
+- `<folder>` is an empty folder for the old files, `set-aside-<time>` with a time like `20261222T074135116Z`. It belongs to
+  the API's user, who alone can read it. With shared state its parent has to belong to root and be writable by nobody
+  else, so that no service can put another folder or a link in its place.
+
+Without shared state both can be left out. The folder is then made beside the database.
+
+The new database is built first. It takes over every removal in `justup_removals` and the ledger of what the paid
+providers have cost, with its halts. One row that cannot be read or has no place in this release stops the command.
+`removals` is `null` when the old release had no such table. Then the old database, its side files and its deletion
+journal move into the folder, and the new database is placed. Nothing is deleted. No earlier backup fits the new database.
 
 The command refuses when readers may have been there, and then moves nothing:
 
@@ -96,16 +104,20 @@ The command refuses when readers may have been there, and then moves nothing:
 | `site_was_opened` | The host's file exists, or the deletion journal says that the site was open. The API writes that line before it lets the first reader in. A journal that `--new-deletion-journal` made has it too, because only the lost one knew |
 | `opening_unknown` | The folder of the host's file cannot be read, or is not on the volume of the database |
 | `database_has_accounts`, `database_has_visitors`, `database_has_billing` | One account, one visitor or workspace, or one billing record |
-| `database_has_other_data` | A row in a table that a closed site does not fill, or a row to take over that this release has no place for |
+| `database_has_other_data` | A row in a table that a closed site does not fill |
+| `database_carry_failed` | A removal or a row of the ledger cannot be taken over |
+| `set_aside_unsafe` | The folder is not as described above, or a link or a folder lies where a file should |
 | `database_has_deletions`, `deletion_journal_unknown` | Somebody deleted something, or the journal is missing, damaged or another database's |
 | `database_in_use` | The API, the runner, an ingest or another call has the database open |
 | `database_damaged` | SQLite finds the file damaged, or a table for readers is missing |
 
-The causes of the table above apply too. A command that was cut off is finished by calling it again. Until then no program
-opens the old database, and `--create-database` refuses with `database_recreation_begun`.
+The causes of the table above apply too. While the files move, a note `<database>.recreating` names the folder. A
+command that was cut off is finished by calling it again with the same folder. Until then no program opens the old
+database, and `--create-database` refuses with `database_recreation_begun`.
 
-`--delete-set-aside` deletes all folders in `set-aside/` once the live database holds a finished import that began after
-the last of them was made. Before that it refuses with `database_has_no_import`.
+`--delete-set-aside <folder>` deletes the old files in one such folder, by their names and never a whole tree. It
+refuses with `database_has_no_import` until the live database holds a finished import that began after the folder's
+time. The empty folder goes too where the user may remove it; on the host root removes it.
 
 A table that a closed site fills has to be named in `recreate-database.mjs`; a row in any other table stops the command.
 

@@ -1,14 +1,15 @@
 // Starts a site that was never open over with a new database, for a release with other tables. `main.mjs --recreate-database`
 // moves the old files into a folder of their own, and `--delete-set-aside` deletes them after the next import. Read when
 // adding a table or changing who may start over.
-import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { linkSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { ASIDE_MARK, SIDE_FILES, connectDatabase, deletionJournalPath, isThere, refusal, setMark } from './database.mjs';
-import { BEGUN, asideFolder, begunRecreation, createDatabase } from './create-database.mjs';
+import { begunNote, begunRecreation, buildDatabase } from './create-database.mjs';
 import { readerTraces, syncDirectory } from './deletion-journal.mjs';
 import { locked } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { openStore, transaction } from './store.mjs';
+import { transaction } from './store.mjs';
 
 // What a closed site fills by itself: listings, the Hiring Wire with its tasks, and what each start notes. Preparing a
 // backup fills the mail counts. A name stays here as long as a release that used it can be the one before.
@@ -29,18 +30,22 @@ const tablesOf = db => db.prepare("SELECT name FROM sqlite_schema WHERE type='ta
 const columnsOf = (db, table) => db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map(row => row.name);
 const hasRows = (db, table) => Boolean(db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get());
 
+// Every row or an error. Returns how many removals there were, or null when the old release had no table for them.
 function carry(from, to) {
-  createSpendLedger({ db: to });
-  transaction(to, () => { for (const table of CARRIED) if (tablesOf(from).includes(table)) {
-    const columns = columnsOf(from, table).map(name => `"${name}"`), insert = to.prepare(`INSERT INTO "${table}"(${columns}) VALUES(${columns.map(() => '?')})`);
-    for (const row of from.prepare(`SELECT ${columns} FROM "${table}"`).iterate()) insert.run(...Object.values(row));
-  } });
-}
-// Whether this release has a place for every row that is carried over.
-function canCarry(from) {
-  const store = openStore();
-  try { createSpendLedger({ db: store.db }); return CARRIED.every(table => !tablesOf(from).includes(table) || !hasRows(from, table) || columnsOf(from, table).every(name => columnsOf(store.db, table).includes(name))); }
-  finally { store.close(); }
+  try {
+    createSpendLedger({ db: to });
+    const old = tablesOf(from), known = tablesOf(to), counts = new Map();
+    transaction(to, () => {
+      for (const table of CARRIED) if (old.includes(table)) {
+        const columns = columnsOf(from, table).map(name => `"${name}"`), rows = from.prepare(`SELECT ${columns} FROM "${table}"`).all();
+        counts.set(table, rows.length);
+        if (!known.includes(table) && !rows.length) continue;
+        const insert = to.prepare(`INSERT INTO "${table}"(${columns}) VALUES(${columns.map(() => '?')})`);
+        for (const row of rows) insert.run(...Object.values(row));
+      }
+    });
+    return counts.get('justup_removals') ?? null;
+  } catch { throw refusal('database_carry_failed'); }
 }
 
 // The host writes this file before the site first opens. A folder that this process cannot see, or that is not the one
@@ -67,7 +72,6 @@ function assertUnused(db, journalPath) {
   try { traces = readerTraces({ db, path: journalPath }); } catch { throw refusal('deletion_journal_unknown'); }
   if (traces.opened) throw refusal('site_was_opened');
   if (traces.deletions) throw refusal('database_has_deletions');
-  if (!canCarry(db)) throw refusal('database_has_other_data');
 }
 
 // What a creation that was cut off leaves under names of its own.
@@ -76,67 +80,112 @@ function clearUnfinished(target, journalPath) {
     for (const name of readdirSync(dirname(path))) if (name.startsWith(basename(path)) && end.test(name.slice(basename(path).length))) rmSync(join(dirname(path), name), { force: true });
 }
 
+const realpath = path => { try { return realpathSync(path); } catch { return path; } };
+const NAME = /^set-aside-(\d{8}T\d{9}Z)$/, stamp = at => new Date(at).toISOString().replace(/[-:.]/g, '');
+
+// The old files go into a folder of their own that only this user can read. On the host its parent belongs to root, who
+// makes the folder and names it: no service can put another one, or a link, in its place.
+function assertFolder(folder, target, sharedState) {
+  try {
+    const info = lstatSync(folder), parent = lstatSync(dirname(folder));
+    if (NAME.test(basename(folder)) && info.isDirectory() && info.uid === process.getuid() && !(info.mode & 0o077) && realpathSync(folder) === folder
+      && info.dev === lstatSync(dirname(target)).dev && (!sharedState || parent.uid === 0 && !(parent.mode & 0o022))) return;
+  } catch { /* Reported below. */ }
+  throw refusal('set_aside_unsafe');
+}
+// A link or a folder in the place of a file was put there by somebody else. A rename would not follow it, but then the
+// old files would not be where the command says.
+function assertFiles(paths) {
+  for (const folder of new Set(paths.map(path => dirname(path)))) if (!lstatSync(folder).isDirectory()) throw refusal('set_aside_unsafe');
+  if (paths.some(path => isThere(path) && !lstatSync(path).isFile())) throw refusal('set_aside_unsafe');
+}
+
 // The steps, each of which a second call can find done:
-// 1. The old database gets its own mark. From then on no program opens it.
-// 2. A folder with the ending `.begun` is made, and the journal, SQLite's side files and last the database move into it.
-// 3. The new database is made. createDatabase refuses to do that by itself while the folder has this ending.
-// 4. The folder loses its ending.
-// The lock on the old database, wherever it lies, keeps out programs that still have it open and a second call.
-export function recreateDatabase({ dbPath, openedPath, sharedState = false, now = Date.now }) {
-  const target = resolve(dbPath), journalPath = deletionJournalPath(target);
-  const inFolder = folder => join(folder, basename(target));
-  const begun = begunRecreation(target), moved = begun !== null && isThere(inFolder(begun)), old = moved ? inFolder(begun) : target;
+// 1. The new database is built under another name, and the old one gets a mark with which no program opens it.
+// 2. A note beside the database names the folder for the old files. createDatabase does nothing while it is there.
+// 3. The journal, SQLite's side files and last the database move into the folder.
+// 4. The new database is placed, and the note goes.
+// Until step 1 is done, a refusal leaves everything as it was. The lock on the old database, wherever it lies, keeps out
+// programs that still have it open and a second call.
+export function recreateDatabase({ dbPath, openedPath, folder: given, sharedState = false, now = Date.now }) {
+  const target = resolve(dbPath), journalPath = deletionJournalPath(target), paths = [journalPath, ...SIDE_FILES.map(end => target + end), target];
+  const begun = begunRecreation(target), folder = given ?? begun ?? join(realpath(dirname(target)), `set-aside-${stamp(now())}`);
+  if (begun !== null && begun !== folder) throw refusal('database_recreation_begun');
+  const moved = begun !== null && isThere(join(folder, basename(target))), old = moved ? join(folder, basename(target)) : target;
   const inode = () => lstatSync(old, { throwIfNoEntry: false })?.ino, file = inode();
-  // Under the lock: another call may have done some or all of the work since this one looked, and this may be its new database.
+  // Another call may have done some or all of the work since this one looked, and this may be its new database.
   const assertAlone = () => { if (inode() !== file || begunRecreation(target) !== begun) throw refusal('database_in_use'); };
-  let db;
+  let db, built = null, removals;
+  const build = () => {
+    clearUnfinished(target, journalPath);
+    return buildDatabase(target, { sharedState, now, fill: fresh => { removals = carry(db, fresh); } });
+  };
   try {
     db = connectDatabase(old, { state: 'aside' });
+    assertAlone();
+    if (given !== undefined || moved) assertFolder(folder, target, sharedState);
+    if (begun === null && isThere(folder) && readdirSync(folder).length) throw refusal('set_aside_unsafe');
     if (!moved) {
       assertNeverOpened(openedPath, target);
+      assertFiles(paths);
       if (db.prepare('PRAGMA application_id').get().application_id !== ASIDE_MARK) {
         // Before the file is touched, and once more when no other program has it open.
         assertUnused(db, journalPath);
-        setMark(db, ASIDE_MARK, () => { assertAlone(); assertUnused(db, journalPath); });
+        setMark(db, ASIDE_MARK, () => { assertAlone(); assertUnused(db, journalPath); built = build(); });
       }
     }
     db.exec('BEGIN EXCLUSIVE');
     assertAlone();
-    let folder = begun;
-    if (!folder) {
-      folder = join(asideFolder(target), `${new Date(now()).toISOString().replace(/[-:.]/g, '')}${BEGUN}`);
-      mkdirSync(folder, { recursive: true, mode: 0o700 });
+    const placed = moved && isThere(target);
+    if (placed) {
+      connectDatabase(target, { readOnly: true }).close();
+      clearUnfinished(target, journalPath);
+      removals = tablesOf(db).includes('justup_removals') ? db.prepare('SELECT count(*) AS count FROM justup_removals').get().count : null;
+    } else built ??= build();
+    if (begun === null) {
+      const temporary = `${target}.${randomUUID()}.new`;
+      writeFileSync(temporary, `${folder}\n`, { flag: 'wx', mode: 0o600 });
+      linkSync(temporary, begunNote(target));
+      rmSync(temporary);
       syncDirectory(dirname(target));
     }
+    if (!isThere(folder)) mkdirSync(folder, { mode: 0o700 });
+    assertFolder(folder, target, sharedState);
     if (!moved) {
-      // Left by a call that was cut off before it moved the database: these are the old ones.
-      for (const path of [journalPath, ...SIDE_FILES.map(end => target + end), target]) if (isThere(path)) renameSync(path, join(folder, basename(path)));
+      assertFiles(paths);
+      for (const path of paths) if (isThere(path)) renameSync(path, join(folder, basename(path)));
       for (const path of new Set([folder, dirname(folder), dirname(journalPath), dirname(target)])) syncDirectory(path);
     }
-    clearUnfinished(target, journalPath);
-    if (isThere(target)) connectDatabase(target, { readOnly: true }).close();
-    else {
+    if (!placed) {
       // The old journal is in the folder, so this is a new one whose database was never placed.
       if (isThere(journalPath)) rmSync(journalPath);
-      createDatabase(target, { sharedState, now, fill: fresh => carry(db, fresh) });
+      built.place();
+      built.discard();
+      built = null;
     }
-    renameSync(folder, folder.slice(0, -BEGUN.length));
-    syncDirectory(dirname(folder));
-    return folder.slice(0, -BEGUN.length);
+    rmSync(begunNote(target));
+    syncDirectory(dirname(target));
+    return { folder, removals };
   } catch (error) {
     throw error.code !== 'ERR_SQLITE_ERROR' ? error : refusal(locked(error) ? 'database_in_use' : 'database_damaged');
-  } finally { db?.close(); }
+  } finally { try { built?.discard(); } finally { db?.close(); } }
 }
 
-// Deletes everything that was set aside, once the live database holds a finished import that began later.
-export function deleteSetAside({ dbPath }) {
-  const target = resolve(dbPath), parent = asideFolder(target), folders = isThere(parent) ? readdirSync(parent) : [];
+// Deletes the old files in one such folder, once the live database holds a finished import that began later. It deletes the
+// files it knows by name and never a tree. The empty folder goes too where this user may remove it; on the host root does.
+export function deleteSetAside({ dbPath, folder, sharedState = false }) {
+  const target = resolve(dbPath), names = [deletionJournalPath(target), target, ...SIDE_FILES.map(end => target + end)].map(path => basename(path));
+  if (begunRecreation(target) !== null) throw refusal('database_recreation_begun');
   const db = connectDatabase(target, { readOnly: true });
   try {
+    assertFolder(folder, target, sharedState);
     const last = db.prepare("SELECT max(started_at) AS at FROM justup_ingest_runs WHERE status='succeeded'").get().at;
-    if (folders.length && (begunRecreation(target) || last === null || new Date(last).toISOString().replace(/[-:.]/g, '') <= folders.sort().at(-1))) throw refusal('database_has_no_import');
+    if (last === null || stamp(last) <= NAME.exec(basename(folder))[1]) throw refusal('database_has_no_import');
   } finally { db.close(); }
-  for (const name of folders) rmSync(join(parent, name), { recursive: true });
-  if (folders.length) syncDirectory(parent);
-  return folders.map(name => join(parent, name));
+  const found = readdirSync(folder);
+  if (found.some(name => !names.includes(name) || !lstatSync(join(folder, name)).isFile())) throw refusal('set_aside_unsafe');
+  for (const name of found) rmSync(join(folder, name));
+  syncDirectory(folder);
+  try { rmdirSync(folder); } catch (error) { if (!['EACCES', 'EPERM'].includes(error.code)) throw error; }
+  return found.length;
 }

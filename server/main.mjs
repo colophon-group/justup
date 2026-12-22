@@ -164,15 +164,16 @@ async function command(args) {
     if (!dbPath) throw new Error('Set explicit JUSTUP_DB_PATH.');
     createDatabase(dbPath, { sharedState });
     console.log(JSON.stringify({ database: 'created', schemaVersion: SCHEMA_VERSION }));
-  } else if (args[0] === '--recreate-database' && args.length <= 2 || args[0] === '--delete-set-aside' && args.length === 1) {
+  } else if (args[0] === '--recreate-database' && [1, 3].includes(args.length) || args[0] === '--delete-set-aside' && args.length === 2) {
     const dbPath = runtimeEnv(process.env, 'DB_PATH'), sharedState = booleanEnv(process.env, 'SHARED_STATE') === true;
     process.umask(sharedState ? 0o007 : 0o077);
     if (!dbPath) throw new Error('Set explicit JUSTUP_DB_PATH.');
-    if (args[0] === '--delete-set-aside') console.log(JSON.stringify({ setAside: 'deleted', folders: deleteSetAside({ dbPath }) }));
+    if (args[0] === '--delete-set-aside') console.log(JSON.stringify({ setAside: 'deleted', files: deleteSetAside({ dbPath, folder: args[1], sharedState }) }));
     else {
-      if (sharedState && args.length < 2) throw new Error('Name the file that the host writes when the site opens.');
-      const setAside = recreateDatabase({ dbPath, openedPath: args[1], sharedState });
-      console.log(JSON.stringify({ database: 'created', schemaVersion: SCHEMA_VERSION, setAside }));
+      if (sharedState && args.length === 1) throw new Error('Name the file that the host writes when the site opens, and the folder for the old files.');
+      const { folder, removals } = recreateDatabase({ dbPath, openedPath: args[1], folder: args[2], sharedState });
+      // The count of removals, or null when the old release had no table for them.
+      console.log(JSON.stringify({ database: 'created', schemaVersion: SCHEMA_VERSION, setAside: folder, removals }));
     }
   } else if (args[0] === '--prepare-restored-db' && args.length === 2) {
     // Preparation reads only the live path (to refuse it and to find the deletion journal
@@ -201,7 +202,7 @@ async function command(args) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid application port.');
     application.server.listen(port, '127.0.0.1');
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { application.close().then(() => process.exit(0)); });
-  } else throw new Error('Usage: node server/main.mjs [--create-database | --recreate-database [/volume/<file that says the site was open>] | --delete-set-aside | --prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
+  } else throw new Error('Usage: node server/main.mjs [--create-database | --recreate-database [/volume/<file that says the site was open> /volume/set-aside-<time>] | --delete-set-aside /volume/set-aside-<time> | --prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try { await command(process.argv.slice(2)); }
