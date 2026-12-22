@@ -2,6 +2,8 @@
 // changing interpretation, proposal confirmation, primary filters or result cursors.
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { noDeletionJournal } from './deletion-journal.mjs';
+import { transaction } from './store.mjs';
 import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
 import { lastingLimit } from './store.mjs';
@@ -212,7 +214,7 @@ export async function interpretQuery({client,query,prior=null,capabilities,expli
 // client: the model client ({available, call, modelFor}); only the runner has one.
 // budget({subject}) -> null or the ledger's refusal ({code, scope}); the API asks
 // it before queueing, so a search the runner could not afford fails at once.
-export function createIntentService({db,feed,tasks,config={},now=Date.now,beforePrivateDelete,afterPrivateTransaction,withPrivateTransaction,client,budget,matching,availability,ownerAuthority,visitorIdentity,readingPreferences,records,onSearchCreated,onSearchDeleted}={}) {
+export function createIntentService({db,feed,tasks,config={},now=Date.now,recordDeletion=noDeletionJournal,client,budget,matching,availability,ownerAuthority,visitorIdentity,readingPreferences,records,onSearchCreated,onSearchDeleted}={}) {
   if(!db||!feed||!tasks) throw new TypeError('Search dependencies are required.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_searches(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0,accepted_json TEXT,draft_json TEXT,task_id TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_searches_owner ON justup_searches(owner_id);
@@ -291,6 +293,11 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     readingPreferences?.deleteSearchData(owner,id);
     records?.deleteReference(owner,id);
   }
+  function deleteSearch(owner,id) {
+    purgeSearch(owner,id);const result=onSearchDeleted?.({ownerId:owner,searchId:id});
+    if(result&&typeof result.then==='function')throw new TypeError('Search deletion hooks must be synchronous.');
+  }
+  const replayDeletion={search(id){const found=db.prepare('SELECT owner_id FROM justup_searches WHERE id=?').get(id);if(found)deleteSearch(found.owner_id,id);}};
   function deleteAccountData(owner) {
     for(const s of db.prepare('SELECT id FROM justup_searches WHERE owner_id=?').all(owner)) purgeSearch(owner,s.id);
     db.prepare('DELETE FROM justup_intent_cache WHERE first_owner_id=?').run(owner);
@@ -430,10 +437,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
       });
     }
     if(ctx.method==='DELETE'&&ctx.path===`/searches/${id}`) {
-      if(typeof beforePrivateDelete!=='function') throw err('deletion_unavailable',503,'Deletion is temporarily unavailable.');
-      const remove=()=>{const barrier=ctx.viewer?.visitor?null:beforePrivateDelete();if(barrier&&typeof barrier.then==='function') throw new TypeError('Deletion barrier must be synchronous.');purgeSearch(ownerOf(ctx),id);const result=onSearchDeleted?.({ownerId:ownerOf(ctx),searchId:id});if(result&&typeof result.then==='function')throw new TypeError('Search deletion hooks must be synchronous.');};
-      if(withPrivateTransaction)withPrivateTransaction(remove);
-      else try{tx(db,remove);}finally{if(!db.isTransaction)afterPrivateTransaction?.();}
+      // A restored database expires every visitor, so only account searches are recorded.
+      transaction(db,()=>{if(!ctx.viewer.visitor)recordDeletion('search',id);deleteSearch(ownerOf(ctx),id);});
       return {status:200,body:{deleted:true}};
     }
     if(ctx.method==='POST'&&ctx.path===`/searches/${id}/confirm`) {
@@ -521,5 +526,5 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     // No visitor exists yet: this checks the app's limits and the shared visitor pool.
     admitBudget('new-visitor',{visitor:{}});
   }
-  return {cleanup,transferOwner,admitVisitorCreation,snapshot,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,runTask};
+  return {cleanup,transferOwner,admitVisitorCreation,snapshot,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,replayDeletion,runTask};
 }
