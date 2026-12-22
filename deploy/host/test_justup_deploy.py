@@ -1617,9 +1617,10 @@ class DeployTest(unittest.TestCase):
         sandboxes = {tuple(word for word in command if word.startswith("--")): command for command in self.commands if command[0] == "systemd-run"}
         self.assertGreater(len(sandboxes), 3)
         for command in sandboxes.values():
-            done = real(command, "/usr/bin/true")
-            # The users and directories of the host are not here, which ends the unit with a code from 200. A property that systemd does
-            # not take makes systemd-run itself fail with 1.
+            # The settings of a release are not here. A unit whose file is missing ends without a word, as one with a wrong property may.
+            done = real([word.replace("EnvironmentFile=", "EnvironmentFile=-") for word in command], "/usr/bin/true")
+            # Neither are the users and directories of the host, which ends the unit with a code from 200. A property that systemd
+            # does not take makes systemd-run itself fail with 1.
             with self.subTest(command[-3:]):
                 self.assertTrue(done.returncode == 0 or done.returncode >= 200, f"{done.returncode}: {done.stderr}")
         program = self.root / "network-probe.mjs"
