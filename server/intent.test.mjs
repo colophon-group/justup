@@ -113,6 +113,21 @@ test('a place is understood in the words of the reader, in any language and with
   assert.ok(inPlace('London',['London, Ontario']).diagnostics.some(d=>d.code==='unimplemented_primary_requirement'));
   const unknown=inPlace('Xyzzy near Berlin');assert.deepEqual(unknown.diagnostics[0],{path:'$.configuration.filters.locations[0]',code:'unknown_value',value:'Xyzzy near Berlin',alternatives:['Berlin, Germany']});
 });
+test('a place and its country may stand apart in the words of the reader',()=>{
+  const ids=(...args)=>inPlace(...args).value?.configuration.filters.locations;
+  assert.deepEqual(ids('Jobs in London in Canada',['London, Canada']),['6058560']);
+  assert.deepEqual(ids('Canadian jobs, London only',['London, Canada']),['6058560']);
+  assert.deepEqual(ids('Jobs in Georgia in the US',['Georgia, US']),['4197000']);
+  assert.deepEqual(ids('Jobs in Canada: London or Toronto',['London, Canada','Toronto, Canada']),['6058560','6167865']);
+  for(const [text,value] of [['Jobs in London','London, Canada'],['Jobs in Georgia','Georgia, US']])
+    assert.ok(inPlace(text,[value]).diagnostics.some(d=>d.code==='unimplemented_primary_requirement'),text);
+});
+test('anywhere is no limit, so the search has no filter on places',()=>{
+  for(const value of ['anywhere','Worldwide'])assert.deepEqual(inPlace('Jobs anywhere in the world',[value]).value.configuration.filters,{});
+  const remote=compileIntent(output({locations:['worldwide'],workplaces:['remote']}),intentCapabilities([job('a',{locations:[{id:'2657896',workplace:'remote'}]})]));
+  assert.deepEqual(remote.value.configuration.filters,{workplaces:['remote']});
+  assert.equal(inPlace('Jobs in Berlin',['worldwide']).ok,false,'nobody asked for it');
+});
 test('a name with several meanings searches all of them and asks once',()=>{
   const {value}=inPlace('Quebec'),[warning]=value.warnings;
   assert.deepEqual(value.configuration.filters.locations,['6115047','6325494']);assert.equal(value.warnings.length,1);

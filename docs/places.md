@@ -34,11 +34,12 @@ first look-up by name, so a process that needs only parents and codes does not p
 | `label(id, locale)` | "Zurich, Switzerland". The region stands between them only if the country has another city of that name. A region that shares its name with its country or a city there is "New York (region), United States". `find` understands a label in each language. |
 | `find(text)` | `{ids, total}`: the places a name can mean, at most six of `total`. |
 | `mentioned(text)` | The runs of one to five words in a text that name a place, at most 24, as `{name, places: [{id, label, type}]}`. |
+| `states(text, value, id)` | Whether a text names the place that a value such as "London, Canada" means, also with its parts apart ("London in Canada") or the country as an adjective ("Canadian jobs, London only"). `server/data/country-adjectives.json` holds how the adjectives of the larger countries begin. |
 | `expand(ids)` | The IDs a search for these places covers: members and their members are added, an area is replaced by its members, and a `sent:` name brings the places it can mean. |
 
 The import calls only `has` and `parents`. A posting's place is searched by its ID, or by `sent:` and the folded name the source sent
 when the table does not have it (`placeValue`). A search for such a name also covers what `find` gives for it, so a saved search
-goes on finding the place once the table has it.
+goes on finding the place once the table has it. In turn a search for a known place covers the `sent:` names for which `find` gives it.
 
 Names are compared without case, accents and punctuation, and "Koeln" equals "Köln". `find` applies these rules in order:
 
@@ -59,15 +60,17 @@ Names are compared without case, accents and punctuation, and "Koeln" equals "K�
 7. All of them, largest first: Georgia, Valencia, Springfield. If the text has letters beyond plain ASCII, the places written
    the same come first: "Münster" gives the German city before the Irish region Munster.
 
-A text that is an English label means the place with that label, before rules 3 to 7: "Porto, Portugal" is the city, "Porto" also the
-district. In the other languages that holds too, unless the name is both a city and its much larger region.
+A text that is a label means the place with that label, before rules 3 to 7, the English label first. If those rules leave both a region and
+a city, the text means both, because readers write a label too: "Chiba, Japan" is the city and the prefecture, "Chiba (region), Japan" only the prefecture.
 
 A town whose name rule 5 gives to one much larger place is found only with its region or country: "Portland, Maine", "London, Ontario".
 
 `mentioned` puts the strongest names first: groups and areas, then by size. A word of `server/data/ordinary-words.json`, such as
 "can", "time" or "nice", counts only if it has a capital letter inside a sentence or follows "in", "near", "nach", "bei", "à"
 or "en", and comes after all other names. A name of one or two letters needs capitals, except "uk" and "eu". A mention is
-only a hint, never a filter by itself. Worldwide has no members, so a search for it covers only postings that say so.
+only a hint, never a filter by itself.
+
+Worldwide has no members. A search for jobs anywhere or worldwide has no filter on places; beside another place, Worldwide adds only the postings that say so.
 
 ## What areas and districts cover
 

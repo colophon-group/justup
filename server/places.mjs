@@ -18,6 +18,10 @@ const LETTERS={ß:'ss',ø:'o',æ:'ae',œ:'oe',ł:'l',đ:'d',ð:'d',þ:'th',ı:'i
 // Then the codes that readers also write small.
 const PLACE_PREPOSITIONS=new Set(['in','near','nach','bei','à','en']),LOWER_CASE_CODES=new Set(['uk','eu']);
 const ORDINARY_WORDS=new Set(JSON.parse(readFileSync(new URL('./data/ordinary-words.json',import.meta.url),'utf8')));
+// How adjectives of a country begin, in the five languages: "canad" in Canadian, canadien and canadese.
+const ADJECTIVES=JSON.parse(readFileSync(new URL('./data/country-adjectives.json',import.meta.url),'utf8')),MAX_ENDING=6;
+/** The group that stands for no limit at all. */
+export const WORLDWIDE='9';
 
 // The word that tells a region from the city of its name, as a label writes it, and all that a reader may write.
 const REGION={en:'region',de:'Region',fr:'région',it:'regione',es:'región'};
@@ -103,14 +107,14 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
   }
   /** The rows of a name, or the regions if it holds the word for one. */
   const namedRows=text=>{const rows=rowsOf(foldPlaceName(text));return rows.length?rows:regionsOf(text);};
+  const answersTo=(row,part)=>codesOf(row).includes(part.toUpperCase())||namesOf(row).some(value=>forms(value).includes(foldPlaceName(part)));
   // "Portland, OR": what follows a comma or stands in brackets names a place around the first. Codes count only here.
   // Names have commas and brackets of their own, as "Andreas, Man (Île)" has, so each one is tried as the division.
   function qualified(text) {
-    const names=(row,part)=>codesOf(row).includes(part.toUpperCase())||namesOf(row).some(value=>forms(value).includes(foldPlaceName(part)));
     for(const {index} of [...text.matchAll(/[,(]/g)].reverse()){
       const name=text.slice(0,index).trim(),rest=text.slice(index+1).replace(/\)\s*$/,'').trim(),parts=rest.split(/[,()]/).map(part=>part.trim()).filter(Boolean);
       const rows=parts.length?[...new Set([...rowsOf(foldPlaceName(name)),...regionsOf(name)])].filter(row=>{const outer=ancestors(row);
-        return [[rest],parts].some(around=>around.every(part=>outer.some(place=>names(place,part))));}):[];
+        return [[rest],parts].some(around=>around.every(part=>outer.some(place=>answersTo(place,part))));}):[];
       if(rows.length)return {name,rows};
     }
     return {name:text,rows:[]};
@@ -140,11 +144,9 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     const whole=namedRows(text),{name,rows}=whole.length?{name:text,rows:whole}:qualified(text),settled=settle(rows,foldPlaceName(name));
     let left=settled;
     if(/[,(]/.test(text)){
-      // A label means the place that has it, so that a place survives being shown and read back. In another language than
-      // English it is also how a reader writes, and leaves out no region: "Quebec, Kanada" is the province too.
-      const exact=labelled(rows,text,['en']);
-      if(!exact.length&&!settled.some(row=>types[row]===REGION_TYPE&&settled.some(other=>types[other]===CITY)))exact.push(...labelled(rows,text,LANGUAGES));
-      if(exact.length)left=exact;
+      // A label means the place that has it, the English one first. It is also how a reader writes, and leaves out no region: "Quebec, Canada" is the province too.
+      const own=labelled(rows,text,['en']),exact=own.length?own:labelled(rows,text,LANGUAGES);
+      if(exact.length&&!settled.some(row=>types[row]===REGION_TYPE&&settled.some(other=>types[other]===CITY)))left=exact;
     }
     if(left.length<2||/^[\x00-\x7f]*$/.test(name))return left;
     // A name written with its accents means first the places written the same: "Münster" is not Munster in Ireland.
@@ -206,6 +208,28 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     return [...found.values()].sort((one,other)=>one.ordinary-other.ordinary||(size(other)>size(one)?1:size(other)<size(one)?-1:0)).slice(0,MAX_MENTIONS)
       .map(({name,rows})=>({name,places:rows.slice(0,MAX_MEANINGS).map(row=>({id:idOf(row),label:label(idOf(row)),type:PLACE_TYPES[types[row]]}))}));
   }
+  /**
+   * Whether a text names the one place that a value means, also with its parts apart or a country as an adjective: "Canadian jobs, London
+   * only" for "London, Canada". Every part of the value has to be named.
+   */
+  function states(text,value,id) {
+    const row=rowOf(id);if(row===-1)return false;
+    const said=` ${foldPlaceName(text)} `,words=new Set(text.match(/[\p{L}\p{N}]+/gu));
+    const says=form=>form.length<3&&!LOWER_CASE_CODES.has(form)?words.has(form.toUpperCase()):said.includes(` ${form} `);
+    const adjective=place=>types[place]===COUNTRY&&(ADJECTIVES[isoOf(place)]??[]).some(stem=>{
+      for(let at=said.indexOf(` ${stem}`);at!==-1;at=said.indexOf(` ${stem}`,at+1)){
+        const end=said.indexOf(' ',at+1+stem.length),word=said.slice(at+1,end);
+        // "Indiana" is a place of its own and no adjective of India.
+        if(end-at-1-stem.length<=MAX_ENDING&&(word===stem||!rowsOf(word).length))return true;
+      }
+      return false;
+    });
+    const named=place=>namesOf(place).some(name=>forms(name).some(says));
+    const [name,...around]=value.split(/[,()]/).map(part=>part.trim()).filter(part=>part&&!REGION_WORDS.has(foldPlaceName(part)));
+    if(!around.length)return adjective(row);
+    return (says(foldPlaceName(name))||named(row))
+      &&around.every(part=>ancestors(row).some(place=>answersTo(place,part)&&(words.has(part)||named(place)||adjective(place))));
+  }
   /** What postings of these places can carry: groups, areas and cities with listed districts also give their members. */
   function expand(ids) {
     const all=new Set(),seen=new Set(),add=id=>{
@@ -216,10 +240,12 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
       add(id);
       // A search saved before the table had the place finds it under its ID too.
       if(isSentName(id))find(id.slice(SENT.length)).ids.forEach(add);
+      // A posting can name the place under an ID that the table does not have, or under none.
+      else if(rowOf(id)!==-1)for(const name of namesOf(rowOf(id)))if(find(name).ids.includes(id))all.add(sentName(name));
     }
     return [...all];
   }
-  return {size:count,has,place,parents:parentsOf,countryCode,label,find,mentioned,expand};
+  return {size:count,has,place,parents:parentsOf,countryCode,label,find,mentioned,states,expand};
 }
 
 let shared=null;
