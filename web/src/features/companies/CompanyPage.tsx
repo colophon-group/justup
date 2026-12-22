@@ -14,7 +14,7 @@ import { CompanyMark } from '../../shared/CompanyMark';
 import { useFocusAfterRemoval } from '../../shared/useFocusAfterRemoval.ts';
 import { canPrioritize, catalogueStatus, coverageLabel, isBeingAdded, listingsUpdated, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
 import { HiringOverTime } from './HiringOverTime.tsx';
-import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics, hasWithheld } from './ReportFigures.tsx';
+import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics, hasWithheld, listingsPaused } from './ReportFigures.tsx';
 import { CompanyGlobe } from './CompanyGlobe';
 import { CompanyPositions } from './CompanyPositions.tsx';
 
@@ -54,7 +54,7 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
       </div> : pending && !checked ? <p className="last-check">{t('Not checked yet')}</p> : null}
       {failed ? <><p role="status">{t('Report unavailable.')}</p>
         <button className="button outline" onClick={event => { keepFocus(event, () => section.current); onRetry(); }}>{t('Try again')}</button></> : null}
-      {report?.reportState === 'stale' ? <p className="report-coverage-warning">{t('Updates are delayed. Comparisons resume when coverage returns.')}</p> : null}
+      {listingsPaused(report) ? <p className="report-coverage-warning">{t('Updates are delayed. Comparisons resume when coverage returns.')}</p> : null}
       <a className="report-request" href={pageHref('request', locale)}>{t('Missing a company?')} <b>{t('Send us a lead')} ↗</b></a>
     </div>
   </section>;
@@ -139,14 +139,14 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
     {pending && requests.error ? <p role="status" className="follow-notice">{notice(requests.error)}</p> : null}
     {reportRead === 'loading' && !companyReport ? <p className="report-loading" role="status"><span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Opening the company report…')}</span></p> : null}
     {pending ? <ReportPending beingAdded={beingAdded}>{priority('report-pending')}</ReportPending> : <>
-      {companyReport?.listingActivity ? <HiringOverTime activity={companyReport.listingActivity} stale={companyReport.reportState === 'stale'} /> : null}
+      {companyReport?.listingActivity ? <HiringOverTime activity={companyReport.listingActivity} paused={listingsPaused(companyReport)} /> : null}
       {companyReport && hasMetrics(companyReport) ? <ReportMetrics report={companyReport} /> : null}
       {companyReport?.hiringRoles || companyReport?.roleSalaries ? <div className="report-analysis-grid">
         <RoleMix report={companyReport} limited={limited} />
         <ReportSalaries report={companyReport} />
       </div> : null}
       {companyReport ? <div className="report-bottom-grid">
-        <CompanyGlobe key={id} footprint={companyReport.hiringFootprint} limited={limited} />
+        <CompanyGlobe key={id} footprint={companyReport.hiringFootprint} limited={limited} paused={listingsPaused(companyReport)} />
         {hasListingNotes(companyReport) ? <ListingNotes report={companyReport} limited={limited} /> : null}
       </div> : null}
     </>}

@@ -74,7 +74,9 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   // A question about the link itself is answered with another one, which replaces the lead.
   const replacesLead = request?.status === 'clarification' && request.reason !== undefined;
   const detailsLimit = replacesLead ? LEAD_LIMIT : Math.max(0, LEAD_LIMIT - (request?.input.length ?? 0) - DETAILS_JOIN.length);
-  const canSubmit = !session?.user || session.capabilities.companyRequests === true;
+  // Signing in comes before a request. While nobody can sign in, the page says so before a lead is written.
+  const signInClosed = !!session && !session.user && !session.authentication.loginEnabled;
+  const canSubmit = !signInClosed && (!session?.user || session.capabilities.companyRequests === true);
   function act(action: () => unknown) { moveFocus.current = true; void action(); }
   /** Back to the form with the lead as it was sent, details included. */
   function startOver() { act(() => { if (request) editLead(request.input, scope); flow.reset(); }); }
@@ -96,6 +98,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
     if (session) sendLead(session); else setWaiting(true);
   }
   function sendLead(current: Session) {
+    if (signInClosed) return;
     if (!current.user) { onSignIn('Sign in to request a company. Your lead stays here.'); return; }
     if (!canSubmit || flow.busy) return;
     act(() => flow.resolveLookup(input.trim(), scope.trim() || null));
@@ -145,22 +148,23 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
       </aside>
       <div id="request-content" ref={content}>
         {looking ? null : !request ? <>
+          <p id="request-closed" role="status" hidden={!signInClosed}>{t("Sign-in is unavailable right now. Try again later.")}</p>
           <form id="request-form" className="request-form" onSubmit={submit}>
             <label htmlFor="request-query">{t("Company name or website")}</label>
             <div className="query-field">
               <input data-step-focus id="request-query" type="text" required maxLength={LEAD_LIMIT} autoComplete="organization"
-                placeholder={t("Name or website")} value={input} onChange={event => editLead(event.target.value, scope)} />
+                placeholder={t("Name or website")} value={input} readOnly={signInClosed} onChange={event => editLead(event.target.value, scope)} />
               <button className="search-submit" type="submit" disabled={!canSubmit} aria-busy={waiting || undefined}>{t("Find company")}{" "}<span aria-hidden="true">↵</span></button>
             </div>
             <p className="helper">{t("We’ll find the company first. You confirm it before we add it.")}</p>
             <label htmlFor="request-scope">{t("What to include")}{" "}<span className="small-print">{t("(optional)")}</span></label>
             <div className="query-field">
               <input id="request-scope" type="text" maxLength={500}
-                value={scope} onChange={event => editLead(input, event.target.value)}
+                value={scope} readOnly={signInClosed} onChange={event => editLead(input, event.target.value)}
                 placeholder={t("A particular division or career page")} />
             </div>
           </form>
-          {!canSubmit ? <p className="helper">{t("Company requests are unavailable right now. Please try again later.")}</p> : null}
+          {!canSubmit && !signInClosed ? <p className="helper">{t("Company requests are unavailable right now. Please try again later.")}</p> : null}
         </> : request.status === 'pending' ? <button data-step-focus id="refresh-request" className="button outline" onClick={() => act(flow.refresh)}>{t("Check again")}</button>
         : listedId && candidate && status ? <>
           <div className="candidate"><span className="eyebrow">{t("Already in our catalogue")}</span><div className="candidate-heading"><CompanyMark company={candidate} /><h2 data-step-focus tabIndex={-1}>{candidate.name}</h2></div>
