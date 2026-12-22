@@ -98,15 +98,19 @@ report never includes a listing that guests may not see. Missing or stale import
 historical observation, source generation and publication have their own explicit
 timestamps; none are replaced with the request time.
 
+`freshness.listings` is `fresh` until 24 hours after the source's last change that a successful ingest run read, and
+`unavailable` from then on or without such a run ([freshness](job-data.md#freshness)). `fresh` therefore means
+usable, not live.
+
 `provenance.importVerifiedAt` and `importGeneration` identify the last successful
-ingest run. `sampleObservedFrom`/`sampleObservedThrough` are the start and end of that
+ingest run. `importVerifiedAt` is the source's last change that it read. `sampleObservedFrom`/`sampleObservedThrough` are the start and end of that
 run, which observed every eligible sample row (null for an empty sample).
 
 ## Read current structured samples
 
 `scope.kind` is `eligible_public_listing_sample`. Its `firstObservedFrom` and
 `firstObservedThrough` describe the rolling 14-day to 48-hour source discovery
-window. This is the same fresh, active, unreserved public eligibility boundary
+window. This is the same active, unreserved public eligibility boundary
 used by the guest feed. It is independent of cookies, paid access, follows,
 private requests and saved search criteria. `completeCompanyCoverage:false`
 always applies: the source crawls the company's career pages, which need not list

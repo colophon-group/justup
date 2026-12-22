@@ -206,12 +206,12 @@ test('an import change during primary matching invalidates the result before pub
   const path = `/searches/${created.body.search.id}/results?revision=1`;
   f.feed.eligibleJobs = () => {
     f.setGeneration('g2');
-    f.feed.coverage = () => ({ stale:false,verifiedAt:new Date(at).toISOString(),state:'limited_coverage' });
+    f.feed.coverage = () => ({ stale:false,verifiedAt:new Date(at).toISOString() });
     return [];
   };
   await assert.rejects(() => f.route('GET',path), {code:'stale_cursor',status:409});
   const page = (await f.route('GET',path)).body;
-  assert.equal(page.coverage.state,'limited_coverage');
+  assert.equal(page.coverage.stale,false);
   assert.equal(page.continuation.state,'exhausted');
   assert.deepEqual(page.items,[]);
 });

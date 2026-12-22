@@ -33,7 +33,7 @@ An event has `event: snapshot`, an opaque 43-character `id`, and JSON data:
     "items": [],
     "continuation": {"cursor": null, "state": "pending", "retryAfterMs": 1000},
     "ai": {"status": "matching"},
-    "coverage": {"kind": "imported_snapshot", "verifiedAt": "2026-11-01T12:00:00.000Z", "stale": false},
+    "coverage": {"kind": "imported_snapshot", "verifiedAt": "2026-11-01T12:00:00.000Z", "current": true, "stale": false, "changesAt": "2026-11-01T15:00:00.000Z"},
     "hiddenMatches": {"status": "pending", "count": null}
   }]
 }
@@ -49,7 +49,7 @@ A snapshot whose `continuation.state` is `exhausted` is the whole result: the br
 
 The answer removes only rows it was asked about. A row that a later snapshot delivers leaves the running question, and a new question replaces the running one. More than 200 rows are asked about in consecutive requests. A failed question removes nothing. The browser repeats it once after five seconds, and the next connection asks again. A question cancelled by a session check is asked again when the session is confirmed. A manual check also asks about the held rows.
 
-No withheld posting identity, URL, title or body enters a snapshot. Fresh exhausted zero, pending classification and paused import or provider states stay distinct. Missing or stale coverage cannot claim that zero matches is authoritative.
+No withheld posting identity, URL, title or body enters a snapshot. Fresh exhausted zero, pending classification and paused import or provider states stay distinct. Missing or stale coverage cannot claim that zero matches is authoritative. While coverage has `current:false`, the client marks and announces no row as new, removes earlier marks and shows when the listings were updated instead of the connection status. A row that arrives then counts as seen, so it is not marked later either.
 
 The browser keeps its own pagination cursor and end below the snapshot. It starts again at the first result, skipping rows it holds, when more rows arrived above the held ones than the snapshots covered, when a full snapshot follows an empty list, or when `basis` changes after it had reached the end. While pages contain rows it holds, it reads 50 rows at a time instead of 12. A stale cursor also restarts pagination without removing rows.
 
