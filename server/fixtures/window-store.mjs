@@ -37,7 +37,7 @@ export function generatedJobs(count, companies, random) {
       firstObserved: iso(WINDOW_AT - Math.min(28, Math.floor(random() * 30)) * DAY_MS / 2), lastObserved: iso(WINDOW_AT),
       locales: pick([['en'], ['de'], ['de-CH'], ['fr', 'en'], ['pt-BR'], []]),
       locations: Array.from({ length: Math.floor(random() * 3) }, () => ({ id: null, name: pick(places), workplace: pick(['onsite', 'remote', 'hybrid', null]), geoType: 'city' })),
-      employmentTypes: pick([['full_time'], ['part_time'], ['full_time', 'contract'], []]), seniority: seniority && { id: seniority, name: seniority },
+      employmentTypes: pick([['full_time'], ['part_time'], ['full_or_part'], ['full_time', 'contract'], []]), seniority: seniority && { id: seniority, name: seniority },
       occupation: random() < 0.7 ? { id: String(1 + Math.floor(random() * 6)), name: 'Role' } : null,
       salary: random() < 0.4 ? { min, max: min + 10_000, currency: 'EUR', period: 'year' } : null,
       evidence: { source: 'jobseek_public', metadataFetchedAt: iso(WINDOW_AT) } };

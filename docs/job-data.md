@@ -14,23 +14,21 @@ carries files between runs. No real job content belongs in Git, issues, pull req
 Each run is one process:
 
 1. **Key.** It reads the public key endpoint (`JUSTUP_INGEST_KEY_URL`, default
-   `https://jseek.co/api/typesense-key`). The endpoint returns a short-lived, search-only key and names its
+   `https://jseek.co/api/typesense-key`). The endpoint returns a short-lived, search-only key with its expiry and names its
    search host. The run refuses a key for any host, scheme or port other than `JUSTUP_INGEST_SEARCH_ORIGIN`
-   (default `https://typesense.colophon-group.org`). The key is renewed after five minutes or on a 401/403 and
+   (default `https://typesense.colophon-group.org`). The key is renewed 30 seconds before it expires, or once on a 401, and
    never written anywhere.
-2. **Sweep.** Each page is staged as it arrives ([staging](#staging-and-commit)). It pages through collection `job_posting` with `POST /multi_search`, query `*`, 250 per page,
+2. **Sweep.** It pages through collection `job_posting` with `POST /multi_search`, one page after another, query `*`, 250 per page,
    sorted `first_seen_at:desc`, filtered to `is_active:=true && has_content:=true && tdm_reserved:!=true` and
    `first_seen_at` from 14 days before the run start through the run start. The upper bound is fixed at the start,
-   so postings that arrive during the run do not shift later pages. The run stops at the first page with fewer
-   than 250 hits (malformed hits count) and fails with `sweep_too_large` if the source reports more than 600,000
+   so postings that arrive during the run do not shift later pages. Each page is [checked](#source-contract) and staged as it arrives
+   ([staging](#staging-and-commit)). The first page reports the size of the window, and with it the number of
+   pages. The run fails with `sweep_too_large` if the source reports more than 600,000
    postings (the run still records the reported count), or with `sweep_incomplete` if it received fewer distinct postings than the reported
-   total by more than 2.5% (at least 25). Malformed hits count as received; a posting returned twice counts once. Each
+   total by more than 2.5% (at least 25). A posting returned twice counts once. Each
    posting that closes during a sweep can hide one other at a page border.
 3. **Lookups.** Open jobs in the store (active, unreserved, inside the window) that the sweep did not return are
-   looked up by ID, 100 per request, without the active filter. An inactive result records a closure at the time
-   it was observed. A reserved result records a reservation. A result that is still open and eligible counts as
-   seen: a posting that closed during the sweep can shift a page, and this catches what the shift skipped. A
-   posting the source no longer returns at all is not closed; it simply loses visibility (see below).
+   looked up by ID, 100 per request, without the active filter ([closed postings](#closed-postings)).
 4. **Companies.** Companies without a recorded official host are read from the `company` collection
    (`id,website`, 250 IDs per request). The website is recorded as the host if it is HTTPS on a public hostname
    that is not an applicant-tracking-system domain. An ID the index returns more than once counts as unknown. The
@@ -40,25 +38,58 @@ Each run is one process:
 5. **Commit.** The staged sweep is compared with the store and the differences are written in one SQLite
    transaction. Either the whole run is committed or nothing is.
 
-Every request has a 20-second timeout and no redirects. A JSON response is limited to 8 MiB.
+Every request has a 20-second timeout and no redirects. A JSON response is limited to 8 MiB. An answer the source cut
+short (`search_cutoff` is not `false`) fails with `search_invalid`.
+
+## Closed postings
+
+The source deletes a closed posting from its index and keeps no trace of it. A posting is therefore closed when a complete lookup by its
+ID does not return it. It is recorded as closed at the time of the lookup and not asked for again; a later sweep that
+returns it reopens it.
+
+| Answer to the lookup | Result |
+| --- | --- |
+| Not returned | Closed |
+| Returned, reserved | Reserved |
+| Returned, open and eligible | Listed: a page of the sweep had shifted |
+| Returned without content | Not listed, stays open, asked for again |
+| Returned against the [contract](#source-contract) | Counted as malformed; neither closed nor listed |
+
+An index that answers with nothing looks like one from which everything has closed. Each lookup therefore also asks for three control postings, the
+last ones of the sweep. A lookup is complete when the source did not cut it short, `found` equals the number of
+hits, every hit was asked for and came once, and at least two of the three controls came back, as one may have closed meanwhile. A
+sweep of one or two postings needs all of them back, and after an empty sweep no lookup counts. Anything else fails the run
+with `lookup_incomplete`, and none of its closures is committed. `--accept-drop` does not lift these checks.
 
 ## Incomplete answers
 
 A run must not hide the feed because the source answered with a fraction of its postings. It fails with
 `sweep_incomplete`, keeps the stored window and lets coverage go stale ([Freshness](#freshness)) when, after the last
-page, either of these is at least 25 and more than 20%:
+page, one of these is at least 25 and above its limit:
 
 - the listed postings of the window that the sweep did not return, or returned with another first observation (such a
-  posting is withheld, see [Store](#store)), out of all listed ones;
-- the hits that are malformed, for example without a company name, out of all hits received.
+  posting is withheld, see [Store](#store)), out of all listed ones: 20%;
+- how far the sweep stays below what the last day leads to expect: 25%. That is the most postings any accepted run listed in the 24 hours
+  up to the last accepted one, without those of them that have grown too old since. Losses that each stay under 20% add up here. The limit
+  leaves room for one such loss and for the closures of a day. New postings make up for lost ones, so a loss of about 1% an hour, or
+  a little more while postings arrive, is not noticed;
+- the hits that are malformed, out of all hits received: 20%. That is, against the [contract](#source-contract), or without a usable title, company name, address or
+  date.
 
-The log line of a refused run has `refused`: the listed postings `stored`, the hits `received`, the `distinct` usable postings among them, how many hits were
+A changed source has codes of its own, because only a changed contract helps ([what to do](../deploy/ingest/README.md#when-the-source-changes-a-field)):
+
+- `source_field_changed`: more than 20%, and at least 25, of the hits that carry a field have a wrong type or length in it. Most postings have no
+  seniority or pay, so a changed type there would stay under the rule for malformed hits.
+- `source_field_missing`: more than 20%, and at least 25, of the hits lack an always-sent field, or none of at least 1,000 hits has a value for one of the others.
+
+The log line of a refused run has `refused`: the listed postings `stored`, the number `expected` from the last day, the hits `received`, the `distinct` usable postings among them, how many hits were
 `malformed`, and the listed postings that were `missing` or `redated` (returned with another first observation). The unit fails. The next run with a normal answer
 is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
-This is checked before the lookups, so postings that really closed count as missing there; the commit checks the first
-rule again without them. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
-([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The flag does not lift the rule for malformed hits.
+The first two rules are checked before the lookups, so postings that really closed count as missing there; the commit checks them
+again. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
+([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The flag lifts neither the rule for malformed hits nor the two codes for a changed source. A run that needed the flag is marked in the run
+record (`drop_accepted`), and later runs count the loss of a day from that run on.
 It does not relist redated postings either: each stays hidden until its stored row is deleted, up to 16 days later.
 
 ## Staging and commit
@@ -92,46 +123,48 @@ search host each. The runner paces the description host the same way ([descripti
 - **Advertised limits.** Every response is read for `RateLimit` and `RateLimit-Policy` (IETF drafts),
   `RateLimit-Limit`/`-Remaining`/`-Reset` and `X-RateLimit-Limit`/`-Remaining`/`-Reset`. A limit with a window
   lowers the host's rate to that limit. When the remaining allowance is 0, the next request waits for the reset.
-- **429.** The request is retried after `Retry-After` (seconds or an HTTP date), or after 1, 2, 4, 8 and 16 seconds
-  when the response has none, at most six attempts in all. Every 429 halves the host's rate for the rest of the run,
-  down to an eighth of the configured rate.
+- **Slow answers.** An answer that takes longer than 2.5 seconds, about twice the usual 1.2, is followed by a pause as long as the answer took.
+  The source then works for the ingest at most half the time, until its answers are quick again. The same pause follows a failed attempt that took
+  that long, such as a timeout.
+- **Refusals.** A 429 or a 403 ends the run at once, with `source_rate_limited` or `source_refused`. The next run is the next
+  hourly one.
 - **Pause bound.** A request that would have to wait more than 60 seconds, for `Retry-After` or for a reset, is not
-  sent; it fails with `source_rate_limited`. The host stays held for that wait, at most an hour after a 429.
-- **Other failures.** A 5xx response or a network error is retried twice, after `Retry-After` or after 1 and 2
-  seconds.
+  sent; it fails with `source_rate_limited`.
+- **Other failures.** A 5xx response, a failed search with a 5xx code, a network error, a connection that breaks inside the
+  answer and an answer that is not JSON are retried twice, after `Retry-After` or after 1 and 2 seconds.
+
+The description host may answer 429 once per request: it is asked again after `Retry-After` or half a second, at half the rate, down to
+an eighth of the configured one.
 
 ## Deadline
 
-A run has 65 minutes (`JUSTUP_INGEST_DEADLINE_MS`; the unit stops it at 70). No request starts in the last 5
-minutes, which are kept for the commit. At that cutoff:
+A run sends requests for at most 50 minutes: until 5 minutes before `JUSTUP_INGEST_DEADLINE_MS` (default 55 minutes). At that cutoff:
 
 - if the sweep or the lookups are unfinished, the run fails with `timeout` and records the
   failure, so `/api/v1/health` shows it as the last run;
 - otherwise the remaining company reads are left to the next run, and the sweep commits.
 
-The default follows from the largest accepted window: 600,000 postings are 2,400 pages, each with 1.5 seconds. Pages are
-read one after another, and the source needs about 1.2 seconds for one. The rest of that time is for the lookups. A
-slower source or repeated 429s can still push a large sweep past the cutoff; it then fails with `timeout` instead of
-committing a partial window.
+The 5 minutes are room for the commit, which normally takes seconds. Nothing in the run interrupts it. The unit stops the process after 60 minutes; SQLite then
+keeps the old window, and the run leaves no record of itself.
 
-| Postings | Pages | Sweep at 1.2 s a page | Age of the listings just before the next commit |
+| Postings | Pages | Sweep at 1.2 s a page | Slowest page that still fits |
 | --- | --- | --- | --- |
-| 367,092 | 1,469 | 29 minutes | 1.5 hours |
-| 600,000 | 2,400 | 48 minutes | 1.8 hours |
-| 600,000, at the deadline | 2,400 | 65 minutes | 2.2 hours |
+| 309,234 | 1,237 | 25 minutes | 2.4 s |
+| 367,092 | 1,469 | 29 minutes | 2.0 s |
+| 600,000 | 2,400 | 48 minutes | 1.25 s |
 
-The timer starts a run every hour, counted from the start of the last one, and never two at once. A run that takes
-longer than an hour is followed directly by the next one. At 1.2 seconds a page that happens from about 750,000
-postings, above the accepted maximum; at 600,000 it happens when a page takes more than 1.5 seconds.
+The lookups take one request per 100 closed postings from the same time.
+
+The timer starts a run at minute 30 of every hour and never two at once: a start that finds a run still going is skipped.
 
 ## Run log
 
 The run prints one JSON line. On success:
 
 ```json
-{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"companiesUnread":0,"companyLookupError":null,"compacted":false,"durationMs":61234,
+{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"companiesUnread":0,"companyLookupError":null,"compacted":false,"answerMs":{"median":1180,"max":2210},"durationMs":1561234,
  "hosts":{"key":{"requests":1,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":null},
-          "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":97500,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}}}}
+          "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}}}}
 ```
 
 (Printed on one line.)
@@ -142,14 +175,18 @@ lost their listing without either,
 `failed` the malformed hits and the records withheld as invalid, `companiesUnread` the companies without a
 host that could not be read, and `companyLookupError` the error class that ended those reads, or `null`. `compacted` says
 whether this run merged the title index: `true`, `false`, or `"failed"` when it tried and could not, which only slows title
-searches. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
+searches. `answerMs` is how
+long the search host took to answer, from sending a request to the end of the answer; the run row stores both numbers. `fields` counts, per field, the hits that broke the
+[contract](#source-contract), such as `{"seniority_id":{"type":41800}}` (`missing`, `type` or `length`), and `unusedValues` counts, per field, the stored postings
+with a value the ingest could not use and left unknown: a word outside its lists (`employment_type`, `location_types`, `salary_period`), pay with crossed bounds or an unclear
+unit (`salary_min`), or a place without a name (`location_names`); each is there only when it has an entry. No value is logged. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).
-On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"durationMs":…,"hosts":{…}}`
+On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"answerMs":…,"durationMs":…,"hosts":{…}}`
 (plus `refused` after [an incomplete answer](#incomplete-answers)),
 the process exits with status 1, and the failure is recorded in `justup_ingest_runs`. `found` is the source's count
 for the window once the first page has reported it, and `null` before that; the run row stores it too. Error classes include `key_unavailable`,
-`key_host_mismatch`, `source_unreachable`, `source_rate_limited`, `source_unavailable`, `search_unavailable`,
-`search_invalid`, `sweep_too_large`, `sweep_incomplete`, `timeout`, `stale_import`, `storage_full` and `internal_error`.
+`key_host_mismatch`, `source_unreachable`, `source_rate_limited`, `source_refused`, `source_unavailable`, `source_invalid_json`,
+`search_unavailable`, `search_invalid`, `source_field_missing`, `source_field_changed`, `sweep_too_large`, `sweep_incomplete`, `lookup_incomplete`, `timeout`, `stale_import`, `storage_full` and `internal_error`.
 `storage_full` means that SQLite could not write: the disk with the database or with `/var/tmp` is full, or the database
 reached its page ceiling. The old window stays.
 
@@ -160,22 +197,31 @@ reached its page ceiling. The old window stays.
 The crawler's registry decides which boards are sources. Justup does not check where a posting comes from. Every posting the sweep returns is admitted when it is active,
 has content, is not `tdm_reserved` and was first seen inside the window.
 
-## Source fields
+## Source contract
 
-The run reads exactly these fields; anything else in a document is dropped:
+`server/source-contract.mjs` lists the fields the run reads, each with its type and whether the source always sends it.
+The run requests exactly these; anything else in a document is dropped. `server/fixtures/source-documents.json` holds invented documents in the
+real shape, and the fake source and the local seed are built from the same shape.
 
-```text
-id company_id company_name company_slug title source_url is_active has_content
-tdm_reserved first_seen_at last_seen_at locales location_direct_ids location_names
-location_types location_geo_types employment_type seniority_id seniority_name
-salary_min salary_max salary_currency salary_period occupation_id occupation_name
-experience_min_years experience_max_years
-```
+Every hit is checked. One that lacks an always-sent field, has a field of another type or has location lists of different
+lengths is malformed, and many of them [refuse the sweep](#incomplete-answers). The source leaves out the other fields when it does
+not know them; `null` there means the same. A single hit therefore cannot show that the source dropped one, but a sweep of at least 1,000 hits
+without a single value for it does.
 
-`firstObserved` is the source `first_seen_at`, never the run time; `lastObserved` is `last_seen_at`. Location
-arrays are paired by position. Positive int32 GeoNames IDs become decimal strings; other numbers stay unknown;
-older opaque string IDs are kept. Only `onsite`, `remote` and `hybrid` are workplace values. Positive int32
-`occupation_id` with a name becomes the occupation label. Control characters are removed from text fields. A
+| Field | Stored as |
+| --- | --- |
+| `first_seen_at`, `last_seen_at` | `firstObserved`, never the run time, and `lastObserved`. The source updates `last_seen_at` when a posting changes, not each time it sees it again. |
+| `location_*` | Paired by position. Positive int32 GeoNames IDs become decimal strings. Workplaces are `onsite`, `remote` and `hybrid`. |
+| `seniority_id`, `occupation_id` | A positive int32 with its name becomes a label with a decimal string as ID; one without the other is unknown. |
+| `salary_period` | `yearly`, `monthly` and `hourly` become `year`, `month` and `hour`. Pay in any other period, or in none, is unknown. |
+| `salary_min`, `salary_max` | Whole units a year or month. Hourly amounts are sent in cents and divided by 100. From 15,000 on the source may mean whole units instead, so such hourly pay is unknown. Zero is no amount. Pay with a lower bound above the upper one is unknown. A lone `salary_min` can mean "from", "up to" or the exact pay, so the site shows it as a plain amount. |
+| `experience_min_years`, `experience_max_years` | `-1` is unknown; a maximum of `99` is open-ended. |
+
+A place whose name is empty keeps its ID and workplace, and the site leaves it out of the list of places. A posting for `full_or_part` time matches
+a search for full time and one for part time.
+
+A value the ingest cannot use is stored as unknown and counted in the [log](#run-log). Whatever the ingest stores, the browser's decoder reads
+(`server/source-contract.test.mjs`); should it meet a posting it cannot read, it leaves that one out and shows the rest. Control characters are removed from text fields. A
 syntactically valid company slug links to the public Jobseek company page; the official website comes only from
 the company lookup above, never from a posting URL.
 
@@ -224,14 +270,14 @@ current again; nothing else has to be done.
 `ingest.lastSuccess` tells which: `finishedAt` is old in the first case, only `newestSourceAt` in the second.
 
 A job is eligible while it is listed and was first observed within 14 days. It is listed when it is active,
-unreserved and returned by the last successful run. A job missing from that run loses visibility without a closure date; it returns when a later run
-sees it again. Visitors see jobs 48 hours to 14 days old; full-access accounts see all eligible jobs.
+unreserved and returned by the last successful run. A job missing from that run is [closed](#closed-postings) or, if the source still has it without
+content, only hidden; either returns when a later run sees it again. Visitors see jobs 48 hours to 14 days old; full-access accounts see all eligible jobs.
 
 ## Store
 
 `justup_jobs` holds one row per posting first observed since UTC midnight 16 days ago, so the last 14 whole UTC days
 can be counted, closed postings included. The feed shows only the last 14 days. A row holds the posting's lifecycle
-(`active`, `reserved`, `closed_observed_at`), whether it is `listed`, and its listing fields. A `CHECK` keeps a
+(`active`, `reserved`, `closed_observed_at`), whether it is `listed`, [when it was first listed](schema.md#when-a-posting-was-first-listed), and its listing fields. A `CHECK` keeps a
 listed row active and unreserved, so readers filter on `listed=1` alone. A partial index covers the listed rows by
 first observation, and a full one covers every row by company. Feed pages, company pages, company reports and checks
 of single postings read through these indexes and the primary key.
@@ -267,7 +313,7 @@ access mode and company scope. Search result cursors and live snapshots follow t
 
 ## Tests
 
-`npm run test:node -- server/ingest.test.mjs server/descriptions.test.mjs server/store.test.mjs server/feed.test.mjs server/job-search.test.mjs`
+`npm run test:node -- server/ingest.test.mjs server/source-contract.test.mjs server/descriptions.test.mjs server/store.test.mjs server/feed.test.mjs server/job-search.test.mjs`
 covers paging, closures, lookups, description reads, retries, pacing, 429 back-off and rate-limit headers, transaction
 rollback, freshness, cursor stability and the search tables. The tests use a
 fake source (`server/fixtures/job-source.mjs`) behind an injected `fetch`; none reaches a real host.

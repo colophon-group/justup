@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
-const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, withdrawn: 300 }, durationMs: 1200, hosts: { 'example.org': 1 } };
+const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, missing: 300, redated: 0 }, durationMs: 1200, hosts: { 'example.org': 1 } };
 
 // A host with settable unit states, a clock and a mailbox. Everything the notifier keeps is in its files.
 async function host(t) {
@@ -65,7 +65,7 @@ test('refused sweeps give one mail, one reminder at twelve hours and one mail at
   const [first, ...more] = await site.look();
   assert.deepEqual(more, []);
   assert.equal(first.subject, 'Justup: a problem started');
-  assert.match(first.text, /^justup-ingest\.service has no accepted sweep.*\nFirst seen at 2026-01-01 00:10 UTC\.\nLog: \{"event":"ingest","status":"failed","error":"sweep_incomplete","refused":\{"stored":1000,"received":700,"malformed":0,"withdrawn":300\},"found":900,"durationMs":1200\}\n$/u);
+  assert.match(first.text, /^justup-ingest\.service has no accepted sweep.*\nFirst seen at 2026-01-01 00:10 UTC\.\nLog: \{"event":"ingest","status":"failed","error":"sweep_incomplete","refused":\{"stored":1000,"received":700,"malformed":0,"missing":300,"redated":0\},"found":900,"durationMs":1200\}\n$/u);
 
   const sent = [];
   for (let step = 0; site.now + 5 * MINUTE < start + 11 * HOUR; step++) {
@@ -282,6 +282,8 @@ test('a log line keeps codes and counts only', () => {
   assert.equal(safeLogLine('plain text\n{"message":"reader@example.org"}\n'), null);
   assert.equal(safeLogLine(''), null);
   assert.equal(safeLogLine('{"error":"timeout","found":"reader@example.org","refused":{"stored":1,"token":"secret"}}'), '{"error":"timeout","refused":{"stored":1}}');
+  assert.equal(safeLogLine('{"error":"source_field_changed","fields":{"seniority_id":{"type":41800,"note":"secret"},"reader@example.org":{"type":1}}}'),
+    '{"error":"source_field_changed","fields":{"seniority_id":{"type":41800}}}');
 });
 
 test('what only an operator can settle at Stripe is mailed once, with the Stripe ID and nothing about the person', async t => {
