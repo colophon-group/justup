@@ -3,6 +3,7 @@
   "publicOrigin": "https://preview.justup.work",
   "apiOrigin": "https://preview-origin.justup.work",
   "deploymentMode": "preview",
+  "indexing": false,
   "mail": {
     "domain": "notify.justup.work",
     "bounceDomain": "send.notify.justup.work",

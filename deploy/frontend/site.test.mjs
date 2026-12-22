@@ -111,7 +111,7 @@ test('a changed release or another build ID is refused', async t => {
   await assert.rejects(deploySite(root, 'c'.repeat(64), options), /has the build ID/u);
   await writeFile(join(root, 'web/worker.mjs'), 'changed');
   await assert.rejects(deploySite(root, buildId, options), /differ from the manifest/u);
-  await assert.rejects(smokeSite(root, buildId, { request: () => assert.fail('No request') }), /differ from the manifest/u);
+  await assert.rejects(smokeSite(root, buildId, 'closed', { request: () => assert.fail('No request') }), /differ from the manifest/u);
   assert.deepEqual(calls, []);
 });
 

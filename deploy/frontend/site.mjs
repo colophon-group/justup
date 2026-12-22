@@ -13,7 +13,7 @@ import { describeHealth, readHealth } from './health.mjs';
 import { differingNotices, sameNotices, servedNotices, signIn } from './notices.mjs';
 
 const ZONE = 'justup.work';
-const USAGE = 'Usage: node deploy/frontend/site.mjs check | deploy <extracted-release> <build-id> [--host-closed] | smoke <extracted-release> <build-id> | notices <extracted-release> <build-id> | health | rollback [version-id]';
+const USAGE = 'Usage: node deploy/frontend/site.mjs check | deploy <extracted-release> <build-id> [--host-closed] | smoke <extracted-release> <build-id> <open or closed> | notices <extracted-release> <build-id> | health | rollback [version-id]';
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 export const SITE = JSON.parse(await readFile(new URL('./site.json', import.meta.url), 'utf8'));
 
@@ -22,6 +22,7 @@ export function checkSite(site) {
   if (!/^justup-[a-z0-9-]{2,50}$/u.test(site.worker)) throw new Error(`Not a Justup Worker: ${site.worker}`);
   const names = [new URL(site.publicOrigin).hostname, new URL(site.apiOrigin).hostname, ...Object.values(site.mail)];
   for (const name of names) if (!name.endsWith(`.${ZONE}`)) throw new Error(`Not a name in ${ZONE}: ${name}`);
+  if (![undefined, true, false].includes(site.indexing)) throw new Error('indexing is true or false; without it search engines stay out');
   return site;
 }
 
@@ -91,7 +92,7 @@ async function namedRelease(directory, buildId) {
 async function configuredWeb(directory, buildId, site, home) {
   const { root, release } = await namedRelease(directory, buildId), web = join(home, 'web');
   await cp(join(root, 'web'), web, { recursive: true });
-  execFileSync(process.execPath, [path('../../scripts/frontend-configure.mjs'), web, site.worker, site.publicOrigin, site.apiOrigin, site.deploymentMode], { stdio: 'pipe' });
+  execFileSync(process.execPath, [path('../../scripts/frontend-configure.mjs'), web, site.worker, site.publicOrigin, site.apiOrigin, site.deploymentMode, ...(site.indexing ? ['indexed'] : [])], { stdio: 'pipe' });
   return { web, release };
 }
 
@@ -178,9 +179,9 @@ export async function checkNotices(directory, buildId, { site = SITE, request = 
   return { publicOrigin, sourceSha: release.sourceSha, next: `open ${buildId}` };
 }
 
-export async function smokeSite(directory, buildId, { site = SITE, request = fetch } = {}) {
+export async function smokeSite(directory, buildId, state, { site = SITE, request = fetch } = {}) {
   checkSite(site);
-  return inPrivateDirectory(async home => smoke(site.publicOrigin, (await configuredWeb(directory, buildId, site, home)).web, request));
+  return inPrivateDirectory(async home => smoke(site.publicOrigin, (await configuredWeb(directory, buildId, site, home)).web, request, state));
 }
 
 function execute(command, args, options) {
@@ -204,7 +205,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
       console.log(missing.length ? missing.join('\n') : 'All DNS records are present.');
       process.exitCode = missing.length ? 1 : 0;
     } else if (command === 'deploy' && (args.length === 2 || args.length === 3 && args[2] === '--host-closed')) print(await deploySite(args[0], args[1], { hostClosed: args.length === 3 }));
-    else if (command === 'smoke' && args.length === 2) print(await smokeSite(...args));
+    else if (command === 'smoke' && args.length === 3 && ['open', 'closed'].includes(args[2])) print(await smokeSite(...args));
     else if (command === 'notices' && args.length === 2) print(await checkNotices(...args));
     else if (command === 'health' && !args.length) {
       const health = describeHealth(await readHealth(checkSite(SITE).publicOrigin));

@@ -27,8 +27,21 @@ The public-document suite imports the built Worker, so run `npm run build` first
 runtime configuration. Its `verifyArtifact` checks them against their source, tree and digest.
 
 `scripts/frontend-configure.mjs` writes runtime configuration for a web build. Its deployment mode
-(`preview` by default, or `production`) is bound into the configuration digest and selects the indexing rules
-for public documents and policies; private API and error responses stay protected in both modes.
+(`preview` by default, or `production`) and whether search engines may index the site are bound into the
+configuration digest. Only `preview` may run without an API or on `workers.dev`, and such a test deployment is never
+indexed.
+
+## Search engines
+
+`indexing` in `site.json` says whether search engines may index the site. It is off unless it is `true`, and it takes
+effect with the next `deploy`. It does not depend on whether search and sign-in are open.
+
+- While it is off, every page, file and API answer carries `X-Robots-Tag: noindex, nofollow, noarchive`.
+- While it is on, public pages and notices carry no such header. Pages with a reason of their own keep it: those that do not
+  exist, filtered lists, and views that belong to one reader. API answers and assets always carry it.
+- A page that is unavailable for the moment answers 503 without a reason of its own, so that an outage does not take it out of
+  an index.
+- `robots.txt` is the same in both states. A crawler that may not read a page does not see its `noindex`. There is no sitemap.
 
 ## Site
 
@@ -38,7 +51,7 @@ command for it. It changes only that Worker and its public hostname, and refuses
 ```sh
 node deploy/frontend/site.mjs check
 node deploy/frontend/site.mjs deploy <extracted-release> <build-id> [--host-closed]
-node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
+node deploy/frontend/site.mjs smoke <extracted-release> <build-id> <open|closed>
 node deploy/frontend/site.mjs notices <extracted-release> <build-id>
 node deploy/frontend/site.mjs health
 node deploy/frontend/site.mjs rollback <version-id>
@@ -53,7 +66,8 @@ node deploy/frontend/site.mjs rollback <version-id>
   A release with other notices than the site serves is refused until the API says that sign-in is closed: the
   [host](../host/README.md#new-notices) comes first and closes it. When the site cannot reach the API, for example after
   a change of the ingress secret, look at `status` on the host, and add `--host-closed` only when it says `"open": false`.
-- `smoke` compares every served file with the release.
+- `smoke` compares every served file with the release. It fails when search and sign-in are not in the state it is given, or
+  when a page's `X-Robots-Tag` does not follow `indexing`, and prints both as `open` and `indexing`.
 - `notices` needs no credential. It compares the served privacy and usage notices with the release in every language.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
   [ingest sweep](../../docs/job-data.md) and exits with 1 when the last ingest run failed or was refused, the API no
@@ -76,7 +90,7 @@ also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has. The token nee
 After a deployment, run the file comparison and the browser checks:
 
 ```sh
-node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
+node deploy/frontend/site.mjs smoke <extracted-release> <build-id> <open|closed>
 JUSTUP_SMOKE_URL=https://preview.justup.work JUSTUP_SMOKE_COMMIT=<commit> npm run test:browser
 ```
 

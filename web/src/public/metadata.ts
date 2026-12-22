@@ -24,7 +24,8 @@ export function publicMetadata(route: Route, state: PublicDocumentState, origin:
     title: `${title} — Justup`, description,
     canonical: new URL(route.page === 'invalid' ? pathname : canonicalPath(route), origin).href,
     alternates: route.page === 'invalid' || route.page === 'request' || route.page === 'membership' || missing || unavailable || pending ? [] : INTERFACE_LOCALES.map(locale => ({ locale, href: new URL(canonicalPath({ ...route, locale }), origin).href })),
-    noindex: privateSurface || route.page === 'request' || route.page === 'membership' || missing || unavailable || pending,
+    // An outage is no reason to leave a search index: the document says 503 instead.
+    noindex: privateSurface || route.page === 'request' || route.page === 'membership' || missing || pending,
   };
 }
 // DOM updates never weaken response-level preview/API/error indexing rules.

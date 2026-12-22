@@ -247,7 +247,6 @@ ssh justup-deploy@<host> rollback
 1. Read and approve the notices of the release, and set `JUSTUP_NOTICES_SHA256`.
 2. Deploy the release. The host keeps sign-in and search of a first release closed.
 3. Open it as after [new notices](#new-notices): deploy the site, compare what it serves, send `open`.
-4. Run `site.mjs smoke` of the [site](../frontend/README.md).
 
 The proof covers the notices in the release. The site serves them from its own [deployment](../frontend/README.md), so
 deploy the same release there.
@@ -260,7 +259,8 @@ release, or when that one was closed. Only `open` opens them: a deployment or ro
 and `status` report `"open": true` or `false`. With unchanged notices an open site stays open, and there is nothing to
 do. While `JUSTUP_POLICIES_REVIEWED` is `false`, `open` is refused. To open:
 
-1. Deploy the [site](../frontend/README.md) from the same release.
+1. Deploy the [site](../frontend/README.md) from the same release, and run
+   `node deploy/frontend/site.mjs smoke release <build-id> closed`.
 2. Compare what the site serves with the release. The command reads both notices in all languages from the public
    origin and names each one that is missing or has another text:
 
@@ -273,6 +273,8 @@ do. While `JUSTUP_POLICIES_REVIEWED` is `false`, `open` is refused. To open:
    ```sh
    ssh justup-deploy@<host> open <build-id>
    ```
+
+4. Run `node deploy/frontend/site.mjs smoke release <build-id> open`.
 
 A rollback has the same steps: `rollback` on the host, `site.mjs rollback <version-id>`, the comparison with the
 older extracted release, and `open` with its build ID. The host cannot see whether the comparison was run. An

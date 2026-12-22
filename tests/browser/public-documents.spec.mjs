@@ -225,7 +225,9 @@ for (const status of [404, 503]) test(`a client company ${status} clears prior p
   await page.getByRole('link', { name: 'Test Library', exact: true }).click();
   await expect(page.getByRole('heading', { name: status === 404 ? 'Page not found.' : 'Report unavailable.' })).toBeVisible();
   await expect(page).toHaveTitle(status === 404 ? 'Page not found — Justup' : 'Coverage temporarily unavailable — Justup');
-  await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);
+  // An outage is no reason to leave a search index; a page that does not exist is.
+  if (status === 404) await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);
+  else await expect(page.locator('meta[name=robots]')).toHaveCount(0);
   await expect(page.locator('meta[name=description]')).not.toHaveAttribute('content', /Test Library/);
   await expect(page.locator('link[rel=alternate]')).toHaveCount(0);
   // The HTTP fixture still has this company: reload must recover real public facts,
@@ -276,7 +278,7 @@ test('a mismatched company identity cannot publish wrong facts under the request
   await page.goto('/fr/'); await page.locator('.job-company').click();
   await expect(page.getByRole('heading', { name: 'Rapport indisponible.' })).toBeVisible();
   await expect(page).toHaveTitle('Couverture temporairement indisponible — Justup');
-  await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);
+  await expect(page.locator('meta[name=robots]')).toHaveCount(0);
   await expect(page.locator('link[rel=canonical]')).toHaveAttribute('href', `${origin}/fr/companies/library`);
   await expect(page.locator('#company-page [role=status]')).toHaveText('Le répertoire des entreprises n’a pas pu être vérifié. Réessayez dans un instant.');
   expect(await page.content()).not.toContain('WRONG_COMPANY_CANARY');
