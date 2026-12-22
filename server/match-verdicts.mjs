@@ -75,7 +75,7 @@ export function createVerdicts({ db, now, generation }) {
   function walk(search, range, decisions, { limit = -1, ...place } = {}) {
     const { sql, values } = bounds(search, range, place);
     return db.prepare(`SELECT f.first_seen_at AS first,f.id,f.evidence_key AS evidenceKey,${DECISION} AS decision FROM ${FEED}
-      WHERE ${sql} AND f.evidence_key IS NOT NULL AND ${DECISION} IN (${decisions.map(() => '?')}) ${NEWEST_FIRST} LIMIT ?`)
+      WHERE ${sql} AND ${DECISION} IN (${decisions.map(() => '?')}) ${NEWEST_FIRST} LIMIT ?`)
       .all(conditionId(search), now(), ...values, ...decisions, limit);
   }
   // The same rows with one decision, found from the verdicts.
@@ -143,11 +143,7 @@ export function createVerdicts({ db, now, generation }) {
     anyDecided: (search, range) => db.prepare('SELECT 1 FROM justup_match_decisions WHERE condition_id=? AND first_seen_at>=? AND first_seen_at<=? LIMIT 1')
       .get(conditionId(search), range.lower, range.upper) !== undefined && walk(search, range, DECISIONS, { limit: 1 }).length > 0,
     /** Whether any posting lacks the evidence for a verdict. */
-    anyLacking(search, range) {
-      if (stored('1', search, range, 'insufficient_evidence', { limit: 1 }).length) return true;
-      const { sql, values } = bounds(search, range);
-      return db.prepare(`SELECT 1 FROM justup_job_feed f INDEXED BY justup_job_feed_unjudged WHERE f.evidence_key IS NULL AND ${sql} LIMIT 1`).get(...values) !== undefined;
-    },
+    anyLacking: (search, range) => stored('1', search, range, 'insufficient_evidence', { limit: 1 }).length > 0,
 
     /** Note that a search uses its condition; returns the number of the condition. */
     link(search) {

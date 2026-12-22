@@ -3,7 +3,7 @@
 // values a posting matches, or search speed.
 import { sourceCompanyIds } from './company-identities.mjs';
 import { widerEmploymentTypes } from './employment-types.mjs';
-import { fingerprint, listingEligible } from './jev.mjs';
+import { fingerprint } from './jev.mjs';
 import { languageRanges } from './language-tags.mjs';
 
 /** Titles and title terms compare in this form. */
@@ -34,7 +34,7 @@ export function initializeJobSearch(db) {
       seq INTEGER NOT NULL, -- the row of the title in justup_job_titles
       company_id TEXT NOT NULL, -- the source company
       ${columns((kind) => `${kind}_set INTEGER NOT NULL`)}, title_fold TEXT NOT NULL,
-      evidence_key TEXT, -- the posting's fingerprint, null when the AI filter cannot judge it
+      evidence_key TEXT NOT NULL, -- the posting's fingerprint
       PRIMARY KEY (first_seen_at DESC, id)
     ) STRICT, WITHOUT ROWID;
     -- One row for each distinct list of values some listed posting carries.
@@ -47,7 +47,6 @@ export function initializeJobSearch(db) {
       kind TEXT NOT NULL, value TEXT NOT NULL, set_id INTEGER NOT NULL REFERENCES justup_value_sets(id) ON DELETE CASCADE,
       observed INTEGER NOT NULL CHECK (observed IN (0,1)), PRIMARY KEY (kind, value, set_id)
     ) STRICT, WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS justup_job_feed_unjudged ON justup_job_feed(first_seen_at DESC, id) WHERE evidence_key IS NULL;
     CREATE INDEX IF NOT EXISTS justup_value_set_members_set ON justup_value_set_members(set_id);
     CREATE VIRTUAL TABLE IF NOT EXISTS justup_job_titles USING fts5(title, content='', contentless_delete=1, tokenize='trigram case_sensitive 1');`);
 }
@@ -71,7 +70,7 @@ export function dropStepRows(db) {
 export function stageSearchRows(db) {
   db.exec(`
     CREATE TEMP TABLE search_rows (position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, first_seen_at INTEGER NOT NULL, company_id TEXT NOT NULL,
-      ${columns((kind) => `${kind}_list INTEGER NOT NULL`)}, title_fold TEXT NOT NULL, evidence_key TEXT) STRICT;
+      ${columns((kind) => `${kind}_list INTEGER NOT NULL`)}, title_fold TEXT NOT NULL, evidence_key TEXT NOT NULL) STRICT;
     CREATE TEMP TABLE search_sets (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, values_json TEXT NOT NULL, name TEXT, UNIQUE (kind, values_json)) STRICT;
     CREATE TEMP TABLE search_members (list INTEGER NOT NULL, value TEXT NOT NULL, observed INTEGER NOT NULL, PRIMARY KEY (list, value)) STRICT, WITHOUT ROWID;
     CREATE TEMP TABLE search_step_sets (list INTEGER PRIMARY KEY) STRICT;`);
@@ -88,7 +87,7 @@ export function stageSearchRows(db) {
   }
   for (const row of db.prepare('SELECT s.id,s.first_seen_at,s.company_id,s.data_json FROM sweep_changes c JOIN swept_jobs s ON s.id=c.id ORDER BY c.rowid').iterate()) {
     const job = JSON.parse(row.data_json);
-    addRow.run(row.id, row.first_seen_at, row.company_id, ...KINDS.map((kind) => setOf(kind, job)), fold(job.title), listingEligible(job) ? fingerprint(job) : null);
+    addRow.run(row.id, row.first_seen_at, row.company_id, ...KINDS.map((kind) => setOf(kind, job)), fold(job.title), fingerprint(job));
   }
   const last = db.prepare('SELECT coalesce(max(seq),0) AS seq FROM justup_job_feed').get().seq;
   // CROSS JOIN keeps the order: SQLite would walk every staged row in each step and look it up in the step.

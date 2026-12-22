@@ -79,9 +79,9 @@ open no nested transaction. Deletion removes matching tasks, work rows, the
 owner's links, verdicts no other search links, and the owner's spend rows.
 App-wide spend remains without an identity, so deletion does not return spend.
 
-Run `cleanup()` at startup and at least once per minute to enforce retention
-and prune old spend rows; page reads also invoke cleanup. The service exposes this
-hook but does not start another scheduler.
+`cleanup()` enforces retention and prunes old spend rows. The API's
+[maintenance](../server/README.md#maintenance) and the runner call it at startup and
+once a minute; no read does. The service starts no scheduler of its own.
 
 ## Provider client and spend ledger
 

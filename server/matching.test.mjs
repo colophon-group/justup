@@ -468,15 +468,15 @@ test('a provider failure or malformed answer pauses with every undecided row lef
 
 test('a posting that cannot be judged is never accepted and leaves a notice at the end', async (t) => {
   const answers = { [id(0)]: { error: 'missing' }, [id(1)]: { error: 'too_large' }, [id(2)]: { text: 'x'.repeat(20_000) }, [id(3)]: { text: 'Too short.' }, [id(4)]: { error: 'unavailable' }, [id(5)]: { error: 'invalid' } };
-  const jobs = postings(9), s = setup(t, { jobs, read: (job) => answers[job.id] ?? { text: TEXT } });
-  // A posting that no request can hold has no key.
-  s.db.prepare('UPDATE justup_job_feed SET evidence_key=NULL WHERE id=?').run(id(8));
-  assert.deepEqual(await s.walk(), [6, 7].map(id)); assert.deepEqual(s.checked, [[6, 7].map(id)]); assert.deepEqual(s.page().ai, { status: 'insufficient_evidence', newerUnchecked: false });
-  assert.equal(s.reads.includes(id(8)), false);
+  const jobs = postings(9);
+  // The longest title and company name the import takes can be judged.
+  Object.assign(jobs[8], { title: '\u4e00'.repeat(1000), companyName: '\u4e00'.repeat(256) });
+  const s = setup(t, { jobs, read: (job) => answers[job.id] ?? { text: TEXT } });
+  assert.deepEqual(await s.walk(), [6, 7, 8].map(id)); assert.deepEqual(s.checked, [[6, 7, 8].map(id)]); assert.deepEqual(s.page().ai, { status: 'insufficient_evidence', newerUnchecked: false });
   // Another search with the condition reads nothing again; after an hour and a sweep only what may have changed is read.
   s.save({ search: 'search-2' }); s.page({ search: 'search-2' }); assert.equal(s.queued(), 0);
   s.advance(UNREAD_RETRY_MS); s.sweep(jobs); answers[id(0)] = answers[id(4)] = { text: TEXT }; const before = s.reads.length;
-  assert.deepEqual(await s.walk(), [0, 4, 6, 7].map(id)); assert.deepEqual(s.reads.slice(before), [id(0), id(4)]);
+  assert.deepEqual(await s.walk(), [0, 4, 6, 7, 8].map(id)); assert.deepEqual(s.reads.slice(before), [id(0), id(4)]);
   const rejected = setup(t, { decide: () => 'rejected' }); assert.deepEqual(await rejected.walk(), []); assert.deepEqual(rejected.page().ai, { status: 'complete', newerUnchecked: false });
 });
 
@@ -604,10 +604,9 @@ test('every read walks the narrow table in order and takes only the postings of 
   const reads = recorded.reads(), feed = reads.filter(({ sql }) => /\bf\.first_seen_at\b/u.test(sql)); assert.ok(feed.length > 6);
   const walk = [/^SEARCH f USING PRIMARY KEY \(first_seen_at>\? AND first_seen_at<\?\)$/u, /^SEARCH v USING PRIMARY KEY \(condition_id=\? AND first_seen_at=\? AND job_id=\?\)/u];
   const stored = [/^SEARCH v USING (?:COVERING )?INDEX justup_match_decisions_shown \(condition_id=\? AND decision=\? AND first_seen_at>\? AND first_seen_at<\?\)$/u, /^SEARCH f USING PRIMARY KEY \(first_seen_at=\? AND id=\?\)$/u];
-  const unjudged = [/^SEARCH f USING (?:COVERING )?INDEX justup_job_feed_unjudged \(first_seen_at>\? AND first_seen_at<\?\)$/u];
   for (const { sql } of feed) {
     const plan = s.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => step.detail);
-    assert.ok([walk, stored, unjudged].some((shape) => shape.every((step) => plan.some((detail) => step.test(detail)))), plan.join('; '));
+    assert.ok([walk, stored].some((shape) => shape.every((step) => plan.some((detail) => step.test(detail)))), plan.join('; '));
     assert.equal(plan.some((step) => /^SCAN (?:[fvj]$|justup_)|AUTOMATIC|USE TEMP B-TREE FOR (?:LAST TERM OF )?ORDER BY/u.test(step)), false, plan.join('; '));
   }
   // Whole postings are read for the page alone, one by one.
