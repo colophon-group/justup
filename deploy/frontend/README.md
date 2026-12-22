@@ -48,8 +48,8 @@ node deploy/frontend/site.mjs rollback [version-id]
   record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
 - `smoke` compares every served file with the release.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
-  [ingest sweep](../../docs/job-data.md) and exits with 1 when the API or runner is not ready, listings are paused
-  because the sweep or its source data is past the coverage limit, or the last ingest run failed.
+  [ingest sweep](../../docs/job-data.md) and exits with 1 when the last ingest run failed or was refused, that age is
+  3 hours or more, listings are paused, or the API or runner is not ready. `health.mjs` holds these rules.
 - `rollback` returns to the newest version before the active one that holds another commit; a second rollback goes
   one release further back. It looks at the last ten versions; name a version ID from the Cloudflare dashboard to
   reach others. Roll the host back as well when the release changed the API.

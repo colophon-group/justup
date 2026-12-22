@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { smoke } from '../../scripts/frontend-smoke.mjs';
 import { verifyRelease } from '../release/release.mjs';
+import { describeHealth, readHealth } from './health.mjs';
 
 const ZONE = 'justup.work';
 const USAGE = 'Usage: node deploy/frontend/site.mjs check | deploy <extracted-release> <build-id> | smoke <extracted-release> <build-id> | health | rollback [version-id]';
@@ -128,23 +129,6 @@ export async function smokeSite(directory, buildId, { site = SITE, request = fet
   return inPrivateDirectory(async home => smoke(site.publicOrigin, (await configuredWeb(directory, buildId, site, home)).web, request));
 }
 
-// One line per problem an operator has to act on. The API records each ingest run, so a failed run shows here at
-// once, and one that was killed shows when the listings pass the coverage limit.
-export async function siteHealth({ site = SITE, request = fetch, now = Date.now } = {}) {
-  checkSite(site);
-  const response = await request(`${site.publicOrigin}/api/v1/health`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
-  // An API that is up but not ready answers 503 with the same body.
-  if (![200, 503].includes(response.status) || !/^application\/json\b/u.test(response.headers.get('Content-Type') ?? '')) throw new Error(`The health request was answered with ${response.status}`);
-  const { ready, coverage, ingest } = await response.json();
-  if (typeof ready !== 'boolean' || typeof coverage?.stale !== 'boolean' || !ingest) throw new Error('The health answer is not from the Justup API');
-  const { lastRun, lastSuccess } = ingest, problems = [];
-  const lastSweepAgeMinutes = lastSuccess ? Math.floor((now() - Date.parse(lastSuccess.finishedAt)) / 60_000) : null;
-  if (!ready) problems.push('The API or the runner is not ready.');
-  if (coverage.stale) problems.push(lastSuccess ? `Listings are paused: the last accepted sweep ended ${lastSweepAgeMinutes} minutes ago, or its source data is too old.` : 'Listings are paused: no sweep was accepted yet.');
-  if (lastRun?.status === 'failed') problems.push(`The last ingest run failed: ${lastRun.error}`);
-  return { healthy: !problems.length, lastSweepAgeMinutes, problems };
-}
-
 function execute(command, args, options) {
   // Wrangler's own output goes to the operator; standard output stays the command's result.
   const output = execFileSync(command, args, { ...options, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', process.stderr] });
@@ -168,7 +152,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     } else if (command === 'deploy' && args.length === 2) print(await deploySite(...args));
     else if (command === 'smoke' && args.length === 2) print(await smokeSite(...args));
     else if (command === 'health' && !args.length) {
-      const health = await siteHealth();
+      const health = describeHealth(await readHealth(checkSite(SITE).publicOrigin));
       print(health); process.exitCode = health.healthy ? 0 : 1;
     } else if (command === 'rollback' && args.length <= 1) print(await rollbackSite(args[0]));
     else throw new Error(USAGE);
