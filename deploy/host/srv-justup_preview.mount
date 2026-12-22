@@ -1,0 +1,12 @@
+# Fixed-size volume for releases and data, so Justup cannot fill the root disk. A failed mount does not stop the boot.
+[Unit]
+Description=Justup volume
+
+[Mount]
+What=/var/lib/justup-preview.disk
+Where=/srv/justup_preview
+Type=ext4
+Options=loop,nodev,nosuid,noatime
+
+[Install]
+WantedBy=multi-user.target
