@@ -3,7 +3,7 @@
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
-import { refusal } from './database.mjs';
+import { LIVE_MARK, refusal } from './database.mjs';
 import { problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
@@ -46,13 +46,13 @@ function read(path) {
       else throw new Error();
     }
     return { journal: head.journal, since: head.since, entries, bytes: Buffer.byteLength(whole), torn: whole !== text };
-  } catch { throw new Error('The deletion journal is damaged.'); }
+  } catch { throw Object.assign(new Error('The deletion journal is damaged.'), { code: 'deletion_journal_damaged' }); }
 }
 
-function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
+export function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
 
 // `put` moves the finished file to its place: a rename replaces what is there, a link fails.
-function write(path, { journal, since, entries }, put = renameSync) {
+function place(path, { journal, since, entries }, put) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     const fd = openSync(temporary, 'wx', 0o600);
@@ -62,8 +62,9 @@ function write(path, { journal, since, entries }, put = renameSync) {
     } finally { closeSync(fd); }
     put(temporary, path);
   } finally { rmSync(temporary, { force: true }); }
-  syncDirectory(dirname(path));
 }
+
+function write(path, state) { place(path, state, renameSync); syncDirectory(dirname(path)); }
 
 function exists(path) {
   try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
@@ -185,24 +186,27 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
   return { ok: () => working, record, settle, maintain };
 }
 
-// Writes the journal of a new database and its note. Fails with EEXIST when a journal is there.
-export function createDeletionJournal({ db, path, now = Date.now }) {
+// The journal of a new database: its note first, then its file, which fails with EEXIST when a journal is there.
+export function noteNewDeletionJournal({ db, now = Date.now }) {
   const journal = randomUUID(), at = now();
   createNote(db);
-  write(path, { journal, since: at, entries: [] }, linkSync);
   writeNote(db, { journal, at, last: null });
+  return { journal, since: at, entries: [] };
 }
+export const placeNewDeletionJournal = (path, state) => place(path, state, linkSync);
 
 // Starts a journal for a database whose own is lost or damaged, keeping the old
 // file aside. No earlier backup is covered by the new one.
 export function startNewDeletionJournal({ db, path, now = Date.now }) {
   transaction(db, () => {
     createNote(db);
-    const note = readNote(db);
+    const note = readNote(db), live = db.prepare('PRAGMA application_id').get().application_id === LIVE_MARK;
     if (exists(path)) {
-      let usable = false;
-      try { usable = Boolean(note) && mismatch(note, read(path)) === null; } catch { /* Damaged. */ }
-      if (usable) throw new Error('The deletion journal is intact and stays in use.');
+      // Only a damaged journal is lost. One that cannot be read for another reason ends the command.
+      let state = null;
+      try { state = read(path); } catch (error) { if (error.code !== 'deletion_journal_damaged') throw error; }
+      if (state && !live) throw new Error('A readable deletion journal lies beside this backup and stays there. It may hold deletions that this backup must repeat.');
+      if (state && note && mismatch(note, state) === null) throw new Error('The deletion journal is intact and stays in use.');
       renameSync(path, `${path}.${randomUUID()}.old`);
     }
     const journal = randomUUID(), at = Math.max(now(), note?.seen_at ?? 0);

@@ -104,7 +104,7 @@ Entry times never run backwards. The API writes `deletion_journal_clock_behind` 
 Restore in this order:
 
 1. Stop the API, the queue runner and the hourly job ingest with its timer. No deletion may follow the journal copy, and nothing may write while the file is replaced.
-2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`. On the same host, keep the journal that is there. Without a journal that covers it, a backup cannot be restored.
+2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`. On the same host, keep the journal that is there. Without any copy of it, follow [Recover the journal](#recover-the-journal) first.
 3. Copy the backup to a separate file and prepare it as the API user with the command below. Read `journalLastEntryAt` in its output: deletions after that time are not in the journal copy. The command cannot see how many there were; after losing the host they come back.
 4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
 5. Compare the database with Stripe: `node server/restored-billing.mjs --check`, with the environment and configuration of the queue runner, which holds the Stripe key. The API does not start before this has completed. Keep the output, and handle what it lists as described below.
@@ -135,11 +135,15 @@ When the journal of the live database is missing or damaged, stop the API and pu
 
 Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUSTUP_DB_PATH` set to the live database. It starts a new journal, keeps a damaged file beside it as `deletion-journal.jsonl.<id>.old`, and refuses when the journal is intact. No earlier backup can be prepared any more: take a new backup at once and delete the earlier ones.
 
-The command also takes a backup that is not live, for the case that the journal is lost everywhere, and leaves it not live: prepare it next. Deletions made after that backup are not repeated.
+When the database and its journal are both lost, on the host and off it, the command makes a journal for a backup:
+
+1. Copy the backup into a folder of its own and run the command with `JUSTUP_DB_PATH` set to that copy. The copy stays not live. The command refuses when a readable journal lies beside the copy, whatever database it belongs to, because it may hold deletions that the backup must repeat.
+2. Move the new `deletion-journal.jsonl` from that folder to the folder of the live `JUSTUP_DB_PATH`.
+3. Go on with the restore at step 3, with this copy as the backup. Deletions made after the backup was taken are not repeated.
 
 ### Prepare a restored database
 
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. Its first write removes the live mark of the copy and its last one sets it, so a copy whose preparation was cut off is refused by every program. Start again from the backup then. A copy with a `-wal` or `-shm` beside it is refused with `database_has_old_wal`; move those files aside and keep them, because an old `-wal` can be the last chance to recover the lost database. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. Its first write marks the copy as being prepared and its last one as live. A copy whose preparation was cut off is refused by every program, also by this command: copy the backup again. When the journal does not fit, the command refuses before the first write, and the copy can still be prepared. A copy with a `-wal` or `-shm` beside it is refused with `database_has_old_wal`: move those files aside, keep them, because an old `-wal` can be the last chance to recover the lost database, and copy the backup again. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
 ## Storage compatibility
 
