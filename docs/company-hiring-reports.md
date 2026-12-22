@@ -164,7 +164,7 @@ publication ordering and the shared fact compiler's schema. Source generation
 must precede publication and publication must not be in the future. Revalidation
 uses the frozen generation time: a valid historical edition does not disappear
 merely because its ingestion was more than 24 hours ago. The API receives no
-source directory, provider configuration, broker or queue constructor.
+source directory, provider configuration or queue constructor.
 
 `monitoringSince` is null without source coverage evidence. When supplied, it is
 the earliest `trackedSince` among the current recorded scopes for that canonical

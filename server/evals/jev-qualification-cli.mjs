@@ -39,7 +39,7 @@ async function main() {
     const ledger = createSpendLedger({ db: store.db, limits: { [JEV_PROVIDER]: readJevLimits(process.env) } });
     const result = await qualifyJevHeldout({ ledger, apiKey: readJevApiKey(process.env), signal: controller.signal });
     console.log(JSON.stringify({ sourceCommit: config.sourceCommit, buildIdentity: config.buildIdentity,
-      hostPlanSha256: config.hostPlanSha256, startedAt, finishedAt: new Date().toISOString(), ...result }));
+      startedAt, finishedAt: new Date().toISOString(), ...result }));
     process.exitCode = result.status === 'pass' ? 0 : 1;
   } finally {
     store.close();
