@@ -193,11 +193,16 @@ ends with `not_found`. This form keeps out what is not stored:
 ```sh
 node server/remove-posting.mjs --keep-out posting <ID> <ID>
 node server/remove-posting.mjs --keep-out company <ID> <ID>
-# Reads the address from standard input. It has to be exactly the one that the source sends.
+# Reads the address from standard input. It has to be exactly the one that the source sends: paste `address` from the
+# saved answer.
 node server/remove-posting.mjs --keep-out address
 ```
 
-One command keeps out one thing. To repeat `posting-and-address`, use both `--keep-out posting` and `--keep-out address`.
+Do not paste the address from the person's mail. A slash at the end, `http`, `www.`, a `#…` part or a parameter makes it
+another address, and the command still answers `done`.
+
+One command keeps out one thing. To repeat `posting-and-address`, use both `--keep-out address` and `--keep-out posting`,
+the second for every posting ID in the saved answer. The answer lists at most 20 of them; `postings` is their number.
 To repeat `company`, use `--keep-out company` for every ID in `sourceCompanyIds`. So keep the answers of `--find` and
 `--remove` with the request.
 
@@ -208,8 +213,8 @@ nothing is recorded. If it is the same job, use `--remove`; otherwise use `--kee
 
 This is true after `posting-and-address`:
 
-- "Justup no longer shows the posting, and our next imports will not bring it back." If its ID and its address
-  both change, nothing recognises it: it is shown, and has to be removed again.
+- "Justup no longer shows the posting. Our next imports keep it out as long as our source lists it under the same number
+  or the same address. If both change, it can reappear. Write to us then."
 - "Copies remain in our backups for up to 7 days. If we have to use one, the removal is repeated."
 - "In Justup's database and its deletion record we keep the ID of the posting and a hash of its address, only to keep
   it out. We also keep your request and our record of what we removed, so that we can repeat the removal if data is
@@ -226,7 +231,8 @@ After `posting-only`, the first and the third sentence are:
 After `company`, they are:
 
 - "Justup no longer shows the company or its postings, and new Hiring Wire editions leave it out. Editions already
-  published still name it. If our source lists the company under a new number, it can reappear. Write to us then."
+  published may still name it. Requests that readers sent us about the company stay in their accounts until they delete
+  them. If our source lists the company under a new number, it can reappear. Write to us then."
 - "In Justup's database and its deletion record we keep the IDs of the company and of its postings, only to keep them
   out. We also keep your request and our record of what we removed, so that we can repeat the removal if data is lost."
 
