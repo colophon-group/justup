@@ -76,17 +76,19 @@ searches, drafts and viewed postings into the account.
   the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
   plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
-  of the paid period. An account that is not yet verified (`limited`) or whose payment or deletion is being
+  of the paid period. When a renewal payment failed and the paid period is over (`past_due`), it says so and
+  offers "Manage plan ↗", where the card is updated. An account that is not yet verified (`limited`) or whose payment or deletion is being
   settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
   when the server records the payment. While billing is off there is no button and no message
-  about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
+  about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗", or
+  "Manage plan ↗" when a renewal payment failed)
   and Settings link here.
 - **Settings** (the top bar's settings button) has three sections. Account: sign in, or the username with
   Log out and Delete account. Your access: the plan the session carries, with a date only when the server
   sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
   period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
-  server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus) to the membership
+  server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus or a failed renewal payment) to the membership
   page. Language & display: interface language (browser preference or one of the
   five), and Reduce motion. Links to the privacy notice and terms sit at its foot.
 
