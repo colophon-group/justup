@@ -128,7 +128,7 @@ test('hiring footprint counts direct country IDs only in eligible public company
 
   f.setNow(AT + 1);
   const remaining = ['unmapped', 'recent', 'other-company'].map(id => JSON.parse(f.db.prepare('SELECT data_json FROM justup_jobs WHERE id=?').get(id).data_json))
-    .map(row => ({ ...row, lastObserved: iso(AT + 1), active: true, reserved: false, hasContent: true, bodyText: null, evidence: { ...row.evidence, metadataFetchedAt: iso(AT + 1) } }));
+    .map(row => ({ ...row, lastObserved: iso(AT + 1), active: true, reserved: false, hasContent: true, evidence: { source: 'jobseek_public', metadataFetchedAt: iso(AT + 1) } }));
   f.load(remaining, { observations: ['multiple', 'swiss'].map(id => ({ id, active: false, observedAt: iso(AT + 1), reserved: false })) });
   assert.deepEqual((await f.reports.report('company-1')).hiringFootprint, {
     state: 'unknown', source: 'jobseek_direct_country_locations_v1', sampleSize: 1,

@@ -18,8 +18,8 @@ Environment=JUSTUP_SHARED_STATE=true
 # Required: a missing file must stop the run instead of leaving it with its defaults.
 EnvironmentFile=/srv/justup_preview/current/config/ingest.env
 ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs
-# The run ends itself at JUSTUP_INGEST_DEADLINE_MS (default 40 min), before this stop.
-TimeoutStartSec=45min
+# The run ends itself at JUSTUP_INGEST_DEADLINE_MS (default 65 min), before this stop.
+TimeoutStartSec=70min
 MemoryMax=512M
 # Background work on a host shared with the renderer: at most half a core, lowest CPU priority.
 CPUQuota=50%

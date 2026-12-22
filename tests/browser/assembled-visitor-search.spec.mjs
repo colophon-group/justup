@@ -1,5 +1,4 @@
 // Real visitor/account HTTP, SQLite and queue transitions; only local model output is synthetic.
-import { createHash } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { READER, signInWithCode } from './sign-in.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
@@ -96,15 +95,12 @@ function interpretation(residual = false) {
       ...(residual ? [{ id: 'week', text: 'A documented four day working week.', handling: 'ai', reason: 'Needs posting evidence.', bindings: [], companyReference: null }] : [])] };
 }
 function importCohorts(at) {
-  const jobs = [['assembled-engineer', 3 * DAY], ['withheld-private', DAY], ['boundary', 2 * DAY], ['too-old', 13 * DAY]].map(([id, age]) => {
-    const bodyText = ('Synthetic documented four day working week with full compensation. ').repeat(5);
-    return ({
+  const jobs = [['assembled-engineer', 3 * DAY], ['withheld-private', DAY], ['boundary', 2 * DAY], ['too-old', 13 * DAY]].map(([id, age]) => ({
     id, companyId: 'assembled', companyName: 'Assembled Company', companySlug: 'assembled', title: `Engineer ${id}`,
     sourceUrl: `https://example.org/careers/${id}`, active: true, reserved: false, hasContent: true,
     firstObserved: new Date(at - age).toISOString(), lastObserved: new Date(at).toISOString(), locales: ['en'], locations: [], employmentTypes: [], seniority: null,
-    salary: null, bodyText, evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString(),
-      bodyFetchedAt: new Date(at).toISOString(), bodyUrl: `https://example.org/careers/${id}`, bodySha256: null, textSha256: createHash('sha256').update(bodyText).digest('hex'), bodyBytes: Buffer.byteLength(bodyText), normalizationVersion: 1, truncated: false, aiEligible: true },
-  }); });
+    salary: null, evidence: { source: 'jobseek_public', metadataFetchedAt: new Date(at).toISOString() },
+  }));
   runtime.app.store.importSnapshot({ schemaVersion: 1, snapshotAt: new Date(at).toISOString(), verifiedAt: new Date(at).toISOString(), observations: [], jobs });
   // The store holds postings a little longer than the feed shows them: this one is past the 14-day window.
   runtime.app.store.db.prepare(`UPDATE justup_jobs SET first_seen_at=?,data_json=json_set(data_json,'$.firstObserved',?) WHERE id='too-old'`)
