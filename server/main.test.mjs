@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { SCHEMA_VERSION } from './schema.mjs';
 import { mkdtempSync, rmSync, statSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -47,7 +48,7 @@ test('health/version expose fixed identity and explicitly unavailable runner', a
   const base = `http://127.0.0.1:${application.server.address().port}/api/v1`;
   const health = await (await fetch(base + '/health')).json(); assert.equal(health.ready, true); assert.deepEqual(health.deletionJournal, { ok: true }); assert.equal(health.runner.ready, false);
   const version = await (await fetch(base + '/version')).json(); assert.equal(version.sourceCommit, 'a'.repeat(40));
-  assert.equal(version.buildIdentity, 'build-a'); assert.equal(version.schemaVersion,3); assert.equal(version.importGeneration, null);
+  assert.equal(version.buildIdentity, 'build-a'); assert.equal(version.schemaVersion,SCHEMA_VERSION); assert.equal(version.importGeneration, null);
 });
 
 test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects unsafe setup', async (t) => {
@@ -83,13 +84,13 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   const signedUp=await application.auth.register({username:'durable',password:'only-a-fixture-password'});
   const task=application.tasks.enqueue({ownerId:signedUp.account.id,kind:'search_intent',requestKey:'durable-task',payload:{query:'A synthetic query'}});
   application.store.db.prepare('VACUUM INTO ?').run(restored);await application.close();
-  assert.deepEqual(await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(path),now:()=>clock}),{schemaVersion:3,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe','anthropic']});
+  assert.deepEqual(await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(path),now:()=>clock}),{schemaVersion:SCHEMA_VERSION,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:1,spendHalted:['typesafe','anthropic']});
   // The CLI prepares a restore with only the live path, without the serving configuration or its secrets.
   const cli=join(dir,'cli.sqlite');rmSync(cli,{force:true});
   const before=new DatabaseSync(restored);before.exec(`VACUUM INTO '${cli}'`);before.close();
   const entry=new URL('./main.mjs',import.meta.url).pathname,run=(env,file)=>spawnSync(process.execPath,[entry,'--prepare-restored-db',file],{env:{PATH:process.env.PATH,...env},encoding:'utf8',timeout:30_000});
   const prepared=run({JUSTUP_DB_PATH:path},cli);
-  assert.equal(prepared.status,0,prepared.stderr);assert.deepEqual(JSON.parse(prepared.stdout),{schemaVersion:3,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:0,spendHalted:['typesafe','anthropic']});
+  assert.equal(prepared.status,0,prepared.stderr);assert.deepEqual(JSON.parse(prepared.stdout),{schemaVersion:SCHEMA_VERSION,deletionsRepeated:0,journalLastEntryAt:null,subscriptionsPaused:0,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted:0,spendHalted:['typesafe','anthropic']});
   assert.match(run({},cli).stderr,/JUSTUP_DB_PATH/);
   assert.match(run({JUSTUP_DB_PATH:path},path).stderr,/separate restored/);
   clock+=365*86400000;
