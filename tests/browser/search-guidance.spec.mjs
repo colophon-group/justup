@@ -2,6 +2,7 @@
 import { expect, test } from "@playwright/test";
 import {
   mockApi,
+  session,
   search,
   job,
   completed,
@@ -247,14 +248,19 @@ test("prefill replaces only local discovery state and sends no rejection or new 
 test("session expiry clears a compiler-prefilled lead and scope without starting discovery", async ({
   page,
 }) => {
+  let expired = false;
   const calls = await mockApi(page, {
+    "GET /session": () => session(expired ? { user: null } : {}),
     "GET /searches": { items: [{ ...search(), warnings: [hint] }] },
     "GET /searches/search-1/results": completed(),
-    "POST /session/logout": {
-      status: 401,
-      body: {
-        error: { code: "session_expired", message: "Your session expired." },
-      },
+    "POST /session/logout": () => {
+      expired = true;
+      return {
+        status: 401,
+        body: {
+          error: { code: "session_expired", message: "Your session expired." },
+        },
+      };
     },
   });
   await page.goto("/");

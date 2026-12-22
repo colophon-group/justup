@@ -160,8 +160,11 @@ async function revealJob(page, selector, clock = false) {
     return page.locator(selector).isVisible();
   }, { timeout: 5000, intervals: [100, 150, 250] }).toBe(true);
 }
-async function signIn(page, username = 'beta', password = 'test-only-password') {
-  await page.locator('#header-sign-in').click(); await page.locator('#auth-username').fill(username);
+async function signIn(page, username, password) {
+  await page.locator('#header-sign-in').click(); await fillSignIn(page, username, password);
+}
+async function fillSignIn(page, username = 'beta', password = 'test-only-password') {
+  await page.locator('#auth-username').fill(username);
   await page.locator('#auth-password').fill(password); await page.locator('#auth-submit').click();
 }
 async function signOut(page) {
@@ -222,6 +225,8 @@ test('failed deletion keeps both tabs signed in, and confirmed deletion clears t
   await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
   await expect(reader.locator('#query')).toHaveValue('');
   await expect(reader.locator('#confirmation')).toBeEmpty();
+  // An account ended in another tab did not expire: nothing asks this reader to sign in again.
+  await expect(reader.locator('#sign-in-dialog')).toBeHidden();
   expect(fixture.calls.filter(call => call.key === 'DELETE /account')).toHaveLength(2);
   noInterpretation(fixture.calls);
 });
@@ -402,6 +407,29 @@ test('same-owner revalidation resumes the recorded task without interpreting a n
   expect(fixture.calls.filter(call => /^(?:POST|PATCH) \/(?:visitor\/)?searches(?:\/|$)/.test(call.key))).toEqual([]);
 });
 
+for (const reachable of [true, false]) test(`an action refused for an expired session leads to a working sign-in ${reachable ? 'at once' : 'after reconnecting'}`, async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  const dialog = reader.locator('#sign-in-dialog');
+  await context.clearCookies({ name: 'fixture_owner' });
+  if (!reachable) fixture.state.offlinePage = reader;
+  await reader.locator('#refresh-results').click();
+  await expect(reader.locator('[data-job]')).toHaveCount(0);
+  if (!reachable) {
+    await expect(reader.locator('#live-label')).toHaveText('SERVICE UNAVAILABLE');
+    await expect(dialog).toBeHidden();
+    fixture.state.offlinePage = null;
+    await reader.locator('#retry-session').click();
+  }
+  await expect(dialog).toBeVisible();
+  await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+  await expect(reader.locator('#service-notice')).toBeHidden();
+  await fillSignIn(reader, 'alpha');
+  await expect(dialog).toBeHidden();
+  await revealJob(reader, '[data-job="alpha-job"]');
+  await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+});
+
 for (const kind of ['session', 'visitor', 'access']) {
   test(`${kind} deadline reconciles authoritative state without an extra grace period or polling`, async ({ context, baseURL }) => {
     const fixture = await sharedAccounts(context, baseURL, { owner: kind === 'visitor' ? null : 'alpha', now: START + 1000, deadlineKind: kind, deadline: START + 11_000 });
@@ -425,6 +453,10 @@ for (const kind of ['session', 'visitor', 'access']) {
     } else {
       await expect(reader.locator('#header-sign-in')).toBeVisible();
       await expect(reader.locator('[data-job]')).toHaveCount(0);
+      if (kind === 'session') {
+        await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+        await expect(reader.locator('#sign-in-form')).toBeVisible();
+      } else await expect(reader.locator('#sign-in-dialog')).toBeHidden();
     }
     await expect.poll(() => fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length).toBeGreaterThan(before);
     const after = fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length;

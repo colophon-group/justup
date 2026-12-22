@@ -137,6 +137,10 @@ test("invalid credentials remain local while expired authorization clears the se
   code = "unauthenticated";
   await assert.rejects(client.deleteAccount("wrong"));
   assert.equal(expired, 1);
+  // The caller of a session read decides what its refusal means; it is not a second expiry.
+  client.setSession(session());
+  await assert.rejects(client.getSession());
+  assert.equal(expired, 1);
 });
 test("cancelling a response body preserves AbortError instead of becoming a contract failure", async () => {
   const controller = new AbortController();

@@ -258,6 +258,7 @@ export class ApiClient {
         );
         if (
           response.status === 401 &&
+          path !== "/session" &&
           sessionVersion === this.sessionVersion &&
           !(options.expectedVisitorReclamation && path === "/visitor/workspace" && method === "PATCH") &&
           ["unauthenticated", "session_expired"].includes(code)

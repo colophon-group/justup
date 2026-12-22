@@ -1405,6 +1405,7 @@ export const messages = {
   ],
   "You’re signed out.": ["Du bist abgemeldet.", "Vous êtes déconnecté.", "Hai chiuso la sessione.", "Has cerrado sesión."],
   "Your account has been deleted.": ["Dein Konto wurde gelöscht.", "Votre compte a été supprimé.", "Il tuo account è stato eliminato.", "Tu cuenta se ha eliminado."],
+  "Your session expired. Sign in again.": ["Deine Sitzung ist abgelaufen. Melde dich erneut an.", "Votre session a expiré. Reconnectez-vous.", "La sessione è scaduta. Accedi di nuovo.", "Tu sesión ha caducado. Vuelve a entrar."],
   "Your session expired. Reconnect before signing in again.": [
     "Deine Sitzung ist abgelaufen. Stelle die Verbindung wieder her, bevor du dich erneut anmeldest.",
     "Votre session a expiré. Reconnectez le service avant de vous reconnecter à votre compte.",
