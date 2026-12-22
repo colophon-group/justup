@@ -1,25 +1,46 @@
 // Checks of a running site that need no fixture: deployed.spec.mjs runs them against the deployed site and
 // assembled-site-checks.spec.mjs against the built app on the real server.
 import { expect } from '@playwright/test';
+import { policyDocuments } from '../../web/policies/render.ts';
 
-export const PAGES = ['/', '/de/', '/fr/', '/it/', '/es/', '/privacy.html', '/usage.html'];
+const PREFIXES = ['', '/de', '/fr', '/it', '/es'];
+// The landing page and catalogue of every language, and every notice. checkCompanyPages adds the company pages.
+export const PAGES = [...PREFIXES.map(prefix => `${prefix}/`), ...PREFIXES.map(prefix => `${prefix}/companies`), ...policyDocuments().keys()];
 // The site reads as a finished product in every language.
 const UNFINISHED = new RegExp(`(?<![\\p{L}])(?:${[
-  'preview', 'beta', 'prototype', 'illustrative', 'coming soon', 'not open yet', 'free trial', 'invite code', 'invitation code',
+  'preview', 'beta', 'prototype', 'illustrative', 'coming soon', 'not open yet', 'trial', 'invite code', 'invitation code',
   'Vorschauversion', 'Testversion', 'Testzeitraum', 'demnächst', 'Einladungscode',
-  'version d’essai', 'bientôt disponible', 'code d’invitation', 'versione di prova', 'prossimamente', 'codice di invito',
-  'versión de prueba', 'próximamente', 'código de invitación'].join('|')})(?![\\p{L}])`, 'iu');
+  'essai', 'bientôt disponible', 'code d’invitation',
+  'versione di prova', 'periodo di prova', 'prova gratuita', 'prossimamente', 'codice di invito',
+  'versión de prueba', 'período de prueba', 'prueba gratuita', 'próximamente', 'código de invitación'].join('|')})(?![\\p{L}])`, 'giu');
+// Places that still have such a word. An entry whose word is gone fails the check and is deleted.
+const KNOWN = { '/usage.html': ['trial'], '/usage.de.html': ['Testzeitraum'], '/usage.fr.html': ['essai'] };
+// Employers' own words: listings, company names and descriptions, roles and skills.
+const EMPLOYERS = ['[data-job]', '.company-info', '.company-industry', '.report-identity h1', '.company-subtitle', '.report-description',
+  '.report-role-list', '.report-skills', 'a[rel="noopener noreferrer"]'];
 
-// Job rows carry employers' own words, so they are left out.
 export async function checkWording(page, path) {
-  await page.goto(path);
-  await expect(page.locator('body')).toBeVisible();
-  const text = await page.evaluate(() => {
-    const body = document.body.cloneNode(true);
-    body.querySelectorAll('script, style, template, [data-job]').forEach(element => element.remove());
-    return [document.title, document.querySelector('meta[name="description"]')?.content ?? '', body.textContent].join('\n');
-  });
-  expect(text.match(UNFINISHED)?.[0] ?? null, `Unfinished wording on ${path}`).toBeNull();
+  const response = await page.goto(path);
+  expect(response.status(), path).toBe(200);
+  const text = await page.evaluate(employers => {
+    const body = document.body.cloneNode(true), company = document.querySelector('#company-page');
+    body.querySelectorAll(['script', 'style', 'template', ...employers].join(',')).forEach(element => element.remove());
+    // The title and description of a company page repeat the employer's words.
+    const head = company ? [] : [document.title, document.querySelector('meta[name="description"]')?.content ?? ''];
+    return [...head, body.textContent].join('\n');
+  }, EMPLOYERS);
+  expect(text.match(UNFINISHED) ?? [], `Unfinished wording on ${path}`).toEqual(KNOWN[path] ?? []);
+}
+
+// The first company of the catalogue, in every language.
+export async function checkCompanyPages(page) {
+  await page.goto('/companies');
+  const link = await page.locator('#company-list a.company-name').first().getAttribute('href');
+  expect(link).toMatch(/^\/companies\/[^/]+$/);
+  for (const prefix of PREFIXES) {
+    await checkWording(page, prefix + link);
+    await expect(page.locator('#company-page h1')).toBeVisible();
+  }
 }
 
 // One signed-out search, whose visitor is deleted afterwards. Visitors see listings from two to fourteen days old.

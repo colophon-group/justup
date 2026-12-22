@@ -1,6 +1,6 @@
 // The smoke test of the deployed site. No request is intercepted and nothing is faked.
 import { expect, test } from '@playwright/test';
-import { PAGES, checkVisitorSearch, checkWording } from './site-checks.mjs';
+import { PAGES, checkCompanyPages, checkVisitorSearch, checkWording } from './site-checks.mjs';
 
 const commit = process.env.JUSTUP_SMOKE_COMMIT;
 
@@ -24,7 +24,9 @@ test('the interface loads with a real session and its notices', async ({ page, r
 });
 
 test('every public page reads as a finished product', async ({ page }) => {
+  test.setTimeout(120_000);
   for (const path of PAGES) await checkWording(page, path);
+  await checkCompanyPages(page);
 });
 
 test('a signed-out search shows current listings', async ({ page }) => {

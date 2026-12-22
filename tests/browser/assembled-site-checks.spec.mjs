@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
-import { PAGES, checkVisitorSearch, checkWording } from './site-checks.mjs';
+import { PAGES, checkCompanyPages, checkVisitorSearch, checkWording } from './site-checks.mjs';
 
 const DAY = 86_400_000;
 test.use({ ignoreHTTPSErrors: true, baseURL: `https://127.0.0.1:${process.env.JUSTUP_ASSEMBLED_TEST_PORT || 4204}` });
@@ -24,7 +24,10 @@ function importEngineer(age) {
 }
 
 test('every public page reads as a finished product', async ({ page }) => {
+  test.setTimeout(90_000);
+  importEngineer(3 * DAY);
   for (const path of PAGES) await checkWording(page, path);
+  await checkCompanyPages(page);
 });
 
 test('unfinished wording on a page fails the check', async ({ page }) => {
@@ -33,6 +36,12 @@ test('unfinished wording on a page fails the check', async ({ page }) => {
     await route.fulfill({ response, body: (await response.text()).replace('</body>', '<p>This is a Beta.</p></body>') });
   });
   await expect(checkWording(page, '/privacy.html')).rejects.toThrow(/Unfinished wording on \/privacy\.html/);
+  // A known word that is gone fails too, so that its exception is deleted.
+  await page.route('**/usage.de.html', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace('Testzeitraum', 'kostenlosen Zeitraum') });
+  });
+  await expect(checkWording(page, '/usage.de.html')).rejects.toThrow(/Unfinished wording on \/usage\.de\.html/);
 });
 
 test('the search check accepts current listings and deletes its visitor', async ({ page }) => {

@@ -34,17 +34,24 @@ command for it. It changes only that Worker and its public hostname, and refuses
 
 ```sh
 node deploy/frontend/site.mjs check
-node deploy/frontend/site.mjs deploy <extracted-release>/web
-node deploy/frontend/site.mjs rollback
+node deploy/frontend/site.mjs deploy <extracted-release> <build-id>
+node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
+node deploy/frontend/site.mjs rollback [version-id]
 ```
 
 - `check` needs no credential. It names every missing DNS record: the address of the API hostname, and SPF, MX,
   DKIM and DMARC for sign-in mail. The API hostname is a public hostname of the Cloudflare tunnel, added in the
   Cloudflare dashboard for `http://127.0.0.1:8787`. The command never changes a tunnel.
-- `deploy` runs the same check and stops if a record is missing. It verifies the web build, writes
-  `wrangler.json` beside it, uploads the Worker with its hostname and then sets the Worker's secret
-  `API_INGRESS_SECRET`. Use the `web/` directory of the release that runs on the [host](../host/README.md).
-- `rollback` returns the Worker to its previous version. Roll the host back as well when the release changed the API.
+- `deploy` runs the same check first. It verifies the [release](../release/README.md) against the build ID, which
+  is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
+  record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
+- `smoke` compares every served file with the release.
+- `rollback` returns to the newest version before the active one that holds another commit; a second rollback goes
+  one release further back. It looks at the last ten versions; name a version ID from the Cloudflare dashboard to
+  reach others. Roll the host back as well when the release changed the API.
+
+A version keeps the ingress secret it was uploaded with. Rolling back past a change of that secret closes the API,
+unless the host is rolled back to the same secret; after a leaked secret, deploy again instead.
 
 `deploy` and `rollback` read `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from the environment; `deploy`
 also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has. The token needs DNS and Workers Routes edit on
@@ -52,15 +59,18 @@ also reads `JUSTUP_TRUSTED_INGRESS_SECRET`, the value the API has. The token nee
 
 ## Smoke test
 
-After a deployment, `scripts/frontend-smoke.mjs` compares every served file with the web build, and a browser
-checks the site:
+After a deployment, run the file comparison and the browser checks:
 
 ```sh
-node scripts/frontend-smoke.mjs https://preview.justup.work <extracted-release>/web
+node deploy/frontend/site.mjs smoke <extracted-release> <build-id>
 JUSTUP_SMOKE_URL=https://preview.justup.work JUSTUP_SMOKE_COMMIT=<commit> npm run test:browser
 ```
 
-The browser test checks that the Worker, the API and the runner run that commit, that public pages read as a
-finished product in every language, and that one signed-out search shows listings at most four days old. The
-search makes one model call and creates a visitor, which the test deletes. CI runs the same checks against the
-built app on the real server.
+The browser checks that the Worker, the API and the runner run that commit, and that one signed-out search shows
+listings at most four days old. Each run makes one paid model call for that search and creates a visitor, which
+it deletes.
+
+It also reads the landing page, the catalogue, one company page and both notices in every language, and fails on
+words of an unfinished product. `KNOWN` in `tests/browser/site-checks.mjs` lists the places that still have such a
+word; the check fails when one of them no longer does, so the list stays exact. Employers' own words are not
+checked. CI runs the same checks against the built app on the real server.
