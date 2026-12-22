@@ -63,7 +63,8 @@ export function useCompanyRequest(client: ApiClient, active: boolean, accountEpo
     } catch (failure) {
       if (!operation.valid() || isAbortError(failure)) return;
       if (failure instanceof TaskFailure) {
-        pending.current = null;
+        // The lookup is over, also for a reader who leaves while its outcome is read: nothing is left to resume.
+        pending.current = null; lookingUp.current = false;
         // A failed lookup leaves its request unresolved with a reason the page words; show that instead of the task error.
         const settled = lookup.submission ? await settledRequest(lookup.submission.request.id, operation.abort.signal) : null;
         if (!operation.valid()) return;

@@ -1,11 +1,12 @@
 // Companies known only from account requests. An entry is private until monitoring is recorded for it; from
 // then on it is in the catalogue. Requesters share an entry without knowing it: until publication each account
-// has its own random handle for the company, and no answer contains the entry's ID or another account's wording.
+// has its own random handles for the company, and no answer contains the entry's ID or another account's wording.
 import {randomUUID} from 'node:crypto';
 
 const fold=value=>value.normalize('NFKC').trim().toLocaleLowerCase('en');
 const hostOf=value=>value.toLowerCase().replace(/^www\./u,'');
 const addressOf=value=>{const url=new URL(value);return `${hostOf(url.hostname)}${url.pathname.replace(/\/$/u,'')}${url.search}`;};
+const sameCompany=(a,b)=>fold(a.name)===fold(b.name)||addressOf(a.websiteUrl)===addressOf(b.websiteUrl);
 const companyIdOf="json_extract(candidate_json,'$.companyId')";
 const createTables=`CREATE TABLE IF NOT EXISTS justup_requested_companies(
     id TEXT PRIMARY KEY,domain TEXT NOT NULL,data_json TEXT NOT NULL,published_at INTEGER
@@ -71,22 +72,28 @@ export function createRequestedCompanies({db}) {
   const published=id=>{const found=entry(id);return found&&found.published_at!==null?JSON.parse(found.data_json):null;};
   const privateEntry=handle=>{const id=requestedCompanyId(db,handle);return id!==handle&&entry(id)?.published_at===null?id:null;};
   const allPublished=()=>db.prepare('SELECT data_json FROM justup_requested_companies WHERE published_at IS NOT NULL ORDER BY id').all().map(row=>JSON.parse(row.data_json));
+  // An account's ID for the company follows from its own requests alone: were it matched against the entry, whose
+  // wording comes from the oldest request, equal or different IDs would tell the account that someone else asked.
+  function ownHandle(candidate,ownerId) {
+    if(ownerId===null)return null;
+    return db.prepare("SELECT candidate_json FROM justup_company_requests WHERE owner_id=? AND status='accepted' AND candidate_json IS NOT NULL ORDER BY created_at,id").all(ownerId)
+      .map(row=>JSON.parse(row.candidate_json))
+      .find(own=>own.companyId&&privateEntry(own.companyId)&&hostOf(own.domain)===hostOf(candidate.domain)&&sameCompany(own,candidate))?.companyId??null;
+  }
   // Requests for one company share an entry, whoever made them: the same official domain, and the same name or website address.
-  const matching=candidate=>db.prepare('SELECT * FROM justup_requested_companies WHERE domain=? ORDER BY published_at IS NULL,id').all(hostOf(candidate.domain)).find(row=>{
-    const company=JSON.parse(row.data_json);
-    return fold(company.name)===fold(candidate.name)||addressOf(company.websiteUrl)===addressOf(candidate.websiteUrl);
-  });
+  const matching=candidate=>db.prepare('SELECT * FROM justup_requested_companies WHERE domain=? ORDER BY published_at IS NULL,id').all(hostOf(candidate.domain))
+    .find(row=>sameCompany(JSON.parse(row.data_json),candidate));
   // The catalogue entry a researched candidate stands for. A match that is still private is not mentioned.
   function publishedMatch(candidate) {const known=matching(candidate);return known&&known.published_at!==null?known.id:null;}
-  // Returns the catalogue ID of a published entry, and otherwise this account's handle.
+  // Returns the catalogue ID of a published entry, and otherwise a handle of this account. Several of its handles may lead to one entry.
   function join(candidate,ownerId=null) {
     const known=matching(candidate);
     if(known&&known.published_at!==null)return known.id;
+    const own=ownHandle(candidate,ownerId);
+    if(own)return own;
     const id=known?.id??randomUUID();
     if(!known)db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?,NULL)').run(id,hostOf(candidate.domain),JSON.stringify(entryOf(id,candidate)));
-    const own=ownerId===null?null:db.prepare(`SELECT handle FROM justup_requested_company_handles JOIN justup_company_requests ON ${companyIdOf}=handle
-      WHERE company_id=? AND owner_id=? AND status='accepted' LIMIT 1`).get(id,ownerId);
-    return own?.handle??addHandle(db,id);
+    return addHandle(db,id);
   }
   // An unpublished company as one requester confirmed it. Nothing in it comes from another request.
   function privateTo(ownerId,handle) {
@@ -98,7 +105,7 @@ export function createRequestedCompanies({db}) {
       history:null,evidence:candidate.evidenceUrls.map(url=>({source:'company_request',url}))};
   }
   // After a request is deleted. The entry takes the wording of the first request that remains, or goes with the last one.
-  // Returns whether the account has no request for the company any more; its handle is then gone.
+  // Returns whether the account has no request with this handle any more; the handle is then gone.
   function withdraw(ownerId,handle) {
     const id=privateEntry(handle);
     if(!id)return false;
