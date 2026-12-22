@@ -8,7 +8,8 @@ read_when: You want the guide that owns a topic.
 Start with the [product](product.md) and the [architecture](architecture.md). Directory READMEs describe the
 code in their directory: [web](../web/README.md), [server](../server/README.md),
 [scripts](../scripts/README.md), [browser test runtime](../tests/assembled/README.md),
-[release build](../deploy/release/README.md), [frontend boundary](../deploy/frontend/README.md) and
+[release build](../deploy/release/README.md), [host](../deploy/host/README.md),
+[frontend boundary](../deploy/frontend/README.md) and
 [ingest units](../deploy/ingest/README.md).
 
 ## Overview

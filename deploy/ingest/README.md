@@ -12,9 +12,9 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
 `/srv/justup_preview/state/preview.sqlite` in shared-state mode. Optional `JUSTUP_INGEST_*` and
-`JUSTUP_DB_PATH` overrides go in `/srv/justup_preview/config/ingest.env`. It runs in `justup-preview.slice`. The
-host provides the slice, the `justup-ingest` user and the `justup-preview-state` group that owns the database
-directory; this repository does not install them.
+`JUSTUP_DB_PATH` overrides go in `config/ingest.env` of a [deployment](../host/README.md). It runs in
+`justup-preview.slice`. The [host files](../host/README.md) define the slice, the `justup-ingest` user and the
+`justup-preview-state` group that owns the database directory.
 
 It may reach public addresses and the local DNS stub `127.0.0.53` only: other loopback, link-local and private
 ranges are denied, so it cannot reach the API, the runner or other hosts on the private network. System calls are

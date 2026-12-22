@@ -1,0 +1,12 @@
+# The shared ceiling of every Justup process on a host it shares with other services.
+[Unit]
+Description=Justup services
+
+[Slice]
+CPUQuota=50%
+CPUWeight=10
+IOWeight=10
+MemoryHigh=768M
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=128

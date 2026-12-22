@@ -63,9 +63,9 @@ test('the archive carries the server, web build, units and runtimes of one commi
   assert.deepEqual(release.runtimes, Object.fromEntries(Object.entries(RUNTIMES).map(([name, { version }]) => [name, version])));
   const paths = new Set(release.files.map(file => file.path));
   for (const path of [...ENTRY_POINTS.map(name => `app/${name}`), 'app/server/composition.mjs', 'app/server/runner-adapter.mjs', 'app/server/model-schemas/intent.schema.json',
-    'app/server/evals/matching-cases-v1.json', 'units/justup-ingest.service', 'units/justup-ingest.timer',
+    'app/server/evals/matching-cases-v1.json', 'units/justup-ingest.service', 'units/justup-ingest.timer', 'units/justup-preview-api.service', 'host/justup-deploy',
     'web/assets/index.html', 'runtime/bin/node', 'runtime/LICENSE', 'cloudflared/bin/cloudflared', 'cloudflared/LICENSE']) assert.ok(paths.has(path), path);
-  assert.deepEqual([...paths].filter(path => /\.test\.|\.md$|fixture|-fake\.|\/local-|live-eval|model-eval/u.test(path)), []);
+  assert.deepEqual([...paths].filter(path => /\.test\.|\.md$|fixture|-fake\.|\/local-|live-eval|model-eval|test_/u.test(path)), []);
   assert.deepEqual([...paths].filter(path => path.startsWith('app/server/evals/')),
     ['app/server/evals/jev-qualification-cli.mjs', 'app/server/evals/jev-qualification.mjs', 'app/server/evals/matching-cases-v1.json']);
   assert.deepEqual(release.files.filter(file => file.mode === '755').map(file => file.path), ['cloudflared/bin/cloudflared', 'runtime/bin/node']);

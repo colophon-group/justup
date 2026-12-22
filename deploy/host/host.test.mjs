@@ -1,0 +1,83 @@
+// Host contracts: unit confinement, systemd's own checks where available, and the deployment command.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describeRelease, packRelease } from '../release/release.mjs';
+
+process.umask(0o022);
+const here = fileURLToPath(new URL('./', import.meta.url)), ingest = join(here, '../ingest');
+const isUnit = name => /\.(?:service|timer|slice|mount)$/u.test(name);
+const units = new Map();
+for (const directory of [here, ingest]) for (const name of await readdir(directory)) if (isUnit(name)) units.set(name, await readFile(join(directory, name), 'utf8'));
+const services = [...units].filter(([name]) => name.endsWith('.service'));
+const hasSystemd = spawnSync('systemd-analyze', ['--version']).status === 0;
+
+async function temporary(t) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'justup-host-test-')));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+test('every service has its own user, a memory limit, the shared slice and the same confinement', () => {
+  const users = services.map(([, text]) => /^User=(.+)$/mu.exec(text)[1]);
+  assert.equal(new Set(users).size, services.length);
+  for (const [name, text] of services) {
+    for (const line of ['Slice=justup-preview.slice', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateDevices=yes',
+      'PrivateTmp=yes', 'ProtectProc=invisible', 'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes', 'SystemCallFilter=@system-service', 'LimitCORE=0']) {
+      assert.ok(text.split('\n').includes(line), `${name}: ${line}`);
+    }
+    assert.match(text, /^MemoryMax=\d+M$/mu, name);
+    assert.match(text, /^InaccessiblePaths=.*docker\.sock/mu, name);
+    assert.match(text, /^IPAddressDeny=(?:any$|.*10\.0\.0\.0\/8 172\.16\.0\.0\/12 192\.168\.0\.0\/16)/mu, name);
+  }
+});
+
+test('the login rule allows one command without arguments', async () => {
+  const rule = await readFile(join(here, 'justup-deploy.sudoers'), 'utf8');
+  assert.match(rule, /^justup-deploy ALL=\(root\) NOPASSWD: \/usr\/local\/sbin\/justup-deploy ""$/mu);
+});
+
+test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? false : 'systemd-analyze is not available' }, async t => {
+  const root = await temporary(t), directory = join(root, 'etc/systemd/system');
+  await mkdir(directory, { recursive: true });
+  // The host's own targets, so that verification resolves the standard dependencies.
+  await cp('/usr/lib/systemd/system', join(root, 'usr/lib/systemd/system'), { recursive: true, verbatimSymlinks: true });
+  for (const [name, text] of units) {
+    await writeFile(join(directory, name), text);
+    const program = /^ExecStart=(\S+)/mu.exec(text)?.[1];
+    if (!program) continue;
+    await mkdir(dirname(join(root, program)), { recursive: true });
+    await writeFile(join(root, program), '#!/bin/sh\n');
+    await chmod(join(root, program), 0o755);
+  }
+  const verified = spawnSync('systemd-analyze', ['verify', '--man=no', `--root=${root}`, ...units.keys()], { encoding: 'utf8' });
+  const own = verified.stderr.split('\n').filter(line => /justup/u.test(line));
+  assert.deepEqual(own, [], verified.stderr);
+  for (const [name] of services) {
+    const rated = spawnSync('systemd-analyze', ['security', '--offline=true', '--threshold=30', '--no-pager', join(directory, name)], { encoding: 'utf8' });
+    assert.equal(rated.status, 0, `${name}\n${rated.stdout}${rated.stderr}`);
+  }
+});
+
+test('justup-deploy installs, activates, rolls back and refuses against a temporary root', async t => {
+  const directory = await temporary(t), releases = [];
+  for (const [index, sha] of ['a', 'b'].entries()) {
+    const root = join(directory, sha);
+    await mkdir(join(root, 'units'), { recursive: true }); await mkdir(join(root, 'host')); await mkdir(join(root, 'app/server'), { recursive: true });
+    for (const [name, text] of units) await writeFile(join(root, 'units', name), text);
+    for (const name of await readdir(here)) if (name.startsWith('justup') && !isUnit(name)) await writeFile(join(root, 'host', name), await readFile(join(here, name)));
+    await writeFile(join(root, 'app/server/main.mjs'), `// release ${index}\n`);
+    await mkdir(join(root, 'runtime/bin'), { recursive: true });
+    await writeFile(join(root, 'runtime/bin/node'), 'x'.repeat(70_000)); await chmod(join(root, 'runtime/bin/node'), 0o755);
+    const release = await describeRelease(root, { sourceSha: sha.repeat(40), treeSha: sha.repeat(40), runtimes: { node: '1.0.0' } });
+    const archive = join(directory, `${sha}.tar.gz`);
+    await packRelease(root, archive);
+    releases.push([archive, release.buildId]);
+  }
+  execFileSync('python3', ['-B', join(here, 'test_justup_deploy.py')], { stdio: ['ignore', 'inherit', 'inherit'],
+    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases) } });
+});
