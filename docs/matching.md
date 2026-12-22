@@ -60,15 +60,14 @@ module's `taskResult` deliberately returns no raw task output to the browser.
 
 Register `deleteAccountData(ownerId)` with the auth deletion transaction. The
 intent service calls `deleteSearchData(ownerId,searchId)` from its deletion
-transaction after the shared private-deletion barrier. These synchronous hooks
+transaction, after the deletion is recorded. These synchronous hooks
 open no nested transaction. They remove matching tasks, scans, cursors, the
 owner's verdict links, verdicts no other search links, and the owner's spend rows.
 App-wide spend remains without an identity, so deletion does not return spend.
 
 Run `cleanup()` at startup and at least once per minute to enforce idle retention
 and prune old spend rows; page reads also invoke cleanup. The service exposes this
-hook but does not start another scheduler. The isolated database's backup and
-restore generation barrier is owned by the core/auth composition.
+hook but does not start another scheduler.
 
 ## Provider client and spend ledger
 

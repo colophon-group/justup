@@ -133,8 +133,8 @@ After the generic runner observes terminal completion, billing records the
 outcome in its existing private operation. A bounded startup/before-claim check
 recovers completion-observation crash gaps. This queue-side observation removes
 no receipt. API maintenance and password-confirmed retries release only fully
-absorbed receipts, together with their task pointer, inside the existing private
-deletion transaction and backup-generation barrier. Failed outcomes may be
+absorbed receipts, together with their task pointer, inside the deletion
+transaction. Failed outcomes may be
 absorbed while all original uncertainty, provider idempotency keys and mutation
 times remain in canonical owner storage; absorption never proves deletion.
 Unknown or mismatched task evidence is retained beyond ordinary receipt expiry.

@@ -137,8 +137,7 @@ function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,pol
   return operationRow(db,owner,identifier);
 }
 
-export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,availability=()=>false,processingAvailability,
-  beforePrivateDelete=()=>{},withPrivateTransaction=work=>transaction(db,work)}={}) {
+export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,availability=()=>false,processingAvailability}={}) {
   initialize(db);const settings=validateStripeBillingConfig(config.stripeBilling,{role:'api'}),configured=settings?.enabled===true;
   if(configured&&settings.origin!==config.allowedOrigin)fail();
   const admission=createProcessingAdmission({db,config,now,availability:processingAvailability});
@@ -164,16 +163,15 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
     const old=db.prepare("SELECT id FROM justup_billing_operations WHERE kind<>'terminate' AND status IN ('ready','failed') AND updated_at<? AND id NOT IN (SELECT current_checkout_operation_id FROM justup_billing_accounts WHERE current_checkout_operation_id IS NOT NULL)").all(now()-86_400_000);
     const receipts=db.prepare("SELECT id,account_id FROM justup_billing_operations WHERE kind='terminate' AND resource_kind='termination_receipt' AND task_id IS NOT NULL LIMIT 96").all();
     if(!expired.length&&!old.length&&!receipts.length)return;
-    withPrivateTransaction(()=>{
+    transaction(db,()=>{
       for(const row of receipts){
         const operation=operationRow(db,row.account_id,row.id);let receipt;
         try{receipt=tasks.get(row.account_id,operation?.task_id);}catch{continue;}
         if(!absorbedTermination(db,receipt))continue;
-        beforePrivateDelete();
         if(tasks.releaseCleanupReceipt(row.account_id,receipt.id,current=>absorbedTermination(db,current)))
           db.prepare('UPDATE justup_billing_operations SET task_id=NULL WHERE id=? AND task_id=?').run(operation.id,receipt.id);
       }
-      if(expired.length||old.length)beforePrivateDelete();for(const row of expired)db.prepare('UPDATE justup_billing_operations SET url=NULL WHERE id=?').run(row.id);
+      for(const row of expired)db.prepare('UPDATE justup_billing_operations SET url=NULL WHERE id=?').run(row.id);
       for(const row of old){const operation=db.prepare('SELECT * FROM justup_billing_operations WHERE id=?').get(row.id);if(operation.task_id)tasks.delete(operation.account_id,operation.task_id);db.prepare('DELETE FROM justup_billing_operations WHERE id=?').run(row.id);}});
   }
   function start(ctx,kind) {
@@ -182,7 +180,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
     if(!db.prepare('SELECT 1 FROM access_identities WHERE account_id=?').get(ctx.accountId))fail('identity_unverified',403);
     const required=kind==='checkout'?['plan','requestKey']:['requestKey'];if(!exact(ctx.body,required)||!requestKey(ctx.body.requestKey)||kind==='checkout'&&!['weekly','monthly'].includes(ctx.body.plan))fail('invalid_input',400);
     const fingerprint=hash(JSON.stringify({kind,plan:ctx.body.plan??null})),policy=admission.processingPolicy(ctx.interfaceLocale);
-    return withPrivateTransaction(()=>{
+    return transaction(db,()=>{
       current(ctx);const prior=db.prepare('SELECT * FROM justup_billing_operations WHERE account_id=? AND kind=? AND request_key=?').get(ctx.accountId,kind,ctx.body.requestKey);
       if(prior){if(prior.input_hash!==fingerprint)fail('idempotency_conflict',409);return prior;}
       let binding=accountRow(db,ctx.accountId);
@@ -211,9 +209,9 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
     let binding=accountRow(db,accountId);if(!binding)return true;
     if(freshTerminationProof(binding,now())&&!hasTerminationReceipt(db,accountId))return true;
     if(!enabled())fail('billing_termination_unavailable',503);
-    withPrivateTransaction(()=>{
+    transaction(db,()=>{
       current(ctx,{cleanup:true});binding=accountRow(db,accountId);
-      if(binding.closing_revision===0){beforePrivateDelete();db.prepare('UPDATE justup_billing_accounts SET closing_revision=1,termination_revision=NULL,termination_verified_at=NULL WHERE account_id=?').run(accountId);
+      if(binding.closing_revision===0){db.prepare('UPDATE justup_billing_accounts SET closing_revision=1,termination_revision=NULL,termination_verified_at=NULL WHERE account_id=?').run(accountId);
         db.prepare('UPDATE justup_billing_operations SET url=NULL WHERE account_id=?').run(accountId);}
       binding=accountRow(db,accountId);
       let operation=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='terminate' ORDER BY created_at DESC LIMIT 1").get(accountId);
@@ -221,7 +219,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
         const task=operation.task_id?tasks.get(accountId,operation.task_id):null;
         const active=task&&['pending','running'].includes(task.status);
         if(!active&&Math.max(operation.updated_at,task?Date.parse(task.updatedAt):0)+5000<=now()){
-          beforePrivateDelete();try{enqueue(db,tasks,operation,now);}catch(error){if(error.code!=='task_limit')throw error;}
+          try{enqueue(db,tasks,operation,now);}catch(error){if(error.code!=='task_limit')throw error;}
         }return;}
       insertOperation(db,tasks,{owner:accountId,kind:'terminate',key:`termination:${binding.closing_revision}`,inputHash:hash(`termination:${binding.closing_revision}`),
         locale:binding.locale,policyKey:binding.policy_key,configHash:configurationHash(settings)},now);
@@ -232,7 +230,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
     const binding=accountRow(db,owner);if(!binding)return;
     if(!freshTerminationProof(binding,now())||hasTerminationReceipt(db,owner))fail('billing_termination_pending',409);
   }
-  function deleteAccountData(owner){assertDeletionReady(owner);if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='auth_accounts' AND type='table'").get())return;
+  function deleteAccountData(owner){if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='auth_accounts' AND type='table'").get())return;
     db.prepare('DELETE FROM justup_billing_operations WHERE account_id=?').run(owner);db.prepare('DELETE FROM justup_billing_accounts WHERE account_id=?').run(owner);}
   function handleWebhook({body,signature}) {
     if(!configured)fail();
@@ -243,13 +241,13 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
       :db.prepare('SELECT * FROM justup_billing_accounts WHERE settled_charge_id=?').get(reference.resourceId);
     if(!binding||!liveOwner(db,binding.account_id,now))return {status:200,body:{received:true}};
     if(!enabled())fail();
-    withPrivateTransaction(()=>{
+    transaction(db,()=>{
       if(!liveOwner(db,binding.account_id,now))return;
       const previous=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='reconcile' AND request_key=?").get(binding.account_id,event.id);
       const fingerprint=hash(JSON.stringify(reference));if(previous){
         if(previous.input_hash!==fingerprint)fail('billing_conflict',409);
         const task=previous.task_id?tasks.get(binding.account_id,previous.task_id):null;
-        if(previous.status!=='ready'&&(!task||!['pending','running'].includes(task.status))&&previous.updated_at+5000<=now()){beforePrivateDelete();enqueue(db,tasks,previous,now);}
+        if(previous.status!=='ready'&&(!task||!['pending','running'].includes(task.status))&&previous.updated_at+5000<=now())enqueue(db,tasks,previous,now);
         return;
       }
       // Applied event receipts outlive short-lived operation history. A delivery
