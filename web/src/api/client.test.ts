@@ -9,6 +9,7 @@ const session = () =>
     user: null,
     csrfToken: "test-only",
     access: { kind: "guest", fullAccess: false, billingEnabled: false },
+    plusOnSale: true,
     capabilities: { search: true },
     authentication: {
       method: "email_code",

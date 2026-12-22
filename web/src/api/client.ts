@@ -566,10 +566,6 @@ export class ApiClient {
     this.onAuthenticationChanged?.();
     return created;
   }
-  /** Starts the free week for an account whose session says it can (`access.canActivateFreePeriod`). */
-  activateFreePeriod(signal?: AbortSignal) {
-    return this.request("/access/activate", decodeSession, { method: "POST", signal });
-  }
   /** Asks for a hosted Stripe Checkout for one plan; the operation becomes ready with its URL. */
   startCheckout(plan: BillingPlan, requestKey: string, signal?: AbortSignal) {
     return this.request("/account/billing/checkout", decodeBillingOperation, { method: "POST", body: { plan, requestKey }, signal });

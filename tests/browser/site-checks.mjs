@@ -53,6 +53,24 @@ export async function checkCompanyPages(page) {
   }
 }
 
+// What a visitor sees of Plus follows the switch in the site's own session, in every language.
+export async function checkOffer(page) {
+  const { plusOnSale } = await (await page.request.get('/api/v1/session')).json();
+  expect(typeof plusOnSale, 'The session says whether Plus is on sale').toBe('boolean');
+  for (const prefix of PREFIXES) {
+    await page.goto('about:blank'); await page.goto(`${prefix}/#membership`);
+    const prices = page.locator('#membership-page .plan-option strong');
+    if (plusOnSale) {
+      await expect(prices).toHaveCount(2); await expect(prices.first()).toContainText('USD');
+    } else {
+      const settings = page.locator('#settings-dialog');
+      await expect(settings).toBeVisible(); await expect(settings.locator('#account-access')).not.toBeEmpty();
+      await expect(settings.locator('#access-plans')).toHaveCount(0); await expect(page.locator('#membership-page')).toHaveCount(0);
+      expect(await page.locator('body').innerText(), `Offer on ${prefix}/`).not.toMatch(/USD|Stripe|Justup Plus/);
+    }
+  }
+}
+
 // One signed-out search, whose visitor is deleted afterwards. Visitors see listings from two to fourteen days old.
 export async function checkVisitorSearch(page, { query, newestWithinDays }) {
   await page.goto('/');

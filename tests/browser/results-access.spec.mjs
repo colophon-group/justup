@@ -1,5 +1,7 @@
 // The results panel in each access state, and the result row, at desktop and phone widths.
 import { expect, test } from '@playwright/test';
+import { messages, translate } from '../../web/src/i18n/messages.ts';
+import { signInWithCode } from './sign-in.mjs';
 import { mockApi, session, search, job, completed, access, capture } from './api-fixture.mjs';
 
 const now = new Date('2026-12-10T12:00:00.000Z');
@@ -15,13 +17,16 @@ const states = {
   paidEnded: { session: session({ access: access.paidEnded }), prefix: '' },
   freeWeek: { session: session({ access: access.freeWeek }), prefix: '' },
   welcomeMonth: { session: session({ access: access.welcomeMonth }), prefix: '' },
+  openEnded: { session: session({ access: access.openEnded }), prefix: '' },
   plus: { session: session({ access: access.plus }), prefix: '' },
 };
-const open = async (page, state, { hidden = { status: 'exact', count: 2 }, items = [row(0), row(1)] } = {}) => {
+const delayed = 'You see matches 48 hours after we first find them. Your searches and followed companies stay saved.';
+const offer = /Plus|USD|Subscribe|free week|No card|free period/;
+const open = async (page, state, { hidden = { status: 'exact', count: 2 }, items = [row(0), row(1)], plusOnSale = true } = {}) => {
   await page.clock.setFixedTime(now);
   const { session: current, prefix } = states[state];
   await mockApi(page, {
-    'GET /session': current,
+    'GET /session': { ...current, plusOnSale },
     [`GET ${prefix}/searches`]: { items: [search()] },
     [`GET ${prefix}/searches/search-1/results`]: { ...completed(items), ...(current.access.fullAccess ? {} : { hiddenMatches: hidden }) },
   });
@@ -77,6 +82,36 @@ for (const [state, current] of [['visitor', 'See what just came in.'], ['freePer
   });
 }
 
+// Every text of the interface that names Plus, a price, a subscription or the free week, in the reader's language.
+// The badge "PLUS" has its own check: in French the word also means "more".
+const offers = locale => Object.keys(messages).filter(key => key !== 'PLUS' && /Plus|USD|Subscribe|free week|first week|free period|card required|\/week|\/month/i.test(key)).map(key => translate(locale, key));
+for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
+  test(`while Plus is not on sale no page offers it in ${locale}`, async ({ page }) => {
+    const prefix = locale === 'en' ? '' : `/${locale}`, forbidden = offers(locale);
+    expect(forbidden.length).toBeGreaterThan(20);
+    const clean = async where => {
+      const text = await page.locator('body').innerText();
+      expect(forbidden.filter(offer => text.toLowerCase().includes(offer.toLowerCase())), where).toEqual([]);
+      expect(text, where).not.toMatch(/USD|Stripe|Justup Plus/);
+      await expect(page.locator('#account-open .account-plan'), where).toHaveCount(0);
+    };
+    await page.clock.setFixedTime(now);
+    const results = () => ({ ...completed([row(0), row(1)]), hiddenMatches: { status: 'exact', count: 2 } });
+    // Each reader starts with a workspace of their own.
+    const read = state => mockApi(page, { 'GET /session': { ...states[state].session, plusOnSale: false }, 'GET /searches': { items: [search()] }, 'GET /visitor/searches': { items: [search()] },
+      'GET /searches/search-1/results': results, 'GET /visitor/searches/search-1/results': results });
+    const show = async path => { await page.goto('about:blank'); await page.goto(`${prefix}${path}`); };
+    await read('visitor'); await show('/'); await expect(page.locator('[data-job]')).toHaveCount(2);
+    await expect(page.locator('#feed-status .end-note')).toBeVisible(); await clean('visitor: notice and end of the list');
+    await page.locator('#access-notice button').click(); await expect(page.locator('#sign-in-reason')).toBeVisible(); await clean('sign-in dialog');
+    await show('/#request'); await expect(page.locator('#request-query')).toBeVisible(); await clean('request page');
+    for (const state of ['openEnded', 'freePeriodEnded', 'paidEnded']) {
+      await read(state); await show('/'); await expect(page.locator('[data-job]')).toHaveCount(2); await expect(page.locator('#feed-status')).not.toBeEmpty(); await clean(state);
+    }
+    await show('/#request'); await expect(page.locator('#request-query')).toBeVisible(); await clean('request page of an account');
+  });
+}
+
 for (const width of [1411, 390]) {
   test.describe(`at ${width}px`, () => {
     test.beforeEach(async ({ page }) => { await page.setViewportSize({ width, height: 900 }); });
@@ -100,6 +135,51 @@ for (const width of [1411, 390]) {
       await capture(page, `${width}-visitor`);
       await page.getByRole('button', { name: 'Start your free week ↗', exact: true }).click();
       await expect(page.locator('#sign-in-dialog')).toBeVisible();
+    });
+
+    for (const end of ['signs out', 'has an expired session']) test(`a reader who ${end} is asked to sign in and not offered a free week again`, async ({ page }) => {
+      const week = /free week|first week|free period|No card/i, at = offset => new Date(now.getTime() + offset).toISOString();
+      const guest = offset => session({ ...states.visitor.session, serverTime: at(offset), expiresAt: null });
+      let current = guest(0);
+      await page.clock.install({ time: now });
+      const results = () => ({ ...completed([row(0), row(1)]), hiddenMatches: { status: 'exact', count: 2 } });
+      await mockApi(page, { 'GET /session': () => current,
+        'POST /auth/session': () => { current = session({ access: access.freePeriodEnded, serverTime: at(0), expiresAt: at(3_600_000) }); return current; },
+        'POST /session/logout': () => { current = guest(0); return {}; },
+        'GET /searches': { items: [search()] }, 'GET /visitor/searches': { items: [search()] },
+        'GET /searches/search-1/results': results, 'GET /visitor/searches/search-1/results': results });
+      await page.goto('/');
+      const gate = page.locator('#access-notice');
+      // A browser nobody has signed in with sees the offer.
+      await gate.getByRole('button', { name: 'Start your free week ↗', exact: true }).click();
+      await signInWithCode(page);
+      await expect(gate).toContainText('Your free period has ended.');
+      if (end === 'signs out') {
+        await page.locator('#account-open').click(); await page.getByRole('button', { name: 'Log out ↗', exact: true }).click();
+      } else {
+        current = guest(3_600_000); await page.clock.fastForward(3_600_000);
+        await expect(page.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
+        await expect(page.locator('#sign-in-dialog')).not.toContainText(week);
+      }
+      await expect(page.locator('#header-sign-in')).toBeAttached();
+      await page.goto('about:blank'); await page.goto('/');
+      await expect(gate).toContainText('Sign in to see the newest matches. Older matches are available below.');
+      await expect(page.locator('body')).not.toContainText(week);
+      await gate.getByRole('button', { name: 'Sign in ↗', exact: true }).click();
+      await expect(page.locator('#sign-in-reason')).toHaveText('Keep your searches, follow companies and see the latest matches.');
+      await expect(page.locator('#sign-in-dialog')).not.toContainText(week);
+      await page.keyboard.press('Escape'); await page.locator('#account-open').click();
+      await expect(page.locator('#account-access')).toHaveText('Sign in to see the newest matches.');
+      await page.locator('#access-plans').click();
+      await expect(page.locator('#membership-page .plan-option')).toHaveCount(2);
+      await expect(page.locator('#start-free-week')).toHaveCount(0);
+      await expect(page.locator('#membership-page')).not.toContainText(week);
+    });
+
+    test('while Plus is not on sale the browser keeps no mark of a sign-in and drops an earlier one', async ({ page }) => {
+      await page.addInitScript(() => { if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1'); localStorage.setItem('justup.signed-in-before', 'true'); } });
+      await open(page, 'openEnded', { plusOnSale: false });
+      expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
     });
 
     test('a visitor without hidden matches sees the plain notice', async ({ page }) => {
@@ -141,7 +221,7 @@ for (const width of [1411, 390]) {
         const notice = page.locator('#access-notice');
         await expect(notice).toHaveClass(/free-period-notice/);
         await expect(notice.locator('.eyebrow')).toHaveText(eyebrow);
-        await expect(notice.locator('p')).toHaveText(`Full access until ${date}.`);
+        await expect(notice.locator('p')).toHaveText(`You have full access until ${date}. After that, you see matches 48 hours after we first find them.`);
         await expect(page.locator('#hidden-matches-title')).toHaveCount(0);
         await expect(page.locator('#feed-status')).toContainText('You’ve reached the back page.');
         await capture(page, `${width}-${state}`);
@@ -150,6 +230,52 @@ for (const width of [1411, 390]) {
         await expect(page.locator('#membership-page')).toBeVisible();
       });
     }
+
+    test('while Plus is not on sale a visitor is asked to sign in for the newest matches, with the count and no offer', async ({ page }) => {
+      await open(page, 'visitor', { plusOnSale: false });
+      const gate = page.locator('#access-notice');
+      await expect(page.locator('#hidden-matches-title')).toHaveText('2 recent matches hidden');
+      await expect(gate).toContainText('Sign in to see the newest matches. Older matches are available below.');
+      await expect(gate.locator('.small-print')).toHaveCount(0);
+      await expect(page.locator('#feed-status .end-note')).toHaveText('Sign in to see the newest matches.');
+      await expect(page.locator('body')).not.toContainText(offer);
+      await capture(page, `${width}-visitor-off-sale`);
+      await gate.getByRole('button', { name: 'Sign in ↗', exact: true }).click();
+      await expect(page.locator('#sign-in-reason')).toBeVisible();
+      await expect(page.locator('#sign-in-dialog')).not.toContainText(offer);
+    });
+
+    test('while Plus is not on sale an account without full access gets one quiet line', async ({ page }) => {
+      for (const [state, text] of [['freePeriodEnded', delayed], ['paidEnded', `Paid access has ended. ${delayed}`]]) {
+        await page.goto('about:blank');
+        await open(page, state, { plusOnSale: false });
+        await expect(page.locator('#access-notice')).toHaveText(text);
+        await expect(page.locator('#access-notice').locator('a, button, h2')).toHaveCount(0);
+        await expect(page.locator('.access-ghost')).toHaveCount(0);
+        await expect(page.locator('#feed-status .end-note')).toHaveCount(0);
+        await expect(page.locator('body')).not.toContainText(offer);
+      }
+      await capture(page, `${width}-delayed-off-sale`);
+    });
+
+    test('while Plus is not on sale a subscriber with a failed payment still gets to the plan', async ({ page }) => {
+      states.paymentDue = { session: session({ access: { ...access.visitor, kind: 'past_due' } }), prefix: '' };
+      await open(page, 'paymentDue', { plusOnSale: false });
+      await expect(page.locator('#access-notice')).toContainText('Your last payment failed. Update your payment method to get full access back.');
+      await expect(page.getByRole('link', { name: 'Manage plan ↗', exact: true })).toHaveAttribute('href', '/#membership');
+    });
+
+    test('while Plus is not on sale a free week keeps its date without a link, and access without an end has no notice', async ({ page }) => {
+      await open(page, 'freeWeek', { plusOnSale: false });
+      await expect(page.locator('#access-notice p')).toHaveText('You have full access until 17 December 2026. After that, you see matches 48 hours after we first find them.');
+      await expect(page.locator('#access-notice a')).toHaveCount(0);
+      await page.goto('about:blank');
+      await open(page, 'openEnded', { plusOnSale: false });
+      await expect(page.locator('#access-notice')).toHaveCount(0);
+      await expect(page.locator('#account-open .account-plan')).toHaveCount(0);
+      await expect(page.locator('#feed-status')).toContainText('You’ve reached the back page.');
+      await expect(page.locator('body')).not.toContainText(offer);
+    });
 
     test('Plus shows no notice and the end of the edition', async ({ page }) => {
       await open(page, 'plus');
