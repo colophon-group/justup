@@ -48,6 +48,11 @@ export const SETTINGS = [
   { name: 'JUSTUP_ALERT_EMAIL', in: ['alert.env'], pattern: /^[^\s@]{1,64}@[^\s@]+\.[^\s@]+$/u, example: 'operator@site.example.test', about: 'The address that gets the operator mail.' },
   { name: 'JUSTUP_ALERT_RESEND_API_KEY', in: ['alert.env'], secret: true, pattern: /^[\x21-\x7e]{8,512}$/u, example: 'example-alert-key', about: 'The Resend sending key of the operator mail.' },
   { name: 'JUSTUP_ALERT_MAX_DAILY', in: ['alert.env'], type: 'integer', fallback: '6', about: 'The most mails a day about problems on the host, at least 2.' },
+  // Backups
+  { name: 'JUSTUP_BACKUP_RECIPIENT', in: ['backup.env'], pattern: /^age1[a-z0-9]{58}$/u, example: `age1${'q'.repeat(58)}`, about: 'The public half (`age1…`) of the [owner\'s key pair](README.md#set-up-the-keys-and-the-bucket).' },
+  { name: 'JUSTUP_BACKUP_ENDPOINT', in: ['backup.env'], pattern: /^https:\/\/[a-f0-9]{32}(?:\.eu)?\.r2\.cloudflarestorage\.com$/u, example: `https://${'0'.repeat(32)}.r2.cloudflarestorage.com`, about: 'The R2 address of the account.' },
+  { name: 'JUSTUP_BACKUP_ACCESS_KEY_ID', in: ['backup.env'], secret: true, pattern: /^[a-f0-9]{32}$/u, example: '0'.repeat(32), about: 'The ID of the R2 key, which is limited to the bucket.' },
+  { name: 'JUSTUP_BACKUP_SECRET_ACCESS_KEY', in: ['backup.env'], secret: true, pattern: /^[a-f0-9]{64}$/u, example: '1'.repeat(64), about: 'The secret of the R2 key.' },
   // Billing
   { name: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', in: ['api.env', 'runner.json:stripeBilling.enabled'], type: 'boolean', example: 'true', about: 'Whether Stripe test billing is on.' },
   { name: 'JUSTUP_STRIPE_TEST_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, example: 'acct_example', about: 'The Stripe account (`acct_…`).' },
