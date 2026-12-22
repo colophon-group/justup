@@ -236,10 +236,10 @@ them, and a report without them decodes as before.
 
 The "Last 14 days" metric is the sum of the two 7-day totals.
 
-`tests/browser/company-report-fixture.mjs` has synthetic full, pending, stale and
-short-history reports, an available sample with no listing, unavailable samples,
+`tests/browser/company-report-fixture.mjs` has synthetic full, pending, stale,
+short-history and source-only reports, an available sample with no listing, unavailable samples,
 pay reported only by the hour and month, and nine roles across seven countries;
-`web/src/api/companyReportElements.test.ts` decodes them and rejects malformed
+`web/src/api/companyReport.test.ts` decodes them and rejects malformed
 values.
 
 ## Display approved career pages
