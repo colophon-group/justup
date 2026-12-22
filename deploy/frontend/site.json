@@ -1,0 +1,12 @@
+{
+  "worker": "justup-preview",
+  "publicOrigin": "https://preview.justup.work",
+  "apiOrigin": "https://preview-origin.justup.work",
+  "deploymentMode": "preview",
+  "mail": {
+    "domain": "notify.justup.work",
+    "bounceDomain": "send.notify.justup.work",
+    "dkim": "resend._domainkey.notify.justup.work",
+    "dmarc": "_dmarc.justup.work"
+  }
+}
