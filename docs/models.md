@@ -16,7 +16,7 @@ limits. `server/model-output.mjs` holds the output checks both paths share. `ser
 Messages API requests locally for development and tests, behind the real adapter and ledger. `server/harness-fake.mjs`
 does the same for company research.
 
-Use Node 24.22.2. These modules use Node built-ins only. Run the provider-free contracts with:
+Use Node 24.24.0. These modules use Node built-ins only. Run the provider-free contracts with:
 
 ```sh
 node --test server/anthropic.test.mjs server/spend-ledger.test.mjs server/harness-claude-code.test.mjs server/company-resolution.test.mjs

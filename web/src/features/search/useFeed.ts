@@ -94,9 +94,7 @@ export function useFeed(
         );
         if (epoch !== generation.current || request.signal.aborted) return;
         if (page.searchId !== search.id || page.revision !== search.revision)
-          throw new Error(
-            "The service returned results for an unexpected search revision. Refresh to continue.",
-          );
+          throw new Error("The service returned an unreadable response. Please retry.");
         const unavailable =
           page.coverage?.stale === true ||
           page.coverage?.state === "import_unavailable";
@@ -137,9 +135,7 @@ export function useFeed(
           page.continuation.state !== "pending" &&
           (next === cursor || seenCursors.current.has(next))
         )
-          throw new Error(
-            "The service repeated a result cursor. Refresh this search.",
-          );
+          throw new Error("The service returned an unreadable response. Please retry.");
         if (next && next !== cursor) seenCursors.current.add(next);
         const fresh = page.items.filter((job) => {
           if (baseline.current?.complete && !baseline.current.accepted.has(job.id)) return false;

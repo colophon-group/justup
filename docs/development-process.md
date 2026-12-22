@@ -100,8 +100,8 @@ days as the `browser-failures-<attempt>` artifact.
 
 `CI / full suite`, from `.github/workflows/full-suite.yml`, runs every suite weekly on `main` and on manual
 dispatch from any branch. It does not appear on PRs.
-`.github/workflows/frontend-artifact.yml` builds and retains the frontend artifact on PRs and pushes to
-`main`.
+`.github/workflows/release-build.yml` builds and verifies the [release](../deploy/release/README.md) on PRs
+and pushes to `main`. It uploads and deploys nothing.
 
 Run `python3 scripts/ci.py selftest` after changing the selector; it covers branch names, selection,
 the checklist, Markdown links and the guidebook check.

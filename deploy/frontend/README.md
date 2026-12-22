@@ -1,6 +1,6 @@
 ---
 summary: The Worker boundary that serves the compiled frontend and forwards API requests, and its tests.
-read_when: Changing same-origin API routing, frontend security headers or the retained frontend artifact.
+read_when: Changing same-origin API routing, frontend security headers or the compiled web build.
 ---
 
 # Frontend boundary
@@ -17,16 +17,12 @@ provider credentials, application data, model calls or entitlement logic.
 The public-document suite imports the built Worker, so run `npm run build` first. Then run
 `node --test deploy/frontend/*.test.mjs`.
 
-## Retained artifact
+## Web build
 
-`.github/workflows/frontend-artifact.yml` cold-builds the exact event commit with Node 24.22.2, without
-deployment secrets or persisted checkout credentials, verifies the retained bytes and uploads `assets/`,
-`worker.mjs` and `release.json` for seven days. The artifact carries no backend origin or runtime
-configuration. `verifyArtifact` in `scripts/frontend-prepare.mjs` checks an extracted artifact against its
-`release.json` source, tree and digest.
+`scripts/frontend-prepare.mjs` builds the web files of an exact commit. They ship as `web/` in the
+[release](../release/README.md): `assets/`, `worker.mjs` and `release.json`, without a backend origin or
+runtime configuration. Its `verifyArtifact` checks them against their source, tree and digest.
 
-`scripts/frontend-configure.mjs` writes runtime configuration for a retained artifact. Its deployment mode
+`scripts/frontend-configure.mjs` writes runtime configuration for a web build. Its deployment mode
 (`preview` by default, or `production`) is bound into the configuration digest and selects the indexing rules
 for public documents and policies; private API and error responses stay protected in both modes.
-
-The workflow pins official actions by commit: checkout v7.0.1, setup-node v7.1.0 and upload-artifact v7.0.2.
