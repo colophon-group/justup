@@ -34,15 +34,15 @@ export interface MembershipView {
   /**
    * The page's button, only while the server can bill: "Continue with Plus ↗" (sign-in for visitors, Stripe
    * Checkout for accounts without Plus) or, with Plus or a payment due, "Manage plan ↗" (the Stripe billing portal). Accounts
-   * the server cannot sell to yet (`limited`: not verified; `pending`: payment or deletion being settled) get
+   * the server cannot sell to now (`pending`: payment or deletion being settled) get
    * no button.
    */
   action: 'sign-in' | 'checkout' | 'manage' | null;
   hint: MessageKey | null;
 }
 
-/** Accounts whose checkout the server refuses: not yet verified, or payment or deletion being settled. */
-const cannotBuy = new Set(['limited', 'pending']);
+/** Accounts whose checkout the server refuses: payment or deletion is being settled. */
+const cannotBuy = new Set(['pending']);
 
 export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView {
   const state = accessState(session), billing = session?.capabilities.billing === true;

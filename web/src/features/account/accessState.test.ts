@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Session } from '../../api/types.ts';
-import { accessDate, accessState, accessText } from './accessState.ts';
+import { accessDate, accessState, accessText, deletionEndsSubscription } from './accessState.ts';
 import { translate } from '../../i18n/messages.ts';
 
-const session = (access: Partial<Session['access']>, user: Session['user'] = { id: 'reader', username: 'reader' }) =>
+const session = (access: Partial<Session['access']>, user: Session['user'] = { id: 'reader', email: 'reader@example.test' }) =>
   ({ user, access: { kind: 'free', fullAccess: false, legacy: false, billingEnabled: false, ...access } }) as Session;
 
 test('the access state follows the session and keeps only the dates the server sent', () => {
@@ -37,6 +37,14 @@ test('plan-state text in each state, with the date written in the interface lang
   assert.deepEqual(accessText({ kind: 'paid-ended' }, 'de'), { heading: null, body: translate('de', 'Paid access has ended.') });
   assert.deepEqual(accessText({ kind: 'other', description: 'Your free period is ready to start.' }, 'en'), { heading: null, body: 'Your free period is ready to start.' });
   assert.deepEqual(accessText({ kind: 'other', description: null }, 'en'), { heading: null, body: null });
+});
+
+test('deleting an account names the subscription it ends and the paid time it loses', () => {
+  const until = '2027-01-05T12:00:00.000Z', paid = session({ kind: 'paid', fullAccess: true, subscribed: true, until });
+  assert.equal(deletionEndsSubscription(paid, 'en'), 'Your subscription ends at once. Paid access until 5 January 2027 is lost.');
+  assert.equal(deletionEndsSubscription(session({ kind: 'cancelled', fullAccess: true, subscribed: true, until }), 'de'), 'Dein Abo endet sofort. Der bezahlte Zugang bis 5. Januar 2027 geht verloren.');
+  for (const access of [{ kind: 'expired', ended: 'paid' as const }, { kind: 'pending' }]) assert.equal(deletionEndsSubscription(session({ ...access, subscribed: true }), 'en'), 'Your subscription ends at once.');
+  for (const none of [null, session({ kind: 'guest' }, null), session({ kind: 'free', fullAccess: true, until }), session({ kind: 'expired', ended: 'paid' })]) assert.equal(deletionEndsSubscription(none, 'en'), null);
 });
 
 test('access dates are whole days in the interface locale', () => {

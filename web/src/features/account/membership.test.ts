@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { Session } from '../../api/types.ts';
 import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './membership.ts';
 
-const reader = { id: 'reader', username: 'reader' };
+const reader = { id: 'reader', email: 'reader@example.test' };
 // Billing is on unless a test says otherwise; the page reads it from the session's capabilities.
 const session = (access: Partial<Session['access']>, user: Session['user'] = reader, billing = true) =>
   ({ user, access: { kind: 'free', fullAccess: false, legacy: false, billingEnabled: billing && !!user, ...access }, capabilities: { billing } }) as unknown as Session;
@@ -19,9 +19,7 @@ test('an account whose session says it can start the free week starts it here; o
   assert.deepEqual(membershipView(session({ kind: 'ready', canActivateFreePeriod: true }), 'en'), {
     heading: 'Keep your edition coming.', box: { kind: 'free-week', action: 'activate' }, plans: true, action: 'checkout', hint: freeHint,
   });
-  // `limited` (not yet verified) and `pending` cannot start a free week.
-  for (const kind of ['limited', 'pending'])
-    assert.deepEqual(membershipView(session({ kind, canActivateFreePeriod: false }), 'en').box, null);
+  assert.deepEqual(membershipView(session({ kind: 'pending', canActivateFreePeriod: false }), 'en').box, null);
   assert.deepEqual(membershipView(session({ kind: 'ready' }), 'en').box, null);
 });
 
@@ -61,10 +59,9 @@ test('an account without full access buys Plus through Checkout, whatever ended'
     assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, action: 'checkout', hint: freeHint });
 });
 
-test('an unverified account or one whose payment or deletion is being settled sees the plans and no button', () => {
-  // The server refuses their checkout (identity_unverified, billing_conflict, billing_termination_pending).
-  for (const access of [{ kind: 'limited', canActivateFreePeriod: false }, { kind: 'pending' }])
-    assert.deepEqual(membershipView(session(access), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, action: null, hint: freeHint });
+test('an account whose payment or deletion is being settled sees the plans and no button', () => {
+  // The server refuses their checkout (billing_conflict, billing_termination_pending).
+  assert.deepEqual(membershipView(session({ kind: 'pending' }), 'en'), { heading: 'Keep your edition coming.', box: null, plans: true, action: null, hint: freeHint });
 });
 
 test('while billing is off there is no button to buy or manage; the plans and the rest stay', () => {

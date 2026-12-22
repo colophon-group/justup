@@ -7,8 +7,8 @@
 // JUSTUP_CLAUDE_CODE_PATH), or TYPESAFE_API_KEY for matching, and spends through its own spend ledger, whose
 // limits all equal the ceiling, so the run stops before crossing it.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ANTHROPIC_PROVIDER, createModelClient, readAnthropicApiKey, readModelChoice } from '../anthropic.mjs';
@@ -36,6 +36,14 @@ export const MEASURED_FILES = Object.freeze(['server/jev.mjs', 'server/jev-quali
 const USAGE = 'Usage: node server/evals/live-eval-cli.mjs <intent|company|wire> [--ceiling-usd=<USD above 0, at most 5>] <--save-to=<absolute directory> | --dry-run>\n'
   + '       node server/evals/live-eval-cli.mjs matching [--ceiling-usd=<USD above 0, at most 0.3>] [--development] [--record] <--save-to=<absolute directory> | --dry-run>';
 
+// Whether a path, which need not exist yet, lies in this checkout once links are followed.
+function insideCheckout(path) {
+  let existing = resolve(path);
+  while (!existsSync(existing)) existing = dirname(existing);
+  const target = join(realpathSync.native(existing), relative(existing, resolve(path))), way = relative(realpathSync.native(REPOSITORY), target);
+  return !isAbsolute(way) && way.split(sep)[0] !== '..';
+}
+
 export function parseArguments(argv) {
   const [evaluation, ...flags] = argv;
   if (!['intent', 'company', 'wire', 'matching'].includes(evaluation)) throw new Error(USAGE);
@@ -50,6 +58,7 @@ export function parseArguments(argv) {
     else if (ceiling && Number(ceiling[1]) > 0 && Number(ceiling[1]) <= maximumUsd) ceilingUsd = Number(ceiling[1]);
     else throw new Error(USAGE);
   }
+  if (saveTo && insideCheckout(saveTo)) throw new Error('Live evaluations are saved outside this checkout.');
   // Only a live run on the held-out cases can be a recorded pass.
   if (record && (dryRun || split !== 'heldout')) throw new Error(USAGE);
   const ceilingNanodollars = Math.round(ceilingUsd * NANODOLLARS_PER_USD);

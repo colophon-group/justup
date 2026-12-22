@@ -35,7 +35,7 @@ export interface MembershipPageProps {
   session: Session | null;
   onSignIn: () => void;
   onSettings: () => void;
-  onSessionRefresh: () => Promise<void>;
+  onSessionRefresh: () => Promise<unknown>;
 }
 export function MembershipPage({ client, session, onSignIn, onSettings, onSessionRefresh }: MembershipPageProps) {
   const { t, notice, locale } = useInterfaceLocale();

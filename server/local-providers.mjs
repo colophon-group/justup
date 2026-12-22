@@ -55,11 +55,11 @@ export function localInterpretation({ query = '' } = {}) {
   return { title, configuration: { schemaVersion: 1, filters, residualAi }, requirements };
 }
 
-// The verification mail client: prints the message instead of sending it.
+// The sign-in mail client: prints the message instead of sending it.
 export function createConsoleMailClient({ write = line => console.log(line) } = {}) {
   return {
-    async sendVerification({ email, code, locale }) {
-      write(`[local mail] To ${email} (${locale}): your Justup verification code is ${code}`);
+    async sendCode({ email, code, purpose, locale }) {
+      write(`[local mail] To ${email} (${locale}): your Justup ${purpose === 'sign_in' ? 'sign-in' : 'account deletion'} code is ${code}`);
       return { sent: true };
     },
   };

@@ -1,6 +1,7 @@
 import { safePublicCompanyURL, safePublicCompanyDomain } from './publicCompanyUrls.ts';
-import { INTERFACE_LOCALES, parseInterfaceLocale, type InterfaceLocale } from "../i18n/locales.ts";
-import { isKnownCountryCode } from '../../../server/geonames-country-codes.mjs';
+import { parseInterfaceLocale } from "../i18n/locales.ts";
+import { isKnownCountryCode } from '../../../shared/geonames-country-codes.mjs';
+import { isWireHeadlines } from '../../../shared/hiring-wire-phrase.mjs';
 // Validate public response shapes at the network boundary; ignore unrequested private fields.
 import type {
   BillingOperation,
@@ -84,8 +85,10 @@ function list<T>(
   return Array.isArray(value) ? value.map(decode) : fail(label);
 }
 // An unknown reason from a newer server reads as no reason: the page then shows the general text.
+const REQUEST_REASONS: readonly CompanyRequestReason[] = ["research_limit_day", "research_limit_month", "research_unavailable", "official_website_needed", "websites_conflict"];
 function requestReason(value: unknown): { reason?: CompanyRequestReason } {
-  return value === "research_limit_day" || value === "research_limit_month" || value === "research_unavailable" ? { reason: value } : {};
+  const reason = REQUEST_REASONS.find(known => known === value);
+  return reason ? { reason } : {};
 }
 function optionalText(
   object: Record<string, unknown>,
@@ -117,19 +120,6 @@ function date(value: unknown): string {
     : fail("timestamp");
 }
 
-// An editorial phrase is written per language and carries no figures: every number shown is computed.
-function wireHeadlines(value: unknown): Record<InterfaceLocale, string> {
-  const headlines = record(value, "news headlines");
-  const keys = Object.keys(headlines);
-  if (keys.length !== INTERFACE_LOCALES.length || !INTERFACE_LOCALES.every(locale => Object.hasOwn(headlines, locale)))
-    fail("news headlines");
-  const phrase = (locale: InterfaceLocale) => {
-    const result = text(headlines[locale], "news headline");
-    return result.trim() === result && result.length >= 1 && result.length <= 80
-      && !/[\p{Cc}\p{Cf}\p{N}<>]/u.test(result) ? result : fail("news headline");
-  };
-  return { en: phrase("en"), de: phrase("de"), fr: phrase("fr"), it: phrase("it"), es: phrase("es") };
-}
 // A public edition carries comparable weekly facts, never inferred history or free-form links.
 export function decodeHiringWire(value: unknown): HiringWire {
   const envelope = record(value, "company news");
@@ -169,7 +159,7 @@ export function decodeHiringWire(value: unknown): HiringWire {
   if (Date.parse(end) - Date.parse(start) !== week || Date.parse(start) - Date.parse(previousStart) !== week
     || new Date(end).getUTCDay() !== 1 || Date.parse(end) % 86_400_000 !== 0
     || snapshotAt !== end || Date.parse(publishedAt) < Date.parse(end)
-    || Date.parse(expiresAt) - Date.parse(end) !== week || Date.parse(publishedAt) >= Date.parse(expiresAt)
+    || Date.parse(expiresAt) - Date.parse(end) !== 2 * week || Date.parse(publishedAt) >= Date.parse(expiresAt)
     || edition.id !== end.slice(0, 10) || edition.title !== "Hiring Wire") fail("news comparison period");
   if (!Array.isArray(edition.items) || edition.items.length < 1 || edition.items.length > 6) fail("company news items");
   const seen = new Set<string>();
@@ -184,16 +174,13 @@ export function decodeHiringWire(value: unknown): HiringWire {
     const percentageChange = previous === 0 ? null : Math.round(change / previous * 1000) / 10;
     if (current + previous === 0 || activity.change !== change || activity.percentageChange !== percentageChange
       || item.scope !== "Comparable career pages") fail("listing comparison");
-    let daily: number[] | undefined;
-    if (activity.daily !== undefined) {
-      daily = Array.isArray(activity.daily) && activity.daily.length === 7
-        ? activity.daily.map(value => count(value, "daily listing activity")) : fail("daily listing activity");
-      if (daily.reduce((sum, value) => sum + value, 0) !== current) fail("daily listing activity");
-    }
+    const daily = Array.isArray(activity.daily) && activity.daily.length === 7
+      ? activity.daily.map(value => count(value, "daily listing activity")) : fail("daily listing activity");
+    if (daily.reduce((sum, value) => sum + value, 0) !== current) fail("daily listing activity");
     return {
       company: { id, name: bounded(company.name, "news company name", 200), url: homepage(company.url) },
-      ...(item.headlines === undefined ? {} : { headlines: wireHeadlines(item.headlines) }),
-      activity: { current, previous, change, percentageChange, ...(daily ? { daily } : {}) },
+      headlines: isWireHeadlines(item.headlines) ? { ...item.headlines } : fail("news headlines"),
+      activity: { current, previous, change, percentageChange, daily },
       scope: "Comparable career pages",
     } satisfies HiringWireItem;
   }, "company news items");
@@ -680,6 +667,10 @@ export function decodeBillingOperation(value: unknown): BillingOperation {
     error: error === null ? null : { code: text(error.code, "billing error"), retryable: flag(error.retryable, "billing error") },
   };
 }
+function decodePendingCode(value: Record<string, unknown>) {
+  const purpose = value.purpose === 'sign_in' ? 'sign_in' as const : value.purpose === 'delete_account' ? 'delete_account' as const : fail("code purpose");
+  return { purpose, email: text(value.email, "code address"), expiresAt: date(value.expiresAt) };
+}
 export function decodeSession(value: unknown): Session {
   const o = record(value, "session"),
     access = record(o.access, "access"),
@@ -695,7 +686,7 @@ export function decodeSession(value: unknown): Session {
         ? null
         : {
             id: text(user.id, "account identity"),
-            username: text(user.username, "username"),
+            email: text(user.email, "account email"),
           },
     visitor: o.visitor == null ? null : {
       expiresAt: date(record(o.visitor, "visitor session").expiresAt),
@@ -710,6 +701,7 @@ export function decodeSession(value: unknown): Session {
       ...(access.paymentDue === undefined ? {} : { paymentDue: flag(access.paymentDue, "payment status") }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),
+      ...(access.subscribed === undefined ? {} : { subscribed: flag(access.subscribed, "subscription status") }),
       ...(access.canActivateFreePeriod === undefined ? {} : { canActivateFreePeriod: flag(access.canActivateFreePeriod, "free period availability") }),
     },
     capabilities: Object.fromEntries(
@@ -721,14 +713,10 @@ export function decodeSession(value: unknown): Session {
     authentication: {
       method: text(auth.method, "authentication method"),
       loginEnabled: flag(auth.loginEnabled, "login availability"),
-      registrationEnabled: flag(
-        auth.registrationEnabled,
-        "registration availability",
-      ),
-      requiresInvitation: auth.requiresInvitation === undefined
-        ? true
-        : flag(auth.requiresInvitation, "invitation requirement"),
+      codesEnabled: flag(auth.codesEnabled, "sign-in code availability"),
+      codesResumeAt: auth.codesResumeAt === null ? null : date(auth.codesResumeAt),
       reason: nullableText(auth.reason, "authentication reason"),
+      pendingCode: auth.pendingCode === null ? null : decodePendingCode(record(auth.pendingCode, "pending code")),
     },
     policies: decodePolicies(policies),
   };

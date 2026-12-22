@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { createMatchingService, READ_WINDOW_MS } from './matching.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
-import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch, readJevLimits } from './jev.mjs';
+import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_MAX_CANDIDATES, JEV_PROVIDER, planJevBatch, readJevLimits } from './jev.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 
 const START = Date.parse('2026-10-31T16:00:00Z');
@@ -82,7 +82,7 @@ test('an older accepted row waits for the newest unresolved row', async (t) => {
 });
 
 test('zero-yield work resumes one batch per task until the scan ends, then drains its accepted buffer', async (t) => {
-  const s = setup(t, { count: 80, matching: { batchSize: 12 },
+  const s = setup(t, { count: 80, matching: { batchSize: 8 },
     decisions: (j) => Number(j.id.slice(-4)) >= 72 ? 'accepted' : 'rejected' });
   let result = s.page(); let zeroPages = 0;
   for (let i = 0; i < 10 && result.continuation.state !== 'exhausted'; i++) {
@@ -90,13 +90,13 @@ test('zero-yield work resumes one batch per task until the scan ends, then drain
     if (!result.items.length) { zeroPages++; assert.notEqual(result.continuation.state, 'exhausted'); }
     if (!s.tasksMap.size || ![...s.tasksMap.values()].some((x) => x.status === 'pending')) break;
   }
-  assert.equal(zeroPages, 6); assert.equal(s.calls(), 7); assert.equal(result.items[0].id, makeJob(72).id); assert.equal(result.continuation.state, 'open');
+  assert.equal(zeroPages, 9); assert.equal(s.calls(), 10); assert.equal(result.items[0].id, makeJob(72).id); assert.equal(result.continuation.state, 'open');
   const next = s.page({ cursor: result.continuation.cursor, limit: 50 });
   assert.equal(next.items.length, 5); assert.equal(next.continuation.state, 'exhausted');
 });
 
 test('a scan over more than 1,000 primary matches adds candidates in windows and checks every one in order', async (t) => {
-  const s = setup(t, { count: 1203, matching: { batchSize: 24 },
+  const s = setup(t, { count: 1203,
     decisions: (j) => ['synthetic-0005', 'synthetic-1100'].includes(j.id) ? 'accepted' : 'rejected' });
   const stored = () => s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs').get().n;
   let result = s.page({ limit: 50 }); const items = [...result.items];
@@ -113,7 +113,7 @@ test('a scan over more than 1,000 primary matches adds candidates in windows and
 });
 
 test('a hidden count over more than 1,000 candidates advances only while it is read, and reaches the exact count', async (t) => {
-  const s = setup(t, { count: 1203, matching: { batchSize: 24 },
+  const s = setup(t, { count: 1203,
     decisions: (j) => ['synthetic-0005', 'synthetic-1100'].includes(j.id) ? 'accepted' : 'rejected' });
   s.setAccess({ kind: 'visitor', fullAccess: false });
   const pending = () => [...s.tasksMap.values()].filter((x) => x.status === 'pending');
@@ -131,14 +131,14 @@ test('a hidden count over more than 1,000 candidates advances only while it is r
   assert.equal(s.calls(), 1);
   // While it is read, it continues to the exact count.
   let result;
-  for (let guard = 0; guard < 100; guard++) {
+  for (let guard = 0; guard < 200; guard++) {
     result = s.hidden();
     if (result.status === 'exact') break;
     await s.run(); s.advance(1000);
   }
   assert.deepEqual(result, { status: 'exact', count: 2 });
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE decision IS NULL').get().n, 0);
-  assert.equal(s.calls(), Math.ceil(1203 / 24), "every candidate is checked once");
+  assert.equal(s.calls(), Math.ceil(1203 / JEV_MAX_CANDIDATES), "every candidate is checked once");
 });
 
 test('weak, missing, oversized and truncated evidence cannot be confidently accepted', async (t) => {
@@ -166,6 +166,12 @@ test('only complete visible evidence checks distinguish confirmed zero from unce
       configuration, jobs: s.jobs(), viewer });
     assert.deepEqual(snapshot.ai, { status });
   }
+});
+
+test('a request holds at most the postings the classifier version covers', async (t) => {
+  const s = setup(t, { count: 25 }); s.page();
+  assert.equal((await s.run()).output.evaluated, JEV_MAX_CANDIDATES); assert.equal(s.calls(), 1);
+  assert.throws(() => setup(t, { matching: { batchSize: JEV_MAX_CANDIDATES + 1 } }), /Invalid matching bounds/);
 });
 
 test('provider failure pauses and retains the condition, cursor, scan position and unresolved rows', async (t) => {
@@ -334,9 +340,9 @@ test('malformed provider result remains pending and exposes only safe provider s
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_verdicts').get().n, 0);
 });
 
-test('fake 5/12/24 candidate matrix measures scan progress and buffer starvation without model claims', async (t) => {
+test('fake 5/8 candidate matrix measures scan progress and buffer starvation without model claims', async (t) => {
   const report = [];
-  for (const batchSize of [5, 12, 24]) {
+  for (const batchSize of [5, 8]) {
     const s = setup(t, { count: 120, matching: { batchSize }, decisions: (j) => Number(j.id.slice(-4)) >= 108 ? 'accepted' : 'rejected' });
     let page = s.page(), workCycles = 0, emptyAfterWork = 0, accepted = 0, evaluated = 0;
     while (page.continuation.state !== 'exhausted' && workCycles < 40) {
@@ -347,7 +353,7 @@ test('fake 5/12/24 candidate matrix measures scan progress and buffer starvation
     assert.equal(evaluated, 120); assert.equal(accepted, 12); assert.equal(page.continuation.state, 'exhausted');
     report.push({ batchSize, providerCalls: s.calls(), workCycles, emptyAfterWork, accepted, evaluated });
   }
-  assert.deepEqual(report.map((r) => [r.providerCalls, r.workCycles, r.emptyAfterWork]), [[24, 24, 21], [10, 10, 9], [5, 5, 4]]);
+  assert.deepEqual(report.map((r) => [r.providerCalls, r.workCycles, r.emptyAfterWork]), [[24, 24, 21], [15, 15, 13]]);
   t.diagnostic(`Fake deterministic scan measurements: ${JSON.stringify(report)}; no real-provider quality, latency or cost measured.`);
 });
 

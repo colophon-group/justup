@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApiServices,createApiReadiness,readRunnerObservation,readRunnerStatus } from './composition.mjs';
 import { writeRunnerStatus,readRunnerConfig } from './runner-adapter.mjs';
+import { createCodeMailbox,SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
+import { listRequestedCompany } from './company-test-fixtures.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 const AT=Date.parse('2026-10-31T16:00:00Z'),sourceCommit='a'.repeat(40),buildIdentity='sha256:immutable';
 function fixture(t){const dir=mkdtempSync(join(tmpdir(),'justup-composition-')),path=join(dir,'runner-status.json');t.after(()=>rmSync(dir,{recursive:true,force:true}));return {dir,path,config:{sourceCommit,buildIdentity,runnerStatusPath:path},write(extra={}){const value={schemaVersion:1,identity:'queue-build',sourceCommit,buildIdentity,ready:true,updatedAt:new Date(AT).toISOString(),capabilities:{search:true,companyRequests:true,aiMatching:false},...extra};writeFileSync(path,JSON.stringify(value),{mode:0o640});return value;}};}
@@ -78,10 +80,10 @@ test('assembled core/auth/matching API consumes heartbeat, exposes real services
   let createConfiguredApplication,createAuth;
   try{({createConfiguredApplication}=await import('./main.mjs'));({createAuth}=await import('./auth.mjs'));await import('./matching.mjs');}
   catch(error){if(error.code==='ERR_MODULE_NOT_FOUND'){t.skip('Core/auth/matching dependency PRs must be assembled for this cross-module contract.');return;}throw error;}
-  const f=fixture(t);f.write();const origin='http://127.0.0.1:18787',password='Synthetic-password-123!';
-  const application=await createConfiguredApplication({config:{...f.config,dbPath:':memory:',servicesEnabled:true,allowedOrigin:origin,allowInsecureLocalhost:true,policiesReviewed:true,privacyUrl:origin+'/privacy.html',usageUrl:origin+'/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin,sourceCommit,version:'fixture'}),inviteCode:'fixture-invite',jev:{token:'must-never-enter-api-response'}},now:()=>AT,authFactory:createAuth});
+  const f=fixture(t),capabilities={search:true,companyRequests:true,aiMatching:false,signInCodes:true};f.write({capabilities});const origin='http://127.0.0.1:18787';
+  const application=await createConfiguredApplication({config:{...f.config,dbPath:':memory:',servicesEnabled:true,allowedOrigin:origin,allowInsecureLocalhost:true,policiesReviewed:true,privacyUrl:origin+'/privacy.html',usageUrl:origin+'/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin,sourceCommit,version:'fixture'}),signInCodeKey:SIGN_IN_CONFIG.signInCodeKey,jev:{token:'must-never-enter-api-response'}},now:()=>AT,authFactory:createAuth});
   t.after(()=>application.close());await new Promise(resolve=>application.server.listen(0,'127.0.0.1',resolve));const endpoint=`http://127.0.0.1:${application.server.address().port}/api/v1`;
-  const account=await application.auth.register({username:'fixtureuser',password,inviteCode:'fixture-invite'}),headers={cookie:`justup_session=${account.token}`};
+  const account=application.auth.signIn({email:'reader@example.test'}),headers={cookie:`justup_session=${account.token}`};
   // Cookie name is part of the core boundary, not a provider/session substitute.
   const coreSession=await application.auth.session(account.token);assert.ok(coreSession.account.id);
   const call=(path,options={})=>fetch(endpoint+path,{...options,headers:{...headers,...options.headers}});
@@ -96,12 +98,14 @@ test('assembled core/auth/matching API consumes heartbeat, exposes real services
   assert.equal((await call('/health')).status,503);
   const mutationHeaders={origin,'content-type':'application/json','x-csrf-token':session.csrfToken};
   assert.equal((await call('/searches',{method:'POST',headers:mutationHeaders,body:JSON.stringify({query:'backend',requestKey:'unavailable'})})).status,503);
-  const deleted=await call('/account',{method:'DELETE',headers:mutationHeaders,body:JSON.stringify({password})});assert.equal(deleted.status,200);assert.equal(application.auth.session(account.token),null);
+  const mailbox=createCodeMailbox({db:application.store.db,now:()=>AT});f.write({capabilities});
+  const requested=await call('/account/deletion-code',{method:'POST',headers:mutationHeaders,body:'{}'});assert.equal(requested.status,202);headers.cookie+=`; ${requested.headers.getSetCookie()[0].split(';')[0]}`;
+  const deleted=await call('/account',{method:'DELETE',headers:mutationHeaders,body:JSON.stringify({code:await mailbox.codeFor()})});assert.equal(deleted.status,200);assert.equal(application.auth.session(account.token),null);
 });
 
 test('composed public reads allocate no visitors and localized first-search retries retain one policy-bound owner',async t=>{
   const {createConfiguredApplication}=await import('./main.mjs');
-  const f=fixture(t);f.write();const origin='http://127.0.0.1:18787';
+  const f=fixture(t),capabilities={search:true,companyRequests:true,aiMatching:false,signInCodes:true};f.write({capabilities});const origin='http://127.0.0.1:18787';
   const de={privacyUrl:origin+'/privacy.de.html',usageUrl:origin+'/usage.de.html',version:'reviewed-de',reviewed:true};
   const policyAssetProof={origin,sourceCommit,assetsSha256:'b'.repeat(64),locales:{de:{version:de.version,privacySha256:'c'.repeat(64),usageSha256:'d'.repeat(64)}}};
   const app=await createConfiguredApplication({config:{...f.config,dbPath:':memory:',servicesEnabled:true,
@@ -110,7 +114,7 @@ test('composed public reads allocate no visitors and localized first-search retr
   t.after(async()=>{app.server.closeAllConnections();await app.close();});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
   const endpoint=`http://127.0.0.1:${app.server.address().port}/api/v1`;
-  const companyId=app.feed.publishCompany({name:'Example',domain:'example.org',websiteUrl:'https://example.org/',evidenceUrls:[]});
+  const companyId=listRequestedCompany({db:app.store.db,feed:app.feed},{name:'Example',domain:'example.org',websiteUrl:'https://example.org/',evidenceUrls:[]});
   const counts=()=>['justup_visitors','justup_searches','justup_tasks'].map(table=>app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n);
   for(const path of ['/hiring-wire','/companies?limit=1',`/companies/${companyId}/report`]){
     const response=await fetch(endpoint+path);assert.equal(response.status,200);await response.json();

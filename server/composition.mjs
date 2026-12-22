@@ -43,7 +43,7 @@ export function readRunnerObservation({config={},now=Date.now,expectedOwner}={})
     if(status?.schemaVersion!==1||status.sourceCommit!==config.sourceCommit||status.buildIdentity!==config.buildIdentity||typeof status.identity!=='string'||!/^[A-Za-z0-9_.:-]{1,128}$/.test(status.identity)||typeof status.ready!=='boolean'||typeof status.updatedAt!=='string')return null;
     const at=Date.parse(status.updatedAt),ageMs=now()-at;if(!Number.isSafeInteger(ageMs)||ageMs< -1000)return null;
     const classifierVersion=status.classifierVersion??null;if(classifierVersion!==null&&(typeof classifierVersion!=='string'||!classifierVersion||classifierVersion.length>200))return null;
-    const c=status.capabilities;if(!c||!['aiMatching','companyRequests','search'].every(key=>typeof c[key]==='boolean')||Object.keys(c).some(key=>!['aiMatching','companyRequests','search','emailVerification','stripeBilling'].includes(key))||Object.values(c).some(v=>typeof v!=='boolean'))return null;
+    const c=status.capabilities;if(!c||!['aiMatching','companyRequests','search'].every(key=>typeof c[key]==='boolean')||Object.keys(c).some(key=>!['aiMatching','companyRequests','search','signInCodes','stripeBilling'].includes(key))||Object.values(c).some(v=>typeof v!=='boolean'))return null;
     return {ready:status.ready&&ageMs<=30_000,identity:status.identity,sourceCommit:status.sourceCommit,buildIdentity:status.buildIdentity,
       lastHeartbeat:status.updatedAt,ageMs:Math.max(0,ageMs),classifierVersion,
       // AI matching is available only with the version the runner executes.

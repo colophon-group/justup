@@ -21,10 +21,9 @@ export const MODELS = Object.freeze({
 export const WEB_SEARCH_NANODOLLARS = 10_000_000;
 
 // One row per workload. The model is the cheapest current one; the evals pin it.
-// maxTurns counts requests, so a Wire edition may make twelve tool calls.
 export const WORKLOADS = Object.freeze({
-  search_intent: Object.freeze({ model: 'claude-haiku-5-5', maxTokens: 2000, timeoutMs: 30_000, maxTurns: 1, promptCache: false }),
-  hiring_wire: Object.freeze({ model: 'claude-haiku-5-5', maxTokens: 4000, timeoutMs: 90_000, maxTurns: 13, promptCache: true }),
+  search_intent: Object.freeze({ model: 'claude-haiku-5-5', maxTokens: 2000, timeoutMs: 30_000 }),
+  hiring_wire: Object.freeze({ model: 'claude-haiku-5-5', maxTokens: 4000, timeoutMs: 90_000 }),
 });
 
 // The key's own limit is 50 USD a month (D27). The app's monthly limit stays at
@@ -39,6 +38,8 @@ const FRAMING_TOKENS = 1024;
 const MAX_RESPONSE_BYTES = 262_144;
 const RETRYABLE = new Map([[429, 'provider_rate_limited'], [500, 'provider_unavailable'], [502, 'provider_unavailable'],
   [503, 'provider_unavailable'], [504, 'provider_unavailable'], [529, 'provider_unavailable']]);
+// Whether a refusal ends with the UTC day: the app's or the workload's daily limit.
+export const isDailyLimit = (refusal) => refusal?.scope === 'day' || refusal?.scope === 'workload';
 const SPEND_CODES = new Set(['budget_exhausted', 'budget_halted', 'budget_unavailable']);
 // The provider's spend-limit message has not been observed yet; these phrases
 // are its documented wording for exhausted credit and usage limits.
@@ -158,6 +159,8 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
   };
   const available = (workload) => Object.hasOwn(WORKLOADS, workload) && ledger.status(ANTHROPIC_PROVIDER, workload).available;
 
+  const dailyLimitReached = (workload) => isDailyLimit(ledger.check({ provider: ANTHROPIC_PROVIDER, workload, amountNanodollars: 1 }));
+
   // One request with its own reservation, settlement and at most one retry.
   async function send(workload, body, { subject, signal }) {
     const model = body.model, price = catalogue[model], requestBytes = bytes(body);
@@ -215,64 +218,27 @@ export function createModelClient({ ledger, apiKey, fetch: fetchImpl = globalThi
     }
   }
 
-  // tools: [{name, description, inputSchema, run(args)}], run in this process.
+  // One request, with at most one retry, and its checked JSON answer.
   // subject: {scope:'visitor'|'account', id} whose daily cap the spend counts against, or null.
-  async function call({ workload, system, input, schema, tools = [], subject = null, signal } = {}) {
+  async function call({ workload, system, input, schema, subject = null, signal } = {}) {
     const row = WORKLOADS[workload];
-    if (!row || typeof system !== 'string' || !system || !plain(schema) || !Array.isArray(tools)
-        || tools.some((t) => typeof t?.name !== 'string' || typeof t.run !== 'function' || !plain(t.inputSchema))) throw new ModelError('invalid_request');
+    if (!row || typeof system !== 'string' || !system || !plain(schema)) throw new ModelError('invalid_request');
     const started = now(), model = modelFor(workload);
     const deadline = AbortSignal.timeout(row.timeoutMs), combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const cache = row.promptCache ? { cache_control: { type: 'ephemeral' } } : {};
-    const fixed = { model, max_tokens: row.maxTokens, system: [{ type: 'text', text: system, ...cache }],
+    const { value, usage, costNanodollars } = await send(workload, { model, max_tokens: row.maxTokens, system: [{ type: 'text', text: system }],
       output_config: { format: { type: 'json_schema', schema: decoderSchema(schema) } },
-      ...(tools.length ? { tools: tools.map((t) => ({ name: t.name, description: t.description ?? '', input_schema: t.inputSchema })) } : {}) };
-    const messages = [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(input) }] }];
-    const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, webSearches: 0 };
-    let costNanodollars = 0, replyModel = model;
-    // A failed call still reports what it spent, so execution records keep the cost.
-    const spentOn = (error) => {
-      if (!(error instanceof ModelError)) return error;
-      const last = error.spent;
-      if (last) { for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) usage[key] += last.usage[key]; costNanodollars += last.costNanodollars; replyModel = last.model; }
-      error.spent = costNanodollars > 0 ? { model: replyModel, usage, costNanodollars } : undefined;
-      return error;
-    };
-    try {
-    for (let turn = 1; turn <= row.maxTurns; turn++) {
-      if (combined.aborted) throw new ModelError('task_timeout');
-      // The cache breakpoint moves to the newest block, so each turn reads the last one's prefix.
-      const last = messages.at(-1), marked = row.promptCache
-        ? [...messages.slice(0, -1), { ...last, content: [...last.content.slice(0, -1), { ...last.content.at(-1), ...cache }] }] : messages;
-      const reply = await send(workload, { ...fixed, messages: marked }, { subject, signal: combined });
-      for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) usage[key] += reply.usage[key];
-      costNanodollars += reply.costNanodollars;
-      const content = Array.isArray(reply.value.content) ? reply.value.content : null;
-      if (!content) throw new ModelError('invalid_output');
-      if (reply.value.stop_reason === 'tool_use' && tools.length) {
-        const calls = content.filter((block) => block?.type === 'tool_use');
-        if (!calls.length) throw new ModelError('invalid_output');
-        const results = [];
-        for (const block of calls) {
-          const tool = tools.find((t) => t.name === block.name);
-          if (!tool || typeof block.id !== 'string' || !plain(block.input)) throw new ModelError('invalid_output');
-          results.push({ type: 'tool_result', tool_use_id: block.id, content: JSON.stringify(await tool.run(block.input, { id: block.id })) });
-        }
-        messages.push({ role: 'assistant', content }, { role: 'user', content: results });
-        continue;
-      }
-      // Refusal, max_tokens and any other stop give no usable answer.
-      if (reply.value.stop_reason !== 'end_turn') throw new ModelError('invalid_output');
-      const text = content.filter((block) => block?.type === 'text').map((block) => block.text).join('');
-      let data;
-      try { data = canonicalEnums(JSON.parse(text), schema); } catch { throw new ModelError('invalid_output'); }
-      // The issues name paths and rule codes only, never output text.
-      const issues = validateModelData(data, schema);
-      if (issues.length) throw new ModelError('invalid_output', { issues: issues.slice(0, 8) });
-      return { data, usage, costNanodollars, model: reply.value.model, durationMs: Math.max(0, now() - started), turns: turn };
-    }
-    throw new ModelError('invalid_output');
-    } catch (error) { throw spentOn(error); }
+      messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(input) }] }] }, { subject, signal: combined });
+    // A rejected answer still reports what it spent, so execution records keep the cost.
+    const reject = (details = {}) => new ModelError('invalid_output', { ...details, spent: { model: value.model, usage, costNanodollars } });
+    // Refusal, max_tokens and any other stop give no usable answer.
+    if (!Array.isArray(value.content) || value.stop_reason !== 'end_turn') throw reject();
+    const text = value.content.filter((block) => block?.type === 'text').map((block) => block.text).join('');
+    let data;
+    try { data = canonicalEnums(JSON.parse(text), schema); } catch { throw reject(); }
+    // The issues name paths and rule codes only, never output text.
+    const issues = validateModelData(data, schema);
+    if (issues.length) throw reject({ issues: issues.slice(0, 8) });
+    return { data, usage, costNanodollars, model: value.model, durationMs: Math.max(0, now() - started) };
   }
-  return { available, call, modelFor };
+  return { available, dailyLimitReached, call, modelFor };
 }
