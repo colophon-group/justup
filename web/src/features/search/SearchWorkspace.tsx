@@ -20,6 +20,7 @@ export interface WorkspaceBridge {
   flush: (signal?: AbortSignal) => Promise<void>;
   /** Texts on this page that are missing from the stored copy. */
   unsavedTexts: () => string[];
+  marksUnsent: () => boolean;
   markViewed: (jobId: string) => void;
   mayRetireVisitor: () => boolean;
   visitorRefused: () => boolean;
@@ -79,9 +80,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush, unsavedTexts: workspace.unsavedTexts, markViewed: workspace.markViewed, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired, typedText: workspace.typedText });
+    onPersistenceReady({ flush: workspace.flush, unsavedTexts: workspace.unsavedTexts, marksUnsent: workspace.marksUnsent, markViewed: workspace.markViewed, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired, typedText: workspace.typedText });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush, workspace.unsavedTexts, workspace.markViewed, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired, workspace.typedText]);
+  }, [onPersistenceReady, workspace.flush, workspace.unsavedTexts, workspace.marksUnsent, workspace.markViewed, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired, workspace.typedText]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),
