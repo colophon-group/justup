@@ -73,18 +73,29 @@ test('logout revokes only its own session and repeated or invalid logout is harm
   for (const token of [first.token, undefined, null, '', 'invalid', 'x'.repeat(43), {}, 1]) assert.equal(auth.session(token), null);
 });
 
-test('ending the other sessions keeps the caller and other accounts, and an ended session cannot end the rest', t => {
+test('a session ends only what began before it, and says whether another one is left', t => {
   const { auth, count, signIn, setTime } = fixture(t);
-  const here = signIn(), lost = signIn(), old = signIn(), stranger = signIn('stranger@example.test');
-  auth.logoutOthers(here.token);
-  assert.ok(auth.session(here.token)); assert.ok(auth.session(stranger.token));
-  for (const { token } of [lost, old]) assert.equal(auth.session(token), null);
-  for (const token of [lost.token, undefined, 'invalid']) assert.throws(() => auth.logoutOthers(token), { code: 'unauthenticated', status: 401 });
-  auth.logoutOthers(here.token);
-  assert.equal(count('auth_sessions'), 2);
-  assert.ok(auth.session(signIn().token), 'a later sign-in works as before');
+  const stranger = signIn('stranger@example.test'), stolen = signIn(), twin = signIn();
+  setTime(START + 1000); const here = signIn();
+  for (let attempt = 0; attempt < 2; attempt++) assert.equal(auth.logoutOthers(stolen.token), false);
+  assert.ok(auth.session(here.token)); assert.ok(auth.session(twin.token));
+  assert.equal(auth.logoutOthers(here.token), true);
+  for (const { token } of [stolen, twin]) assert.equal(auth.session(token), null);
+  for (const token of [stolen.token, undefined, 'invalid']) assert.throws(() => auth.logoutOthers(token), { code: 'unauthenticated', status: 401 });
+  assert.equal(auth.logoutOthers(here.token), true, 'nothing left to end');
+  assert.ok(auth.session(here.token)); assert.ok(auth.session(stranger.token)); assert.equal(count('auth_sessions'), 2);
   setTime(here.expiresAt);
   assert.throws(() => auth.logoutOthers(here.token), { code: 'unauthenticated' });
+});
+
+test('the latest sign-in is the latest session, in the same millisecond and after the clock was set back', t => {
+  const { auth, signIn, setTime } = fixture(t), sessions = [signIn(), signIn()];
+  setTime(START - 60_000); const back = signIn(); sessions.push(back, signIn());
+  assert.equal(back.expiresAt, START - 60_000 + SEVEN_DAYS, 'the lifetime counts from the clock');
+  const last = sessions.pop();
+  for (const { token } of sessions) { assert.equal(auth.logoutOthers(token), false); assert.ok(auth.session(last.token)); }
+  assert.equal(auth.logoutOthers(last.token), true);
+  for (const { token } of sessions) assert.equal(auth.session(token), null);
 });
 
 test('any failing step of a sign-in leaves no account, session, revocation or transfer behind', t => {

@@ -16,7 +16,7 @@ async function setup(t, options = {}) {
     signIn: (proof, { consume }) => { consume(); signedIn = true; mutations++; return { account, token, expiresAt: Date.now() + 60_000, created: false }; },
     ...(options.activation?{activateFreePeriod:()=>{if(options.activationError)throw Object.assign(new Error('safe'),options.activationError);mutations++;}}:{}),
     logout: () => { signedIn = false; mutations++; },
-    logoutOthers: () => { mutations++; },
+    logoutOthers: () => { mutations++; return true; },
     deleteAccount: async (_token, { consume }) => { consume(); signedIn = false; mutations++; return { deleted: true }; },
   };
   const calls = [], logs = [];

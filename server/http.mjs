@@ -122,8 +122,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const csrf = (token, guestToken) => digest(token ? `session:${token}` : `guest:${guestToken}`);
   const cookie = (name, value, expiresAt) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${insecure ? '' : '; Secure'}; Max-Age=${Math.max(0, Math.floor((expiresAt - now()) / 1000))}`;
   // Makes this browser known for the account: `cookies` for the reply. An account that is being deleted leaves no trace.
-  function rememberBrowser(account) {
-    const known = billing?.deletionConfirmed(account.id) ? null : personCheck?.known.issue(account.email) ?? null;
+  function rememberBrowser({ account, createdAt }) {
+    const known = billing?.deletionConfirmed(account.id) ? null : personCheck?.known.issue(account.email, createdAt) ?? null;
     return { token: known?.token, cookies: known ? [cookie(knownCookie, known.token, known.expiresAt)] : [] };
   }
   const limit = createRateLimiter({ ceilings: config.rateLimits, keyOf: digest, now });
@@ -262,7 +262,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const result = auth.signIn(proof, { consume: proof.consume, beforeCreate: () => limit(network, 'signup'), previousToken: sessionToken, afterAuthenticated });
         const signedIn=auth.session(result.token);
         if(result.created)try{productRecords?.observe({ownerId:signedIn.account.id,event:'account_registered',key:'registration',viewer:signedIn,locale:interfaceLocale,outcome:'accepted'});}catch{}
-        const known = rememberBrowser(signedIn.account);
+        const known = rememberBrowser(result);
         res.setHeader('Set-Cookie', [cookie(cookieName, result.token, result.expiresAt), ...known.cookies,
           ...[csrfCookie, visitorCookie, codeCookie].map(name => cookie(name, '', now()))]);
         return finish(result.created ? 201 : 200, {...sessionBody(signedIn, result.token, guestToken,null,requestLocale({explicitLocale,cookie:req.headers.cookie,acceptLanguage:req.headers['accept-language'],savedLocale:readingPreferences?.preferences(signedIn.account.id).interfaceLocale??null}),{known:known.token,check:browser.check}),visitorHandoff});
@@ -293,8 +293,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if (method === 'POST' && path === '/session/logout-others') {
         if (Object.keys(body).length) throw problem('invalid_input');
-        auth.logoutOthers(sessionToken, { codeToken: parsedCookies[codeCookie] });
-        return finish(200, { othersLoggedOut: true });
+        return finish(200, { othersLoggedOut: auth.logoutOthers(sessionToken) });
       }
       if (method === 'POST' && path === '/account/deletion-code') {
         const { personCheck: checkToken, ...rest } = body;

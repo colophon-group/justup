@@ -85,8 +85,8 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
     return '';
   });
   const logoutOthers = () => run('Signing out other devices…', async signal => {
-    await client.logoutOthers(signal);
-    return 'Other devices are signed out.';
+    return await client.logoutOthers(signal) ? 'Other devices are signed out.'
+      : 'A more recent sign-in is active on another device. Log out and sign in again here, then sign out other devices.';
   });
 
   return <>
@@ -103,6 +103,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
                 <h2 id="account-name">{accountName(session.user.email)}</h2>
                 <p id="account-email">{session.user.email}</p>
                 <div className="account-actions"><button id="logout" className="button outline" disabled={busy} onClick={() => void logout()}>{t("Log out ↗")}</button><button id="logout-others" className="text-link" aria-disabled={busy} onClick={() => void logoutOthers()}>{t("Sign out other devices")}</button><button id="delete-account" className="text-link" disabled={busy} onClick={() => onDialogChange('delete-account')}>{t("Delete account")}</button></div>
+                <p className="settings-hint">{t("If you think this browser’s own sign-in was copied, log out here too.")}</p>
               </> : <>
                 <h2>{t("Your edition starts here.")}</h2>
                 <p>{t("Keep your searches, follow companies and see the latest matches.")}</p>

@@ -10,6 +10,7 @@ import {
   decodeCompanyCataloguePage,
   decodeCompanyRequest,
   decodeHiringWire,
+  decodeOthersLoggedOut,
   decodeRequestList,
   decodeRequestSubmission,
   decodeResults,
@@ -582,9 +583,9 @@ export class ApiClient {
     }
     this.onAuthenticationChanged?.();
   }
-  /** Ends every other session of this account. This browser and its tabs stay signed in. */
+  /** Ends the sessions of this account from before this one. False: a later one is left, and only a new sign-in here can end it. */
   logoutOthers(signal?: AbortSignal) {
-    return this.request("/session/logout-others", ignored, { method: "POST", signal });
+    return this.request("/session/logout-others", decodeOthersLoggedOut, { method: "POST", signal });
   }
   /** Mails a deletion code to the reader's address. `personCheck` is needed once the codes without a check are used up. */
   requestDeletionCode(body: { personCheck?: string } = {}, signal?: AbortSignal) {

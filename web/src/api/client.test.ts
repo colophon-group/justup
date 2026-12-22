@@ -163,17 +163,21 @@ test("logging out of a session that is already over succeeds and is not an expir
   assert.deepEqual([expired, changes], [0, 1]);
 });
 test("signing out other devices keeps this session, and is an expiry when this one has ended", async () => {
-  let expired = 0, changes = 0, status = 200;
+  let expired = 0, changes = 0, status = 200, othersLoggedOut: unknown = true;
   const client = new ApiClient({
     onSessionExpired: () => expired++,
     onAuthenticationChanged: () => changes++,
     fetch: async (url) => {
       assert.equal(url, "/api/v1/session/logout-others");
-      return json(status === 200 ? { othersLoggedOut: true } : { error: { code: "unauthenticated", message: "Sign in to continue." } }, status);
+      return json(status === 200 ? { othersLoggedOut } : { error: { code: "unauthenticated", message: "Sign in to continue." } }, status);
     },
   });
   client.setSession(session());
-  await client.logoutOthers();
+  assert.equal(await client.logoutOthers(), true);
+  othersLoggedOut = false;
+  assert.equal(await client.logoutOthers(), false);
+  othersLoggedOut = undefined;
+  await assert.rejects(client.logoutOthers());
   assert.deepEqual([expired, changes], [0, 0]);
   status = 401;
   await assert.rejects(client.logoutOthers());
