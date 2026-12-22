@@ -1740,12 +1740,6 @@ export const messages = {
     "Non siamo riusciti a identificare l’azienda con certezza. Prova il sito o il nome completo.",
     "No pudimos identificar esta empresa con seguridad. Prueba con su web o nombre completo."
   ],
-  "Identity requested · collection not confirmed": [
-    "Identität angefragt · Erfassung nicht bestätigt",
-    "Identité demandée · collecte non confirmée",
-    "In fase di aggiunta",
-    "En proceso de alta"
-  ],
   "Monitoring": [
     "Wird überwacht",
     "Suivi actif",
@@ -1762,7 +1756,8 @@ export const messages = {
   "Monitoring evidence unavailable": ["Überwachung derzeit nicht bestätigt", "Suivi actuellement non confirmé", "Monitoraggio attualmente non confermato", "Monitorización sin confirmar por ahora"],
   "View positions": ["Stellen ansehen", "Voir les offres", "Vedi le posizioni", "Ver las ofertas"],
   "More positions": ["Weitere Stellen", "Plus d’offres", "Altre posizioni", "Más ofertas"],
-  "No recent positions.": ["Keine aktuellen Stellen.", "Aucune offre récente.", "Nessuna posizione recente.", "No hay ofertas recientes."],
+  "No positions in the last 14 days.": ["Keine Stellen aus den letzten 14 Tagen.", "Aucune offre sur les 14 derniers jours.", "Nessuna posizione negli ultimi 14 giorni.", "No hay ofertas de los últimos 14 días."],
+  "No positions first seen 2–14 days ago.": ["Keine Stellen, die wir vor 2–14 Tagen erfasst haben.", "Aucune offre repérée il y a 2 à 14 jours.", "Nessuna posizione rilevata 2–14 giorni fa.", "No hay ofertas detectadas hace 2–14 días."],
   "Positions are temporarily unavailable.": ["Stellen sind vorübergehend nicht verfügbar.", "Les offres sont momentanément indisponibles.", "Le posizioni non sono disponibili al momento.", "Las ofertas no están disponibles temporalmente."],
   "Coverage not reported": [
     "Abdeckung nicht gemeldet",
@@ -2031,7 +2026,7 @@ export const messages = {
   "Finding the company…": ["Unternehmen wird gesucht…", "Recherche de l’entreprise…", "Ricerca dell’azienda…", "Buscando la empresa…"],
   "We review requests one by one.": ["Wir prüfen Anfragen einzeln.", "Nous examinons les demandes une par une.", "Esaminiamo le richieste una alla volta.", "Tramitamos las solicitudes una a una."],
   "Jobs will appear once we start checking the company’s career page.": ["Stellen erscheinen, sobald wir die Karriereseite des Unternehmens prüfen.", "Les offres apparaîtront dès que nous vérifierons la page carrière de l’entreprise.", "Le offerte appariranno quando inizieremo a controllare la pagina carriere dell’azienda.", "Las ofertas aparecerán cuando empecemos a monitorizar la página de empleo de la empresa."],
-  "Enter the company’s official website, with https://. Links to application portals don’t work here.": ["Gib die offizielle Website des Unternehmens mit https:// ein. Links zu Bewerbungsportalen funktionieren hier nicht.", "Indiquez le site officiel de l’entreprise, avec https://. Les liens vers des portails de candidature ne fonctionnent pas ici.", "Inserisci il sito ufficiale dell’azienda, con https://. I link a portali di candidatura non bastano.", "Escribe la web oficial de la empresa, con https://. No sirven los enlaces a portales de candidaturas."],
+  "Enter the company’s official website, with https://. Links to application portals don’t work here.": ["Gib die offizielle Website des Unternehmens mit https:// ein. Links zu Bewerbungsportalen funktionieren hier nicht.", "Indiquez le site officiel de l’entreprise, avec https://. Les liens vers des portails de candidature ne fonctionnent pas ici.", "Inserisci il sito ufficiale dell’azienda, con https://. I link a portali di candidatura non funzionano qui.", "Escribe la web oficial de la empresa, con https://. No sirven los enlaces a portales de candidaturas."],
   "These links lead to different websites. Which one is the company’s official website?": ["Diese Links führen zu verschiedenen Websites. Welche ist die offizielle Website des Unternehmens?", "Ces liens mènent à des sites différents. Lequel est le site officiel de l’entreprise ?", "Questi link portano a siti diversi. Qual è il sito ufficiale dell’azienda?", "Estos enlaces llevan a webs distintas. ¿Cuál es la web oficial de la empresa?"],
   "Company research is temporarily unavailable.": ["Die Unternehmensrecherche ist vorübergehend nicht verfügbar.", "L’identification de nouvelles entreprises est momentanément indisponible.", "L’identificazione di nuove aziende non è al momento disponibile.", "La identificación de empresas nuevas no está disponible en este momento."],
   "Company research has reached its spending limit.": ["Die Unternehmensrecherche hat ihr Limit erreicht.", "L’identification de nouvelles entreprises a atteint sa limite.", "L’identificazione di nuove aziende ha raggiunto il suo limite.", "La identificación de empresas nuevas ha alcanzado su límite."],

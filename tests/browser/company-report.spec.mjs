@@ -294,6 +294,17 @@ test('more roles than the rows: seven role and pay rows shown, every role ranked
   expect(errors).toEqual([]);
 });
 
+test('an empty position list names the days it covers: 14 with full access, without the newest two otherwise', async ({ page }) => {
+  let fullAccess;
+  await mockApi(page, { 'GET /session': () => session({ access: { ...session().access, fullAccess } }), 'GET /companies/library/report': fullCompanyReport('library'),
+    'GET /companies/library/positions': { items: [], continuation: { state: 'exhausted', cursor: null } } });
+  for (const [access, text] of [[true, 'No positions in the last 14 days.'], [false, 'No positions first seen 2–14 days ago.']]) {
+    fullAccess = access;
+    await page.goto('about:blank'); await page.goto('/companies/library#positions');
+    await expect(page.locator('#positions p')).toHaveText(text);
+  }
+});
+
 test('the page says when the report is loading and when it failed, and a retry shows it', async ({ page }) => {
   let answer; const reads = [];
   await mockApi(page, { 'GET /session': session({ user: null }),

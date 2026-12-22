@@ -169,7 +169,7 @@ const departures: Partial<Record<MessageKey, Partial<Record<Translated, string>>
   'Priority for your company requests': { fr: correction },
   'Try your edition free for a week. No card required.': { de: correction, es: correction },
   'No automatic charge at the end of your free period.': { de: 'As "Free period ended".', es: correction },
-  'Jobs will appear once we start checking the company’s career page.': { es: 'As "Its company profile is ready."' },
+  'Jobs will appear once we start checking the company’s career page.': { es: '"Monitorizar" is what Justup does; "revisar" reads as an approval.' },
 };
 
 test('de, fr and es use the design\'s translation wherever the design has the string', () => {

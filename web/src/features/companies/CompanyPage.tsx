@@ -8,7 +8,7 @@ import { ApiError, type ApiClient, errorText, isAbortError } from '../../api/cli
 import type { PublicDocumentState } from '../../public/metadata.ts';
 import type { Company, CompanyReport } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
-import { companyCoverageLabel, isBeingAdded, listingsUpdated, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
+import { coverageLabel, isBeingAdded, listingsUpdated, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
 import { HiringOverTime } from './HiringOverTime.tsx';
 import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics } from './ReportFigures.tsx';
 import { CompanyGlobe } from './CompanyGlobe';
@@ -103,7 +103,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         <h1>{company.name}</h1>
         <div className="company-subtitle"><CompanyMark company={company} />{company.industry ? <span>{company.industry}</span> : null}</div>
         {company.description ? <p className="report-description">{company.description}</p> : null}
-        <div className="report-facts"><p>{companyCoverageLabel(company, locale, monitoringTime)}</p>
+        <div className="report-facts"><p>{coverageLabel(company.coverage?.state, locale)}</p>
           {updated ? <p>{updated}</p> : null}
           {company.setup?.updatedAt ? <p>{monitoringLabel(company.setup, locale, monitoringTime)}</p> : null}</div>
       </div>
@@ -132,7 +132,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         {hasListingNotes(companyReport) ? <ListingNotes report={companyReport} /> : null}
       </div> : null}
     </>}
-    {positionsReady && !beingAdded ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} /> : null}
+    {positionsReady && !beingAdded ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} fullAccess={fullAccess} /> : null}
     <ReportRecord report={companyReport} pending={pending} failed={reportRead === 'failed' && !beingAdded} onRetry={() => setReportRetry(value => value + 1)} />
   </section>;
 }

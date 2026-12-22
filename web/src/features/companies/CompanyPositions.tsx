@@ -5,7 +5,7 @@ import type {CompanyPositionsPage} from '../../api/types.ts';
 import {useInterfaceLocale} from '../../i18n/LocaleProvider.tsx';
 import {JobRow} from '../search/JobRow.tsx';
 
-export function CompanyPositions({client, companyId}: {client:ApiClient; companyId:string}) {
+export function CompanyPositions({client, companyId, fullAccess}: {client:ApiClient; companyId:string; fullAccess:boolean}) {
   const {t} = useInterfaceLocale();
   const [request, setRequest] = useState<{cursor:string | null}>();
   const [page, setPage] = useState<CompanyPositionsPage>();
@@ -62,7 +62,7 @@ export function CompanyPositions({client, companyId}: {client:ApiClient; company
     {unavailable ? <><p role="status">{t('Positions are temporarily unavailable.')}</p>
       <button className="text-link" onClick={() => setRequest({cursor:null})}>{t('Try again')}</button></> : null}
     {state === 'ready' && page?.continuation.state === 'exhausted' && !page.items.length
-      ? <p>{t('No recent positions.')}</p> : null}
+      ? <p>{t(fullAccess ? 'No positions in the last 14 days.' : 'No positions first seen 2–14 days ago.')}</p> : null}
     {state === 'idle' ? <button className="text-link" onClick={() => {
       history.replaceState(history.state,'','#positions');
       setRequest({cursor:null});
