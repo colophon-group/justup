@@ -510,8 +510,9 @@ To change the Claude Code version, verify the signature of that version's `manif
 
 After the first deployment, check on the host as root:
 
-- `justup-deploy check-network` succeeds. From inside the limits of the API and the tunnel it tries other loopback ports, the
-  host's own addresses and the system bus. systemd starts a unit also when the kernel cannot enforce its limits, and only
+- `justup-deploy check-network` succeeds. From inside the limits of the API and the tunnel it tries ports that it opens
+  itself on the loopback and on the host's own addresses, and looks whether the system bus is visible. It connects to no
+  other service. systemd starts a unit also when the kernel cannot enforce its limits, and only
   this shows it.
 - `justup-deploy start-ingest` has been run, and the [first run](../ingest/README.md#start-the-first-run) is accepted.
 - `justup-deploy start-backups new-installation` has been run after that, `systemctl start justup-backup.service`

@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -61,6 +62,12 @@ def request(archive, config=None, extra=()):
             outer.addfile(member, io.BytesIO(content))
     output.seek(0)
     return output
+
+
+def packed(pages=1, content=4096):
+    """A packed file that starts as a database of so many pages of 4096 bytes does."""
+    head = b"SQLite format 3\0" + (4096).to_bytes(2, "big") + bytes(10) + pages.to_bytes(4, "big")
+    return gzip.compress(head + bytes(content - len(head)))
 
 
 class DeployTest(unittest.TestCase):
@@ -189,7 +196,7 @@ class DeployTest(unittest.TestCase):
         for directory, names in {SET: tuple(tool.SET_FILES), "journal": ("manifest.json", "manifest.sig", "deletion-journal.jsonl")}.items():
             (self.volume / "backups" / directory).mkdir()
             for name in names:
-                (self.volume / "backups" / directory / name).write_bytes(gzip.compress(b"copied") if name.endswith(".gz") else b"copied")
+                (self.volume / "backups" / directory / name).write_bytes(packed() if name.endswith(".gz") else b"copied")
         self.commands.clear()
 
     def started(self):
@@ -748,10 +755,29 @@ class DeployTest(unittest.TestCase):
         # systemd ignores the spaces, takes the last user, and joins a line that ends with a backslash to the next one.
         for change in ("  ExecStart=/bin/sh", "User = root", "\tUser=root", "SupplementaryGroups=docker", "SupplementaryGroups = justup-preview-state docker",
                        "BindPaths=/etc:/var/tmp", "BindPaths=/srv/justup_preview/tmp/api:/etc", "ReadWritePaths=/srv/justup_preview/state /etc", "ReadWritePaths=/srv/justup_preview/../../etc",
-                       "EnvironmentFile=-/etc/environment", "AmbientCapabilities=CAP_NET_ADMIN", "BindReadOnlyPaths=/root", "TTYPath=/dev/tty1", "# note \\\nUser=root", "\u00a0User=root", "[Install]\nAlias=docker.service", "StandardOutput=file:/etc/passwd", "StandardError=append:/root/x", "IPAddressAllow=any", "IPAddressAllow=127.0.0.1/32 0.0.0.0/0"):
+                       "EnvironmentFile=-/etc/environment", "AmbientCapabilities=CAP_NET_ADMIN", "BindReadOnlyPaths=/root", "TTYPath=/dev/tty1", "# note \\\nUser=root", "\u00a0User=root", "[Install]\nAlias=docker.service", "StandardOutput=file:/etc/passwd", "StandardError=append:/root/x", "NoNewPrivileges=no", "ProtectSystem=", "SystemCallFilter=", "SystemCallFilter=@mount", "IPAddressDeny=", "RestrictNamespaces=no", "InaccessiblePaths=",
+                       "ExecStart=/srv/justup_preview/current/runtime/bin/node other.mjs", "[Nothing]\nUser=root", "IPAddressAllow=any", "IPAddressAllow=127.0.0.1/32 0.0.0.0/0"):
             with self.subTest(change), self.assertRaises(tool.Refused):
                 tool.check_unit("justup-preview-api.service", api.replace("[Service]", f"[Service]\n{change}"))
         tool.check_unit("justup-preview-api.service", api.replace("User=", "  User = "))
+        # systemd ignores a setting in a section where it does not belong, and would start the service as root.
+        user = "User=justup-preview-api\n"
+        for section in ("Unit", "Install", "Nothing"):
+            text = api.replace(user, "") + f"[{section}]\n{user}"
+            with self.subTest(section), self.assertRaisesRegex(tool.Refused, rf"User in \[{section}\]"):
+                tool.check_unit("justup-preview-api.service", text)
+        for text, message in ((user + api, r"User in \[None\]"), (api.replace(user, ""), "own Justup user"), (re.sub("ExecStart=.*\n", "", api), "exactly one program"),
+                              (api.replace("ExecStart=/srv/justup_preview/current/", "ExecStart=/srv/justup_preview/current/../../../bin/"), "outside the release"),
+                              (api.replace("-/run/docker.sock ", ""), "must hide")):
+            with self.subTest(message), self.assertRaisesRegex(tool.Refused, message):
+                tool.check_unit("justup-preview-api.service", text)
+        for path in [path for directory in (HERE, HERE / "../ingest") for path in directory.glob("*.service")]:
+            for key in {**tool.HARDENING, **tool.HARDENING_OF.get(path.name, {})}:
+                with self.subTest(f"{path.name} without {key}"), self.assertRaises(tool.Refused):
+                    tool.check_unit(path.name, re.sub(rf"(?m)^{key}=.*\n", "", path.read_text()))
+        mount = (HERE / tool.MOUNT).read_text()
+        with self.assertRaisesRegex(tool.Refused, "opens more"):
+            tool.check_unit(tool.MOUNT, mount.replace("nodev,nosuid,", ""))
         accepting = (HERE / "../ingest" / tool.ACCEPT_DROP).read_text()
         tool.check_unit(tool.ACCEPT_DROP, accepting)
         with self.assertRaisesRegex(tool.Refused, "outside the release"):
@@ -793,6 +819,23 @@ class DeployTest(unittest.TestCase):
         self.assertIn("--property=User=justup-preview-runner", billing)
         self.assertEqual([entry for entry in self.outcomes() if entry[0].endswith(f"{SET} {SET}")], [(f"restore {SET} {SET}", "started"), (f"restore {SET} {SET}", "done")])
         self.assertEqual((self.volume / "audit.log").stat().st_mode & 0o777, 0o600)
+
+    def test_the_size_of_a_database_is_never_guessed(self):
+        self.with_backup()
+        file = self.volume / "backups" / SET / "preview.sqlite.gz"
+        size = lambda: tool.unpacked_size(io.BytesIO(file.read_bytes()), file.stat().st_size)
+        self.assertEqual(size(), 4096)
+        # The end of the file is the same for one page and for one page and 4 GiB.
+        file.write_bytes(packed(2**20 + 1))
+        self.assertEqual(size(), 4 * 1024**3 + 4096)
+        self.free = 4 * 1024**3
+        with self.assertRaisesRegex(tool.Refused, "free"):
+            self.ask(f"restore {SET} {SET}")
+        for content in (packed(2), gzip.compress(b"copied"), b"copied", b""):
+            file.write_bytes(content)
+            with self.subTest(content[:8]), self.assertRaisesRegex(tool.Refused, "cannot be told; nothing was stopped"):
+                self.ask(f"restore {SET} {SET}")
+        self.assertNotIn("stop", [command[1] for command in self.commands])
 
     def test_a_refused_restore_starts_the_old_database_again(self):
         self.with_backup()
@@ -1159,9 +1202,8 @@ class DeployTest(unittest.TestCase):
 
     def test_a_restore_asks_for_the_unpacked_database_once(self):
         self.with_backup()
-        packed = self.volume / "backups" / SET / "preview.sqlite.gz"
-        # A gzip file ends with the size of its content.
-        packed.write_bytes(packed.read_bytes()[:-4] + (2**31).to_bytes(4, "little"))
+        # Only the start and the end of the file are read, so it can claim a size.
+        (self.volume / "backups" / SET / "preview.sqlite.gz").write_bytes(packed(2**19)[:-4] + (2**31).to_bytes(4, "little"))
         self.free = 2**31 + 512 * 1024**2 - 1
         with self.assertRaisesRegex(tool.Refused, "too little free space.*nothing was stopped"):
             self.ask(f"restore {SET} {SET}")
@@ -1381,11 +1423,14 @@ class DeployTest(unittest.TestCase):
         self.deploy(0)
         self.mails.clear()
         with open(self.volume / "audit.log", "ab") as file:
-            file.write(b'[]\n"x"\n{"at":1,"request":"deploy","outcome":"done"}\n\xff\n{"at":"2026-01-01T')
+            file.write(b'[]\n"x"\n{"at":1,"request":"deploy","outcome":"done"}\n\xff\n' + bytes(64) + b'{"at":"2026-01-01T')
         self.deploy(1)
         self.assertEqual(len(self.mails), 2)
         for mail in self.mails:
             self.assertIn("5 lines of the audit log cannot be read", mail)
+        shown = self.ask("logs audit")["lines"]
+        self.assertIn("?" * 64 + '{"at":"2026-01-01T', shown)
+        self.assertTrue(all(line and line.isascii() and line.isprintable() for line in shown))
         self.assertRegex(self.mails[0], rf"^2026-01-01T[0-9:]+Z deploy {RELEASES[1][1]}: started\n.*switching from")
 
     def test_every_request_leaves_a_line(self):

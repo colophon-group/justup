@@ -206,6 +206,9 @@ test('only an explicit command replaces a lost or damaged journal, and earlier b
   const files = storage(t), f = await start(t, files), backup = f.backup('restored.sqlite'); await f.close();
   const renew = () => { const store = openStore(files.dbPath); try { startNewDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT }); } finally { store.close(); } };
   assert.throws(renew, /intact/);
+  const fresh = openStore(join(files.dir, 'other.sqlite')), broken = join(files.dir, 'broken.jsonl'); writeFileSync(broken, 'x\n');
+  try { assert.deepEqual(startNewDeletionJournal({ db: fresh.db, path: broken, now: () => AT }), { deletionsKept: 0, unreadableLines: 1 }, 'Also for a database that has no note yet'); } finally { fresh.close(); }
+  for (const name of fs.readdirSync(files.dir)) if (name.startsWith('broken')) rmSync(join(files.dir, name));
   appendFileSync(files.journalPath, 'not a journal line\n'); await assert.rejects(start(t, files), /damaged/);
   renew(); await (await start(t, files)).close();
   assert.equal(fs.readdirSync(files.dir).filter(name => name.endsWith('.old')).length, 1);
@@ -224,8 +227,9 @@ test('a damaged journal hands its readable deletions to the new one with their d
   store.transaction(() => journal.record('account', 'second')); journal.maintain();
   // The line that says the deletion was rolled back is lost, but the database saw the journal since and still has the record.
   writeFileSync(files.journalPath, readFileSync(files.journalPath, 'utf8').replace(/^\{"journal.*$/mu, 'x').replace(/^\{"kept.*$/mu, '{"kept'));
+  const earlier = `${files.journalPath}.${clock}.0.old`; writeFileSync(earlier, 'x');
   clock += DAY; journal.maintain();
-  assert.deepEqual(journal.state(), { ok: false });
+  assert.deepEqual([journal.state(), existsSync(earlier)], [{ ok: false }, false], 'The state of the journal keeps no file that was set aside');
   assert.deepEqual(events[0], { event: 'deletion_kept', kind: 'search' });
   assert.deepEqual(startNewDeletionJournal({ db: store.db, path: files.journalPath, now }), { deletionsKept: 2, unreadableLines: 2 });
   assert.deepEqual(files.lines(), [{ at: AT, kind: 'search', id: 'first' }, { at: AT + DAY, kind: 'account', id: 'second' }]);
@@ -238,6 +242,37 @@ test('a damaged journal hands its readable deletions to the new one with their d
   assert.deepEqual([renewed.state(), existsSync(aside)], [{ ok: true }, false]);
   clock = AT + DELETION_RETENTION_MS; renewed.maintain();
   assert.deepEqual(files.lines().map(line => line.id), ['second'], 'Seven days count from the deletion');
+});
+
+test('a takeover that a power cut ends at any step loses no deletion when it runs again', t => {
+  const names = ['openSync', 'writeFileSync', 'fsyncSync', 'renameSync', 'rmSync'], real = Object.fromEntries(names.map(name => [name, fs[name]]));
+  const restore = () => { Object.assign(fs, real); syncBuiltinESMExports(); };
+  t.after(restore);
+  let steps = 0;
+  for (let cut = 0; cut <= steps; cut++) {
+    const files = storage(t), store = openStore(files.dbPath), run = () => startNewDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT + cut });
+    try {
+      const journal = openDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT });
+      for (const id of ['first', 'second']) store.transaction(() => journal.record('search', id));
+      const damaged = `${readFileSync(files.journalPath, 'utf8').replace(/^.*\n/u, 'x\n')}torn`; writeFileSync(files.journalPath, damaged);
+      let left = cut || Infinity, count = 0;
+      // From the cut on nothing reaches the disk, not even the clean-up. A write that is cut off leaves a part.
+      const step = () => { count++; if (--left <= 0) throw Object.assign(new Error('power cut'), { code: 'EIO' }); };
+      for (const name of names) fs[name] = (...args) => {
+        try { step(); } catch (error) { if (name === 'writeFileSync' && left === 0) real[name](args[0], args[1].slice(0, args[1].length >> 1)); throw error; }
+        return real[name](...args);
+      };
+      syncBuiltinESMExports();
+      const exec = store.db.exec.bind(store.db); store.db.exec = sql => { if (sql === 'COMMIT') step(); return exec(sql); };
+      try { if (cut) assert.throws(run, /power cut|EIO/); else { run(); steps = count; } } finally { restore(); delete store.db.exec; }
+      assert.ok(existsSync(files.journalPath), `The journal keeps its name after step ${cut}`);
+      if (cut) assert.deepEqual(run(), { deletionsKept: 2, unreadableLines: 2 }, `After step ${cut}`);
+      assert.ok(fs.readdirSync(files.dir).some(name => name.endsWith('.2.old') && readFileSync(join(files.dir, name), 'utf8') === damaged), `The damaged file is kept after step ${cut}`);
+      assert.deepEqual(files.lines().map(line => line.id), ['first', 'second']);
+      const renewed = openDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT + cut }); renewed.maintain(); assert.equal(renewed.state().ok, true);
+    } finally { restore(); store.close(); }
+  }
+  assert.ok(steps > 10);
 });
 
 test('a journal that may not be read is an error, and one with a second name is taken over whole', { skip: process.getuid?.() === 0 ? 'root reads every file' : false }, t => {

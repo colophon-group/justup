@@ -36,18 +36,18 @@ const stored = (db, { kind, id }) => hasTable(db, TABLES[kind]) && Boolean(db.pr
 // The first line is {journal,since}: the journal's identity and the time from
 // which it is complete. Then {at,kind,id} per deletion, and {kept} for a
 // deletion whose transaction rolled back.
-function readText(path, { anyLinks = false } = {}) {
+function readBytes(path, { anyLinks = false } = {}) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
     if (!info.isFile() || !anyLinks && info.nlink !== 1) throw new Error('The deletion journal is not a regular file.');
-    return readFileSync(fd, 'utf8');
+    return readFileSync(fd);
   } finally { closeSync(fd); }
 }
 const isEntry = line => exact(line, 'at,kind,id') && Number.isSafeInteger(line.at) && Object.hasOwn(TABLES, line.kind) && ID.test(line.id);
 const keep = (entries, id) => { for (const entry of entries) if (entry.id === id) entry.kept = true; };
 function read(path) {
-  const text = readText(path);
+  const text = readBytes(path).toString('utf8');
   // An append cut short has no newline, and its SQL transaction never committed.
   const whole = text.slice(0, text.lastIndexOf('\n') + 1), entries = [];
   try {
@@ -66,20 +66,20 @@ function read(path) {
 // that was cut off leaves, does not matter here. A file that cannot be read at all is an error, not an empty journal.
 function salvage(path) {
   const entries = [];
-  let text, unreadable = 0;
-  try { text = readText(path, { anyLinks: true }); }
+  let bytes, unreadable = 0;
+  try { bytes = readBytes(path, { anyLinks: true }); }
   catch (error) { throw new Error(`The present deletion journal cannot be read (${error.code ?? 'not a regular file'}), so nothing was changed. Repair that first.`, { cause: error }); }
-  for (const part of text.split('\n')) {
+  for (const part of bytes.toString('utf8').split('\n')) {
     if (!part) continue;
     let line; try { line = JSON.parse(part); } catch { line = null; }
     if (exact(line, 'kept')) keep(entries, line.kept);
     else if (isEntry(line)) entries.push({ ...line, kept: false });
     else if (!exact(line, 'journal,since')) unreadable++;
   }
-  return { entries: entries.filter(entry => !entry.kept), unreadable };
+  return { bytes, entries: entries.filter(entry => !entry.kept), unreadable };
 }
 
-// Journals set aside, with the time and the number of unreadable lines in their name, and what a write that was cut off
+// Copies of damaged journals, with the time and the number of unreadable lines in their name, and what a write that was cut off
 // left. Call it while writes are held off.
 function asideFiles(path) {
   const name = `${basename(path)}.`;
@@ -89,21 +89,23 @@ function asideFiles(path) {
   });
 }
 
+const unreadableLines = files => files.reduce((sum, file) => sum + (file.unreadable ?? 0), 0);
+
 function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
 
-function replace(path, { journal, since, entries }) {
-  const temporary = `${path}.${randomUUID()}.tmp`;
+// Puts a whole file under `path`, or leaves what is there. In shared storage, whose directory hands its group on, the
+// group may read: the backup runs as its own user.
+function writeWhole(path, content) {
+  const directory = dirname(path), temporary = `${path}.${randomUUID()}.tmp`;
   try {
-    // In shared storage, whose directory hands its group on, the group may read: the backup runs as its own user.
-    const fd = openSync(temporary, 'wx', statSync(dirname(path)).mode & 0o2000 ? 0o640 : 0o600);
-    try {
-      writeFileSync(fd, [{ journal, since }, ...entries.map(({ at, kind, id }) => ({ at, kind, id }))].map(line => `${JSON.stringify(line)}\n`).join(''));
-      fsyncSync(fd);
-    } finally { closeSync(fd); }
+    const fd = openSync(temporary, 'wx', statSync(directory).mode & 0o2000 ? 0o640 : 0o600);
+    try { writeFileSync(fd, content); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(temporary, path);
-    syncDirectory(dirname(path));
+    syncDirectory(directory);
   } finally { rmSync(temporary, { force: true }); }
 }
+const replace = (path, { journal, since, entries }) =>
+  writeWhole(path, [{ journal, since }, ...entries.map(({ at, kind, id }) => ({ at, kind, id }))].map(line => `${JSON.stringify(line)}\n`).join(''));
 
 function exists(path) {
   try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
@@ -195,20 +197,26 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     setImmediate(() => { try { settle(); } catch (error) { setWorking(false, error); /* The next deletion, maintenance or startup settles it. */ } });
   }
 
+  // A damaged journal must not keep an earlier one that was set aside.
+  function deleteAside() {
+    transaction(db, () => {
+      aside = asideFiles(path).filter(file => {
+        const stays = file.at !== undefined && Math.abs(now() - file.at) < file.keptMs;
+        if (!stays) rmSync(file.path, { force: true, recursive: true });
+        return stays;
+      });
+    });
+  }
+
   function maintain() {
     try {
-      settle();
+      try { deleteAside(); } finally { settle(); }
       transaction(db, () => {
         const state = current(), at = currentTime(), cutoff = now() - DELETION_RETENTION_MS;
         writeNote(db, { journal: state.journal, at, last: newest(state.entries) });
         if (state.entries.some(entry => entry.at <= cutoff)) replace(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
           entries: state.entries.filter(entry => entry.at > cutoff && !entry.kept) });
         end = null;
-        aside = asideFiles(path).filter(file => {
-          const stays = file.at !== undefined && Math.abs(now() - file.at) < file.keptMs;
-          if (!stays) rmSync(file.path, { force: true, recursive: true });
-          return stays;
-        });
       });
       setWorking(true);
     } catch (error) { setWorking(false, error); }
@@ -233,26 +241,27 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
   });
   // Until when a damaged journal, which the operator has to know about, lies beside this one, and how much of it is unreadable.
   const state = () => ({ ok: working, ...aside.length && { setAsideUntil: new Date(Math.max(...aside.map(file => file.at + file.keptMs))).toISOString(),
-    unreadableLines: aside.reduce((sum, file) => sum + file.unreadable, 0) } });
+    unreadableLines: unreadableLines(aside) } });
   return { state, record, settle, maintain };
 }
 
 // Starts a journal for a live database whose own is lost or damaged. Returns how many deletions it took over, and how
-// many lines of the old file it could not read. The old file stays aside for a while. No earlier backup is covered by the new one.
+// many lines of the old file it could not read. A copy of the old file stays aside for a while. No earlier backup is covered
+// by the new one. Cut off at any point, it can run again: the name always has the old file or the new one.
 export function startNewDeletionJournal({ db, path, now = Date.now }) {
   return transaction(db, () => {
     createNote(db);
     const note = readNote(db);
-    let entries = [], unreadable = 0;
+    let entries = [];
     if (exists(path)) {
       let usable = false;
-      try { usable = !note || mismatch(note, read(path)) === null; } catch { /* Damaged. */ }
+      try { const state = read(path); usable = !note || mismatch(note, state) === null; } catch { /* Damaged. */ }
       if (usable) throw new Error('The deletion journal is intact and stays in use.');
       // A record that was still stored when the database saw the journal later was not deleted after all.
       const old = salvage(path);
-      unreadable = old.unreadable;
       entries = old.entries.filter(entry => entry.at > now() - DELETION_RETENTION_MS && !(note && entry.at <= note.seen_at && stored(db, entry)));
-      renameSync(path, `${path}.${now()}.${unreadable}.old`);
+      // An earlier run that was cut off may have copied it already.
+      if (!asideFiles(path).some(file => file.at !== undefined && readFileSync(file.path).equals(old.bytes))) writeWhole(`${path}.${now()}.${old.unreadable}.old`, old.bytes);
     }
     // Any other record that is still stored shows an older copy of the database. It keeps the time it last saw its journal, so
     // that the API refuses it until it was prepared.
@@ -260,7 +269,7 @@ export function startNewDeletionJournal({ db, path, now = Date.now }) {
     const journal = randomUUID(), at = older ? note?.seen_at ?? 0 : Math.max(now(), note?.seen_at ?? 0);
     replace(path, { journal, since: at, entries });
     writeNote(db, { journal, at, last: newest(entries) });
-    return { deletionsKept: entries.length, unreadableLines: unreadable };
+    return { deletionsKept: entries.length, unreadableLines: unreadableLines(asideFiles(path)) };
   });
 }
 

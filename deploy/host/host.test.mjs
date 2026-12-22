@@ -117,11 +117,11 @@ test('the login rule allows one command without arguments', async () => {
 });
 
 test('the probe tells what it reaches', async t => {
-  const directory = await temporary(t), path = join(directory, 'socket'), server = createServer(socket => socket.end()).listen(0, '127.0.0.1'), local = createServer(socket => socket.end()).listen(path);
-  await Promise.all([once(server, 'listening'), once(local, 'listening')]);
+  const directory = await temporary(t), server = createServer(socket => socket.end()).listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const { port } = server.address(), gone = join(directory, 'gone');
-  assert.deepEqual(await Promise.all([{ tcp: ['127.0.0.1', port] }, { udp: ['127.0.0.1', port] }, { unix: path }, { unix: gone }].map(target => probe(target))), ['reached', 'reached', 'reached', 'ENOENT']);
-  await Promise.all([server, local].map(item => new Promise(resolve => item.close(resolve))));
+  assert.deepEqual(await Promise.all([{ tcp: ['127.0.0.1', port] }, { udp: ['127.0.0.1', port] }, { path: directory }, { path: gone }].map(target => probe(target))), ['reached', 'reached', 'reached', 'ENOENT']);
+  await new Promise(resolve => server.close(resolve));
   assert.equal(await probe({ tcp: ['127.0.0.1', port] }), 'ECONNREFUSED');
 });
 
@@ -147,18 +147,18 @@ test('the API answers but opens no connection, and the tunnel reaches nothing on
   assert.equal(answer?.status, 200, 'The API answers under its own restrictions');
   await answer.body.cancel();
 
-  // The address of the machine itself, which `install` denies, and a socket that every user may open.
+  // The address of the machine itself, which `install` denies.
   const own = Object.values(networkInterfaces()).flat().find(({ family, internal }) => family === 'IPv4' && !internal).address, { port } = other.address();
   const outside = createServer(socket => socket.on('error', () => {}).end()).listen(0, own);
   t.after(() => outside.close());
   await once(outside, 'listening');
-  const targets = { api: { tcp: [host, 18787] }, loopback: { tcp: ['127.0.0.1', port] }, datagram: { udp: ['127.0.0.1', port] }, own: { tcp: [own, outside.address().port] }, systemBus: { unix: '/run/dbus/system_bus_socket' } };
-  const program = fileURLToPath(new URL('./network-probe.mjs', import.meta.url)), command = [process.execPath, program, JSON.stringify(targets)];
-  const all = Object.fromEntries(Object.keys(targets).map(name => [name, 'reached']));
-  assert.deepEqual(JSON.parse(execFileSync(command[0], command.slice(1), { encoding: 'utf8' })), all, 'Without limits everything is reached');
-  const inside = (name, ...more) => JSON.parse(execFileSync('sudo', start(`${id}-probe`, name, ['--pipe', '--wait', ...more], command), { encoding: 'utf8', timeout: 60_000 }));
+  const targets = { api: { tcp: [host, 18787] }, loopback: { tcp: ['127.0.0.1', port] }, datagram: { udp: ['127.0.0.1', port] }, own: { tcp: [own, outside.address().port] } };
+  const program = fileURLToPath(new URL('./network-probe.mjs', import.meta.url)), command = more => [process.execPath, program, JSON.stringify({ ...targets, ...more })], systemBus = { path: '/run/dbus' };
+  const all = Object.fromEntries([...Object.keys(targets), 'systemBus'].map(name => [name, 'reached'])), [node, ...rest] = command({ systemBus });
+  assert.deepEqual(JSON.parse(execFileSync(node, rest, { encoding: 'utf8' })), all, 'Without limits everything is reached');
+  const inside = (name, extra, ...more) => JSON.parse(execFileSync('sudo', start(`${id}-probe`, name, ['--pipe', '--wait', ...more], command(extra)), { encoding: 'utf8', timeout: 60_000 }));
   assert.deepEqual(inside('justup-preview-api.service'), Object.fromEntries(Object.keys(targets).map(name => [name, 'EPERM'])));
-  const tunnel = inside('justup-preview-tunnel.service', `--property=IPAddressDeny=${own}`);
+  const tunnel = inside('justup-preview-tunnel.service', { systemBus }, `--property=IPAddressDeny=${own}`);
   assert.deepEqual(Object.keys(tunnel).filter(name => tunnel[name] === 'reached'), ['api'], JSON.stringify(tunnel));
 });
 
