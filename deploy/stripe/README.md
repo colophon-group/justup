@@ -31,6 +31,9 @@ Both exit with 0 when everything is the same, 1 when something is missing or dif
 Stripe did not answer. `apply` never changes or deletes an object that differs, and never chooses between two that match:
 correct those by hand in Stripe. While the product differs, no price is created.
 
+The endpoint receives the events of every business in the account, not only those of Justup. Run `apply` on the live account only on
+the day the server goes live; until then every delivery fails.
+
 Other products and prices in the account are left alone and not reported. The exception: while the product is not settled, a
 warning names every active product under another name with a price that fits a plan.
 

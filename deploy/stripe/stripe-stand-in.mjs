@@ -2,7 +2,7 @@
 //   api/pagination, api/idempotent_requests, api/errors, api/expanding_objects, api/accounts/retrieve
 //   api/products/{object,create,update,list}, api/prices/{object,create,update,list}
 //   api/customer_portal/configurations/{object,create,list}, api/webhook_endpoints/{object,create,list}
-// Where they are silent it assumes: a lookup key can be on one price only, and `browser_binding` is returned as off.
+// Where they are silent it assumes that `browser_binding` is returned as off. A lookup key can be on one price only, archived or not, as in the sandbox.
 import { STRIPE_API_VERSION } from '../../server/account-provider-clients.mjs';
 
 const KINDS = {
@@ -84,9 +84,11 @@ export class StripeStandIn {
   read({ path, query }) {
     if (path === 'account') return this.answer(200, { id: this.accountId, object: 'account' });
     if (!KINDS[path]) return this.error(404, 'invalid_request_error');
-    const { limit = 10, starting_after: after, active, expand = [] } = query;
+    const { limit = 10, starting_after: after, expand = [], lookup_keys: keys } = query;
+    // Prices are listed active unless asked otherwise; the other lists hold both.
+    const active = query.active ?? (path === 'prices' ? true : undefined);
     if (limit < 1 || limit > 100) return this.error(400, 'invalid_request_error', { param: 'limit' });
-    const all = this.stored[path].filter(value => active === undefined || value.active === active);
+    const all = this.stored[path].filter(value => (active === undefined || value.active === active) && (!keys || keys.includes(value.lookup_key)));
     const start = after === undefined ? 0 : all.findIndex(({ id }) => id === after) + 1;
     if (after !== undefined && !start) return this.error(400, 'invalid_request_error', { param: 'starting_after', code: 'resource_missing' });
     const data = all.slice(start, start + limit).map(({ currency_options: options, ...value }) =>

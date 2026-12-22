@@ -48,7 +48,12 @@ export function readArguments(argv) {
 
 const readObjects = async stripe => ({
   products: await stripe.list('products', 'product'),
-  prices: await stripe.list('prices', 'price', { expand: ['data.currency_options'] }),
+  // By its documentation Stripe lists only active prices unless asked for the others. An archived price of a current plan must be found, or
+  // it would count as missing and go back on sale.
+  prices: [
+    ...await stripe.list('prices', 'price', { active: true, expand: ['data.currency_options'] }),
+    ...await stripe.list('prices', 'price', { active: false, lookup_keys: currentPrices().map(line => line.lookupKey), expand: ['data.currency_options'] }),
+  ],
   portals: await stripe.list('billing_portal/configurations', 'billing_portal.configuration'),
   endpoints: await stripe.list('webhook_endpoints', 'webhook_endpoint'),
 });

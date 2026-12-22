@@ -226,7 +226,7 @@ test('objects on a later page of a list are found', async t => {
   }
   assert.equal((await run('apply')).code, 0);
   assert.equal(stripe.posts.length, 0);
-  assert.equal(stripe.requests.filter(({ path }) => path === 'prices').length, 3);
+  assert.equal(stripe.requests.filter(({ path }) => path === 'prices').length, 4, 'three pages of active prices and one of archived ones');
 });
 
 test('a lost answer: the command stops, and the next run creates nothing twice', async t => {
