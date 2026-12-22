@@ -334,6 +334,7 @@ for (const width of [1411, 390]) {
       await expect(membership.locator('.membership-status')).toHaveText('Plus activeAccess continues until 10 January 2027.');
       await expect(dialog).toHaveCount(0);
       await expect(button).toHaveText('Resume renewal');
+      await expect(button).toBeFocused();
       await button.click();
       await expect(membership.locator('#membership-status')).toHaveText('Renewal resumed.');
       await expect(membership.locator('.membership-status')).toHaveText('Plus activeRenews on 10 January 2027.');
@@ -357,6 +358,61 @@ for (const width of [1411, 390]) {
       await expect(membership.locator('#membership-status')).toHaveText('Renewal cancelled. Your current access stays open.');
       await expect(membership.locator('.membership-status')).toHaveText('Plus activeAccess continues until 10 January 2027.');
       await expect(membership.locator('#membership-renewal')).toHaveText('Resume renewal');
+    });
+
+    // Coming back to the tab has the session read again, which drops the page's requests.
+    const comeBack = page => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+
+    test('a change of the renewal goes on with the same key when the session is read again meanwhile', async ({ page }) => {
+      const id = '3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c', keys = [];
+      let current = account(access.plus), reads = 0, release;
+      const held = new Promise(resolve => { release = resolve; });
+      const { membership } = await openMembership(page, () => current, {
+        'POST /account/billing/cancel-renewal': ({ body }) => {
+          keys.push(body.requestKey);
+          if (keys.length > 1) { current = account(plusCancelled); return { status: 202, body: operation(id, 'ready', { kind: 'cancel_renewal' }) }; }
+          return { status: 202, body: operation(id, 'pending', { kind: 'cancel_renewal', retryAfterMs: 20 }) };
+        },
+        [`GET /account/billing/operations/${id}`]: async () => { reads++; await held; return operation(id, 'pending', { kind: 'cancel_renewal', retryAfterMs: 20 }); },
+      });
+      await membership.locator('#membership-renewal').click();
+      await page.locator('#confirm-cancel-plan').click();
+      await expect.poll(() => reads).toBe(1);
+      await comeBack(page);
+      await expect(membership.locator('#membership-status')).toHaveText('Renewal cancelled. Your current access stays open.');
+      await expect(membership.locator('#membership-renewal')).toHaveText('Resume renewal');
+      expect(keys).toEqual([keys[0], keys[0]]);
+      release();
+    });
+
+    test('opening Checkout goes on with the same key when the session is read again meanwhile', async ({ page }) => {
+      await page.route('https://checkout.stripe.com/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Checkout</title>' }));
+      const id = '4a5b6c7d-8e9f-4a0b-8c2d-3e4f5a6b7c8d', keys = [];
+      let reads = 0, release;
+      const held = new Promise(resolve => { release = resolve; });
+      const { membership } = await openMembership(page, account(access.freePeriodEnded), {
+        'POST /account/billing/checkout': ({ body }) => {
+          keys.push(body.requestKey);
+          return { status: 202, body: keys.length > 1 ? operation(id, 'ready', { url: checkoutUrl }) : operation(id, 'pending', { retryAfterMs: 20 }) };
+        },
+        [`GET /account/billing/operations/${id}`]: async () => { reads++; await held; return operation(id, 'pending', { retryAfterMs: 20 }); },
+      });
+      await membership.locator('#membership-submit').click();
+      await expect.poll(() => reads).toBe(1);
+      await comeBack(page);
+      await page.waitForURL(checkoutUrl);
+      expect(keys).toEqual([keys[0], keys[0]]);
+      release();
+    });
+
+    test('after cancelling, a session that cannot be read does not make the page say that the subscription ended', async ({ page }) => {
+      let fails = false;
+      const { membership } = await openMembership(page, () => fails ? { status: 503, body: { error: { code: 'unavailable', message: 'The service is unavailable. Please try again.' } } } : account(access.plus), {
+        'POST /account/billing/cancel-renewal': () => { fails = true; return { status: 202, body: operation('5b6c7d8e-9f0a-4b1c-8d3e-4f5a6b7c8d9e', 'ready', { kind: 'cancel_renewal' }) }; },
+      });
+      await membership.locator('#membership-renewal').click();
+      await page.locator('#confirm-cancel-plan').click();
+      await expect(membership.locator('#membership-status')).toHaveText('Renewal cancelled. Your current access stays open.');
     });
 
     test('a cancellation that has not reached Stripe is not called cancelled, and can be taken back', async ({ page }) => {
@@ -390,6 +446,8 @@ for (const width of [1411, 390]) {
       await dialog.getByRole('button', { name: 'Cancel renewal', exact: true }).click();
       await expect(membership.locator('#membership-status')).toHaveText('Subscription ended. You won’t be charged again.');
       await expect(membership.locator('#membership-submit')).toHaveText('Continue with Plus ↗');
+      // The button that was pressed is gone.
+      await expect(membership.locator('#membership-submit')).toBeFocused();
     });
 
     test('a refused change says why, in the interface language, and shows the access the session has', async ({ page }) => {

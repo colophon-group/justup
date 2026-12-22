@@ -261,6 +261,7 @@ a.row-arrow { position: relative; z-index: 2; align-self: center; justify-self: 
 .current-plan { background: var(--cream); box-shadow: 3px 3px 0 var(--ink); margin-bottom: 18px; cursor: default; }
 .membership-submit { margin-bottom: 17px; }
 .cancel-renewal { display: block; font-size: 12px; margin-bottom: 17px; }
+.cancel-renewal[aria-disabled="true"] { cursor: not-allowed; opacity: .6; }
 .membership-choice > .settings-hint, .membership-choice > [role=status] { font-size: var(--text-meta); line-height: 1.7; }
 .request-lead { font-size: 25px; line-height: 1.2; font-weight: 700; letter-spacing: -.65px; margin: 0 0 32px; }
 .request-steps { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; font-size: 12px; }

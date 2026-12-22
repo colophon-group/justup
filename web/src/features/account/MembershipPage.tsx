@@ -56,10 +56,15 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   // retry, or a press after coming back from Stripe, gets the same operation (and its URL) instead of a second one.
   const requestKeys = useRef<Record<BillingPlan | 'portal' | 'payment', string>>({ weekly: crypto.randomUUID(), monthly: crypto.randomUUID(), portal: crypto.randomUUID(), payment: crypto.randomUUID() });
   const controller = useRef<AbortController | null>(null);
+  // What to go on with when the session has been read again: reading it drops the requests in flight.
+  const interrupted = useRef<(() => Promise<void>) | null>(null);
+  const keepButton = useRef<HTMLButtonElement>(null), renewalButton = useRef<HTMLButtonElement>(null), submitButton = useRef<HTMLButtonElement>(null);
+  // The renewal button had the focus when its change was finished; it can be gone once the page shows the result.
+  const focusNext = useRef(false);
   const owner = session?.user?.id ?? null;
   useEffect(() => {
     setBusy(null); setStatus(''); setChanged(null); setConfirming(false); setFailedChecks(0);
-    return () => { controller.current?.abort(); controller.current = null; };
+    return () => { controller.current?.abort(); controller.current = null; interrupted.current = null; };
   }, [owner]);
   // Coming back from Checkout through the browser's history restores this page as it was left.
   useEffect(() => {
@@ -69,10 +74,19 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   }, []);
 
   const billing = session?.capabilities.billing === true;
-  // The session is a dependency because re-reading it drops the check in flight; the same key resumes it.
+  useEffect(() => client.onSessionResumed(() => {
+    const again = interrupted.current;
+    interrupted.current = null;
+    void again?.();
+  }), [client]);
   useEffect(() => {
-    if (owner && billing && returnedFromStripe() && (failedChecks === 0 || busy === 'payment')) void checkPayment();
-  }, [session, owner, billing]);
+    if (busy !== null || !focusNext.current) return;
+    focusNext.current = false;
+    if (!renewalButton.current) submitButton.current?.focus();
+  }, [busy]);
+  useEffect(() => {
+    if (owner && billing && returnedFromStripe()) void checkPayment();
+  }, [owner, billing]);
   useEffect(() => {
     if (failedChecks === 0 || busy !== null) return;
     const check = () => { if (document.visibilityState !== 'hidden') void checkPayment(); };
@@ -84,8 +98,16 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
+    interrupted.current = null;
     setChanged(null);
     return abort.signal;
+  }
+  /** After a failure: true when nothing is to be shown, because the page has moved on or `again` runs once the session is read. */
+  function dropped(error: unknown, signal: AbortSignal, again: () => Promise<void>): boolean {
+    if (signal.aborted) return true;
+    if (!isAbortError(error)) return false;
+    interrupted.current = again;
+    return true;
   }
   /** Reads an operation until the server has finished it, one way or the other. */
   async function finished(operation: BillingOperation, signal: AbortSignal): Promise<BillingOperation> {
@@ -109,8 +131,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
       const operation = await finished(await client.reconcileBilling(requestKeys.current.payment, signal), signal);
       if (operation.status !== 'ready') throw operationError(operation);
     } catch (error) {
-      // The session is being re-read, or the page has gone: the marker stays for the next check.
-      if (signal.aborted || isAbortError(error)) return;
+      if (dropped(error, signal, checkPayment)) return;
       requestKeys.current.payment = crypto.randomUUID();
       setFailedChecks(failures => failures + 1); setStatus(''); setBusy(null);
       // The server repeats a failed check too, and may have settled the payment meanwhile.
@@ -124,7 +145,6 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   }
   /** Starts a hosted Stripe page (Checkout or the billing portal), waits until it is ready and follows it. */
   async function openHosted(kind: 'checkout' | 'portal') {
-    if (busy) return;
     const signal = begin(), slot = kind === 'checkout' ? plan : 'portal';
     setBusy(kind); setStatus('');
     try {
@@ -144,24 +164,24 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
       if (operation.error?.code === 'billing_reconcile_required') { await checkPayment(); return; }
       throw operationError(operation);
     } catch (error) {
-      if (!signal.aborted && !isAbortError(error)) { setStatus(pageError(error)); setBusy(null); }
+      if (!dropped(error, signal, () => openHosted(kind))) { setStatus(pageError(error)); setBusy(null); }
     }
   }
   /** Cancels or resumes the renewal, then shows the access the session has. A second press of the same change gets the first one's operation. */
-  async function changeRenewal(change: RenewalChange) {
-    if (busy) return;
+  async function changeRenewal(change: RenewalChange, requestKey: string = crypto.randomUUID()) {
     const signal = begin();
     setConfirming(false); setBusy('renewal'); setStatus('');
     let result = '';
     try {
-      const operation = await finished(await client.changeRenewal(change, crypto.randomUUID(), signal), signal);
+      const operation = await finished(await client.changeRenewal(change, requestKey, signal), signal);
       if (operation.error?.code === 'billing_reconcile_required') { await checkPayment(); return; }
       const refusal = renewalRefusals[operation.error?.code ?? ''];
       if (operation.status !== 'ready') throw refusal ? new Error(refusal) : operationError(operation);
     } catch (error) {
-      if (signal.aborted || isAbortError(error)) return;
+      if (dropped(error, signal, () => changeRenewal(change, requestKey))) return;
       result = pageError(error);
     }
+    focusNext.current = document.activeElement === renewalButton.current;
     // Also after a failure: Stripe may have made the change although the answer was lost.
     await onSessionRefresh();
     if (!signal.aborted) { setStatus(result); setChanged(result ? null : change); setBusy(null); }
@@ -186,7 +206,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   // Said instead of the error of the attempt: the reader's cancellation stands, and the server repeats it.
   const cancelling = busy === null && view.renewal?.change === 'resume' && view.renewal.unconfirmed === true;
   const shownStatus = cancelling ? t('Your cancellation is not confirmed yet. We keep trying until it is.') : changed === 'resume' ? t('Renewal resumed.')
-    : changed === 'cancel' ? t(view.renewal?.change === 'resume' ? 'Renewal cancelled. Your current access stays open.' : 'Subscription ended. You won’t be charged again.') : notice(status) || (unconfirmed ? t('We couldn’t check yet whether a payment was made. This page keeps trying.') : '');
+    : changed === 'cancel' ? t(session && accountPlan(session.access) === 'plus' ? 'Renewal cancelled. Your current access stays open.' : 'Subscription ended. You won’t be charged again.') : notice(status) || (unconfirmed ? t('We couldn’t check yet whether a payment was made. This page keeps trying.') : '');
   return <section id="membership-page" className="page">
     <a className="back" href={pageHref('jobs', locale)} onClick={onSettings}>{t('← Settings')}</a>
     <div className="section-heading"><h1>{t(view.heading)}</h1><span className="eyebrow">{t('Justup Plus')}</span></div>
@@ -225,19 +245,20 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
           <span><b>{t(current.name)}</b><small>{t('Cancel renewal at any time')}</small></span>
           <strong>{planPrice(current, locale)}<span>{t(current.per)}</span></strong>
         </div> : null}
-        {action ? <button type="button" className="button dark membership-submit" id="membership-submit" disabled={busy !== null}
+        {action ? <button ref={submitButton} type="button" className="button dark membership-submit" id="membership-submit" disabled={busy !== null}
           aria-busy={busy === 'checkout' || busy === 'portal'}
           onClick={() => { if (action === 'sign-in') onSignIn(); else void openHosted(action === 'manage' ? 'portal' : 'checkout'); }}>
           {t(action === 'manage' ? 'Manage plan ↗' : 'Continue with Plus ↗')}</button> : null}
-        {view.renewal ? <button type="button" className="text-link cancel-renewal" id="membership-renewal" disabled={busy !== null} aria-busy={busy === 'renewal'}
-          onClick={() => { if (view.renewal?.change === 'resume') void changeRenewal('resume'); else setConfirming(true); }}>
+        {/* Not `disabled` while busy: it would lose the focus the closing dialog gives back. */}
+        {view.renewal ? <button ref={renewalButton} type="button" className="text-link cancel-renewal" id="membership-renewal" aria-disabled={busy !== null} aria-busy={busy === 'renewal'}
+          onClick={() => { if (busy !== null) return; if (view.renewal?.change === 'resume') void changeRenewal('resume'); else setConfirming(true); }}>
           {t(view.renewal.change === 'cancel' ? 'Cancel renewal' : view.renewal.unconfirmed ? 'Keep subscription' : 'Resume renewal')}</button> : null}
         {hint ? <p className="settings-hint">{hint}</p> : null}
         <p id="membership-status" role="status" className={shownStatus ? undefined : 'sr-only'}>{shownStatus}</p>
       </div> : null}
     </div>
     <Dialog id="cancel-plan-dialog" open={confirming && view.renewal?.change === 'cancel'} onClose={() => setConfirming(false)}
-      labelledBy="cancel-plan-title" describedBy="cancel-plan-description">
+      labelledBy="cancel-plan-title" describedBy="cancel-plan-description" initialFocus={keepButton}>
       <div className="dialog-heading">
         <span className="eyebrow">{t('Your subscription')}</span>
         <button type="button" className="icon-close" aria-label={t('Keep subscription')} onClick={() => setConfirming(false)}>×</button>
@@ -245,7 +266,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
       <h2 id="cancel-plan-title">{t('Cancel renewal?')}</h2>
       <p id="cancel-plan-description">{view.renewal?.change === 'cancel' ? view.renewal.confirm : null}</p>
       <div className="dialog-actions">
-        <button type="button" className="button outline" autoFocus onClick={() => setConfirming(false)}>{t('Keep subscription')}</button>
+        <button ref={keepButton} type="button" className="button outline" onClick={() => setConfirming(false)}>{t('Keep subscription')}</button>
         <button type="button" className="button dark" id="confirm-cancel-plan" onClick={() => void changeRenewal('cancel')}>{t('Cancel renewal')}</button>
       </div>
     </Dialog>

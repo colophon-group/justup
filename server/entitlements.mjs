@@ -77,8 +77,8 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     if (!owner || !validTime(at) || (owner.account_expires_at != null && owner.account_expires_at <= at)) return null;
     const billing=billingAccount?.get(accountId);
     if(billing?.closing_revision>0)return limited('pending','Your account is being deleted.');
-    // The reader has cancelled and Stripe does not have it yet.
-    const cancelling = billing?.cancel_requested === 1 ? { cancelling: true } : {};
+    // The reader has cancelled, and no check has seen that at Stripe yet.
+    const cancelling = billing?.cancel_requested === 1;
     const ceiling = owner.account_expires_at ?? Infinity;
     const identityRow = identity?.get(accountId) ?? null;
     const trial = freePeriod?.get(accountId) ?? null;
@@ -92,7 +92,8 @@ export function createAccessReader({ db, now = Date.now } = {}) {
       return { kind: cancelled ? 'cancelled' : pastDue ? 'past_due' : 'paid', fullAccess: true,
         legacy: false, premium: true, billingEnabled: false, plan: paid.plan, until, canActivateFreePeriod: false,
         // Also while the next period is still being billed, which keeps the status `active`.
-        renewalStopped: cancelled || billing?.renewal_stopped === 1, ...cancelling,
+        renewalStopped: cancelled || billing?.renewal_stopped === 1,
+        ...(cancelling && !cancelled && billing.renewal_stopped !== 1 ? { cancelling } : {}),
         ...(beingBilled ? { billedUntil: billing?.period_ends_at > at ? new Date(billing.period_ends_at).toISOString() : null } : {}),
         description: cancelled ? 'Paid access remains active until the paid period ends.'
           : pastDue ? 'Payment needs attention; access remains active until the paid period ends.' : 'Paid access is active.' };
@@ -101,7 +102,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
       premium: false, billingEnabled: false, until: new Date(Math.min(trial.ends_at, ceiling)).toISOString(),
       canActivateFreePeriod: false, description: 'Free access is active.' };
     // The subscription still exists at Stripe: the reader pays its open invoice instead of buying another one.
-    if (paymentRows.some((row) => row.status === 'past_due')) return { ...limited('past_due', 'Your last payment failed. Update your payment method to get full access back.'), ...cancelling };
+    if (paymentRows.some((row) => row.status === 'past_due')) return { ...limited('past_due', 'Your last payment failed. Update your payment method to get full access back.'), ...(cancelling ? { cancelling } : {}) };
     if (paymentRows.some((row) => ['unknown', 'active'].includes(row.status))) return limited('pending', 'Payment status is being checked.');
     // A subscription without a paid-through time was never paid, so it granted nothing that could end.
     const paidEnds = paymentRows.filter((row) => row.paid_through_at != null).map((row) => row.paid_through_at);

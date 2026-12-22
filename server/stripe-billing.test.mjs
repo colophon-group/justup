@@ -1009,8 +1009,25 @@ test('an account without a subscription has no renewal to change',async t=>{
   assert.throws(ask,{code:'billing_unavailable'});f.start();await f.settle();assert.throws(ask,{code:'billing_subscription_ended',status:409});
 });
 
-test('an account can change its renewal ten times in an hour, apart from its checks',async t=>{
+test('a cancellation that finds no place in the queue is still accepted',async t=>{
+  const f=await changing(t);let refused=0;const {enqueue}=f.app.tasks;
+  f.app.tasks.enqueue=()=>{refused++;throw Object.assign(new Error('synthetic full queue'),{code:'capacity',status:429});};
+  const operation=f.press('cancel');assert.equal(operation.status,'pending');assert.equal(refused,1);assert.equal(f.access().cancelling,true);
+  f.app.tasks.enqueue=enqueue;assert.equal(f.read(operation).status,'failed');
+  f.advance(60_000);await f.settle();assert.equal(f.access().kind,'cancelled');
+});
+
+test('an account Stripe does not know has nothing to check, so its check is finished at once',async t=>{
+  const f=await fixture(t),{operation}=f.api.handleBilling(f.ctx({requestKey:'back'},'/account/billing/reconcile')).body;
+  assert.equal(operation.status,'ready');assert.equal(operation.error,null);assert.deepEqual(f.state.calls,[]);
+  assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_billing_operations').get().n,0);
+});
+
+test('an account can change its renewal ten times in an hour, apart from its checks and from cancelling',async t=>{
   const f=await changing(t);for(let index=0;index<10;index++)await f.change(index%2?'resume':'cancel');
-  assert.throws(()=>f.press('cancel'),{code:'rate_limit'});f.api.handleBilling(f.ctx({requestKey:'check'},'/account/billing/reconcile'));await f.settle();
+  // Cancelling is never refused. Above the limit one more goes to Stripe, and every other press gets that one.
+  const last=await f.change('cancel');assert.equal(last.status,'ready');assert.equal(f.access().kind,'cancelled');
+  assert.equal(f.press('cancel').id,last.id);await f.settle();assert.equal(f.access().kind,'cancelled');assert.equal('cancelling' in f.access(),false);
+  assert.throws(()=>f.press('resume'),{code:'rate_limit'});f.api.handleBilling(f.ctx({requestKey:'check'},'/account/billing/reconcile'));await f.settle();
   f.advance(3_600_000);assert.equal((await f.change('cancel')).status,'ready');
 });

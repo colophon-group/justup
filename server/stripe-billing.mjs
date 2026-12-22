@@ -134,6 +134,11 @@ const waitingCheck=(db,owner)=>db.prepare(`SELECT * FROM justup_billing_operatio
 const sessionMayAppear=(db,owner,at)=>Boolean(db.prepare(`SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind='checkout'
   AND resource_kind='checkout' AND resource_id IS NULL AND status IN ('running','ambiguous') AND expires_at>?`).get(owner,at+CHECKOUT_REFUSED_MS));
 function requestCheck(db,owner,at){db.prepare('UPDATE justup_billing_accounts SET next_check_at=min(coalesce(next_check_at,?),?) WHERE account_id=?').run(at,at,owner);}
+// The latest change of the renewal, if that was a cancellation and the account has used up its changes.
+function repeatedCancellation(db,owner,at){
+  const {kinds,most,within}=RENEWAL_CHANGES,changes=db.prepare(`SELECT * FROM justup_billing_operations WHERE account_id=? AND kind IN (${kinds}) AND created_at>? ORDER BY created_at DESC,rowid DESC`).all(owner,at-within);
+  return changes.length>=most&&changes[0].kind==='cancel_renewal'?changes[0]:null;
+}
 function retryCheck(db,owner,at,reason,report){
   const failures=(accountRow(db,owner)?.check_failures??0)+1;
   requestCheck(db,owner,at+Math.min(RETRY_MS*2**Math.min(failures-1,10),MAX_RETRY_MS));
@@ -200,7 +205,7 @@ function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,pol
   // The termination and the scheduled check are one reusable operation each and outside the reader's limits, which
   // count one account alone: nobody can use up another account's. All obey the shared task queue limits.
   if(kind==='terminate'){if(db.prepare("SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind='terminate'").get(owner))fail('billing_conflict',409);}
-  else if(key!==CHECK_KEY){
+  else if(key!==CHECK_KEY&&kind!=='cancel_renewal'){
     const {kinds,most,within}=kind==='reconcile'?READER_CHECKS:RENEWAL_KINDS.includes(kind)?RENEWAL_CHANGES:HOSTED_PAGES;
     const {n,oldest}=db.prepare(`SELECT count(*) n,min(created_at) oldest FROM justup_billing_operations WHERE account_id=? AND kind IN (${kinds}) AND request_key<>? AND created_at>?`).get(owner,CHECK_KEY,now()-within);
     if(n>=most)throw Object.assign(problem('rate_limit',429),{retryAfter:Math.max(1,Math.ceil((oldest+within-now())/1000))});
@@ -210,7 +215,7 @@ function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,pol
     configuration_hash,created_at,updated_at,expires_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')`)
     .run(identifier,owner,kind,key,inputHash,plan,locale,policyKey,sessionHash,configHash,now(),now(),expiresAt);
   const operation=operationRow(db,owner,identifier);
-  try{enqueue(db,tasks,operation,now);}catch(error){if(kind!=='terminate'||!queueRefused(error))throw error;}
+  try{enqueue(db,tasks,operation,now);}catch(error){if(!['terminate','cancel_renewal'].includes(kind)||!queueRefused(error))throw error;}
   return operationRow(db,owner,identifier);
 }
 
@@ -278,11 +283,19 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
       const access=getAuth?.()?.accessForAccount?.(ctx.accountId);
       if(kind==='checkout'&&access?.kind==='past_due'&&!access.fullAccess)fail('billing_payment_due',409);
       if(kind==='checkout'&&binding?.subscription_id&&(access?.fullAccess!==false||access?.kind==='pending'))fail('billing_conflict',409);
+      // Nothing was ever asked of Stripe for this account, so there is nothing to check.
+      if(kind==='reconcile'&&!binding?.customer_id)return {id:randomUUID(),account_id:ctx.accountId,kind,status:'ready',locale:ctx.interfaceLocale,policy_key:policy.key,configuration_hash:configurationHash(settings),url:null,expires_at:null,error_code:null};
       if(kind!=='checkout'&&!binding?.customer_id)fail('billing_unavailable',503);
       if(renewal&&!binding.subscription_id)fail('billing_subscription_ended',409);
       if(['checkout','portal'].includes(kind)&&db.prepare("SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind IN ('checkout','portal') AND status IN ('pending','running')").get(ctx.accountId))fail('billing_pending',409);
+      // The reader's last word on the renewal. A cancellation holds until Stripe has it, whatever becomes of this operation.
+      if(renewal)db.prepare('UPDATE justup_billing_accounts SET cancel_requested=? WHERE account_id=?').run(kind==='cancel_renewal'?1:0,ctx.accountId);
       // A check that has not started yet will read the same state as another one.
       const waiting=kind==='reconcile'?waitingCheck(db,ctx.accountId):renewal?renewalUnderWay(db,ctx.accountId,kind):null;if(waiting)return waiting;
+      if(kind==='cancel_renewal'){
+        // A cancellation is never refused by the limit. Above it, another press gets the last one and the account is checked now.
+        const last=repeatedCancellation(db,ctx.accountId,now());if(last){requestCheck(db,ctx.accountId,now());return last;}
+      }
       if(!binding){db.prepare('INSERT INTO justup_billing_accounts(account_id,billing_reference,locale,policy_key) VALUES(?,?,?,?)').run(ctx.accountId,randomUUID(),ctx.interfaceLocale,policy.key);binding=accountRow(db,ctx.accountId);}
       db.prepare('UPDATE justup_billing_accounts SET locale=?,policy_key=? WHERE account_id=?').run(ctx.interfaceLocale,policy.key,ctx.accountId);
       const operation=insertOperation(db,tasks,{owner:ctx.accountId,kind,key:ctx.body.requestKey,inputHash:fingerprint,plan:ctx.body.plan??null,
@@ -290,8 +303,6 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
         // Signing out does not take back a change of the renewal, and its operation carries no URL.
         sessionHash:renewal?null:ctx.sessionHash,configHash:configurationHash(settings),
         expiresAt:CHECKING_KINDS.includes(kind)?null:now()+(kind==='checkout'?31*60_000:5*60_000)},now);
-      // The reader's last word on the renewal. A cancellation holds until Stripe has it, whatever becomes of this operation.
-      if(renewal)db.prepare('UPDATE justup_billing_accounts SET cancel_requested=? WHERE account_id=?').run(kind==='cancel_renewal'?1:0,ctx.accountId);
       // An open session keeps its place as the current checkout until the queue has expired it at Stripe.
       if(checkout&&!checkout.open)db.prepare('UPDATE justup_billing_accounts SET current_checkout_operation_id=? WHERE account_id=?').run(operation.id,ctx.accountId);
       return operation;

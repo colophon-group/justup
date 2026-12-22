@@ -20,7 +20,7 @@ email, return URL, account override or arbitrary Stripe fields.
 | `POST /api/v1/account/billing/manage` | Exactly `{requestKey}`; returns `202 {operation}` for the approved isolated hosted portal. The portal configuration must forbid subscription/price changes and allow cancellation at period end. |
 | `POST /api/v1/account/billing/cancel-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Stops the renewal; see [Cancel and resume](#cancel-and-resume). |
 | `POST /api/v1/account/billing/resume-renewal` | Exactly `{requestKey}`; returns `202 {operation}`. Takes a cancellation back while the subscription runs. |
-| `POST /api/v1/account/billing/reconcile` | Exactly `{requestKey}`; returns `202 {operation}`. Use after returning from hosted payment/management or when payment status needs a fresh check. Then reread `/session`. A redirect alone grants no access. |
+| `POST /api/v1/account/billing/reconcile` | Exactly `{requestKey}`; returns `202 {operation}`. Use after returning from hosted payment/management or when payment status needs a fresh check. For an account without a Stripe customer the operation is `ready` at once. Then reread `/session`. A redirect alone grants no access. |
 | `GET /api/v1/account/billing/operations/:id` | Only the current owner's operation. Unknown/other-owner IDs return 404. |
 
 The [membership page](product.md#accounts-and-access) starts a checkout (without Plus) or the portal (with
@@ -93,7 +93,9 @@ lost, the queue reads the subscription to see whether it arrived.
 An accepted cancellation holds until Stripe has it. If the operation fails, `access.cancelling` is true, and every later check
 of the account tries again, also after the billing configuration has changed, on the schedule for [failed checks](#when-the-state-is-checked), until the renewal has stopped, the
 subscription has ended or been replaced, or the reader resumes. The page then says that the cancellation is not confirmed yet and offers to keep the subscription. A
-resume that fails is not repeated, because it leads to a charge. Signing out does not stop a change that was accepted; account deletion does. An account can start 10 changes in an hour.
+resume that fails is not repeated, because it leads to a charge. Signing out does not stop a change that was accepted; account deletion does. An account can start 10 changes
+in an hour. A cancellation is never refused by that limit, nor by a full queue: above the limit, another press gets the last
+cancellation and has the account checked at once.
 
 ### When billing is closed
 
