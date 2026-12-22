@@ -1,5 +1,5 @@
 // One static document layout for all aligned notice translations, with Plus or without it.
-import { CONTACT, en, enWithoutPlus, FACTS, LOCALE_NAMES, PLUS, POLICY_LOCALES, POLICY_STATUS, policySections, policyVersion } from "./content.ts";
+import { CONTACT, en, enWithoutPlus, FACTS, LOCALE_NAMES, PLUS, POLICY_DATE, POLICY_LOCALES, policySections, policyVersion } from "./content.ts";
 import type { PolicyCopy, PolicyKind, PolicyLocale, WithoutPlusCopy } from "./content.ts";
 import { de, deWithoutPlus } from "./de.ts";
 import { fr, frWithoutPlus } from "./fr.ts";
@@ -25,27 +25,28 @@ export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
 }
 const dateLocale: Record<PolicyLocale, string> = { en: "en-GB", de: "de", fr: "fr", it: "it", es: "es" };
-export function effectiveDate(locale: PolicyLocale, date: string = FACTS.effectiveDate): string {
+export function effectiveDate(locale: PolicyLocale, date: string | null): string {
+  if (!date) return "—";
   const written = new Date(`${date}T00:00:00Z`).toLocaleDateString(dateLocale[locale], { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   return locale === "fr" ? written.replace(/^1 /, "1er ") : written;
 }
-function paragraph(value: string, locale: PolicyLocale): string {
+function paragraph(value: string, locale: PolicyLocale, date: string | null): string {
   // Copy is plain text. Only known shared facts may be interpolated; only the common email is linked.
   return value.split(/(\{\{[^}]+\}\})/).map(part => {
     if (!part.startsWith("{{")) return escapeHtml(part);
     const key = part.slice(2, -2);
-    if (!Object.hasOwn(FACTS, key)) throw new Error(`Unknown policy fact: ${key}`);
-    const fact = key === "effectiveDate" ? effectiveDate(locale) : String(FACTS[key as keyof typeof FACTS]);
+    if (key !== "effectiveDate" && !Object.hasOwn(FACTS, key)) throw new Error(`Unknown policy fact: ${key}`);
+    const fact = key === "effectiveDate" ? effectiveDate(locale, date) : String(FACTS[key as keyof typeof FACTS]);
     return key === "email" ? `<a href="mailto:${escapeHtml(CONTACT)}">${escapeHtml(fact)}</a>` : escapeHtml(fact);
   }).join("");
 }
-export function renderPolicy(kind: PolicyKind, locale: PolicyLocale, plus: boolean = PLUS): string {
-  const copy = policyCopy(locale, plus), parts = policySections(kind, plus), version = policyVersion(plus);
+export function renderPolicy(kind: PolicyKind, locale: PolicyLocale, plus: boolean = PLUS, date: string | null = POLICY_DATE): string {
+  const copy = policyCopy(locale, plus), parts = policySections(kind, plus), version = policyVersion(plus, date), approved = date !== null;
   const text = (key: keyof PolicyCopy) => escapeHtml(copy[key]);
   const other = kind === "privacy" ? "usage" : "privacy";
   const sections = parts.map(([id, heading, paragraphs], index) => `      <section class="policy-section" aria-labelledby="${id}">
         <h2 id="${id}"><span class="section-number" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span>${text(heading)}</h2>
-${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key], locale)}</p>`).join("\n")}
+${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key], locale, date)}</p>`).join("\n")}
       </section>`).join("\n");
   const languages = POLICY_LOCALES.map(language => `<a href="${policyPath(kind, language)}" lang="${language}" hreflang="${language}"${language === locale ? ' aria-current="page"' : ""}>${LOCALE_NAMES[language]}</a>`).join("");
   const contents = parts.map(([id, heading], index) => `<li><a href="#${id}"><span class="section-number" aria-hidden="true">${String(index + 1).padStart(2, "0")}</span><span>${text(heading)}</span></a></li>`).join("\n");
@@ -54,10 +55,10 @@ ${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key], lo
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="justup-policy-status" content="${POLICY_STATUS}">
+  <meta name="justup-policy-status" content="${approved ? "approved" : "draft"}">
   <meta name="justup-policy-version" content="${version}">
   <meta name="justup-policy-plus" content="${plus}">
-  <meta name="justup-policy-reviewed" content="true">
+  <meta name="justup-policy-reviewed" content="${approved}">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <title>${text(`${kind}.title`)} — Justup</title>
   <meta name="description" content="${text(`${kind}.description`)}">
@@ -65,7 +66,7 @@ ${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key], lo
   <link rel="preload" href="/fonts/anton-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/policies.css">
 </head>
-<body data-policy="${kind}" data-policy-status="${POLICY_STATUS}" data-policy-version="${version}" data-policy-reviewed="true">
+<body data-policy="${kind}" data-policy-status="${approved ? "approved" : "draft"}" data-policy-version="${version}" data-policy-reviewed="${approved}">
   <a class="skip-link" href="#main">${text(`${kind}.skip`)}</a>
   <div class="policy-paper">
     <header class="policy-header">
@@ -85,7 +86,7 @@ ${paragraphs.map(key => `        <p data-copy="${key}">${paragraph(copy[key], lo
       <aside class="policy-status" aria-labelledby="review-status">
         <h2 id="review-status">${text("status.title")}</h2>
         <p>${text("status.body")}</p>
-        <p>${text("status.version")}: <strong>${version}</strong>. ${paragraph(copy["status.date"], locale)}</p>
+        <p>${text("status.version")}: <strong>${version}</strong>. ${paragraph(copy["status.date"], locale, date)}</p>
       </aside>
 ${sections}
         </article>
@@ -97,7 +98,7 @@ ${sections}
 </html>
 `;
 }
-/** Every notice by path: the set this build carries, unless a caller names the other. */
-export function policyDocuments({ plus = PLUS }: { plus?: boolean } = {}): ReadonlyMap<string, string> {
-  return new Map(POLICY_LOCALES.flatMap(locale => (["privacy", "usage"] as const).map(kind => [policyPath(kind, locale), renderPolicy(kind, locale, plus)])));
+/** Every notice by path: the set and date of this build, unless a caller names others. */
+export function policyDocuments({ plus = PLUS, date = POLICY_DATE }: { plus?: boolean; date?: string | null } = {}): ReadonlyMap<string, string> {
+  return new Map(POLICY_LOCALES.flatMap(locale => (["privacy", "usage"] as const).map(kind => [policyPath(kind, locale), renderPolicy(kind, locale, plus, date)])));
 }

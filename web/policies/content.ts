@@ -4,20 +4,20 @@ import site from "../../deploy/frontend/site.json" with { type: "json" };
 export const POLICY_LOCALES = ["en", "de", "fr", "it", "es"] as const;
 export type PolicyLocale = typeof POLICY_LOCALES[number];
 export type PolicyKind = "privacy" | "usage";
-/** The day the notices take effect. A release that publishes changed notices sets it; the version and every language follow. */
-export const POLICY_DATE = "2026-12-22";
+/** The day the notices take effect: null until their text is approved, then the date the release goes public. The version, the status
+    and the date in every language follow. Without a date the notices are drafts, which no release can contain. */
+export const POLICY_DATE: string | null = null;
 /** Whether the notices of this build describe Plus and Stripe. It must equal the API's Stripe connection, or the API does not start. */
 export const PLUS = false;
 /** The two sets never share a version, so an acceptance shows which terms it was for. */
-export const policyVersion = (plus: boolean) => `${POLICY_DATE}.2${plus ? "-plus" : ""}`;
-export const POLICY_STATUS = "approved";
+export const policyVersion = (plus: boolean, date = POLICY_DATE) => `${date ?? "draft"}${date ? ".2" : ""}${plus ? "-plus" : ""}`;
 export const OPERATOR = "Viktor Shcherbakov";
 export const CONTACT = "business@colophon-group.org";
 export const LOCALE_NAMES: Record<PolicyLocale, string> = {
   en: "English", de: "Deutsch", fr: "Français", it: "Italiano", es: "Español",
 };
 export const FACTS = {
-  operator: OPERATOR, email: CONTACT, address: "Route d'Oron 5, 1010 Lausanne, Switzerland", effectiveDate: POLICY_DATE,
+  operator: OPERATOR, email: CONTACT, address: "Route d'Oron 5, 1010 Lausanne, Switzerland",
   sessionDays: 7, csrfHours: 1, verificationSender: site.mailSender, verificationMinutes: 10,
   visitorHours: 24, visitorDelayHours: 48, freshDays: 14, postingRetentionDays: 16,
   localRetentionDays: 7, recordRetentionDays: 7, caseRetentionDays: 180, taskRecordDays: 30, spendRetentionDays: 40,
@@ -69,7 +69,7 @@ export const en = {
   "footer.privacy": "Read the privacy information", "footer.usage": "Read the terms",
   "privacy.operator.heading": "Who runs Justup?",
   "privacy.operator.intro": "Justup is run by {{operator}}, {{address}}, who is responsible for your data. For privacy questions, write to {{email}}.",
-  "privacy.operator.mail": "If you write to us, we receive your address, your message and anything you include. We use them to answer you.",
+  "privacy.operator.mail": "If you write to us, we receive your address, your message and anything you include. We use them to answer you. We answer from the same mailbox.",
   "privacy.operator.bases": "We use your data to provide what you ask for: an account, a search, a company request or a subscription. We also have a legitimate interest in using it to keep Justup secure, to limit abuse and costs, and to see how well Justup works. We keep payment records where the law requires it.",
   "privacy.accounts.heading": "Your account",
   "privacy.accounts.login": "You sign in with your email address and a one-time code that we send to it. The first sign-in creates your account. There is no password.",
@@ -89,8 +89,8 @@ export const en = {
   "privacy.models.residual": "When filters cannot express part of your search, we send that part to TypeSafe in words, together with the title, company and description of public job posts. Its Jev model checks which posts fit. We do not send your account, email address or payment details. We keep the results for up to {{localRetentionDays}} days and reuse them for other people whose search has the same condition. The shared results do not say who asked.",
   "privacy.models.sensitive": "Do not put sensitive personal information in a search or company request. If you do not want AI to read your text, do not submit it. You can still read the public pages.",
   "privacy.requests.heading": "Company requests",
-  "privacy.requests.data": "When you request a company, we store the name or website you entered, any details, the company we propose and your answer. If the name you enter, with any website you add, matches exactly one company we already know, no AI is used.",
-  "privacy.requests.evidence": "If there is no such match, we send what you entered and your language to Anthropic. Its Claude model may search the web. Our server then reads pages on the company's official website and sends their text to Claude too. We propose a match, and you confirm it. The website sees a request from our server, not from you.",
+  "privacy.requests.data": "When you request a company, we store the name or website you entered, any details, the company we propose and your answer. We also store whether the request has priority. We first look for the company among those we already know. If we recognise it there, no AI is used.",
+  "privacy.requests.evidence": "If not, we send what you entered and your language to Anthropic. Its Claude model may search the web. Our server then reads pages on the company's official website and sends their text to Claude too. We propose a match, and you confirm it. The website sees a request from our server, not from you.",
   "privacy.requests.coverage": "When you confirm a company, you follow it, unless you unfollowed it before. Until we monitor the company, only people who requested it can see it in Justup, and nobody is told that someone else asked. If all of them delete their request or account before then, we delete the company too. Once we monitor it, its name and website are public. This public information does not name you, and it stays if you delete your request or account.",
   "privacy.browser.heading": "Cookies and your browser",
   "privacy.browser.cookies": "We use only cookies that Justup needs, and none for advertising or analytics. One keeps you signed in for {{sessionDays}} days. One protects your requests against misuse and lasts {{csrfHours}} hour. One links your browser to a code you asked for and lasts {{verificationMinutes}} minutes. If you block cookies, sign-in and search may not work.",
@@ -123,12 +123,12 @@ export const en = {
   "usage.access.heading": "Access and your account",
   "usage.access.admission": "Anyone can read the public pages and search. To create an account or buy Plus, you must be at least 18 and legally able to agree to these terms.",
   "usage.access.email": "You sign in with a one-time code sent to your email address. Each address has its own account. Use your own address and keep your mailbox secure: anyone who can read it can sign in.",
-  "usage.access.entitlement": "Without full access, you see matches that are at least {{visitorDelayHours}} hours old. A free week or Plus also shows the newest ones. The free week starts when you create your account. It lasts 7 days, needs no card and does not turn into a paid plan. You get it once per email address. If you delete your account and create it again, no new week starts until {{freeWeekRecordDays}} days after the first one ended.",
+  "usage.access.entitlement": "Without full access, you see matches that are at least {{visitorDelayHours}} hours old. A free week or Plus also shows the newest ones and all breakdowns in the company reports, and your company requests are handled first. The free week starts when you create your account. It lasts 7 days, needs no card and does not turn into a paid plan. You get it once per email address. If you delete your account and create it again, no new week starts until {{freeWeekRecordDays}} days after the first one ended.",
   "usage.access.enabled": "Searches and company requests have daily limits. Some features depend on other companies and can be unavailable for a time. We may change or end features. Your rights from a paid period and under the law remain.",
   "usage.access.identity": "We may suspend access in case of abuse, fraud or a security risk.",
   "usage.billing.heading": "Plus, payment and refunds",
   "usage.billing.prices": "Plus costs USD 3 a week or USD 10 a month. The seller is {{operator}}, {{address}}. You pay by card on a page run by Stripe, which shows the price and the billing period before you confirm. We always charge in US dollars. Your bank may charge for converting the currency. We do not add tax to the price.",
-  "usage.billing.renewal": "Plus renews every week or every month until you cancel. You can cancel at any time in Justup and keep Plus until the end of the period you paid for. Until then you can turn renewal back on. If a renewal payment fails, full access stops at the end of the period you paid for. It returns if the payment succeeds within 3 days on the weekly plan or 14 days on the monthly plan. After that we cancel the subscription.",
+  "usage.billing.renewal": "Plus renews every week or every month until you cancel. You can cancel at any time in Justup and keep Plus until the end of the period you paid for. Until then you can turn renewal back on. If a renewal payment fails, full access stops at the end of the period you paid for. It returns if the payment succeeds within 3 days on the weekly plan or 14 days on the monthly plan. After that we cancel the subscription. If you cancel after a failed payment, Plus ends at once.",
   "usage.billing.refunds": "If you ask within 14 days of your first purchase, we refund it. Write to {{email}}. We do not refund part of a period. When we refund your latest payment in full, Plus ends and does not renew. If you dispute a payment with your bank, Plus runs until the end of the paid period and does not renew. Your rights under the law remain.",
   "usage.billing.deletion": "If you delete your account, your subscription ends at once and the rest of the paid period is lost.",
   "usage.freshness.heading": "Fresh job posts, limited coverage",
@@ -141,7 +141,7 @@ export const en = {
   "usage.search.visitor": "Without an account, your searches last {{visitorHours}} hours and depend on a cookie. If you delete the cookie, you lose them. If you sign in before they expire, they move to your account.",
   "usage.companies.heading": "Company pages and requests",
   "usage.companies.evidence": "Company pages show what we know from job posts and public sources. If something is missing there, we do not know it.",
-  "usage.companies.request": "You can ask us to add a company. If its name, with any website you add, does not match exactly one company we already know, we use AI and the company's official website to propose a match. Check that it is the right company before you confirm.",
+  "usage.companies.request": "You can ask us to add a company. If we do not recognise it among the companies we already know, we use AI and the company's official website to propose a match. Check that it is the right company before you confirm.",
   "usage.companies.effects": "When you confirm a company, you follow it, unless you unfollowed it before. Until we monitor it, it shows as “Being added”, and only to people who requested it. We do not promise that we will monitor it, or when.",
   "usage.responsible.heading": "Applying and fair use",
   "usage.responsible.sources": "Links to job posts lead to other websites with their own terms. You apply there, not on Justup. A post does not guarantee that the job is still open.",
@@ -167,7 +167,7 @@ export const enWithoutPlus = {
   "privacy.scope.children": "Justup is not meant for children. You must be at least 18 to create an account.",
   "usage.description": "Terms for using Justup: access, searches, company requests and your rights.",
   "usage.access.admission": "Anyone can read the public pages and search. To create an account, you must be at least 18 and legally able to agree to these terms.",
-  "usage.access.entitlement": "Without an account, you see matches that are at least {{visitorDelayHours}} hours old. With an account, you also see the newest ones. We can change what an account includes. If you then see less, we tell you by email before the change.",
+  "usage.access.entitlement": "Without an account, you see matches that are at least {{visitorDelayHours}} hours old. With an account, you also see the newest ones and all breakdowns in the company reports. We can change what an account includes. If you then see less, we tell you by email before the change.",
   "usage.access.enabled": "Searches and company requests have daily limits. Some features depend on other companies and can be unavailable for a time. We may change or end features. Your rights under the law remain.",
   "usage.contact.help": "For questions or mistakes, write to {{email}}. Postal address: {{operator}}, {{address}}.",
 } as const;

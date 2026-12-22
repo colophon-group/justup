@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { CONTACT, en, enWithoutPlus, FACTS, OPERATOR, PLUS, PLUS_KEYS, POLICY_DATE, POLICY_LOCALES, policySections, policyVersion } from "../policies/content.ts";
+// @ts-expect-error The server is untyped JavaScript.
+import { describeNotices } from "../../server/policy-proof.mjs";
 import { effectiveDate, escapeHtml, policyCopy, policyDocuments, policyPath, policySearchPath } from "../policies/render.ts";
 import { policyDocumentsPlugin, policyStylesheet } from "../policies/vite.ts";
 import { translate } from "./i18n/messages.ts";
@@ -15,7 +17,7 @@ const SETS = [false, true] as const;
 const shown = (locale: typeof POLICY_LOCALES[number], plus: boolean) => Object.entries(policyCopy(locale, plus)).filter(([key]) => plus || !PLUS_KEYS.has(key));
 
 for (const plus of SETS) {
-  const set = plus ? "with Plus" : "without Plus";
+  const date = "2027-01-21", set = plus ? "with Plus" : "without Plus";
   test(`${set}: every locale has complete aligned plain-text copy and identical shared facts`, () => {
     assert.deepEqual(POLICY_LOCALES, ["en", "de", "fr", "it", "es"]);
     const english = policyCopy("en", plus);
@@ -31,12 +33,12 @@ for (const plus of SETS) {
       }
     }
     for (const value of Object.values(english)) {
-      for (const fact of placeholders(value)) assert.ok(Object.hasOwn(FACTS, fact!), fact);
+      for (const fact of placeholders(value)) assert.ok(fact === "effectiveDate" || Object.hasOwn(FACTS, fact!), fact);
     }
   });
 
   test(`${set}: ten approved notices carry one version, set, operator and complete local navigation`, () => {
-    const documents = policyDocuments({ plus });
+    const documents = policyDocuments({ plus, date });
     assert.equal(documents.size, 10);
     for (const locale of POLICY_LOCALES) {
       for (const kind of ["privacy", "usage"] as const) {
@@ -44,9 +46,9 @@ for (const plus of SETS) {
         // The deployment checks read at most 256 KiB of a notice.
         assert.ok(Buffer.byteLength(html) < 64 * 1024, `${locale}: ${kind}: size`);
         assert.match(html, new RegExp(`<html lang="${locale}">`));
-        assert.ok(html.includes(`data-policy-status="approved" data-policy-version="${policyVersion(plus)}" data-policy-reviewed="true"`));
+        assert.ok(html.includes(`data-policy-status="approved" data-policy-version="${policyVersion(plus, date)}" data-policy-reviewed="true"`));
         assert.ok(html.includes(`<meta name="justup-policy-plus" content="${plus}">`));
-        assert.ok(html.includes(effectiveDate(locale)));
+        assert.ok(html.includes(effectiveDate(locale, date)));
         assert.match(html, /name="justup-policy-reviewed" content="true"/);
         assert.doesNotMatch(html, /name="robots"/, "The answer's header alone says whether a notice may be indexed");
         assert.match(html, /default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'/);
@@ -101,8 +103,16 @@ for (const plus of SETS) {
 
 test("a build carries one set, and the sets never share a version", () => {
   assert.deepEqual(policyDocuments(), policyDocuments({ plus: PLUS }));
-  assert.notEqual(policyVersion(true), policyVersion(false));
-  for (const plus of SETS) assert.ok(policyVersion(plus).startsWith(`${POLICY_DATE}.`));
+  for (const date of [null, "2027-01-21"]) assert.notEqual(policyVersion(true, date), policyVersion(false, date));
+  for (const plus of SETS) assert.ok(policyVersion(plus, "2027-01-21").startsWith("2027-01-21."));
+});
+
+test("notices without a date are drafts that no release takes", async () => {
+  const drafts = policyDocuments({ date: null }), approved = policyDocuments({ date: "2027-01-21" });
+  for (const html of drafts.values()) assert.match(html, /name="justup-policy-status" content="draft"[^]*name="justup-policy-reviewed" content="false"/);
+  await assert.rejects(describeNotices(async (path: string) => drafts.get(`/${path}`)), /Not an approved notice/);
+  assert.equal((await describeNotices(async (path: string) => approved.get(`/${path}`))).plus, PLUS);
+  assert.match(POLICY_DATE ?? "2027-01-21", /^\d{4}-\d{2}-\d{2}$/);
 });
 
 test("without Plus no notice names Stripe, a price, a sale or a subscription", () => {

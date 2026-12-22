@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { PLUS, policySections, policyVersion } from '../../web/policies/content.ts';
+import { PLUS, POLICY_DATE, policySections, policyVersion } from '../../web/policies/content.ts';
 
 // Static public notices need no accounts, API or JavaScript.
 const locales = ['en', 'de', 'fr', 'it', 'es'];
@@ -7,7 +7,7 @@ const path = (kind, locale) => `/${kind}${locale === 'en' ? '' : `.${locale}`}.h
 
 for (const locale of locales) {
   for (const kind of ['privacy', 'usage']) {
-    test(`${locale} ${kind} is a complete approved notice without JavaScript or a session`, async ({ browser, baseURL }) => {
+    test(`${locale} ${kind} is a complete notice without JavaScript or a session`, async ({ browser, baseURL }) => {
       const context = await browser.newContext({ baseURL, javaScriptEnabled: false, viewport: { width: 360, height: 800 } });
       const page = await context.newPage();
       const requests = [];
@@ -16,10 +16,10 @@ for (const locale of locales) {
       const response = await page.goto(path(kind, locale));
       expect(response.status()).toBe(200);
       await expect(page.locator('html')).toHaveAttribute('lang', locale);
-      await expect(page.locator('body')).toHaveAttribute('data-policy-status', 'approved');
+      await expect(page.locator('body')).toHaveAttribute('data-policy-status', POLICY_DATE ? 'approved' : 'draft');
       await expect(page.locator('body')).toHaveAttribute('data-policy-version', policyVersion(PLUS));
-      await expect(page.locator('body')).toHaveAttribute('data-policy-reviewed', 'true');
-      await expect(page.locator('meta[name="justup-policy-reviewed"]')).toHaveAttribute('content', 'true');
+      await expect(page.locator('body')).toHaveAttribute('data-policy-reviewed', String(POLICY_DATE !== null));
+      await expect(page.locator('meta[name="justup-policy-reviewed"]')).toHaveAttribute('content', String(POLICY_DATE !== null));
       await expect(page.locator('meta[name="justup-policy-plus"]')).toHaveAttribute('content', String(PLUS));
       await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
       await expect(page.locator('main')).toContainText('Viktor Shcherbakov');
