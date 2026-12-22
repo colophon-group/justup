@@ -1,7 +1,7 @@
 // Real incremental HTTP stream plus deterministic canonical events; no providers or deployed claims.
 import { test, expect } from '@playwright/test';
 import { liveFixture } from './live-results-fixture.mjs';
-import { job, session, search } from './api-fixture.mjs';
+import { access, job, session, search } from './api-fixture.mjs';
 let fixture;
 test.beforeEach(async ({ page, context }) => {
   fixture = await liveFixture(); await page.setViewportSize({ width: 1280, height: 900 });
@@ -231,6 +231,38 @@ test('a policy rejection revalidates authority and pauses until explicit recover
   await page.locator('#refresh-results').click(); await expect.poll(() => fixture.streams.length).toBe(2);
   fixture.snapshot({ reason: 'recovery' }); await expect(page.locator('.is-new')).toHaveCount(0);
   expect(fixture.changedSearches()).toEqual([]);
+});
+/** Keeps every text the status regions of the page take from now on, as a screen reader would hear them. */
+async function listen(page) {
+  await page.evaluate(() => {
+    window.heard = []; const last = new Map([...document.querySelectorAll('[role="status"]')].map(region => [region, region.textContent]));
+    new MutationObserver(() => { for (const region of document.querySelectorAll('[role="status"]')) {
+      const text = region.textContent; if (last.get(region) !== text) { last.set(region, text); if (text) window.heard.push(text); }
+    } }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  return () => page.evaluate(() => window.heard);
+}
+test('requirement checks and the hidden count are announced at their start and end while the numbers change on screen', async ({ page }) => {
+  fixture.setJobs(fixture.jobs.slice(0, 2));
+  fixture.setSession(session({ access: access.freePeriodEnded, capabilities: { ...session().capabilities, sse: true, viewed: true } }));
+  await open(page); await expect(page.locator('#feed-status')).toContainText('No more older matches.');
+  const heard = await listen(page);
+  const checking = (pending, insufficientEvidence, hiddenMatches) => fixture.snapshot({ page: { continuation: { state: 'pending', cursor: null, retryAfterMs: 60_000 },
+    ai: { status: 'matching', pending, insufficientEvidence }, hiddenMatches } });
+  checking(30, 0, { status: 'pending', count: null });
+  await expect(page.locator('#feed-status')).toContainText('30 positions still awaiting requirement checks.');
+  for (const [pending, found] of [[20, 1], [10, 2], [5, 3]]) {
+    checking(pending, found, { status: 'lower_bound', count: found });
+    await expect(page.locator('#feed-status')).toContainText(`${pending} positions still awaiting requirement checks.`);
+    await expect(page.locator('#hidden-matches-title')).toContainText(`At least ${found} recent`);
+  }
+  expect((await heard()).sort()).toEqual(['Checking recent hidden matches…', 'Looking for more matches…']);
+  fixture.snapshot({ page: { ai: { status: 'complete', insufficientEvidence: 4 }, hiddenMatches: { status: 'exact', count: 3 } } });
+  await expect(page.locator('#hidden-matches-title')).toHaveText('3 recent matches hidden');
+  await expect.poll(async () => (await heard()).length).toBe(4);
+  const [, , ...ended] = await heard();
+  expect(ended).toContain('3 recent matches hidden');
+  expect(ended.find(text => text !== '3 recent matches hidden')).toMatch(/^No more older matches\..*4 positions lack enough evidence to confirm a match\.$/u);
 });
 test('consecutive unavailable reconnects stop after eight retries', async ({ page }) => {
   await page.clock.install(); await open(page);

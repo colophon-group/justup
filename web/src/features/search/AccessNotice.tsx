@@ -34,17 +34,20 @@ export function AccessNotice({ access, hidden, current, onSignIn }: Props) {
   const countStatus = hidden.status === "pending" ? t("Checking recent hidden matches…")
     : hidden.status === "unavailable" ? t("The recent hidden-match count is unavailable.")
     : hidden.status === "lower_bound" && count === 0 ? t("No recent hidden matches confirmed yet.") : null;
+  // Read out once when counting starts and once with its result; a rising lower bound only changes on screen.
+  const announcement = hidden.status === "exact" && count > 0 ? heading : countStatus;
   const prompt = (
     <div className="access-notice access-prompt">
       <div className="access-copy">
         <span className="eyebrow">{t("Latest matches")}</span>
-        <div role="status"><h2 id="hidden-matches-title">{heading}</h2></div>
+        <h2 id="hidden-matches-title">{heading}</h2>
         <p>{access.kind === "visitor" ? t("Sign in for a free week of full access. Older matches are available below.")
           : access.ended === "free_period" ? t("Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.")
           : access.ended === "payment_due" ? t("Your last payment failed. Update your payment method to get full access back.")
           : access.ended === "paid" ? `${t("Paid access has ended.")} ${t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}`
           : t("Your searches and followed companies stay saved. Subscribe to see the latest matches.")}</p>
-        {countStatus ? <p id="hidden-matches-status" className="small-print" role="status">{countStatus}</p> : null}
+        {countStatus ? <p id="hidden-matches-status" className="small-print">{countStatus}</p> : null}
+        <span id="hidden-matches-announcement" className="sr-only" role="status">{announcement}</span>
       </div>
       <div className="access-actions">
         {access.kind === "visitor" ? <>
@@ -54,7 +57,7 @@ export function AccessNotice({ access, hidden, current, onSignIn }: Props) {
       </div>
     </div>
   );
-  // One tree for every count, so focus and the live heading stay put when the count arrives or changes.
+  // One tree for every count, so focus and the heading stay put when the count arrives or changes.
   const layers = ghostRows(count);
   return (
     <section id="access-notice" className={layers ? "access-gate" : undefined} aria-labelledby="hidden-matches-title">

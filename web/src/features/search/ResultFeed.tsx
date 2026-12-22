@@ -139,6 +139,19 @@ export function ResultFeed({
         <button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button>
       </>
     );
+  // Counts of finished checks. While checks are pending they change with every read, outside the announced part.
+  const outcome = <>
+    {feed.ai.failed ? (
+      <span className="end-note">
+        {translateCount(locale, feed.ai.failed, {one: "{count} check failed. This position is not included.", other: "{count} checks failed. These positions are not included."})}
+      </span>
+    ) : null}
+    {feed.ai.insufficientEvidence ? (
+      <span className="end-note">
+        {translateCount(locale, feed.ai.insufficientEvidence, {one: "{count} position lacks enough evidence to confirm a match.", other: "{count} positions lack enough evidence to confirm a match."})}
+      </span>
+    ) : null}
+  </>;
   return (
     <>
       <p id="live-status" className="small-print" role="status">
@@ -179,23 +192,17 @@ export function ResultFeed({
           ))}
         </div>
         <div id="feed-tail" ref={tailRef}>
-          <div id="feed-status" ref={statusRef} tabIndex={-1} role="status" aria-live="polite">
-            {status}
+          <div id="feed-status" ref={statusRef} tabIndex={-1}>
+            <div role="status">
+              {status}
+              {feed.ai.pending ? null : outcome}
+            </div>
             {feed.ai.pending ? (
               <span className="end-note">
                 {translateCount(locale, feed.ai.pending, {one: "{count} position still awaiting requirement checks.", other: "{count} positions still awaiting requirement checks."})}
               </span>
             ) : null}
-            {feed.ai.failed ? (
-              <span className="end-note">
-                {translateCount(locale, feed.ai.failed, {one: "{count} check failed. This position is not included.", other: "{count} checks failed. These positions are not included."})}
-              </span>
-            ) : null}
-            {feed.ai.insufficientEvidence ? (
-              <span className="end-note">
-                {translateCount(locale, feed.ai.insufficientEvidence, {one: "{count} position lacks enough evidence to confirm a match.", other: "{count} positions lack enough evidence to confirm a match."})}
-              </span>
-            ) : null}
+            {feed.ai.pending ? outcome : null}
           </div>
         </div>
       </div>
