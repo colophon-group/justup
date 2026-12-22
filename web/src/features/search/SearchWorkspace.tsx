@@ -263,6 +263,7 @@ export function SearchWorkspace({
             {followError ? <p role="status">{t("Followed searches could not be refreshed.")} <button type="button" className="text-link" onClick={() => setFollowRefresh(value => value + 1)}>{t("Try again")}</button></p> : null}
           </div>
           <div id="search-status" className="helper" role="status">
+            {workspace.waiting ? <span className="sr-only">{t("Waiting for the connection. Your text is kept.")}</span> : null}
             {notice(state.status) ||
               (search?.draft?.status === "interrupted" ? t("Your earlier check was interrupted. Submit this text when you want to try again.")
                 : session && (!session.capabilities.search || (!session.user && !session.capabilities.visitorSearch))

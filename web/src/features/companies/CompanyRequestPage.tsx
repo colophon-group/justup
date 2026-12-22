@@ -177,7 +177,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
           {isBeingAdded(candidate) ? <p className="small-print">{t("Jobs will appear once we start checking the company’s career page.")}</p> : null}
         </> : <><h2 data-step-focus tabIndex={-1}>{t("Request unavailable.")}</h2><p>{t("The service returned an unknown request state.")}</p><button className="button outline" onClick={startOver}>{t("Start again")}</button></>}
         <p id="request-status" role="status">{looking ? <span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t("Finding the company…")}</span>
-          : flow.error ? notice(flow.error) : <span className="sr-only">{waiting ? t("Waiting for the connection. Your lead is kept.") : outcome}</span>}</p>
+          : flow.error ? notice(flow.error) : <span className="sr-only">{waiting ? t("Waiting for the connection. Your text is kept.") : outcome}</span>}</p>
         {flow.error && request?.status === 'pending' ? <button className="text-link" disabled={flow.busy} onClick={startOver}>{t("Try another lead")}</button> : null}
       </div>
     </div>

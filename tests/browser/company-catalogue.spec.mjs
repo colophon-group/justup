@@ -283,6 +283,26 @@ const lookUp = async page => {
 const listedCandidate = setup => ({ request: companyRequest({ companyId: 'library',
   candidate: { id: 'preview', name: 'Test Library', coverage: { state: 'requested' }, setup } }) });
 
+test('Follow and Prioritize do nothing until the session is known, then act for the signed-in reader', async ({ page }) => {
+  let answer;
+  const calls = await readerApi(page, { 'GET /session': () => new Promise(resolve => { answer = resolve; }) });
+  const signIn = page.locator('#sign-in-dialog');
+  for (const [path, open] of [['/companies', () => row(page, 'meridian').getByRole('button')], ['/companies/library', () => page.locator('#company-page').getByRole('button', { name: 'Follow Test Library', exact: true })]]) {
+    await page.goto('about:blank'); answer = undefined; await page.goto(path);
+    await expect.poll(() => typeof answer).toBe('function');
+    if (path === '/companies') await revealAll(page, 1);
+    const buttons = open(); await expect(buttons.first()).toBeVisible();
+    for (const button of await buttons.all()) {
+      await expect(button).toHaveAttribute('aria-disabled', 'true'); await expect(button).toHaveAttribute('aria-busy', 'true');
+      await button.click({ force: true });
+    }
+    await expect(signIn).toBeHidden();
+    answer(reader());
+    await expect(buttons.last()).not.toHaveAttribute('aria-disabled', 'true'); await expect(signIn).toBeHidden();
+    expect(calls.some(call => call.key.startsWith('PATCH /follows') || call.key.endsWith('/priority'))).toBe(false);
+  }
+});
+
 test('a lead sent before the session arrives is looked up once, or asks a guest to sign in; editing or leaving takes it back', async ({ page }) => {
   let answer;
   const calls = await readerApi(page, { 'GET /session': () => new Promise(resolve => { answer = resolve; }), 'POST /company-requests': { request: companyRequest() } });
@@ -291,7 +311,7 @@ test('a lead sent before the session arrives is looked up once, or asks a guest 
   const signIn = page.locator('#sign-in-dialog'), signedIn = page.locator('#account-open .account-initials');
   const press = async () => { await page.goto('about:blank'); answer = undefined; await page.goto('/#request'); await expect.poll(() => typeof answer).toBe('function');
     await page.locator('#request-query').fill('Library'); await button.click();
-    await expect(status).toHaveText('Waiting for the connection. Your lead is kept.'); await expect(button).toHaveAttribute('aria-busy', 'true'); };
+    await expect(status).toHaveText('Waiting for the connection. Your text is kept.'); await expect(button).toHaveAttribute('aria-busy', 'true'); };
 
   await press(); await button.click();
   expect(lookups()).toBe(0); await expect(signIn).toBeHidden();

@@ -1972,7 +1972,7 @@ export const messages = {
   "Company research has reached its spending limit.": ["Die Unternehmensrecherche hat ihr Limit erreicht.", "L’identification de nouvelles entreprises a atteint sa limite.", "L’identificazione di nuove aziende ha raggiunto il suo limite.", "La identificación de empresas nuevas ha alcanzado su límite."],
   "The request limit has been reached.": ["Das Limit für Anfragen ist erreicht.", "La limite de demandes est atteinte.", "Il limite di richieste è stato raggiunto.", "Se ha alcanzado el límite de solicitudes."],
   "This company was already confirmed.": ["Dieses Unternehmen wurde bereits bestätigt.", "Cette entreprise a déjà été confirmée.", "Questa azienda è già stata confermata.", "Esta empresa ya se ha confirmado."],
-  "Waiting for the connection. Your lead is kept.": ["Warten auf die Verbindung. Deine Angaben bleiben erhalten.", "En attente de la connexion. Votre saisie est conservée.", "In attesa della connessione. I dati inseriti restano.", "Esperando la conexión. Lo que has escrito se conserva."],
+  "Waiting for the connection. Your text is kept.": ["Warten auf die Verbindung. Deine Angaben bleiben erhalten.", "En attente de la connexion. Votre saisie est conservée.", "In attesa della connessione. I dati inseriti restano.", "Esperando la conexión. Lo que has escrito se conserva."],
   "Name or website": ["Name oder Website", "Nom ou site web", "Nome o sito web", "Nombre o web"],
   "On the list.": ["Auf der Liste.", "Sur la liste.", "In lista.", "En la lista."],
   "Plus members get priority.": ["Plus-Mitglieder haben Vorrang.", "Les membres Plus sont prioritaires.", "I membri Plus hanno la priorità.", "Los miembros Plus tienen prioridad."],

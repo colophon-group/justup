@@ -17,6 +17,19 @@ test('accepted server searches show actual source links and warnings without a g
   expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
 });
 
+test('Enter before the session is known searches once it is, unless the text is edited; it never calls search unavailable', async ({ page }) => {
+  let answer;
+  const calls = await mockApi(page, { 'GET /session': () => new Promise(resolve => { answer = resolve; }), 'POST /searches': { search: search() }, 'GET /searches/search-1/results': completed([job(1)]) });
+  const query = page.locator('#query'), status = page.locator('#search-status'), searches = () => calls.filter(call => call.key === 'POST /searches').length;
+  const press = async () => { await page.goto('about:blank'); answer = undefined; await page.goto('/'); await expect.poll(() => typeof answer).toBe('function');
+    await query.fill('Remote library jobs'); await query.press('Enter'); await query.press('Enter');
+    await expect(status).toHaveText('Waiting for the connection. Your text is kept.'); };
+  await press(); await query.fill('Remote library'); await expect(status).toHaveText('');
+  answer(session()); await expect(page.locator('#account-open .account-initials')).toBeVisible(); await expect(query).toHaveValue('Remote library');
+  await press(); expect(searches()).toBe(0); answer(session());
+  await expect(page.locator('[data-job]')).toHaveCount(1); await expect(status).not.toContainText('unavailable'); expect(searches()).toBe(1);
+});
+
 test('202 task success accepts one revision; failed edits preserve accepted rows and the unsent query', async ({ page }) => {
   const calls = await mockApi(page, { 'POST /searches': { httpStatus: 202, body: { search: { ...search(0), status: 'pending' }, task: task('task-1') } }, 'GET /tasks/task-1': task('task-1', 'succeeded', { search: search() }), 'PATCH /searches/search-1': { status: 422, body: { error: { code: 'unsupported_requirement', message: 'This requirement cannot be checked.' } } }, 'GET /searches/search-1/results': completed() });
   await page.goto('/'); await submit(page); await expect(page.locator('[data-job]')).toHaveCount(1);

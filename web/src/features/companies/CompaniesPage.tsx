@@ -180,8 +180,8 @@ export function CompaniesPage({ client, active, connected = true, session = null
         <div className="company-industry">{company.industry || company.description || ''}</div>
         <div className="company-state"><span className={`status ${state.tone}`}>{state.label}</span>
           {notes.map(note => <p key={note} className="status-note">{note}</p>)}
-          {view !== 'requested' && priorityMode && canPrioritize(state) ? <PriorityControl company={company} requests={requests} mode={priorityMode} onSignIn={onSignIn} /> : null}</div>
-        <div className="company-actions"><FollowButton companyId={company.id} name={company.name} follows={follows} onSignIn={followSignIn}
+          {view !== 'requested' && priorityMode && canPrioritize(state) ? <PriorityControl company={company} requests={requests} mode={priorityMode} sessionKnown={session !== null} onSignIn={onSignIn} /> : null}</div>
+        <div className="company-actions"><FollowButton companyId={company.id} name={company.name} follows={follows} sessionKnown={session !== null} onSignIn={followSignIn}
           onUnfollow={id => { if (view === 'followed') unfollowed.current = id; }} />
           <span className="company-open row-arrow" aria-hidden="true">↗</span></div>
       </article>;
@@ -200,19 +200,20 @@ type PriorityMode = 'sign-in' | 'plans' | 'request';
 /**
  * "Prioritize ↑" for a company being set up. With full access it asks the server for priority, and shows
  * "Requested ✓" only once the server has recorded it. Without full access it opens the membership page;
- * signed out, it opens sign-in.
+ * signed out, it opens sign-in. Until the session is known it does nothing.
  */
-function PriorityControl({ company, requests, mode, onSignIn }: {
-  company: Company; requests: RequestedCompanies; mode: PriorityMode;
+function PriorityControl({ company, requests, mode, sessionKnown, onSignIn }: {
+  company: Company; requests: RequestedCompanies; mode: PriorityMode; sessionKnown: boolean;
   onSignIn?: ((reason?: string) => void) | undefined;
 }) {
   const { t, locale } = useInterfaceLocale();
   const requested = mode === 'request' && requests.items.get(company.id)?.priority === 'premium';
   const pending = requests.pending === company.id;
-  return <button type="button" className="company-priority" aria-pressed={requested} aria-busy={pending || undefined}
-    aria-disabled={requested || requests.pending !== null || undefined}
+  return <button type="button" className="company-priority" aria-pressed={requested} aria-busy={pending || !sessionKnown || undefined}
+    aria-disabled={requested || requests.pending !== null || !sessionKnown || undefined}
     aria-label={t(requested ? 'Priority already requested for {company}' : 'Request higher priority for {company}', { company: company.name })}
     onClick={() => {
+      if (!sessionKnown) return;
       if (mode === 'sign-in') onSignIn?.('Sign in to request priority for this company.');
       else if (mode === 'plans') openPage(pageHref('membership', locale));
       else if (!requested && requests.pending === null) void requests.prioritize(company.id);

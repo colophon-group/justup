@@ -36,6 +36,8 @@ export function useWorkspace(
   const optionsOperation = useRef<AbortController | null>(null);
   const [accountSuggested, setAccountSuggested] = useState(false);
   const [resumption, setResumption] = useState(0);
+  // A search sent before the session is known runs once it is. Editing the text or opening another search takes it back.
+  const [waiting, setWaiting] = useState(false);
   const apply = useCallback((action: Action) => {
     if (["editing", "query", "select", "new", "discardNew", "accepted", "submitted", "deleted"].includes(action.type)) serial.current++;
     current.current = workspaceReducer(current.current, action);
@@ -81,15 +83,18 @@ export function useWorkspace(
   // Opening the tab that is already selected keeps its running request.
   const select = (id: string) => {
     if (current.current.selectedId === id) return;
+    setWaiting(false);
     cancel();
     apply({ type: "select", id });
   };
   const newSearch = () => {
     if (current.current.selectedId === null && current.current.drafts.new !== undefined) return;
+    setWaiting(false);
     cancel();
     apply({ type: "new" });
   };
   const discardNew = () => {
+    setWaiting(false);
     if (current.current.selectedId === null) cancel();
     setNewOptions({ followedOnly: false, postingLanguages: [] });
     apply({ type: "discardNew" });
@@ -131,7 +136,8 @@ export function useWorkspace(
   }, [client, scope, cancel, apply, applyResult]);
   const submit = async () => {
     if (optionsOperation.current) return;
-    if (!session || !scope || !session.capabilities.search) {
+    if (!session) { setWaiting(!!queryText(current.current).trim()); return; }
+    if (!scope || !session.capabilities.search) {
       apply({
         type: "status",
         text: "Search interpretation is unavailable right now. Your accepted searches remain available.",
@@ -240,6 +246,11 @@ export function useWorkspace(
       }
     }
   };
+  useEffect(() => {
+    if (!waiting || !session) return;
+    setWaiting(false);
+    void submit();
+  }, [waiting, session]);
   const saveOptions = async (change: Partial<SearchOptions>, expectedRevision?: number) => {
     if (optionsOperation.current || !scope) return false;
     const search = selectedSearch(current.current);
@@ -387,6 +398,7 @@ export function useWorkspace(
       persistence.resolveConflict(choice);
     },
     scope,
+    waiting,
     accountSuggested,
     optionsSaving,
     postingLanguages: selectedSearch(state) ? selectedSearch(state)?.options?.postingLanguages ?? [] : newOptions.postingLanguages,
@@ -398,7 +410,7 @@ export function useWorkspace(
     search: selectedSearch(state),
     query: queryText(state),
     beginEditing: () => apply({ type: "editing" }),
-    setQuery: (value: string) => apply({ type: "query", value }),
+    setQuery: (value: string) => { setWaiting(false); apply({ type: "query", value }); },
     submit,
     confirm,
     select,
