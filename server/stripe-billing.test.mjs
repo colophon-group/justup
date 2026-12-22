@@ -391,13 +391,19 @@ async function webhookRoute(f){
 }
 const wellFormed=f=>`t=${Math.floor(f.now()/1000)},v1=${'a'.repeat(64)}`;
 
-test('signed events are never counted; after too many others a site is refused unread, and Stripe can send again',async t=>{
+test('signed events are not counted against a network, and events without a customer are accepted and ignored',async t=>{
   const f=await fixture(t,{storage:{rateLimits:{webhook:2}}});f.start();await f.work();f.paid();const route=await webhookRoute(f);
   for(let index=0;index<5;index++)assert.equal(await route.send(f.notification(`evt_${index}`)),200);
   assert.equal(await route.send(f.notification('evt_Guest',{...f.state.charge,customer:null},'charge.refunded')),200);
-  assert.deepEqual([await route.send({...f.notification(),signature:'t=1,v1=bad'}),await route.send({...f.notification(),signature:wellFormed(f)})],[400,400]);
-  assert.equal(await route.slow(f.notification()).answer,429);
-  f.advance(60_001);assert.equal(await route.send(f.notification('evt_Again')),200);
+  const bad={...f.notification(),signature:'t=1,v1=bad'};
+  assert.deepEqual([await route.send(bad),await route.send(bad),await route.send(bad)],[400,400,429]);
+  assert.equal(await route.send(f.notification('evt_AfterLimit')),200);
+});
+
+test('events of another Stripe account from the same address do not keep ours out',async t=>{
+  const f=await fixture(t,{storage:{rateLimits:{webhook:2}}});f.start();await f.work();f.paid();const route=await webhookRoute(f);
+  for(let index=0;index<40;index++)assert.equal(await route.send({...f.notification(`evt_Foreign${index}`),signature:wellFormed(f)}),400);
+  assert.equal(await route.send(f.notification('evt_Ours')),200);
 });
 
 test('what the webhook can refuse without the body is refused before the body arrives, and the connection ends',async t=>{
@@ -417,14 +423,13 @@ test('without configured billing the webhook address does not exist, and nothing
   assert.equal(read,0);
 });
 
-test('sixteen webhook bodies are read at once; the next is told to come back, and a slow one loses its place',async t=>{
-  const f=await fixture(t,{storage:{webhookBodyMs:1000}});f.start();await f.work();f.paid();const route=await webhookRoute(f),body=Buffer.alloc(1000,' ');
-  const held=Array.from({length:16},()=>route.slow({body,signature:wellFormed(f)}));
-  // All sixteen are being read once an additional event is turned away.
-  let turnedAway;do{turnedAway=await route.send(f.notification());}while(turnedAway===200);
-  assert.equal(turnedAway,503);
-  assert.deepEqual(await Promise.all(held.map(request=>request.answer)),Array(16).fill(400));await Promise.all(held.map(request=>request.closed));
-  assert.equal(await route.send(f.notification('evt_Again')),200);
+test('slow bodies cannot hold every place: the oldest gives up its own, and a real event is accepted at once',async t=>{
+  const f=await fixture(t,{storage:{webhookBodyMs:3000}});f.start();await f.work();f.paid();const route=await webhookRoute(f),body=Buffer.alloc(1000,' ');
+  const held=Array.from({length:17},()=>route.slow({body,signature:wellFormed(f)})),answers=held.map(request=>request.answer);
+  // The first answer shows that sixteen are being read and the seventeenth has taken a place.
+  assert.equal(await Promise.race(answers),503);
+  assert.equal(await route.send(f.notification('evt_Ours')),200);
+  assert.deepEqual((await Promise.all(answers)).sort(),[...Array(15).fill(400),503,503]);await Promise.all(held.map(request=>request.closed));
 });
 
 test('a signed event whose body arrives in two parts is accepted',async t=>{

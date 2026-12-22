@@ -115,11 +115,13 @@ the API writes `stripe_customer_unknown` with the Stripe customer ID to stderr, 
 same customer again only after 30 days. Repeated, late and unordered events therefore cost at
 most one more check, and none of them changes access by itself.
 
-Signed events are never counted against a request limit. Anything else sent to the route
-is: after 30 such requests a minute from one IPv4 address or IPv6 /48, the API answers 429
-without reading more from there. A missing, malformed or more than five minutes old
-signature header is refused with 400 before the body is read. The API reads at most 16 bodies at once, each for at most 5 seconds, and answers 503 to the next.
-Stripe sends an event again after any such answer. Without configured billing the address
+Without a well-formed signature header of the last five minutes, a request is refused with
+400 before its body is read. It counts for its IPv4 address or IPv6 /48: after 30 a minute
+the answer is 429. A request with such a header is never counted and never refused for its
+address, because Stripe sends the events of every account from the same addresses, and only
+the body shows whose secret signed it. The API reads at most 16 bodies at once, each for at
+most 5 seconds. When all places are taken, the body begun first is ended with 503. Stripe
+sends an event again after any such answer. Without configured billing the address
 does not exist: 404, before anything is read.
 
 ### When the state is checked

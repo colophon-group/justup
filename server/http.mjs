@@ -10,7 +10,7 @@ import { createRateLimiter } from './rate-limit.mjs';
 import { TASK_ERROR_MESSAGES } from './tasks.mjs';
 
 const DISABLED = { sse: false };
-// Bodies read at once: for one account or site, and for all webhook requests together. Stripe sends a refused event again.
+// Bodies read at once: for one account or site, and for all webhook requests together.
 const READER_BODIES = 32, WEBHOOK_BODIES = 16, WEBHOOK_BODY_MS = 5000;
 const GUEST_ACCESS = { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false, until: null };
 const SAFE_ERRORS = new Map([
@@ -70,17 +70,25 @@ async function readBody(req, maxBytes) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw problem('invalid_json');
   return body;
 }
-async function readProviderBody(req,maxMs) {
-  if(!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type']??'')
-      ||Number(req.headers['content-length']??0)>262_144)throw problem('invalid_json');
-  async function read(){
-    const chunks=[];let bytes=0;
-    for await(const chunk of req){bytes+=chunk.length;if(bytes>262_144)throw problem('invalid_json');chunks.push(chunk);}
-    return Buffer.concat(chunks);
-  }
-  let timer;const late=new Promise((_,reject)=>{timer=setTimeout(()=>reject(problem('invalid_json')),maxMs);});
-  const reading=read();reading.catch(()=>{ /* A late body ends with its connection. */ });
-  try{return await Promise.race([reading,late]);}finally{clearTimeout(timer);}
+// Reads webhook bodies, a bounded number at once. When all places are taken, the body begun first gives up its own:
+// a real event arrives at once, so whoever sends slowly keeps none waiting.
+function createWebhookReader(maxMs) {
+  const unfinished=new Set();
+  return async function read(req){
+    if(!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type']??'')
+        ||Number(req.headers['content-length']??0)>262_144)throw problem('invalid_json');
+    const place={chunks:[],over:false};let timer;
+    const ended=new Promise((_,reject)=>{place.end=reject;timer=setTimeout(()=>reject(problem('invalid_json')),maxMs);});
+    if(unfinished.size>=WEBHOOK_BODIES){const [oldest]=unfinished;unfinished.delete(oldest);oldest.end(Object.assign(problem('billing_unavailable',503),{retryAfter:5}));}
+    unfinished.add(place);
+    async function readAll(){
+      let bytes=0;
+      for await(const chunk of req){if(place.over)continue;bytes+=chunk.length;if(bytes>262_144)throw problem('invalid_json');place.chunks.push(chunk);}
+      return Buffer.concat(place.chunks);
+    }
+    const reading=readAll();reading.catch(()=>{ /* A body that was given up ends with its connection. */ });
+    try{return await Promise.race([reading,ended]);}finally{clearTimeout(timer);unfinished.delete(place);place.over=true;place.chunks=[];}
+  };
 }
 // Limits how many bodies are read at once for one key, so that whoever sends slowly takes only their own places.
 function createBodyPlaces() {
@@ -122,7 +130,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const visitorHint = seed => digest(`visitor-owner:${seed}`);
   const csrf = (token, guestToken) => digest(token ? `session:${token}` : `guest:${guestToken}`);
   const cookie = (name, value, expiresAt) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${insecure ? '' : '; Secure'}; Max-Age=${Math.max(0, Math.floor((expiresAt - now()) / 1000))}`;
-  const readPlaced = createBodyPlaces();
+  const readPlaced = createBodyPlaces(), readWebhook = createWebhookReader(config.webhookBodyMs ?? WEBHOOK_BODY_MS);
   const limit = createRateLimiter({ ceilings: config.rateLimits, keyOf: digest, now });
   function capabilities(locale) {
     const result = { search: false, aiMatching: false, companyRequests: false, hiringWire: false };
@@ -162,18 +170,15 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if(path==='/billing/stripe/webhook'){
         // Without configured billing there is no such address. Closed sales leave it open: subscriptions still run.
         if(!billing?.receivesWebhooks)throw problem('not_found',404);
-        // Everything that can be refused without the body is refused before it is read. A signed event is never counted.
-        // Stripe's addresses reach the limit only with wrong requests of their own, and Stripe sends a refused event again.
-        category='webhook';const site=clientSite(network);limit.check(site,category);
-        const refuse=error=>{limit(site,category);throw error;};
+        // A request without a well-formed signature header is refused unread and counted for its site. With one it is
+        // never counted and never refused for its address: Stripe sends other accounts' events, signed with their
+        // secrets, from the same addresses as ours, and only the body tells them apart.
+        category='webhook';
+        const refuse=error=>{limit(clientSite(network),category);throw error;},signature=req.headers['stripe-signature'];
         if(method!=='POST'||[...url.searchParams].length)refuse(problem('not_found',404));
-        const signature=req.headers['stripe-signature'];let body,result;
-        try{billing.checkWebhook(signature);}catch(error){refuse(error);}
         if(req.headers.origin!==undefined||req.headersDistinct?.['stripe-signature']?.length!==1)refuse(problem('invalid_provider_signature',400));
-        try{body=await readPlaced('webhook',WEBHOOK_BODIES,()=>Object.assign(problem('billing_unavailable',503),{retryAfter:5}),()=>readProviderBody(req,config.webhookBodyMs??WEBHOOK_BODY_MS));}
-        catch(error){if(error.status<500)refuse(error);throw error;}
-        try{result=await billing.handleWebhook({body,signature});}
-        catch(error){if(error.status<500)refuse(error);throw error;}
+        try{billing.checkWebhook(signature);}catch(error){refuse(error);}
+        const result=await billing.handleWebhook({body:await readWebhook(req),signature});
         return finish(result.status,result.body);
       }
       const explicitLocale=req.headers['x-justup-locale'];
