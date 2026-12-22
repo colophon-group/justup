@@ -87,8 +87,8 @@ export const SETTINGS = [
   jev('VISITOR_DAILY', '50000000', 'JEV, a day for one visitor.'),
   jev('ACCOUNT_DAILY', '250000000', 'JEV, a day for one account.'),
   // Request limits
-  { name: 'JUSTUP_RESULTS_PER_MINUTE', in: ['api.env'], type: 'integer', fallback: '30', about: 'The pages of search results one account or visitor gets a minute ([limits](../../docs/api.md)).' },
-  { name: 'JUSTUP_RESULTS_SITE_PER_MINUTE', in: ['api.env'], type: 'integer', fallback: '600', about: 'The pages of search results a minute for all accounts of one IPv4 address or IPv6 /48, and as many for its visitors.' },
+  { name: 'JUSTUP_RESULTS_PER_MINUTE', in: ['api.env'], type: 'integer', fallback: '30', about: 'The pages of search results one account or visitor gets a minute, openings of a live stream included ([limits](../../docs/api.md)).' },
+  { name: 'JUSTUP_RESULTS_SITE_PER_MINUTE', in: ['api.env'], type: 'integer', fallback: '120', about: 'The same for all accounts of one IPv4 address or IPv6 /48 together, and as much again for its visitors.' },
   // Jobs
   { name: 'JUSTUP_SWEEP_TTL_MS', in: ['api.env', 'runner.json:sweepTtlMs'], type: 'integer', fallback: '86400000', about: 'The age of the source\'s last change at which listings pause, in milliseconds, up to a day.' },
   { name: 'JUSTUP_CURRENT_TTL_MS', in: ['api.env'], type: 'integer', fallback: '10800000', about: 'The age of the source\'s last change from which the site shows that age and calls nothing new, in milliseconds, up to a day.' },
