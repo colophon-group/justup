@@ -89,6 +89,17 @@ test('visitor locale cookie persists only a manual override and browser/default 
   expect(calls.every(call => call.headers['x-justup-locale'] === undefined || call.headers['x-justup-locale'] === 'fr')).toBe(true);
   expect(calls.some(call => call.headers['x-justup-locale'] === 'fr')).toBe(true);
 });
+test('on a language address the menu shows that language, and Browser preference leaves it', async ({page}) => {
+  await mockApi(page, {'GET /session':session({user:null})});
+  await page.goto('/de/');
+  await page.locator('#account-open').click();
+  const menu = page.locator('#interface-language');
+  await expect(menu).toHaveValue('de');
+  await menu.selectOption('');
+  await expect(page.locator('html')).toHaveAttribute('lang','en');
+  await expect(page).toHaveURL(url => url.pathname === '/');
+  await expect(menu).toHaveValue('');
+});
 test('saved account override outranks visitor choice and null follows ordered browser settings', async ({page}) => {
   await page.context().addCookies([{name:'justup_interface_locale',value:'es',url:'http://127.0.0.1:4203'}]);
   await page.addInitScript(() => Object.defineProperty(navigator,'languages',{value:['nl','fr-CA','de-CH']}));

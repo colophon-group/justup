@@ -87,7 +87,7 @@ searches, drafts and viewed postings into the account.
   period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
   server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus) to the membership
   page. Language & display: interface language (browser preference or one of the
-  five), and Reduce motion. Links to the privacy notice and terms sit at its foot.
+  five; on a language address such as `/de/` it shows that language), and Reduce motion. Links to the privacy notice and terms sit at its foot.
 
 ## Companies
 

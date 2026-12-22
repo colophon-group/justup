@@ -16,7 +16,7 @@ const ERROR_DETAILS = {
   account_limit: [403, 'The account limit has been reached.'],
   username_taken: [409, 'That username is unavailable.'],
   unauthenticated: [401, 'Sign in to continue.'],
-  policy_unavailable: [503, 'Processing is unavailable until policies are approved for this language.'],
+  policy_unavailable: [503, 'This is unavailable in this language right now. Switch to English or try again later.'],
 };
 
 // Bound expensive work across all auth instances in this process. The HTTP
