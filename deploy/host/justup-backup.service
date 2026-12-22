@@ -20,6 +20,7 @@ LoadCredential=signing-key:/etc/justup/backup-signing.pem
 ExecStart=/srv/justup_preview/current/runtime/bin/node deploy/host/backup.mjs
 TimeoutStartSec=40min
 MemoryMax=192M
+OOMScoreAdjust=900
 # After the API and the runner. A backup holds no lock that they wait for, so it may take its time.
 CPUWeight=10
 CPUQuota=30%

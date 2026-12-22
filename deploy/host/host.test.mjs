@@ -43,6 +43,13 @@ test('services wait for a release, and repeated failures are retried ever more r
   for (const [name, text] of services.filter(([, body]) => /^Restart=/mu.test(body))) {
     for (const line of ['RestartSec=5s', 'RestartSteps=6', 'RestartMaxDelaySec=10min']) assert.ok(text.split('\n').includes(line), `${name}: ${line}`);
   }
+  // When the slice is full, the kernel stops the ingest first, and the API and the tunnel last. No value is negative: that
+  // would let a service outside the slice be stopped in place of Justup.
+  const adjust = name => Number(/^OOMScoreAdjust=(-?\d+)$/mu.exec(units.get(name))?.[1] ?? 0);
+  assert.deepEqual(services.map(([name]) => name).sort((a, b) => adjust(b) - adjust(a)).slice(0, 4),
+    ['justup-ingest.service', 'justup-backup.service', 'justup-alert.service', 'justup-preview-runner.service']);
+  for (const name of ['justup-preview-api.service', 'justup-preview-tunnel.service']) assert.equal(adjust(name), 0, name);
+  assert.doesNotMatch(units.get('justup-preview.slice'), /^MemoryHigh=/mu);
   // Units of one slice share its half core by weight; the default is 100.
   const quota = text => Number(/^CPUQuota=(\d+)%$/mu.exec(text)[1]);
   for (const name of ['justup-ingest.service', 'justup-backup.service']) {

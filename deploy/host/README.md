@@ -388,6 +388,21 @@ nsenter -t "$(systemctl show -p MainPID --value justup-preview-runner)" -m \
     $p/claude --version; findmnt -n -o OPTIONS --target $p | grep -qw ro && echo read-only'
 ```
 
+During the first import, the backup after it and the first company research, read the memory peaks. The kernel keeps them
+for a unit only while it runs, and for the whole slice until the host restarts:
+
+```sh
+cd /sys/fs/cgroup/justup.slice/justup-preview.slice
+watch -n 5 'grep -H . memory.peak */memory.peak'
+grep -H oom_kill memory.events */memory.events
+grep -H . */memory.max
+```
+
+`oom_kill` must stay 0. The peak includes file cache, which the kernel gives back when memory is short; `anon` in
+`memory.stat` shows what it cannot give back. When the slice is full, the ingest is stopped first and the API last. A
+service whose peak comes within a tenth of its `memory.max` needs less work at once or a higher limit in its unit; the
+slice stays at 1 GiB, because the rest of the memory belongs to the other services of the host.
+
 After a service that had failed has run healthily for a day, read its restart count:
 
 ```sh
