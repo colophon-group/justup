@@ -71,12 +71,12 @@ test('lease cancellation before completion cannot publish late model output',asy
   }});tasks=setupResult.tasks;const {service,runner}=setupResult;
   taskId=service.enqueuePeriod(END).id;await runner.runOnce();assert.equal(read(service).edition,null);assert.equal(tasks.get(WIRE_OWNER,taskId).status,'cancelled');
 });
-test('a preempted edition stops paying after five calls, and an answer that beat the preemption is kept',async t=>{
-  const preempt=()=>Object.assign(new Error('preempted'),{code:'task_preempted'});
+test('an aborted edition stops paying after five calls, and an answer that beat the abort is kept',async t=>{
+  const preempt=()=>Object.assign(new Error('aborted'),{code:'task_timeout'});
   for(const answered of [false,true])await t.test(String(answered),async t=>{
     let abort;
     const {service,tasks,calls}=await setup(t,{decide:context=>{if(!answered){abort.abort(preempt());throw preempt();}return first(context);}});
-    service.enqueuePeriod(END);const task=tasks.claim({workerId:'preempted'});
+    service.enqueuePeriod(END);const task=tasks.claim({workerId:'aborted',place:'background'});
     const complete=tasks.complete;let outcome;
     if(answered)tasks.complete=()=>{throw Object.assign(new Error('late'),{code:'revision_conflict'});};
     for(let i=0;i<8;i++){abort=new AbortController();outcome=await service.runTask(task,{signal:abort.signal});}

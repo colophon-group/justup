@@ -2,6 +2,7 @@
 // list. Read when changing durable scans, chronological delivery or private cleanup.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { canonicalCondition, CLASSIFIER_VERSION, evidenceEligible, JEV_MAX_CANDIDATES, planJevBatch } from './jev.mjs';
+import { readerAdmission } from './tasks.mjs';
 
 const DAY = 86_400_000, CURSOR_TTL = 600_000, RETENTION = 7 * DAY;
 const sha = (v) => createHash('sha256').update(typeof v === 'string' ? v : canonical(v)).digest('hex');
@@ -50,7 +51,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   const currentVersion = () => readOnlyProvider ? runnerVersion() ?? lastRunnerVersion : provider?.classifierVersion ?? CLASSIFIER_VERSION;
   // The operator sets the pace only: postings per request belong to the classifier version.
   if (Object.keys(config.matching ?? {}).some((key) => !['workMs', 'lookahead'].includes(key))) throw new TypeError('Invalid matching bounds.');
-  const workMs = config.matching?.workMs ?? 60_000;
+  // AI filter batches run in the runner's reader place, so their 30 s bound is also how long one can keep a paid search waiting.
+  const workMs = config.matching?.workMs ?? 30_000;
   // Accepted rows kept checked ahead of what the reader has fetched: one page by default.
   const lookahead = config.matching?.lookahead ?? 12;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > JEV_MAX_CANDIDATES
@@ -175,7 +177,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       .get(scan.id, scan.delivered, pending ?? Number.MAX_SAFE_INTEGER).n;
   }
   function pendingCount(scan) { return db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE scan_id=? AND decision IS NULL').get(scan.id).n; }
-  function schedule(scan,locale) {
+  function schedule(scan,locale,admission) {
     const current=authority(scan.owner_id,locale);if(!current)return;
     if (!pendingCount(scan) || scan.cohort==='visible'&&readyCount(scan) >= lookahead || !watched(scan) || !available()) return;
     // Count work cannot overtake unresolved visible work for this search.
@@ -185,11 +187,11 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     try {
       taskAdmission?.(scan.owner_id,locale);
       const round = scan.round + 1;
-      const task = tasks.enqueue({ ownerId: scan.owner_id, kind: 'ai_match', requestKey: `match:${scan.id}:${round}`, payload: { scanId: scan.id,...(current.processingPolicy?{presentationLocale:current.processingPolicy.locale,policyKey:current.processingPolicy.key}:{}) } });
+      const task = tasks.enqueue({ ownerId: scan.owner_id, kind: 'ai_match', requestKey: `match:${scan.id}:${round}`, admission, payload: { scanId: scan.id,...(current.processingPolicy?{presentationLocale:current.processingPolicy.locale,policyKey:current.processingPolicy.key}:{}) } });
       db.prepare("UPDATE justup_match_scans SET task_id=?,round=?,state='pending',pause_code=NULL,retry_at=NULL,updated_at=? WHERE id=?")
         .run(task.id, round, now(), scan.id);
     } catch (e) {
-      if (e.code !== 'task_limit') throw e;
+      if (e.code !== 'task_limit' && e.code !== 'queue_busy') throw e;
       db.prepare("UPDATE justup_match_scans SET state='paused',pause_code='task_limit',retry_at=?,updated_at=? WHERE id=?").run(now() + 60_000, now(), scan.id);
     }
   }
@@ -199,7 +201,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     db.prepare('DELETE FROM justup_match_cursors WHERE scan_id=? AND token_hash NOT IN (SELECT token_hash FROM justup_match_cursors WHERE scan_id=? ORDER BY created_at DESC,rowid DESC LIMIT 64)').run(scanId, scanId);
     return token;
   }
-  function pageInternal({ ownerId, searchId, revision, configuration, jobs, viewer, cursor = null, limit = 12,
+  function pageInternal({ ownerId, searchId, revision, configuration, jobs, viewer, networkKey = null, cursor = null, limit = 12,
     coverage = feed.coverage(), generation = feed.generation() } = {}, hidden=false,snapshot=false) {
     const sessionDeadline = typeof viewer?.expiresAt === 'number' ? viewer.expiresAt : Date.parse(viewer?.expiresAt);
     const suppliedOwner=viewer?.visitor?.id??viewer?.account?.id;
@@ -260,7 +262,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       const current=new Map(currentJobs(scan,viewer).map(j=>[j.id,j]));
       const accepted=rows(scan.id).filter(r=>r.decision==='accepted'&&current.has(r.job_id)&&fingerprint(current.get(r.job_id))===r.evidence_hash).length;
       const unresolved=rows(scan.id).some(r=>r.decision==null||r.decision==='insufficient_evidence');
-      if(!coverage.stale&&(!snapshot||createdScan))schedule(scan,viewer.interfaceLocale);
+      if(!coverage.stale&&(!snapshot||createdScan))schedule(scan,viewer.interfaceLocale,readerAdmission({networkKey,viewer}));
       return coverage.stale?{status:'unavailable',count:null}:!unresolved?{status:'exact',count:accepted}:accepted?{status:'lower_bound',count:accepted}:rows(scan.id).every(r=>r.decision==null)?{status:available()?'pending':'unavailable',count:null}:{status:'lower_bound',count:0};
     }
     const current = new Map(feed.eligibleJobs({ viewer }).map((j) => [j.id, j]));
@@ -280,7 +282,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     }
     if(!snapshot)db.prepare('UPDATE justup_match_scans SET delivered=max(delivered,?),updated_at=? WHERE id=?').run(next, now(), scan.id);
     scan = scanById(scan.id);
-    if (!coverage.stale&&(!snapshot||createdScan)) schedule(scan,viewer.interfaceLocale);
+    if (!coverage.stale&&(!snapshot||createdScan)) schedule(scan,viewer.interfaceLocale,readerAdmission({networkKey,viewer}));
     scan = scanById(scan.id);
     const all = rows(scan.id), remaining = all.filter((r) => r.position >= next), pending = remaining.some((r) => r.decision == null);
     // A capped snapshot can have more confirmed rows to deliver even when the

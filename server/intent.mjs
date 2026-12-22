@@ -10,6 +10,7 @@ import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-p
 import { lastingLimit } from './store.mjs';
 import { fold } from './job-search.mjs';
 import { languageMatcher, languageRanges, postingLanguageTag } from './language-tags.mjs';
+import { readerAdmission } from './tasks.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
 const schema = JSON.parse(schemaBytes);
@@ -429,14 +430,14 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     assertGeneration();
     const matchingPage=snapshot?matching?.snapshot:matching?.page;
     if(residual&&matchingPage){
-      const page=await matchingPage({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs,viewer:ctx.viewer,cursor:delegateCursor,limit,coverage,generation,now});
+      const page=await matchingPage({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs,viewer:ctx.viewer,networkKey:ctx.networkKey??null,cursor:delegateCursor,limit,coverage,generation,now});
       const currentAuthority=authority(ownerOf(ctx),false,ctx.interfaceLocale);
       if(!currentAuthority||hash({accountId:ownerOf(ctx),access:currentAuthority.access??null})!==accessHash)throw err('stale_cursor',409);
       if(row(ownerOf(ctx),r.id)?.revision!==r.revision)throw err('revision_conflict',409);
       const next=page.continuation?.cursor;
       if(next!=null&&(typeof next!=='string'||next.length>2048))throw err('invalid_output',503,'Matching is temporarily unavailable.');
       const count=snapshot?matching.snapshotHiddenCount:matching.hiddenCount;
-      const confirmed=hiddenJobs?count?.({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs:hiddenJobs,viewer:ctx.viewer,coverage,generation}):null;
+      const confirmed=hiddenJobs?count?.({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs:hiddenJobs,viewer:ctx.viewer,networkKey:ctx.networkKey??null,coverage,generation}):null;
       assertGeneration();
       return {...base,...page,hiddenMatches:confirmed??{status:'unavailable',count:null},continuation:{...page.continuation,cursor:next==null?null:continuationToken(next)}};
     }
@@ -454,14 +455,14 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     const identity=jobs=>jobs.map(j=>[j.id,j.evidenceHash??null,j.firstObserved,j.companyId]);
     return hash({coverage:feed.coverage(),visible:identity(feed.eligibleJobs({viewer})),hidden:viewer.access?.fullAccess===true?[]:identity(feed.restrictedLatestJobs?.()??[])});
   }
-  async function snapshot({ownerId,viewer,activeSearchId,activeRevision}={}) {
+  async function snapshot({ownerId,viewer,networkKey=null,activeSearchId,activeRevision}={}) {
     if((viewer?.visitor?.id??viewer?.account?.id)!==ownerId)throw err('unauthenticated',401);
     const current=authority(ownerId,false,viewer?.interfaceLocale);if(!current)throw err('unauthenticated',401);
     const deadline=viewer.expiresAt==null?Infinity:typeof viewer.expiresAt==='number'?viewer.expiresAt:Date.parse(viewer.expiresAt);
     if(!(deadline>now()))throw err('unauthenticated',401);
     const active=row(ownerId,activeSearchId);if(!active?.accepted_json||active.revision!==activeRevision)throw err('revision_conflict',409);
     const rows=[active],key=revisionKey(rows),generation=feed.generation?.()??null,accessKey=hash(current.access??null),evidence=evidenceKey(current),searches=[];
-    for(const r of rows)searches.push(await results(r,{accountId:current.account?.id??null,viewer:current,interfaceLocale:current.interfaceLocale,url:new URL(`https://snapshot.invalid/?revision=${r.revision}&limit=96`)},{snapshot:true}));
+    for(const r of rows)searches.push(await results(r,{accountId:current.account?.id??null,viewer:current,networkKey,interfaceLocale:current.interfaceLocale,url:new URL(`https://snapshot.invalid/?revision=${r.revision}&limit=96`)},{snapshot:true}));
     const latest=authority(ownerId,false,viewer?.interfaceLocale);if(!latest)throw err('unauthenticated',401);
     if(accessKey!==hash(latest.access??null)||key!==revisionKey(acceptedRows(ownerId).filter(r=>r.id===activeSearchId))||generation!==(feed.generation?.()??null)||evidence!==evidenceKey(latest)||!(deadline>now()))throw err('revision_conflict',409);
     const databaseKey=`${db.prepare('PRAGMA data_version').get().data_version}:${db.prepare('SELECT total_changes() AS n').get().n}`;
@@ -531,15 +532,19 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
       let task;
       tx(db,()=>{
         const current=authority(ownerOf(ctx),false,presentationLocale);if(!current)throw err('unauthenticated',401);
-        task=tasks.enqueue({ownerId:ownerOf(ctx),kind:'search_intent',requestKey,payload:{searchId,query,expectedRevision:expected,...(presentationLocale?{presentationLocale}:{}),...(current.processingPolicy?{policyKey:current.processingPolicy.key}:{})}});
+        // The replaced task gives up its place first, so a full lane never blocks an edit.
+        if(editing&&r.task_id) tasks.cancel(ownerOf(ctx),r.task_id);
+        task=tasks.enqueue({ownerId:ownerOf(ctx),kind:'search_intent',requestKey,admission:readerAdmission(ctx),payload:{searchId,query,expectedRevision:expected,...(presentationLocale?{presentationLocale}:{}),...(current.processingPolicy?{policyKey:current.processingPolicy.key}:{})}});
         if(ctx.viewer.visitor)visitorIdentity?.recordSubmission(ownerOf(ctx));
         if(creating) db.prepare('INSERT INTO justup_searches VALUES(?,?,0,NULL,?,?,?,?)').run(searchId,ownerOf(ctx),JSON.stringify({query,taskId:task.id}),task.id,now(),now());
         else {
-          if(r.task_id) tasks.cancel(ownerOf(ctx),r.task_id);
           db.prepare('UPDATE justup_searches SET draft_json=?,task_id=?,updated_at=? WHERE id=? AND owner_id=? AND revision=?').run(JSON.stringify({query,taskId:task.id}),task.id,now(),id,ownerOf(ctx),expected);
           db.prepare('DELETE FROM justup_search_proposals WHERE search_id=? AND owner_id=?').run(id,ownerOf(ctx));
         }
         db.prepare('INSERT INTO justup_search_submissions VALUES(?,?,?,?,?)').run(ownerOf(ctx),requestKey,searchId,fingerprint,task.id);
+        // A submission lives as long as its task receipt, which the queue bounds per owner.
+        for(const old of db.prepare('SELECT task_id FROM justup_search_submissions WHERE owner_id=?').all(ownerOf(ctx)))
+          if(!tasks.get(ownerOf(ctx),old.task_id))db.prepare('DELETE FROM justup_search_submissions WHERE owner_id=? AND task_id=?').run(ownerOf(ctx),old.task_id);
         if(value)readingPreferences.saveOptions(ownerOf(ctx),searchId,value);
         if(creating){const result=onSearchCreated?.({ownerId:ownerOf(ctx),searchId,query,rawQuery:ctx.body.query});if(result&&typeof result.then==='function')throw new TypeError('Search creation hooks must be synchronous.');}
       });

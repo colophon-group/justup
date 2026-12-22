@@ -1,50 +1,49 @@
-// One leased model task at a time. Embedders inject handlers; no polling schedule,
-// provider credential loading or production process is started by importing this file.
+// Two leased tasks at a time, one per place (tasks.mjs PLACES): reader work and
+// background work run side by side, and neither interrupts the other. Embedders
+// inject handlers; no polling schedule, provider credential loading or production
+// process is started by importing this file.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { BACKGROUND_KINDS } from './tasks.mjs';
+import { BACKGROUND_KINDS, PLACES } from './tasks.mjs';
 
 export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,leaseMs=30_000,taskTimeoutMs=90_000,pollMs=1000,onMetric=()=>{},onTaskFinished=()=>{},beforeClaim=()=>{}}={}) {
   if(!tasks||!handlers||Object.values(handlers).some(h=>typeof h!=='function')||typeof beforeClaim!=='function'||!Number.isInteger(leaseMs)||leaseMs<1000||leaseMs>300_000||!Number.isInteger(taskTimeoutMs)||taskTimeoutMs<1||taskTimeoutMs>120_000||!Number.isInteger(pollMs)||pollMs<10||pollMs>60_000) throw new TypeError('Invalid runner configuration.');
-  let busy=false,controller=null;
-  async function runOnce({signal}={}) {
-    if(busy||signal?.aborted)return false;
-    busy=true;let task,timer,heartbeat,preemption,abort;
+  const kindsOf={reader:Object.keys(handlers).filter(kind=>!BACKGROUND_KINDS.includes(kind)),background:Object.keys(handlers).filter(kind=>BACKGROUND_KINDS.includes(kind))};
+  const busy=new Set(),controllers=new Map();
+  // Both places share one maintenance pass at a time; a synchronous pass returns null.
+  let maintenance=null;
+  function maintain(){
+    if(maintenance)return maintenance;
+    const pass=beforeClaim();
+    return pass?.then?(maintenance=Promise.resolve(pass).finally(()=>{maintenance=null;})):null;
+  }
+  async function runPlace(place,{signal}={}) {
+    if(busy.has(place)||signal?.aborted||!kindsOf[place].length)return false;
+    busy.add(place);let task,timer,heartbeat,abort;
     try {
-      const maintenance=beforeClaim();if(maintenance?.then)await maintenance;
+      const pass=maintain();if(pass)await pass;
       if(signal?.aborted)return false;
-      task=tasks.claim({workerId,kinds:Object.keys(handlers),leaseMs});
+      task=tasks.claim({workerId,kinds:kindsOf[place],leaseMs,place});
       if(!task)return false;
-      controller=new AbortController();
+      const controller=new AbortController();controllers.set(place,controller);
       let rejectBoundary;
       const boundary=new Promise((_,reject)=>{rejectBoundary=reject;});
-      const stop=(code)=>{const reason=Object.assign(new Error('Task boundary ended.'),{code});controller?.abort(reason);rejectBoundary(reason);};
+      const stop=(code)=>{const reason=Object.assign(new Error('Task boundary ended.'),{code});controller.abort(reason);rejectBoundary(reason);};
       abort=()=>stop('task_timeout');signal?.addEventListener('abort',abort,{once:true});
       timer=setTimeout(()=>stop('task_timeout'),taskTimeoutMs);
       heartbeat=setInterval(()=>{try{if(!tasks.heartbeat(task.id,task.leaseToken,leaseMs))stop('revision_conflict');}catch{stop('task_interrupted');}},Math.max(250,Math.floor(leaseMs/3)));
       controller.signal.addEventListener('abort',()=>rejectBoundary(controller.signal.reason??Object.assign(new Error('Task aborted.'),{code:'task_timeout'})),{once:true});
-      // Background work yields to anything queued ahead of it, so a search never waits on company research or Wire.
-      const background=BACKGROUND_KINDS.includes(task.kind)&&typeof tasks.waitingAhead==='function'&&typeof tasks.pauseBackground==='function';
-      if(background) {
-        const check=()=>{try{if(!controller.signal.aborted&&tasks.waitingAhead(task.kind))stop('task_preempted');}catch{stop('task_interrupted');}};
-        preemption=setInterval(check,Math.min(pollMs,250));check();
-      }
       let result;
       const handling=Promise.resolve().then(()=>handlers[task.kind](task,{signal:controller.signal}));
       try {result=await Promise.race([handling,boundary]);}
       catch(error){
-        // Never release a background lease or start other work until its
-        // cancelled request has settled.
-        if(background) {
+        // A background task may hold a model process: its place starts nothing
+        // else until the cancelled request has settled.
+        if(place==='background') {
           try{await handling;}catch(cause){error=cause;}
         }
         result={status:'failed',errorCode:['task_timeout','revision_conflict','task_interrupted'].includes(error.code)?error.code:'task_failed'};
-      }
-      if(background&&controller.signal.reason?.code==='task_preempted') {
-        const paused=tasks.pauseBackground(task.id,task.leaseToken);
-        try{onMetric({kind:task.kind,code:paused?'task_preempted':'lease_lost'});}catch{}
-        return true;
       }
       if(!result||!['succeeded','warning','failed'].includes(result.status))result={status:'failed',errorCode:'invalid_output'};
       const terminal=result.committed===true?tasks.get(task.ownerId,task.id):null;
@@ -54,13 +53,20 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
       if(completed)try{onTaskFinished(task);}catch{}
       try{onMetric({kind:task.kind,code:completed?result.errorCode??result.status:'lease_lost'});}catch{}
       return true;
-    } finally {clearTimeout(timer);clearInterval(heartbeat);clearInterval(preemption);signal?.removeEventListener('abort',abort);controller=null;busy=false;}
+    } finally {clearTimeout(timer);clearInterval(heartbeat);signal?.removeEventListener('abort',abort);controllers.delete(place);busy.delete(place);}
+  }
+  // Runs one task in the first free place that has work, reader place first.
+  async function runOnce({signal}={}) {
+    for(const place of PLACES)if(await runPlace(place,{signal}))return true;
+    return false;
   }
   async function run({signal}={}) {
     tasks.recover();
-    while(!signal?.aborted){const worked=await runOnce({signal});if(!worked)try{await delay(pollMs,undefined,{signal});}catch{break;}}
+    await Promise.all(PLACES.map(async place=>{
+      while(!signal?.aborted){const worked=await runPlace(place,{signal});if(!worked)try{await delay(pollMs,undefined,{signal});}catch{break;}}
+    }));
   }
-  return {runOnce,run,stop:()=>{controller?.abort(Object.assign(new Error('Runner stopped.'),{code:'task_timeout'}));},ready:()=>!busy,workerId};
+  return {runOnce,runPlace,run,stop:()=>{for(const controller of controllers.values())controller.abort(Object.assign(new Error('Runner stopped.'),{code:'task_timeout'}));},ready:()=>busy.size<PLACES.length,workerId};
 }
 
 // CLI bootstrap is a fixed reviewed module. Operator JSON supplies bounded

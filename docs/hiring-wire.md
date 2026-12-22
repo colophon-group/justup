@@ -107,9 +107,9 @@ The execution receipt stored with the edition holds `executionId`, `model`, `pro
 instructions, the schema and the metric definitions) and `elapsedMs`. The adapter rejects a reply from a model it
 did not ask for, and the editorial and the service each reject a receipt that does not name the configured Wire
 model. A daily spend limit is `model_budget_exhausted`; a provider failure, any other spend refusal or a halt is `dependency_unavailable`, a timeout is `task_timeout`, and a
-rejected answer is `invalid_output`. An aborted request settles before the runner releases the shared slot.
+rejected answer is `invalid_output`. An aborted request settles before the runner releases its background place.
 
-An edition makes at most five editorial calls over all its tasks, retries and preemptions; the call is counted before
+An edition makes at most five editorial calls over all its tasks and retries; the call is counted before
 it is sent. After the fifth, further attempts end as `dependency_unavailable` without a call. An accepted answer is
 stored with the pending edition before publication, and a later attempt publishes it without another call, as long as
 the current checks, model and instructions still accept it.

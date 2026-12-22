@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ApiClient, ApiError, errorText } from "./client.ts";
 import { decodeSession, decodeTask, decodeJob } from "./decode.ts";
-import { pollTask } from "./tasks.ts";
+import { pollTask, SEARCH_CHECK } from "./tasks.ts";
 const session = () =>
   decodeSession({
     user: null,
@@ -91,6 +91,39 @@ test('a code request carries the address and acceptance; confirming carries the 
   }
 });
 
+test('a hidden page makes no task request and uses up no patience; after a minute a pending task is read every ten seconds', async (t) => {
+  const page = Object.assign(new EventTarget(), { hidden: true });
+  (globalThis as { document?: unknown }).document = page;
+  t.after(() => { delete (globalThis as { document?: unknown }).document; });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const times: number[] = [];
+  let hideAt = 3;
+  const client = new ApiClient({ fetch: async () => {
+    times.push(Date.now());
+    if (times.length === hideAt) page.hidden = true;
+    return json({ id: 'slow-task', kind: 'search_intent', status: times.length < 20 ? 'pending' : 'failed', result: null,
+      error: times.length < 20 ? null : { code: 'task_failed', message: 'This task could not finish.', retryable: false } });
+  } });
+  client.setSession(session());
+  const searching = pollTask(client, 'slow-task', new AbortController().signal, 'account', SEARCH_CHECK);
+  const failed = assert.rejects(searching, { code: 'task_failed' });
+  await settle(); assert.equal(times.length, 0);
+  page.hidden = false; page.dispatchEvent(new Event('visibilitychange'));
+  for (let i = 0; i < 10 && times.length < 3; i++) { await settle(); t.mock.timers.tick(1_000); }
+  for (let i = 0; i < 100; i++) { await settle(); t.mock.timers.tick(10_000); }
+  assert.equal(times.length, 3, 'no request while hidden');
+  page.hidden = false; page.dispatchEvent(new Event('visibilitychange'));
+  for (let i = 0; i < 40 && times.length < 20; i++) { await settle(); t.mock.timers.tick(10_000); }
+  await failed;
+  assert.equal(times.length, 20, 'the hidden quarter hour did not end a ten-minute patience');
+  assert.equal(times.at(-1)! - times.at(-2)!, 10_000);
+  times.length = 0; hideAt = 0;
+  const lookup = pollTask(client, 'slow-task', new AbortController().signal);
+  const late = assert.rejects(lookup, { status: 408, code: 'task_pending' });
+  for (let i = 0; i < 40; i++) { await settle(); t.mock.timers.tick(10_000); }
+  await late;
+});
 test('suspension cancels a recorded task poll while it is between GET requests', async () => {
   let reads = 0;
   const client = new ApiClient({ fetch: async () => {

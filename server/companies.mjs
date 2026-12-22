@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { lastingLimit, transaction as writeTransaction } from './store.mjs';
+import { readerAdmission } from './tasks.mjs';
 
 const KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const COMPANY_EVIDENCE_MAX_BYTES = 384 * 1024;
@@ -232,7 +233,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
   }
   const admitted=(owner,locale)=>typeof ownerAuthority!=='function'?true:ownerAuthority(owner,{locale});
   const taskAdmitted=task=>{const current=admitted(task.ownerId,task.payload.presentationLocale);return current&&(!current.processingPolicy||current.processingPolicy.key===task.payload.policyKey);};
-  function create(ownerId, body,locale) {
+  function create(ownerId, body, locale, admission) {
     const current=admitted(ownerId,locale);
     if(!current)throw problem('policy_unavailable',503);
     const policyPayload={...(locale?{presentationLocale:locale}:{}),...(current.processingPolicy?{policyKey:current.processingPolicy.key}:{})};
@@ -251,7 +252,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     const duplicate = db.prepare('SELECT * FROM justup_company_requests WHERE owner_id=? AND fingerprint=?').get(ownerId, fingerprint);
     if (duplicate) {
       if(duplicate.status==='unresolved'){
-        const retry=tasks.enqueue({ownerId,kind:'company_resolution',requestKey:body.requestKey,payload:{requestId:duplicate.id,...policyPayload}});
+        const retry=tasks.enqueue({ownerId,kind:'company_resolution',requestKey:body.requestKey,admission,payload:{requestId:duplicate.id,...policyPayload}});
         try{transaction(db,()=>{
           db.prepare("UPDATE justup_company_requests SET status='pending',candidate_json=NULL,clarification=NULL,reason=NULL,task_id=? WHERE id=? AND owner_id=? AND status='unresolved'").run(retry.id,duplicate.id,ownerId);
           insertKey(ownerId,body.requestKey,json,duplicate.id);
@@ -282,7 +283,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     const id = randomUUID();
     let task = null;
     try {
-      if (!known) task = tasks.enqueue({ ownerId, kind: 'company_resolution', requestKey: body.requestKey, payload: { requestId: id,...policyPayload } });
+      if (!known) task = tasks.enqueue({ ownerId, kind: 'company_resolution', requestKey: body.requestKey, admission, payload: { requestId: id,...policyPayload } });
       transaction(db, () => {
         db.prepare(`INSERT INTO justup_company_requests (id,owner_id,input_text,domain,career_url,scope,fingerprint,status,candidate_json,preview_revision,clarification,task_id,created_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, ownerId, input.input, input.domain, input.careerUrl, input.scope, fingerprint,
@@ -406,7 +407,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if(ctx.method!=='GET'&&ctx.method!=='DELETE'&&!admitted(ownerId,ctx.interfaceLocale))throw problem('policy_unavailable',503);
     if (ctx.path === '/company-requests') {
       if (ctx.method === 'GET') {const items=db.prepare('SELECT * FROM justup_company_requests WHERE owner_id=? ORDER BY created_at DESC,id').all(ownerId).map(view);try{for(const item of items)records?.observe({ownerId,event:'company_progress',key:`${item.id}:${item.status}:${item.previewRevision}:${item.setup?.revision??0}`,referenceId:item.id,viewer:ctx.viewer,locale:ctx.interfaceLocale,outcome:item.status});}catch{}return {status:200,body:{items}};}
-      if (ctx.method === 'POST') return create(ownerId, ctx.body,ctx.interfaceLocale);
+      if (ctx.method === 'POST') return create(ownerId, ctx.body, ctx.interfaceLocale, readerAdmission(ctx));
       return null;
     }
     let id;
