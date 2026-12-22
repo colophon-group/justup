@@ -105,10 +105,12 @@ without a new backup the operator gets a mail.
 - Whatever else fails, a run still tries to copy and send the journal. Without a valid signing key it keeps an unsigned
   copy in `backups/journal-unsigned/`, which never leaves the host. It reports all failures at its end.
 
-A new set needs free space for twice the database, which covers the copy and its compressed file, and 1.25 GiB more:
-1 GiB for the next sweep and the rest for the other services. When that is missing, the oldest sets are deleted first,
-but never the newest one that can be restored. If the new set would not fit even then, nothing is deleted and the run
-fails with `backup_no_room`. Every run reports `sets`, the number kept, and `roomBeside`, how many earlier sets can stay
+A new set needs free space for one and a half times the database, which covers the copy and its compressed file, or for half
+of it and 1 GiB for the next sweep, whichever is more, and 256 MiB for the other services. A database of 2 GiB fits
+beside the newest set. Up to seven sets stay while they fit. When room is missing, the oldest that
+were sent to R2 are deleted first, then the oldest that were not, but never the newest one that can be restored. When one
+goes that was never sent, the new set is made, and the run ends with `unsent_set_deleted`, so that the operator gets a mail. If
+the new set would not fit even then, nothing is deleted and the run fails with `backup_no_room`. Every run reports `sets`, the number kept, and `roomBeside`, how many earlier sets can stay
 when the next one is taken. When that falls below three, a mail asks for a decision: a larger volume or fewer sets.
 
 Backups run only after root has said once which database the host holds. Do that after the privacy notice that describes the

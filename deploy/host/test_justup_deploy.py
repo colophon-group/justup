@@ -1022,6 +1022,18 @@ class DeployTest(unittest.TestCase):
             self.ask(f"restore {SET} {SET}")
         self.assertFalse([command for command in self.commands if command[1] == "stop"])
 
+    def test_a_restore_asks_for_the_unpacked_database_once(self):
+        self.with_backup()
+        packed = self.volume / "backups" / SET / "preview.sqlite.gz"
+        # A gzip file ends with the size of its content.
+        packed.write_bytes(packed.read_bytes()[:-4] + (2**31).to_bytes(4, "little"))
+        self.free = 2**31 + 512 * 1024**2 - 1
+        with self.assertRaisesRegex(tool.Refused, "too little free space.*nothing was stopped"):
+            self.ask(f"restore {SET} {SET}")
+        self.free += 1
+        self.ask(f"restore {SET} {SET}")
+        self.assertEqual(self.state()["preview.sqlite"], "prepared")
+
     def test_only_root_restores_a_backup_of_another_host(self):
         self.with_backup()
         with self.assertRaisesRegex(tool.Refused, "Send one of"):

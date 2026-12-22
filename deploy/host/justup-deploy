@@ -45,6 +45,8 @@ ROOT_DISK_FLOOR = 5 * 1000**3
 # A file on the host's own root disk. srv-justup_preview.mount names it.
 IMAGE, IMAGE_BYTES = "/var/lib/justup-preview.disk", 8 * 1024**3
 VOLUME_RESERVE = 256 * 1024**2
+# What the preparation of a restored database writes besides the database.
+RESTORE_RESERVE = 512 * 1024**2
 CONFIG_LIMIT = 64 * 1024
 MANIFEST_LIMIT = 1024**2
 # This program runs outside the Justup slice, so it limits its own memory.
@@ -903,11 +905,11 @@ class Host:
         shutil.rmtree(work, ignore_errors=True)
         try:
             self.make_directory(work, 0o700, *self.account("justup-preview-api"))
-            packed = self.copy_backup(chosen, work / "set")
+            unpacked = self.copy_backup(chosen, work / "set")
             if journal.is_dir() and not journal.is_symlink():
                 self.copy_backup(journal, work / "journal")
-            # The unpacked database, and what the preparation adds to it.
-            if self.free(self.volume) < 2 * packed + VOLUME_RESERVE:
+            # It is unpacked once and then only renamed.
+            if self.free(self.volume) < unpacked + RESTORE_RESERVE:
                 raise Refused("The volume has too little free space for this backup; nothing was stopped")
             key, sells = public_key(), self.sells(slot)
             place = {"temporary": f"{VOLUME}/restore/work", "seconds": RESTORE_SECONDS}
