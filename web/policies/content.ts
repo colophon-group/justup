@@ -13,11 +13,14 @@ export const PLUS = false;
 export const policyVersion = (plus: boolean, date = POLICY_DATE) => `${date ?? "draft"}${date ? ".2" : ""}${plus ? "-plus" : ""}`;
 export const OPERATOR = "Viktor Shcherbakov";
 export const CONTACT = "business@colophon-group.org";
+/** The postal address, whose last line is the country in the language of the notice. */
+const COUNTRY: Record<PolicyLocale, string> = { en: "Switzerland", de: "Schweiz", fr: "Suisse", it: "Svizzera", es: "Suiza" };
+export const postalAddress = (locale: PolicyLocale) => `Route d'Oron 5, 1010 Lausanne, ${COUNTRY[locale]}`;
 export const LOCALE_NAMES: Record<PolicyLocale, string> = {
   en: "English", de: "Deutsch", fr: "Français", it: "Italiano", es: "Español",
 };
 export const FACTS = {
-  operator: OPERATOR, email: CONTACT, address: "Route d'Oron 5, 1010 Lausanne, Switzerland",
+  operator: OPERATOR, email: CONTACT,
   sessionDays: 30, csrfHours: 1, verificationSender: site.mailSender, verificationMinutes: 10,
   visitorHours: 24, visitorDelayHours: 48, freshDays: 14, postingRetentionDays: 16,
   localRetentionDays: 7, recordRetentionDays: 7, caseRetentionDays: 180, taskRecordDays: 30, spendRetentionDays: 40,
@@ -118,7 +121,7 @@ export const en = {
   "privacy.retention.deletionList": "So that a restored backup does not bring deleted data back, we keep a list of the random numbers of deleted accounts, searches, company requests and drafts, each with the time of the deletion. A number stays on the list for {{backupAgeDays}} days. Each backup also holds a copy of the list, and every hour we send an encrypted copy to Cloudflare. We delete each copy within {{backupAgeDays}} days. In all, such a number can exist for up to {{deletionNumberDays}} days after the deletion. If this list is ever damaged, we replace it and keep the damaged copy for at most one more day. If we lose the whole server, the deletions made after the last copy are missing from the list. You may then have to delete that data again.",
   "privacy.retention.redemption": "The free week is available once per email address. It starts when you create your account. We then store a hash of your address and the date the week ends. We keep both until {{freeWeekRecordDays}} days after that date, even if you delete your account. This prevents a second free week during that time. For this check, name+jobs@example.com counts as name@example.com, and dots in Gmail addresses do not count. We can check whether a given address matches the hash, but we cannot read the address from it.",
   "privacy.retention.contact": "For a copy of your data, a correction or a deletion, write to {{email}}. Justup has no download button. We may first check that the account is yours.",
-  "privacy.retention.mailbox": "The email address of an account cannot be changed. To sign in or to delete the account, you need a code that we send to that address. If you can no longer read emails there, write to {{email}}. We can delete the account only when we can be sure that it is yours. If it has a subscription, we can end it, so that nothing more is charged.",
+  "privacy.retention.mailbox": "The email address of an account cannot be changed. To sign in or to delete the account, you need a code that we send to that address. If you can no longer read emails there, write to {{email}}. We can delete the account only when we can be sure that it is yours. If it has a subscription and you can show us that you pay for it, we can end the subscription, so that nothing more is charged.",
   "privacy.retention.rights": "Depending on the law that applies to you, you can ask for access, correction, deletion, restriction or a copy of your data, or object to its use. You can complain to the Swiss Federal Data Protection and Information Commissioner or to the data protection authority of your country.",
   "privacy.scope.heading": "Age, job posts and other countries",
   "privacy.scope.children": "Justup is not meant for children. You must be at least 18 to create an account or buy Plus.",

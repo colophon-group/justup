@@ -1,5 +1,5 @@
 // One static document layout for all aligned notice translations, with Plus or without it.
-import { CONTACT, en, enWithoutPlus, FACTS, LOCALE_NAMES, PLUS, POLICY_DATE, POLICY_LOCALES, policySections, policyVersion } from "./content.ts";
+import { CONTACT, en, enWithoutPlus, FACTS, LOCALE_NAMES, PLUS, POLICY_DATE, POLICY_LOCALES, policySections, policyVersion, postalAddress } from "./content.ts";
 import type { PolicyCopy, PolicyKind, PolicyLocale, WithoutPlusCopy } from "./content.ts";
 import { de, deWithoutPlus } from "./de.ts";
 import { fr, frWithoutPlus } from "./fr.ts";
@@ -35,8 +35,9 @@ function paragraph(value: string, locale: PolicyLocale, date: string | null): st
   return value.split(/(\{\{[^}]+\}\})/).map(part => {
     if (!part.startsWith("{{")) return escapeHtml(part);
     const key = part.slice(2, -2);
-    if (key !== "effectiveDate" && !Object.hasOwn(FACTS, key)) throw new Error(`Unknown policy fact: ${key}`);
-    const fact = key === "effectiveDate" ? effectiveDate(locale, date) : String(FACTS[key as keyof typeof FACTS]);
+    const facts: Record<string, string | number> = { ...FACTS, address: postalAddress(locale), effectiveDate: effectiveDate(locale, date) };
+    if (!Object.hasOwn(facts, key)) throw new Error(`Unknown policy fact: ${key}`);
+    const fact = String(facts[key]);
     const target = key === "email" ? `mailto:${CONTACT}` : key === "turnstileNotice" ? fact : null;
     return target === null ? escapeHtml(fact) : `<a href="${escapeHtml(target)}">${escapeHtml(fact)}</a>`;
   }).join("");

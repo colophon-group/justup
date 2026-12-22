@@ -33,7 +33,7 @@ for (const plus of SETS) {
       }
     }
     for (const value of Object.values(english)) {
-      for (const fact of placeholders(value)) assert.ok(fact === "effectiveDate" || Object.hasOwn(FACTS, fact!), fact);
+      for (const fact of placeholders(value)) assert.ok(fact === "effectiveDate" || fact === "address" || Object.hasOwn(FACTS, fact!), fact);
     }
   });
 
@@ -53,7 +53,8 @@ for (const plus of SETS) {
         assert.doesNotMatch(html, /name="robots"/, "The answer's header alone says whether a notice may be indexed");
         assert.match(html, /default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'/);
         assert.ok(html.includes(OPERATOR));
-        assert.ok(html.includes("Route d&#39;Oron 5, 1010 Lausanne, Switzerland"));
+        const country = { en: "Switzerland", de: "Schweiz", fr: "Suisse", it: "Svizzera", es: "Suiza" }[locale];
+        assert.ok(html.includes(`Route d&#39;Oron 5, 1010 Lausanne, ${country}`));
         assert.equal([...html.matchAll(new RegExp(`href="${policySearchPath(locale)}"`, "g"))].length, 3);
         assert.ok(html.includes(`href="mailto:${CONTACT}"`));
         // The only address outside Justup is Cloudflare's own notice about the check before a sign-in code.
