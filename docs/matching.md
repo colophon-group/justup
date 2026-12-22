@@ -182,8 +182,8 @@ context limits under the estimator; the real benchmark must validate its margin.
 Missing, weak, truncated and oversized evidence resolves to insufficient evidence
 without a confident acceptance. Evidence is never cut down silently to fit.
 An answer needs at least 0.9 selected-option probability and 0.85 confidence for
-accept/reject; otherwise it becomes insufficient evidence. This provisional
-policy is versioned and has not been calibrated on real model output.
+accept/reject; otherwise it becomes insufficient evidence. The
+thresholds are part of the classifier version.
 
 ## Ordering, recovery and retention
 
