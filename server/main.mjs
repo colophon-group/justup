@@ -12,6 +12,7 @@ import { createHandler } from './http.mjs';
 import { validatePolicyConfig,policyJson,policyScopes } from './policies.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { validateTrustedIngressConfig } from './ingress.mjs';
+import { createMaintenance } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
 import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
@@ -60,31 +61,21 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   const store = openStore(path, { sharedState: config.sharedState === true });
   try {
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, report });
-    let maintenanceReady=false;
+    let maintenance = null;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
-      recordDeletion: journal.record, available: () => maintenanceReady, report });
-    function maintainAuth() {
-      try {
-        if (typeof auth.cleanup !== 'function') return;
-        const result = auth.cleanup();
-        if (result && typeof result.then === 'function') throw new TypeError('Authentication cleanup must be synchronous.');
-        for(const service of services)service.cleanup?.();
-        maintenanceReady = true;
-      } catch { maintenanceReady = false; }
-      finally { for(const service of services)try{service.refreshAvailability?.();}catch{maintenanceReady=false;} }
-      // An unusable journal is reported and shown by /health; it stops only deletions while the API runs.
-      journal.maintain();
-    }
-    maintainAuth();
-    const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();
+      recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
+    maintenance = createMaintenance({ auth, services, journal, now, report });
+    maintenance.start();
+    const ledger = createSpendLedger({ db: store.db, now });
     const handler = createHandler({ auth, feed, tasks, db: store.db, services,
       policyConfig:config,
-      config: { ...config, authMaintenanceReady: () => maintenanceReady, deletionJournalOk: journal.ok }, now, logger });
+      config: { ...config, authMaintenanceReady: maintenance.accountsClean,
+        operations: () => ({ deletionJournal: { ok: journal.ok() }, maintenance: maintenance.state(), spend: { halted: ledger.halts() } }) }, now, logger });
     const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 16_384 }, handler);
     server.keepAliveTimeout = 5000;
     server.maxRequestsPerSocket = 100;
     return { server, store, feed, tasks, auth, services, close: async () => {
-      clearInterval(maintenanceTimer);
+      maintenance.stop();
       for (const service of services) await service.close?.();
       if (server.listening) await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
       try { journal.settle(); } catch { /* The next startup settles it. */ }

@@ -113,7 +113,7 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEv
     const ownerId=ctx.viewer?.account?.id??ctx.viewer?.visitor?.id;if(!ownerId)return false;
     return observe({ownerId,event,key:`day:${Math.floor(now()/DAY_MS)}`,outcome:'accepted',locale:ctx.interfaceLocale});
   }
-  return {observe,onModelMetric,compilation,runTask,taskFinished,cleanup:()=>{try{cleanup();return true;}catch{return false;}},evaluations,deleteAccountData,deleteReference,transferOwner,inspect,report:()=>productReport({db,now})};
+  return {name:'product_records',observe,onModelMetric,compilation,runTask,taskFinished,cleanup,evaluations,deleteAccountData,deleteReference,transferOwner,inspect,report:()=>productReport({db,now})};
 }
 
 export function productReport({db,now=Date.now}={}) {

@@ -8,6 +8,7 @@ import { createProcessingAdmission } from './processing-admission.mjs';
 
 const DAY = 86_400_000;
 const CLEANUP_BATCH = 100;
+const MAX_VIEWED = 1000;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const GUEST = Object.freeze({kind:'guest',fullAccess:false,legacy:false,premium:false,billingEnabled:false,until:null});
@@ -117,6 +118,9 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     for(let batch;(batch=expired.all(at,CLEANUP_BATCH)).length;)visitorDeletion(()=>{for(const row of batch)deleteVisitor(row.id);});
     if(db.prepare('SELECT 1 FROM justup_retired_visitor_tokens WHERE expires_at<=? LIMIT 1').get(at))db.prepare('DELETE FROM justup_retired_visitor_tokens WHERE expires_at<=?').run(at);
   }
+  // Expired visitors are refused whether or not they are erased yet, so a failing
+  // cleanup never fails a request. Maintenance repeats and reports it.
+  const tidy=()=>{try{cleanup();}catch{ /* Maintenance reports it. */ }};
   // A full table gives up its spent sign-in receipts first, then the visitor idle longest.
   function makeRoom() {
     while(db.prepare('SELECT count(*) AS n FROM justup_visitors').get().n>=identity.maxVisitors)
@@ -209,6 +213,9 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
     const {json}=validateWorkspace(ownerId,{expectedRevision:saved.revision,...state});
     db.prepare('UPDATE justup_workspaces SET state_json=?,revision=revision+1,updated_at=? WHERE owner_id=? AND revision=?').run(json,now(),ownerId,saved.revision);
   }
+  // The oldest marks go first, so that a full list never refuses a new one.
+  const keepNewestViewed=(owner,limit)=>db.prepare(`DELETE FROM justup_viewed WHERE owner_id=? AND job_id IN
+    (SELECT job_id FROM justup_viewed WHERE owner_id=? ORDER BY first_viewed_at DESC,job_id DESC LIMIT -1 OFFSET ?)`).run(owner,owner,limit);
   function recoveryBudget(owner) {
     const budget=db.prepare('SELECT count(*) AS n,coalesce(sum(length(CAST(text AS BLOB))),0) AS bytes FROM justup_recovered_drafts WHERE owner_id=?').get(owner);
     if(budget.n>100||budget.bytes>128_000)throw lastingLimit();
@@ -240,6 +247,7 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
       intent.transferOwner(row.id,accountId);
       matching?.transferOwner?.(row.id,accountId);tasks.cancelOwner(row.id);tasks.deleteOwner(row.id);
       for(const viewed of db.prepare('SELECT job_id,first_viewed_at FROM justup_viewed WHERE owner_id=?').all(row.id))db.prepare('INSERT INTO justup_viewed VALUES(?,?,?) ON CONFLICT(owner_id,job_id) DO UPDATE SET first_viewed_at=min(first_viewed_at,excluded.first_viewed_at)').run(accountId,viewed.job_id,viewed.first_viewed_at);
+      keepNewestViewed(accountId,MAX_VIEWED);
       // The visitor's active tab stays selected; account drafts retain their own
       // keys. A conflicting pre-search draft stays in durable recovery storage.
       const incoming={...visitorState.drafts};const newDraft=incoming.new;delete incoming.new;
@@ -322,19 +330,21 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
         const current=identity.principal(owner,{allowUnavailable:true});if(!current)throw problem('unauthenticated',401);
         // The caller cannot use this write to probe withheld identifiers.
         if(!feed.visibleIds([ctx.body.jobId],{viewer:current}).has(ctx.body.jobId))throw problem('not_found',404);
-        if(db.prepare('SELECT count(*) n FROM justup_viewed WHERE owner_id=?').get(owner).n>=1000&&!db.prepare('SELECT 1 FROM justup_viewed WHERE owner_id=? AND job_id=?').get(owner,ctx.body.jobId))throw lastingLimit();
-        db.prepare('INSERT OR IGNORE INTO justup_viewed VALUES(?,?,?)').run(owner,ctx.body.jobId,now());
+        if(!db.prepare('SELECT 1 FROM justup_viewed WHERE owner_id=? AND job_id=?').get(owner,ctx.body.jobId)){
+          keepNewestViewed(owner,MAX_VIEWED-1);
+          db.prepare('INSERT INTO justup_viewed VALUES(?,?,?)').run(owner,ctx.body.jobId,now());
+        }
         try{records?.observe({ownerId:owner,event:'source_open_reported',key:ctx.body.jobId,viewer:current,locale:ctx.interfaceLocale,outcome:'accepted'});}catch{}
         return {status:200,body:{viewed:true}};
       });
     }
     return null;
   }
-  return {identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,deleteAccountData,
+  return {name:'visitors',identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,deleteAccountData,
     replayDeletion:{recovered_draft(id){db.prepare('DELETE FROM justup_recovered_drafts WHERE id=?').run(id);}},emptyWorkspace,bootstrapWorkspace,searchCreated,searchDeleted,
-    currentSession(token,options){cleanup();return identity.fromToken(token,options);},sessionExists:token=>identity.fromToken(token,{allowUnavailable:true})!==null,
+    currentSession(token,options){tidy();return identity.fromToken(token,options);},sessionExists:token=>identity.fromToken(token,{allowUnavailable:true})!==null,
     tokenRetired:token=>identity.tokenRetired(token),admitCreation:body=>intent.admitVisitorCreation(body),refreshAvailability:()=>identity.refreshAvailability(),
     discardEmptySession(token){const current=identity.fromToken(token,{allowUnavailable:true});if(current)reclaimEmptyVisitor(current.visitor.id);},
-    openSession(token,options){cleanup();return identity.open(token,allocating(options));},
+    openSession(token,options){tidy();return identity.open(token,allocating(options));},
     capabilities:()=>({visitorSearch:POLICY_LOCALES.some(locale=>identity.processingAvailable(locale)),viewed:true,hiddenMatchCounts:typeof feed.restrictedLatestJobs==='function'})};
 }

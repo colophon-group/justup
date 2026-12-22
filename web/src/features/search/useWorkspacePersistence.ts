@@ -265,7 +265,9 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     // flush. Save the latest edits once more, rather than sending credentials
     // with a draft still waiting behind that request.
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) await save();
-    for (const jobId of pendingViewed.current.keys()) await sendViewed(jobId);
+    // Marks travel with the drafts so that sign-in moves them too. One that fails
+    // stays pending with its own notice and never holds back the caller.
+    await Promise.all([...pendingViewed.current.keys()].map(jobId => sendViewed(jobId).catch(() => {})));
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) throw new Error("Your latest edits are still being saved. Please try again.");
   }, [save, sendViewed, project, refreshOwnedDeletion]);

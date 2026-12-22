@@ -96,6 +96,6 @@ test('policy closure or changed task binding suppresses new private evidence whi
   assert.equal(f.records.observe({ownerId:'owner',event:'report_served',key:'during-pause',locale:'fr',outcome:'accepted'}),false);
   assert.equal(f.records.evaluations.stage({...staged,revision:2}),false);
   f.records.taskFinished(task);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_journey_events').get().n,1);
-  f.advance(RECORD_RETENTION_MS);assert.equal(f.records.cleanup(),true);
+  f.advance(RECORD_RETENTION_MS);f.records.cleanup();
   for(const table of ['justup_journey_events','justup_model_executions','justup_evaluation_candidates'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
 });

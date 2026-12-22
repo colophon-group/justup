@@ -47,7 +47,7 @@ A workspace snapshot is:
 {"revision":0,"state":{"activeSearchId":null,"drafts":{}},"viewed":[],"recoveredDrafts":[]}
 ```
 
-`viewed` contains `{jobId,firstViewedAt}`. It records only eligible public postings and uses the first timestamp for repeated clicks. Hidden posting IDs cannot be probed through this route. The returned viewed list is filtered by current access and source eligibility; a paid account's previously viewed latest IDs stay private after expiry. The same state follows a posting across searches. Account data is returned only to that account and is deleted with it.
+`viewed` contains `{jobId,firstViewedAt}`. It records only eligible public postings and uses the first timestamp for repeated clicks. An owner keeps the 1,000 newest; a new one replaces the oldest. Hidden posting IDs cannot be probed through this route. The returned viewed list is filtered by current access and source eligibility; a paid account's previously viewed latest IDs stay private after expiry. The same state follows a posting across searches. Account data is returned only to that account and is deleted with it.
 
 PATCH sends the complete workspace draft map, not a partial merge:
 
