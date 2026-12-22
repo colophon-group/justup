@@ -22,6 +22,7 @@ import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
+import { useSignedIn } from './useSignedIn.ts';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
 import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
@@ -220,7 +221,16 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
   }, [client, openSignIn]);
-  const recoverAuthentication = useCallback(async (email: string) => { await refreshSession(false, email); }, [refreshSession]);
+  const proveAddress = useSignedIn(session);
+  const signedIn = useCallback(async (email: string) => {
+    proveAddress(email);
+    setDialog(null);
+    await refreshSession();
+  }, [proveAddress, refreshSession]);
+  const recoverAuthentication = useCallback(async (email: string) => {
+    proveAddress(email);
+    await refreshSession(false, email);
+  }, [proveAddress, refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   // The next session read compares against these. Nothing on screen depends on them, so the page is not rendered again.
   guestTokenRenewed.current = renewed => { if (sessionRef.current) sessionRef.current = { ...sessionRef.current, ...renewed }; };
@@ -489,6 +499,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         onDialogChange={setDialog}
         onSignIn={openSignIn}
         onSessionRefresh={refreshSession}
+        onSignedIn={signedIn}
         onAuthenticationRecovery={recoverAuthentication}
         onSignedOut={signedOut}
         motionChoice={motionChoice}

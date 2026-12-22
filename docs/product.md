@@ -64,7 +64,7 @@ searches, drafts and viewed postings into the account.
 ## Accounts and access
 
 - People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). The first sign-in
-  creates the account. Sessions last seven days.
+  creates the account. Sessions last seven days. A short message confirms the sign-in.
 - A new account sees the same postings as a visitor until the user starts the free week, once, on the
   Membership page.
 - Paid access uses Stripe's hosted Checkout ([billing](account-billing.md)), with `weekly` and `monthly`
