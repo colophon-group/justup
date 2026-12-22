@@ -1,13 +1,11 @@
 // The only way to a new database. `main.mjs --create-database`, the local seed and
 // tests call it; no service does. Read when changing how a database starts.
-import { linkSync, lstatSync, mkdirSync, rmSync } from 'node:fs';
+import { linkSync, mkdirSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
-import { refusal, setLiveMark } from './database.mjs';
+import { isThere, refusal, setLiveMark } from './database.mjs';
 import { createDeletionJournal, deletionJournalPath } from './deletion-journal.mjs';
 import { openStore } from './store.mjs';
-
-const isThere = path => { try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };
 
 // Makes a live database and its deletion journal, or throws database_exists when a part
 // of one is there. It is built under another name and appears whole, or not at all.

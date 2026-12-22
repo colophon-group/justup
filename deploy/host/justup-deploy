@@ -78,11 +78,14 @@ RESTORING = ".restoring"
 LIVE_MARK = 0x4A555354
 DATABASE_REFUSALS = {
     "database_missing": "there is none",
+    "database_journal_left": "there is none, but its deletion journal is there",
     "database_empty": "the file is empty",
     "database_unreadable": "the file cannot be read or is no database",
     "database_other_release": "it has the schema of another release",
     "database_not_live": "it is a backup, or its restore was not finished",
 }
+# An empty database in its place would lose every account, and without the journal a backup brings back what people deleted.
+JOURNAL_LEFT = "If this site ever ran, do not create a database and do not remove the journal: restore a backup"
 # The codes of restored-billing.mjs.
 BILLING_FAILURES = {"stripe_key_missing": "the runner has no Stripe key", "stripe_refused": "Stripe refused the request, so the key is wrong or lacks a right",
                     "provider_account_mismatch": "the key belongs to another Stripe account", "provider_mode_mismatch": "the key is of the wrong mode",
@@ -552,12 +555,13 @@ class Host:
 
     def database_refusal(self, slot: Path, path=None) -> str:
         schema = json.loads((slot / "release.json").read_text())["schemaVersion"]
-        return database_refusal(path or self.volume / "state" / DATABASE, schema)
+        cause = database_refusal(path or self.volume / "state" / DATABASE, schema)
+        return "database_journal_left" if cause == "database_missing" and not path and os.path.lexists(self.volume / "journal" / JOURNAL) else cause
 
     def check_database(self, slot: Path) -> None:
         """No release starts, and none is stopped for one, unless the file is a live database of that release."""
         if cause := self.database_refusal(slot):
-            way = "Send a release with that schema" if cause == "database_other_release" else "After losing it, restore a backup. A new installation gets one from justup-deploy create-database"
+            way = "Send a release with that schema" if cause == "database_other_release" else JOURNAL_LEFT if cause == "database_journal_left" else "After losing it, restore a backup. A new installation gets one from justup-deploy create-database"
             raise Refused(f"The database is refused: {DATABASE_REFUSALS[cause]} ({cause}). Nothing was stopped. {way}")
 
     def check_network(self) -> dict:
@@ -1277,8 +1281,10 @@ class Host:
         if self.link("current") or self.restoring():
             raise Refused("This host is not new: a release is active or a restore is open. A lost database comes back with a restore")
         state, journal = self.volume / "state", self.volume / "journal" / JOURNAL
-        if any(os.path.lexists(path) for path in (journal, *(state / f"{DATABASE}{end}" for end in ("", "-wal", "-shm")))):
-            raise Refused("A database or its journal is there already (database_exists); nothing was changed")
+        if any(os.path.lexists(state / f"{DATABASE}{end}") for end in ("", "-wal", "-shm")):
+            raise Refused("A database or its log is there already (database_exists); nothing was changed")
+        if os.path.lexists(journal):
+            raise Refused(f"Only the deletion journal of a database is there (database_journal_left); nothing was changed. {JOURNAL_LEFT}")
         with self.unpacked_release(directory, expected) as slot:
             try:
                 result = json.loads(self.transient(("server/main.mjs", "--create-database"), user="justup-preview-api", temporary=f"{VOLUME}/tmp/api", seconds=120, release=f"{VOLUME}/releases/{slot.name}", more={

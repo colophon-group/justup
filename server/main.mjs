@@ -80,6 +80,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
       for (const service of services) try {
         for (const id of service.terminatedAccounts?.() ?? []) try { auth.finishDeletion(id); } catch { /* This one is tried again; the others go on. */ }
       } catch { /* The next maintenance tries again. */ }
+      // Last, so that a deletion finished just now leaves the log too.
       cutLog();
     }
     // Another process in the way is normal for minutes. After an hour the operator is told, once until it works again.

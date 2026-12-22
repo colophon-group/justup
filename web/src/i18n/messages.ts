@@ -49,6 +49,8 @@ export const messages = {
   "Connecting live results…": ["Live-Ergebnisse werden verbunden…", "Connexion aux résultats en direct…", "Connessione ai risultati in tempo reale…", "Conectando los resultados en directo…"],
   "Live results connected.": ["Live-Ergebnisse verbunden.", "Résultats en direct connectés.", "Risultati in tempo reale connessi.", "Resultados en directo conectados."],
   "Live results paused. Check again to reconnect.": ["Live-Ergebnisse pausiert. Prüfe erneut, um die Verbindung herzustellen.", "Résultats en direct en pause. Vérifiez à nouveau pour vous reconnecter.", "Risultati in tempo reale in pausa. Controlla di nuovo per riconnetterti.", "Resultados en directo en pausa. Comprueba de nuevo para reconectar."],
+  "{count} more matching position added.": ["{count} weitere passende Stelle hinzugefügt.", "{count} autre offre correspondante ajoutée.", "{count} altra posizione corrispondente aggiunta.", "Se añadió {count} oferta coincidente más."],
+  "{count} more matching positions added.": ["{count} weitere passende Stellen hinzugefügt.", "{count} autres offres correspondantes ajoutées.", "Altre {count} posizioni corrispondenti aggiunte.", "Se añadieron {count} ofertas coincidentes más."],
   "{count} new matching position added.": ["{count} neue passende Stelle hinzugefügt.", "{count} nouvelle offre correspondante ajoutée.", "{count} nuova posizione corrispondente aggiunta.", "Se añadió {count} nueva oferta coincidente."],
   "{count} new matching positions added.": ["{count} neue passende Stellen hinzugefügt.", "{count} nouvelles offres correspondantes ajoutées.", "{count} nuove posizioni corrispondenti aggiunte.", "Se añadieron {count} nuevas ofertas coincidentes."],
   "{count} new ↑": ["{count} neu ↑", "Nouveautés : {count} ↑", "Novità: {count} ↑", "Novedades: {count} ↑"],
@@ -568,11 +570,17 @@ export const messages = {
     "La verifica non è riuscita. Riprova.",
     "La comprobación ha fallado. Inténtalo de nuevo."
   ],
-  "The check is still pending. Retry to resume the same task.": [
-    "Die Prüfung läuft noch. Versuche es erneut, um dieselbe Aufgabe fortzusetzen.",
-    "La vérification est en attente. Réessayez pour reprendre la même tâche.",
-    "La verifica è ancora in attesa. Riprova per riprendere la stessa attività.",
-    "La comprobación sigue pendiente. Inténtalo de nuevo para reanudar la misma tarea."
+  "This check is taking longer than usual. Check again to see whether it has finished.": [
+    "Diese Prüfung dauert länger als üblich. Prüfe erneut, ob sie fertig ist.",
+    "Cette vérification prend plus de temps que d’habitude. Vérifiez à nouveau si elle est terminée.",
+    "Questa verifica richiede più tempo del solito. Controlla di nuovo se è terminata.",
+    "Esta comprobación está tardando más de lo habitual. Comprueba de nuevo si ha terminado."
+  ],
+  "This check is taking longer than usual. Press Search to see whether it has finished.": [
+    "Diese Prüfung dauert länger als üblich. Drücke „Suchen“, um zu sehen, ob sie fertig ist.",
+    "Cette vérification prend plus de temps que d’habitude. Appuyez sur « Rechercher » pour voir si elle est terminée.",
+    "Questa verifica richiede più tempo del solito. Premi «Cerca» per vedere se è terminata.",
+    "Esta comprobación está tardando más de lo habitual. Pulsa «Buscar» para ver si ha terminado."
   ],
   "Try again after {seconds} seconds.": [
     "Versuche es nach {seconds} Sekunden erneut.",

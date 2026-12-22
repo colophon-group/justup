@@ -131,7 +131,7 @@ The API refuses a backup that was not prepared with `database_not_live`, as long
 
 ### Recover the journal
 
-`--create-database` makes the journal together with the database and notes its ID there. The API never makes or adopts one: a database without that note does not start.
+`--create-database` makes the journal together with the database and notes its ID there. The API never makes or adopts one: a database without that note is refused with `database_no_journal_note`.
 
 When the journal of the live database is missing or damaged, stop the API and put the latest off-host copy back. The API starts if the copy holds the newest deletion the database knows. Deletions made after the database last noted one cannot be missed this way, because the note commits with each deletion.
 
@@ -143,7 +143,7 @@ The command also takes a backup that is not live, for the case that the journal 
 
 A copy of a database always needs `--prepare-restored-db` before the API starts on it: only this repeats the deletions, ends the sessions and stops the paid providers.
 
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. Its first write removes the live mark of the copy and its last one sets it, so a copy whose preparation was cut off is refused by every program. Run the command on it again. `JUSTUP_DB_PATH` and `JUSTUP_DELETION_JOURNAL_PATH` locate the journal as for the API, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. Its first write removes the live mark of the copy and its last one sets it, so a copy whose preparation was cut off is refused by every program. Start again from the backup then. A copy with a `-wal` or `-shm` beside it is refused with `database_has_old_wal`; move those files aside and keep them, because an old `-wal` can be the last chance to recover the lost database. `JUSTUP_DB_PATH` and `JUSTUP_DELETION_JOURNAL_PATH` locate the journal as for the API, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
 ## Storage compatibility
 

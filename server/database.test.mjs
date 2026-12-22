@@ -167,6 +167,18 @@ test('a copy is live only when its preparation has finished', async t => {
   }
 });
 
+test('a log of another database beside a copy is refused and kept', async t => {
+  const side = folder(t), live = join(side, NAME), home = join(side, 'copies'), copy = join(home, 'restored.sqlite'); createDatabase(live); mkdirSync(home, { mode: 0o700 });
+  for (const end of ['-wal', '-shm']) {
+    backUp(live, copy); writeFileSync(copy + end, 'old log', { mode: 0o600 }); writeFileSync(deletionJournalPath(copy), 'journal');
+    const before = picture(home);
+    assert.deepEqual(await run(['server/main.mjs', '--prepare-restored-db', copy], live, side), refused('database_has_old_wal'));
+    assert.deepEqual(await run(PROGRAMS['new journal'], copy, side), refused('database_has_old_wal'));
+    assert.deepEqual(picture(home), before);
+    rmSync(home, { recursive: true }); mkdirSync(home, { mode: 0o700 });
+  }
+});
+
 test('the mark is not set while another connection keeps it out of the file', t => {
   const path = join(folder(t), NAME); createDatabase(path);
   const store = openStore(path), reader = openStore(path); t.after(() => { reader.close(); store.close(); });
@@ -181,8 +193,9 @@ test('a live database without a note of its journal does not adopt one, and a ne
   const start = () => createApplication({ config: { dbPath: path, allowedOrigin: 'https://preview.example' } });
   sql(path, 'DELETE FROM justup_deletion_journal');
   const before = readFileSync(journal, 'utf8');
-  await assert.rejects(start(), /no deletion journal of its own/); assert.equal(readFileSync(journal, 'utf8'), before);
-  renameSync(journal, join(home, 'aside')); await assert.rejects(start(), /no deletion journal of its own/); assert.equal(existsSync(journal), false);
+  await assert.rejects(start(), { code: 'database_no_journal_note' }); assert.equal(readFileSync(journal, 'utf8'), before);
+  const picked = picture(home); assert.deepEqual(await run(PROGRAMS.API, path, folder(t)), refused('database_no_journal_note')); assert.deepEqual(picture(home), picked);
+  renameSync(journal, join(home, 'aside')); await assert.rejects(start(), { code: 'database_no_journal_note' }); assert.equal(existsSync(journal), false);
   renameSync(join(home, 'aside'), journal);
   const renew = () => { const store = openStore(path, { state: 'copy' }); try { startNewDeletionJournal({ db: store.db, path: journal }); } finally { store.close(); } };
   renew(); assert.equal(header(path).mark, LIVE_MARK); await (await start()).close();

@@ -994,7 +994,7 @@ class DeployTest(unittest.TestCase):
     def test_nothing_starts_without_a_database(self):
         self.with_backup()
         self.host.application = lambda *words, **options: (self.volume / "state/preview.sqlite").unlink()
-        with self.assertRaisesRegex(tool.Refused, "present database is refused too.*database_missing.*Justup is stopped"):
+        with self.assertRaisesRegex(tool.Refused, "present database is refused too.*database_journal_left.*Justup is stopped"):
             self.ask(f"restore {SET} {SET}")
         self.assertFalse([command for command in self.commands if command[:2] == ("systemctl", "start")])
 
@@ -1073,7 +1073,8 @@ class DeployTest(unittest.TestCase):
             path.unlink()
         for path in (*paths, self.volume / "state/preview.sqlite-wal", self.volume / "state/preview.sqlite-shm"):
             path.write_text("there")
-            with self.subTest(path.name), self.assertRaisesRegex(tool.Refused, "database_exists"):
+            cause = "database_journal_left.*do not remove the journal" if path.name == tool.JOURNAL else "database_exists"
+            with self.subTest(path.name), self.assertRaisesRegex(tool.Refused, cause):
                 create()
             self.assertEqual(path.read_text(), "there")
             path.unlink()
@@ -1081,6 +1082,9 @@ class DeployTest(unittest.TestCase):
         self.deploy(0)
         # A database that was lost later comes back with a restore.
         paths[0].unlink()
+        self.assertEqual(self.ask("status")["database"], "database_journal_left")
+        with self.assertRaisesRegex(tool.Refused, "database_journal_left.*do not create a database and do not remove the journal"):
+            self.deploy(1)
         with self.assertRaisesRegex(tool.Refused, "comes back with a restore"):
             create()
 

@@ -42,11 +42,12 @@ release refuses the file:
 | Cause | The file |
 | --- | --- |
 | `database_missing` | is not there |
+| `database_journal_left` | is not there, but its deletion journal is. If this site ever ran, do not create a database and do not remove the journal: restore a backup. Without the journal a backup brings back what people deleted |
 | `database_empty` | has 0 bytes |
 | `database_unreadable` | is a link, no regular file, not readable or no SQLite database |
 | `database_other_release` | has the schema of another release |
 | `database_not_live` | is a backup, or its restore was not finished |
-| `database_has_old_wal` | is a backup with a `-wal` or `-shm` file beside it, which can be that of another database. Only the commands that [prepare one by hand](#when-the-journal-is-lost-everywhere) say this. Move those files away first |
+| `database_has_old_wal` | is a backup with a `-wal` or `-shm` file beside it, which can be that of another database. Only the commands that [prepare one by hand](#when-the-journal-is-lost-everywhere) say this. Move those files aside and keep them: they can hold the last changes of the lost database |
 
 When the file was lost, leave everything in `state/` as it is, because a `-wal` file there can hold the last changes, and
 [restore](#restore) a backup.
