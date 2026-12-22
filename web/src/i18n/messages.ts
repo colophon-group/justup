@@ -1392,6 +1392,7 @@ export const messages = {
   ],
   "You’re signed out.": ["Du bist abgemeldet.", "Vous êtes déconnecté.", "Hai chiuso la sessione.", "Has cerrado sesión."],
   "Your account has been deleted.": ["Dein Konto wurde gelöscht.", "Votre compte a été supprimé.", "Il tuo account è stato eliminato.", "Tu cuenta se ha eliminado."],
+  "Your session expired. Sign in again.": ["Deine Sitzung ist abgelaufen. Melde dich erneut an.", "Votre session a expiré. Reconnectez-vous.", "La sessione è scaduta. Accedi di nuovo.", "Tu sesión ha caducado. Vuelve a entrar."],
   "Your session expired. Reconnect before signing in again.": [
     "Deine Sitzung ist abgelaufen. Stelle die Verbindung wieder her, bevor du dich erneut anmeldest.",
     "Votre session a expiré. Reconnectez le service avant de vous reconnecter à votre compte.",
@@ -1488,11 +1489,11 @@ export const messages = {
     "Accedi per interpretare e salvare la ricerca. Il testo non inviato resta qui.",
     "Inicia sesión para interpretar y guardar tu búsqueda. El texto sin enviar se queda aquí."
   ],
-  "Imported listings need verification.": [
-    "Importierte Stellen müssen überprüft werden.",
-    "Les offres importées doivent être vérifiées.",
-    "Le offerte importate richiedono verifica.",
-    "Las ofertas importadas necesitan verificación."
+  "Listings are out of date. Results return with the next update.": [
+    "Die Stellen sind nicht aktuell. Mit der nächsten Aktualisierung erscheinen wieder Ergebnisse.",
+    "Les offres ne sont pas à jour. Les résultats reviendront avec la prochaine mise à jour.",
+    "Le offerte non sono aggiornate. I risultati torneranno con il prossimo aggiornamento.",
+    "Las ofertas no están actualizadas. Los resultados volverán con la próxima actualización."
   ],
   "Requirement checks failed. These positions are not included.": [
     "Die Anforderungsprüfung ist fehlgeschlagen. Diese Stellen sind nicht enthalten.",
@@ -1976,6 +1977,18 @@ export const messages = {
     "Temporaneo",
     "Temporal"
   ],
+  "Full or part time": [
+    "Voll- oder Teilzeit",
+    "Temps plein ou partiel",
+    "Tempo pieno o parziale",
+    "Jornada completa o parcial"
+  ],
+  "Volunteer": [
+    "Ehrenamt",
+    "Bénévolat",
+    "Volontariato",
+    "Voluntariado"
+  ],
   "No sponsored listings.": [
     "Keine gesponserten Stellen.",
     "Aucune annonce sponsorisée.",
@@ -2058,6 +2071,15 @@ export const messages = {
   "countries in job listings": ["Ländern in Stellenanzeigen", "pays dans les offres", "paesi negli annunci", "países en las ofertas"],
   "THE ROLE MIX": ["DIE BERUFSFELDER", "LES MÉTIERS", "I RUOLI", "LOS PERFILES"],
   "Where the demand is.": ["Wo gefragt wird.", "Où se trouve la demande.", "Dove c’è domanda.", "Dónde está la demanda."],
+  "Software Engineering": ["Softwareentwicklung", "Génie logiciel", "Ingegneria del software", "Ingeniería de software"],
+  "Data & AI": ["Daten & KI", "Données et IA", "Dati e IA", "Datos e IA"],
+  "Infrastructure & Security": ["Infrastruktur & Sicherheit", "Infrastructure et sécurité", "Infrastruttura e sicurezza", "Infraestructura y seguridad"],
+  "Product & Design": ["Produkt & Design", "Produit et design", "Prodotto e design", "Producto y diseño"],
+  "Management & Consulting": ["Management & Beratung", "Management et conseil", "Management e consulenza", "Gestión y consultoría"],
+  "Sales & Customer": ["Vertrieb & Kunden", "Ventes et clients", "Vendite e clienti", "Ventas y clientes"],
+  "Corporate Functions": ["Unternehmensfunktionen", "Fonctions d’entreprise", "Funzioni aziendali", "Funciones corporativas"],
+  "Operations & Facilities": ["Betrieb & Einrichtungen", "Opérations et installations", "Operazioni e strutture", "Operaciones e instalaciones"],
+  "Healthcare": ["Gesundheitswesen", "Santé", "Sanità", "Sanidad"],
   "EXPERIENCE MIX": ["ERFAHRUNGSSTUFEN", "NIVEAUX D’EXPÉRIENCE", "LIVELLI DI ESPERIENZA", "NIVELES DE EXPERIENCIA"],
   "REPORTED SALARIES": ["VERÖFFENTLICHTE GEHÄLTER", "SALAIRES ANNONCÉS", "STIPENDI DICHIARATI", "SALARIOS DECLARADOS"],
   "Annual pay ranges": ["Jährliche Gehaltsspannen", "Fourchettes salariales annuelles", "Fasce retributive annue", "Rangos salariales anuales"],
