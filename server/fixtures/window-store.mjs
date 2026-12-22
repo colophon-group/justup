@@ -114,14 +114,11 @@ export function misleadStatistics(db) {
 }
 
 /**
- * The steps of `sql` that walk the whole posting window: a scan of the table,
- * an index SQLite builds from it for one statement, or its feed-order index
- * in a statement that no LIMIT stops.
+ * How `sql` reaches `justup_jobs`: the index of each search in it, or `scan`
+ * for a walk over the table or an index SQLite builds from it for one statement.
  */
-export function windowScans(db, sql) {
-  if (!/\bjustup_jobs\b/u.test(sql)) return [];
+export function postingAccess(db, sql) {
   const names = new Set(['justup_jobs', ...[...sql.matchAll(/\bjustup_jobs (?:AS )?([a-z])\b/gu)].map((match) => match[1])]);
-  return db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => step.detail)
-    .filter((detail) => names.has(/^(?:SCAN (\S+)|SEARCH (\S+) USING AUTOMATIC )/u.exec(detail)?.slice(1).find(Boolean))
-      || (!/\bLIMIT\b/u.test(sql) && /INDEX justup_jobs_(?:listed|order)\b/u.test(detail)));
+  const steps = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => /^(SCAN|SEARCH) (\S+)(?: USING (AUTOMATIC )?.*?INDEX (\S+))?/u.exec(step.detail));
+  return [...new Set(steps.filter((step) => step && names.has(step[2])).map(([, verb, , automatic, index]) => verb === 'SCAN' || automatic || !index ? 'scan' : index))].sort();
 }

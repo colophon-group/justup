@@ -6,7 +6,7 @@ import { DAY_MS, openStore } from './store.mjs';
 import { primaryFilter } from './intent.mjs';
 import { evidenceKey } from './jev.mjs';
 import { countMatches, fold, searchPage } from './job-search.mjs';
-import { generatedJobs, misleadStatistics, openWindowStore, READERS, recordReads, seededRandom, sweepWindow, windowJobs, windowScans, WINDOW_AT } from './fixtures/window-store.mjs';
+import { generatedJobs, misleadStatistics, openWindowStore, postingAccess, READERS, recordReads, seededRandom, sweepWindow, windowJobs, WINDOW_AT } from './fixtures/window-store.mjs';
 
 const HOUR = 3_600_000, FULL = READERS.full, GUEST = READERS.guest;
 const bounds = (viewer, at) => ({ lower: at - 14 * DAY_MS, upper: at - (viewer === FULL ? 0 : 2 * DAY_MS) });
@@ -40,7 +40,7 @@ test('random filters give the postings, order, pages and counts of the filter de
       if (rows.length) position = { first: rows.at(-1).first_seen_at, id: rows.at(-1).id };
     } while (rows.length === limit);
     assert.deepEqual(ids, expected, label);
-    for (const { sql, rows: count } of recorded.reads()) { assert.ok(count <= limit); assert.deepEqual(windowScans(store.db, sql), [], sql); }
+    for (const { sql, rows: count } of recorded.reads()) { assert.ok(count <= limit); assert.deepEqual(postingAccess(store.db, sql), sql.includes('data_json') ? ['sqlite_autoindex_justup_jobs_1'] : [], sql); }
   }
   assert.ok(matched > cases.length / 2, `${matched} of ${cases.length} cases match postings`);
 });
