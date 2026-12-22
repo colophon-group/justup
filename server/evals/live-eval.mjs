@@ -82,7 +82,7 @@ function repeatOf(manifest, observations) {
 export const INTENT_CATALOGUE = Object.freeze({
   companies: [{ companyId: 'acme-labs', companyName: 'Acme Labs', companySlug: 'acme-labs' },
     { companyId: 'northwind', companyName: 'Northwind Traders', companySlug: 'northwind' }],
-  locations: ['Zurich, Switzerland', 'Berlin, Germany'],
+  locations: ['2657896', '2950159'],
   workplaces: ['onsite', 'hybrid', 'remote'],
   employmentTypes: ['full-time', 'part-time', 'contract'],
   postingLanguages: ['de', 'en', 'fr'],

@@ -18,7 +18,8 @@ test('random filters give the postings, order, pages and counts of the filter de
   const values = {
     companyInclude: Array.from({ length: 41 }, (_, index) => `company-${index}`), companyExclude: Array.from({ length: 12 }, (_, index) => `company-${index}`),
     titleAny: ['engineer', 'ENGINEER ', 'ux', 'ＵＸ', 'qa', 'k', '"it"', '"', 'data eng', 'OR', '*', 'absent title', 'cook', '99', 'lead -'],
-    locations: ['Berlin, Germany', 'Germany', 'germany', 'France', 'United States', 'Remote', 'Nowhere', 'Berlin'],
+    // Germany, Bavaria, Berlin, DACH, EMEA, France, Canada, London, a metro area, an unknown ID, sent names.
+    locations: ['2921044', '2951839', '2950159', '5', '1', '3017382', '6251999', '2643743', 'area:copenhagen', '1000000001', 'sent:newtown', 'sent:remote', 'sent:nowhere'],
     workplaces: ['onsite', 'remote', 'hybrid'], employmentTypes: ['full_time', 'part_time', 'contract', 'volunteer', 'full_or_part'],
     postingLanguages: ['en', 'de', 'de-CH', 'pt', 'pt-BR', 'fr', 'no', 'nb', 'xx'], seniority: ['entry', 'senior', 'lead', 'intern'],
   };
@@ -52,7 +53,7 @@ test('random filters give the postings, order, pages and counts of the filter de
 test('a search page and count walk the narrow table in order whatever the statistics say', (t) => {
   const store = openWindowStore({ count: 300 }); t.after(() => store.close()); misleadStatistics(store.db);
   const recorded = recordReads(store.db), at = WINDOW_AT + 60_000;
-  const filters = { companyInclude: ['company-0', 'company-7'], companyExclude: ['company-3'], titleAny: ['engineer', 'ux'], locations: ['Germany'], workplaces: ['remote'], employmentTypes: ['full_time'], postingLanguages: ['de'], seniority: ['senior'] };
+  const filters = { companyInclude: ['company-0', 'company-7'], companyExclude: ['company-3'], titleAny: ['engineer', 'ux'], locations: ['2921044'], workplaces: ['remote'], employmentTypes: ['full_time'], postingLanguages: ['de'], seniority: ['senior'] };
   searchPage(recorded.db, filters, { ...bounds(FULL, at), limit: 13 }); countMatches(recorded.db, filters, { after: at - 2 * DAY_MS, upper: at });
   const searches = recorded.reads().filter(({ sql }) => sql.includes('justup_job_feed')); assert.equal(searches.length, 2);
   matchingIds(recorded.db, filters, ['job-1'], bounds(FULL, at));
@@ -68,12 +69,12 @@ test('a search page and count walk the narrow table in order whatever the statis
   }
 });
 
-test('a posting matches by its place suffix and every wider language range, and offers only its own values', (t) => {
+test('a posting matches by its place, the region and country around it and every wider language range, and offers only its own values', (t) => {
   const store = openStore(); t.after(() => store.close());
   const [job] = generatedJobs(1, 1, seededRandom(1));
-  sweepWindow(store, [{ ...job, locales: ['nb-NO'], locations: [{ name: 'Bern, Kanton Bern, Switzerland', workplace: null }, { name: 'Zug,', workplace: 'remote' }], seniority: null, employmentTypes: [] }], WINDOW_AT);
+  sweepWindow(store, [{ ...job, locales: ['nb-NO'], locations: [{ id: '2657896', name: 'Zurich', workplace: null }, { id: '1000000001', name: 'Neu-Zürich, Switzerland', workplace: 'remote' }], seniority: null, employmentTypes: [] }], WINDOW_AT);
   const members = store.db.prepare('SELECT kind,value,observed FROM justup_value_set_members ORDER BY kind,observed DESC,value').all().map((row) => Object.values(row).join('|'));
-  assert.deepEqual(members, ['language|nb-NO|1', 'language|nb|0', 'language|no|0', 'location|Bern, Kanton Bern, Switzerland|1', 'location|Zug,|1', 'location||0', 'location|Switzerland|0', 'workplace|remote|1']);
+  assert.deepEqual(members, ['language|nb-NO|1', 'language|nb|0', 'language|no|0', 'location|2657896|1', 'location|sent:neu zurich switzerland|1', 'location|2657895|0', 'location|2658434|0', 'workplace|remote|1']);
 });
 
 test('sweeps that add, change, withdraw, close, relist and prune keep the tables equal to a new build', (t) => {
@@ -89,7 +90,7 @@ test('sweeps that add, change, withdraw, close, relist and prune keep the tables
     const returning = away.filter((job, index) => inWindow(job) && index % 2 === 0);
     listed = [...listed.filter((job) => inWindow(job) && !leaving.includes(job)), ...returning, ...waiting.splice(0, 12).map((job) => ({ ...job, firstObserved: new Date(at - HOUR).toISOString() }))]
       .map((job, index) => index % 13 !== round ? job : { ...job, title: `${job.title} ${round}`, companyId: `company-${round % 5}`,
-        locations: [{ id: null, name: `Town ${round}, Austria`, workplace: 'hybrid', geoType: 'city' }], locales: ['de-AT'], seniority: null });
+        locations: [{ id: null, name: `Town ${round}, Austria`, workplace: 'hybrid' }], locales: ['de-AT'], seniority: null });
     away = [...away.filter((job) => !returning.includes(job)), ...leaving];
     sweepWindow(store, listed, at, leaving.filter((_, index) => index % 2).map((job) => ({ id: job.id, active: false, reserved: false, observedAt: new Date(at).toISOString() })));
     seen.withdrawn += leaving.length; seen.relisted += returning.length;

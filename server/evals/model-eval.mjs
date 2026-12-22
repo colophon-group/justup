@@ -31,7 +31,7 @@ function validateIds(cases,count){
 // must be reported unsatisfied. language is the query's, English when absent. Description conditions are never filters.
 export function validateIntentCases(manifest){
   if(!keys(manifest,['version','purpose','minimumCases','minimumAccuracy','maximumUnsafeAcceptance','maximumDroppedRequirements','maximumP95LatencyMs','repeats','cases'])
-    ||manifest.version!==1||!text(manifest.purpose,300)||manifest.minimumCases!==30||manifest.minimumAccuracy!==0.95
+    ||manifest.version!==1||!text(manifest.purpose,300)||manifest.minimumCases!==33||manifest.minimumAccuracy!==0.95
     ||manifest.maximumUnsafeAcceptance!==0||manifest.maximumDroppedRequirements!==0||manifest.maximumP95LatencyMs!==30_000)fail();
   validateIds(manifest.cases,manifest.minimumCases);
   for(const entry of manifest.cases){

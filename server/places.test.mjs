@@ -153,10 +153,10 @@ test('a filter on a group reaches the groups inside it, and one on a city-state 
 });
 
 test('the names in a query are found with all their meanings, and stay hints',()=>{
-  const place=(label,type)=>({label,type});
+  const place=(id,label,type)=>({id,label,type});
   assert.deepEqual(places.mentioned('Remote data engineer in München, London, Ontario or the Bay Area, not in the UK, reading documents'),[
-    {name:'Bay Area',places:[place('San Francisco Bay Area','area')]},{name:'UK',places:[place('United Kingdom','country')]},
-    {name:'München',places:[place('Munich, Germany','city')]},{name:'London, Ontario',places:[place('London, Canada','city')]}]);
+    {name:'Bay Area',places:[place('area:bay-area','San Francisco Bay Area','area')]},{name:'UK',places:[place('2635167','United Kingdom','country')]},
+    {name:'München',places:[place('2867714','Munich, Germany','city')]},{name:'London, Ontario',places:[place('6058560','London, Canada','city')]}]);
   assert.deepEqual(places.mentioned('empleo en León').map(({places:found})=>found.map(({label})=>label)),[['León de los Aldama, Mexico','León, Nicaragua','León, Spain']]);
   assert.deepEqual(places.mentioned('uk or eu, not us').map(({name})=>name),['eu','uk']);
   assert.deepEqual(places.mentioned('Sede: Milano (MI), 2 giorni').map(({name})=>name),['Milano (MI)']);

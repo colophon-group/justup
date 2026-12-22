@@ -28,7 +28,9 @@ export function seededRandom(seed) {
 // and 14-day limits, so pages cut through postings with equal times.
 export function generatedJobs(count, companies, random) {
   const pick = (values) => values[Math.floor(random() * values.length)];
-  const places = ['Berlin, Germany', 'Munich, Germany', 'Germany', 'Paris, France', 'Austin, United States', 'Reykjavik, Iceland', 'Remote', null];
+  // Berlin, Munich, Bavaria, Germany, DACH, Paris, London in two countries, a place without a country, an unknown ID, and names alone.
+  const places = [[2950159, 'Berlin'], [2867714, 'Munich'], [2951839, 'Bavaria'], [2921044, 'Germany'], [5, 'DACH'], [2988507, 'Paris'], [2643743, 'London'], [6058560, 'London'],
+    [6697173, 'Antarctica'], [1000000001, 'Newtown'], [null, 'Remote'], [null, null]].map(([id, name]) => ({ id: id && String(id), name }));
   const titles = ['Senior Engineer', 'Data Engineer', 'UX Designer', 'Cook', 'Kubernetes Platform Lead', 'ＱＡ Analyst', 'Werkstudent "IT"', 'Glaciologist'];
   return Array.from({ length: count }, (_, index) => {
     const company = Math.floor(random() ** 2 * companies), id = `job-${String(Math.floor(random() * 1e6)).padStart(6, '0')}-${index}`;
@@ -37,7 +39,7 @@ export function generatedJobs(count, companies, random) {
       title: `${pick(titles)}${random() < 0.3 ? ` ${index}` : ''}`, sourceUrl: `https://jobs.example/${id}`, active: true, reserved: false, hasContent: true,
       firstObserved: iso(WINDOW_AT - Math.min(28, Math.floor(random() * 30)) * DAY_MS / 2), lastObserved: iso(WINDOW_AT),
       locales: pick([['en'], ['de'], ['de-CH'], ['fr', 'en'], ['pt-BR'], []]),
-      locations: Array.from({ length: Math.floor(random() * 3) }, () => ({ id: null, name: pick(places), workplace: pick(['onsite', 'remote', 'hybrid', null]), geoType: 'city' })),
+      locations: Array.from({ length: Math.floor(random() * 3) }, () => ({ ...pick(places), workplace: pick(['onsite', 'remote', 'hybrid', null]) })),
       employmentTypes: pick([['full_time'], ['part_time'], ['full_or_part'], ['full_time', 'contract'], []]), seniority: seniority && { id: seniority, name: seniority },
       occupation: random() < 0.7 ? { id: String(1 + Math.floor(random() * 6)), name: 'Role' } : null,
       salary: random() < 0.4 ? { min, max: min + 10_000, currency: 'EUR', period: 'year' } : null,

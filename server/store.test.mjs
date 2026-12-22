@@ -11,7 +11,7 @@ const iso = (v) => new Date(v).toISOString();
 function fixture(id = 'job-1', first = AT - 3 * DAY_MS) {
   return { id, companyId: 'co-1', companyName: 'Example', companySlug: 'example', title: 'Engineer',
     sourceUrl: `https://example.org/jobs/${id}`, active: true, reserved: false, hasContent: true,
-    firstObserved: iso(first), lastObserved: iso(AT), locales: ['en'], locations: [{ id: '1', name: 'Zurich', workplace: 'onsite', geoType: 'city' }],
+    firstObserved: iso(first), lastObserved: iso(AT), locales: ['en'], locations: [{ id: '2657896', name: 'Zurich', workplace: 'onsite' }],
     employmentTypes: ['full_time'], seniority: null, salary: null, experience: { min: -1, max: 99 },
     evidence: { source: 'jobseek_public', metadataFetchedAt: iso(AT) } };
 }
@@ -77,12 +77,12 @@ test('a sweep stores canonical posting-language tags and rewrites older tags of 
 
 test('a sweep records its counts and a run row; a changed source discovery is withheld, not rewritten', (t) => {
   const s = openStore(); t.after(() => s.close());
-  assert.deepEqual(s.importSnapshot(snapshot([fixture('a'), fixture('b')], { found: 2 })), { generation: s.latestSweep().generation, seen: 2, new: 2, updated: 0, closed: 0, failed: 0, withdrawn: 0 });
+  assert.deepEqual(s.importSnapshot(snapshot([fixture('a'), fixture('b')], { found: 2 })), { generation: s.latestSweep().generation, seen: 2, new: 2, updated: 0, closed: 0, failed: 0, withdrawn: 0, unknownPlaces: [] });
   const renamed = fixture('b'); renamed.title = 'Senior Engineer';
   const later = (job) => { job.evidence.metadataFetchedAt = iso(AT + 1000); return job; };
   const result = s.importSnapshot(snapshot([later(fixture('a')), later(renamed), later(fixture('c', AT - DAY_MS)), later(fixture('d', AT - 2 * DAY_MS))],
     { snapshotAt: iso(AT + 1000), verifiedAt: iso(AT + 2000) }));
-  assert.deepEqual({ ...result, generation: undefined }, { generation: undefined, seen: 4, new: 2, updated: 1, closed: 0, failed: 0, withdrawn: 0 });
+  assert.deepEqual({ ...result, generation: undefined }, { generation: undefined, seen: 4, new: 2, updated: 1, closed: 0, failed: 0, withdrawn: 0, unknownPlaces: [] });
   const conflict = later(fixture('a', AT - DAY_MS)); conflict.evidence.metadataFetchedAt = iso(AT + 3000);
   assert.equal(s.importSnapshot(snapshot([conflict], { snapshotAt: iso(AT + 3000), verifiedAt: iso(AT + 3000) })).failed, 1);
   assert.equal(s.db.prepare("SELECT first_seen_at FROM justup_jobs WHERE id='a'").get().first_seen_at, AT - 3 * DAY_MS);
@@ -140,7 +140,7 @@ test('a sweep withholds a changed discovery time, applies a changed company and 
   const sweep = (jobs, seconds) => s.importSnapshot(snapshot(jobs, { snapshotAt: iso(AT + seconds * 1000), verifiedAt: iso(AT + seconds * 1000) }));
   sweep([fixture()], 0);
   const { generation, ...counts } = sweep([later(fixture('job-1', AT - DAY_MS), 1)], 1);
-  assert.deepEqual(counts, { seen: 0, new: 0, updated: 0, closed: 0, failed: 1, withdrawn: 1 });
+  assert.deepEqual(counts, { seen: 0, new: 0, updated: 0, closed: 0, failed: 1, withdrawn: 1, unknownPlaces: [] });
   assert.deepEqual({ ...s.db.prepare('SELECT first_seen_at,active,listed FROM justup_jobs').get() }, { first_seen_at: AT - 3 * DAY_MS, active: 1, listed: 0 });
   const newest = later(Object.assign(fixture('job-2', AT - DAY_MS), { companyName: 'Example Group' }), 2);
   assert.equal(sweep([later(Object.assign(fixture(), { companyId: 'co-2' }), 2), newest, later(fixture('job-3'), 2)], 2).updated, 1);

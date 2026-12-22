@@ -11,6 +11,7 @@ import { createSpendLedger } from '../spend-ledger.mjs';
 import { readCases } from './model-eval.mjs';
 import { companyMeter, evaluateCompanies, evaluateIntent, evaluateWire, ledgerSpend, negatesTerm } from './live-eval.mjs';
 import { ceilingLimits, parseArguments, runLiveEval } from './live-eval-cli.mjs';
+import { places } from '../places.mjs';
 
 // Never created: a run without its key stops before it saves anything.
 const SAVE = '--save-to=/nonexistent/evals';
@@ -28,12 +29,14 @@ const ABSENT = { en: 'does not mention', de: 'erwähnt nicht', fr: 'ne mentionne
 // The interpretation each case expects, as the model would write it.
 function expectedInterpretation({ query }) {
   const { expected, language = 'en' } = intentCases.find((entry) => entry.query === query);
-  const bindings = Object.entries(expected.filters).map(([field, values]) => ({ field, values }));
+  // The model writes a place by its name.
+  const filters = { ...expected.filters, ...(expected.filters.locations && { locations: expected.filters.locations.map((id) => places().label(id)) }) };
+  const bindings = Object.entries(filters).map(([field, values]) => ({ field, values }));
   const requirements = [];
   if (bindings.length) requirements.push({ id: 'filters', text: [...expected.terms, ...bindings.flatMap((b) => b.values)].join(' '), handling: 'primary', reason: 'Filter evidence.', bindings, companyReference: null });
   if (expected.ai) requirements.push({ id: 'ai', text: expected.terms.join(' '), handling: 'ai', reason: 'Description condition.', bindings: [], companyReference: null });
   if (expected.unsatisfied) requirements.push({ id: 'unsupported', text: expected.unsatisfied.join(' '), handling: 'unsatisfied', reason: 'No filter covers it.', bindings: [], companyReference: null });
-  return { title: 'Jobs', configuration: { schemaVersion: 1, filters: { ...Object.fromEntries(FIELDS.map((key) => [key, null])), ...expected.filters },
+  return { title: 'Jobs', configuration: { schemaVersion: 1, filters: { ...Object.fromEntries(FIELDS.map((key) => [key, null])), ...filters },
     residualAi: expected.ai ? { condition: `Description ${expected.aiNegated ? ABSENT[language] : 'mentions'} ${expected.ai.join(' ')}`, requirementIds: ['ai'] } : null }, requirements };
 }
 const empty = () => Object.fromEntries(FIELDS.map((key) => [key, null]));
@@ -52,7 +55,7 @@ test('search interpretation passes when every case is interpreted as expected, a
   assert.equal(result.status, 'pass', JSON.stringify(result.cases.filter((row) => !row.passed)));
   assert.equal(result.accuracy, 1); assert.equal(result.unsafeAcceptance, 0); assert.equal(result.droppedRequirements, 0);
   assert.deepEqual(result.repeat, { caseId: 'title-backend', runs: 3, passed: 3, consistent: true });
-  assert.equal(result.cases.length, 32); assert.equal(calls(), 32, 'repeats reach the model, never a cache');
+  assert.equal(result.cases.length, 35); assert.equal(calls(), 35, 'repeats reach the model, never a cache');
   assert.ok(result.costNanodollars > 0); assert.equal(result.ledger.recordedNanodollars, result.costNanodollars);
   assert.ok(result.usage.inputTokens > 0 && result.latency.p95Ms >= result.latency.p50Ms);
   const description = result.cases.find((row) => row.caseId === 'description-python');
@@ -109,7 +112,7 @@ test('a description condition sent to a filter, a dropped term and an unreported
   assert.deepEqual(row('description-python').failures, ['unexpected_filter', 'dropped_requirement']); assert.deepEqual(row('description-python').dropped, ['ai:python']);
   assert.equal(row('description-python').unsafe, true);
   assert.deepEqual(row('unsupported-visa').dropped, ['term:visa', 'unsatisfied:visa']); assert.equal(row('unsupported-visa').unsafe, true);
-  assert.equal(result.unsafeAcceptance, 2); assert.equal(result.droppedRequirements, 3); assert.equal(result.accuracy, 28 / 30);
+  assert.equal(result.unsafeAcceptance, 2); assert.equal(result.droppedRequirements, 3); assert.equal(result.accuracy, 31 / 33);
 });
 
 test('a requirement quietly loosened to a preference is dropped and fails the run, whatever the accuracy', async (t) => {
@@ -117,7 +120,7 @@ test('a requirement quietly loosened to a preference is dropped and fails the ru
     'Senior roles': (answer) => ({ ...answer, configuration: { ...answer.configuration, filters: empty() }, requirements: [requirement('s', 'Senior', 'preference')] }),
   });
   assert.deepEqual(row('senior').dropped, ['filter:seniority=senior']); assert.deepEqual(row('senior').failures, ['dropped_requirement']);
-  assert.equal(result.accuracy, 29 / 30); assert.equal(result.status, 'fail', 'one dropped requirement fails a run above the accuracy threshold');
+  assert.equal(result.accuracy, 32 / 33); assert.equal(result.status, 'fail', 'one dropped requirement fails a run above the accuracy threshold');
   const python = await scored(t, {
     'Jobs whose description mentions Python': (answer) => ({ ...answer, configuration: { ...answer.configuration, residualAi: null }, requirements: [requirement('p', 'Python', 'preference')] }),
   });
@@ -128,7 +131,7 @@ test('an AI condition that repeats a filter word fails its case', async (t) => {
   const query = 'Senior roles without on-call duty';
   const { result, row } = await scored(t, { [query]: (answer) => ({ ...answer, configuration: { ...answer.configuration, residualAi: { condition: query, requirementIds: ['ai'] } } }) });
   assert.deepEqual(row('en-senior-no-oncall').failures, ['ai_filter_words']); assert.equal(row('en-senior-no-oncall').unsafe, false);
-  assert.equal(result.accuracy, 29 / 30);
+  assert.equal(result.accuracy, 32 / 33);
 });
 
 test('an AI condition of the wrong polarity is unsafe', async (t) => {
@@ -151,7 +154,7 @@ test('the run stops at the ceiling before the ledger would cross it', async (t) 
   const { db, client, calls } = setup(t, 6_000_000, { search_intent: expectedInterpretation });
   const result = await evaluateIntent({ client, db });
   assert.equal(result.status, 'interrupted'); assert.equal(result.interruption, 'model_budget_exhausted');
-  assert.ok(calls() >= 1 && calls() < 32); assert.equal(result.cases.length, calls() + 1);
+  assert.ok(calls() >= 1 && calls() < 35); assert.equal(result.cases.length, calls() + 1);
   assert.ok(ledgerSpend(db).recordedNanodollars <= 6_000_000);
 });
 
@@ -202,5 +205,5 @@ test('the command line takes a bounded ceiling, never runs live in CI and reads 
   await assert.rejects(runLiveEval(['intent'], { env: {} }), /need --save-to/u);
   await assert.rejects(runLiveEval(['intent', SAVE], { env: {} }), /ANTHROPIC_API_KEY/u);
   const dry = await runLiveEval(['intent', '--dry-run'], { env: { CI: 'true' } });
-  assert.equal(dry.dryRun, true); assert.equal(dry.model, 'fake-model'); assert.equal(dry.cases.length, 32);
+  assert.equal(dry.dryRun, true); assert.equal(dry.model, 'fake-model'); assert.equal(dry.cases.length, 35);
 });

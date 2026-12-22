@@ -3,6 +3,8 @@
 // fake model client (server/model-fake.mjs) use them; the deployed runner
 // composes the real providers. Company research has its own fake
 // (server/harness-fake.mjs).
+import { placeName } from './places.mjs';
+
 const FILTERS = ['companyInclude', 'companyExclude', 'titleAny', 'locations', 'workplaces', 'employmentTypes', 'postingLanguages', 'seniority'];
 const REASON = 'Synthetic title evidence.';
 // Recognized words in a query. Everything else falls back to the engineering interpretation.
@@ -58,7 +60,7 @@ export function localInterpretation({ query = '' } = {}) {
 // The description of a seeded posting, for the AI filter.
 export function localDescription(job) {
   const [place] = job.locations;
-  return `${job.companyName} is hiring a ${job.title} in ${place.name} (${place.workplace}). This is a synthetic posting `
+  return `${job.companyName} is hiring a ${job.title} in ${placeName(place)} (${place.workplace}). This is a synthetic posting `
     + 'created for the local Justup run. You will work with a small team, own a clear area of responsibility and help us '
     + `improve how we serve our customers. Requirements: ${job.experience.min > 2 ? 'several years' : 'some'} of relevant experience and good communication.`;
 }

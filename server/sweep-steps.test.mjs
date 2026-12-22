@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DAY_MS, finish, openStore, storageOk } from './store.mjs';
 import { createFeed } from './feed.mjs';
+import { placeValue } from './places.mjs';
 import { runIngest, createSourceClient } from './ingest.mjs';
 import { createFakeSource, sourceDocument, FAKE_SOURCE } from './fixtures/job-source.mjs';
 import { generatedJobs, READERS, searchState, seededRandom, WINDOW_AT } from './fixtures/window-store.mjs';
@@ -32,7 +33,7 @@ function assertWhole(db) {
   const state = searchState(db), listed = rows(db, 'SELECT id,first_seen_at,company_id,data_json FROM justup_jobs WHERE listed=1 ORDER BY first_seen_at DESC,id');
   assert.deepEqual(state.feed.map(({ id, first_seen_at, company_id, title_fold }) => [id, first_seen_at, company_id, title_fold]),
     listed.map((row) => [row.id, row.first_seen_at, row.company_id, JSON.parse(row.data_json).title.normalize('NFKC').trim().toLowerCase()]));
-  assert.deepEqual(state.feed.map((row) => row.location), listed.map((row) => JSON.stringify([...new Set(JSON.parse(row.data_json).locations.map((place) => place.name).filter(Boolean))].sort())));
+  assert.deepEqual(state.feed.map((row) => row.location), listed.map((row) => JSON.stringify([...new Set(JSON.parse(row.data_json).locations.map(placeValue).filter(Boolean))].sort())));
 }
 
 test('a sweep that ends after any step and is repeated leaves the store of an undisturbed one, and readers see whole postings throughout', (t) => {
@@ -41,7 +42,7 @@ test('a sweep that ends after any step and is repeated leaves the store of an un
   let store = openStore(file('before.sqlite'));
   finish(sweepOf(store, before, WINDOW_AT)); store.close();
   // Three days later: old postings to delete, others past the window, closed, changed, new and in new companies.
-  const after = [...before.filter((job, index) => inWindow(job) && index % 9).map((job, index) => index % 5 ? job : { ...job, title: `${job.title} II`, locales: ['nl'], locations: [{ id: null, name: `Town ${index % 40}, Austria`, workplace: 'hybrid', geoType: 'city' }] }),
+  const after = [...before.filter((job, index) => inWindow(job) && index % 9).map((job, index) => index % 5 ? job : { ...job, title: `${job.title} II`, locales: ['nl'], locations: [{ id: null, name: `Town ${index % 40}, Austria`, workplace: 'hybrid' }] }),
     ...generatedJobs(500, 90, seededRandom(42)).map((job, index) => ({ ...job, id: `new-${index}`, companyId: `new-${job.companyId}`, firstObserved: iso(at - (index % 70) * HOUR) }))];
   const identities = Array.from({ length: 20 }, (_, index) => ({ companyId: before[index * 3].companyId, officialDomain: `${before[index * 3].companyId}.example` }))
     .filter((value, index, all) => all.findIndex((other) => other.companyId === value.companyId) === index);
