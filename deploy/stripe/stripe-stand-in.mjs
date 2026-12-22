@@ -6,7 +6,7 @@
 import { STRIPE_API_VERSION } from '../../server/account-provider-clients.mjs';
 
 const KINDS = {
-  products: { object: 'product', prefix: 'prod', fields: ['name', 'active', 'metadata'], changes: ['name', 'active', 'metadata'] },
+  products: { object: 'product', prefix: 'prod', fields: ['name', 'active', 'description', 'statement_descriptor', 'metadata'], changes: ['name', 'active', 'metadata'] },
   prices: { object: 'price', prefix: 'price', fields: ['product', 'active', 'currency', 'unit_amount', 'billing_scheme', 'recurring', 'lookup_key', 'metadata'], changes: ['active', 'lookup_key', 'metadata'] },
   'billing_portal/configurations': { object: 'billing_portal.configuration', prefix: 'bpc', fields: ['business_profile', 'default_return_url', 'features', 'login_page', 'metadata'], changes: [] },
   webhook_endpoints: { object: 'webhook_endpoint', prefix: 'we', fields: ['url', 'api_version', 'enabled_events'], changes: [] },
@@ -29,7 +29,7 @@ function decode(form) {
 
 // What Stripe adds to the fields of a creation.
 const complete = {
-  products: fields => ({ active: true, description: null, ...fields, metadata: fields.metadata ?? {} }),
+  products: fields => ({ active: true, description: null, statement_descriptor: null, unit_label: null, tax_code: null, images: [], ...fields, metadata: fields.metadata ?? {} }),
   prices: fields => ({ active: true, billing_scheme: 'per_unit', custom_unit_amount: null, transform_quantity: null, tax_behavior: 'unspecified',
     type: fields.recurring ? 'recurring' : 'one_time', ...fields, lookup_key: fields.lookup_key ?? null, metadata: fields.metadata ?? {},
     recurring: fields.recurring ? { interval_count: 1, usage_type: 'licensed', trial_period_days: null, meter: null, ...fields.recurring } : null,
@@ -71,7 +71,11 @@ export class StripeStandIn {
     if (headers.Authorization !== `Bearer ${this.key}`) return this.error(401, 'invalid_request_error');
     const fault = this.fault?.(request);
     if (fault === 'unreachable') throw new TypeError('fetch failed');
-    if (typeof fault === 'number') return this.error(fault, fault < 500 ? 'invalid_request_error' : 'api_error');
+    if (typeof fault === 'number') {
+      // Stripe saves a server error under the idempotency key like any other answer, but not a 409 or 429.
+      if (method === 'POST' && fault >= 500) this.answers.set(request.key, { same: JSON.stringify([path, request.fields]), status: fault });
+      return this.error(fault, fault < 500 ? 'invalid_request_error' : 'api_error');
+    }
     const answer = method === 'POST' ? this.write(request) : this.read(request);
     if (fault === 'lose the answer') throw new TypeError('terminated');
     return answer;
@@ -95,7 +99,8 @@ export class StripeStandIn {
     if (!key || key.length > 255) return this.error(400, 'invalid_request_error');
     if (this.answers.has(key)) {
       const saved = this.answers.get(key);
-      return saved.same === same ? this.answer(200, saved.value) : this.error(400, 'idempotency_error');
+      if (saved.same !== same) return this.error(400, 'idempotency_error');
+      return saved.status ? this.error(saved.status, 'api_error') : this.answer(200, saved.value);
     }
     const id = KINDS[path] ? null : path.split('/')[1], known = id ? kind.changes : kind.fields;
     const unknown = Object.keys(fields).find(name => !known.includes(name));

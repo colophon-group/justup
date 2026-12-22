@@ -6,7 +6,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MARK, currentPrices, endpointFields, portalFields, priceFields, productFields } from '../../server/plus-catalogue.mjs';
+import { MARK, STATEMENT_TEXT, currentPrices, endpointFields, portalFields, priceFields, productFields } from '../../server/plus-catalogue.mjs';
 import { main } from './catalogue.mjs';
 import { StripeStandIn } from './stripe-stand-in.mjs';
 
@@ -53,6 +53,8 @@ test('an empty account: check reports everything missing, apply creates it in or
   assert.equal(new Set(made.posts.map(({ key }) => key)).size, 5);
   assert.deepEqual(states(made).slice(-5), ['same product', 'same price', 'same price', 'same portal', 'same webhook']);
   assert.ok(made.text.includes(`portal configuration: ${stripe.stored[PORTALS][0].id}`));
+  assert.match(made.text, /Do not store the portal configuration/u);
+  for (const { id } of stripe.stored.prices) assert.match(made.text, new RegExp(`  price (?:weekly|monthly): ${id}`, 'u'));
   assert.equal((await stat(secretFile)).mode & 0o777, 0o600);
   assert.match(await readFile(secretFile, 'utf8'), /^whsec_standin[x0-9]+\n$/u);
   // Everything it creates is listed before the first creation.
@@ -74,6 +76,10 @@ test('a complete account is the same, and apply sends no write', async t => {
 
 const changes = [
   ['products', 'name', product => { product.name = 'Plus'; }],
+  ['products', 'description', product => { product.description = 'Jobs'; }],
+  ['products', 'statement_descriptor', product => { product.statement_descriptor = 'COLOPHON'; }],
+  ['products', 'unit_label', product => { product.unit_label = 'seat'; }],
+  ['products', 'images', product => { product.images = ['https://other.example/a.png']; }],
   ['products', 'active', product => { product.active = false; }],
   ['prices', 'product', (price, stripe) => { price.product = stripe.add('products', { name: 'Other' }).id; }],
   ['prices', 'active', price => { price.active = false; }],
@@ -142,6 +148,40 @@ test('a product that differs gets no new price, and what does not depend on it i
   const applied = await apply();
   assert.equal(applied.code, 1);
   assert.deepEqual(applied.posts.map(({ path }) => path), [PORTALS, 'webhook_endpoints']);
+  assert.match(applied.text, /not yet price weekly: the product differs\. Correct that by hand first\./u);
+  assert.doesNotMatch(applied.text, /24 hours/u, 'the cause is the product, not a repeated answer');
+});
+
+test('check prints the same list of what to do as apply, also for an adoption', async t => {
+  for (const [adopt, prepare] of [[false, () => {}], [false, stripe => { stripe.add('products', { ...productFields(), name: 'Plus' }); }], [true, handMade]]) {
+    const { stripe, run, apply } = await setup(t), made = prepare(stripe), extra = adopt ? ['--adopt-product', made.product.id] : [];
+    const list = ({ lines }) => { const start = lines.findIndex(line => line.startsWith('To do in ')); const end = lines.findIndex((line, index) => index > start && /^(?:marked|created) /u.test(line)); return lines.slice(start, end < 0 ? undefined : end); };
+    const checked = await run('check', extra);
+    assert.equal(checked.code, 1);
+    assert.equal(checked.posts.length, 0);
+    assert.ok(list(checked).length > 5);
+    assert.deepEqual(list(checked), list(await apply(extra)));
+  }
+});
+
+test('a product under another name with a fitting price is pointed out until the product is settled', async t => {
+  const { stripe, run, apply } = await setup(t);
+  const other = stripe.add('products', { name: 'Membership' }), { lookup_key: _, ...fields } = priceFields(weekly, other.id);
+  stripe.add('prices', fields);
+  const warning = new RegExp(`warning +product ${other.id}, "Membership", has an active price that fits the weekly plan`, 'u');
+  assert.match((await run('check')).text, warning);
+  assert.match((await apply()).text, warning);
+  assert.doesNotMatch((await run('check')).text, /warning/u);
+});
+
+test('tax fields are shown and not compared', async t => {
+  const { stripe, run } = await setup(t);
+  const { product } = fill(stripe);
+  product.tax_code = 'txcd_10000000';
+  const checked = await run('check');
+  assert.equal(checked.code, 0);
+  assert.match(checked.text, /tax_code: "txcd_10000000" \(not compared\)/u);
+  assert.equal(checked.text.match(/tax_behavior: "unspecified" \(not compared\)/gu).length, 2);
 });
 
 test('two matching objects are reported and never chosen from', async t => {
@@ -222,13 +262,39 @@ test('a refused creation says so, and an unreachable Stripe is not an empty acco
   }
 });
 
+test('a server error is repeated by Stripe for the same creation, a 409 or 429 is not', async t => {
+  for (const [status, repeats] of [[500, true], [409, false], [429, false]]) {
+    const { stripe, apply, secretFile } = await setup(t);
+    stripe.fault = ({ method, path }) => method === 'POST' && path === 'prices' ? status : null;
+    const first = await apply();
+    assert.equal(first.code, 2);
+    assert.match(first.text, /Unknown whether this was done: price weekly/u);
+    stripe.fault = null;
+    const next = await apply();
+    assert.equal(next.code, repeats ? 2 : 0, next.text);
+    if (repeats) assert.match(next.text, /Stripe answered 500 .*\n.*at least 24 hours/u);
+    assert.equal(stripe.stored.products.length, 1);
+    assert.equal(await exists(secretFile), !repeats);
+  }
+});
+
+test('the secret of an endpoint removed since then is called unusable', async t => {
+  const { stripe, run, apply, directory } = await setup(t);
+  await apply();
+  stripe.stored.webhook_endpoints.length = 0;
+  const again = await run('apply', ['--secret-file', join(directory, 'second')]);
+  assert.equal(again.code, 1);
+  assert.match(again.text, /Not there: webhook endpoint .* at least 24 hours/u);
+  assert.match(again.text, /second belongs to the removed endpoint and is not usable\. Delete the file\./u);
+});
+
 test('an object removed after its creation is not reported as created again', async t => {
   const { stripe, run, apply } = await setup(t);
   await apply();
   stripe.stored[PORTALS].length = 0;
   const applied = await run('apply');
   assert.equal(applied.code, 1);
-  assert.match(applied.text, /Still missing\. Stripe repeats its first answer .* at least 24 hours/u);
+  assert.match(applied.text, /Not there: portal configuration .*\. Stripe repeats its first answer .* at least 24 hours/u);
   assert.match(applied.text, /portal configuration: none yet/u);
 });
 
@@ -309,7 +375,7 @@ test('the secret file is needed, new, private and outside every checkout, or not
 
 // A product and prices as a person makes them in the Dashboard: no mark, no lookup keys.
 function handMade(stripe) {
-  const product = stripe.add('products', { name: 'Justup Plus' });
+  const product = stripe.add('products', { name: 'Justup Plus', statement_descriptor: STATEMENT_TEXT });
   const price = (line, change = {}) => { const { lookup_key: _, ...fields } = priceFields(line, product.id); return stripe.add('prices', { ...fields, ...change }); };
   return { product, price, weekly: price(weekly), monthly: price(monthly) };
 }
@@ -352,8 +418,10 @@ test('an adoption cut short is completed by the next run', async t => {
 test('an adoption that is not clear changes nothing', async t => {
   const cases = [
     [/not in this account/u, () => 'prod_unknown1'],
-    [/must be active and named/u, ({ product }) => { product.active = false; }],
-    [/must be active and named/u, ({ product }) => { product.name = 'Plus'; }],
+    [/differs.*\n +active: wanted true, found false/u, ({ product }) => { product.active = false; }],
+    [/differs.*\n +name: wanted "Justup Plus", found "Plus"/u, ({ product }) => { product.name = 'Plus'; }],
+    [/differs.*\n +statement_descriptor: wanted "JUSTUP PLUS", found null/u, ({ product }) => { product.statement_descriptor = null; }],
+    [/differs.*\n +description: wanted null, found "Jobs"/u, ({ product }) => { product.description = 'Jobs'; }],
     [/Another product already carries/u, (_, stripe) => { stripe.add('products', productFields()); }],
     [/More than one price of the product fits the weekly plan/u, ({ price }) => { price(weekly); }],
     [/already has another lookup key/u, ({ weekly: price }) => { price.lookup_key = 'other'; }],

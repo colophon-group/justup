@@ -16,20 +16,38 @@ node deploy/stripe/catalogue.mjs apply --mode test --account acct_… --origin h
 
 `--origin` is the address of the site. The portal's links and the webhook address are made from it, so each site has its
 own portal configuration and endpoint. The key is read only from `STRIPE_CATALOGUE_KEY`; enter it without leaving it in the
-shell history: `read -rs STRIPE_CATALOGUE_KEY && export STRIPE_CATALOGUE_KEY`. It needs write access to products, prices, the customer
-portal and webhook endpoints, and read access to the account. No key or webhook secret is ever printed.
+shell history: `read -rs STRIPE_CATALOGUE_KEY && export STRIPE_CATALOGUE_KEY`. No key or webhook secret is ever printed.
+
+Create a restricted key for this command alone, with write access to products, prices, the customer portal and webhook
+endpoints, read access to the account, and nothing else. A full secret key also works. Delete the key in the Dashboard afterwards.
+It is not the key of the server.
 
 | Command | Does |
 | --- | --- |
-| `check` | Only reads. One line per object: `same`, `missing`, or `differs` with each field, the wanted and the found value. |
-| `apply` | Prints the same, then every object it is about to create with its fields, creates them, reads everything again, and prints the account and portal configuration id to enter in the [billing settings](../../docs/account-billing.md). |
+| `check` | Only reads. One line per object: `same`, `missing`, or `differs` with each field, the wanted and the found value. Then the list of what `apply` would do, with the fields of each object. Accepts `--adopt-product` to try an adoption. |
+| `apply` | Prints the same, does what the list says, reads everything again and prints the [values to enter](#settings). |
 
 Both exit with 0 when everything is the same, 1 when something is missing or differs, and 2 when they refused to run or
 Stripe did not answer. `apply` never changes or deletes an object that differs, and never chooses between two that match:
 correct those by hand in Stripe. While the product differs, no price is created.
 
-The server on this version opens the portal only with a configuration that allows cancelling, and the catalogue's
-configuration does not.
+Other products and prices in the account are left alone and not reported. The exception: while the product is not settled, a
+warning names every active product under another name with a price that fits a plan.
+
+The command shows the tax code and the prices' tax behaviour without comparing them. It does not see the settings of the
+account. Check these by eye in the Dashboard: the public business name, the support address, and the text on card statements, which is
+`JUSTUP PLUS` on the product (`STATEMENT_TEXT`).
+
+## Settings
+
+The server accepts Stripe's test mode only. These are its [billing settings](../../docs/account-billing.md):
+
+| Output of `apply` | Setting |
+| --- | --- |
+| Stripe account | `JUSTUP_STRIPE_TEST_ACCOUNT_ID` |
+| price weekly, price monthly | `priceId` of each plan in `JUSTUP_STRIPE_TEST_OFFERS`, with the currency and amount of `server/plus-catalogue.mjs` |
+| The secret file | `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` |
+| portal configuration | None. `JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID` must name a configuration that allows cancelling, and this one does not. |
 
 ## Live mode
 
@@ -47,7 +65,8 @@ needs `--create-in-live`, a terminal, and the account id typed in after it has p
 
 A product or price that was made by hand has neither mark. It is reported as different, and nothing is created beside
 it. `apply --adopt-product prod_…` sets the metadata on that product and the lookup key on its one active price that fits each
-plan. It stops without a change when two prices fit a plan, or the one that fits has another lookup key.
+plan. It stops without a change when the product differs in
+anything else, when two prices fit a plan, or when the one that fits has another lookup key.
 
 ## Webhook secret
 

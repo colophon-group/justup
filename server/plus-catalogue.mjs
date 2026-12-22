@@ -12,7 +12,10 @@ export const currentPrices = () => PRICES.filter(line => line.current);
 
 // Stripe metadata that marks an object as one of this catalogue.
 export const MARK = 'justup_catalogue';
-export const PRODUCT = Object.freeze({ name: 'Justup Plus', mark: 'plus' });
+// What buyers see: the name and description on the payment page, and the statement text beside the charge on their card
+// statement (at most 22 characters). null means that Stripe shows none.
+export const STATEMENT_TEXT = 'JUSTUP PLUS';
+export const PRODUCT = Object.freeze({ name: 'Justup Plus', description: null, statementText: STATEMENT_TEXT, mark: 'plus' });
 
 // Exactly the events `stripeEventReference` reads. Never add `invoice.created`: Stripe holds a renewal back for
 // up to 72 hours while an endpoint does not answer it.
@@ -26,7 +29,10 @@ export const WEBHOOK_EVENTS = Object.freeze([
 export const definitionHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 // The fields that create each object, in Stripe's names.
-export const productFields = () => ({ name: PRODUCT.name, active: true, metadata: { [MARK]: PRODUCT.mark } });
+export const productFields = () => ({
+  name: PRODUCT.name, active: true, statement_descriptor: PRODUCT.statementText,
+  ...(PRODUCT.description === null ? {} : { description: PRODUCT.description }), metadata: { [MARK]: PRODUCT.mark },
+});
 export const priceFields = (line, productId) => ({
   product: productId, active: true, currency: line.currency, unit_amount: line.amount, billing_scheme: 'per_unit',
   recurring: { interval: line.interval, interval_count: 1, usage_type: 'licensed' }, lookup_key: line.lookupKey,
@@ -61,6 +67,10 @@ const differences = rows => rows.filter(([, wanted, found]) => JSON.stringify(wa
 export const productDiffers = product => differences([
   ['name', PRODUCT.name, orNull(product.name)],
   ['active', true, orNull(product.active)],
+  ['description', PRODUCT.description, orNull(product.description)],
+  ['statement_descriptor', PRODUCT.statementText, orNull(product.statement_descriptor)],
+  ['unit_label', null, orNull(product.unit_label)],
+  ['images', [], product.images ?? []],
   [`metadata.${MARK}`, PRODUCT.mark, orNull(product.metadata?.[MARK])],
 ]);
 
@@ -81,6 +91,10 @@ export const priceDiffers = (price, line, productId) => differences([
   ['transform_quantity', null, orNull(price.transform_quantity)],
   ['lookup_key', line.lookupKey, orNull(price.lookup_key)],
 ]);
+
+// Tax fields have no wanted value while automatic tax is off. The command shows them for a person to judge.
+export const productTax = product => ({ tax_code: orNull(product.tax_code) });
+export const priceTax = price => ({ tax_behavior: orNull(price.tax_behavior) });
 
 export function portalDiffers(configuration, origin) {
   const wanted = portalDefinition(origin), features = configuration.features ?? {};

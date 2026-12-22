@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PRICES, WEBHOOK_EVENTS, currentPrices, endpointDiffers, endpointFields, portalDiffers, portalFields, portalMark, priceDiffers, priceFields, productDiffers, productFields } from './plus-catalogue.mjs';
+import { PRICES, STATEMENT_TEXT, WEBHOOK_EVENTS, currentPrices, endpointDiffers, endpointFields, portalDiffers, portalFields, portalMark, priceDiffers, priceFields, productDiffers, productFields } from './plus-catalogue.mjs';
 import { stripeEventReference } from './stripe-billing-protocol.mjs';
 
 const origin = 'https://site.example';
@@ -12,6 +12,12 @@ test('Plus costs 3 US dollars a week and 10 a month, with one current price per 
   unique(currentPrices().map(({ plan }) => plan));
   unique(PRICES.map(({ currency, amount, interval }) => `${currency} ${amount} ${interval}`));
   unique(PRICES.map(({ lookupKey }) => lookupKey));
+});
+
+test('the product carries the statement text, within the limits of Stripe, and no other text a buyer sees', () => {
+  assert.equal(productFields().statement_descriptor, STATEMENT_TEXT);
+  assert.match(STATEMENT_TEXT, /^(?=.*[A-Z])[A-Z0-9 .]{1,22}$/u);
+  assert.equal('description' in productFields(), false, 'null is left out, not sent as text');
 });
 
 test('the endpoint receives exactly the events the server reads', () => {

@@ -8,16 +8,16 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   MARK, PRODUCT, currentPrices, definitionHash, endpointDiffers, endpointFields, portalDiffers, portalFields, portalMark,
-  priceDiffers, priceFields, productDiffers, productFields,
+  priceDiffers, priceFields, priceTax, productDiffers, productFields, productTax,
 } from '../../server/plus-catalogue.mjs';
 import { StripeRequestError, createStripeRequest, stripeForm, stripeKeyFits, stripeModeName } from '../../server/stripe-request.mjs';
 
 const USAGE = `Usage:
-  node deploy/stripe/catalogue.mjs check --mode test|live --account acct_... --origin https://...
+  node deploy/stripe/catalogue.mjs check --mode test|live --account acct_... --origin https://... [--adopt-product prod_...]
   node deploy/stripe/catalogue.mjs apply --mode test|live --account acct_... --origin https://...
        [--secret-file <new file>] [--adopt-product prod_...] [--create-in-live]
 The key is read from STRIPE_CATALOGUE_KEY only.`;
-const OPTIONS = { check: ['mode', 'account', 'origin'], apply: ['mode', 'account', 'origin', 'secret-file', 'adopt-product', 'create-in-live'] };
+const OPTIONS = { check: ['mode', 'account', 'origin', 'adopt-product'], apply: ['mode', 'account', 'origin', 'secret-file', 'adopt-product', 'create-in-live'] };
 
 // Stopped on purpose: the message is ours and safe to print.
 class Refused extends Error {}
@@ -53,7 +53,7 @@ const readObjects = async stripe => ({
   endpoints: await stripe.list('webhook_endpoints', 'webhook_endpoint'),
 });
 
-const row = (kind, name, object, fields) => ({ kind, name, id: object.id, state: fields.length ? 'differs' : 'same', fields });
+const row = (kind, name, object, fields, shows = {}) => ({ kind, name, id: object.id, state: fields.length ? 'differs' : 'same', fields, shows });
 const missing = (kind, name) => ({ kind, name, id: null, state: 'missing', fields: [] });
 // More than one match is never a choice for this command.
 const several = (kind, name, objects) => ({ kind, name, id: null, state: 'differs', fields: [{ field: 'matching objects', wanted: 1, found: objects.map(({ id }) => id) }] });
@@ -79,7 +79,7 @@ function comparePrice(prices, line, productId) {
   if (!candidates.length) return missing('price', line.plan);
   if (candidates.length > 1) return several('price', line.plan, candidates);
   // Without a single product the product's own line reports the problem.
-  return row('price', line.plan, candidates[0], priceDiffers(candidates[0], line, productId ?? candidates[0].product));
+  return row('price', line.plan, candidates[0], priceDiffers(candidates[0], line, productId ?? candidates[0].product), priceTax(candidates[0]));
 }
 
 function comparePortal(portals, origin) {
@@ -106,10 +106,20 @@ export function compareCatalogue(objects, origin) {
   const products = productCandidates(objects);
   const product = !products.length ? missing('product', PRODUCT.name)
     : products.length > 1 ? several('product', PRODUCT.name, products)
-      : row('product', PRODUCT.name, products[0], productDiffers(products[0]));
+      : row('product', PRODUCT.name, products[0], productDiffers(products[0]), productTax(products[0]));
   if (product.id && product.fields.some(({ field }) => field === `metadata.${MARK}`)) product.advice = `made by hand: apply --adopt-product ${product.id} marks it`;
   return [product, ...currentPrices().map(line => comparePrice(objects.prices, line, product.id)),
     comparePortal(objects.portals, origin), ...compareEndpoints(objects.endpoints, origin)];
+}
+
+// While the product is not settled: another active product with a price that would fit, perhaps the hand-made one
+// under another name.
+function lookalikes(objects, product) {
+  if (product.state === 'same') return [];
+  const { products, prices } = objects, known = new Set(productCandidates(objects).map(({ id }) => id));
+  return products.filter(product => product.active && !known.has(product.id)).flatMap(product => currentPrices()
+    .filter(line => fitting(prices, line, product.id).length)
+    .map(line => ({ product, plan: line.plan })));
 }
 
 // What `--adopt-product` changes: the mark on that product and the lookup key on its one price that fits each line.
@@ -118,7 +128,8 @@ function adoption(objects, id) {
   if (!product) refuse('The product to adopt is not in this account.');
   if (objects.products.some(entry => entry.id !== id && entry.active && entry.metadata?.[MARK] === PRODUCT.mark)) refuse('Another product already carries the mark of the catalogue.');
   const fields = productDiffers(product), mark = `metadata.${MARK}`;
-  if (fields.some(({ field }) => field !== mark)) refuse(`The product to adopt must be active and named ${PRODUCT.name}.`);
+  const wrong = fields.filter(({ field }) => field !== mark);
+  if (wrong.length) refuse(`The product to adopt differs. Correct it in the Dashboard first:\n${wrong.map(difference).join('\n')}`);
   const updates = fields.length ? [{ kind: 'product', id, path: `products/${id}`, object: 'product', fields: { metadata: { [MARK]: PRODUCT.mark } } }] : [];
   for (const line of currentPrices()) {
     if (objects.prices.some(price => price.lookup_key === line.lookupKey)) continue;
@@ -142,21 +153,23 @@ function creations(rows, origin) {
   const product = rows.find(({ kind }) => kind === 'product'), lines = new Map(currentPrices().map(line => [line.plan, line]));
   const definitions = {
     product: () => ({ path: 'products', object: 'product', fields: productFields }),
-    price: name => product.state === 'differs' ? null : { path: 'prices', object: 'price', fields: productId => priceFields(lines.get(name), productId) },
+    price: name => product.state === 'differs' ? { blocked: 'the product differs' } : { path: 'prices', object: 'price', fields: productId => priceFields(lines.get(name), productId) },
     'portal configuration': () => ({ path: 'billing_portal/configurations', object: 'billing_portal.configuration', fields: () => portalFields(origin) }),
     'webhook endpoint': () => ({ path: 'webhook_endpoints', object: 'webhook_endpoint', fields: () => endpointFields(origin) }),
   };
-  return rows.filter(({ state }) => state === 'missing')
-    .map(({ kind, name }) => ({ kind, name, ...definitions[kind](name) })).filter(({ path }) => path);
+  const wanted = rows.filter(({ state }) => state === 'missing').map(({ kind, name }) => ({ kind, name, ...definitions[kind](name) }));
+  return { plan: wanted.filter(({ blocked }) => !blocked), blocked: wanted.filter(({ blocked }) => blocked) };
 }
 const idempotencyKey = (path, fields) => `justup-catalogue/${definitionHash([path, fields])}`;
 
 // Text from Stripe is printed as JSON, without control or invisible characters.
 const shown = value => JSON.stringify(value).replace(/[^\x20-\x7e]/gu, character => `\\u{${character.codePointAt(0).toString(16)}}`).slice(0, 2000);
+const difference = ({ field, wanted, found }) => `          ${field}: wanted ${shown(wanted)}, found ${shown(found)}`;
 function printRows(rows, print) {
-  for (const { state, kind, name, id, fields, advice } of rows) {
+  for (const { state, kind, name, id, fields, advice, shows = {} } of rows) {
     print(`${state.padEnd(8)}${kind} ${name}${id ? ` ${id}` : ''}${advice ? ` (${advice})` : ''}`);
-    for (const { field, wanted, found } of fields) print(`          ${field}: wanted ${shown(wanted)}, found ${shown(found)}`);
+    for (const field of fields) print(difference(field));
+    for (const [field, found] of Object.entries(shows)) print(`          ${field}: ${shown(found)} (not compared)`);
   }
 }
 const printFields = (fields, print) => { for (const [name, value] of new URLSearchParams(stripeForm(fields))) print(`          ${name} = ${shown(value)}`); };
@@ -179,7 +192,7 @@ async function openSecretFile(path) {
 }
 
 async function create(stripe, { updates, plan, productId, secret, print }) {
-  const done = [];
+  const done = [], made = [];
   let current;
   try {
     for (const { kind, id, path, object, fields } of updates) {
@@ -189,12 +202,12 @@ async function create(stripe, { updates, plan, productId, secret, print }) {
     }
     for (const { kind, name, path, object, fields: build } of plan) {
       current = `${kind} ${name}`;
-      const fields = build(productId), made = await stripe.post(path, object, fields, idempotencyKey(path, fields));
-      if (kind === 'product') productId = made.id;
-      print(`created ${current} ${made.id}`); done.push(current);
+      const fields = build(productId), value = await stripe.post(path, object, fields, idempotencyKey(path, fields));
+      if (kind === 'product') productId = value.id;
+      print(`created ${current} ${value.id}`); done.push(current); made.push({ kind, name, id: value.id });
       if (kind !== 'webhook endpoint') continue;
-      if (typeof made.secret !== 'string' || !/^whsec_[A-Za-z0-9_]{16,256}$/u.test(made.secret)) refuse('Stripe returned no usable webhook secret. Reveal it in the Dashboard.');
-      try { await secret.handle.writeFile(`${made.secret}\n`); await secret.handle.sync(); } catch { refuse('The webhook secret could not be written. Reveal it in the Dashboard.'); }
+      if (typeof value.secret !== 'string' || !/^whsec_[A-Za-z0-9_]{16,256}$/u.test(value.secret)) refuse('Stripe returned no usable webhook secret. Reveal it in the Dashboard.');
+      try { await secret.handle.writeFile(`${value.secret}\n`); await secret.handle.sync(); } catch { refuse('The webhook secret could not be written. Reveal it in the Dashboard.'); }
       secret.written = true;
       print(`        its secret is in ${secret.file}`);
     }
@@ -203,6 +216,7 @@ async function create(stripe, { updates, plan, productId, secret, print }) {
     refuse(`${error.message}\n${error.refused ? `Not done: ${current}.` : `Unknown whether this was done: ${current}. Run check before anything else.`}`
       + ` Done before it: ${done.join(', ') || 'nothing'}. Stripe repeats its first answer to the same request for at least 24 hours.`);
   }
+  return made;
 }
 
 async function run({ argv, env, fetchImpl, print, terminal, ask }) {
@@ -217,38 +231,47 @@ async function run({ argv, env, fetchImpl, print, terminal, ask }) {
   print(live ? `LIVE MODE: real customers and real money. Account ${account}, site ${origin}.` : `Test mode: no real money. Account ${account}, site ${origin}.`);
   const stripe = createStripeRequest({ mode, apiKey, accountId: account, fetchImpl });
   await stripe.verifyAccount();
-  const objects = await readObjects(stripe);
-  if (command === 'check') {
-    const rows = compareCatalogue(objects, origin);
-    printRows(rows, print);
-    return rows.every(({ state }) => state === 'same') ? 0 : 1;
-  }
-
+  const objects = await readObjects(stripe), found = compareCatalogue(objects, origin);
+  printRows(found, print);
   const updates = settings.adopt ? adoption(objects, settings.adopt) : [];
-  printRows(compareCatalogue(objects, origin), print);
-  const planned = compareCatalogue(afterAdoption(objects, updates), origin), plan = creations(planned, origin);
-  const productId = planned.find(({ kind }) => kind === 'product').id, needsSecret = plan.some(({ kind }) => kind === 'webhook endpoint');
-  if (updates.length || plan.length) {
-    print(`To do in ${place}:`);
-    for (const { kind, id, fields } of updates) { print(`mark    ${kind} ${id}`); printFields(fields, print); }
-    for (const { kind, name, fields } of plan) { print(`create  ${kind} ${name}`); printFields(fields(productId ?? '(the new product)'), print); }
+  const planned = compareCatalogue(afterAdoption(objects, updates), origin), { plan, blocked } = creations(planned, origin);
+  const plannedProduct = planned.find(({ kind }) => kind === 'product'), productId = plannedProduct.id;
+  const needsSecret = plan.some(({ kind }) => kind === 'webhook endpoint');
+  for (const { product, plan: name } of lookalikes(objects, plannedProduct)) {
+    print(`warning  product ${product.id}, ${shown(product.name)}, has an active price that fits the ${name} plan. Is it ${PRODUCT.name} under another name?`);
+  }
+  const changes = updates.length + plan.length > 0;
+  print(changes || blocked.length ? `To do in ${place}:` : `Nothing to do in ${place}.`);
+  for (const { kind, id, fields } of updates) { print(`mark    ${kind} ${id}`); printFields(fields, print); }
+  for (const { kind, name, fields } of plan) { print(`create  ${kind} ${name}`); printFields(fields(productId ?? '(the new product)'), print); }
+  for (const { kind, name, blocked: reason } of blocked) print(`not yet ${kind} ${name}: ${reason}. Correct that by hand first.`);
+  if (command === 'check') return found.every(({ state }) => state === 'same') ? 0 : 1;
+
+  let rows = planned, made = [], secret = null;
+  if (changes) {
     if (needsSecret && !settings.secretFile) refuse('The webhook endpoint is missing and Stripe shows its secret once: name a new file with --secret-file.');
     if (live && await ask(`Type the account id to do this in LIVE MODE: `) !== account) refuse('The account id was not typed. Nothing was done.');
-    const secret = needsSecret ? await openSecretFile(settings.secretFile) : null;
-    try { await create(stripe, { updates, plan, productId, secret, print }); } finally {
+    secret = needsSecret ? await openSecretFile(settings.secretFile) : null;
+    try { made = await create(stripe, { updates, plan, productId, secret, print }); } finally {
       await secret?.handle.close();
       if (secret && !secret.written) await rm(secret.file, { force: true });
     }
-  } else print(`Nothing to create in ${place}.`);
-
-  const rows = updates.length || plan.length ? compareCatalogue(await readObjects(stripe), origin) : planned;
-  if (updates.length || plan.length) { print('Read again:'); printRows(rows, print); }
-  if (rows.some(({ state }) => state === 'missing') && plan.length) print('Still missing. Stripe repeats its first answer to the same creation for at least 24 hours, so an object removed since then can only be created after that.');
+    const after = await readObjects(stripe), listed = new Set(Object.values(after).flat().map(({ id }) => id));
+    rows = compareCatalogue(after, origin);
+    print('Read again:');
+    printRows(rows, print);
+    for (const { kind, name, id } of made.filter(entry => !listed.has(entry.id))) {
+      print(`Not there: ${kind} ${name} ${id}. Stripe repeats its first answer to the same creation for at least 24 hours, so an object removed since then can only be created after that.`);
+      if (kind === 'webhook endpoint') print(`The secret in ${secret.file} belongs to the removed endpoint and is not usable. Delete the file.`);
+    }
+  }
   if (settings.secretFile && !needsSecret) print('No secret was written: the endpoint was not created now. The Dashboard reveals its secret.');
-  const portal = rows.find(({ kind }) => kind === 'portal configuration');
+  const idOf = (kind, name) => { const entry = rows.find(row => row.kind === kind && row.name === name); return entry?.state === 'same' ? entry.id : 'none yet'; };
   print('Settings to enter:');
   print(`  Stripe account: ${account}`);
-  print(`  portal configuration: ${portal.state === 'same' ? portal.id : 'none yet'}`);
+  for (const { plan: name } of currentPrices()) print(`  price ${name}: ${idOf('price', name)}`);
+  print(`  portal configuration: ${idOf('portal configuration', origin)}`);
+  print('  Do not store the portal configuration: this version of the server opens only a portal that allows cancelling.');
   return rows.every(({ state }) => state === 'same') ? 0 : 1;
 }
 
