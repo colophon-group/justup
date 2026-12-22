@@ -41,6 +41,8 @@ MANIFEST_LIMIT = 1024**2
 # This program runs outside the Justup slice, so it limits its own memory.
 MEMORY_LIMIT = 256 * 1024**2
 CONFIG = ("api.env", "runner.env", "runner.json", "tunnel.env", "alert.env", "backup.env", "ingest.env")
+# The operator mails a day that alert.mjs sends without a setting, and those of the check that runs outside this host.
+ALERT_MAX_DAILY, OUTSIDE_CHECK_MAX_DAILY = 6, 3
 SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
 ALERT = ("justup-alert.timer", "justup-alert.service")
@@ -389,19 +391,19 @@ class Host:
 
     @staticmethod
     def check_alert_share(alert: bytes, runner: bytes) -> None:
-        """Alert mails and sign-in codes share one mail plan, so the alerts get exactly the part that the codes leave them."""
-        daily = re.findall(rb"^JUSTUP_ALERT_MAX_DAILY=([1-9][0-9]{0,4})$", alert, re.MULTILINE)
-        if len(daily) != 1 or int(daily[0]) < 2:
-            raise Refused("config/alert.env needs JUSTUP_ALERT_MAX_DAILY, a whole number of at least 2")
+        """Alert mails and sign-in codes share one mail plan. The codes leave a reserve, which must hold every other sender."""
+        given = re.findall(rb"^JUSTUP_ALERT_MAX_DAILY=(.*)$", alert, re.MULTILINE)
+        if len(given) > 1 or given and not re.fullmatch(rb"[2-9]|[1-9][0-9]{1,4}", given[0]):
+            raise Refused("JUSTUP_ALERT_MAX_DAILY in config/alert.env must be one whole number of at least 2")
+        daily = (int(given[0]) if given else ALERT_MAX_DAILY) + OUTSIDE_CHECK_MAX_DAILY
         try:
             sign_in = json.loads(runner).get("signInMail")
             reserves = None if sign_in is None else (int(sign_in["alertReserveDaily"]), int(sign_in["alertReserveMonthly"]))
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Refused("config/runner.json is not a configuration with signInMail.alertReserveDaily and signInMail.alertReserveMonthly") from None
-        if reserves and reserves[0] != int(daily[0]):
-            raise Refused("JUSTUP_ALERT_MAX_DAILY in config/alert.env must equal signInMail.alertReserveDaily in config/runner.json")
-        if reserves and reserves[1] < 31 * reserves[0]:
-            raise Refused("signInMail.alertReserveMonthly in config/runner.json must be at least 31 times alertReserveDaily")
+        if reserves and (reserves[0] < daily or reserves[1] < 31 * daily):
+            raise Refused(f"JUSTUP_ALERT_MAX_DAILY and the {OUTSIDE_CHECK_MAX_DAILY} mails of the outside check need signInMail.alertReserveDaily of at least {daily} "
+                          f"and alertReserveMonthly of at least {31 * daily} in config/runner.json")
 
     @staticmethod
     def group(name: str) -> int:
