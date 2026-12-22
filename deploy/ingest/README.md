@@ -44,11 +44,12 @@ run. From then on the timer runs, also after a deployment and a restart of the h
 
 A run fails with `sweep_incomplete` when more than 20% of the listed postings are missing from the source's answer
 ([incomplete answers](../../docs/job-data.md#incomplete-answers)). First check that the source really holds that many
-fewer postings, for example after a long outage of the ingest or a planned removal of boards. Then send this
-request, which is refused unless the last run ended this way:
+fewer postings, for example after a long outage of the ingest or a planned removal of boards. Then send
+this request with the numbers `stored` and `received` of its log line. It is refused unless the last run ended with them:
 
 ```sh
-ssh justup-deploy@<host> accept-drop justup-ingest justup-ingest
+ssh justup-deploy@<host> logs ingest 20
+ssh justup-deploy@<host> accept-drop <stored> <received>
 ```
 
 It starts `justup-ingest-accept-drop.service`, which equals the ingest unit except for the flag `--accept-drop`, waits for

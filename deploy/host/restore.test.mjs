@@ -12,7 +12,7 @@ import { openStore, transaction } from '../../server/store.mjs';
 import { DATABASE, JOURNAL } from './backup-set.mjs';
 import { backUp } from './backup.mjs';
 import { clearHalt } from './operator.mjs';
-import { restore } from './restore.mjs';
+import { findStripe, restore } from './restore.mjs';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, start = Date.parse('2026-01-10T00:20:00Z'), SET = '20260110T002000Z';
 const hex = key => key.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
@@ -164,6 +164,28 @@ test('a halt inside the backup does not hide that the database was restored', as
   assert.deepEqual(site.halts(), ['restored_database', 'restored_database']);
 });
 
+test('before a restore without a Stripe key, the set and the present database are searched for customers', async t => {
+  const site = host(t), another = host(t), work = join(site.volume, 'work');
+  const look = async (present = site, name = SET) => {
+    rmSync(work, { recursive: true, force: true }); mkdirSync(work);
+    cpSync(join(site.backups, SET), join(work, 'set'), { recursive: true });
+    const found = await findStripe({ state: present.state, work, name, publicKey: site.publicKey, now: start + HOUR });
+    assert.ok(!existsSync(join(work, 'set', DATABASE)));
+    return found;
+  };
+  // The tables of server/stripe-billing.mjs that name Stripe.
+  site.running(start, ({ db }) => db.exec(`CREATE TABLE justup_billing_accounts(account_id TEXT, customer_id TEXT, subscription_id TEXT);
+    CREATE TABLE justup_billing_operations(id TEXT); INSERT INTO justup_billing_accounts VALUES('a',NULL,NULL)`));
+  another.running(start, () => {});
+  await site.backUp(start);
+  assert.equal(await look(), 'none');
+  assert.equal(await look(another, 'opened'), 'unknown');
+  await assert.rejects(look(site, '20260111T002000Z'), { code: 'another_set' });
+  site.running(start, ({ db }) => db.exec("UPDATE justup_billing_accounts SET customer_id='cus_One'"));
+  assert.equal(await look(), 'found', 'Somebody paid after the backup');
+  rmSync(join(site.state, DATABASE)); assert.equal(await look(), 'unknown');
+});
+
 test('the replaced database leaves with the backups', async t => {
   const site = host(t), replaced = join(site.backups, 'replaced-20260110T022000Z');
   site.running(start, () => {});
@@ -179,4 +201,7 @@ test('a halt is cleared by its reason only', t => {
   assert.equal(clearHalt({ dbPath, provider: 'anthropic', reason: 'provider_auth' }).cleared, true);
   assert.deepEqual(site.halts(), []);
   assert.throws(() => clearHalt({ dbPath, provider: 'another', reason: 'provider_auth' }), { code: 'unknown_provider' });
+  rmSync(dbPath);
+  assert.throws(() => clearHalt({ dbPath, provider: 'anthropic', reason: 'provider_auth' }), { code: 'database_missing' });
+  assert.ok(!existsSync(dbPath));
 });

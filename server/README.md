@@ -113,7 +113,7 @@ The comparison changes one thing at Stripe: it expires every open checkout, so t
 
 Delete the saved output when everything in it is handled.
 
-When Stripe cannot be read or a checkout cannot be expired, the command fails, the database stays as it is and the API stays closed; run it again. It can also run after the API has started, for example after correcting something in Stripe. It then expires no checkout, and subscriptions and checkouts that the API has handled since stay as they are.
+When Stripe cannot be read or a checkout cannot be expired, the command fails, the database stays as it is and the API stays closed; run it again. Its last line then has a fixed `error`, for example `stripe_refused` for a wrong key and `stripe_unavailable` for an outage. It can also run after the API has started, for example after correcting something in Stripe. It then expires no checkout, and subscriptions and checkouts that the API has handled since stay as they are.
 
 Where Stripe was never used, or to open the API without the comparison, record that with `node server/restored-billing.mjs --skip` as the API user, with `JUSTUP_DB_PATH` set. People who paid after the backup then stay charged without access, and nothing reports them before their next Stripe event, which can take a month. `--check` can still run later, but then expires no checkout. `justup_billing_restore` holds the outcome and its time.
 

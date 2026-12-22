@@ -1,12 +1,12 @@
 // The operator commands that work on the application database. justup-deploy starts it in a sandbox as the API's user,
 // without a network and without settings. It prints one JSON line; nothing else about a failure leaves it.
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { ANTHROPIC_PROVIDER } from '../../server/anthropic.mjs';
 import { JEV_PROVIDER } from '../../server/jev.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
-import { restore } from './restore.mjs';
+import { findStripe, restore } from './restore.mjs';
 
 const VOLUME = '/srv/justup_preview';
 
@@ -14,6 +14,8 @@ const VOLUME = '/srv/justup_preview';
 // the ledger with the provider's console.
 export function clearHalt({ dbPath, provider, reason }) {
   if (![ANTHROPIC_PROVIDER, JEV_PROVIDER].includes(provider)) throw Object.assign(new Error('Unknown provider.'), { code: 'unknown_provider' });
+  // Opening would make an empty one.
+  if (!existsSync(dbPath)) throw Object.assign(new Error('There is no database.'), { code: 'database_missing' });
   const db = new DatabaseSync(dbPath);
   try {
     db.exec('PRAGMA busy_timeout=5000');
@@ -25,7 +27,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   const [command, ...args] = process.argv.slice(2);
   try {
     let result;
-    if (command === 'restore' && args.length === 2) result = await restore({ state: `${VOLUME}/state`, work: '/var/tmp', name: args[0], publicKey: args[1] });
+    const backup = { state: `${VOLUME}/state`, work: '/var/tmp', name: args[0], publicKey: args[1] };
+    if (command === 'restore' && args.length === 2) result = await restore(backup);
+    else if (command === 'find-stripe' && args.length === 2) result = { stripe: await findStripe(backup) };
     else if (command === 'clear-halt' && args.length === 2) result = clearHalt({ dbPath: `${VOLUME}/state/preview.sqlite`, provider: args[0], reason: args[1] });
     else throw Object.assign(new Error('Unknown command.'), { code: 'unknown_command' });
     console.log(JSON.stringify(result));

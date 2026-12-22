@@ -212,15 +212,19 @@ so is a damaged live journal. When anything is refused, the old database runs ag
 `backups/replaced-<UTC time>/`, which the backup deletes within seven days.
 
 Before the services start, the database is compared with Stripe. Handle everything that `billing` lists in the answer as
-[Operate backups](../../server/README.md#operate-backups) says. When the comparison fails, the answer names the reason and
-Justup stays stopped, also after a restart of the host; `billingPending` in `status` is true. `logs audit` shows which set
-and journal are in place, and the last deletion the journal knows. Then:
+[Operate backups](../../server/README.md#operate-backups) says. Without sales the runner has no Stripe key. The restore then
+looks for customers of Stripe in the set and in the present database before it stops anything. With none, it opens the site
+without a comparison. When it finds one, it is refused: deploy a configuration with the key first.
 
-- Repair the cause and send `check-billing`, which compares again and starts Justup. When the key is the cause, deploy a
-  configuration with a working one first: until the comparison a deployment and a rollback only switch the release and
-  start nothing.
-- Without sales the runner has no key. If nobody ever paid, send `skip-billing`. If somebody did, deploy a configuration
-  with the key instead: people who paid after the backup would stay charged without access.
+A restore that cannot end leaves Justup stopped, also after a restart of the host, and `restoreUnfinished` in `status` is
+true. The answer names the reason, and `logs audit` shows which set and journal are in place and the last deletion the
+journal knows. Until the restore has ended, a deployment and a rollback only switch the release and start nothing. To end it:
+
+- Send `check-billing`. It compares again and starts Justup, also when the host restarted in the middle of the restore. When
+  Stripe refused the key, deploy a configuration with a working one first.
+- When the present database was another one, lost or damaged, nothing shows whether somebody paid after the backup, and a
+  host without a key asks: if nobody ever paid, send `skip-billing`. Otherwise deploy a configuration with the key and send
+  `check-billing`; people who paid would stay charged without access.
 
 Compare the console of each model provider with the totals that `clear-halt` prints for its halt `restored_database`, and
 clear it by that reason. It replaces an earlier halt of the same provider that was in the backup.
@@ -318,14 +322,15 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 | `rollback <release>` | Activates the previous release with the configuration it was deployed with. The name is the `slot` that `status` prints for `previous`, because two releases can have one build ID and different configurations. Sent again, it changes nothing. |
 | `logs <service> [<lines>]` | Prints the last 200, or up to 999, log lines of `api`, `runner`, `tunnel`, `ingest`, `alert` or `backup`, or of `audit`. |
 | `restore <set> <set>` | [Restores](#restore) a backup of this host. |
-| `check-billing` | Compares a restored database with Stripe again and starts the services that a failed comparison kept stopped. |
-| `skip-billing` | Starts them without a comparison. Refused when the runner has a Stripe key. |
-| `accept-drop justup-ingest justup-ingest` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete`. |
+| `check-billing` | Finishes a restore that has left Justup stopped: compares the database with Stripe and starts the services. |
+| `skip-billing` | The same without a comparison. Refused when the runner has a Stripe key. |
+| `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers. |
 | `clear-halt <provider> <reason>` | Lets `anthropic` or `typesafe` work again after a [halt](../../docs/models.md#spend-limits). With another reason than the recorded one it clears nothing and prints the reason and the ledger's totals. |
-| `status` | Prints the releases, unit states, backups and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `billingPending` is true after a restore until the comparison with Stripe is done. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |
+| `status` | Prints the releases, unit states, backups and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `restoreUnfinished` is true from the start of a restore until everything runs again. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |
 
-Every request except `status` and `logs`, and every root command except the two that install, adds a line with the time,
-the request and its outcome to `/srv/justup_preview/audit.log`. What works on the database runs as a service user in a
+Every request adds a line with the time, its first 200 characters and its outcome to `/srv/justup_preview/audit.log`, also
+one that is refused or not understood. `logs tunnel` leaves out what follows a `?`, because the addresses of visitors'
+requests can be private. What works on the database runs as a service user in a
 sandbox, without a network except for the comparison with Stripe.
 
 A deployment is refused when the root disk has less than 5 GB free, the volume is not mounted or lacks room, or

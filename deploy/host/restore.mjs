@@ -1,7 +1,7 @@
 // Prepares a backup to take the place of the live database. Read with "Restore" in deploy/host/README.md. justup-deploy starts
 // it as the API's user while everything that writes is stopped, gives it copies nobody else can change, and puts what it
 // leaves in `ready/` in place.
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { deletionsToReplay } from '../../server/deletion-journal.mjs';
@@ -24,6 +24,23 @@ function identityOf(journal) {
     const id = JSON.parse(readFileSync(journal, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK }).split('\n', 1)[0]).journal;
     return typeof id === 'string' ? id : null;
   } catch { return null; }
+}
+
+// Whether the database knows a customer, a subscription or a checkout of Stripe.
+const soldIn = path => reading(path, db => ['justup_billing_accounts WHERE customer_id IS NOT NULL OR subscription_id IS NOT NULL', 'justup_billing_operations', 'justup_billing_unknown_customers']
+  .some(rows => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(rows.split(' ')[0]) && db.prepare(`SELECT 1 FROM ${rows} LIMIT 1`).get()));
+
+// Asked before anything stops, on a host without a Stripe key: 'found', 'none', or 'unknown' when the present database is
+// not the later state of the backup or cannot be read, so that nothing shows who paid after the backup.
+export async function findStripe({ state, work, name, publicKey, now = Date.now() }) {
+  const set = join(work, 'set'), database = join(set, DATABASE), present = join(state, DATABASE), manifest = readManifest(set, { publicKey, now });
+  if (name !== 'opened' && manifest.set !== name) refuse('another_set');
+  if (!manifest.copied[PACKED]) refuse('database_missing');
+  await unpackDatabase(set).catch(() => refuse('set_damaged'));
+  try {
+    if (soldIn(database)) return 'found';
+    try { return journalIdentity(present) !== journalIdentity(database) ? 'unknown' : soldIn(present) ? 'found' : 'none'; } catch { return 'unknown'; }
+  } finally { rmSync(database, { force: true }); }
 }
 
 // `name` is the set's name, or 'opened' for one that root brought from another host. `publicKey` is that of the host that

@@ -705,6 +705,14 @@ test('the comparison command reads the runner configuration and names what is mi
   assert.deepEqual(await run(['--skip']),{restoredBilling:'skipped'});
 });
 
+test('a failed comparison has a code that tells a wrong key from an outage',async t=>{
+  const f=await fixture(t),db=f.app.store.db;
+  await assert.rejects(checkRestoredBilling({db,client:f.client,now:f.now}),{code:'not_restored'});
+  f.api.pauseRestoredSubscriptions();
+  for(const [error,code] of [[{refused:true},'stripe_refused'],[{refused:false},'stripe_unavailable'],[{code:'provider_account_mismatch'},'provider_account_mismatch']])
+    await assert.rejects(checkRestoredBilling({db,client:{...f.client,everyCustomer:async()=>{throw Object.assign(new Error('synthetic'),error);}},now:f.now}),{code});
+});
+
 test('of two customers with one reference the paying one is linked',async t=>{
   const f=await fixture(t),db=f.app.store.db;f.start();const metadata={justup_reference:db.prepare('SELECT billing_reference FROM justup_billing_accounts').get().billing_reference};
   f.api.pauseRestoredSubscriptions();f.state.customers=['cus_Idle','cus_Paying'].map(id=>({id,object:'customer',livemode:false,metadata}));
