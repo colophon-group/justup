@@ -145,6 +145,17 @@ test('billing closure fences a checkout already waiting on its provider and neve
   assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token),{deleted:true});
 });
 
+test('a cancelled subscription counts for the deletion notice only while its paid time runs',async t=>{
+  const f=await fixture(t);f.start();await f.work();f.paid();
+  const period={start:f.now()/1000-604740,end:f.now()/1000+60},access=()=>f.app.auth.accessForAccount(f.owner.account.id);
+  Object.assign(f.state.subscription.items.data[0],{current_period_start:period.start,current_period_end:period.end});f.state.invoice.lines.data[0].period=period;
+  f.state.subscription.cancel_at_period_end=true;f.api.handleWebhook(f.notification());await f.work();
+  assert.deepEqual([access().kind,access().subscribed],['cancelled',true]);
+  f.advance(120_000);f.api.refreshAvailability();f.state.subscription.status='canceled';f.api.handleWebhook(f.notification('evt_PeriodOver'));assert.equal((await f.work()).result.status,'succeeded');
+  assert.equal(f.app.store.db.prepare('SELECT status FROM access_subscriptions').get().status,'cancelled');
+  assert.equal(access().kind,'expired');assert.equal('subscribed' in access(),false);
+});
+
 test('an unaware auth deletion is blocked by provider-table foreign keys and rolls back',async t=>{
   const f=await fixture(t);f.start();await f.work();
   const unaware=createAuth({db:f.app.store.db,now:f.now});

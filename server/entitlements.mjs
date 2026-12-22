@@ -50,7 +50,9 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     const trial = freePeriod?.get(accountId) ?? null;
     const paymentRows = subscriptions?.all(accountId) ?? [];
     // Deleting the account would end such a subscription, also while its payment is late or being checked.
-    const subscribed = paymentRows.some((row) => row.status !== 'ended') ? { subscribed: true } : {};
+    // A cancelled one stays recorded, but has nothing left to end once its paid time is over.
+    const subscribed = paymentRows.some((row) => row.status !== 'ended'
+      && !(row.status === 'cancelled' && (row.paid_through_at ?? 0) <= at)) ? { subscribed: true } : {};
     const paid = paymentRows.find((row) => !row.reconcile_pending && row.status !== 'ended'
       && row.paid_through_at != null && row.paid_through_at > at);
     if (paid) {
@@ -72,7 +74,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
       const ended = trial && trial.ends_at > Math.max(...paidEnds) ? 'free_period' : 'paid';
       return { ...limited('expired', ended === 'paid' ? 'Paid access has ended.' : 'Your free period has ended.'), ended, ...subscribed };
     }
-    return limited('ready', 'Your free period is ready to start.', true);
+    return { ...limited('ready', 'Your free period is ready to start.', true), ...subscribed };
   };
 }
 

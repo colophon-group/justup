@@ -11,7 +11,7 @@ Run focused tests with `node --test server/*.test.mjs`. The core suite owns acce
 
 ## Start and ingest
 
-The application database epoch is 5. Empty storage initializes it atomically; a populated database with another epoch is refused. Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database. `schema.mjs` owns the epoch; feature modules own additive table initialization.
+The application database epoch is 7. Empty storage initializes it atomically; a populated database with another epoch is refused. Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database. `schema.mjs` owns the epoch; feature modules own additive table initialization.
 
 Set `JUSTUP_DB_PATH` to the application SQLite file and `JUSTUP_ORIGIN` to the exact allowed browser HTTPS origin, then run `node server/main.mjs`. Authentication additionally requires the auth module’s synchronous retention cleanup to be available and successful. The `/session` response explicitly reports `authentication.loginEnabled`, `codesEnabled`, `method` and safe unavailable reasons. Model outages affect feature capabilities without preventing sign-in or account deletion.
 

@@ -337,7 +337,7 @@ function mailLoop(t, sendCode, { rows = 1, time = instantClock() } = {}) {
 test('a slow address delays no other, and requests stay under the provider rate', async t => {
   // In real time: this is about when requests start.
   let release; const starts = [], time = { clock: () => performance.now(), wait: delay }, begun = time.clock();
-  const loop = mailLoop(t, async mail => { starts.push(time.clock()); if (mail.email === 'reader-3@example.test') await new Promise(resolve => { release = resolve; }); }, { rows: 8, time });
+  const loop = mailLoop(t, async () => { starts.push(time.clock()); if (starts.length === 1) await new Promise(resolve => { release = resolve; }); }, { rows: 8, time });
   const done = loop.mailer.sendPending();
   while (loop.states().filter(state => state === 'sent').length < 7) await delay(20);
   release(); await done; assert.deepEqual(new Set(loop.states()), new Set(['sent']));

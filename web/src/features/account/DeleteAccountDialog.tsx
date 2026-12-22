@@ -8,7 +8,7 @@ import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { deletionEndsSubscription } from './accessState.ts';
 import { CodeField } from './CodeField.tsx';
-import { codeStatus, maybeDone, NO_STATUS, progress } from './codeStatus.ts';
+import { codeStatus, maybeDeleted, NO_STATUS, progress } from './codeStatus.ts';
 import { useCodeStep } from './useCodeStep.ts';
 import { useLatestAction } from './useLatestAction.ts';
 
@@ -72,7 +72,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
       await onDeleted();
     } catch (error) {
       if (!action.valid() || isAbortError(error)) return;
-      if (maybeDone(error)) {
+      if (maybeDeleted(error)) {
         // Asking again would end in a refusal that reads as an expired session.
         unanswered.current = true;
         await onSessionRefresh();

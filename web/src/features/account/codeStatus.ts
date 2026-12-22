@@ -19,3 +19,7 @@ export function codeStatus(error: unknown): ActionStatus {
 
 /** The server may have acted although no usable answer arrived. Read the session before saying more. */
 export const maybeDone = (error: unknown): boolean => error instanceof ApiError && (error.status === 0 || error.status >= 500 || error.code === 'invalid_response');
+
+/** The server's own answers that a deletion did not happen. */
+const deletionRefusals = new Set(['deletion_unavailable', 'billing_termination_unavailable', 'billing_operator_reconciliation_required']);
+export const maybeDeleted = (error: unknown): boolean => maybeDone(error) && !(error instanceof ApiError && deletionRefusals.has(error.code));

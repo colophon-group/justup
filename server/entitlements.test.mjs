@@ -138,6 +138,11 @@ test('access says whether a subscription exists that deleting the account would 
   f.advance(8 * DAY); assert.deepEqual([access().kind, access().subscribed], ['expired', true]);
   await f.event(account.id, { eventId: 'event-ended', snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
   assert.equal(access().kind, 'expired'); assert.equal('subscribed' in access(), false);
+
+  // A first payment that has not succeeded: no access yet, but a subscription.
+  const g = fixture(t), unpaid = g.register();
+  await g.event(unpaid.account.id, { snapshot: { status: 'past_due', plan: 'weekly', paidThroughAt: null } });
+  const state = g.auth.accessForAccount(unpaid.account.id); assert.deepEqual([state.kind, state.subscribed], ['ready', true]);
 });
 
 test('a stale concurrent snapshot cannot overwrite a newer cancellation', async (t) => {

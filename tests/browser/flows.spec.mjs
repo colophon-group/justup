@@ -139,6 +139,15 @@ for (const [state, current, text] of [
   const line = page.locator('#delete-account-subscription'); if (text) await expect(line).toHaveText(text); else await expect(line).toHaveCount(0);
 });
 
+test('a deletion the server refuses says so without asking who is signed in', async ({ page }) => {
+  const message = 'Deletion is temporarily unavailable.';
+  const calls = await mockApi(page, { ...saved, 'DELETE /account': { status: 503, body: { error: { code: 'deletion_unavailable', message } } } });
+  await page.goto('/'); await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
+  await requestDeletionCode(page); const reads = calls.filter(call => call.key === 'GET /session').length; await enterDeletionCode(page);
+  await expect(page.locator('#delete-account-status')).toContainText(message); await expect(page.locator('#delete-code')).toHaveValue(CODE);
+  expect(calls.filter(call => call.key === 'GET /session')).toHaveLength(reads);
+});
+
 test('a deletion code that cannot be sent keeps focus on the button', async ({ page }) => {
   await mockApi(page, { ...saved, 'POST /account/deletion-code': { status: 503, body: { error: { code: 'codes_paused', message: 'We can’t send more codes right now.' } } } });
   await page.goto('/'); await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click(); await page.locator('#confirm-delete-account').click();
