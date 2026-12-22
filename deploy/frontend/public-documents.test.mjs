@@ -187,8 +187,8 @@ test('public reports share bounded role and salary samples and omit unsupported 
     } else assert.doesNotMatch(html, /Software Engineering|listings report pay/);
     // Pay per role comes only from the report's annual ranges per role, which these reports do not carry.
     assert.doesNotMatch(html, /The pay on paper\.|USD 90,000|USD 90k/);
-    if (state === 'empty') assert.match(html, /No recent sample/);
-    if (state === 'source-only') assert.doesNotMatch(html, /Where the demand is\.|No recent sample/);
+    if (state === 'empty') assert.match(html, /No recent data/);
+    if (state === 'source-only') assert.doesNotMatch(html, /Where the demand is\.|No recent data/);
   }
 });
 

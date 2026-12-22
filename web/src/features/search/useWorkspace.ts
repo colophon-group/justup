@@ -28,6 +28,7 @@ const checkGone = (error: unknown): boolean => error instanceof ApiError && (err
 export function useWorkspace(
   client: ApiClient,
   session: Session | null,
+  pageOpen: boolean,
   onVisitorRebootstrap: () => Promise<void>,
 ) {
   const [state, dispatch] = useReducer(
@@ -43,6 +44,9 @@ export function useWorkspace(
   const optionsOperation = useRef<AbortController | null>(null);
   const [accountSuggested, setAccountSuggested] = useState(false);
   const [resumption, setResumption] = useState(0);
+  // A search sent before the session is known runs once it is, while the search page is open. Editing the text or
+  // opening another search takes it back.
+  const [waiting, setWaiting] = useState(false);
   const apply = useCallback((action: Action) => {
     if (["editing", "query", "select", "new", "discardNew", "accepted", "submitted", "deleted"].includes(action.type)) serial.current++;
     current.current = workspaceReducer(current.current, action);
@@ -115,17 +119,20 @@ export function useWorkspace(
   // Opening the tab that is already selected keeps its running request.
   const select = (id: string) => {
     if (current.current.selectedId === id) return;
+    setWaiting(false);
     leaveTab();
     apply({ type: "select", id });
     enterTab();
   };
   const newSearch = () => {
     if (current.current.selectedId === null && current.current.drafts.new !== undefined) return;
+    setWaiting(false);
     leaveTab();
     apply({ type: "new" });
     enterTab();
   };
   const discardNew = () => {
+    setWaiting(false);
     const shown = current.current.selectedId === null;
     if (shown) cancel();
     failures.current.delete(draftKey(null));
@@ -181,9 +188,10 @@ export function useWorkspace(
   }, [client, scope, cancel, apply, applyResult, checkFailed]);
   const submit = async () => {
     if (optionsOperation.current) return;
+    if (!session) { setWaiting(!!queryText(current.current).trim()); return; }
     // The page itself says when search is unavailable, and stops saying it when it returns.
-    if (!session || !scope || !session.capabilities.search) {
-      if (session) apply({ type: "status", text: "" });
+    if (!scope || !session.capabilities.search) {
+      apply({ type: "status", text: "" });
       return;
     }
     const snapshot = current.current,
@@ -302,6 +310,11 @@ export function useWorkspace(
       }
     }
   };
+  useEffect(() => {
+    if (!waiting || !session || !pageOpen) return;
+    setWaiting(false);
+    void submit();
+  }, [waiting, session, pageOpen]);
   const saveOptions = async (change: Partial<SearchOptions>, expectedRevision?: number) => {
     if (optionsOperation.current || !scope) return false;
     const search = selectedSearch(current.current);
@@ -455,6 +468,7 @@ export function useWorkspace(
       readOn();
     },
     scope,
+    waiting,
     accountSuggested,
     optionsSaving,
     postingLanguages: selectedSearch(state) ? selectedSearch(state)?.options?.postingLanguages ?? [] : newOptions.postingLanguages,
@@ -467,7 +481,7 @@ export function useWorkspace(
     proposal: currentProposal(state),
     query: queryText(state),
     beginEditing: () => apply({ type: "editing" }),
-    setQuery: (value: string) => apply({ type: "query", value }),
+    setQuery: (value: string) => { setWaiting(false); apply({ type: "query", value }); },
     submit,
     confirm,
     select,
