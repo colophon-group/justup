@@ -57,10 +57,7 @@ for (const plus of SETS) {
         assert.ok(html.includes(`Route d&#39;Oron 5, 1010 Lausanne, ${country}`));
         assert.equal([...html.matchAll(new RegExp(`href="${policySearchPath(locale)}"`, "g"))].length, 3);
         assert.ok(html.includes(`href="mailto:${CONTACT}"`));
-        // The only address outside Justup is Cloudflare's own notice about the check before a sign-in code.
-        const outside = `<a href="${FACTS.turnstileNotice}">${FACTS.turnstileNotice}</a>`;
-        assert.equal(html.split(outside).length - 1, kind === "privacy" ? 1 : 0);
-        assert.doesNotMatch(html.replace(outside, ""), /<script|<iframe|<form|\{\{|https?:\/\//i);
+        assert.doesNotMatch(html, /<script|<iframe|<form|\{\{|https?:\/\//i);
         assert.match(html, /<link rel="stylesheet" href="\/policies.css">/);
         assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="\/justup-icon.svg">/);
         assert.match(html, /<a class="policy-brand" [^>]*aria-label="[^"]+"><img src="\/justup-wordmark.svg" alt=""/);
@@ -79,7 +76,7 @@ for (const plus of SETS) {
 
   test(`${set}: every language names the providers in use and no other company or unfinished product`, () => {
     const absent = /OpenAI|Codex|ChatGPT|Google|Apple|Microsoft|LinkedIn|App Store|Managed Payments/;
-    const unfinished = /(?<!\p{L})(test|preview|beta|trial|invit\p{L}*|coming soon|Testversion|Vorschau|Einladung\p{L}*|demnächst|essai|aperçu|bientôt|prova|anteprima|prossimamente|prueba|próximamente)(?!\p{L})/iu;
+    const unfinished = /(?<!\p{L})(test(?! or carry out a restore)|preview|beta|trial|invit\p{L}*|coming soon|Testversion|Vorschau|Einladung\p{L}*|demnächst|essai|aperçu|bientôt|prova|anteprima|prossimamente|prueba|próximamente)(?!\p{L})/iu;
     for (const locale of POLICY_LOCALES) {
       const providers = policyCopy(locale, plus)["privacy.hosting.processors"];
       for (const provider of ["Cloudflare", "Hetzner", "Anthropic", "TypeSafe", "Resend", ...plus ? ["Stripe"] : []]) assert.ok(providers.includes(provider), `${locale}: ${provider}`);

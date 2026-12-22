@@ -31,15 +31,14 @@ export function effectiveDate(locale: PolicyLocale, date: string | null): string
   return locale === "fr" ? written.replace(/^1 /, "1er ") : written;
 }
 function paragraph(value: string, locale: PolicyLocale, date: string | null): string {
-  // Copy is plain text. Only known shared facts may be interpolated; only the common email and the one web address are linked.
+  // Copy is plain text. Only known shared facts may be interpolated; only the common email is linked.
   return value.split(/(\{\{[^}]+\}\})/).map(part => {
     if (!part.startsWith("{{")) return escapeHtml(part);
     const key = part.slice(2, -2);
     const facts: Record<string, string | number> = { ...FACTS, address: postalAddress(locale), effectiveDate: effectiveDate(locale, date) };
     if (!Object.hasOwn(facts, key)) throw new Error(`Unknown policy fact: ${key}`);
     const fact = String(facts[key]);
-    const target = key === "email" ? `mailto:${CONTACT}` : key === "turnstileNotice" ? fact : null;
-    return target === null ? escapeHtml(fact) : `<a href="${escapeHtml(target)}">${escapeHtml(fact)}</a>`;
+    return key === "email" ? `<a href="${escapeHtml(`mailto:${CONTACT}`)}">${escapeHtml(fact)}</a>` : escapeHtml(fact);
   }).join("");
 }
 export function renderPolicy(kind: PolicyKind, locale: PolicyLocale, plus: boolean = PLUS, date: string | null = POLICY_DATE): string {
