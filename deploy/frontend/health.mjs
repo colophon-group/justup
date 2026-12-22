@@ -9,9 +9,10 @@ export async function readHealth(origin, request = fetch) {
   // Without an accepted sweep there are no times; beside one, a missing or broken time must not pass as healthy.
   const time = value => ingest?.lastSuccess ? Date.parse(value ?? '') : null, changedAt = time(coverage?.verifiedAt), acceptedAt = time(ingest?.lastSuccess?.finishedAt);
   if ([ready, coverage?.stale, deletionJournal?.ok, maintenance?.ok, spend?.ok].some(value => typeof value !== 'boolean') || !ingest || Number.isNaN(changedAt) || Number.isNaN(acceptedAt)) throw Object.assign(new Error('The health answer is not from the Justup API'), { code: 'not_from_api' });
+  const setAsideUntil = Date.parse(deletionJournal.setAsideUntil ?? '');
   return { ready, paused: coverage.stale, outdated: coverage.current === false, lastRun: ingest.lastRun,
     // When the listings last changed at the source, and when the last sweep was accepted.
-    changedAt, acceptedAt, journalOk: deletionJournal.ok, maintenanceOk: maintenance.ok, spendOk: spend.ok };
+    changedAt, acceptedAt, journalOk: deletionJournal.ok, journalSetAsideUntil: Number.isNaN(setAsideUntil) ? null : setAsideUntil, maintenanceOk: maintenance.ok, spendOk: spend.ok };
 }
 
 // Whether people can request sign-in codes now, and when they can again if the API knows.

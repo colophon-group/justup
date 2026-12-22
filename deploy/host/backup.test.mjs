@@ -25,9 +25,9 @@ const HOST = hex(publicKey);
 // A running application's database and journal, a bucket that keeps a copy of each packed directory and refuses to
 // overwrite one, and a clock.
 function host(t) {
-  const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-backup-test-'))), state = join(volume, 'state'), backups = join(volume, 'backups');
-  mkdirSync(state); mkdirSync(backups);
-  const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE));
+  const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-backup-test-'))), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups');
+  for (const directory of [state, journals, backups]) mkdirSync(directory);
+  const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE), { path: join(journals, JOURNAL), sharedState: true });
   const self = {
     store,
     volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, free: 2 ** 40, settings: true, key: privateKey,

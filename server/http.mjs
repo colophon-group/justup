@@ -287,7 +287,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       if (method === 'GET' && /^\/companies\/[^/]+$/.test(path)) return finish(200, feed.company(decodePath(path.split('/')[2])));
       if (method === 'GET' && path === '/health') {
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
-        return finish(readiness.ready ? 200 : 503, { ...readiness, deletionJournal: { ok: config.deletionJournalOk?.() !== false }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
+        return finish(readiness.ready ? 200 : 503, { ...readiness, deletionJournal: config.deletionJournalState?.() ?? { ok: true }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
       }
       if (method === 'GET' && path === '/version') return finish(200, {
         sourceCommit: config.sourceCommit ?? null, schemaVersion: SCHEMA_VERSION, buildIdentity: config.buildIdentity ?? null,

@@ -27,6 +27,9 @@ Every service has its own user (`justup.sysusers.conf`) without capabilities, an
 Docker or mounted volumes. No unit runs the JEV qualification
 command.
 
+The database lies in `state/`, which the API, the runner, the ingest and the backup can write. The deletion journal lies in
+`journal/`, which only the API can write and only the backup can read besides.
+
 Temporary files stay off the root disk: `/tmp` is a small in-memory file system and `/var/tmp`, where SQLite
 writes, is a directory on the volume.
 
@@ -55,7 +58,8 @@ the public site. It mails the operator through Resend, from the same address as 
   and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them. `BILLING_EVENTS`
   in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
   go out today goes out later, also when the log line is deleted by then.
-- For what the API says about itself: a deletion journal that cannot be written, failing maintenance, and a model provider
+- For what the API says about itself: a deletion journal that cannot be written, a damaged one that was set aside and when
+  it is deleted, failing maintenance, and a model provider
   that is off until an operator clears it. The log names the part.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB.
 - At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The second
@@ -309,25 +313,26 @@ back every account, search and company request that people deleted after the set
 order it, and the site stays closed until step 7. Work as root on the host:
 
 1. [Stop Justup](#stop-justup).
-2. Put the set into `/srv/justup_preview/restore/set` and check it. Put the present database and journal aside. Then
-   place the set's database and start a journal for it:
+2. Put the set into `/srv/justup_preview/restore/set` and check it. Put the present database aside. Then place the set's
+   database and start a journal for it. A damaged journal stays where it is: the new one takes over every deletion that can
+   still be read in it, and the API deletes the damaged file a day later:
 
    ```sh
    cd /srv/justup_preview/current/app
    state=/srv/justup_preview/state aside=/srv/justup_preview/restore
    ../runtime/bin/node deploy/host/backup-set.mjs $aside/set <backupPublicKey>
    install -d -m 700 $aside/old
-   for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm deletion-journal.jsonl; do
+   for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm; do
      [ ! -e $state/$file ] || mv $state/$file $aside/old/
    done
    install -o justup-preview-api -g justup-preview-state -m 660 $aside/set/preview.sqlite $state/preview.sqlite
    as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
-     JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
+     JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
    as_api --new-deletion-journal
    ```
 
 3. Find the deletions again. Stripe lists the subscriptions that ended since the set was taken, and the support mailbox
-   holds written requests. For each one, append a line to `$state/deletion-journal.jsonl` with the time in
+   holds written requests. For each one, append a line to `/srv/justup_preview/journal/deletion-journal.jsonl` with the time in
    milliseconds and the ID from the table `auth_accounts`: `{"at":<time>,"kind":"account","id":"<id>"}`. Other
    deletions cannot be found. The owner decides before the site opens how the people with an account are told that
    something they deleted may be back.

@@ -151,6 +151,10 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   else if (!health.ready) found.site = 'is not ready';
   for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
 
+  // Told by mail as soon as it exists, and as over when it is gone.
+  const ASIDE = 'damaged deletion journal';
+  if (!health) leave(ASIDE); else if (health.journalSetAsideUntil) found[ASIDE] = `was set aside. It names deleted records and is deleted at ${minutes(health.journalSetAsideUntil)}. The new one holds what could be read of it. The earlier backups cannot be restored with that: delete them and take a new one`;
+
   // Only a sweep accepted after the problem started or came back ends it: neither a run in progress nor a restarted host does.
   // The API judges the age of the listings, which also grows while the source stands still. A run in progress may be about to
   // renew them, so that alone starts no problem before it ends; the time limit of its unit bounds the wait.

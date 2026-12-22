@@ -12,6 +12,8 @@ SupplementaryGroups=justup-preview-state
 Slice=justup-preview.slice
 WorkingDirectory=/srv/justup_preview/current/app
 Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
+# Outside state/, which the runner and the ingest can write: whoever takes over one of them must not remove a deletion.
+Environment=JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl
 Environment=JUSTUP_SHARED_STATE=true
 Environment=JUSTUP_SERVICES_ENABLED=true
 Environment=JUSTUP_PORT=8787
@@ -27,7 +29,7 @@ TimeoutStopSec=30s
 MemoryMax=448M
 TasksMax=32
 LimitNOFILE=1024
-ReadWritePaths=/srv/justup_preview/state
+ReadWritePaths=/srv/justup_preview/state /srv/justup_preview/journal
 RestrictAddressFamilies=AF_UNIX AF_INET
 IPAddressDeny=any
 IPAddressAllow=127.0.0.1/32

@@ -230,6 +230,15 @@ test('what the API reports about itself is told by kind', async t => {
   }
 });
 
+test('a damaged journal that was set aside is told once, with the time it is deleted', async t => {
+  const site = await host(t);
+  site.health.journalSetAsideUntil = start + 24 * HOUR;
+  assert.match((await site.look())[0].text, /^damaged deletion journal was set aside\..* is deleted at 2026-01-02 00:00 UTC\./u);
+  assert.deepEqual(await site.look(), []);
+  site.health.journalSetAsideUntil = null;
+  assert.equal((await site.ends())[0].subject, 'Justup: a problem ended');
+});
+
 test('a disk that fills up is told before it is full', async t => {
   const site = await host(t);
   site.free[site.volume] = 400e6;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync, chmodSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
@@ -55,7 +55,11 @@ test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects u
   const path = join(dir, 'application.sqlite'), oldMask = process.umask(0o007);
   try {
     chmodSync(dir, 0o2770);
-    const application = await createApplication({ config: { dbPath: path, sharedState: true, allowedOrigin: 'https://preview.example' }, authFactory: () => ({}) });
+    const config = { dbPath: path, sharedState: true, allowedOrigin: 'https://preview.example' }, authFactory = () => ({});
+    // Every service that shares the directory could replace a journal in it.
+    for (const deletionJournalPath of [undefined, join(dir, 'other.jsonl'), 'journal/other.jsonl']) await assert.rejects(createApplication({ config: { ...config, deletionJournalPath }, authFactory }), /JUSTUP_DELETION_JOURNAL_PATH/);
+    mkdirSync(join(dir, 'journal'));
+    const application = await createApplication({ config: { ...config, deletionJournalPath: join(dir, 'journal/deletion-journal.jsonl') }, authFactory });
     try {
       application.store.db.exec('CREATE TABLE shared_probe(id INTEGER); INSERT INTO shared_probe VALUES(1);');
       for (const file of [path, path + '-wal', path + '-shm']) assert.equal(statSync(file).mode & 0o777, 0o660);

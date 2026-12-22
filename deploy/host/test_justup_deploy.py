@@ -157,7 +157,7 @@ class DeployTest(unittest.TestCase):
         self.install()
         self.deploy(0, config=SELLING if sells else CONFIG)
         for name, content in {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"}.items():
-            (self.volume / "state" / name).write_text(content)
+            (self.volume / ("journal" if name.endswith(".jsonl") else "state") / name).write_text(content)
         for directory, names in {SET: tuple(tool.SET_FILES), "journal": ("manifest.json", "manifest.sig", "deletion-journal.jsonl")}.items():
             (self.volume / "backups" / directory).mkdir()
             for name in names:
@@ -178,7 +178,7 @@ class DeployTest(unittest.TestCase):
         return str(refused.exception)
 
     def state(self):
-        return {path.name: path.read_text() for path in (self.volume / "state").iterdir()}
+        return {path.name: path.read_text() for directory in ("state", "journal") for path in (self.volume / directory).iterdir()}
 
     def slots(self):
         return sorted(path.name for path in (self.root / "srv/justup_preview/releases").iterdir())
@@ -192,6 +192,7 @@ class DeployTest(unittest.TestCase):
         volume = self.root / "srv/justup_preview"
         self.assertEqual((volume / "state").stat().st_mode & 0o777, 0o770)
         self.assertEqual((volume / "backups").stat().st_mode & 0o777, 0o700)
+        self.assertEqual((volume / "journal").stat().st_mode & 0o777, 0o750)
         self.assertEqual([command[2:] for command in self.commands if command[:2] == ("systemctl", "start")], [(tool.MOUNT,)])
 
     def test_the_volume_is_created_once_and_only_when_the_disk_has_room(self):
@@ -657,7 +658,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(self.seen, sorted([*(f"set/{name}" for name in tool.SET_FILES), "journal/deletion-journal.jsonl", "journal/manifest.json", "journal/manifest.sig"]))
         self.assertEqual(self.state(), {"preview.sqlite": "prepared", "deletion-journal.jsonl": "prepared"})
         self.assertEqual((self.volume / "state/preview.sqlite").stat().st_mode & 0o777, 0o660)
-        self.assertEqual((self.volume / "state/deletion-journal.jsonl").stat().st_mode & 0o777, 0o640)
+        self.assertEqual((self.volume / "journal/deletion-journal.jsonl").stat().st_mode & 0o777, 0o640)
         aside, = (path for path in (self.volume / "backups").iterdir() if path.name.startswith("replaced-"))
         self.assertEqual({path.name: path.read_text() for path in aside.iterdir()}, {"preview.sqlite": "live", "preview.sqlite-wal": "live log", "deletion-journal.jsonl": "live journal"})
         self.assertEqual(list((self.volume / "restore").iterdir()), [])

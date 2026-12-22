@@ -45,15 +45,15 @@ export async function findStripe({ state, work, name, publicKey, now = Date.now(
   } finally { rmSync(database, { force: true }); }
 }
 
-// `name` is the set's name, or 'opened' for one that root brought from another host. `publicKey` is that of the host that
+// `live` is the live journal. `name` is the set's name, or 'opened' for one that root brought from another host. `publicKey` is that of the host that
 // took it. `work` holds `set/` and, if there is one, the latest signed journal in `journal/`.
-export async function restore({ state, work, name, publicKey, now = Date.now() }) {
+export async function restore({ state, live, work, name, publicKey, now = Date.now() }) {
   const set = join(work, 'set'), latest = join(work, 'journal'), ready = join(work, 'ready'), opened = name === 'opened';
   const manifest = readManifest(set, { publicKey, now });
   if (!opened && manifest.set !== name) refuse('another_set');
   if (!manifest.copied[PACKED]) refuse('database_missing');
   await unpack(set);
-  const database = join(set, DATABASE), wanted = journalIdentity(database), live = join(state, JOURNAL), present = liveIdentity(join(state, DATABASE));
+  const database = join(set, DATABASE), wanted = journalIdentity(database), present = liveIdentity(join(state, DATABASE));
 
   // The live journal knows every deletion, also when its database is damaged or gone. A copy counts only when there is no
   // live journal, or when root brings the backup to a host whose own journal is that of another database, such as the

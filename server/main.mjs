@@ -61,7 +61,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   const store = openStore(path, { sharedState: config.sharedState === true });
   try {
     assertRestoredBillingSettled(store.db);
-    const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, report });
+    const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path, { path: config.deletionJournalPath, sharedState: config.sharedState === true }), now, report });
     let maintenanceReady=false;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenanceReady, report });
@@ -81,7 +81,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();
     const handler = createHandler({ auth, feed, tasks, db: store.db, services,
       policyConfig:config,
-      config: { ...config, authMaintenanceReady: () => maintenanceReady, deletionJournalOk: journal.ok }, now, logger });
+      config: { ...config, authMaintenanceReady: () => maintenanceReady, deletionJournalState: journal.state }, now, logger });
     const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 16_384 }, handler);
     server.keepAliveTimeout = 5000;
     server.maxRequestsPerSocket = 100;
@@ -130,10 +130,11 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
       spendHalted: [...PAID_PROVIDERS] };
   } finally { store.close(); }
 }
+const storageFromEnv = env => ({ dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), deletionJournalPath: runtimeEnv(env, 'DELETION_JOURNAL_PATH') });
 export function configFromEnv(env = process.env) {
   return validatePolicyConfig(validateTrustedIngressConfig({
     servicesEnabled: booleanEnv(env, 'SERVICES_ENABLED'), runnerStatusPath: runtimeEnv(env, 'RUNNER_STATUS_PATH'),
-    dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE'), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
+    ...storageFromEnv(env), allowedOrigin: runtimeEnv(env, 'ORIGIN'),
     allowInsecureLocalhost: booleanEnv(env, 'ALLOW_LOCAL_HTTP'),
     requiresInvitation: booleanEnv(env, 'REQUIRES_INVITATION', true), inviteCode: runtimeEnv(env, 'INVITE_CODE'),
     maxAccounts: integerEnv(env, 'MAX_ACCOUNTS', { nullable: true }),
@@ -156,21 +157,22 @@ export function configFromEnv(env = process.env) {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const args = process.argv.slice(2);
   if (args[0] === '--prepare-restored-db' && args.length === 2) {
-    // Preparation reads only the live path (to refuse it and to find the deletion journal
-    // beside it) and the state mode, never the serving configuration or its secrets.
-    const livePath = runtimeEnv(process.env, 'DB_PATH');
-    process.umask(booleanEnv(process.env, 'SHARED_STATE') ? 0o007 : 0o077);
+    // Preparation reads only the live path (to refuse it), the deletion journal's and the
+    // state mode, never the serving configuration or its secrets.
+    const { dbPath: livePath, sharedState, deletionJournalPath: path } = storageFromEnv(process.env);
+    process.umask(sharedState ? 0o007 : 0o077);
     if (!livePath) throw new Error('Set explicit JUSTUP_DB_PATH.');
     const restored = resolve(args[1]);
     if (restored === resolve(livePath) || !lstatSync(restored).isFile() || lstatSync(restored).isSymbolicLink()) throw new Error('Use a separate restored application database file.');
-    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(livePath) })));
+    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(livePath, { path, sharedState }) })));
   } else if (args[0] === '--new-deletion-journal' && args.length === 1) {
-    const livePath = runtimeEnv(process.env, 'DB_PATH'), sharedState = booleanEnv(process.env, 'SHARED_STATE') === true;
+    const { dbPath: livePath, sharedState, deletionJournalPath: path } = storageFromEnv(process.env);
     process.umask(sharedState ? 0o007 : 0o077);
     if (!livePath || !lstatSync(livePath).isFile()) throw new Error('Set explicit JUSTUP_DB_PATH to the live application database file.');
-    const store = openStore(livePath, { sharedState });
-    try { startNewDeletionJournal({ db: store.db, path: deletionJournalPath(livePath) }); } finally { store.close(); }
-    console.log(JSON.stringify({ deletionJournal: 'new', earlierBackupsCovered: false }));
+    const journalPath = deletionJournalPath(livePath, { path, sharedState }), store = openStore(livePath, { sharedState });
+    let deletionsKept;
+    try { deletionsKept = startNewDeletionJournal({ db: store.db, path: journalPath }); } finally { store.close(); }
+    console.log(JSON.stringify({ deletionJournal: 'new', deletionsKept, earlierBackupsCovered: false }));
   } else if (args.length === 0) {
     const config = configFromEnv();
     process.umask(config.sharedState ? 0o007 : 0o077);

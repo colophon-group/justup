@@ -995,33 +995,35 @@ class Host:
         """Put the prepared files in place and the old ones beside the backups, whose program deletes them within seven days.
         The database always has a file under its name; an error moves everything back, and a signal waits until `replaced` says so."""
         state, aside = self.volume / "state", self.volume / "backups" / f"replaced-{self.clock():%Y%m%dT%H%M%SZ}"
+        live = {JOURNAL: self.volume / "journal" / JOURNAL, **{name: state / name for name in (DATABASE, f"{DATABASE}-wal", f"{DATABASE}-shm")}}
         # The journal goes first: the API refuses the old database with the new journal, and would accept the reverse.
         new = [name for name in (JOURNAL, DATABASE) if (ready / name).is_file()]
         if DATABASE not in new:
             raise Refused("The prepared database is missing")
         for name in new:
-            self.own(ready / name, os.O_RDONLY, 0o660 if name == DATABASE else 0o640, self.account("justup-preview-api")[0], self.group("justup-preview-state"))
+            mode, group = (0o660, "justup-preview-state") if name == DATABASE else (0o640, "justup-backup")
+            self.own(ready / name, os.O_RDONLY, mode, self.account("justup-preview-api")[0], self.group(group))
         waiting = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
-        old = [name for name in (*new, f"{DATABASE}-wal") if (state / name).exists()]
+        old = [name for name in (*new, f"{DATABASE}-wal") if live[name].exists()]
         try:
             self.make_directory(aside, 0o700, *self.account("justup-backup"))
             try:
                 for name in old:
-                    os.link(state / name, aside / name, follow_symlinks=False)
+                    os.link(live[name], aside / name, follow_symlinks=False)
                 for name in (f"{DATABASE}-wal", f"{DATABASE}-shm"):
-                    (state / name).unlink(missing_ok=True)
+                    live[name].unlink(missing_ok=True)
                 for name in new:
-                    os.replace(ready / name, state / name)
-                for path in (aside, state):
+                    os.replace(ready / name, live[name])
+                for path in (aside, state, live[JOURNAL].parent):
                     self.sync(path)
                 self.replaced = True
             except BaseException:
                 for name in new:
                     if name not in old:
-                        (state / name).unlink(missing_ok=True)
+                        live[name].unlink(missing_ok=True)
                 for name in old:
                     if (aside / name).exists():
-                        os.replace(aside / name, state / name)
+                        os.replace(aside / name, live[name])
                 shutil.rmtree(aside)
                 raise
         finally:
@@ -1153,6 +1155,8 @@ class Host:
         directories = [(self.volume, 0o755, 0, 0), (self.releases, 0o755, 0, 0), (self.volume / "tmp", 0o755, 0, 0),
                        (self.volume / "claude", 0o755, 0, 0),
                        (self.volume / "state", 0o2770, 0, self.group("justup-preview-state")),
+                       # The API writes the deletion journal, the backup reads it, and nobody else reaches it. Files keep the group.
+                       (self.volume / "journal", 0o2750, self.account("justup-preview-api")[0], self.group("justup-backup")),
                        (self.volume / "backups", 0o700, *self.account("justup-backup")),
                        (self.volume / "alert", 0o700, *self.account("justup-alert"))]
         directories += [(self.volume / "tmp" / name, 0o700, *self.account(user)) for name, user in TEMPORARY.items()]

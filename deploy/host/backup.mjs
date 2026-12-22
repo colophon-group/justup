@@ -65,13 +65,13 @@ function copyDatabase({ state, backups, name, clock, privateKey }) {
 
 // Checked against the state the database had just before the copy. Without a key the copy is unsigned; it stands beside the
 // last signed one until the next run.
-function copyJournal({ state, backups, clock, privateKey }) {
+function copyJournal({ state, journals, backups, clock, privateKey }) {
   return place(backups, privateKey ? JOURNAL_DIRECTORY : 'journal-unsigned', directory => reading(join(state, DATABASE), db => {
     const copy = join(directory, JOURNAL);
     db.exec('BEGIN');
     db.prepare('SELECT count(*) FROM sqlite_schema').get();
     const at = clock();
-    writeFileSync(copy, readFileSync(join(state, JOURNAL), { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK }), { mode: 0o600 });
+    writeFileSync(copy, readFileSync(join(journals, JOURNAL), { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK }), { mode: 0o600 });
     deletionsToReplay({ db, path: copy });
     sync(copy);
     if (privateKey) writeManifest(directory, { set: null, copied: { [JOURNAL]: at }, privateKey });
@@ -120,7 +120,7 @@ function roomBeside({ state, backups, free }) {
 // `put(key, file)`, which stores it. `signer()` returns the key that signs. A failure carries the step it happened in,
 // because its own message may name data. One failure does not stop the rest, above all not the journal.
 export async function backUp({ volume = VOLUME, clock = Date.now, connect, signer, free = freeBytes }) {
-  const now = clock(), state = join(volume, 'state'), backups = join(volume, 'backups'), name = setName(now), sealed = join(backups, '.sealed'), failures = [];
+  const now = clock(), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups'), name = setName(now), sealed = join(backups, '.sealed'), failures = [];
   const attempt = async (code, work) => {
     try { await work(); return true; } catch (cause) { failures.push(Object.assign(new Error('The backup failed.', { cause }), { code: cause.code === 'backup_no_room' ? cause.code : code })); return false; }
   };
@@ -144,7 +144,7 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
   };
 
   // Before the database, so that a run that is killed while it copies that has already sent the journal.
-  const copy = async () => await attempt('journal_copy_failed', () => copyJournal({ state, backups, clock, privateKey })) && privateKey !== null;
+  const copy = async () => await attempt('journal_copy_failed', () => copyJournal({ state, journals, backups, clock, privateKey })) && privateKey !== null;
   let copied = await copy();
   if (copied && remote) await attempt('journal_upload_failed', () => send(join(backups, JOURNAL_DIRECTORY), [JOURNAL], 'journals', identity()));
 

@@ -19,14 +19,14 @@ const hex = key => key.export({ format: 'der', type: 'spki' }).subarray(-32).toS
 
 // A volume whose application runs only inside `running`, as on the host during a restore.
 function host(t) {
-  const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-restore-test-'))), state = join(volume, 'state'), backups = join(volume, 'backups');
+  const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-restore-test-'))), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups');
   const { publicKey, privateKey } = generateKeyPairSync('ed25519'), work = join(volume, 'work');
-  mkdirSync(state); mkdirSync(backups);
+  for (const directory of [state, journals, backups]) mkdirSync(directory);
   t.after(() => rmSync(volume, { recursive: true, force: true }));
   const self = {
-    volume, state, backups, privateKey, publicKey: hex(publicKey), journalPath: join(state, JOURNAL), ready: join(work, 'ready'),
+    volume, state, backups, privateKey, publicKey: hex(publicKey), journalPath: join(journals, JOURNAL), ready: join(work, 'ready'),
     running(now, act) {
-      const store = openStore(join(state, DATABASE)), journal = openDeletionJournal({ db: store.db, path: join(state, JOURNAL), now: () => now });
+      const store = openStore(join(state, DATABASE)), journal = openDeletionJournal({ db: store.db, path: self.journalPath, now: () => now });
       try { return act({ db: store.db, remove: id => transaction(store.db, () => journal.record('account', id)) }); } finally { store.close(); }
     },
     backUp: now => backUp({ volume, clock: () => now, free: () => 2 ** 40, signer: () => privateKey, connect: () => ({ seal: async (directory, names, output) => writeFileSync(output, ''), put: async () => {} }) }),
@@ -35,9 +35,9 @@ function host(t) {
       rmSync(work, { recursive: true, force: true }); mkdirSync(work);
       cpSync(join(from.backups, SET), join(work, 'set'), { recursive: true });
       if (existsSync(join(from.backups, 'journal'))) cpSync(join(from.backups, 'journal'), join(work, 'journal'), { recursive: true });
-      const result = await restore({ state, work, name, publicKey: from.publicKey, now });
+      const result = await restore({ state, live: self.journalPath, work, name, publicKey: from.publicKey, now });
       for (const suffix of ['-wal', '-shm']) rmSync(join(state, DATABASE + suffix), { force: true });
-      for (const file of readdirSync(self.ready)) cpSync(join(self.ready, file), join(state, file));
+      for (const file of readdirSync(self.ready)) cpSync(join(self.ready, file), file === JOURNAL ? self.journalPath : join(state, file));
       return result;
     },
     halts() { const db = new DatabaseSync(join(state, DATABASE)); try { return db.prepare('SELECT reason FROM justup_model_spend_halts ORDER BY provider').all().map(row => row.reason); } finally { db.close(); } },
