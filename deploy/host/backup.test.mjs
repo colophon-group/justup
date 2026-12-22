@@ -759,9 +759,9 @@ test('an unfinished restore without any journal is undone without deleting a dat
   const refused = run(start);
   assert.notEqual(refused.status, 0); assert.match(refused.stdout, /does not fit this database is there and stays/u);
   works(undoing('mv -T /srv/justup_preview/journal/')); rmSync(join(site.state, DATABASE)); works(start);
-  // An earlier attempt left the same deletion, and a line that was cut off is none.
+  // An earlier attempt left the same deletion, and a line that was cut off is none. A `kept` would take back every deletion before it.
   const again = undoing('begun-*.jsonl'), begun = join(site.volume, 'restore', aside('begun-')[0]), secret = join(site.volume, 'root-only');
-  writeFileSync(join(site.volume, 'restore/begun-20260101T000000Z.jsonl'), readFileSync(begun, 'utf8') + '{"at":1,"ki');
+  writeFileSync(join(site.volume, 'restore/begun-20260101T000000Z.jsonl'), readFileSync(begun, 'utf8') + '{"kept":"gone"}\n{"at":1,"ki');
   // A service could have left a link to what only root may read.
   writeFileSync(secret, '{"at":1,"kind":"account","id":"secret"}\n'); const link = join(site.volume, 'restore/begun-20260101T000001Z.jsonl'), before = readFileSync(site.journalPath, 'utf8');
   symlinkSync(secret, link);

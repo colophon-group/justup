@@ -1317,12 +1317,16 @@ class Host:
         """A restore that was cut off in the middle of the swap can leave the old database in place and its log beside the backups.
         Without the log its last changes are lost, so it goes back before anything opens that database. Nothing runs then."""
         state = self.volume / "state"
-        for aside in (self.volume / "backups" / entry["aside"] for entry in mark.get("restored", [])):
-            try:
-                same = os.path.samestat((aside / DATABASE).lstat(), (state / DATABASE).lstat())
-            except FileNotFoundError:
+        try:
+            live = (state / DATABASE).lstat().st_ino
+        except FileNotFoundError:
+            return
+        for entry in mark.get("restored", []):
+            # An entry from an earlier version of this program does not say where the log is.
+            if entry.get("old") != live:
                 continue
-            logs = [name for name in LOGS_OF_DATABASE if os.path.lexists(aside / name)] if same else []
+            aside = self.volume / "backups" / entry["aside"]
+            logs = [name for name in LOGS_OF_DATABASE if os.path.lexists(aside / name)]
             for name in logs:
                 os.replace(aside / name, state / name)
                 # Two names of one file stay both. A log that is still there later would go beside a database that went on.
@@ -1425,6 +1429,7 @@ class Host:
         for unit in (*SERVICES[:2], INGEST[1], ACCEPTED_DROPS, BACKUP[1]):
             if self.runs(unit):
                 raise Refused(f"{unit} runs. Stop Justup first; nothing was recorded")
+        self.return_logs(self.restore_mark())
         return self.application("record-deletion", account, writes=f"{VOLUME}/state {VOLUME}/journal")
 
     def company(self, words: tuple, stdin="") -> dict:
@@ -1594,6 +1599,10 @@ class Host:
     def start_old_database(self, error: BaseException) -> None:
         """After a restore that did nothing. The error that ended it is the one the operator has to read."""
         said = str(error) if isinstance(error, Refused) else "The restore was cut off"
+        try:
+            self.return_logs(self.restore_mark())
+        except OSError as failure:
+            raise Refused(f"{said}. The log of the old database is still beside the backups: {failure.strerror}. Justup is stopped; send check-billing when the volume works again") from None
         if cause := self.database_refusal(self.link("current")):
             raise Refused(f"{said}. The present database is refused too: {DATABASE_REFUSALS[cause]} ({cause}). Justup is stopped{'' if 'live_journal_' in said else '; restore another backup'}") from None
         try:
@@ -1643,7 +1652,7 @@ class Host:
             self.own(ready / name, os.O_RDONLY, mode, self.account("justup-preview-api")[0], self.group(group))
         # Noted first: if this is cut off after the swap, the same request must not take away what was written since.
         mark = self.restore_mark()
-        self.write(self.volume / RESTORING, json.dumps({**mark, "restored": [*mark.get("restored", []), {**restored, "aside": aside.name, "file": (ready / DATABASE).stat().st_ino}]}).encode(), 0o600)
+        self.write(self.volume / RESTORING, json.dumps({**mark, "restored": [*mark.get("restored", []), {**restored, "aside": aside.name, "old": live[DATABASE].stat().st_ino if live[DATABASE].exists() else None, "file": (ready / DATABASE).stat().st_ino}]}).encode(), 0o600)
         self.sync(self.volume)
         waiting = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
         old = [name for name in (*new, *LOGS_OF_DATABASE) if not name.endswith("-shm") and live[name].exists()]

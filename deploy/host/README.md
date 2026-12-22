@@ -704,12 +704,13 @@ from step 4. Only then, move it out before the next attempt:
 ```
 
 After step 3 of the next attempt, add the deletions of all these files to the new journal once, and do not look for them again. The
-command prints how many lines it added; they count as added in step 4. The files are read as the API's user, who could have put
-a link in their place:
+command prints how many lines it added. Step 5 repeats at most that many of them, because a line can name a record that the set
+does not have; a `deletionsToRepeat` printed after this counts those that it has. The files are read as the API's user, who could
+have put a link in their place:
 
 ```sh
 : ${aside:?} && stopped && hand_over $aside/begun-*.jsonl && as_api /bin/sh -euc '
-  grep -hE "^\{\"(at|kept)\":.*\}$" /var/tmp/begun-*.jsonl > /var/tmp/found || [ $? = 1 ]
+  grep -hE "^\{\"at\":.*\}$" /var/tmp/begun-*.jsonl > /var/tmp/found || [ $? = 1 ]
   sort -u /var/tmp/found | tee -a "$JUSTUP_DELETION_JOURNAL_PATH" | wc -l'
 ```
 

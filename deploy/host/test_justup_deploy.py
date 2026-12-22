@@ -1831,6 +1831,47 @@ class DeployTest(unittest.TestCase):
                 self.assertEqual((seen[0]["preview.sqlite"], seen[0][f"preview.sqlite{log}"]), ("live", "live log"))
                 self.assertEqual([path for path in (self.volume / "backups").glob("replaced-*/preview.sqlite-*")], [])
 
+    def test_an_old_database_whose_log_cannot_go_back_is_not_started(self):
+        for placed, lasting in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(placed=placed, lasting=lasting):
+                self.setUp()
+                self.with_backup()
+                replace, broken, synced = os.replace, [True], self.host.sync
+
+                def failing(source, target, **options):
+                    # The new database cannot be placed or kept, and then the log cannot be put back.
+                    name = Path(target).name
+                    if not placed and name == "preview.sqlite" and "backups" not in str(source) or name == "preview.sqlite-wal" and broken[0]:
+                        broken[0] = lasting or name != "preview.sqlite-wal"
+                        raise OSError(5, "Input/output error")
+                    return replace(source, target, **options)
+
+                def syncing(path):
+                    if placed and path.name == "state" and self.state()["preview.sqlite"] == "prepared":
+                        raise OSError(5, "Input/output error")
+                    synced(path)
+
+                with mock.patch.object(tool.os, "replace", failing), mock.patch.object(self.host, "sync", syncing), self.assertRaises((OSError, tool.Refused)) as raised:
+                    self.ask(f"restore {SET} {SET}")
+                if lasting:
+                    self.assertRegex(str(raised.exception), "log of the old database is still beside the backups.*send check-billing")
+                    self.assertEqual((self.started(), self.ask("status")["restoreUnfinished"]), ([], True))
+                    self.billing = self.failure("not_restored")
+                    self.ask("check-billing")
+                self.assertEqual((self.state()["preview.sqlite"], self.state()["preview.sqlite-wal"], self.started()[-1]), ("live", "live log", tool.SERVICES))
+
+    def test_a_deletion_is_recorded_with_the_log_and_an_entry_that_names_no_directory_is_skipped(self):
+        self.with_backup()
+        self.cut_off(f"restore {SET} {SET}", self.cut_at_replace("preview.sqlite"))
+        mark = self.volume / tool.RESTORING
+        noted = json.loads(mark.read_text())
+        noted["restored"].insert(0, {"set": SET, "journal": None, "opened": False, "file": 1})
+        mark.write_text(json.dumps(noted))
+        self.unit_states, seen = {}, []
+        self.host.application = lambda *words, **options: (seen.append(self.state()), {})[1]
+        tool.handle(self.host, ["record-deletion", "acc_1"], "", None)
+        self.assertEqual(seen[0]["preview.sqlite-wal"], "live log")
+
     def test_a_log_whose_two_names_are_both_left_is_given_back_once(self):
         self.with_backup()
         def cut_at_removal(kill):
