@@ -11,6 +11,8 @@ import { describeRelease, packRelease } from './release.mjs';
 
 export const RUNTIMES = JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
 export const ARCHIVE = 'justup-release.tar.gz';
+// Files that must accompany a shipped file: the catalogue is derived from OpenAI Codex under this licence.
+const COMPANIONS = { 'server/model-catalogue.json': ['server/codex-LICENSE'] };
 const UNIT = /^deploy\/(?:[^/]+\/)+([^/]+\.(?:service|timer|slice|socket|mount))$/u;
 // Installed by root on the host: the deployment command, service users and login rule.
 const HOST_FILE = /^deploy\/host\/(justup[^/]*)$/u;
@@ -59,7 +61,8 @@ async function placeSource(root, git, sourceSha, entryPoints) {
   for (const [name, from] of reached) {
     const bytes = read(name, from);
     await place(root, `app/${name}`, bytes);
-    if (name.endsWith('.mjs')) for (const next of references(name, bytes.toString())) if (!reached.has(next)) reached.set(next, name);
+    const named = [...(name.endsWith('.mjs') ? references(name, bytes.toString()) : []), ...(COMPANIONS[name] ?? [])];
+    for (const next of named) if (!reached.has(next)) reached.set(next, name);
   }
   for (const name of blobs.keys()) {
     const unit = UNIT.exec(name), file = unit ? null : HOST_FILE.exec(name);

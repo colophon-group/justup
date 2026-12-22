@@ -35,7 +35,9 @@ AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=yes
 PrivateDevices=yes
-PrivateTmp=yes
+# Temporary files stay off the root disk: a small /tmp in memory, SQLite's /var/tmp on the volume.
+TemporaryFileSystem=/tmp:size=32M,mode=1777,nosuid,nodev
+BindPaths=/srv/justup_preview/tmp/api:/var/tmp
 InaccessiblePaths=-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -52,6 +54,7 @@ LockPersonality=yes
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
 LimitCORE=0
+LogNamespace=justup
 StandardOutput=journal
 StandardError=journal
 

@@ -20,6 +20,16 @@ swap) and its files stay on a fixed-size volume at `/srv/justup_preview`.
 Every service has its own user (`justup.sysusers.conf`) without capabilities, and cannot see home directories,
 Docker or mounted volumes. No unit runs the company research broker, a backup or the JEV qualification command.
 
+Temporary files stay off the root disk: `/tmp` is a small in-memory file system and `/var/tmp`, where SQLite
+writes, is a directory on the volume.
+
+## Logs
+
+The services log to the journal namespace `justup` (`justup.journald.conf`), apart from the host's journal and
+limited to 128 MB on the root disk. Files rotate daily and are deleted once their first entry is six days old, so
+entries go within the seven days the privacy notice names. A deployment is refused when that file differs, is
+overridden, or older entries remain. Read the logs as root with `journalctl --namespace=justup`.
+
 ## justup-deploy
 
 `justup-deploy` is the only program that changes the installation. It refuses every service and path that is not
@@ -33,9 +43,14 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`:
 | `status` | Prints the releases, unit states and free disk. |
 
 A deployment is refused when the root disk has less than 5 GB free, the volume is not mounted or lacks room, or
-the units differ from the installed ones. A release is healthy when `/api/v1/version` reports its commit and
+the units or host files differ from the installed ones. An upload that stalls for a minute or takes over
+15 minutes ends. A release is healthy when `/api/v1/version` reports its commit and
 build ID, the runner is ready and the services are active, within 90 seconds. Otherwise the release before it
-runs again; without one, Justup is stopped. The database is not part of a rollback.
+runs again; without one, Justup is stopped. If an activation is cut
+off, `rollback` returns to the last release that proved healthy.
+
+The database is not part of a rollback. A release that raises `SCHEMA_VERSION` ([schema](../../docs/schema.md))
+cannot be rolled back: older code refuses the new database. Take a database backup before deploying one.
 
 Two releases stay on the volume. When there is no room for the new one beside both, the older is deleted first.
 
@@ -52,11 +67,24 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    mkfs.ext4 -q /var/lib/justup-preview.disk
    ```
 
-2. Extract a [release](../release/README.md) into a new directory that only root can write, under `umask 022`.
-3. Run its installer with the build ID:
+2. Copy the archive to the host and compare it with the SHA-256 the [release build](../release/README.md) printed
+   on the operator's machine. Go on only when `sha256sum` prints `OK`: the next step runs a program from the
+   archive as root.
 
    ```sh
-   python3 -I <release>/host/justup-deploy install <release> <build-id>
+   scp justup-release.tar.gz root@<host>:/root/justup-release.tar.gz
+   ssh root@<host>
+   echo '<archive-sha256>  /root/justup-release.tar.gz' | sha256sum -c
+   ```
+
+3. In the same root session, extract it into a new directory and run its installer with the build ID:
+
+   ```sh
+   umask 022
+   mkdir /root/justup-release
+   tar -xzf /root/justup-release.tar.gz -C /root/justup-release
+   python3 -I /root/justup-release/host/justup-deploy install /root/justup-release <build-id>
+   rm -r /root/justup-release /root/justup-release.tar.gz
    ```
 
 4. Give the deployment key one forced command, in `/home/justup-deploy/.ssh/authorized_keys`. Root owns the
@@ -67,6 +95,11 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    ```
 
 ## Deploy
+
+The archive an operator builds from a commit on `main` is the authoritative build, and its build ID is the one to
+deploy. Build it only when the `Release build` check of that commit is green. CI uploads no archive, because
+artifacts of this public repository would publish the bundled third-party programs; its run shows that the commit
+builds. The host checks every file against the build ID, so what the operator built is what runs.
 
 Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 

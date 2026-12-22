@@ -19,4 +19,4 @@ The service reads the application from `/srv/justup_preview/current/app`, runs i
 It may reach public addresses and the local DNS stub `127.0.0.53` only: other loopback, link-local and private
 ranges are denied, so it cannot reach the API, the runner or other hosts on the private network. System calls are
 limited to `@system-service`, and it cannot create namespaces or see other processes. It needs outbound HTTPS to the three source hosts. Its
-output goes to the journal; a failed run leaves the unit failed until the next one.
+output goes to the `justup` [log namespace](../host/README.md#logs); a failed run leaves the unit failed until the next one.

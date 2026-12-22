@@ -1,5 +1,6 @@
 """Deployments against a temporary root with a recording service manager. Run by host.test.mjs, which builds the releases."""
 import datetime
+import http.client
 import importlib.machinery
 import importlib.util
 import io
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -40,6 +42,7 @@ class DeployTest(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="justup-host-"))
         self.addCleanup(shutil.rmtree, self.root)
         self.commands, self.broken, self.free, self.ticks = [], set(), 20 * 1000**3, 0
+        self.old_logs, self.dead_units, self.version_error = "", set(), None
         (self.root / "etc/systemd/system").mkdir(parents=True)
         (self.root / "var/lib").mkdir(parents=True)
         (self.root / "var/lib/justup-preview.disk").touch()
@@ -56,11 +59,18 @@ class DeployTest(unittest.TestCase):
         self.ticks += 1
         return datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(seconds=self.ticks)
 
-    def run_command(self, *command):
+    def run_command(self, *command, stdin=""):
         self.commands.append(command)
+        if command[0] == "journalctl":
+            return self.old_logs
+        # Like the real one: several units are active when any one of them is.
+        if command[1] == "is-active" and self.dead_units.issuperset(command[2:]):
+            raise subprocess.CalledProcessError(3, command, output="inactive\n")
         return "active\n"
 
     def version(self, slot):
+        if self.version_error:
+            raise self.version_error
         release = json.loads((slot / "release.json").read_text())
         running = json.loads((self.host.link("current") / "release.json").read_text())
         self.assertEqual(release["buildId"], running["buildId"])
@@ -128,8 +138,8 @@ class DeployTest(unittest.TestCase):
         used = [command for command in self.commands if command[0] == "systemctl"]
         self.assertTrue(used)
         for command in used:
-            self.assertLessEqual(set(command[2:]), tool.UNITS)
-        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "visudo", "systemd-sysusers"})
+            self.assertLessEqual(set(command[2:]), tool.MANAGED)
+        self.assertEqual({command[0] for command in self.commands}, {"systemctl", "visudo", "systemd-sysusers", "journalctl"})
 
     def test_rollback_returns_to_the_previous_release(self):
         self.install()
@@ -154,6 +164,7 @@ class DeployTest(unittest.TestCase):
             self.deploy(0)
         self.assertIsNone(self.host.link("current"))
         self.assertEqual(self.commands[-1], ("systemctl", "stop", *tool.INGEST, *tool.SERVICES))
+        self.assertFalse(self.host.activating())
         self.assertEqual(self.slots(), [])
 
     def test_the_root_disk_floor_stops_a_deployment_before_it_reads_anything(self):
@@ -198,8 +209,124 @@ class DeployTest(unittest.TestCase):
             self.deploy()
         self.assertIsNone(self.host.link("current"))
 
+    def test_one_dead_unit_or_a_broken_answer_is_unhealthy(self):
+        self.install()
+        self.deploy(0)
+        for unit in tool.SERVICES:
+            self.dead_units = {unit}
+            with self.subTest(unit), self.assertRaisesRegex(tool.Refused, "needs an operator"):
+                self.deploy(1)
+        self.dead_units = set()
+        self.version_error = http.client.BadStatusLine("x")
+        with self.assertRaisesRegex(tool.Refused, "needs an operator"):
+            self.deploy(1)
+        self.version_error = None
+        self.assertEqual(self.host.status()["current"]["buildId"], RELEASES[0][1])
+        self.deploy(1)
+
+    def test_a_crash_at_any_step_keeps_the_last_good_release(self):
+        class Crash(BaseException):
+            pass
+
+        for action in ("deploy", "rollback"):
+            for step in range(1, 40):
+                with self.subTest(action=action, step=step):
+                    self.setUp()
+                    self.install()
+                    self.deploy(0)
+                    if action == "rollback":
+                        self.deploy(1)
+                    good = self.host.status()["current"]["buildId"]
+                    remaining = [step]
+
+                    def dying(call):
+                        def attempt(*args):
+                            # From the crash on, nothing this process does takes effect.
+                            remaining[0] -= 1
+                            if remaining[0] <= 0:
+                                raise Crash
+                            return call(*args)
+                        return attempt
+
+                    for name in ("set_link", "set_activating", "systemctl"):
+                        setattr(self.host, name, dying(getattr(self.host, name)))
+                    crashed = False
+                    try:
+                        self.deploy(1) if action == "deploy" else self.host.rollback()
+                    except Crash:
+                        crashed = True
+                    if not crashed:
+                        break
+                    self.host = self.make_host()
+                    known = self.host.link("previous") if self.host.activating() else self.host.link("current")
+                    self.assertEqual(json.loads((known / "release.json").read_text())["buildId"], good)
+                    # A next release that fails, with no room to spare, still returns to the good one.
+                    self.broken = {RELEASES[1 - [build for _, build in RELEASES].index(good)][1]}
+                    with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
+                        self.deploy(1 - [build for _, build in RELEASES].index(good))
+                    self.assertEqual(self.host.status()["current"]["buildId"], good)
+            self.assertFalse(crashed)
+            self.assertGreater(step, 5)
+
+    def test_a_signal_during_activation_returns_to_the_release_before(self):
+        self.install()
+        self.deploy(0)
+        answers = [tool.Interrupted(15), None]
+        answer = self.host.version
+
+        def interrupted(slot):
+            error = answers.pop(0)
+            if error:
+                raise error
+            return answer(slot)
+
+        self.host.version = interrupted
+        with self.assertRaises(tool.Interrupted):
+            self.deploy(1)
+        self.host.version = answer
+        self.assertEqual(self.host.status()["current"]["buildId"], RELEASES[0][1])
+        self.assertFalse(self.host.activating())
+
+    def test_a_link_in_place_of_the_generation_file_is_not_followed(self):
+        self.install()
+        generation, target = self.root / "srv/justup_preview/state/private-generation", self.root / "shadow"
+        target.write_text("root only\n")
+        target.chmod(0o600)
+        generation.unlink()
+        generation.symlink_to(target)
+        self.install()
+        self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("root only\n", 0o600))
+
+    def test_a_stalled_upload_ends(self):
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        with self.assertRaisesRegex(tool.Refused, "stalled"):
+            tool.Upload(reader, idle=0.01).read(1)
+        os.write(writer, b"x")
+        with self.assertRaisesRegex(tool.Refused, "stalled"):
+            tool.Upload(reader, total=0).read(1)
+        self.assertEqual(tool.Upload(reader).read(8), b"x")
+
+    def test_log_retention_is_installed_and_checked(self):
+        self.install()
+        conf = self.root / "etc/systemd/journald@justup.conf"
+        self.assertEqual(conf.read_bytes(), (HERE / "justup.journald.conf").read_bytes())
+        self.deploy(0)
+        self.old_logs = "an old entry\n"
+        with self.assertRaisesRegex(tool.Refused, "older than seven days"):
+            self.deploy(1)
+        self.old_logs = ""
+        conf.write_text("[Journal]\nMaxRetentionSec=1month\n")
+        with self.assertRaisesRegex(tool.Refused, "journald@justup.conf differs"):
+            self.deploy(1)
+        conf.with_name("journald@justup.conf.d").mkdir()
+        with self.assertRaisesRegex(tool.Refused, "overrides the log retention"):
+            self.deploy(1)
+        self.assertEqual(self.host.status()["current"]["buildId"], RELEASES[0][1])
+
     def test_foreign_services_and_paths_are_refused(self):
-        for unit in ("jobseek-lightpanda-network.service", "murmur.service", "cloudflared.service", "docker.service", "justup-other.service"):
+        for unit in ("systemd-journald.service", "jobseek-lightpanda-network.service", "murmur.service", "cloudflared.service", "docker.service", "justup-other.service"):
             with self.subTest(unit), self.assertRaisesRegex(tool.Refused, "Not a Justup unit"):
                 self.host.systemctl("stop", unit)
         for path in ("/mnt/murmur/data", "/var/lib/docker", "/etc/systemd/system/docker.service", "/srv/justup_preview/../jobseek", "/srv/justup_preview_other"):

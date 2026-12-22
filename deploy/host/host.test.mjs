@@ -27,13 +27,20 @@ test('every service has its own user, a memory limit, the shared slice and the s
   assert.equal(new Set(users).size, services.length);
   for (const [name, text] of services) {
     for (const line of ['Slice=justup-preview.slice', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateDevices=yes',
-      'PrivateTmp=yes', 'ProtectProc=invisible', 'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes', 'SystemCallFilter=@system-service', 'LimitCORE=0']) {
+      'LogNamespace=justup', 'ProtectProc=invisible', 'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes', 'SystemCallFilter=@system-service', 'LimitCORE=0']) {
       assert.ok(text.split('\n').includes(line), `${name}: ${line}`);
     }
     assert.match(text, /^MemoryMax=\d+M$/mu, name);
+    assert.match(text, /^TemporaryFileSystem=\/tmp:size=\d+M/mu, name);
+    assert.match(text, /\/var\/tmp:size=\d+M|^BindPaths=\/srv\/justup_preview\/tmp\/[a-z]+:\/var\/tmp$/mu, name);
     assert.match(text, /^InaccessiblePaths=.*docker\.sock/mu, name);
     assert.match(text, /^IPAddressDeny=(?:any$|.*10\.0\.0\.0\/8 172\.16\.0\.0\/12 192\.168\.0\.0\/16)/mu, name);
   }
+});
+
+test('logs leave within seven days: one-day files, deleted at six days', async () => {
+  const lines = (await readFile(join(here, 'justup.journald.conf'), 'utf8')).split('\n');
+  for (const line of ['MaxFileSec=1day', 'MaxRetentionSec=6day']) assert.ok(lines.includes(line), line);
 });
 
 test('the login rule allows one command without arguments', async () => {

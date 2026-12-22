@@ -30,7 +30,7 @@ AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=yes
 PrivateDevices=yes
-PrivateTmp=yes
+TemporaryFileSystem=/tmp:size=8M,mode=1777,nosuid,nodev /var/tmp:size=8M,mode=1777,nosuid,nodev
 InaccessiblePaths=-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -47,6 +47,7 @@ LockPersonality=yes
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
 LimitCORE=0
+LogNamespace=justup
 StandardOutput=journal
 StandardError=journal
 
