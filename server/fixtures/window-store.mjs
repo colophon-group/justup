@@ -1,6 +1,5 @@
 // A small generated posting window and read accounting for the feed read tests.
 // Read when adding a read of the window: it must return what `windowJobs` defines.
-import { createHash } from 'node:crypto';
 import { openStore, DAY_MS } from '../store.mjs';
 import { canonicalCompanyId } from '../company-identities.mjs';
 
@@ -38,19 +37,17 @@ export function generatedJobs(count, companies, random) {
       firstObserved: iso(WINDOW_AT - Math.min(28, Math.floor(random() * 30)) * DAY_MS / 2), lastObserved: iso(WINDOW_AT),
       locales: pick([['en'], ['de'], ['de-CH'], ['fr', 'en'], ['pt-BR'], []]),
       locations: Array.from({ length: Math.floor(random() * 3) }, () => ({ id: null, name: pick(places), workplace: pick(['onsite', 'remote', 'hybrid', null]), geoType: 'city' })),
-      employmentTypes: pick([['full_time'], ['part_time'], ['full_time', 'contract'], []]), seniority: seniority && { id: seniority, name: seniority },
+      employmentTypes: pick([['full_time'], ['part_time'], ['full_or_part'], ['full_time', 'contract'], []]), seniority: seniority && { id: seniority, name: seniority },
       occupation: random() < 0.7 ? { id: String(1 + Math.floor(random() * 6)), name: 'Role' } : null,
-      salary: random() < 0.4 ? { min, max: min + 10_000, currency: 'EUR', period: 'year' } : null, bodyText: null,
-      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(WINDOW_AT), bodyFetchedAt: null, bodyUrl: null, bodySha256: null,
-        textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } };
+      salary: random() < 0.4 ? { min, max: min + 10_000, currency: 'EUR', period: 'year' } : null,
+      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(WINDOW_AT) } };
   });
 }
 
-/** One successful sweep at `at` that returns exactly `jobs`, and reads the description of each that has a `bodyText`. */
+/** One successful sweep at `at` that returns exactly `jobs`. */
 export function sweepWindow(store, jobs, at, observations = []) {
   return store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), found: jobs.length,
-    jobs: jobs.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: iso(at), ...(job.bodyText && { bodyFetchedAt: iso(at),
-      textSha256: createHash('sha256').update(job.bodyText).digest('hex'), bodyBytes: Buffer.byteLength(job.bodyText) }) } })), observations });
+    jobs: jobs.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: iso(at) } })), observations });
 }
 
 /**

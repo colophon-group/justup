@@ -494,7 +494,7 @@ for (const kind of ['session', 'visitor', 'access']) {
     await reader.clock.runFor(1);
     if (kind === 'access') {
       await reader.locator('#account-open').click();
-      await expect(reader.locator('#account-access')).toHaveText('Paid access has ended.');
+      await expect(reader.locator('#access-plan')).toHaveText('Paid access ended');
       await expect(reader.locator('#account-name')).toHaveText('Alpha');
       await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
     } else {

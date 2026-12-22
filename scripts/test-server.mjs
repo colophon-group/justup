@@ -1,8 +1,8 @@
 // Run every available server contract; read when adding the first backend or changing suite discovery.
 import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { runNodeTests } from './test-node.mjs';
 
 export function discoverNodeTests(root, scope) {
   const directory = resolve(root, scope);
@@ -19,7 +19,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   if (tests === null) console.log('Server suite unavailable: this candidate has no server directory.');
   else {
     console.log(`Server contract files:\n${tests.join('\n')}`);
-    const result = spawnSync(process.execPath, ['--test', ...tests], { stdio: 'inherit' });
-    process.exit(result.status ?? 1);
+    runNodeTests(tests);
   }
 }

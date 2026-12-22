@@ -18,7 +18,7 @@ over HTTPS; every other host, port or method outside that origin gets 403.
   compiled-byte packaging and drift detection.
 
 The public-document suite imports the built Worker, so run `npm run build` first. Then run
-`node --test deploy/frontend/*.test.mjs`.
+`npm run test:node -- deploy/frontend/*.test.mjs`.
 
 ## Web build
 
@@ -51,7 +51,8 @@ node deploy/frontend/site.mjs rollback <version-id>
   record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
 - `smoke` compares every served file with the release.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
-  [ingest sweep](../../docs/job-data.md) and exits with 1 when the last ingest run failed or was refused, the API no
+  [ingest sweep](../../docs/job-data.md) and the age of the listings, counted from the source's last change
+  ([freshness](../../docs/job-data.md#freshness)). A recent sweep with old listings means that the source stands still. It exits with 1 when the last ingest run failed or was refused, the API no
   longer calls the listings current or has paused them, or the API or runner is not ready.
 - `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
   one that served before the active release, never one that was itself rolled back. It reads the last ten versions and

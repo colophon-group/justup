@@ -98,15 +98,19 @@ report never includes a listing that guests may not see. Missing or stale import
 historical observation, source generation and publication have their own explicit
 timestamps; none are replaced with the request time.
 
+`freshness.listings` is `fresh` until 24 hours after the source's last change that a successful ingest run read, and
+`unavailable` from then on or without such a run ([freshness](job-data.md#freshness)). `fresh` therefore means
+usable, not live.
+
 `provenance.importVerifiedAt` and `importGeneration` identify the last successful
-ingest run. `sampleObservedFrom`/`sampleObservedThrough` are the start and end of that
+ingest run. `importVerifiedAt` is the source's last change that it read. `sampleObservedFrom`/`sampleObservedThrough` are the start and end of that
 run, which observed every eligible sample row (null for an empty sample).
 
 ## Read current structured samples
 
 `scope.kind` is `eligible_public_listing_sample`. Its `firstObservedFrom` and
 `firstObservedThrough` describe the rolling 14-day to 48-hour source discovery
-window. This is the same fresh, active, unreserved public eligibility boundary
+window. This is the same active, unreserved public eligibility boundary
 used by the guest feed. It is independent of cookies, paid access, follows,
 private requests and saved search criteria. `completeCompanyCoverage:false`
 always applies: the source crawls the company's career pages, which need not list
@@ -272,8 +276,8 @@ rewrite supplies identity proof. A shared host never merges distinct source IDs
 or binds an imported company to an accepted request. Only a monitoring approval
 that names the source company joins the two; until then requested and imported
 companies on one domain have separate reports, follows and priority. Missing,
-invalid or duplicate rows omit host metadata, and a failed lookup fails
-the run. A recorded host is not replaced. No new credential, network host,
+invalid or duplicate rows omit host metadata. A failed lookup leaves the
+remaining hosts unread, and the next run asks for them again. A recorded host is not replaced. No new credential, network host,
 source write or crawler setup is involved. Raw source posting IDs/company IDs
 remain unchanged. Existing stored aliases are preserved.
 

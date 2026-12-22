@@ -1,0 +1,53 @@
+# Mails the operator when a problem starts, changes or ends. It reads unit states, the Justup journal and the public site.
+[Unit]
+Description=Justup operator mail
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/justup_preview
+ConditionPathExists=/srv/justup_preview/current
+
+[Service]
+Type=oneshot
+User=justup-alert
+Group=justup-alert
+# Reads the journal; the host's own journal is hidden below.
+SupplementaryGroups=systemd-journal
+Slice=justup-preview.slice
+WorkingDirectory=/srv/justup_preview/current/app
+EnvironmentFile=/srv/justup_preview/current/config/alert.env
+ExecStart=/srv/justup_preview/current/runtime/bin/node deploy/host/alert.mjs
+TimeoutStartSec=3min
+MemoryMax=128M
+TasksMax=32
+LimitNOFILE=256
+ReadWritePaths=/srv/justup_preview/alert
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressAllow=127.0.0.53/32
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+TemporaryFileSystem=/tmp:size=8M,mode=1777,nosuid,nodev /var/tmp:size=8M,mode=1777,nosuid,nodev
+InaccessiblePaths=-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home -/var/log/journal/%m -/run/log/journal/%m -/srv/justup_preview/state
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+LimitCORE=0
+LogNamespace=justup
+StandardOutput=journal
+StandardError=journal

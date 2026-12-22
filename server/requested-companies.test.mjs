@@ -422,10 +422,12 @@ test('a company published under the wrong source goes back to its requesters and
   const before=f.stored();
   for(const [args,code] of [[[entry,SOURCE,revision+1],'revision_conflict'],[[entry,RIGHT,revision],'revision_conflict'],[[first.companyId,SOURCE,revision],'not_found'],[[randomUUID(),SOURCE,revision],'not_found']])assert.throws(()=>f.makePrivate(...args),{code});
   assert.equal(f.stored(),before);
+  const reportedAt=async()=>(await f.get(`/companies/${SOURCE}/report`)).body.asOf,asOf=await reportedAt();
+  f.advance(1000);assert.equal(await reportedAt(),asOf,'the report is kept');
 
   assert.deepEqual(f.makePrivate(entry,SOURCE,revision),{companyId:entry,revision:revision+1,changed:true});
   assert.deepEqual(f.progress.published().items,[]);
-  for(const id of [SOURCE,entry,first.companyId])assert.equal((await f.get(`/companies/${id}`)).status,404);
+  for(const id of [SOURCE,entry,first.companyId])for(const suffix of ['','/report'])assert.equal((await f.get(`/companies/${id}${suffix}`)).status,404);
   assert.doesNotMatch(JSON.stringify((await f.get('/companies')).body),/quillmoss/iu);
   const [alice]=await requestsOf(f,'alice'),[bob]=await requestsOf(f,'bob');
   assert.equal(alice.companyId,first.companyId);

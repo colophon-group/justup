@@ -1,7 +1,10 @@
 // The company hiring report. Every section renders only from facts the company and its report supply.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { FollowButton, FollowNotice } from "./FollowButton.tsx";
 import type { FollowControl } from "./useFollows.ts";
+import type { AskToSignIn } from '../../app/useSignedIn.ts';
+import { PriorityControl } from './CompaniesPage.tsx';
+import type { RequestedCompanies } from './useRequestedCompanies.ts';
 import { pageHref, replaceLocation } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { ApiError, type ApiClient, errorText, isAbortError } from '../../api/client';
@@ -9,13 +12,13 @@ import type { PublicDocumentState } from '../../public/metadata.ts';
 import type { Company, CompanyReport } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
 import { useFocusAfterRemoval } from '../../shared/useFocusAfterRemoval.ts';
-import { companyCoverageLabel, isBeingAdded, listingsUpdated, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
+import { canPrioritize, catalogueStatus, companyCoverageLabel, isBeingAdded, listingsUpdated, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
 import { HiringOverTime } from './HiringOverTime.tsx';
 import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics } from './ReportFigures.tsx';
 import { CompanyGlobe } from './CompanyGlobe';
 import { CompanyPositions } from './CompanyPositions.tsx';
 
-function ReportPending() {
+function ReportPending({ children }: { children: ReactNode }) {
   const { t } = useInterfaceLocale();
   return <section className="report-pending" aria-labelledby="report-pending-title">
     <span className="report-pending-mark" aria-hidden="true">↗</span>
@@ -23,6 +26,7 @@ function ReportPending() {
       <span className="eyebrow">{t('ON OUR RADAR')}</span>
       <h2 id="report-pending-title">{t('First report incoming.')}</h2>
       <p>{t('The company is in the catalogue. Its hiring history starts when we begin checking the career pages.')}</p>
+      {children}
     </div>
   </section>;
 }
@@ -56,10 +60,10 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
   </section>;
 }
 
-export interface CompanyPageProps { follows?: FollowControl | undefined; client: ApiClient; id: string; fullAccess?: boolean; positionsReady?: boolean; monitoringClock?: MonitoringClock | null; initialCompany?: Company | undefined; initialReport?: CompanyReport | undefined; onDocumentState?: ((id: string, state: PublicDocumentState) => void) | undefined;
+export interface CompanyPageProps { follows?: FollowControl | undefined; requests: RequestedCompanies; client: ApiClient; id: string; fullAccess?: boolean; positionsReady?: boolean; monitoringClock?: MonitoringClock | null; initialCompany?: Company | undefined; initialReport?: CompanyReport | undefined; onDocumentState?: ((id: string, state: PublicDocumentState) => void) | undefined;
   /** Signed out, Follow is shown and opens sign-in. */
-  onSignIn?: ((reason?: string) => void) | undefined; signedIn?: boolean }
-export function CompanyPage({ client, id, fullAccess = false, positionsReady = false, monitoringClock = null, initialCompany, initialReport, onDocumentState, follows, onSignIn, signedIn = false }: CompanyPageProps) {
+  onSignIn?: AskToSignIn | undefined; signedIn?: boolean }
+export function CompanyPage({ client, id, fullAccess = false, positionsReady = false, monitoringClock = null, initialCompany, initialReport, onDocumentState, follows, requests, onSignIn, signedIn = false }: CompanyPageProps) {
   const { t, locale, notice } = useInterfaceLocale();
   const [company, setCompany] = useState<Company | null>(initialCompany ?? null);
   const [report, setReport] = useState<CompanyReport | null>(initialReport ?? null);
@@ -97,6 +101,8 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   // The public report and positions do not know a company that is still being added.
   const beingAdded = isBeingAdded(company);
   const pending = beingAdded || companyReport?.reportState === 'pending';
+  const priority = (place: 'report-header' | 'report-pending') => pending && requests.mode && canPrioritize(catalogueStatus(company, locale, monitoringTime))
+    ? <PriorityControl place={place} company={company} requests={requests} mode={requests.mode} onSignIn={onSignIn} /> : null;
   const updated = listingsUpdated(company, locale);
   const coveredFrom = companyReport?.listingActivity?.coveredFrom;
   return <section id="company-page" className="page">
@@ -115,7 +121,8 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         {companyReport?.fileNumber ? <span className="report-edition">{t('Company file')} / {String(companyReport.fileNumber).padStart(3, '0')}</span> : null}
         <div className="report-header-actions">
           <FollowButton companyId={company.id} name={company.name} follows={follows}
-            onSignIn={!signedIn && onSignIn ? () => onSignIn('Follow companies and keep them in your edition.') : undefined} />
+            onSignIn={signedIn ? undefined : onSignIn} />
+          {priority('report-header')}
           {positionsReady && !pending ? <a className="button dark" href="#positions">{t('See positions')} <span aria-hidden="true">↗</span></a> : null}
         </div>
         {pending ? <span className="report-since">{t('First report incoming')}</span>
@@ -123,8 +130,9 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
       </div>
     </header>
     <FollowNotice follows={follows} />
+    {pending && requests.error ? <p role="status" className="follow-notice">{notice(requests.error)}</p> : null}
     {reportRead === 'loading' ? <p className="report-loading" role="status"><span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Opening the company report…')}</span></p> : null}
-    {pending ? <ReportPending /> : <>
+    {pending ? <ReportPending>{priority('report-pending')}</ReportPending> : <>
       {companyReport?.listingActivity ? <HiringOverTime activity={companyReport.listingActivity} stale={companyReport.reportState === 'stale'} /> : null}
       {companyReport && hasMetrics(companyReport) ? <ReportMetrics report={companyReport} /> : null}
       {companyReport?.hiringRoles || companyReport?.roleSalaries ? <div className="report-analysis-grid">

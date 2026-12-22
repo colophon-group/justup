@@ -55,8 +55,7 @@ export function readMatchingCases(split = 'heldout') {
 // ordered by a hash of their id, so labels do not follow their order in the file.
 export function matchingBatches(conditions) {
   return conditions.flatMap(({ condition, postings }) => {
-    let jobs = postings.map((posting) => ({ id: posting.id, title: posting.title, companyName: posting.companyName, bodyText: posting.descriptionText,
-      evidenceHash: sha256(posting.descriptionText), evidence: { aiEligible: true, truncated: false } }))
+    let jobs = postings.map((posting) => ({ id: posting.id, title: posting.title, companyName: posting.companyName, bodyText: posting.descriptionText }))
       .sort((a, b) => (sha256(a.id) < sha256(b.id) ? -1 : 1));
     const batches = [];
     while (jobs.length) {

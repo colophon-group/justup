@@ -46,7 +46,7 @@ export function JobRow({
   }, []);
   const posting = useRef<HTMLAnchorElement>(null),
     pay = salaryText(job.salary, locale, { compact: true });
-  const locations = job.locations.map((location) => location.name).join(", "),
+  const locations = job.locations.map((location) => location.name).filter(Boolean).join(", "),
     workplaces = [...new Map(job.locations.flatMap((location) => location.workplace
       ? [[metadataText(location.workplace, locale), workplaceKind(location.workplace)] as const] : []))];
   const Title = onCompanyPage ? "h3" : "h2";
