@@ -52,7 +52,10 @@ build ID, the runner is ready and the services are active, within 90 seconds. Ot
 runs again; without one, Justup is stopped. If an activation is cut
 off, `rollback` returns to the last release that proved healthy.
 
-A rollback also restores the older secrets. After replacing a leaked or revoked secret, deploy again instead.
+A rollback also restores the older secrets and notices. After replacing a leaked or revoked secret, deploy again
+instead. When `JUSTUP_TRUSTED_INGRESS_SECRET` or a notice has changed between the two releases, roll the
+[site](../frontend/README.md) back as well, or deploy the older release again with the new secret: the Worker sends the
+secret it was deployed with and serves the notices of its own release.
 
 The database is not part of a rollback. A release that raises `SCHEMA_VERSION` ([schema](../../docs/schema.md))
 cannot be rolled back: older code refuses the new database. Take a database backup before deploying one.
@@ -159,11 +162,13 @@ node deploy/host/config.mjs write release <private-directory>/config
 2. Read the privacy and usage notices in `release/web/assets/` in all languages. When their text is approved, set
    `JUSTUP_NOTICES_SHA256` to the `noticesSha256` the [release build](../release/README.md) printed. Between
    releases it changes only when a notice does.
-3. Set the other settings of the [settings list](settings.md) in the environment, by a secret manager or a private
-   shell. Do not write a secret into a command. Every switch has to be stated, also when it is `false`.
-4. Run `write`. It refuses an incomplete, unknown or contradictory setting and names each one. It then reads the
-   files with the code of the API, the runner and the ingest, and refuses notices that are not approved in every
-   language. It writes nothing when anything is wrong.
+3. Set the other settings of the [settings list](settings.md) in an otherwise clean environment, by a secret manager:
+   a key left in the shell by other work would be taken too. Do not write a secret into a command. Every switch has
+   to be stated, also when it is `false`.
+4. Run `write`. It refuses an incomplete, unknown or contradictory setting and names each one. It then tries the
+   settings on the code of the API, the runner and the ingest, with an empty database in memory, and refuses notices
+   that are not approved in every language. It writes nothing when anything is wrong. Delete the directory if `write`
+   is killed: it may be incomplete.
 
 The report names the settings that were given, left at their default, or not used because their switch is off, never a
 value. The directory has mode 0700 and the files 0600; `justup-deploy` stores them as root, and only `runner.json` can
@@ -178,7 +183,11 @@ node deploy/host/config.mjs check release <private-directory>/config
 | `api.env` | The API; `justup-deploy` reads the origin, the ingress secret and the approved notices. |
 | `runner.env`, `runner.json` | The runner. |
 | `tunnel.env` | The tunnel connector. |
-| `ingest.env` | The ingest. `justup-deploy` accepts a request without it. |
+| `ingest.env` | The ingest. |
+
+`justup-deploy` compares the names once more. The release carries the settings list as `settings.json`, and a
+configuration that lacks a setting, or has an unknown or misspelt one, is refused before any service stops. It does
+not check values; `write` and `check` do.
 
 To add a setting, add one entry to `settings.mjs` and print the list again with
 `node deploy/host/config.mjs guide > deploy/host/settings.md`. `config.test.mjs` fails when the list, the printed

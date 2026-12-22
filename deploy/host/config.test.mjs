@@ -15,28 +15,17 @@ import { describeNotices, noticePath } from '../../server/policy-proof.mjs';
 import { POLICY_LOCALES, policyState } from '../../server/policies.mjs';
 import { bindRunnerConfig, RUNNER_KEYS } from '../../server/runner-adapter.mjs';
 import { describeRelease } from '../release/release.mjs';
-import { checkConfig, unitEnvironment, Unfit, writeConfig } from './config.mjs';
+import { checkConfig, exampleSettings, unitEnvironment, Unfit, writeConfig } from './config.mjs';
 import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } from './settings.mjs';
 
 process.umask(0o022);
 const COMMIT = 'a'.repeat(40), ORIGIN = 'https://site.example.test', VERSION = 'synthetic-1';
 const page = (path, version = VERSION) => `<title>${path}</title><meta name="justup-policy-version" content="${version}"><meta name="justup-policy-reviewed" content="true">`;
-const locales = version => JSON.stringify(Object.fromEntries(POLICY_LOCALES.map(locale => [locale,
-  { reviewed: true, version, privacyUrl: `${ORIGIN}/${noticePath('privacy', locale)}`, usageUrl: `${ORIGIN}/${noticePath('usage', locale)}` }])));
+const locales = version => FULL.JUSTUP_POLICY_LOCALES.replaceAll(VERSION, version);
 const notices = await describeNotices(path => page(path));
 const proof = { sourceCommit: COMMIT, assetsSha256: 'b'.repeat(64), ...notices };
 // Every switch on, and every setting given that has no fallback.
-const FULL = {
-  JUSTUP_ORIGIN: ORIGIN, JUSTUP_POLICIES_REVIEWED: 'true', JUSTUP_NOTICES_SHA256: notices.noticesSha256, JUSTUP_POLICY_LOCALES: locales(VERSION),
-  JUSTUP_TRUSTED_INGRESS_SECRET: Buffer.alloc(32, 7).toString('base64url'), JUSTUP_CSRF_SECRET: 'synthetic-csrf-'.repeat(3), JUSTUP_CURSOR_SECRET: 'synthetic-cursor-'.repeat(3),
-  JUSTUP_REQUIRES_INVITATION: 'true', JUSTUP_INVITE_CODE: 'synthetic-invitation',
-  JUSTUP_EMAIL_VERIFICATION_ENABLED: 'true', JUSTUP_EMAIL_VERIFICATION_KEY: 'synthetic-code-key-'.repeat(3), JUSTUP_EMAIL_RESEND_API_KEY: 'synthetic-mail-key', JUSTUP_EMAIL_MAX_DAILY: '5', JUSTUP_EMAIL_MAX_MONTHLY: '50',
-  JUSTUP_STRIPE_TEST_BILLING_ENABLED: 'true', JUSTUP_STRIPE_TEST_ACCOUNT_ID: 'acct_synthetic', JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID: 'bpc_synthetic',
-  JUSTUP_STRIPE_TEST_OFFERS: JSON.stringify({ weekly: { priceId: 'price_week', currency: 'usd', amount: 300 }, monthly: { priceId: 'price_month', currency: 'usd', amount: 1000 } }),
-  JUSTUP_STRIPE_TEST_WEBHOOK_SECRET: `whsec_${'synthetic'.repeat(3)}`, JUSTUP_STRIPE_TEST_API_KEY: 'rk_test_synthetic',
-  JUSTUP_CLAUDE_ENABLED: 'true', JUSTUP_COMPANY_RESEARCH_ENABLED: 'true', JUSTUP_HIRING_WIRE_ENABLED: 'true', JUSTUP_AI_FILTER_ENABLED: 'true',
-  ANTHROPIC_API_KEY: 'synthetic-claude-key-value', TYPESAFE_API_KEY: 'synthetic-filter-key', TUNNEL_TOKEN: 'synthetic-tunnel-token',
-};
+const FULL = Object.fromEntries(exampleSettings(ORIGIN, proof));
 const OFF = Object.fromEntries(Object.entries(FULL).map(([name, value]) => [name, value === 'true' && name !== 'JUSTUP_POLICIES_REVIEWED' ? 'false' : value]));
 let temporary, release, count = 0;
 const options = { commit: COMMIT };
@@ -54,8 +43,21 @@ before(async () => {
 });
 after(() => rm(temporary, { recursive: true, force: true }));
 
+// The names a reader asks an environment for.
+function readBy(env, ...readers) {
+  const names = new Set(), seen = new Proxy(env, { get: (target, name) => { names.add(name); return target[name]; } });
+  for (const reader of readers) reader(seen);
+  return names;
+}
+
+test('everything a unit sets is read by its program', async () => {
+  // The program reads the port itself, after its configuration.
+  assert.match(await readFile(new URL('../../server/main.mjs', import.meta.url), 'utf8'), /runtimeEnv\(process\.env, 'PORT'\)/u);
+  const read = { 'justup-preview-api.service': readBy(FULL, configFromEnv).add('JUSTUP_PORT'), '../ingest/justup-ingest.service': readBy({}, ingestConfigFromEnv), 'justup-preview-runner.service': new Set() };
+  for (const [unit, names] of Object.entries(read)) assert.deepEqual(Object.keys(await unitEnvironment(unit)).filter(name => !names.has(name)), [], unit);
+});
+
 test('the list holds exactly the settings the code reads', async () => {
-  const readBy = (env, ...readers) => { const names = new Set(); const seen = new Proxy(env, { get: (target, name) => { names.add(name); return target[name]; } }); for (const reader of readers) reader(seen); return names; };
   const listed = file => new Set(SETTINGS.filter(setting => setting.in.includes(file)).map(({ name }) => name));
   const elsewhere = new Set([...Object.keys(await unitEnvironment('justup-preview-api.service')), ...Object.keys(NOT_ON_A_HOST),
     'JUSTUP_SOURCE_COMMIT', 'JUSTUP_BUILD_ID', 'JUSTUP_POLICY_ASSET_PROOF']);
@@ -72,10 +74,8 @@ test('the list holds exactly the settings the code reads', async () => {
   assert.equal(RUNNER_BASE.dbPath, (await unitEnvironment('justup-preview-api.service')).JUSTUP_DB_PATH);
 });
 
-test('the printed guide and the files justup-deploy accepts come from the list', async () => {
+test('the printed guide comes from the list', async () => {
   assert.equal(await readFile(new URL('./settings.md', import.meta.url), 'utf8'), settingsGuide(), 'run: node deploy/host/config.mjs guide > deploy/host/settings.md');
-  const accepted = /^CONFIG = \{(.*)\}$/mu.exec(await readFile(new URL('./justup-deploy', import.meta.url), 'utf8'))[1];
-  assert.deepEqual([...accepted.matchAll(/"([^"]+)":/gu)].map(([, name]) => name).sort(), [...FILES].sort());
 });
 
 test('the fallbacks in the list are the ones the code uses', () => {
@@ -128,18 +128,57 @@ test('a contradictory, unknown or malformed setting is refused by name', async (
     [{ JUSTUP_CLAUDE_ENABLED: 'false' }, /^JUSTUP_HIRING_WIRE_ENABLED is on, but needs JUSTUP_CLAUDE_ENABLED/u],
     [{ JUSTUP_NOTICES_SHA256: 'd'.repeat(64) }, /^JUSTUP_NOTICES_SHA256 is not the text of this release/u],
     [{ JUSTUP_POLICY_LOCALES: locales('another-version') }, /^JUSTUP_POLICY_LOCALES does not approve .* en, de, fr, it, es$/u],
-    [{ JUSTUP_ORIGIN: 'https://other.example.test' }, /^api\.env is refused by the server/u],
     [{ JUSTUP_POLICY_ASSET_PROOF: '{}' }, /^JUSTUP_POLICY_ASSET_PROOF is not a setting of a host/u],
     [{ JUSTUP_ALLOW_LOCAL_HTTP: 'true' }, /^JUSTUP_ALLOW_LOCAL_HTTP is not a setting of a host/u],
     [{ JUSTUP_ORIGN: ORIGIN }, /^JUSTUP_ORIGN is not a setting of a host/u],
     [{ JUSTUP_CLAUDE_ENABLED: 'yes' }, /^JUSTUP_CLAUDE_ENABLED must be true or false/u],
     [{ JUSTUP_EMAIL_MAX_DAILY: '0' }, /^JUSTUP_EMAIL_MAX_DAILY must be a whole number/u],
-    [{ JUSTUP_EMAIL_MAX_DAILY: '11' }, /^runner\.json is refused by the server/u],
-    [{ JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS: '46000000000' }, /^runner\.env is refused by the server: .*45 USD/u],
+    [{ JUSTUP_POLICY_LOCALES: FULL.JUSTUP_POLICY_LOCALES.replace('"it"', '"xx"') }, /^JUSTUP_POLICY_LOCALES is refused/u],
+    // Fine alone, but the fallback goes to a language without an approval.
+    [{ JUSTUP_POLICY_LOCALES: FULL.JUSTUP_POLICY_LOCALES.replace('"reviewed":true', '"reviewed":false'), JUSTUP_POLICY_FALLBACKS: '{"it":"en"}' }, /do not fit together: JUSTUP_POLICY_LOCALES, JUSTUP_POLICY_FALLBACKS$/u],
   ];
   for (const [change, message] of cases) {
     const problems = await problemsOf(writeConfig(release, await place(), { env: { ...FULL, ...change }, ...options }));
     assert.ok(problems.some(problem => message.test(problem)), `${message}: ${problems}`);
+  }
+});
+
+test('a value the services refuse is refused by the name of its setting', async () => {
+  const day = 86_400_000, offers = change => JSON.stringify({ ...JSON.parse(FULL.JUSTUP_STRIPE_TEST_OFFERS), ...change });
+  const wrong = {
+    // The bounds of createFeed and createAuth.
+    JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_SOURCE_TTL_MS: String(7 * day + 1), JUSTUP_SESSION_TTL_MS: '9007199254740991', JUSTUP_MAX_ACCOUNTS: '0',
+    JUSTUP_ACCOUNT_TTL_MS: '9007199254740991', JUSTUP_ACCOUNT_EXPIRES_AT: 'never', JUSTUP_INVITE_CODE: 'x'.repeat(257),
+    JUSTUP_EMAIL_MAX_DAILY: '11', JUSTUP_EMAIL_MAX_MONTHLY: '101',
+    JUSTUP_STRIPE_TEST_OFFERS: offers({ weekly: { priceId: 'price_week', currency: 'USD', amount: 300 } }),
+    JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS: '46000000000', JUSTUP_ANTHROPIC_SEARCH_MODEL: 'another-model', JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: '5000000000',
+    JUSTUP_INGEST_KEY_URL: 'http://source.example.test', JUSTUP_INGEST_DEADLINE_MS: '300000',
+  };
+  for (const [name, value] of Object.entries(wrong)) {
+    const problems = await problemsOf(writeConfig(release, await place(), { env: { ...FULL, [name]: value }, ...options }));
+    assert.equal(problems.length, 1, `${name}: ${problems}`);
+    assert.ok(problems[0].startsWith(`${name} is refused by the server: `), `${name}: ${problems}`);
+  }
+  // The largest values the services take.
+  await write({ ...FULL, JUSTUP_SWEEP_TTL_MS: String(day), JUSTUP_SOURCE_TTL_MS: String(7 * day), JUSTUP_EMAIL_MAX_DAILY: '10', JUSTUP_EMAIL_MAX_MONTHLY: '100', JUSTUP_MAX_ACCOUNTS: 'none' });
+  assert.equal((await problemsOf(writeConfig(release, await place(), { env: { ...FULL, JUSTUP_MAX_ACCOUNTS: '0', JUSTUP_EMAIL_MAX_DAILY: '11' }, ...options }))).length, 2);
+});
+
+test('a value of the wrong form is refused by name and not printed', async () => {
+  const wrong = {
+    JUSTUP_ORIGIN: ['https://site.example.test/', 'http://site.example.test'], JUSTUP_NOTICES_SHA256: ['ABCDEF'.repeat(11)],
+    JUSTUP_TRUSTED_INGRESS_SECRET: ['A'.repeat(42), `${'A'.repeat(42)}B`], JUSTUP_CSRF_SECRET: ['short-value'], JUSTUP_CURSOR_SECRET: ['short-value'],
+    JUSTUP_EMAIL_VERIFICATION_KEY: ['short-value'], JUSTUP_EMAIL_RESEND_API_KEY: ['short'],
+    JUSTUP_STRIPE_TEST_ACCOUNT_ID: ['cus_wrongkind'], JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID: ['prod_wrongkind'],
+    JUSTUP_STRIPE_TEST_WEBHOOK_SECRET: ['whsec_short'], JUSTUP_STRIPE_TEST_API_KEY: ['rk_live_wrongmode', 'sk_test_wrongkind'],
+    ANTHROPIC_API_KEY: ['short-claude-key'], TYPESAFE_API_KEY: ['seven77'], TUNNEL_TOKEN: ['short-token'],
+  };
+  assert.deepEqual(Object.keys(wrong).sort(), SETTINGS.filter(({ pattern }) => pattern).map(({ name }) => name).sort());
+  for (const [name, values] of Object.entries(wrong)) for (const value of values) {
+    const problems = await problemsOf(writeConfig(release, await place(), { env: { ...FULL, [name]: value }, ...options }));
+    assert.equal(problems.length, 1, `${name}: ${problems}`);
+    assert.ok(problems[0].startsWith(`${name} has the wrong form: `), `${name}: ${problems}`);
+    assert.ok(!problems[0].includes(value), name);
   }
 });
 
@@ -164,9 +203,9 @@ test('the check finds hand edits, open files and links', async () => {
   const { directory } = await write(FULL);
   const edit = async (file, change) => { const copy = await place(); await cp(directory, copy, { recursive: true, preserveTimestamps: true }); await writeFile(join(copy, file), change(await readFile(join(copy, file), 'utf8'))); return problemsOf(checkConfig(release, copy, options)); };
   assert.deepEqual(await edit('api.env', text => `# a note\n${text}`), []);
-  assert.match((await edit('api.env', text => text.replace('acct_synthetic', 'acct_other')))[0], /^JUSTUP_STRIPE_TEST_ACCOUNT_ID differs between api\.env and runner\.json/u);
+  assert.match((await edit('api.env', text => text.replace('acct_example', 'acct_other')))[0], /^JUSTUP_STRIPE_TEST_ACCOUNT_ID differs between api\.env and runner\.json/u);
   assert.match((await edit('api.env', text => `${text}JUSTUP_ORIGIN=${ORIGIN}\n`))[0], /^JUSTUP_ORIGIN is in api\.env twice/u);
-  assert.match((await edit('tunnel.env', text => `${text}TYPESAFE_API_KEY=synthetic-filter-key\n`))[0], /^TYPESAFE_API_KEY does not belong in tunnel\.env/u);
+  assert.match((await edit('tunnel.env', text => `${text}TYPESAFE_API_KEY=example-filter-key\n`))[0], /^TYPESAFE_API_KEY does not belong in tunnel\.env/u);
   assert.match((await edit('runner.env', text => `${text}JUSTUP_ANTHROPIC_DAILY_LIMIT_NANODOLLARS=5\n`))[0], /^api\.env does not hold exactly/u);
   assert.match((await edit('runner.json', text => text.replace('{', '{"matching":{},')))[0], /^runner\.json does not hold exactly/u);
   assert.match((await edit('api.env', text => text.replace(/^JUSTUP_CSRF_SECRET=.*\n/mu, '')))[0], /^JUSTUP_CSRF_SECRET is missing/u);

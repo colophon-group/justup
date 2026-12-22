@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -67,7 +67,7 @@ test('the archive carries the server, web build, units and runtimes of one commi
   assert.deepEqual(release.runtimes, Object.fromEntries(Object.entries(RUNTIMES).map(([name, { version }]) => [name, version])));
   const paths = new Set(release.files.map(file => file.path));
   for (const path of [...ENTRY_POINTS.map(name => `app/${name}`), 'app/server/composition.mjs', 'app/server/runner-adapter.mjs', 'app/server/harness-claude-code.mjs', 'app/server/model-schemas/intent.schema.json',
-    'app/server/evals/matching-cases-v1.json', 'units/justup-ingest.service', 'units/justup-ingest.timer', 'units/justup-preview-api.service', 'host/justup-deploy',
+    'app/server/evals/matching-cases-v1.json', 'settings.json', 'units/justup-ingest.service', 'units/justup-ingest.timer', 'units/justup-preview-api.service', 'host/justup-deploy',
     'web/assets/index.html', 'runtime/bin/node', 'runtime/LICENSE', 'cloudflared/bin/cloudflared', 'cloudflared/LICENSE']) assert.ok(paths.has(path), path);
   assert.deepEqual([...paths].filter(path => /\.test\.|\.md$|fixture|-fake\.|\/local-|live-eval|model-eval|test_/u.test(path)), []);
   assert.deepEqual([...paths].filter(path => path.startsWith('app/server/evals/')),
@@ -155,6 +155,8 @@ test('verification refuses set-ID, sticky and shared-writable modes on files and
 test('the build ships what an entry point reaches and refuses references it cannot ship', async () => {
   const repository = join(temporary, 'repository');
   await mkdir(join(repository, 'server'), { recursive: true });
+  await mkdir(join(repository, 'deploy/host'), { recursive: true });
+  await cp(join(cwd, 'deploy/host/settings.mjs'), join(repository, 'deploy/host/settings.mjs'));
   const run = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], { cwd: repository }).toString().trim();
   run('init', '-q');
   const build = async (name, source) => {

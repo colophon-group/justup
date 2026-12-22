@@ -1,5 +1,6 @@
 // Every setting an operator gives a host. config.mjs writes and checks the config/ files from this list, and
-// settings.md is its printed form. To add a setting, add one entry here and print the guide again.
+// settings.md is its printed form. The release carries it as settings.json, from which justup-deploy checks a
+// configuration. To add a setting, add one entry here and print the guide again. This file imports nothing.
 //
 // name      The setting in the operator's environment, and in the .env files.
 // in        Where it is written: 'api.env', or 'runner.json:path.in.the.file'. A value with several places is the
@@ -12,6 +13,7 @@
 // when      The switches that make it required and used, if any of them is true.
 // needs     Another switch that must be true for this one to be true.
 // pattern   The form of a valid value.
+// example   A valid value, for the entries without a fallback. config.mjs tries every other setting beside these.
 const LONG_SECRET = /^[\x21-\x7e]{32,512}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
 const HTTPS_ORIGIN = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u;
@@ -24,41 +26,41 @@ const ingest = (name, fallback, about) => ({ name: `JUSTUP_INGEST_${name}`, in: 
 
 export const SETTINGS = [
   // Site and notices
-  { name: 'JUSTUP_ORIGIN', in: ['api.env', 'runner.json:stripeBilling.origin'], pattern: HTTPS_ORIGIN, about: 'The public HTTPS origin of the site, without a slash at the end.' },
-  { name: 'JUSTUP_POLICIES_REVIEWED', in: ['api.env'], type: 'boolean', about: 'Whether the notices are approved. `false` closes sign-in and search.' },
-  { name: 'JUSTUP_NOTICES_SHA256', in: ['api.env'], pattern: DIGEST, about: 'The approved text: `noticesSha256` of the release whose notices were read. It changes only when a notice does. `justup-deploy` compares it with the release.' },
-  { name: 'JUSTUP_POLICY_LOCALES', in: ['api.env'], type: 'json', about: 'The approved notices per language ([form](../../docs/processing-admission.md#bind-approval-to-the-served-language)).' },
+  { name: 'JUSTUP_ORIGIN', in: ['api.env', 'runner.json:stripeBilling.origin'], pattern: HTTPS_ORIGIN, example: 'https://site.example.test', about: 'The public HTTPS origin of the site, without a slash at the end. The Worker has it as `PUBLIC_ORIGIN`.' },
+  { name: 'JUSTUP_POLICIES_REVIEWED', in: ['api.env'], type: 'boolean', example: 'true', about: 'Whether the notices are approved. `false` closes sign-in and search.' },
+  { name: 'JUSTUP_NOTICES_SHA256', in: ['api.env'], pattern: DIGEST, example: '0'.repeat(64), about: 'The approved text: `noticesSha256` of the release whose notices were read. It changes only when a notice does. `justup-deploy` compares it with the release.' },
+  { name: 'JUSTUP_POLICY_LOCALES', in: ['api.env'], type: 'json', example: '{}', about: 'The approved notices per language ([form](../../docs/processing-admission.md#bind-approval-to-the-served-language)).' },
   { name: 'JUSTUP_POLICY_FALLBACKS', in: ['api.env'], type: 'json', fallback: 'none', about: 'Languages that use the notices of another language.' },
   // Secrets of the API
-  { name: 'JUSTUP_TRUSTED_INGRESS_SECRET', in: ['api.env'], secret: true, pattern: /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u, about: '32 random bytes as base64url. The Worker has the same value.' },
-  { name: 'JUSTUP_CSRF_SECRET', in: ['api.env'], secret: true, pattern: LONG_SECRET, about: 'At least 32 random characters that protect form requests.' },
-  { name: 'JUSTUP_CURSOR_SECRET', in: ['api.env'], secret: true, pattern: LONG_SECRET, about: 'At least 32 random characters that sign list positions.' },
+  { name: 'JUSTUP_TRUSTED_INGRESS_SECRET', in: ['api.env'], secret: true, pattern: /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u, example: 'A'.repeat(43), about: '32 random bytes as base64url. The Worker has the same value as `API_INGRESS_SECRET`.' },
+  { name: 'JUSTUP_CSRF_SECRET', in: ['api.env'], secret: true, pattern: LONG_SECRET, example: 'example-csrf-'.repeat(3), about: 'At least 32 random characters that protect form requests.' },
+  { name: 'JUSTUP_CURSOR_SECRET', in: ['api.env'], secret: true, pattern: LONG_SECRET, example: 'example-cursor-'.repeat(3), about: 'At least 32 random characters that sign list positions.' },
   // Accounts
-  { name: 'JUSTUP_REQUIRES_INVITATION', in: ['api.env'], type: 'boolean', about: 'Whether registration needs the invitation code.' },
-  { name: 'JUSTUP_INVITE_CODE', in: ['api.env'], secret: true, when: ['JUSTUP_REQUIRES_INVITATION'], about: 'The invitation code.' },
+  { name: 'JUSTUP_REQUIRES_INVITATION', in: ['api.env'], type: 'boolean', example: 'true', about: 'Whether registration needs the invitation code.' },
+  { name: 'JUSTUP_INVITE_CODE', in: ['api.env'], secret: true, when: ['JUSTUP_REQUIRES_INVITATION'], example: 'example-invitation', about: 'The invitation code, up to 256 characters.' },
   { name: 'JUSTUP_MAX_ACCOUNTS', in: ['api.env'], fallback: '30', about: 'The largest number of accounts, or `none`.' },
-  { name: 'JUSTUP_SESSION_TTL_MS', in: ['api.env'], type: 'integer', fallback: '604800000', about: 'How long a session lasts.' },
-  { name: 'JUSTUP_ACCOUNT_TTL_MS', in: ['api.env'], fallback: 'none', about: 'How long a new account lasts.' },
-  { name: 'JUSTUP_ACCOUNT_EXPIRES_AT', in: ['api.env'], fallback: 'none', about: 'When new accounts end, in milliseconds since 1970.' },
-  { name: 'JUSTUP_EMAIL_VERIFICATION_ENABLED', in: ['api.env', 'runner.json:emailVerification.enabled'], type: 'boolean', about: 'Whether codes confirm email addresses.' },
-  { name: 'JUSTUP_EMAIL_VERIFICATION_KEY', in: ['runner.json:emailVerification.verificationKey'], secret: true, when: EMAIL, pattern: LONG_SECRET, about: 'At least 32 random characters that sign the codes. The database is bound to the first value.' },
-  { name: 'JUSTUP_EMAIL_RESEND_API_KEY', in: ['runner.json:emailVerification.apiKey'], secret: true, when: EMAIL, pattern: /^[\x21-\x7e]{8,512}$/u, about: 'The Resend sending key.' },
-  { name: 'JUSTUP_EMAIL_MAX_DAILY', in: ['runner.json:emailVerification.maxDaily'], type: 'integer', when: EMAIL, about: 'The most code mails a day, up to 10.' },
-  { name: 'JUSTUP_EMAIL_MAX_MONTHLY', in: ['runner.json:emailVerification.maxMonthly'], type: 'integer', when: EMAIL, about: 'The most code mails a month, up to 100.' },
+  { name: 'JUSTUP_SESSION_TTL_MS', in: ['api.env'], type: 'integer', fallback: '604800000', about: 'How long a session lasts, in milliseconds.' },
+  { name: 'JUSTUP_ACCOUNT_TTL_MS', in: ['api.env'], fallback: 'none', about: 'How long a new account lasts, in milliseconds, or `none`.' },
+  { name: 'JUSTUP_ACCOUNT_EXPIRES_AT', in: ['api.env'], fallback: 'none', about: 'When new accounts end, in milliseconds since 1970, or `none`.' },
+  { name: 'JUSTUP_EMAIL_VERIFICATION_ENABLED', in: ['api.env', 'runner.json:emailVerification.enabled'], type: 'boolean', example: 'true', about: 'Whether codes confirm email addresses.' },
+  { name: 'JUSTUP_EMAIL_VERIFICATION_KEY', in: ['runner.json:emailVerification.verificationKey'], secret: true, when: EMAIL, pattern: LONG_SECRET, example: 'example-code-key-'.repeat(3), about: 'At least 32 random characters that sign the codes. The database is bound to the first value.' },
+  { name: 'JUSTUP_EMAIL_RESEND_API_KEY', in: ['runner.json:emailVerification.apiKey'], secret: true, when: EMAIL, pattern: /^[\x21-\x7e]{8,512}$/u, example: 'example-mail-key', about: 'The Resend sending key.' },
+  { name: 'JUSTUP_EMAIL_MAX_DAILY', in: ['runner.json:emailVerification.maxDaily'], type: 'integer', when: EMAIL, example: '5', about: 'The most code mails a day, up to 10.' },
+  { name: 'JUSTUP_EMAIL_MAX_MONTHLY', in: ['runner.json:emailVerification.maxMonthly'], type: 'integer', when: EMAIL, example: '50', about: 'The most code mails a month, up to 100.' },
   // Billing
-  { name: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', in: ['api.env', 'runner.json:stripeBilling.enabled'], type: 'boolean', about: 'Whether Stripe test billing is on.' },
-  { name: 'JUSTUP_STRIPE_TEST_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, about: 'The Stripe account (`acct_…`).' },
-  { name: 'JUSTUP_STRIPE_TEST_OFFERS', in: ['api.env', 'runner.json:stripeBilling.offers'], type: 'json', when: STRIPE, about: 'The two prices ([form](../../docs/account-billing.md)).' },
-  { name: 'JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID', in: ['api.env', 'runner.json:stripeBilling.portalConfigurationId'], when: STRIPE, pattern: /^bpc_[A-Za-z0-9]{1,128}$/u, about: 'The customer portal configuration (`bpc_…`).' },
-  { name: 'JUSTUP_STRIPE_TEST_WEBHOOK_SECRET', in: ['api.env'], secret: true, when: STRIPE, pattern: /^whsec_[A-Za-z0-9_]{16,256}$/u, about: 'The signing secret of the webhook endpoint (`whsec_…`).' },
-  { name: 'JUSTUP_STRIPE_TEST_API_KEY', in: ['runner.json:stripeBilling.apiKey'], secret: true, when: STRIPE, pattern: /^rk_test_[A-Za-z0-9_]{1,256}$/u, about: 'The restricted Stripe key (`rk_test_…`).' },
+  { name: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', in: ['api.env', 'runner.json:stripeBilling.enabled'], type: 'boolean', example: 'true', about: 'Whether Stripe test billing is on.' },
+  { name: 'JUSTUP_STRIPE_TEST_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, example: 'acct_example', about: 'The Stripe account (`acct_…`).' },
+  { name: 'JUSTUP_STRIPE_TEST_OFFERS', in: ['api.env', 'runner.json:stripeBilling.offers'], type: 'json', when: STRIPE, example: '{"weekly":{"priceId":"price_week","currency":"usd","amount":300},"monthly":{"priceId":"price_month","currency":"usd","amount":1000}}', about: 'The two prices, each with `priceId`, `currency` in lower case and `amount` ([form](../../docs/account-billing.md)).' },
+  { name: 'JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID', in: ['api.env', 'runner.json:stripeBilling.portalConfigurationId'], when: STRIPE, pattern: /^bpc_[A-Za-z0-9]{1,128}$/u, example: 'bpc_example', about: 'The customer portal configuration (`bpc_…`).' },
+  { name: 'JUSTUP_STRIPE_TEST_WEBHOOK_SECRET', in: ['api.env'], secret: true, when: STRIPE, pattern: /^whsec_[A-Za-z0-9_]{16,256}$/u, example: `whsec_${'example'.repeat(4)}`, about: 'The signing secret of the webhook endpoint (`whsec_…`).' },
+  { name: 'JUSTUP_STRIPE_TEST_API_KEY', in: ['runner.json:stripeBilling.apiKey'], secret: true, when: STRIPE, pattern: /^rk_test_[A-Za-z0-9_]{1,256}$/u, example: 'rk_test_example', about: 'The restricted Stripe key (`rk_test_…`).' },
   // What the runner does
-  { name: 'JUSTUP_CLAUDE_ENABLED', in: ['runner.json:anthropic'], type: 'boolean', on: { client: 'live' }, about: 'Whether Claude reads searches. Without it search is closed.' },
-  { name: 'JUSTUP_COMPANY_RESEARCH_ENABLED', in: ['runner.json:harness'], type: 'boolean', on: { client: 'claude-code', executable: '/srv/justup_preview/claude/claude' }, about: 'Whether Claude Code looks up requested companies.' },
-  { name: 'JUSTUP_HIRING_WIRE_ENABLED', in: ['runner.json:hiringWire.enabled'], type: 'boolean', needs: 'JUSTUP_CLAUDE_ENABLED', about: 'Whether the weekly Hiring Wire is written.' },
-  { name: 'JUSTUP_AI_FILTER_ENABLED', in: ['runner.json:jev'], type: 'boolean', on: { client: 'live' }, about: 'Whether JEV filters results.' },
-  { name: 'ANTHROPIC_API_KEY', in: ['runner.env'], secret: true, when: ['JUSTUP_CLAUDE_ENABLED', 'JUSTUP_COMPANY_RESEARCH_ENABLED'], pattern: /^[\x21-\x7e]{20,}$/u, about: 'The Claude API key.' },
-  { name: 'TYPESAFE_API_KEY', in: ['runner.env'], secret: true, when: ['JUSTUP_AI_FILTER_ENABLED'], pattern: /^[\x21-\x7e]{8,}$/u, about: 'The JEV key.' },
+  { name: 'JUSTUP_CLAUDE_ENABLED', in: ['runner.json:anthropic'], type: 'boolean', on: { client: 'live' }, example: 'true', about: 'Whether Claude reads searches. Without it search is closed.' },
+  { name: 'JUSTUP_COMPANY_RESEARCH_ENABLED', in: ['runner.json:harness'], type: 'boolean', on: { client: 'claude-code', executable: '/srv/justup_preview/claude/claude' }, example: 'true', about: 'Whether Claude Code looks up requested companies.' },
+  { name: 'JUSTUP_HIRING_WIRE_ENABLED', in: ['runner.json:hiringWire.enabled'], type: 'boolean', needs: 'JUSTUP_CLAUDE_ENABLED', example: 'true', about: 'Whether the weekly Hiring Wire is written.' },
+  { name: 'JUSTUP_AI_FILTER_ENABLED', in: ['runner.json:jev'], type: 'boolean', on: { client: 'live' }, example: 'true', about: 'Whether JEV filters results.' },
+  { name: 'ANTHROPIC_API_KEY', in: ['runner.env'], secret: true, when: ['JUSTUP_CLAUDE_ENABLED', 'JUSTUP_COMPANY_RESEARCH_ENABLED'], pattern: /^[\x21-\x7e]{20,}$/u, example: 'example-claude-key-value', about: 'The Claude API key.' },
+  { name: 'TYPESAFE_API_KEY', in: ['runner.env'], secret: true, when: ['JUSTUP_AI_FILTER_ENABLED'], pattern: /^[\x21-\x7e]{8,}$/u, example: 'example-filter-key', about: 'The JEV key.' },
   // Spending, in billionths of a US dollar
   claude('MONTHLY', '40000000000', 'Claude, a month. At most 45 USD.'),
   claude('DAILY', '1300000000', 'Claude, a day.'),
@@ -70,13 +72,13 @@ export const SETTINGS = [
   claude('COMPANY_DAILY', '600000000', 'Claude, a day for company research.'),
   { name: 'JUSTUP_ANTHROPIC_SEARCH_MODEL', in: ['api.env', 'runner.env'], fallback: 'claude-haiku-5-5', about: 'The model that reads searches.' },
   { name: 'JUSTUP_ANTHROPIC_WIRE_MODEL', in: ['api.env', 'runner.env'], fallback: 'claude-haiku-5-5', about: 'The model that writes the Hiring Wire.' },
-  jev('MONTHLY', '4500000000', 'JEV, a month.'),
+  jev('MONTHLY', '4500000000', 'JEV, a month. Below 5 USD.'),
   jev('DAILY', '500000000', 'JEV, a day.'),
   jev('VISITOR_DAILY', '50000000', 'JEV, a day for one visitor.'),
   jev('ACCOUNT_DAILY', '250000000', 'JEV, a day for one account.'),
   // Jobs
-  { name: 'JUSTUP_SWEEP_TTL_MS', in: ['api.env', 'runner.json:sweepTtlMs'], type: 'integer', fallback: '10800000', about: 'The age of the last ingest at which listings pause.' },
-  { name: 'JUSTUP_SOURCE_TTL_MS', in: ['api.env', 'runner.json:sourceTtlMs'], type: 'integer', fallback: '43200000', about: 'The age of the newest source observation at which listings pause.' },
+  { name: 'JUSTUP_SWEEP_TTL_MS', in: ['api.env', 'runner.json:sweepTtlMs'], type: 'integer', fallback: '10800000', about: 'The age of the last ingest at which listings pause, in milliseconds, up to a day.' },
+  { name: 'JUSTUP_SOURCE_TTL_MS', in: ['api.env', 'runner.json:sourceTtlMs'], type: 'integer', fallback: '43200000', about: 'The age of the newest source observation at which listings pause, in milliseconds, up to seven days.' },
   ingest('KEY_URL', 'https://jseek.co/api/typesense-key', 'Where the ingest gets its public search key.'),
   ingest('SEARCH_ORIGIN', 'https://typesense.colophon-group.org', 'The search service of the job source.'),
   ingest('ASSET_ORIGIN', 'https://jobseek-assets.colophon-group.org', 'The origin of the job descriptions.'),
@@ -84,9 +86,9 @@ export const SETTINGS = [
   ingest('MAX_BODY_REQUESTS', 10_000, 'The most descriptions one run asks for.'),
   ingest('SEARCH_REQUESTS_PER_MINUTE', 120, 'The request rate to the search service.'),
   ingest('ASSET_REQUESTS_PER_MINUTE', 480, 'The request rate to the asset origin.'),
-  ingest('DEADLINE_MS', 2_400_000, 'When a run ends itself.'),
+  ingest('DEADLINE_MS', 2_400_000, 'When a run ends itself, in milliseconds. More than five minutes.'),
   // Tunnel
-  { name: 'TUNNEL_TOKEN', in: ['tunnel.env'], secret: true, pattern: /^[A-Za-z0-9+/=_-]{20,}$/u, about: 'The connector token of the Cloudflare tunnel.' },
+  { name: 'TUNNEL_TOKEN', in: ['tunnel.env'], secret: true, pattern: /^[A-Za-z0-9+/=_-]{20,}$/u, example: 'example-tunnel-token-value', about: 'The connector token of the Cloudflare tunnel.' },
 ];
 
 // The same on every host, so not a setting.
@@ -105,6 +107,10 @@ export const NOT_ON_A_HOST = {
 
 export const placesOf = setting => setting.in.map(place => { const [file, path] = place.split(':'); return { file, path }; });
 export const FILES = [...new Set(SETTINGS.flatMap(setting => placesOf(setting).map(({ file }) => file)))];
+
+// What justup-deploy needs to tell whether a configuration names every setting, and only settings, of this release.
+export const shippedSettings = () => ({ runner: RUNNER_BASE, settings: SETTINGS.map(({ name, in: places, type, fallback, when }) =>
+  ({ name, in: places, switch: type === 'boolean', required: fallback === undefined, ...(when ? { when } : {}) })) });
 
 export function settingsGuide() {
   const needed = ({ fallback, when }) => fallback !== undefined ? `No: ${fallback}` : when ? `With ${when.map(name => `\`${name}\``).join(' or ')}` : 'Yes';

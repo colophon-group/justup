@@ -8,8 +8,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { readAnthropicApiKey, readModelChoice, readModelLimits } from '../../server/anthropic.mjs';
 import { ingestConfigFromEnv } from '../../server/ingest.mjs';
 import { readJevApiKey, readJevLimits } from '../../server/jev.mjs';
-import { configFromEnv } from '../../server/main.mjs';
+import { configFromEnv, createConfiguredApplication } from '../../server/main.mjs';
 import { POLICY_LOCALES, policyState } from '../../server/policies.mjs';
+import { noticePath } from '../../server/policy-proof.mjs';
 import { bindRunnerConfig } from '../../server/runner-adapter.mjs';
 import { POLICY_PROOF } from '../release/build.mjs';
 import { verifyRelease } from '../release/release.mjs';
@@ -89,37 +90,76 @@ export function render(values) {
 
 const environment = content => Object.fromEntries(content.split('\n').filter(Boolean).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
 
-// Runs the readers and validators of the API, the runner and the ingest on the files, as their units would.
-async function serverProblems(files, values, { buildId, sourceSha, proof: { noticesSha256, ...proof } }) {
-  const problems = [], identity = { JUSTUP_SOURCE_COMMIT: sourceSha, JUSTUP_BUILD_ID: buildId };
-  const attempt = (file, read) => { try { return read(); } catch (error) { problems.push(`${file} is refused by the server: ${error.message}`); } };
-  if (values.get('JUSTUP_NOTICES_SHA256') !== noticesSha256) {
-    problems.push(`JUSTUP_NOTICES_SHA256 is not the text of this release, which is ${noticesSha256}. Set it after the notices are approved`);
+// A complete set of valid settings for a release, with every switch on.
+export function exampleSettings(origin, { noticesSha256, locales }) {
+  const approved = Object.fromEntries(Object.entries(locales).map(([locale, { version }]) => [locale,
+    { reviewed: true, version, privacyUrl: `${origin}/${noticePath('privacy', locale)}`, usageUrl: `${origin}/${noticePath('usage', locale)}` }]));
+  return new Map([...SETTINGS.filter(({ example }) => example).map(({ name, example }) => [name, example]),
+    ['JUSTUP_ORIGIN', origin], ['JUSTUP_NOTICES_SHA256', noticesSha256], ['JUSTUP_POLICY_LOCALES', JSON.stringify(approved)]]);
+}
+
+function apiConfig(values, files, unit, { buildId, sourceSha, proof: { noticesSha256, ...proof } }) {
+  return configFromEnv({ ...unit, ...environment(files.get('api.env')), JUSTUP_SOURCE_COMMIT: sourceSha, JUSTUP_BUILD_ID: buildId,
+    JUSTUP_POLICY_ASSET_PROOF: JSON.stringify({ origin: values.get('JUSTUP_ORIGIN'), ...proof }) });
+}
+
+// Starts what the units start with these settings, as far as it opens nothing outside this process: the API on an
+// empty database in memory, and the readers of the runner and the ingest. An error of the server can quote its
+// input, so only the file is reported.
+async function refusedFile(values, unit, release) {
+  const files = render(values);
+  const starts = {
+    'api.env': async () => {
+      const config = { ...apiConfig(values, files, unit, release), dbPath: ':memory:', sharedState: false, privateGenerationPath: undefined, backupDir: undefined, runnerStatusPath: '/nonexistent/runner-status.json' };
+      await (await createConfiguredApplication({ config })).close();
+    },
+    'runner.env': () => {
+      const runner = environment(files.get('runner.env'));
+      readModelLimits(runner); readModelChoice(runner); readJevLimits(runner);
+      if (runner.ANTHROPIC_API_KEY !== undefined) readAnthropicApiKey(runner);
+      if (runner.TYPESAFE_API_KEY !== undefined) readJevApiKey(runner);
+    },
+    [RUNNER]: () => bindRunnerConfig(JSON.parse(files.get(RUNNER)), { JUSTUP_SOURCE_COMMIT: release.sourceSha, JUSTUP_BUILD_ID: release.buildId }),
+    'ingest.env': () => ingestConfigFromEnv(environment(files.get('ingest.env'))),
+  };
+  for (const [file, start] of Object.entries(starts)) try { await start(); } catch { return file; }
+  return null;
+}
+
+// Each setting is tried alone beside the examples, so that a refusal has a name. Settings that are fine alone but
+// not together are found by exchanging one after the other for its example.
+async function serverProblems(values, release) {
+  const unit = await unitEnvironment('justup-preview-api.service'), { proof } = release, problems = [];
+  const examples = exampleSettings(values.get('JUSTUP_ORIGIN'), proof), names = SETTINGS.filter(setting => values.has(setting.name) && used(setting, values));
+  for (const { name, about } of names) {
+    if (await refusedFile(new Map(examples).set(name, values.get(name)), unit, release)) problems.push(`${name} is refused by the server: ${about}`);
   }
-  const api = { ...await unitEnvironment('justup-preview-api.service'), ...environment(files.get('api.env')), ...identity,
-    JUSTUP_POLICY_ASSET_PROOF: JSON.stringify({ origin: values.get('JUSTUP_ORIGIN'), ...proof }) };
-  const config = attempt('api.env', () => configFromEnv(api));
-  if (config?.policiesReviewed) {
-    const closed = POLICY_LOCALES.filter(locale => !policyState(config, locale).reviewed);
+  const file = problems.length ? null : await refusedFile(values, unit, release);
+  if (file) {
+    const involved = [];
+    for (const { name } of names) {
+      const exchanged = new Map(values);
+      if (examples.has(name)) exchanged.set(name, examples.get(name)); else exchanged.delete(name);
+      if (!await refusedFile(exchanged, unit, release)) involved.push(name);
+    }
+    problems.push(`${file} is refused by the server: these settings do not fit together: ${involved.join(', ') || 'more than one'}`);
+  }
+  if (values.get('JUSTUP_NOTICES_SHA256') !== proof.noticesSha256) {
+    problems.push(`JUSTUP_NOTICES_SHA256 is not the text of this release, which is ${proof.noticesSha256}. Set it after the notices are approved`);
+  }
+  if (!problems.length && on(values, 'JUSTUP_POLICIES_REVIEWED')) {
+    const config = apiConfig(values, render(values), unit, release), closed = POLICY_LOCALES.filter(locale => !policyState(config, locale).reviewed);
     if (closed.length) problems.push(`JUSTUP_POLICY_LOCALES does not approve the notices of this release (version ${proof.locales.en.version}) for: ${closed.join(', ')}`);
   }
-  const runner = environment(files.get('runner.env'));
-  attempt('runner.env', () => {
-    readModelLimits(runner); readModelChoice(runner); readJevLimits(runner);
-    if (runner.ANTHROPIC_API_KEY !== undefined) readAnthropicApiKey(runner);
-    if (runner.TYPESAFE_API_KEY !== undefined) readJevApiKey(runner);
-  });
-  attempt(RUNNER, () => bindRunnerConfig(JSON.parse(files.get(RUNNER)), identity));
-  attempt('ingest.env', () => ingestConfigFromEnv(environment(files.get('ingest.env'))));
   return problems;
 }
 
 async function checked(values, release) {
   const problems = settingProblems(values);
   if (problems.length) throw new Unfit(problems);
-  const files = render(values), refused = await serverProblems(files, values, release);
+  const refused = await serverProblems(values, release);
   if (refused.length) throw new Unfit(refused);
-  return files;
+  return render(values);
 }
 
 // Names only.

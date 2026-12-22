@@ -31,8 +31,18 @@ tool = importlib.util.module_from_spec(spec)
 loader.exec_module(tool)
 
 ORIGIN = "https://site.example.test"
-API = f"JUSTUP_TRUSTED_INGRESS_SECRET=synthetic\nJUSTUP_ORIGIN={ORIGIN}\nJUSTUP_NOTICES_SHA256=%s\n"
-CONFIG = {"api.env": (API % BUILDS["first"][2]).encode(), "runner.env": b"# none\n", "runner.json": b"{}", "tunnel.env": b"TUNNEL_TOKEN=synthetic\n"}
+# Every switch on, as config.mjs writes it, with the notices of the first release approved.
+CONFIG = {name: content.encode() for name, content in json.loads(os.environ["JUSTUP_TEST_CONFIG"]).items()}
+
+
+def replaced(file, old, new):
+    content = CONFIG[file].decode()
+    assert old in content, old
+    return {**CONFIG, file: content.replace(old, new).encode()}
+
+
+def approving(kind):
+    return replaced("api.env", BUILDS["first"][2], BUILDS[kind][2])
 
 
 def request(archive, config=None, extra=()):
@@ -199,11 +209,12 @@ class DeployTest(unittest.TestCase):
         archive, build = RELEASES[0]
         cases = {
             "manifest does not match": lambda: tool.handle(self.host, [], f"deploy {'a' * 64}", request(archive.read_bytes())),
-            "lacks configuration: tunnel.env": lambda: self.deploy(config={name: value for name, value in CONFIG.items() if name != "tunnel.env"}),
-            "not a setting an": lambda: self.deploy(config={**CONFIG, "api.env": CONFIG["api.env"] + f"JUSTUP_BUILD_ID={build}\n".encode()}),
-            "setting an operator may give": lambda: self.deploy(config={**CONFIG, "api.env": CONFIG["api.env"] + b"JUSTUP_POLICY_ASSET_PROOF={}\n"}),
+            "tunnel.env is missing": lambda: self.deploy(config={name: value for name, value in CONFIG.items() if name != "tunnel.env"}),
+            "JUSTUP_BUILD_ID is not a setting of api.env": lambda: self.deploy(config={**CONFIG, "api.env": CONFIG["api.env"] + f"JUSTUP_BUILD_ID={build}\n".encode()}),
+            "JUSTUP_POLICY_ASSET_PROOF is not a setting of api.env": lambda: self.deploy(config={**CONFIG, "api.env": CONFIG["api.env"] + b"JUSTUP_POLICY_ASSET_PROOF={}\n"}),
+            "has a line that is not a setting": lambda: self.deploy(config={**CONFIG, "api.env": CONFIG["api.env"] + b"export X=1\n"}),
             "Unexpected entry in the request: ../escape": lambda: self.deploy(extra=[("../escape", b"")]),
-            "Unexpected entry in the request: config/other": lambda: self.deploy(extra=[("config/other", b"")]),
+            "other is not a configuration file": lambda: self.deploy(extra=[("config/other", b"")]),
             "could not be stored|lacks files|ends early": lambda: tool.handle(self.host, [], f"deploy {build}", request(archive.read_bytes()[:-2000])),
         }
         for message, act in cases.items():
@@ -211,6 +222,41 @@ class DeployTest(unittest.TestCase):
                 act()
         self.assertEqual(self.slots(), [])
         self.assertEqual(self.commands, [])
+
+    def test_a_configuration_with_a_missing_or_unknown_setting_is_refused_before_anything_changes(self):
+        self.install()
+        self.deploy(0)
+        slots = self.slots()
+        self.commands.clear()
+        runner = json.loads(CONFIG["runner.json"])
+        without = lambda section, key: {**CONFIG, "runner.json": json.dumps({**runner, section: {name: value for name, value in runner[section].items() if name != key}}).encode()}
+        edited = lambda **change: {**CONFIG, "runner.json": json.dumps({**runner, **change}).encode()}
+        cases = {
+            ": JUSTUP_CSRF_SECRET is missing in api.env$": replaced("api.env", "JUSTUP_CSRF_SECRET=", "# "),
+            "JUSTUP_CSRF_SECRT is not a setting of api.env, JUSTUP_CSRF_SECRET is missing": replaced("api.env", "JUSTUP_CSRF_SECRET=", "JUSTUP_CSRF_SECRT="),
+            "TUNNEL_TOKEN is missing in tunnel.env": {**CONFIG, "tunnel.env": b"TUNNEL_TOKEN=\n"},
+            "ANTHROPIC_API_KEY is missing in runner.env": replaced("runner.env", "ANTHROPIC_API_KEY=", "# "),
+            "JUSTUP_EMAIL_MAX_DAILY is missing in runner.json": without("emailVerification", "maxDaily"),
+            "JUSTUP_STRIPE_TEST_BILLING_ENABLED is missing in runner.json": {**CONFIG, "runner.json": json.dumps({key: value for key, value in runner.items() if key != "stripeBilling"}).encode()},
+            "matching is not a setting of runner.json": edited(matching={}),
+            "stripeBilling.apikey is not a setting of runner.json": edited(stripeBilling={**runner["stripeBilling"], "apikey": "x"}),
+            "dbPath in runner.json is not the one": edited(dbPath="/tmp/x"),
+            "runner.json is not a JSON object": {**CONFIG, "runner.json": b"[]"},
+        }
+        secrets = [line.partition("=")[2] for line in CONFIG["api.env"].decode().splitlines() if "SECRET=" in line]
+        for message, config in cases.items():
+            with self.subTest(message), self.assertRaisesRegex(tool.Refused, message) as caught:
+                self.deploy(1, config=config)
+            self.assertFalse([secret for secret in secrets if secret in str(caught.exception)])
+        self.assertEqual(self.slots(), slots)
+        self.assertEqual([command for command in self.commands if command[0] == "systemctl"], [])
+
+    def test_what_is_off_needs_no_settings(self):
+        self.install()
+        off = "\n".join(line.replace("=true", "=false") if not line.startswith("JUSTUP_POLICIES") else line for line in CONFIG["api.env"].decode().splitlines()
+                        if not line.startswith(("JUSTUP_STRIPE_TEST_A", "JUSTUP_STRIPE_TEST_O", "JUSTUP_STRIPE_TEST_P", "JUSTUP_STRIPE_TEST_W", "JUSTUP_INVITE")))
+        runner = json.loads(CONFIG["runner.json"])
+        self.deploy(0, config={**CONFIG, "api.env": f"{off}\n".encode(), "runner.env": b"", "runner.json": json.dumps({key: runner[key] for key in ("dbPath", "sharedState")}).encode()})
 
     def deploy_kind(self, kind, **options):
         archive, build, _ = BUILDS[kind]
@@ -232,7 +278,7 @@ class DeployTest(unittest.TestCase):
         with self.assertRaisesRegex(tool.Refused, f"not the approved ones.*JUSTUP_NOTICES_SHA256 to {BUILDS['changed'][2]}"):
             self.deploy_kind("changed")
         self.assertEqual(self.active_proof(), first)
-        self.deploy_kind("changed", config={**CONFIG, "api.env": (API % BUILDS["changed"][2]).encode()})
+        self.deploy_kind("changed", config=approving("changed"))
         self.assertEqual(self.active_proof()["sourceCommit"], "c" * 40)
         self.assertNotEqual(self.active_proof()["locales"], first["locales"])
         tool.handle(self.host, [], "rollback", None)
@@ -246,7 +292,7 @@ class DeployTest(unittest.TestCase):
         for kind, message in (("missing", "has no proof"), ("stale", "does not belong"), ("foreign", "does not belong")):
             # Approving the digest of the wrong proof does not help.
             with self.subTest(kind), self.assertRaisesRegex(tool.Refused, message):
-                self.deploy_kind(kind, config={**CONFIG, "api.env": (API % BUILDS[kind][2]).encode()})
+                self.deploy_kind(kind, config=approving(kind))
         self.assertEqual((self.active_proof(), self.slots()), (before, slots))
         self.assertEqual([command for command in self.commands if command[0] == "systemctl"], [])
 

@@ -11,20 +11,20 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 
 | Setting | Files | Required | | Meaning |
 | --- | --- | --- | --- | --- |
-| `JUSTUP_ORIGIN` | api.env, runner.json | Yes |  | The public HTTPS origin of the site, without a slash at the end. |
+| `JUSTUP_ORIGIN` | api.env, runner.json | Yes |  | The public HTTPS origin of the site, without a slash at the end. The Worker has it as `PUBLIC_ORIGIN`. |
 | `JUSTUP_POLICIES_REVIEWED` | api.env | Yes |  | Whether the notices are approved. `false` closes sign-in and search. |
 | `JUSTUP_NOTICES_SHA256` | api.env | Yes |  | The approved text: `noticesSha256` of the release whose notices were read. It changes only when a notice does. `justup-deploy` compares it with the release. |
 | `JUSTUP_POLICY_LOCALES` | api.env | Yes |  | The approved notices per language ([form](../../docs/processing-admission.md#bind-approval-to-the-served-language)). |
 | `JUSTUP_POLICY_FALLBACKS` | api.env | No: none |  | Languages that use the notices of another language. |
-| `JUSTUP_TRUSTED_INGRESS_SECRET` | api.env | Yes | Secret | 32 random bytes as base64url. The Worker has the same value. |
+| `JUSTUP_TRUSTED_INGRESS_SECRET` | api.env | Yes | Secret | 32 random bytes as base64url. The Worker has the same value as `API_INGRESS_SECRET`. |
 | `JUSTUP_CSRF_SECRET` | api.env | Yes | Secret | At least 32 random characters that protect form requests. |
 | `JUSTUP_CURSOR_SECRET` | api.env | Yes | Secret | At least 32 random characters that sign list positions. |
 | `JUSTUP_REQUIRES_INVITATION` | api.env | Yes |  | Whether registration needs the invitation code. |
-| `JUSTUP_INVITE_CODE` | api.env | With `JUSTUP_REQUIRES_INVITATION` | Secret | The invitation code. |
+| `JUSTUP_INVITE_CODE` | api.env | With `JUSTUP_REQUIRES_INVITATION` | Secret | The invitation code, up to 256 characters. |
 | `JUSTUP_MAX_ACCOUNTS` | api.env | No: 30 |  | The largest number of accounts, or `none`. |
-| `JUSTUP_SESSION_TTL_MS` | api.env | No: 604800000 |  | How long a session lasts. |
-| `JUSTUP_ACCOUNT_TTL_MS` | api.env | No: none |  | How long a new account lasts. |
-| `JUSTUP_ACCOUNT_EXPIRES_AT` | api.env | No: none |  | When new accounts end, in milliseconds since 1970. |
+| `JUSTUP_SESSION_TTL_MS` | api.env | No: 604800000 |  | How long a session lasts, in milliseconds. |
+| `JUSTUP_ACCOUNT_TTL_MS` | api.env | No: none |  | How long a new account lasts, in milliseconds, or `none`. |
+| `JUSTUP_ACCOUNT_EXPIRES_AT` | api.env | No: none |  | When new accounts end, in milliseconds since 1970, or `none`. |
 | `JUSTUP_EMAIL_VERIFICATION_ENABLED` | api.env, runner.json | Yes |  | Whether codes confirm email addresses. |
 | `JUSTUP_EMAIL_VERIFICATION_KEY` | runner.json | With `JUSTUP_EMAIL_VERIFICATION_ENABLED` | Secret | At least 32 random characters that sign the codes. The database is bound to the first value. |
 | `JUSTUP_EMAIL_RESEND_API_KEY` | runner.json | With `JUSTUP_EMAIL_VERIFICATION_ENABLED` | Secret | The Resend sending key. |
@@ -32,7 +32,7 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_EMAIL_MAX_MONTHLY` | runner.json | With `JUSTUP_EMAIL_VERIFICATION_ENABLED` |  | The most code mails a month, up to 100. |
 | `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | api.env, runner.json | Yes |  | Whether Stripe test billing is on. |
 | `JUSTUP_STRIPE_TEST_ACCOUNT_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The Stripe account (`acct_…`). |
-| `JUSTUP_STRIPE_TEST_OFFERS` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The two prices ([form](../../docs/account-billing.md)). |
+| `JUSTUP_STRIPE_TEST_OFFERS` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The two prices, each with `priceId`, `currency` in lower case and `amount` ([form](../../docs/account-billing.md)). |
 | `JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The customer portal configuration (`bpc_…`). |
 | `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` | api.env | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The signing secret of the webhook endpoint (`whsec_…`). |
 | `JUSTUP_STRIPE_TEST_API_KEY` | runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | Secret | The restricted Stripe key (`rk_test_…`). |
@@ -52,12 +52,12 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_ANTHROPIC_COMPANY_DAILY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 600000000 |  | Claude, a day for company research. |
 | `JUSTUP_ANTHROPIC_SEARCH_MODEL` | api.env, runner.env | No: claude-haiku-5-5 |  | The model that reads searches. |
 | `JUSTUP_ANTHROPIC_WIRE_MODEL` | api.env, runner.env | No: claude-haiku-5-5 |  | The model that writes the Hiring Wire. |
-| `JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS` | runner.env | No: 4500000000 |  | JEV, a month. |
+| `JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS` | runner.env | No: 4500000000 |  | JEV, a month. Below 5 USD. |
 | `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 500000000 |  | JEV, a day. |
 | `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 50000000 |  | JEV, a day for one visitor. |
 | `JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 250000000 |  | JEV, a day for one account. |
-| `JUSTUP_SWEEP_TTL_MS` | api.env, runner.json | No: 10800000 |  | The age of the last ingest at which listings pause. |
-| `JUSTUP_SOURCE_TTL_MS` | api.env, runner.json | No: 43200000 |  | The age of the newest source observation at which listings pause. |
+| `JUSTUP_SWEEP_TTL_MS` | api.env, runner.json | No: 10800000 |  | The age of the last ingest at which listings pause, in milliseconds, up to a day. |
+| `JUSTUP_SOURCE_TTL_MS` | api.env, runner.json | No: 43200000 |  | The age of the newest source observation at which listings pause, in milliseconds, up to seven days. |
 | `JUSTUP_INGEST_KEY_URL` | ingest.env | No: https://jseek.co/api/typesense-key |  | Where the ingest gets its public search key. |
 | `JUSTUP_INGEST_SEARCH_ORIGIN` | ingest.env | No: https://typesense.colophon-group.org |  | The search service of the job source. |
 | `JUSTUP_INGEST_ASSET_ORIGIN` | ingest.env | No: https://jobseek-assets.colophon-group.org |  | The origin of the job descriptions. |
@@ -65,5 +65,5 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_INGEST_MAX_BODY_REQUESTS` | ingest.env | No: 10000 |  | The most descriptions one run asks for. |
 | `JUSTUP_INGEST_SEARCH_REQUESTS_PER_MINUTE` | ingest.env | No: 120 |  | The request rate to the search service. |
 | `JUSTUP_INGEST_ASSET_REQUESTS_PER_MINUTE` | ingest.env | No: 480 |  | The request rate to the asset origin. |
-| `JUSTUP_INGEST_DEADLINE_MS` | ingest.env | No: 2400000 |  | When a run ends itself. |
+| `JUSTUP_INGEST_DEADLINE_MS` | ingest.env | No: 2400000 |  | When a run ends itself, in milliseconds. More than five minutes. |
 | `TUNNEL_TOKEN` | tunnel.env | Yes | Secret | The connector token of the Cloudflare tunnel. |

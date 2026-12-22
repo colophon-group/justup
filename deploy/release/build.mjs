@@ -13,6 +13,7 @@ import { describeRelease, packRelease } from './release.mjs';
 export const RUNTIMES = JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
 export const ARCHIVE = 'justup-release.tar.gz';
 export const POLICY_PROOF = 'policy-proof.json';
+export const SETTINGS_FILE = 'settings.json';
 const UNIT = /^deploy\/(?:[^/]+\/)+([^/]+\.(?:service|timer|slice|socket|mount))$/u;
 // Installed by root on the host: the deployment command, service users and login rule.
 const HOST_FILE = /^deploy\/host\/(justup[^/]*)$/u;
@@ -118,6 +119,13 @@ async function placePolicyProof(root, sourceSha) {
   return notices.noticesSha256;
 }
 
+// The settings of this commit, as data for justup-deploy. The module imports nothing.
+async function placeSettings(root, git, sourceSha) {
+  const source = git('show', `${sourceSha}:deploy/host/settings.mjs`).toString();
+  const { shippedSettings } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+  await place(root, SETTINGS_FILE, `${JSON.stringify(shippedSettings(), null, 2)}\n`);
+}
+
 // Tests pass their own runtimes, download and web build; the command line uses the pinned ones.
 export async function buildRelease(source, output, { cwd = process.cwd(), runtimes = RUNTIMES, download = fetchPinned, buildWeb = prepare, entryPoints = ENTRY_POINTS } = {}) {
   if (!/^[a-f0-9]{40}$/u.test(source)) throw new Error('Source must be an exact 40-character commit SHA');
@@ -132,6 +140,7 @@ export async function buildRelease(source, output, { cwd = process.cwd(), runtim
   try {
     const root = join(scratch, 'release');
     await placeSource(root, git, sourceSha, entryPoints);
+    await placeSettings(root, git, sourceSha);
     await importModules(join(root, 'app'));
     await placeRuntimes(root, runtimes, scratch, download);
     await buildWeb(sourceSha, join(root, 'web'), cwd);
