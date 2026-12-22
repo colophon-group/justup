@@ -7,7 +7,7 @@ read_when: Verifying live results, company sources, visitor bootstrap, lost resp
 
 The assembled browser suite loads the checked-out `server/` source and composes it with the built frontend. It never substitutes an older backend or skips an incompatible source; an explicitly archived API (below) is only for component comparison.
 
-Run the current-source journey after building:
+Run every assembled journey with `npm run test:assembled` after building. CI does this for server changes. Run one journey with:
 
 ```sh
 JUSTUP_TEST_PORT=4202 JUSTUP_PUBLIC_TEST_PORT=4203 JUSTUP_ASSEMBLED_TEST_PORT=4204 \
