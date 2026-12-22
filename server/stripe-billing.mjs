@@ -398,6 +398,9 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
   const admission=createProcessingAdmission({db,config,now});
   const ledger=enabled?createEntitlements({db,now,billingEventVerifier:event=>event}):null;
   const signals=new WeakMap(),unresolved=createUnresolvedReport(report);
+  // Subscriptions named since the start. Stripe keeps charging one in its currency after conversion is switched off,
+  // so each payment would be told again.
+  const localCurrency=new Set();
   function observeReceipt(receipt){
     const state=terminationReceipt(db,receipt);if(!state)return false;
     const outcome=terminationOutcome(receipt,state);if(!outcome)return false;
@@ -649,6 +652,8 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
       return stripeEntitlementSnapshot({subscription,settledPeriods:settled,newestInvoice:newest,binding:localBinding,
         prices:Object.fromEntries(Object.entries(settings.offers).map(([plan,offer])=>[plan,offer.priceId])),observedAt:now()});
     }});
+    if(settled.some(period=>period.localCurrency)&&!localCurrency.has(subscriptionId)){
+      localCurrency.add(subscriptionId);tell(report,{event:'payment_in_local_currency',accountId:task.ownerId,subscriptionId});}
     return {status:'succeeded',output:null};
   }
   // Cancels everything that charges the customer. The recorded subscription goes first and on its own, so that a
