@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import fs, { chmodSync, lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -11,13 +10,11 @@ import { databaseFile } from './fixtures/database-file.mjs';
 const AT = Date.parse('2026-10-31T12:00:00Z');
 const iso = (v) => new Date(v).toISOString();
 function fixture(id = 'job-1', first = AT - 3 * DAY_MS) {
-  const text = 'Evidence for an ordinary example role. '.repeat(10);
   return { id, companyId: 'co-1', companyName: 'Example', companySlug: 'example', title: 'Engineer',
     sourceUrl: `https://example.org/jobs/${id}`, active: true, reserved: false, hasContent: true,
     firstObserved: iso(first), lastObserved: iso(AT), locales: ['en'], locations: [{ id: '1', name: 'Zurich', workplace: 'onsite', geoType: 'city' }],
-    employmentTypes: ['full_time'], seniority: null, salary: null, experience: { min: -1, max: 99 }, bodyText: text,
-    evidence: { source: 'jobseek_public', metadataFetchedAt: iso(AT), bodyFetchedAt: iso(AT), bodyUrl: 'https://jobseek-assets.colophon-group.org/job/example/en/latest.html',
-      bodySha256: 'a'.repeat(64), textSha256: createHash('sha256').update(text).digest('hex'), normalizationVersion: 1, bodyBytes: 400, truncated: false } };
+    employmentTypes: ['full_time'], seniority: null, salary: null, experience: { min: -1, max: 99 },
+    evidence: { source: 'jobseek_public', metadataFetchedAt: iso(AT) } };
 }
 const snapshot = (jobs = [fixture()], extra = {}) => ({ schemaVersion: 1, snapshotAt: iso(AT), verifiedAt: iso(AT), jobs, observations: [], ...extra });
 
@@ -83,11 +80,11 @@ test('a sweep records its counts and a run row; a changed source discovery is wi
   const s = openStore(); t.after(() => s.close());
   assert.deepEqual(s.importSnapshot(snapshot([fixture('a'), fixture('b')], { found: 2 })), { generation: s.latestSweep().generation, seen: 2, new: 2, updated: 0, closed: 0, failed: 0, withdrawn: 0 });
   const renamed = fixture('b'); renamed.title = 'Senior Engineer';
-  const later = (job) => { job.evidence.metadataFetchedAt = job.evidence.bodyFetchedAt = iso(AT + 1000); return job; };
+  const later = (job) => { job.evidence.metadataFetchedAt = iso(AT + 1000); return job; };
   const result = s.importSnapshot(snapshot([later(fixture('a')), later(renamed), later(fixture('c', AT - DAY_MS)), later(fixture('d', AT - 2 * DAY_MS))],
     { snapshotAt: iso(AT + 1000), verifiedAt: iso(AT + 2000) }));
   assert.deepEqual({ ...result, generation: undefined }, { generation: undefined, seen: 4, new: 2, updated: 1, closed: 0, failed: 0, withdrawn: 0 });
-  const conflict = later(fixture('a', AT - DAY_MS)); conflict.evidence.metadataFetchedAt = conflict.evidence.bodyFetchedAt = iso(AT + 3000);
+  const conflict = later(fixture('a', AT - DAY_MS)); conflict.evidence.metadataFetchedAt = iso(AT + 3000);
   assert.equal(s.importSnapshot(snapshot([conflict], { snapshotAt: iso(AT + 3000), verifiedAt: iso(AT + 3000) })).failed, 1);
   assert.equal(s.db.prepare("SELECT first_seen_at FROM justup_jobs WHERE id='a'").get().first_seen_at, AT - 3 * DAY_MS);
   const run = s.latestSweep();
@@ -115,28 +112,22 @@ test('inactive and reserved observations suppress independently and count as clo
   const row = (id) => s.db.prepare('SELECT * FROM justup_jobs WHERE id=?').get(id);
   assert.equal(row('absent').active, 1);
   assert.equal(row('closed').active, 0); assert.equal(row('closed').closed_observed_at, AT);
-  assert.equal(row('reserved').reserved, 1); assert.equal(row('reserved').closed_observed_at, null);
+  assert.equal(row('reserved').reserved, 1); assert.equal(row('reserved').closed_observed_at, AT);
 });
-test('a record without a body observation keeps the stored description; a new observation replaces it', (t) => {
-  const s = openStore(); t.after(() => s.close()); s.importSnapshot(snapshot());
-  const bare = fixture(); bare.bodyText = null; bare.title = 'Renamed';
-  bare.evidence = { ...bare.evidence, metadataFetchedAt: iso(AT + 1000), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0 };
-  assert.equal(s.importSnapshot(snapshot([bare], { snapshotAt: iso(AT + 1000), verifiedAt: iso(AT + 1000) })).updated, 1);
-  const kept = s.db.prepare('SELECT * FROM justup_jobs').get(), data = JSON.parse(kept.data_json);
-  assert.equal(kept.body_text, fixture().bodyText); assert.equal(data.title, 'Renamed');
-  assert.equal(data.evidence.bodyFetchedAt, iso(AT));
-  assert.equal(data.evidence.aiEligible, true);
-  const failed = structuredClone(bare); failed.evidence.metadataFetchedAt = iso(AT + 2000); failed.evidence.bodyError = 'body_unavailable';
-  assert.equal(s.importSnapshot(snapshot([failed], { snapshotAt: iso(AT + 2000), verifiedAt: iso(AT + 2000) })).failed, 1);
-  assert.equal(s.db.prepare('SELECT body_text FROM justup_jobs').get().body_text, null);
-});
-test('unsafe links, body hash mismatches, unknown body errors, oversize content and pre-sweep observations fail closed', (t) => {
+test('unsafe links, unknown sources and pre-sweep observations fail closed', (t) => {
   const s = openStore(); t.after(() => s.close());
-  for (const edit of [(j) => { j.sourceUrl = 'javascript:alert(1)'; }, (j) => { j.evidence.textSha256 = 'a'.repeat(64); }, (j) => { j.bodyText = 'x'.repeat(524289); },
-    (j) => { j.evidence.bodyError = 'made_up'; }, (j) => { j.evidence.metadataFetchedAt = iso(AT - 1); }]) {
+  for (const edit of [(j) => { j.sourceUrl = 'javascript:alert(1)'; }, (j) => { j.evidence.source = 'elsewhere'; }, (j) => { delete j.evidence; },
+    (j) => { j.evidence.metadataFetchedAt = iso(AT - 1); }]) {
     const job = fixture(); edit(job); assert.throws(() => s.importSnapshot(snapshot([job])), { code: 'invalid_import' });
   }
   assert.equal(s.latestSweep(), null);
+});
+test('a stored posting holds no description, and every connection has the 2 GiB page ceiling', (t) => {
+  const s = openStore(); t.after(() => s.close());
+  s.importSnapshot(snapshot([{ ...fixture(), descriptionLocale: 'de_CH', bodyText: 'PRIVATE description' }]));
+  const row = s.db.prepare('SELECT * FROM justup_jobs').get();
+  assert.ok(!JSON.stringify(row).includes('PRIVATE')); assert.equal(JSON.parse(row.data_json).descriptionLocale, 'de_CH');
+  assert.equal(s.db.prepare('PRAGMA max_page_count').get().max_page_count * s.db.prepare('PRAGMA page_size').get().page_size, 2 * 1024 ** 3);
 });
 test('asynchronous transaction work rolls back writes', (t) => {
   const s = openStore(); t.after(() => s.close());
@@ -146,7 +137,7 @@ test('asynchronous transaction work rolls back writes', (t) => {
 
 test('a sweep withholds a changed discovery time, applies a changed company and names companies by their newest posting', (t) => {
   const s = openStore(); t.after(() => s.close());
-  const later = (job, seconds) => { job.evidence.metadataFetchedAt = job.evidence.bodyFetchedAt = iso(AT + seconds * 1000); return job; };
+  const later = (job, seconds) => { job.evidence.metadataFetchedAt = iso(AT + seconds * 1000); return job; };
   const sweep = (jobs, seconds) => s.importSnapshot(snapshot(jobs, { snapshotAt: iso(AT + seconds * 1000), verifiedAt: iso(AT + seconds * 1000) }));
   sweep([fixture()], 0);
   const { generation, ...counts } = sweep([later(fixture('job-1', AT - DAY_MS), 1)], 1);
@@ -164,7 +155,7 @@ test('a sweep that overlaps a committed one is refused, and a later sweep reopen
   assert.throws(() => s.importSnapshot(snapshot()), { code: 'stale_import', status: 409 });
   const row = () => ({ ...s.db.prepare('SELECT active,listed,closed_observed_at FROM justup_jobs').get() });
   assert.deepEqual(row(), { active: 0, listed: 0, closed_observed_at: AT + 1000 });
-  const fresh = fixture(); fresh.evidence.metadataFetchedAt = fresh.evidence.bodyFetchedAt = iso(AT + 2000);
+  const fresh = fixture(); fresh.evidence.metadataFetchedAt = iso(AT + 2000);
   assert.equal(s.importSnapshot(snapshot([fresh], { snapshotAt: iso(AT + 2000), verifiedAt: iso(AT + 2000) })).updated, 1);
   assert.deepEqual(row(), { active: 1, listed: 1, closed_observed_at: null });
 });
@@ -179,6 +170,34 @@ test('postings are kept from UTC midnight 16 days ago and companies stay', (t) =
   sweep(midnight + 6 * DAY_MS); assert.deepEqual(rows().map((row) => row.id), ['edge']);
   sweep(midnight + 40 * DAY_MS); assert.deepEqual(rows(), []);
   assert.equal(s.db.prepare('SELECT name FROM justup_companies').get().name, 'Example');
+});
+test('a posting keeps the time it was first listed through changes, a closure, a return and a restore; the first import is the baseline', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'justup-first-listed-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let s = openStore(databaseFile(join(directory, 'live.sqlite'))); t.after(() => s.close());
+  const sweep = (at, jobs, observations = []) => s.importSnapshot(snapshot(jobs.map((job) => ({ ...job, lastObserved: iso(at), evidence: { ...job.evidence, metadataFetchedAt: iso(at) } })),
+    { snapshotAt: iso(at), verifiedAt: iso(at + 1000), observations }));
+  const listed = () => Object.fromEntries(s.db.prepare('SELECT id,first_listed_at AS at FROM justup_jobs ORDER BY id').all().map((row) => [row.id, row.at]));
+  const baselines = () => s.db.prepare('SELECT finished_at AS at FROM justup_ingest_runs WHERE baseline=1').all().map((row) => row.at);
+  const hour = 3_600_000, start = AT + 1000;
+  sweep(AT - hour, []); assert.deepEqual(baselines(), [], 'an empty import lists nothing');
+  s.recordFailedRun({ startedAt: AT - 2000, finishedAt: AT - 1000, error: 'search_failed' });
+  sweep(AT, [fixture('a'), fixture('b')]);
+  assert.deepEqual([listed(), baselines()], [{ a: start, b: start }, [start]]);
+  // Discovered by the source long before, but complete only now.
+  sweep(AT + hour, [{ ...fixture('a'), title: 'Changed', companyId: 'co-2' }, fixture('b'), fixture('late', AT - 5 * DAY_MS)]);
+  const expected = { a: start, b: start, late: start + hour };
+  assert.deepEqual(listed(), expected);
+  sweep(AT + 2 * hour, [fixture('late', AT - 5 * DAY_MS)], [{ id: 'a', active: false, observedAt: iso(AT + 2 * hour) }]); assert.deepEqual(listed(), expected);
+  sweep(AT + 3 * hour, ['a', 'b'].map((id) => fixture(id)).concat(fixture('late', AT - 5 * DAY_MS))); assert.deepEqual(listed(), expected, 'closed or hidden, then listed again');
+  const backup = join(directory, 'backup.sqlite'); s.db.exec(`VACUUM INTO '${backup}'`); s.close(); s = openStore(backup);
+  sweep(AT + 4 * hour, [fixture('a'), fixture('b'), fixture('c')]);
+  assert.deepEqual([listed(), baselines()], [{ ...expected, c: start + 4 * hour }, [start]]);
+  // Once age has deleted the row, the same ID is a new posting.
+  sweep(AT + 12 * DAY_MS, [fixture('a', AT + 11 * DAY_MS)]);
+  assert.equal(listed().a, start, 'the row is still kept, so the changed discovery is withheld');
+  sweep(AT + 20 * DAY_MS, [fixture('d', AT + 19 * DAY_MS)]); assert.deepEqual(Object.keys(listed()), ['d']);
+  sweep(AT + 20 * DAY_MS + hour, [fixture('a', AT + 19 * DAY_MS), fixture('d', AT + 19 * DAY_MS)]);
+  assert.deepEqual([listed().a, baselines()], [start + 20 * DAY_MS + hour, [start]]);
 });
 test('the commit refuses to withdraw a large share of listed postings unless they closed or the drop is accepted', (t) => {
   const s = openStore(); t.after(() => s.close());
@@ -198,7 +217,6 @@ test('staging a sweep takes no lock: another process writes and reads the previo
   api.db.exec('PRAGMA busy_timeout = 0; CREATE TABLE probe(value TEXT)');
   const sweep = s.beginSweep(AT), jobs = () => api.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE listed=1').get().n;
   assert.deepEqual(sweep.stage([fixture('a'), fixture('a'), { ...fixture('b'), title: '' }, fixture('c')]), { added: 2, rejected: 1 });
-  sweep.describe('a', fixture('a'));
   api.db.prepare('INSERT INTO probe VALUES (?)').run('written while staging');
   assert.equal(jobs(), 0);
   assert.equal(sweep.commit({ verifiedAt: AT, found: 2 }).new, 2); sweep.discard();

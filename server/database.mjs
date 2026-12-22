@@ -6,6 +6,7 @@ import { closeSync, constants, existsSync, lstatSync, openSync, readSync } from 
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { locked } from './maintenance.mjs';
 import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
 
 // SQLite's application_id of a live database: the letters "JUST".
@@ -79,6 +80,15 @@ export function connectDatabase(path, { state = 'live', readOnly = false } = {})
     if (db.prepare('PRAGMA application_id').get().application_id !== mark) throw refusal('database_not_live');
     return db;
   } catch (error) { db.close(); throw error; }
+}
+
+// Every service calls it, and several can be the first at once. SQLite does not wait for the others here by itself.
+export function startLog(db) {
+  for (const until = Date.now() + 5000; ;) {
+    try { db.exec('PRAGMA journal_mode = WAL'); return; }
+    catch (error) { if (!locked(error) || Date.now() >= until) throw error; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
 }
 
 // Writes the write-ahead log into the database file and empties it, so that no older copy of a deleted row stays

@@ -5,7 +5,7 @@ read_when: Changing durable SQL names, the schema epoch or restoring a database.
 
 # Database schema
 
-The application SQLite schema epoch is **8**. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
+The application SQLite schema epoch is **12**. `PRAGMA user_version`, `/api/v1/version.schemaVersion` and the
 auth-owned restore receipt report this same epoch. `server/schema.mjs` owns the epoch; each feature module
 creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 
@@ -38,10 +38,10 @@ with 1. The first cause that fits is named:
 | `database_has_old_wal` | A `-wal` lies beside a database that has none of its own, or a `-wal`, `-shm` or `-journal` beside a copy, also one with the live mark | Move those files aside, keep them, and copy the backup again |
 | `database_no_journal_note` | Only from the API, after it has opened the database: the database has no note of its deletion journal | [Recover the journal](../server/README.md#recover-the-journal) |
 | `database_exists` | Only from `--create-database`: the database, its `-wal`, its `-shm` or its `-journal` is there | Nothing to create. Find out what the files are before moving them |
-| `database_journal_left` | There is no file at the path, but its deletion journal is there | If this site ever ran, its database is lost: neither create one nor remove the journal, which every restore needs, but restore. Remove the journal only after a first creation that was killed |
+| `database_journal_left` | There is no file at the path, but its deletion journal is there. Another creation may be running, which places the journal first | Look again after a minute. If this site ever ran, its database is lost: neither create one nor remove the journal, which every restore needs, but restore. Remove the journal only after a first creation that was killed |
 
 `--create-database` reads `JUSTUP_DB_PATH` and `JUSTUP_SHARED_STATE`, makes the database and its deletion journal,
-and prints `{"database":"created","schemaVersion":8}`. It builds the database under another name and links it into
+and prints `{"database":"created","schemaVersion":<epoch>}`. It builds the database under another name and links it into
 place, so it appears whole or not at all. If it is killed on the way, a journal without a database or a name ending in
 `.new` can stay. Remove the `.new` name; while it is a second name of the database, the company setup command refuses.
 `npm run seed:local` and tests call the same function.
@@ -50,11 +50,33 @@ place, so it appears whole or not at all. If it is killed on the way, a journal 
 or the `-journal` of a lost database into it, so a copy has to stand alone. A new and a prepared database have no log until a service
 opens them first, and say so in their header; a `-wal` beside such a file belongs to another database. A
 `-journal` beside a live database is not refused, because it can be its own, from a write that was cut off: whoever puts
-a database at this path moves the old `-journal` away first. No command
+a database at this path moves the old `-journal` away first. `--new-deletion-journal` cannot tell a copy that has the live
+mark and another database's log from the live database, so use it on a copy only in a new, empty folder. No command
 deletes these files. An old `-wal` can hold the newest rows of the lost database, its last chance of recovery.
 
 A program that opens the database calls `openStore` or `connectDatabase` in `server/database.mjs` and reports a refusal
 with `reportRefusal`. No other file may use SQLite; a test checks that.
+## When a posting was first listed
+
+`justup_jobs.first_listed_at` is the end of the ingest run that first listed the posting, so the time from which a
+reader with full access could see it. `first_seen_at` is a different time: the source's own discovery. The source
+can have discovered a posting long before it had a description; such a posting is not stored until it is complete.
+
+A run writes in steps, so a posting of a later run can be visible a little before or after that time, and one written by a run that ended in the middle
+keeps the time of that run. The time is written once, with the row, and stays through later runs, changed fields, a changed company ID, a
+closure and a reopening. A posting that leaves and returns keeps it while its row exists. The row is
+[deleted by age](job-data.md#store), and a posting stored after that is new.
+
+A run that fills an empty store has `justup_ingest_runs.baseline=1`, and all its postings carry its `finished_at`:
+they were there from the start and are not new that day. When a first run ends in the middle, the run that completes it is
+the baseline and gives its time to the postings already stored. Its run record outlives them. The mark covers that run
+only: a posting that it did not list is stored as new by a later one, and after a pause longer than the 14-day window every
+posting counts as new.
+
+A backup keeps both. Postings first listed after the backup was made get the time of the first run on the restored
+database.
+
+No response contains these fields.
 
 ## Prepare a restored database
 

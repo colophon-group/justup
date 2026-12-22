@@ -4,7 +4,7 @@ import { errorFacts } from './error-facts.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyConfig } from './policies.mjs';
-import { problem, boundedJson } from './store.mjs';
+import { problem, boundedJson, storageOk } from './store.mjs';
 import { sessionHash } from './auth.mjs';
 import { clientSite, createTrustedIngress } from './ingress.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
@@ -37,7 +37,7 @@ const SAFE_ERRORS = new Map([
   ['not_found', 'Not found.'], ['rate_limit', 'Too many requests. Try again later.'],
   ['task_limit', TASK_ERROR_MESSAGES.task_limit], ['search_limit', TASK_ERROR_MESSAGES.search_limit],
   ['model_budget_exhausted', TASK_ERROR_MESSAGES.model_budget_exhausted], ['idempotency_conflict', 'This request key was already used.'],
-  ['stale_cursor', 'This feed changed. Reload it and try again.'], ['invalid_cursor', 'Invalid cursor.'],
+  ['stale_cursor', 'This list changed. Reload it and try again.'], ['invalid_cursor', 'Invalid cursor.'],
   ['invalid_limit', 'Invalid page size.'], ['invalid_query', 'Invalid query.'],
   ['dependency_unavailable', 'This feature is temporarily unavailable.'],
   ['revision_conflict', 'This search changed. Reload it and try again.'],
@@ -274,11 +274,6 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
         const result = await auth.deleteAccount(token, confirmCode({ purpose: 'delete_account', accountId: viewer.account.id }));
         res.setHeader('Set-Cookie', [cookieName, codeCookie].map(name => cookie(name, '', now()))); return finish(200, result);
       }
-      if (method === 'GET' && path === '/jobs') {
-        const rawLimit = url.searchParams.get('limit');
-        const pageLimit = rawLimit == null ? 12 : /^\d{1,2}$/.test(rawLimit) ? Number(rawLimit) : NaN;
-        return finish(200, feed.list({ viewer, cursor: url.searchParams.get('cursor'), limit: pageLimit }));
-      }
       if (method === 'GET' && path === '/companies') {
         if ([...url.searchParams.keys()].some(key => !['q', 'limit', 'cursor'].includes(key))
             || ['q', 'limit', 'cursor'].some(key => url.searchParams.getAll(key).length > 1)) throw problem('invalid_query');
@@ -302,7 +297,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if (method === 'GET' && path === '/health') {
         const readiness = typeof config.readiness === 'function' ? config.readiness() : { ready: true, runner: { ready: false, identity: null } };
-        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), coverage: feed.coverage(), ingest: feed.ingestStatus() });
+        return finish(readiness.ready ? 200 : 503, { ...readiness, ...config.operations?.(), storage: { ok: storageOk(db) }, coverage: feed.coverage(), ingest: feed.ingestStatus() });
       }
       if (method === 'GET' && path === '/version') return finish(200, {
         sourceCommit: config.sourceCommit ?? null, schemaVersion: SCHEMA_VERSION, buildIdentity: config.buildIdentity ?? null,

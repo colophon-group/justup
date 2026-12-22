@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { createDatabase } from './create-database.mjs';
 import { LIVE_MARK, PREPARING_MARK, checkDatabase, connectDatabase, setMark, deletionJournalPath } from './database.mjs';
 import { openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
@@ -126,7 +127,8 @@ test('two creations at once give one live database with its own journal, and a s
   const results = await Promise.all([run(create, path, side), run(create, path, side)]);
   assert.deepEqual(results.map(result => result.status).sort(), [0, 1]);
   assert.deepEqual(JSON.parse(results.find(result => result.status === 0).stdout), { database: 'created', schemaVersion: SCHEMA_VERSION });
-  assert.deepEqual(results.find(result => result.status === 1), refused('database_exists'));
+  // Between its two steps the first creation has placed only the journal.
+  assert.ok(['database_exists', 'database_journal_left'].some(cause => results.some(result => isDeepStrictEqual(result, refused(cause)))));
   assert.deepEqual(readdirSync(home).sort(), ['deletion-journal.jsonl', NAME]);
   assert.deepEqual(header(path), { schema: SCHEMA_VERSION, mark: LIVE_MARK });
   assert.equal(lstatSync(path).mode & 0o777, 0o600);
@@ -193,6 +195,27 @@ test('a log beside a new or prepared database that has none is refused, and its 
   assert.equal(readFileSync(`${path}-wal`, 'utf8'), 'old log'); rmSync(`${path}-wal`);
   const store = openStore(path); store.db.exec('CREATE TABLE probe(id INTEGER)');
   assert.ok(existsSync(`${path}-wal`)); openStore(path).close(); store.close();
+});
+
+test('a database whose log says that it is not live is refused', t => {
+  const home = folder(t), path = join(home, NAME), copy = join(home, 'copy.sqlite'); createDatabase(path);
+  const store = openStore(path); store.db.exec('PRAGMA wal_autocheckpoint = 0; PRAGMA application_id = 0');
+  for (const end of ['', '-wal']) copyFileSync(path + end, copy + end);
+  store.close();
+  assert.equal(header(copy).mark, LIVE_MARK); assert.throws(() => openStore(copy), { code: 'database_not_live' });
+});
+
+test('services that open a new database for the first time at once all get it', async t => {
+  const home = folder(t), path = join(home, NAME), begin = Date.now() + 1500; createDatabase(path);
+  const code = `import { openStore } from ${JSON.stringify(new URL('store.mjs', import.meta.url).href)}; while (Date.now() < ${begin}); openStore(${JSON.stringify(path)}).close();`;
+  const results = await Promise.all(Array.from({ length: 4 }, async () => { const child = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', code], { stdio: ['ignore', 'ignore', 'inherit'] }); return (await once(child, 'close'))[0]; }));
+  assert.deepEqual(results, [0, 0, 0, 0]);
+});
+
+test('a database that another opening holds locked for a moment is still opened', async t => {
+  const home = folder(t), path = join(home, NAME); createDatabase(path);
+  const child = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', `import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync(${JSON.stringify(path)}); db.exec('BEGIN'); db.prepare('SELECT count(*) FROM sqlite_schema').get(); console.log('held'); setTimeout(() => db.close(), 400);`], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await once(child.stdout, 'data'); openStore(path).close(); await once(child, 'close');
 });
 
 test('a live database undoes its own cut-off write', t => {

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { sendAlert, validAccount } from '../../server/alert-mail.mjs';
+import { SOURCE_FIELDS } from '../../server/source-contract.mjs';
 import { readHealth, readSignInCodes } from '../frontend/health.mjs';
 
 const VOLUME = '/srv/justup_preview';
@@ -135,7 +136,8 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
 
   const checks = { 'deletion journal': ['journalOk', 'cannot be written, so nobody can delete an account or a search'],
     maintenance: ['maintenanceOk', 'fails, so expired data or deleted accounts can stay stored; the lines maintenance_failed in the log of the API name the part'],
-    'model providers': ['spendOk', 'are not all in use: one is off until an operator clears it, and the log of the runner or the API names it with the reason'] };
+    'model providers': ['spendOk', 'are not all in use: one is off until an operator clears it, and the log of the runner or the API names it with the reason'],
+    database: ['storageOk', 'has used three quarters of its allowed size; when it is nearly full, the ingest adds no more postings and fails with storage_reserved'] };
   if (!health) found.site = 'does not answer';
   else if (!health.ready) found.site = 'is not ready';
   for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
@@ -220,12 +222,16 @@ function mailWithoutState(state, now, maxDaily) {
 // The last JSON line of a unit, reduced to fields that hold codes and counts. Anything else could hold personal data.
 export function safeLogLine(output) {
   const code = value => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/u.test(value), count = value => Number.isSafeInteger(value);
+  const counts = (value, names) => Object.fromEntries(names.filter(name => count(value?.[name])).map(name => [name, value[name]]));
   for (const line of output.trimEnd().split('\n').reverse()) {
     let value; try { value = JSON.parse(line); } catch { continue; }
     if (value === null || typeof value !== 'object') continue;
     const safe = {};
     for (const key of ['event', 'status', 'error', 'code']) if (code(value[key])) safe[key] = value[key];
-    if (value.refused && typeof value.refused === 'object') safe.refused = Object.fromEntries(['stored', 'received', 'malformed', 'withdrawn'].filter(key => count(value.refused[key])).map(key => [key, value.refused[key]]));
+    if (value.refused && typeof value.refused === 'object') safe.refused = counts(value.refused, ['stored', 'expected', 'received', 'distinct', 'malformed', 'missing', 'redated']);
+    // The source fields that broke the contract, by the names the ingest asks for.
+    const fields = SOURCE_FIELDS.map(field => [field, counts(value.fields?.[field], ['missing', 'type', 'length'])]).filter(([, found]) => Object.keys(found).length);
+    if (fields.length) safe.fields = Object.fromEntries(fields);
     for (const key of ['found', 'durationMs']) if (count(value[key])) safe[key] = value[key];
     if (Object.keys(safe).length) return JSON.stringify(safe);
   }

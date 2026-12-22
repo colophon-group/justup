@@ -2,14 +2,14 @@
 // changing interpretation, proposal confirmation, primary filters or result cursors.
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { STALE_LISTINGS } from './feed.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { transaction } from './store.mjs';
 import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
-import { lastingLimit, DAY_MS } from './store.mjs';
-import { countMatches, fold, matchingIds, searchPage } from './job-search.mjs';
-import { languageMatcher, languageRanges, postingLanguageTag } from './language-tags.mjs';
+import { lastingLimit } from './store.mjs';
+import { fold, observedSeniority, observedValues } from './job-search.mjs';
+import { widerEmploymentTypes } from './employment-types.mjs';
+import { languageMatcher, languageRanges } from './language-tags.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
 const schema = JSON.parse(schemaBytes);
@@ -118,12 +118,13 @@ export function intentModelInput({query,prior,capabilities,repair,explicitSearch
 // The distinct catalogue values of a job list, in the shape capabilitiesFrom reads.
 export function jobCatalogue(jobs) {
   return { companies:jobs.map(j=>({companyId:j.companyId,sourceCompanyId:j.sourceCompanyId,companyName:j.companyName,companySlug:j.companySlug})),
-    locations:jobs.flatMap(j=>j.locations), employmentTypes:jobs.flatMap(j=>j.employmentTypes), postingLanguages:jobs.flatMap(j=>j.locales),
+    locations:jobs.flatMap(j=>j.locations.map(l=>l.name)), workplaces:jobs.flatMap(j=>j.locations.map(l=>l.workplace)), employmentTypes:jobs.flatMap(j=>j.employmentTypes), postingLanguages:jobs.flatMap(j=>j.locales),
     seniority:jobs.map(j=>j.seniority).filter(Boolean) };
 }
 export const intentCapabilities = (jobs, aiAvailable = false) => capabilitiesFrom(jobCatalogue(jobs), aiAvailable);
 // Companies are listed newest first, so the newest name of a company wins. Posting languages
-// hold every range that matches a seen tag, so `de` is known when postings carry only `de-CH`.
+// hold every range that matches a seen tag, so `de` is known when postings carry only `de-CH`;
+// an employment type that wider ones find is offered as those, because a filter on it alone would find almost nothing.
 export function capabilitiesFrom(catalogue, aiAvailable = false) {
   const values = (items) => [...new Set(items.filter(Boolean))].sort();
   const companies = new Map(), seniors = new Map();
@@ -133,7 +134,7 @@ export function capabilitiesFrom(catalogue, aiAvailable = false) {
   }
   for(const s of catalogue.seniority) if(s?.id)seniors.set(s.id,{id:s.id,name:s.name,aliases:[s.name].filter(Boolean)});
   return { schemaVersion:1, operators:{ companyInclude:'any canonical company ID',companyExclude:'exclude every canonical company ID',titleAny:'case-insensitive substring OR',locations:'observed label or unambiguous city/country suffix OR; country suffix includes all observed labels; no remote eligibility inference',workplaces:'known workplace OR',employmentTypes:'known employment type OR',postingLanguages:'known posting language OR; a language also matches its regional and script variants',seniority:'known seniority ID OR' },
-    values:{companies:[...companies.values()].sort((a,b)=>a.id.localeCompare(b.id)),locations:values(catalogue.locations.map(l=>l.name)),workplaces:values(catalogue.locations.map(l=>l.workplace)),employmentTypes:values(catalogue.employmentTypes),postingLanguages:values(catalogue.postingLanguages.filter(Boolean).flatMap(languageRanges)),seniority:[...seniors.values()].sort((a,b)=>a.id.localeCompare(b.id))},
+    values:{companies:[...companies.values()].sort((a,b)=>a.id.localeCompare(b.id)),locations:values(catalogue.locations),workplaces:values(catalogue.workplaces),employmentTypes:values(catalogue.employmentTypes.flatMap(t=>{const wider=widerEmploymentTypes(t);return wider.length?wider:[t];})),postingLanguages:values(catalogue.postingLanguages.filter(Boolean).flatMap(languageRanges)),seniority:[...seniors.values()].sort((a,b)=>a.id.localeCompare(b.id))},
     aiAvailable, unknownEvidence:'Unknown never proves a requirement; location labels do not prove cross-border remote eligibility.' };
 }
 
@@ -201,7 +202,7 @@ export function primaryFilter({filters:f}) {
     if(titleAny){const title=fold(job.title);if(!titleAny.some(t=>title.includes(t))) return false;}
     if(locations&&!job.locations.some(l=>locations.has(l.name)||typeof l.name==='string'&&locations.has(l.name.split(',').at(-1).trim()))) return false;
     if(workplaces&&!job.locations.some(l=>workplaces.has(l.workplace))) return false;
-    if(employmentTypes&&!job.employmentTypes.some(t=>employmentTypes.has(t))) return false;
+    if(employmentTypes&&!job.employmentTypes.some(t=>employmentTypes.has(t)||widerEmploymentTypes(t).some(w=>employmentTypes.has(w)))) return false;
     if(postingLanguages&&!job.locales.some(postingLanguages)) return false;
     if(seniority&&!seniority.has(job.seniority?.id)) return false;
     return true;
@@ -264,10 +265,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     CREATE INDEX IF NOT EXISTS justup_searches_owner ON justup_searches(owner_id);
     CREATE TABLE IF NOT EXISTS justup_search_submissions(owner_id TEXT NOT NULL,request_key TEXT NOT NULL,search_id TEXT NOT NULL,input_hash TEXT NOT NULL,task_id TEXT NOT NULL,PRIMARY KEY(owner_id,request_key)) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_proposals(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,expected_revision INTEGER NOT NULL,task_id TEXT NOT NULL,proposal_json TEXT NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_search_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,position INTEGER NOT NULL,created_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_delegate_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,delegate_cursor TEXT,created_at INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_search_proposals_owner ON justup_search_proposals(owner_id,search_id);
-    CREATE INDEX IF NOT EXISTS justup_search_cursors_owner ON justup_search_cursors(owner_id,search_id);
     CREATE INDEX IF NOT EXISTS justup_search_delegate_cursors_owner ON justup_search_delegate_cursors(owner_id,search_id);
     CREATE TABLE IF NOT EXISTS justup_intent_cache(key TEXT PRIMARY KEY,output_json TEXT NOT NULL,created_at INTEGER NOT NULL,first_owner_id TEXT NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_intent_cache_owner ON justup_intent_cache(first_owner_id);`);
@@ -294,20 +293,14 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
       ON CONFLICT(key) DO UPDATE SET output_json=excluded.output_json,created_at=excluded.created_at`).run(key,JSON.stringify(output),now(),owner,searchId);
   }
   const available=()=>typeof availability==='function'?availability()===true:executionAvailable();
-  // The imported metadata catalogue is independent of result eligibility and
-  // has no row bound: aggregate SQL returns each distinct value once. No
-  // posting identity, title or body is read.
-  function catalogue(){
-    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_jobs'").get())return jobCatalogue(feed.eligibleJobs({viewer:{account:{id:'catalogue'}}}));
-    const distinct=path=>db.prepare(`SELECT DISTINCT e.value AS v FROM justup_jobs j,json_each(j.data_json,'${path}') e`).all().map(r=>r.v);
-    return {
-      companies:db.prepare('SELECT id AS companyId,name AS companyName,slug AS companySlug FROM justup_companies ORDER BY newest_posting_at DESC,id').all()
-        .map(r=>({...r,companyId:feed.canonicalCompanyId?.(r.companyId)??r.companyId,sourceCompanyId:r.companyId})),
-      locations:db.prepare(`SELECT DISTINCT json_extract(e.value,'$.name') AS name,json_extract(e.value,'$.workplace') AS workplace FROM justup_jobs j,json_each(j.data_json,'$.locations') e`).all(),
-      employmentTypes:distinct('$.employmentTypes'), postingLanguages:[...new Set(distinct('$.locales').map(postingLanguageTag).filter(Boolean))],
-      seniority:db.prepare(`SELECT DISTINCT json_extract(data_json,'$.seniority.id') AS id,json_extract(data_json,'$.seniority.name') AS name FROM justup_jobs WHERE json_extract(data_json,'$.seniority.id') IS NOT NULL`).all(),
-    };
-  }
+  // Every company ever imported, and the values that listed postings carry.
+  // No posting identity, title or description is read.
+  const catalogue=()=>({
+    companies:db.prepare('SELECT id AS companyId,name AS companyName,slug AS companySlug FROM justup_companies ORDER BY newest_posting_at DESC,id').all()
+      .map(r=>({...r,companyId:feed.canonicalCompanyId(r.companyId),sourceCompanyId:r.companyId})),
+    locations:observedValues(db,'location'),workplaces:observedValues(db,'workplace'),employmentTypes:observedValues(db,'employment'),
+    postingLanguages:observedValues(db,'language'),seniority:observedSeniority(db),
+  });
   function catalogueCapabilities(){
     const aiAvailable=Boolean(matching?.available?.()??config.aiMatchingAvailable);
     const caps=capabilitiesFrom(catalogue(),aiAvailable);
@@ -334,7 +327,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     const accepted=current.accepted_json?{...JSON.parse(current.accepted_json),revision:current.revision+1}:null;
     const draft=current.draft_json?{...JSON.parse(current.draft_json),taskId:null,status:'interrupted'}:null;
     db.prepare('UPDATE justup_searches SET revision=revision+1,accepted_json=?,draft_json=?,task_id=NULL,updated_at=? WHERE owner_id=? AND id=?').run(accepted?JSON.stringify(accepted):null,draft?JSON.stringify(draft):null,now(),owner,id);
-    for(const table of ['justup_search_proposals','justup_search_cursors','justup_search_delegate_cursors'])db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
+    for(const table of ['justup_search_proposals','justup_search_delegate_cursors'])db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
     matching?.deleteSearchData?.(owner,id);
   }
   readingPreferences?.setFollowInvalidator(owner=>{
@@ -343,7 +336,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
   });
   function purgeSearch(owner,id) {
     for(const s of db.prepare('SELECT task_id FROM justup_search_submissions WHERE owner_id=? AND search_id=?').all(owner,id)) tasks.delete(owner,s.task_id);
-    for(const table of ['justup_search_proposals','justup_search_cursors','justup_search_delegate_cursors','justup_search_submissions']) db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
+    for(const table of ['justup_search_proposals','justup_search_delegate_cursors','justup_search_submissions']) db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
     db.prepare('DELETE FROM justup_searches WHERE owner_id=? AND id=?').run(owner,id);
     matching?.deleteSearchData?.(owner,id);
     readingPreferences?.deleteSearchData(owner,id);
@@ -404,61 +397,50 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     if(!r.accepted_json||!ctx.url.searchParams.has('revision')||requested!==r.revision) throw err('revision_conflict',409,'This search changed. Reload it and try again.');
     const search=JSON.parse(r.accepted_json),configuration=configurationFor(ownerOf(ctx),search),limit=Number(ctx.url.searchParams.get('limit')??12),cursor=ctx.url.searchParams.get('cursor');
     if(!Number.isInteger(limit)||limit<1||limit>(snapshot?1000:50)) throw err('invalid_limit');
+    const filters=configuration.filters,hiddenAllowed=ctx.viewer.access?.fullAccess!==true;
+    if(!search.configuration.residualAi)return ordinaryResults(r,filters,ctx.viewer,{cursor,limit});
     const generation=feed.generation?.()??null,accessHash=hash({accountId:ownerOf(ctx),access:ctx.viewer?.access??null});
     function assertGeneration() {
       if(!snapshot&&(feed.generation?.()??null)!==generation)throw err('stale_cursor',409);
     }
-    const residual=Boolean(search.configuration.residualAi),coverage=feed.coverage();
-    const table=residual?'justup_search_delegate_cursors':'justup_search_cursors';
-    for(const name of ['justup_search_cursors','justup_search_delegate_cursors'])db.prepare(`DELETE FROM ${name} WHERE created_at<=?`).run(now()-600_000);
-    let position=0,delegateCursor=null;
+    const coverage=feed.coverage();
+    db.prepare('DELETE FROM justup_search_delegate_cursors WHERE created_at<=?').run(now()-600_000);
+    let delegateCursor=null;
     if(cursor){
       if(cursor.length>128)throw err('invalid_cursor');
-      const c=db.prepare(`SELECT * FROM ${table} WHERE id=? AND owner_id=? AND search_id=?`).get(cursor,ownerOf(ctx),r.id);
+      const c=db.prepare('SELECT * FROM justup_search_delegate_cursors WHERE id=? AND owner_id=? AND search_id=?').get(cursor,ownerOf(ctx),r.id);
       if(!c||c.revision!==r.revision||c.generation!==generation||c.access_hash!==accessHash||c.created_at>now())throw err('stale_cursor',409,'This search changed. Reload it and try again.');
-      if(residual)delegateCursor=c.delegate_cursor;else position=c.position;
+      delegateCursor=c.delegate_cursor;
     }
-    function continuationToken(value){if(snapshot)return null;const id=randomUUID();db.prepare(`INSERT INTO ${table} VALUES(?,?,?,?,?,?,?,?)`).run(id,ownerOf(ctx),r.id,r.revision,generation,accessHash,value,now());return id;}
-    const hiddenJobs=ctx.viewer.access?.fullAccess===true?[]:feed.restrictedLatestJobs?.().filter(primaryFilter(configuration));
-    const hiddenMatches=coverage.stale||!coverage.verifiedAt||!hiddenJobs?{status:'unavailable',count:null}:residual?null:{status:'exact',count:hiddenJobs.length};
-    const base={searchId:r.id,revision:r.revision,asOf:new Date(now()).toISOString(),coverage,hiddenMatches:hiddenMatches??{status:'pending',count:null}};
-    if(coverage.stale||!coverage.verifiedAt){
-      assertGeneration();
-      const id=cursor??continuationToken(residual?delegateCursor:position);
-      return {...base,items:[],continuation:{cursor:id,state:'paused',retryAfterMs:5000},ai:{status:residual?'dependency_unavailable':'not_required'},coverage:{...coverage,stale:true,state:'import_unavailable',description:STALE_LISTINGS}};
-    }
-    const jobs=feed.eligibleJobs({viewer:ctx.viewer}).filter(primaryFilter(configuration));
+    function continuationToken(value){if(snapshot)return null;const id=randomUUID();db.prepare('INSERT INTO justup_search_delegate_cursors VALUES(?,?,?,?,?,?,?,?)').run(id,ownerOf(ctx),r.id,r.revision,generation,accessHash,value,now());return id;}
+    const base={searchId:r.id,revision:r.revision,asOf:new Date(now()).toISOString(),coverage,hiddenMatches:coverage.stale?{status:'unavailable',count:null}:{status:'pending',count:null}};
+    const paused=()=>({...base,items:[],continuation:{cursor:cursor??continuationToken(delegateCursor),state:'paused',retryAfterMs:5000},ai:{status:'dependency_unavailable'}});
+    if(coverage.stale){assertGeneration();return paused();}
+    const matchingPage=snapshot?matching?.snapshot:matching?.page;if(!matchingPage)return paused();
+    const matches=primaryFilter(configuration),jobs=feed.eligibleJobs({viewer:ctx.viewer}).filter(matches),hiddenJobs=hiddenAllowed?feed.restrictedLatestJobs().filter(matches):[];
     assertGeneration();
-    const matchingPage=snapshot?matching?.snapshot:matching?.page;
-    if(residual&&matchingPage){
-      const page=await matchingPage({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs,viewer:ctx.viewer,cursor:delegateCursor,limit,coverage,generation,now});
-      const currentAuthority=authority(ownerOf(ctx),false,ctx.interfaceLocale);
-      if(!currentAuthority||hash({accountId:ownerOf(ctx),access:currentAuthority.access??null})!==accessHash)throw err('stale_cursor',409);
-      if(row(ownerOf(ctx),r.id)?.revision!==r.revision)throw err('revision_conflict',409);
-      const next=page.continuation?.cursor;
-      if(next!=null&&(typeof next!=='string'||next.length>2048))throw err('invalid_output',503,'Matching is temporarily unavailable.');
-      const count=snapshot?matching.snapshotHiddenCount:matching.hiddenCount;
-      const confirmed=hiddenJobs?count?.({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs:hiddenJobs,viewer:ctx.viewer,coverage,generation}):null;
-      assertGeneration();
-      return {...base,...page,hiddenMatches:confirmed??{status:'unavailable',count:null},continuation:{...page.continuation,cursor:next==null?null:continuationToken(next)}};
-    }
-    if(residual){
-      const id=cursor??continuationToken(delegateCursor);
-      return {...base,items:[],continuation:{cursor:id,state:'paused',retryAfterMs:5000},ai:{status:'dependency_unavailable'}};
-    }
-    const page=jobs.slice(position,position+limit),more=position+page.length<jobs.length;
-    return {...base,items:page.map(j=>feed.publicJob(j)),continuation:{cursor:more?continuationToken(position+page.length):null,state:more?'open':'exhausted',retryAfterMs:null},ai:{status:'not_required'}};
+    const page=await matchingPage({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs,viewer:ctx.viewer,cursor:delegateCursor,limit,coverage,generation,now});
+    const currentAuthority=authority(ownerOf(ctx),false,ctx.interfaceLocale);
+    if(!currentAuthority||hash({accountId:ownerOf(ctx),access:currentAuthority.access??null})!==accessHash)throw err('stale_cursor',409);
+    if(row(ownerOf(ctx),r.id)?.revision!==r.revision)throw err('revision_conflict',409);
+    const next=page.continuation?.cursor;
+    if(next!=null&&(typeof next!=='string'||next.length>2048))throw err('invalid_output',503,'Matching is temporarily unavailable.');
+    const count=snapshot?matching.snapshotHiddenCount:matching.hiddenCount;
+    const confirmed=count?.({ownerId:ownerOf(ctx),searchId:r.id,revision:r.revision,configuration,jobs:hiddenJobs,viewer:ctx.viewer,coverage,generation});
+    assertGeneration();
+    return {...base,...page,hiddenMatches:confirmed??{status:'unavailable',count:null},continuation:{...page.continuation,cursor:next==null?null:continuationToken(next)}};
   }
 
-  // The first rows of a search without an AI condition, for a live snapshot.
+  // One page of a search without an AI condition.
+  function ordinaryResults(r,filters,viewer,options) {
+    const page=feed.searchResults(filters,{...options,viewer,scope:{owner:r.owner_id,search:r.id,revision:r.revision}});
+    const count=page.coverage.stale?null:viewer.access?.fullAccess===true?0:feed.hiddenCount(filters);
+    return {searchId:r.id,revision:r.revision,...page,hiddenMatches:count===null?{status:'unavailable',count}:{status:'exact',count}};
+  }
+  // Its first rows for a live snapshot. A reader pages with a cursor of its own.
   function firstPage(r,configuration,viewer) {
-    const coverage=feed.coverage(),asOf=new Date(now()).toISOString(),window=feed.window(viewer),full=viewer.access?.fullAccess===true;
-    const base={searchId:r.id,revision:r.revision,asOf,coverage,ai:{status:'not_required'}};
-    if(coverage.stale||!coverage.verifiedAt)return {...base,items:[],hiddenMatches:{status:'unavailable',count:null},continuation:{cursor:null,state:'paused',retryAfterMs:5000}};
-    const rows=searchPage(db,configuration.filters,{...window,limit:SNAPSHOT_ROWS+1}),items=rows.slice(0,SNAPSHOT_ROWS)
-      .map(row=>feed.publicJob({...JSON.parse(row.data_json),companyId:feed.canonicalCompanyId(row.company_id)}));
-    const count=full?0:countMatches(db,configuration.filters,{after:window.upper,upper:window.upper+2*DAY_MS});
-    return {...base,items,hiddenMatches:{status:'exact',count},continuation:{cursor:null,state:rows.length>SNAPSHOT_ROWS?'open':'exhausted',retryAfterMs:null}};
+    const page=ordinaryResults(r,configuration.filters,viewer,{limit:SNAPSHOT_ROWS,most:SNAPSHOT_ROWS});
+    return {...page,continuation:{...page.continuation,cursor:null}};
   }
   function liveSearch({ownerId,viewer,searchId,revision:expected}) {
     if(ownerOf({viewer,accountId:viewer?.account?.id})!==ownerId)throw err('unauthenticated',401);
@@ -489,15 +471,15 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     if(!Array.isArray(ids)||ids.length<1||ids.length>200||new Set(ids).size!==ids.length||ids.some(id=>typeof id!=='string'||id.length<1||id.length>128))throw err('invalid_input');
     if(!r.accepted_json||r.revision!==expected)throw err('revision_conflict',409,'This search changed. Reload it and try again.');
     const viewer=authority(ownerOf(ctx),false,ctx.interfaceLocale);if(!viewer)throw err('unauthenticated',401);
-    const coverage=feed.coverage();if(coverage.stale||!coverage.verifiedAt)throw err('dependency_unavailable',503);
+    if(feed.coverage().stale)throw err('dependency_unavailable',503);
     const search=JSON.parse(r.accepted_json),configuration=configurationFor(ownerOf(ctx),search);
-    let found=matchingIds(db,configuration.filters,ids,feed.window(viewer));
+    let found=feed.matchingResults(configuration.filters,ids,{viewer});
     if(search.configuration.residualAi)found=matching?.acceptedIds(configuration.residualAi.condition,[...found])??new Set();
     return {searchId:r.id,revision:r.revision,matching:ids.filter(id=>found.has(id))};
   }
 
   async function route(ctx) {
-    if(ctx.path==='/search-options'&&ctx.method==='GET')return {status:200,body:{postingLanguages:[...new Set(catalogue().postingLanguages)].filter(id=>postingLanguageTag(id)===id).sort().map(id=>({id,name:new Intl.DisplayNames(['en'],{type:'language'}).of(id)})),emptySelection:'any',selectionOperator:'or',queryCombination:'intersection'}};
+    if(ctx.path==='/search-options'&&ctx.method==='GET')return {status:200,body:{postingLanguages:observedValues(db,'language').map(id=>({id,name:new Intl.DisplayNames(['en'],{type:'language'}).of(id)})),emptySelection:'any',selectionOperator:'or',queryCombination:'intersection'}};
     if(!/^\/searches(?:\/|$)/.test(ctx.path)) return null;
     if(!ownerOf(ctx)||!ctx.viewer||!authority(ownerOf(ctx),ctx.method==='DELETE'||ctx.method==='GET'&&!ctx.path.endsWith('/results'),ctx.interfaceLocale)) throw err('unauthenticated',401,'Sign in to continue.');
     const id=ctx.path.split('/')[2],r=id?row(ownerOf(ctx),id):null;
@@ -599,7 +581,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     db.prepare('UPDATE justup_search_proposals SET owner_id=? WHERE owner_id=?').run(to,from);
     // A visitor's cached answers move with its searches, so the account's deletion removes them.
     db.prepare('UPDATE justup_intent_cache SET first_owner_id=? WHERE first_owner_id=?').run(to,from);
-    for(const table of ['justup_search_cursors','justup_search_delegate_cursors','justup_search_submissions'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(from);
+    for(const table of ['justup_search_delegate_cursors','justup_search_submissions'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(from);
   }
   function admitVisitorCreation(body){
     bodyKeys(body,['query','requestKey','options','presentationLocale']);text(body.query);key(body.requestKey);

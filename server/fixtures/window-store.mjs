@@ -1,6 +1,6 @@
 // A small generated posting window and read accounting for the feed read tests.
 // Read when adding a read of the window: it must return what `windowJobs` defines.
-import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
 import { openStore, DAY_MS } from '../store.mjs';
 import { canonicalCompanyId } from '../company-identities.mjs';
 
@@ -38,19 +38,17 @@ export function generatedJobs(count, companies, random) {
       firstObserved: iso(WINDOW_AT - Math.min(28, Math.floor(random() * 30)) * DAY_MS / 2), lastObserved: iso(WINDOW_AT),
       locales: pick([['en'], ['de'], ['de-CH'], ['fr', 'en'], ['pt-BR'], []]),
       locations: Array.from({ length: Math.floor(random() * 3) }, () => ({ id: null, name: pick(places), workplace: pick(['onsite', 'remote', 'hybrid', null]), geoType: 'city' })),
-      employmentTypes: pick([['full_time'], ['part_time'], ['full_time', 'contract'], []]), seniority: seniority && { id: seniority, name: seniority },
+      employmentTypes: pick([['full_time'], ['part_time'], ['full_or_part'], ['full_time', 'contract'], []]), seniority: seniority && { id: seniority, name: seniority },
       occupation: random() < 0.7 ? { id: String(1 + Math.floor(random() * 6)), name: 'Role' } : null,
-      salary: random() < 0.4 ? { min, max: min + 10_000, currency: 'EUR', period: 'year' } : null, bodyText: null,
-      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(WINDOW_AT), bodyFetchedAt: null, bodyUrl: null, bodySha256: null,
-        textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } };
+      salary: random() < 0.4 ? { min, max: min + 10_000, currency: 'EUR', period: 'year' } : null,
+      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(WINDOW_AT) } };
   });
 }
 
-/** One successful sweep at `at` that returns exactly `jobs`, and reads the description of each that has a `bodyText`. */
+/** One successful sweep at `at` that returns exactly `jobs`. */
 export function sweepWindow(store, jobs, at, observations = []) {
   return store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), found: jobs.length,
-    jobs: jobs.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: iso(at), ...(job.bodyText && { bodyFetchedAt: iso(at),
-      textSha256: createHash('sha256').update(job.bodyText).digest('hex'), bodyBytes: Buffer.byteLength(job.bodyText) }) } })), observations });
+    jobs: jobs.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: iso(at) } })), observations });
 }
 
 /**
@@ -121,4 +119,17 @@ export function postingAccess(db, sql) {
   const names = new Set(['justup_jobs', ...[...sql.matchAll(/\bjustup_jobs (?:AS )?([a-z])\b/gu)].map((match) => match[1])]);
   const steps = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => /^(SCAN|SEARCH) (\S+)(?: USING (AUTOMATIC )?.*?INDEX (\S+))?/u.exec(step.detail));
   return [...new Set(steps.filter((step) => step && names.has(step[2])).map(([, verb, , automatic, index]) => verb === 'SCAN' || automatic || !index ? 'scan' : index))].sort();
+}
+
+// The whole content of the search tables without their internal numbers.
+export function searchState(db) {
+  const kinds = ['location', 'language', 'workplace', 'employment', 'seniority'];
+  const values = (kind) => `(SELECT values_json FROM justup_value_sets WHERE kind='${kind}' AND id=f.${kind}_set) AS ${kind}`;
+  const feed = db.prepare(`SELECT seq,first_seen_at,id,company_id,title_fold,evidence_key,${kinds.map(values).join(',')} FROM justup_job_feed f ORDER BY first_seen_at DESC,id`).all();
+  const find = db.prepare('SELECT count(*) AS n FROM justup_job_titles WHERE justup_job_titles MATCH ? AND rowid=CAST(? AS INTEGER)');
+  for (const row of feed) assert.equal(find.get(`"${row.title_fold.replaceAll('"', '""')}"`, row.seq).n, 1, row.title_fold);
+  assert.deepEqual(db.prepare('SELECT rowid FROM justup_job_titles ORDER BY rowid').all().map((row) => row.rowid), feed.map((row) => row.seq).sort((a, b) => a - b));
+  return { feed: feed.map(({ seq, ...row }) => row),
+    sets: db.prepare('SELECT kind,values_json,name FROM justup_value_sets ORDER BY kind,values_json').all().map((row) => ({ ...row })),
+    members: db.prepare(`SELECT m.kind,s.values_json,m.value,m.observed FROM justup_value_set_members m JOIN justup_value_sets s ON s.id=m.set_id AND s.kind=m.kind ORDER BY m.kind,s.values_json,m.value`).all().map((row) => ({ ...row })) };
 }

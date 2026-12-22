@@ -55,14 +55,12 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_JEV_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 500000000 |  | JEV, a day. |
 | `JUSTUP_JEV_VISITOR_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 50000000 |  | JEV, a day for one visitor. |
 | `JUSTUP_JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS` | runner.env | No: 250000000 |  | JEV, a day for one account. |
-| `JUSTUP_SWEEP_TTL_MS` | api.env, runner.json | No: 10800000 |  | The age of the last ingest at which listings pause, in milliseconds, up to a day. |
-| `JUSTUP_SOURCE_TTL_MS` | api.env, runner.json | No: 43200000 |  | The age of the newest source observation at which listings pause, in milliseconds, up to seven days. |
+| `JUSTUP_SWEEP_TTL_MS` | api.env, runner.json | No: 86400000 |  | The age of the source's last change at which listings pause, in milliseconds, up to a day. |
+| `JUSTUP_CURRENT_TTL_MS` | api.env | No: 10800000 |  | The age of the source's last change from which the site shows that age and calls nothing new, in milliseconds, up to a day. |
+| `JUSTUP_DESCRIPTION_ORIGIN` | runner.env | No: https://jobseek-assets.colophon-group.org |  | The origin of the job descriptions, which the AI filter reads. |
+| `JUSTUP_DESCRIPTION_REQUESTS_PER_MINUTE` | runner.env | No: 480 |  | The request rate to that origin. |
 | `JUSTUP_INGEST_KEY_URL` | ingest.env | No: https://jseek.co/api/typesense-key |  | Where the ingest gets its public search key. |
 | `JUSTUP_INGEST_SEARCH_ORIGIN` | ingest.env | No: https://typesense.colophon-group.org |  | The search service of the job source. |
-| `JUSTUP_INGEST_ASSET_ORIGIN` | ingest.env | No: https://jobseek-assets.colophon-group.org |  | The origin of the job descriptions. |
-| `JUSTUP_INGEST_BODY_BUDGET_BYTES` | ingest.env | No: 67108864 |  | The most description bytes one run reads. |
-| `JUSTUP_INGEST_MAX_BODY_REQUESTS` | ingest.env | No: 10000 |  | The most descriptions one run asks for. |
 | `JUSTUP_INGEST_SEARCH_REQUESTS_PER_MINUTE` | ingest.env | No: 120 |  | The request rate to the search service. |
-| `JUSTUP_INGEST_ASSET_REQUESTS_PER_MINUTE` | ingest.env | No: 480 |  | The request rate to the asset origin. |
-| `JUSTUP_INGEST_DEADLINE_MS` | ingest.env | No: 2400000 |  | When a run ends itself, in milliseconds. More than five minutes. |
+| `JUSTUP_INGEST_DEADLINE_MS` | ingest.env | No: 3300000 |  | Length of a run in milliseconds, more than five minutes. The last five are for the commit; no request is sent in them. |
 | `TUNNEL_TOKEN` | tunnel.env | Yes | Secret | The connector token of the Cloudflare tunnel. |

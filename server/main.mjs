@@ -30,7 +30,7 @@ const PAID_PROVIDERS = [JEV_PROVIDER, ANTHROPIC_PROVIDER];
 // Accounts and feature services over one open store. The API and restore
 // preparation share them, so both delete through the same hooks.
 async function composeServices({ store, config, now, serviceFactories, authFactory, recordDeletion, available, report, assertAccountDeletable = true }) {
-  const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, sweepTtlMs: config.sweepTtlMs, sourceTtlMs: config.sourceTtlMs });
+  const feed = createFeed({ db: store.db, now, cursorSecret: config.cursorSecret, currentTtlMs: config.currentTtlMs, sweepTtlMs: config.sweepTtlMs });
   const tasks = createTasks({ db: store.db, now });
   let auth;
   const accessForAccount=id=>auth?.accessForAccount?.(id)??null;
@@ -143,7 +143,7 @@ export function configFromEnv(env = process.env) {
     policyLocales: policyJson(runtimeEnv(env,'POLICY_LOCALES')), policyFallbacks: policyJson(runtimeEnv(env,'POLICY_FALLBACKS')),
     policyAssetProof: policyJson(runtimeEnv(env,'POLICY_ASSET_PROOF')),
     sourceCommit: runtimeEnv(env, 'SOURCE_COMMIT'), buildIdentity: runtimeEnv(env, 'BUILD_ID'),
-    sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'), sourceTtlMs: integerEnv(env, 'SOURCE_TTL_MS'),
+    currentTtlMs: integerEnv(env, 'CURRENT_TTL_MS'), sweepTtlMs: integerEnv(env, 'SWEEP_TTL_MS'),
     csrfSecret: runtimeEnv(env, 'CSRF_SECRET'), cursorSecret: runtimeEnv(env, 'CURSOR_SECRET'),
     trustedIngressSecret: runtimeEnv(env, 'TRUSTED_INGRESS_SECRET'),
     stripeBilling:stripeBillingFromEnv(env),

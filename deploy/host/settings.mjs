@@ -78,16 +78,14 @@ export const SETTINGS = [
   jev('VISITOR_DAILY', '50000000', 'JEV, a day for one visitor.'),
   jev('ACCOUNT_DAILY', '250000000', 'JEV, a day for one account.'),
   // Jobs
-  { name: 'JUSTUP_SWEEP_TTL_MS', in: ['api.env', 'runner.json:sweepTtlMs'], type: 'integer', fallback: '10800000', about: 'The age of the last ingest at which listings pause, in milliseconds, up to a day.' },
-  { name: 'JUSTUP_SOURCE_TTL_MS', in: ['api.env', 'runner.json:sourceTtlMs'], type: 'integer', fallback: '43200000', about: 'The age of the newest source observation at which listings pause, in milliseconds, up to seven days.' },
+  { name: 'JUSTUP_SWEEP_TTL_MS', in: ['api.env', 'runner.json:sweepTtlMs'], type: 'integer', fallback: '86400000', about: 'The age of the source\'s last change at which listings pause, in milliseconds, up to a day.' },
+  { name: 'JUSTUP_CURRENT_TTL_MS', in: ['api.env'], type: 'integer', fallback: '10800000', about: 'The age of the source\'s last change from which the site shows that age and calls nothing new, in milliseconds, up to a day.' },
+  { name: 'JUSTUP_DESCRIPTION_ORIGIN', in: ['runner.env'], fallback: 'https://jobseek-assets.colophon-group.org', about: 'The origin of the job descriptions, which the AI filter reads.' },
+  { name: 'JUSTUP_DESCRIPTION_REQUESTS_PER_MINUTE', in: ['runner.env'], type: 'integer', fallback: '480', about: 'The request rate to that origin.' },
   ingest('KEY_URL', 'https://jseek.co/api/typesense-key', 'Where the ingest gets its public search key.'),
   ingest('SEARCH_ORIGIN', 'https://typesense.colophon-group.org', 'The search service of the job source.'),
-  ingest('ASSET_ORIGIN', 'https://jobseek-assets.colophon-group.org', 'The origin of the job descriptions.'),
-  ingest('BODY_BUDGET_BYTES', 67_108_864, 'The most description bytes one run reads.'),
-  ingest('MAX_BODY_REQUESTS', 10_000, 'The most descriptions one run asks for.'),
   ingest('SEARCH_REQUESTS_PER_MINUTE', 120, 'The request rate to the search service.'),
-  ingest('ASSET_REQUESTS_PER_MINUTE', 480, 'The request rate to the asset origin.'),
-  ingest('DEADLINE_MS', 2_400_000, 'When a run ends itself, in milliseconds. More than five minutes.'),
+  ingest('DEADLINE_MS', 3_300_000, 'Length of a run in milliseconds, more than five minutes. The last five are for the commit; no request is sent in them.'),
   // Tunnel
   { name: 'TUNNEL_TOKEN', in: ['tunnel.env'], secret: true, pattern: /^[A-Za-z0-9+/=_-]{20,}$/u, example: 'example-tunnel-token-value', about: 'The connector token of the Cloudflare tunnel.' },
 ];

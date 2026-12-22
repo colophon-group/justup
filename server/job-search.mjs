@@ -2,7 +2,8 @@
 // filter configuration reads them. Read when changing a primary filter, the
 // values a posting matches, or search speed.
 import { sourceCompanyIds } from './company-identities.mjs';
-import { evidenceKey } from './jev.mjs';
+import { widerEmploymentTypes } from './employment-types.mjs';
+import { fingerprint, listingEligible } from './jev.mjs';
 import { languageRanges } from './language-tags.mjs';
 
 /** Titles and title terms compare in this form. */
@@ -14,13 +15,14 @@ export const fold = (text) => text.normalize('NFKC').trim().toLocaleLowerCase('e
 const searchable = (term) => term.length <= 100 && !/\p{M}{31}/u.test(term);
 
 // Each kind of filter value, the filter that selects it, the values a posting
-// carries and the wider values each of those also matches.
+// carries, the wider values each of those also matches, and the name shown for
+// a value that is an ID.
 const KINDS = [
   { kind: 'location', filter: 'locations', carried: (job) => job.locations.map((location) => location.name), wider: (name) => [name.split(',').at(-1).trim()] },
   { kind: 'language', filter: 'postingLanguages', carried: (job) => job.locales, wider: languageRanges },
   { kind: 'workplace', filter: 'workplaces', carried: (job) => job.locations.map((location) => location.workplace), wider: () => [] },
-  { kind: 'employment', filter: 'employmentTypes', carried: (job) => job.employmentTypes, wider: () => [] },
-  { kind: 'seniority', filter: 'seniority', carried: (job) => [job.seniority?.id], wider: () => [] },
+  { kind: 'employment', filter: 'employmentTypes', carried: (job) => job.employmentTypes, wider: widerEmploymentTypes },
+  { kind: 'seniority', filter: 'seniority', carried: (job) => [job.seniority?.id], wider: () => [], name: (job) => job.seniority?.name },
 ];
 const columns = (name) => KINDS.map(({ kind }) => name(kind)).join(',');
 
@@ -32,12 +34,13 @@ export function initializeJobSearch(db) {
       seq INTEGER NOT NULL, -- the row of the title in justup_job_titles
       company_id TEXT NOT NULL, -- the source company
       ${columns((kind) => `${kind}_set INTEGER NOT NULL`)}, title_fold TEXT NOT NULL,
-      evidence_key TEXT, -- what the AI filter would judge, null when it cannot
+      evidence_key TEXT, -- the posting's fingerprint, null when the AI filter cannot judge it
       PRIMARY KEY (first_seen_at DESC, id)
     ) STRICT, WITHOUT ROWID;
     -- One row for each distinct list of values some listed posting carries.
     CREATE TABLE IF NOT EXISTS justup_value_sets (
-      id INTEGER PRIMARY KEY, kind TEXT NOT NULL, values_json TEXT NOT NULL, UNIQUE (kind, values_json)
+      id INTEGER PRIMARY KEY, kind TEXT NOT NULL, values_json TEXT NOT NULL, name TEXT, -- of a seniority
+      UNIQUE (kind, values_json)
     ) STRICT;
     -- Every filter value that matches a set; observed is 0 for a value no posting of the set carries itself.
     CREATE TABLE IF NOT EXISTS justup_value_set_members (
@@ -48,72 +51,79 @@ export function initializeJobSearch(db) {
     CREATE VIRTUAL TABLE IF NOT EXISTS justup_job_titles USING fts5(title, content='', contentless_delete=1, tokenize='trigram case_sensitive 1');`);
 }
 
-/** Remove what `stageSearchChanges` staged. */
-export const dropSearchStages = (db) => db.exec(['search_rows', 'search_sets', 'search_members', 'search_evidence', 'search_gone', 'search_unused']
+/** Remove what `stageSearchRows` staged. */
+export const dropSearchStages = (db) => db.exec(['search_rows', 'search_sets', 'search_members', 'search_step_sets']
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join(''));
+
+const STEP_ROWS = `sweep_step t CROSS JOIN justup_jobs j ON j.id=t.id CROSS JOIN justup_job_feed f ON f.first_seen_at=j.first_seen_at AND f.id=j.id`;
+/** Remove the search rows of the postings in `sweep_step`. */
+export function dropStepRows(db) {
+  db.exec(`DELETE FROM justup_job_titles WHERE rowid IN (SELECT f.seq FROM ${STEP_ROWS});
+    DELETE FROM justup_job_feed WHERE (first_seen_at,id) IN (SELECT f.first_seen_at,f.id FROM ${STEP_ROWS});`);
+}
 
 /**
  * Prepare the search rows of one sweep from its staged changes (`swept_jobs`,
- * `sweep_changes`, `sweep_withdrawn`), before the write transaction and in a
- * transaction over temporary tables. Returns the write to run inside the former.
+ * `sweep_changes`), in a transaction over temporary tables. Returns the write
+ * for the postings in `sweep_step`: their rows, titles and lists of values.
  */
-export function stageSearchChanges(db) {
+export function stageSearchRows(db) {
   db.exec(`
-    CREATE TEMP TABLE search_rows (position INTEGER PRIMARY KEY, id TEXT NOT NULL, first_seen_at INTEGER NOT NULL, company_id TEXT NOT NULL,
-      ${columns((kind) => `${kind}_json TEXT NOT NULL`)}, title_fold TEXT NOT NULL, evidence_key TEXT) STRICT;
-    CREATE TEMP TABLE search_evidence (first_seen_at INTEGER NOT NULL, id TEXT NOT NULL, evidence_key TEXT, PRIMARY KEY (first_seen_at, id)) STRICT, WITHOUT ROWID;
-    CREATE TEMP TABLE search_sets (kind TEXT NOT NULL, values_json TEXT NOT NULL, PRIMARY KEY (kind, values_json)) STRICT, WITHOUT ROWID;
-    CREATE TEMP TABLE search_members (kind TEXT NOT NULL, values_json TEXT NOT NULL, value TEXT NOT NULL, observed INTEGER NOT NULL) STRICT;`);
-  const addRow = db.prepare(`INSERT INTO search_rows(id,first_seen_at,company_id,${columns((kind) => `${kind}_json`)},title_fold,evidence_key) VALUES(?,?,?,${columns(() => '?')},?,?)`);
-  const addEvidence = db.prepare('INSERT INTO search_evidence VALUES(?,?,?)');
-  const addSet = db.prepare('INSERT INTO search_sets VALUES(?,?) ON CONFLICT DO NOTHING');
-  const addMember = db.prepare('INSERT INTO search_members VALUES(?,?,?,?)');
-  function setOf({ kind, carried, wider }, job) {
-    const values = [...new Set(carried(job).filter(Boolean))].sort(), json = JSON.stringify(values);
-    if (addSet.run(kind, json).changes) {
-      const added = new Set(values.flatMap(wider)).difference(new Set(values));
-      for (const value of values) addMember.run(kind, json, value, 1);
-      for (const value of added) addMember.run(kind, json, value, 0);
-    }
-    return json;
+    CREATE TEMP TABLE search_rows (position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, first_seen_at INTEGER NOT NULL, company_id TEXT NOT NULL,
+      ${columns((kind) => `${kind}_list INTEGER NOT NULL`)}, title_fold TEXT NOT NULL, evidence_key TEXT) STRICT;
+    CREATE TEMP TABLE search_sets (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, values_json TEXT NOT NULL, name TEXT, UNIQUE (kind, values_json)) STRICT;
+    CREATE TEMP TABLE search_members (list INTEGER NOT NULL, value TEXT NOT NULL, observed INTEGER NOT NULL, PRIMARY KEY (list, value)) STRICT, WITHOUT ROWID;
+    CREATE TEMP TABLE search_step_sets (list INTEGER PRIMARY KEY) STRICT;`);
+  const addRow = db.prepare(`INSERT INTO search_rows(id,first_seen_at,company_id,${columns((kind) => `${kind}_list`)},title_fold,evidence_key) VALUES(?,?,?,${columns(() => '?')},?,?)`);
+  const knownSet = db.prepare('SELECT id FROM search_sets WHERE kind=? AND values_json=?');
+  const addSet = db.prepare('INSERT INTO search_sets(kind,values_json,name) VALUES(?,?,?)'), addMember = db.prepare('INSERT INTO search_members VALUES(?,?,?)');
+  function setOf({ kind, carried, wider, name }, job) {
+    const values = [...new Set(carried(job).filter(Boolean))].sort(), json = JSON.stringify(values), known = knownSet.get(kind, json);
+    if (known) return known.id;
+    const list = addSet.run(kind, json, name?.(job) ?? null).lastInsertRowid;
+    for (const value of values) addMember.run(list, value, 1);
+    for (const value of new Set(values.flatMap(wider)).difference(new Set(values))) addMember.run(list, value, 0);
+    return list;
   }
-  for (const row of db.prepare(`SELECT s.id,s.first_seen_at,s.company_id,s.data_json,
-        j.id IS NULL OR j.listed=0 OR json_remove(j.data_json,'$.evidence')<>s.data_json AS listing_changed,
-        coalesce(d.evidence_json,json_extract(j.data_json,'$.evidence')) AS evidence_json,
-        iif(d.id IS NULL,j.evidence_hash,d.evidence_hash) AS evidence_hash, iif(d.id IS NULL,j.body_text,d.body_text) AS body_text
-      FROM sweep_changes c JOIN swept_jobs s ON s.id=c.id LEFT JOIN justup_jobs j ON j.id=s.id LEFT JOIN swept_descriptions d ON d.id=s.id
-      ORDER BY s.position`).iterate()) {
+  for (const row of db.prepare('SELECT s.id,s.first_seen_at,s.company_id,s.data_json FROM sweep_changes c JOIN swept_jobs s ON s.id=c.id ORDER BY c.rowid').iterate()) {
     const job = JSON.parse(row.data_json);
-    const evidence = evidenceKey({ ...job, bodyText: row.body_text, evidenceHash: row.evidence_hash, evidence: JSON.parse(row.evidence_json ?? 'null') });
-    // A posting whose description alone changed keeps its row and title.
-    if (row.listing_changed) addRow.run(row.id, row.first_seen_at, row.company_id, ...KINDS.map((kind) => setOf(kind, job)), fold(job.title), evidence);
-    else addEvidence.run(row.first_seen_at, row.id, evidence);
+    addRow.run(row.id, row.first_seen_at, row.company_id, ...KINDS.map((kind) => setOf(kind, job)), fold(job.title), listingEligible(job) ? fingerprint(job) : null);
   }
-  db.exec(`CREATE TEMP TABLE search_gone AS SELECT f.* FROM (SELECT id FROM search_rows UNION ALL SELECT id FROM sweep_withdrawn) c
-    CROSS JOIN justup_jobs j ON j.id=c.id CROSS JOIN justup_job_feed f ON f.first_seen_at=j.first_seen_at AND f.id=j.id`);
-  // Lists of values that no remaining posting carries: they must not stay on
-  // offer. Finding them reads the feed, so it happens before the write lock.
-  db.exec(`CREATE TEMP TABLE search_unused AS ${KINDS.map(({ kind }) => `SELECT s.id FROM justup_value_sets s WHERE s.id IN (SELECT ${kind}_set FROM search_gone
-      EXCEPT SELECT ${kind}_set FROM justup_job_feed WHERE seq NOT IN (SELECT seq FROM search_gone))
-    AND NOT EXISTS (SELECT 1 FROM search_sets n WHERE n.kind=s.kind AND n.values_json=s.values_json)`).join(' UNION ALL ')}`);
   const last = db.prepare('SELECT coalesce(max(seq),0) AS seq FROM justup_job_feed').get().seq;
+  const STAGED = 'sweep_step t JOIN search_rows r ON r.id=t.id', STORED = 'search_sets s JOIN justup_value_sets v ON v.kind=s.kind AND v.values_json=s.values_json';
+  const addTitles = db.prepare(`INSERT INTO justup_job_titles(rowid,title) SELECT CAST(? AS INTEGER)+r.position,r.title_fold FROM ${STAGED}`);
+  const addRows = db.prepare(`INSERT INTO justup_job_feed(first_seen_at,id,seq,company_id,${columns((kind) => `${kind}_set`)},title_fold,evidence_key)
+    SELECT r.first_seen_at,r.id,CAST(? AS INTEGER)+r.position,r.company_id,${columns((kind) => `(SELECT v.id FROM ${STORED} WHERE s.id=r.${kind}_list)`)},r.title_fold,r.evidence_key FROM ${STAGED}`);
   return () => {
-    db.exec(`DELETE FROM justup_job_titles WHERE rowid IN (SELECT seq FROM search_gone);
-      DELETE FROM justup_job_feed WHERE (first_seen_at,id) IN (SELECT first_seen_at,id FROM search_gone);
-      INSERT INTO justup_value_sets(kind,values_json) SELECT kind,values_json FROM search_sets WHERE true ON CONFLICT DO NOTHING;
-      INSERT INTO justup_value_set_members(kind,value,set_id,observed) SELECT m.kind,m.value,s.id,m.observed
-        FROM search_members m JOIN justup_value_sets s ON s.kind=m.kind AND s.values_json=m.values_json WHERE true ON CONFLICT DO NOTHING;`);
-    db.prepare(`INSERT INTO justup_job_feed(first_seen_at,id,seq,company_id,${columns((kind) => `${kind}_set`)},title_fold,evidence_key)
-      SELECT r.first_seen_at,r.id,CAST(? AS INTEGER)+r.position,r.company_id,
-        ${columns((kind) => `(SELECT id FROM justup_value_sets WHERE kind='${kind}' AND values_json=r.${kind}_json)`)},r.title_fold,r.evidence_key FROM search_rows r`).run(last);
-    db.prepare('INSERT INTO justup_job_titles(rowid,title) SELECT CAST(? AS INTEGER)+position,title_fold FROM search_rows').run(last);
-    db.exec(`UPDATE justup_job_feed AS f SET evidence_key=(SELECT e.evidence_key FROM search_evidence e WHERE e.first_seen_at=f.first_seen_at AND e.id=f.id)
-      WHERE (first_seen_at,id) IN (SELECT first_seen_at,id FROM search_evidence)`);
-    db.exec('DELETE FROM justup_value_sets WHERE id IN (SELECT id FROM search_unused)');
+    dropStepRows(db);
+    db.exec(`DELETE FROM search_step_sets;
+      INSERT INTO search_step_sets ${KINDS.map(({ kind }) => `SELECT r.${kind}_list FROM ${STAGED}`).join(' UNION ')};
+      INSERT INTO justup_value_sets(kind,values_json,name) SELECT kind,values_json,name FROM search_sets WHERE id IN (SELECT list FROM search_step_sets)
+        ON CONFLICT(kind,values_json) DO UPDATE SET name=excluded.name WHERE name IS NOT excluded.name;
+      INSERT INTO justup_value_set_members(kind,value,set_id,observed) SELECT s.kind,m.value,v.id,m.observed
+        FROM search_step_sets t CROSS JOIN ${STORED} AND s.id=t.list JOIN search_members m ON m.list=s.id
+        WHERE NOT EXISTS(SELECT 1 FROM justup_value_set_members known WHERE known.set_id=v.id);`);
+    addRows.run(last); addTitles.run(last);
   };
 }
-/** Merge the title index. Replaced titles slow every title search until this runs. It holds the write lock. */
-export const compactTitles = (db) => db.exec("INSERT INTO justup_job_titles(justup_job_titles) VALUES('optimize')");
+/** The lists of values that no listed posting carries, whichever sweep left them: they must not stay on offer. */
+export const UNUSED_SETS = `SELECT id FROM justup_value_sets WHERE id NOT IN (${KINDS.map(({ kind }) => `SELECT ${kind}_set FROM justup_job_feed`).join(' UNION ')})`;
+
+/**
+ * Merge the title index: replaced titles slow every title search until then.
+ * Each step is one short write, and the generator yields the milliseconds it took.
+ */
+export function* mergeTitles(db, { pages = 200 } = {}) {
+  const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
+  // A negative number of pages starts a merge of everything; positive ones go on with it.
+  for (let step = -pages, before = changes(); ; step = pages, before = changes()) {
+    const started = performance.now();
+    db.exec(`INSERT INTO justup_job_titles(justup_job_titles,rank) VALUES('merge',${step})`);
+    const changed = changes() - before;
+    yield performance.now() - started;
+    if (changed < 2) return;
+  }
+}
 
 /**
  * The conditions on `justup_job_feed f` for one filter configuration. An empty
@@ -163,3 +173,7 @@ export function matchingIds(db, filters, ids, { lower, upper }) {
     WHERE j.id IN (SELECT value FROM json_each(?)) AND f.first_seen_at>=? AND f.first_seen_at<=?${match.sql}`)
     .all(JSON.stringify(ids), lower, upper, ...match.values).map((row) => row.id));
 }
+/** The filter values of one kind that listed postings carry themselves. */
+export const observedValues = (db, kind) => db.prepare('SELECT DISTINCT value FROM justup_value_set_members WHERE kind=? AND observed=1 ORDER BY value').all(kind).map((row) => row.value);
+/** `{id, name}` of every seniority a listed posting carries. */
+export const observedSeniority = (db) => db.prepare("SELECT json_extract(values_json,'$[0]') AS id,name FROM justup_value_sets WHERE kind='seniority' AND name IS NOT NULL ORDER BY id").all().map((row) => ({ ...row }));

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, errorText, isAbortError } from "../../api/client.ts";
 import type { ApiClient } from "../../api/client.ts";
-import { jobOrder, NO_MEMORY, reconcileLive } from "./liveFeed.ts";
+import { jobOrder, NO_MEMORY, recheckAfterMs, reconcileLive, withoutNew, RECHECK_MS } from "./liveFeed.ts";
 import { SHOWN_ROWS_LIMIT, type LiveSnapshot } from "../../api/liveResults.ts";
 import type { Job, ResultPage, Search, SearchScope } from "../../api/types.ts";
 interface Feed {
@@ -37,6 +37,9 @@ const emptyFeed = (key: string): Feed => ({
 const QUESTION_RETRY_MS = 5000;
 /** `resume` is set while the question waits for the session to be confirmed. */
 interface Question { ids: Set<string>; controller: AbortController; resume: (() => void) | null }
+// The rows and the announcement left once the listings are no longer current.
+const aged = (feed: Feed, coverage: ResultPage["coverage"]): Partial<Feed> =>
+  coverage?.current === false ? { jobs: withoutNew(feed.jobs), arrivalBatch: null } : {};
 export function useFeed(
   client: ApiClient,
   search: Search | undefined,
@@ -113,15 +116,28 @@ export function useFeed(
     };
     void attempt(1);
   }, [client, key, scope, search?.id, search?.revision, updateFeed]);
+  const background = useRef(false);
+  const changeDue = useRef<number | null>(null);
+  const expectChange = (asOf: string | undefined, coverage: ResultPage["coverage"]) => {
+    const wait = recheckAfterMs(asOf, coverage);
+    changeDue.current = wait === null ? null : Date.now() + wait;
+  };
   const load = useCallback(
     async (cursor: string | null, replace = false, metadataOnly = false) => {
-      if (!search || !key || inFlight.current) return;
+      if (!search || !key) return;
+      if (inFlight.current) {
+        // A background read gives way to the reader's own.
+        if (metadataOnly || !background.current) return;
+        generation.current++;
+        controller.current?.abort();
+      }
       if (!cursor && !metadataOnly) seenCursors.current.clear();
       let recoverCursor = false;
       const epoch = generation.current,
         request = new AbortController();
       controller.current = request;
       inFlight.current = true;
+      background.current = metadataOnly;
       initialized.current = true;
       if (!metadataOnly) updateFeed((current) =>
         current.key === key
@@ -140,6 +156,10 @@ export function useFeed(
         if (epoch !== generation.current || request.signal.aborted) return;
         if (page.searchId !== search.id || page.revision !== search.revision)
           throw new Error("The service returned an unreadable response. Please retry.");
+        // The first page after an update replaces the old rows: some may have been withdrawn.
+        const previous = feedRef.current.coverage;
+        const recovered = cursor === null && (previous?.stale === true || previous?.current === false && page.coverage?.current !== false);
+        expectChange(page.asOf, page.coverage);
         const unavailable =
           page.coverage?.stale === true ||
           page.coverage?.state === "import_unavailable";
@@ -152,6 +172,7 @@ export function useFeed(
                   ...current,
                   received: true,
                   jobs: [],
+                  arrivalBatch: null,
                   hiddenMatches: { status: "unavailable", count: null },
                   coverage: page.coverage,
                   bufferVersion: current.bufferVersion + 1,
@@ -168,12 +189,13 @@ export function useFeed(
           );
           return;
         }
-        if (metadataOnly) {
+        if (metadataOnly && !recovered) {
           if (!deferredCommit.current) before.current();
-          updateFeed(current => current.key === key ? { ...current, received: true,
+          updateFeed(current => current.key === key ? { ...current, received: true, ...aged(current, page.coverage),
             hiddenMatches: page.hiddenMatches, coverage: page.coverage, loading: false, error: null } : current);
           return;
         }
+        if (recovered) { memory.current = NO_MEMORY; seenIds.current.clear(); seenCursors.current.clear(); }
         const next = page.continuation.cursor;
         if (
           next &&
@@ -190,7 +212,7 @@ export function useFeed(
           return true;
         });
         if (replace) seenIds.current = new Set(fresh.map(job => job.id));
-        if (awaitsMore(feedRef.current)) for (const job of fresh) pendingJoined.current.add(job.id);
+        if (!recovered && awaitsMore(feedRef.current)) for (const job of fresh) pendingJoined.current.add(job.id);
         memory.current = { ...memory.current, seen: new Set([...memory.current.seen, ...fresh.map(job => job.id)]) };
         if (!deferredCommit.current) before.current();
         updateFeed((current) =>
@@ -198,7 +220,8 @@ export function useFeed(
             ? {
                 ...current,
                 received: true,
-                jobs: [...(replace ? [] : current.jobs), ...fresh.map(job => ({ ...job, isNew: current.jobs.find(existing => existing.id === job.id)?.isNew ?? false }))].sort(jobOrder),
+                jobs: [...(replace || recovered ? [] : page.coverage?.current === false ? withoutNew(current.jobs) : current.jobs), ...fresh.map(job => ({ ...job, isNew: page.coverage?.current !== false && (current.jobs.find(existing => existing.id === job.id)?.isNew ?? false) }))].sort(jobOrder),
+                ...(page.coverage?.current === false ? { arrivalBatch: null } : {}),
                 continuation: page.continuation,
                 ai: page.ai,
                 hiddenMatches: page.hiddenMatches,
@@ -210,7 +233,7 @@ export function useFeed(
         );
       } catch (error) {
         if (epoch === generation.current && !isAbortError(error)) hiddenChecks.current = 30;
-        if (epoch === generation.current && cursor && error instanceof ApiError && error.code === 'stale_cursor') {
+        if (epoch === generation.current && cursor && error instanceof ApiError && ['stale_cursor', 'invalid_cursor'].includes(error.code)) {
           recoverCursor = true; return;
         }
         if (isAbortError(error) && epoch === generation.current && !request.signal.aborted) interrupted.current = { cursor, replace, metadataOnly };
@@ -242,6 +265,7 @@ export function useFeed(
     seenIds.current.clear();
     seenCursors.current.clear();
     memory.current = NO_MEMORY;
+    changeDue.current = null;
     question.current?.controller.abort(); question.current = null;
     deferredCommit.current = false; pendingArrivals.current.clear(); pendingJoined.current.clear(); arrivalSequence.current = 0;
     updateFeed(() => emptyFeed(key));
@@ -282,6 +306,19 @@ export function useFeed(
     }, 2000);
     return () => window.clearInterval(timer);
   }, [active, key, feed.key, feed.loading, feed.error, feed.continuation.state, feed.hiddenMatches.status, load]);
+  // A connected stream reports a change itself. Without one, the page reads again
+  // when the server said the listings change state, and each minute while they are
+  // not current, so that it follows the next update without a reload.
+  useEffect(() => {
+    if (!active || !key) return;
+    const timer = window.setInterval(() => {
+      if (changeDue.current === null || Date.now() < changeDue.current || liveConnected.current || inFlight.current
+          || client.isSessionSuspended() || document.hidden || document.querySelector("dialog[open]")) return;
+      changeDue.current = Date.now() + RECHECK_MS;
+      void load(null, false, true);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [active, key, client, load]);
   const next = useCallback(() => {
     const value = feedRef.current;
     if (
@@ -315,6 +352,7 @@ export function useFeed(
     receive: (event: LiveSnapshot, deferred = false) => {
       const current = feedRef.current;
       if (current.key !== key) return;
+      expectChange(event.asOf, event.page.coverage);
       const unavailable = event.page.coverage?.stale === true || event.page.coverage?.state === 'import_unavailable';
       const ended = current.continuation.state === 'exhausted', snapshot = event.page.continuation;
       const reconciled = unavailable ? { jobs: [], arrivals: [], joined: [], memory: memory.current, ask: [], restart: false }
@@ -328,13 +366,14 @@ export function useFeed(
       seenIds.current = new Set(reconciled.jobs.map(job => job.id));
       for (const id of reconciled.arrivals) pendingArrivals.current.add(id);
       if (awaitsMore(current)) for (const id of reconciled.joined) pendingJoined.current.add(id);
+      if (event.page.coverage?.current === false) pendingArrivals.current.clear();
       const currentIds = new Set(reconciled.jobs.map(job => job.id));
       const immediateIds = new Set([...current.immediateIds, ...reconciled.arrivals].filter(id => currentIds.has(id)));
       // The stream carries only the first results, so paging keeps its own place and end below them.
       const continuation: Feed['continuation'] = snapshot.state === 'exhausted' || snapshot.state === 'open' && ended && !reconciled.restart
         ? { state: 'exhausted', cursor: null, retryAfterMs: null }
         : { ...snapshot, cursor: unavailable || reconciled.restart ? null : current.continuation.cursor };
-      const updated = { ...current, received: true, loading: false, jobs: reconciled.jobs, immediateIds,
+      const updated = { ...current, received: true, loading: false, ...aged(current, event.page.coverage), jobs: reconciled.jobs, immediateIds,
         continuation, ai: event.page.ai, coverage: event.page.coverage,
         hiddenMatches: unavailable ? { status: 'unavailable' as const, count: null } : event.page.hiddenMatches, error: null };
       updateFeed(() => updated, !deferred);

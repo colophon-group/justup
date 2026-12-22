@@ -33,7 +33,7 @@ An event has `event: snapshot`, an opaque 43-character `id`, and JSON data:
     "items": [],
     "continuation": {"cursor": null, "state": "pending", "retryAfterMs": 1000},
     "ai": {"status": "matching"},
-    "coverage": {"kind": "imported_snapshot", "verifiedAt": "2026-11-01T12:00:00.000Z", "stale": false},
+    "coverage": {"kind": "imported_snapshot", "verifiedAt": "2026-11-01T12:00:00.000Z", "current": true, "stale": false, "changesAt": "2026-11-01T15:00:00.000Z"},
     "hiddenMatches": {"status": "pending", "count": null}
   }]
 }
@@ -45,11 +45,11 @@ Opening snapshots use `initial`, `resumed` or `recovery`; normal subsequent chan
 
 A snapshot whose `continuation.state` is `exhausted` is the whole result: the browser removes every other row. Any other snapshot says nothing about rows outside it. The browser asks about those on the first snapshot of each connection and whenever `basis` changes. A deleted or revised active search closes the connection with `search_changed`; reload accepted search state before opening a new revision.
 
-`POST /api/v1/searches/{id}/results/shown`, or the same path under `/visitor`, takes `{"revision":1,"ids":["…"]}` and answers `{"searchId":"…","revision":1,"matching":["…"]}`. It accepts 1 to 200 distinct IDs of 1 to 128 characters and needs the request token like every other `POST`. It writes nothing, starts no AI check and counts against the read limit. With an AI condition a row also needs a stored accepted decision for its current text. Closed, withheld, rejected and unknown postings are all just missing from the answer, so it reveals nothing about them. An unknown search returns 404, another revision 409 and out-of-date listings 503.
+`POST /api/v1/searches/{id}/results/shown`, or the same path under `/visitor`, takes `{"revision":1,"ids":["…"]}` and answers `{"searchId":"…","revision":1,"matching":["…"]}`. It accepts 1 to 200 distinct IDs of 1 to 128 characters and needs the request token like every other `POST`. It writes nothing, starts no AI check and counts against the read limit. With an AI condition a row also needs a stored accepted decision for its current title and company. Closed, withheld, rejected and unknown postings are all just missing from the answer, so it reveals nothing about them. An unknown search returns 404, another revision 409 and out-of-date listings 503.
 
 The answer removes only rows it was asked about. A row that a later snapshot delivers leaves the running question, and a new question replaces the running one. More than 200 rows are asked about in consecutive requests. A failed question removes nothing. The browser repeats it once after five seconds, and the next connection asks again. A question cancelled by a session check is asked again when the session is confirmed. A manual check also asks about the held rows.
 
-No withheld posting identity, URL, title or body enters a snapshot. Fresh exhausted zero, pending classification and paused import or provider states stay distinct. Missing or stale coverage cannot claim that zero matches is authoritative.
+No withheld posting identity, URL, title or body enters a snapshot. Fresh exhausted zero, pending classification and paused import or provider states stay distinct. Missing or stale coverage cannot claim that zero matches is authoritative. While coverage has `current:false`, the client marks and announces no row as new, removes earlier marks and shows when the listings were updated instead of the connection status. A row that arrives then counts as seen, so it is not marked later either.
 
 The browser keeps its own pagination cursor and end below the snapshot. It starts again at the first result, skipping rows it holds, when more rows arrived above the held ones than the snapshots covered, when a full snapshot follows an empty list, or when `basis` changes after it had reached the end. While pages contain rows it holds, it reads 50 rows at a time instead of 12. A stale cursor also restarts pagination without removing rows.
 

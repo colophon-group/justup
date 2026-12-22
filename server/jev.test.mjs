@@ -12,7 +12,6 @@ const at = Date.parse('2026-10-31T16:00:00Z');
 const account = { scope: 'account', id: 'private-owner' };
 const job = (id = 'synthetic-1', bodyText = 'The role includes a documented four day working week. '.repeat(5)) => ({
   id, title: 'Synthetic engineer', companyName: 'Example test company', bodyText,
-  evidenceHash: `evidence-${id}`, evidence: { aiEligible: true, truncated: false },
 });
 const response = (request, choice = 'accepted') => ({ model: JEV_MODEL, answers: Object.fromEntries(Object.keys(request.questions).reverse().map((key) => [key,
   { type: 'choice', choice, confidence: 0.985, probabilities: { accepted: choice === 'accepted' ? 0.99 : 0.005,
@@ -176,7 +175,7 @@ test('adaptive plans obey candidate/byte/token bounds and never truncate weak ev
   assert.throws(() => planJevBatch('Four day week', small, { maxCandidates: JEV_MAX_CANDIDATES + 1 }), { code: 'invalid_request' });
   const large = planJevBatch('Four day week', [job('oversized', 'x'.repeat(20_000)), job('good')]);
   assert.deepEqual(large.skipped, ['oversized']); assert.deepEqual(large.selected.map((j) => j.id), ['good']);
-  assert.equal(planJevBatch('Four day week', [{ ...job(), evidence: { aiEligible: true, truncated: true } }]).selected.length, 0);
+  assert.equal(planJevBatch('Four day week', [job('short', 'Too short to judge.')]).selected.length, 0);
 });
 
 test('malformed, incomplete, extra, wrong-model and weak answers cannot become accepted', () => {
@@ -197,7 +196,7 @@ test('the fake client answers the real request shape through the same ledger', a
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: readJevLimits({}) }, now: () => at });
   const requests = [];
   const client = createFakeJevClient({ ledger, now: () => at, onRequest: (r) => requests.push(r) });
-  const other = { ...job('other', 'An ordinary five day office week with a fixed schedule and no other arrangement. '.repeat(3)), evidenceHash: 'other' };
+  const other = { ...job('other', 'An ordinary five day office week with a fixed schedule and no other arrangement. '.repeat(3)) };
   const result = await client.classify({ subject: account, condition: 'Four day week', jobs: [job(), other] });
   assert.deepEqual(result.decisions, [{ id: 'synthetic-1', decision: 'accepted' }, { id: 'other', decision: 'rejected' }]);
   assert.equal(client.classifierVersion, FAKE_CLASSIFIER_VERSION); assert.equal(result.classifierVersion, FAKE_CLASSIFIER_VERSION);

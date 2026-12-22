@@ -80,22 +80,18 @@ export function canonicalCondition(value) {
   return value.normalize('NFC').replace(/\r\n?/gu, '\n').trim();
 }
 
-export function evidenceEligible(job) {
+// Whether a posting can be judged at all, before its description is read.
+export function listingEligible(job) {
   return typeof job?.id === 'string' && job.id.length > 0 && job.id.length <= 128
     && typeof job.title === 'string' && Buffer.byteLength(job.title) <= 4000
-    && typeof job.companyName === 'string' && Buffer.byteLength(job.companyName) <= 2000
-    && typeof job.bodyText === 'string' && [...job.bodyText].length >= 200
-    && job.evidence?.aiEligible === true && job.evidence?.truncated === false
-    && typeof job.evidenceHash === 'string' && job.evidenceHash.length > 0
-    && !['weak', 'missing', 'invalid'].includes(job.evidence?.quality);
+    && typeof job.companyName === 'string' && Buffer.byteLength(job.companyName) <= 2000;
 }
+// `bodyText` is the visible text of the description. Under 200 characters it says too little to judge.
+export const evidenceEligible = (job) => listingEligible(job) && typeof job.bodyText === 'string' && [...job.bodyText].length >= 200;
 
-/** Identifies what the filter would judge of a posting: its text and evidence, never when they were read. Null when it cannot judge it. */
-export function evidenceKey(job) {
-  if (!evidenceEligible(job)) return null;
-  const { normalizationVersion = null, quality = null } = job.evidence;
-  return createHash('sha256').update(JSON.stringify([job.id, job.title, job.companyName, job.evidenceHash, normalizationVersion, quality])).digest('hex');
-}
+/** The version of a posting a verdict belongs to: a hash of its ID, title and company name. Its description is
+ * read only for the check, so a change of the text alone is not seen until the verdict expires. */
+export const fingerprint = (job) => createHash('sha256').update(JSON.stringify([job.id, job.title, job.companyName])).digest('hex');
 
 // The fixed rules live once in the shared state; each question carries one posting.
 const sharedState = (query) => ({ query, rules: RULES });
@@ -140,8 +136,7 @@ export function planJevBatch(condition, jobs, { maxCandidates = JEV_MAX_CANDIDAT
 // samples hold what a change to the text would alter: a condition and a posting
 // with mixed case, accents and line endings, a posting that just fits a question, the
 // longest title and company name, one posting past each limit and a full batch.
-const sample = (id, bodyText, fields = {}) => ({ id, title: 'Köchin / CHEF', companyName: 'Société Exemple', bodyText,
-  evidenceHash: 'hash', evidence: { aiEligible: true, truncated: false }, ...fields });
+const sample = (id, bodyText, fields = {}) => ({ id, title: 'Köchin / CHEF', companyName: 'Société Exemple', bodyText, ...fields });
 const SAMPLE_CONDITION = '  Keine Rufbereitschaft,\r\nE\u0301quipe  à ZÜRICH\r"Four-day" week ';
 const SAMPLE_TEXT = 'Première ligne\r\n\tZWEITE  Zeile <b>&amp;</b> E\u0301.\n'.repeat(5);
 const longText = (length) => 'Lange Zeile. '.repeat(1200).slice(0, length);
@@ -156,7 +151,7 @@ const SAMPLE_BATCHES = [
 export const PROMPT_VERSION = `justup-residual-${createHash('sha256').update(JSON.stringify([
   SAMPLE_BATCHES.map((jobs) => { const { request, skipped } = planJevBatch(SAMPLE_CONDITION, jobs); return [request, skipped]; }),
   MAX_REQUEST_BYTES, MAX_QUESTION_BYTES, MAX_INPUT_TOKENS, JEV_MAX_CANDIDATES, DECISION])).digest('hex').slice(0, 16)}`;
-// evidence-v1 names how a stored description becomes text (server/ingest.mjs); raise it with that conversion.
+// evidence-v1 names how a description becomes text (server/descriptions.mjs); raise it with that conversion.
 export const CLASSIFIER_VERSION = `${JEV_MODEL}/${PROMPT_VERSION}/evidence-v1`;
 
 // Usage alone, so an overrun is recorded even when the rest of a reply is invalid.
