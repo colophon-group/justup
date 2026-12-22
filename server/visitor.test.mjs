@@ -529,6 +529,53 @@ test('new visitors are limited per network; existing visitors, empty saves and o
   assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,3);
 });
 
+test('new visitors are limited per IPv6 /48 across its networks',async t=>{
+  const secret=Buffer.alloc(32,7).toString('base64url'),s=await setup(t,{runtime:{trustedIngressSecret:secret,rateLimits:{visitor:1,visitorSite:2}}});
+  const save=async ip=>{const c=s.client(),headers={'X-Justup-Ingress':secret,'X-Justup-Client-IP':ip};await c.request('/session',{headers});return (await c.request('/visitor/workspace',{method:'PATCH',headers,body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Engineer'}}})).status;};
+  // A network over its own limit does not use up its site's allowance.
+  assert.equal(await save('2001:db8:0:1::1'),200);assert.equal(await save('2001:db8:0:1::2'),429);
+  assert.equal(await save('2001:db8:0:2::1'),200);assert.equal(await save('2001:db8:0:3::1'),429);
+  assert.equal(await save('2001:db8:1:1::1'),200);assert.equal(await save('192.0.2.1'),200);
+});
+
+test('a recent search keeps its visitor in a full table',async t=>{
+  const s=await setup(t,{visitor:{maxVisitors:2}}),[searching,drafting,newcomer]=Array.from({length:3},()=>s.client());
+  const draft=c=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Engineer'}}});
+  await searching.session();const id=await s.create(searching);s.advance(1000);
+  await drafting.session();assert.equal((await draft(drafting)).status,200);s.advance(1000);
+  s.app.store.db.prepare('UPDATE justup_searches SET updated_at=? WHERE id=?').run(s.time(),id);s.advance(1000);
+  await newcomer.session();assert.equal((await draft(newcomer)).status,200);
+  assert.equal((await searching.request('/visitor/workspace')).status,200);assert.equal((await drafting.request('/visitor/workspace')).status,401);
+});
+
+test('evicting a visitor whose search is running discards the late answer',async t=>{
+  let release;const s=await setup(t,{visitor:{maxVisitors:1},model:()=>new Promise(resolve=>{release=()=>resolve(interpretation({}));})}),[busy,newcomer]=[s.client(),s.client()];
+  await busy.session();assert.equal((await busy.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'running'}})).status,202);
+  const work=s.work('search_intent');await Promise.resolve();s.advance(1000);
+  await newcomer.session();assert.equal((await newcomer.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Designer'}}})).status,200);
+  release();assert.equal((await work).committed,undefined);
+  for(const table of ['justup_searches','justup_tasks','justup_intent_cache'])assert.equal(s.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
+  assert.equal((await busy.request('/visitor/workspace')).status,401);assert.equal((await newcomer.request('/visitor/workspace')).body.state.drafts.new,'Designer');
+});
+
+test('cleanup erases every expired visitor and old cookie hash without scanning a table per visitor',async t=>{
+  const s=await setup(t,{measurement:true,residual:true}),db=s.app.store.db,staying=s.client();
+  // More than one batch, one of them with a search, scans and shared verdicts.
+  const c=s.client();await c.session();const id=await s.create(c);await s.results(c,id);await s.work('ai_match');assert(db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n>0);
+  for(let index=0;index<250;index++)s.identity.open(randomBytes(32).toString('base64url'));
+  s.advance(60_000);await staying.session();await s.results(staying,await s.create(staying,'staying'));s.advance(DAY-60_000);
+  const prepare=db.prepare,statements=new Set();db.prepare=sql=>{statements.add(sql);return prepare.call(db,sql);};
+  try{s.visitor.cleanup();}finally{delete db.prepare;}
+  assert.equal(db.prepare('SELECT count(*) n FROM justup_visitors').get().n,1);assert.equal(db.prepare('SELECT count(*) n FROM justup_retired_visitor_tokens').get().n,251);
+  assert.equal(db.prepare('SELECT count(*) n FROM justup_searches').get().n,1);
+  // The remaining visitor's search has the same condition and keeps its verdicts.
+  assert(db.prepare('SELECT count(*) n FROM justup_match_verdicts').get().n>0);assert.equal((await staying.request('/visitor/workspace')).status,200);
+  const scans=[...statements].filter(sql=>/^\s*(SELECT|DELETE|UPDATE)/.test(sql)).flatMap(sql=>db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().filter(step=>/^SCAN /.test(step.detail)&&!step.detail.includes('sqlite_schema')).map(step=>`${step.detail}: ${sql}`));
+  assert.deepEqual(scans,[]);
+  s.advance(DAY);s.visitor.cleanup();
+  for(const [table,left] of [['justup_visitors',0],['justup_match_verdicts',0],['justup_retired_visitor_tokens',1]])assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n,left,table);
+});
+
 test('no visitor deletion, expiry or handoff touches the backups or the private generation; account deletion does',async t=>{
   const runtime=diskRuntime(t),s=await setup(t,{runtime}),backup=join(runtime.backupDir,'daily.sqlite');writeFileSync(backup,'synthetic backup');
   const generation=()=>readFileSync(runtime.privateGenerationPath,'utf8'),before=generation(),c=s.client();

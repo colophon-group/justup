@@ -15,6 +15,8 @@ const CATEGORIES = Object.freeze({
   codeAddressNetworks: { ceiling: 20, windowMs: 60 * MINUTE },
   codeAttempt: { ceiling: 15, windowMs: 60 * MINUTE },
   visitor: { ceiling: 20, windowMs: 60 * MINUTE },
+  // Below 5,000 in the visitor lifetime of 24 hours, so one site cannot replace the table.
+  visitorSite: { ceiling: 200, windowMs: 60 * MINUTE },
   signup: { ceiling: 10, windowMs: 60 * MINUTE },
 });
 

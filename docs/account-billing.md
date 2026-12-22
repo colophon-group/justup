@@ -143,7 +143,7 @@ ordinary receipt eviction or a new queue, service or outbox.
 
 Provider bindings and operation reservations exist **before** the first external
 mutation. Their foreign keys use `ON DELETE RESTRICT`, so an older or unaware
-epoch-2 API cannot erase ownership while leaving a possible renewal. Closure
+API cannot erase ownership while leaving a possible renewal. Closure
 fences queued and in-flight checkout. The queue expires open hosted sessions,
 cancels owned subscriptions and verifies complete current lists against the
 same closure revision. Incomplete bounded lists require reconciliation rather
@@ -177,7 +177,7 @@ plus at most one reusable termination record per existing owner binding. Ordinar
 completed/failed operations are removed after 24 hours; the current checkout
 reference, unresolved outcomes and termination remain until resolved, superseded
 by a safely admitted checkout, or account deletion. Adding the current-checkout
-field to older epoch-2 storage automatically anchors only an unambiguous single
+field to older storage automatically anchors only an unambiguous single
 checkout and still requires provider confirmation. Competing generations or
 missing history stay held for operator reconciliation; local or provider event
 timestamps never select ownership. URL expiry is enforced

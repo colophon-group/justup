@@ -146,7 +146,7 @@ test('acceptance survives reopen and failed deletion; final deletion erases it t
   const f = await fixture(t, { config: { dbPath: join(root, 'accounts.sqlite'), backupDir, privateGenerationPath } });
   const older = f.app.auth.signIn({ email: 'older-account@example.test' });
   f.app.store.db.exec('DROP TABLE auth_registration_acceptance');
-  // Existing epoch-2 storage acquires only the empty feature-owned table.
+  // Existing storage acquires only the empty feature-owned table.
   createAuth({ db: f.app.store.db, config: f.config, now: () => START });
   assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM auth_registration_acceptance').get().n, 0);
   const result = await f.signIn('reader@example.test', acceptance());
