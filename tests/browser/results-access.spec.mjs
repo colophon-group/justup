@@ -95,13 +95,19 @@ async function offersNothing(page, locale, where) {
   return text;
 }
 const LOCALES = ['en', 'de', 'fr', 'it', 'es'];
-test('while sign-in and search are closed and Plus is not on sale, no page offers Plus or a free week or calls the site unfinished', async ({ page }) => {
+// Sign-in is closed when no codes are sent, and also while the notices are not reviewed.
+const closedSignIn = {
+  'no codes are sent': locale => ({ authentication: { method: 'email_code', loginEnabled: true, codesEnabled: false, reason: null, pendingCode: null, codesResumeAt: null },
+    policies: { ...session().policies, locale, reviewedLocale: locale } }),
+  'the notices are not reviewed': locale => ({ authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', pendingCode: null, codesResumeAt: null },
+    policies: { locale, reviewedLocale: null, fallback: false, reviewed: false, version: null, privacyUrl: null, usageUrl: null } }),
+};
+for (const [why, answer] of Object.entries(closedSignIn)) test(`while search is closed, Plus is not on sale and ${why}, no page offers Plus or a free week or calls the site unfinished`, async ({ page }) => {
   test.setTimeout(90_000);
   let locale = 'en';
   const closed = () => session({ user: null, plusOnSale: false,
     capabilities: { search: false, visitorSearch: false, companyRequests: false, follows: false, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false, billing: false },
-    authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', pendingCode: null, codesResumeAt: null },
-    policies: { locale, reviewedLocale: null, fallback: false, reviewed: false, version: null, privacyUrl: null, usageUrl: null } });
+    ...answer(locale) });
   await mockApi(page, { 'GET /session': closed });
   for (locale of LOCALES) {
     const show = async path => { await page.goto('about:blank'); await page.goto(`${locale === 'en' ? '' : `/${locale}`}${path}`); };
