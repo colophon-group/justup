@@ -18,8 +18,8 @@ values are unrelated to the database epoch.
 
 ## Prepare a restored database
 
-Restore a backup to a new separate file, then prepare it with
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite`. The command checks the epoch, repeats
+The host's [`restore`](../deploy/host/README.md#restore) command puts a backup in place. It prepares a separate copy with
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite`, which checks the epoch, repeats
 the deletions made since the backup and revokes every restored session. It refuses the live database path and never activates or overwrites the live
 database.
 

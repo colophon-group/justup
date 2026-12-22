@@ -298,8 +298,20 @@ journal knows. Until the restore has ended, a deployment and a rollback only swi
   after the key was taken out of the configuration, and when the restored database has customers of Stripe. While a restore is
   open, a second one on a host without a key never opens the site by itself.
 
-Compare the console of each model provider with the totals that `clear-halt` prints for its halt `restored_database`, and
-clear it by that reason. It replaces an earlier halt of the same provider that was in the backup.
+**After every restore both model providers are off,** because the spending recorded in the backup is older than what was spent. New
+searches, the AI filter, company research and the Hiring Wire stand still until you clear both halts. With any other reason than the
+recorded one, `clear-halt` changes nothing and prints the totals of the day and the month. Compare them with the provider's console first:
+
+```sh
+ssh justup-deploy@<host> clear-halt anthropic show
+ssh justup-deploy@<host> clear-halt anthropic restored_database
+ssh justup-deploy@<host> clear-halt typesafe show
+ssh justup-deploy@<host> clear-halt typesafe restored_database
+```
+
+What was spent after the backup is missing from the totals, so the limits of that day and month allow that much more. When the console shows much
+more than the totals, wait with clearing until the next day, or the next month. This halt replaces an earlier one of the same provider that was in
+the backup.
 
 After losing the host:
 
@@ -318,9 +330,20 @@ After losing the host:
    ssh root@<host> justup-deploy restore-opened <backupPublicKey>
    ```
 
-3. Run `justup-deploy start-ingest` and, when its run is accepted, `justup-deploy start-backups restored`. See
+3. Stop Justup again and make up for what happened after the last copies:
+
+   - **Deletions** made after the journal copy are back. `journalCopiedAt` in the answer to `restore-opened` is the time of the copy, usually up to an hour or
+     two before the host was lost. Look for proven deletions since then as in step 4 of the [next section](#when-the-journal-is-lost-everywhere).
+     When there are some, add them and do its steps 5 and 6. The owner decides before the site opens how the people with an account are told that something they
+     deleted may be back and has to be deleted again.
+   - **Purchases** made after the set are in the `billing` part of the answer to `restore-opened`. Handle every entry as
+     [Operate backups](../../server/README.md#operate-backups) says: these people pay and have no access.
+   - **Accounts, searches and company requests** made after the set are gone. Nothing can bring them back.
+
+   Then start the API, the runner and the tunnel with `systemctl enable --now`, in this order, and clear the halts of both model providers as above.
+4. Run `justup-deploy start-ingest` and, when its run is accepted, `justup-deploy start-backups restored`. See
    `systemctl start justup-backup.service` succeed.
-4. Delete `opened` and the downloaded objects on the owner's machine.
+5. Delete `opened` and the downloaded objects on the owner's machine.
 
 ### When the journal is lost everywhere
 
@@ -372,14 +395,28 @@ order it, and the site stays closed until step 8. Work as root on the host:
    not delete: ask the reader.
 
    For each proven deletion, append a line to `/srv/justup_preview/journal/deletion-journal.jsonl` with the time in
-   milliseconds and the account's ID: `{"at":<time>,"kind":"account","id":"<id>"}`. The ID is in the table `auth_accounts`, and beside
-   the subscription in `justup_billing_accounts`. Other deletions cannot be found. The owner decides before the site opens how
+   milliseconds and the account's ID: `{"at":<time>,"kind":"account","id":"<id>"}`. This prints the ID. Type the address of the
+   request, or the `sub_…` or `cus_…` number from Stripe, then press Enter and Ctrl-D:
+
+   ```sh
+   runuser -u justup-preview-api -- /srv/justup_preview/current/runtime/bin/node --no-warnings -e '
+     const { DatabaseSync } = require("node:sqlite"), known = require("node:fs").readFileSync(0, "utf8").trim();
+     const db = new DatabaseSync("/srv/justup_preview/state/preview.sqlite", { readOnly: true });
+     console.log(db.prepare(`SELECT a.id, b.customer_id, b.subscription_id FROM auth_accounts a LEFT JOIN justup_billing_accounts b
+       ON b.account_id = a.id WHERE a.email = lower(:known) OR b.customer_id = :known OR b.subscription_id = :known`).all({ known }));'
+   ```
+
+   `[]` means that the set does not have the account, or not yet its purchase; then there is nothing to add. Other deletions cannot be found. The owner decides before the site opens how
    the people with an account are told that something they deleted may be back.
 
-5. In the same shell, prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in
+5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
    place. When a command fails, the ones after it do not run:
 
    ```sh
+   cd /srv/justup_preview/current/app
+   state=/srv/justup_preview/state
+   as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
+     JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
    rm -f $state/restored.sqlite $state/restored.sqlite-wal $state/restored.sqlite-shm &&
      install -o justup-preview-api -g justup-preview-state -m 660 $state/preview.sqlite $state/restored.sqlite &&
      as_api --prepare-restored-db $state/restored.sqlite &&
@@ -387,24 +424,27 @@ order it, and the site stays closed until step 8. Work as root on the host:
      mv $state/restored.sqlite $state/preview.sqlite
    ```
 
-6. Compare the database with Stripe, as the runner's user with its settings, and handle everything it lists. The API does
-   not start before this has completed:
+6. Compare the database with Stripe, and handle everything the answer lists as
+   [Operate backups](../../server/README.md#operate-backups) says. The API does not start before this has completed. No restore of `justup-deploy` is open
+   here, so the command only compares and starts nothing:
 
    ```sh
-   systemd-run --wait --pipe --quiet --uid=justup-preview-runner --gid=justup-preview-runner --slice=justup-preview.slice \
-     -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p WorkingDirectory=/srv/justup_preview/current/app \
-     -p EnvironmentFile=/srv/justup_preview/current/config/runner.env -p EnvironmentFile=/srv/justup_preview/current/identity.env \
-     /srv/justup_preview/current/runtime/bin/node server/restored-billing.mjs --check
+   ssh justup-deploy@<host> check-billing
    ```
 
-   Without sales the runner has no Stripe key, and the command says so. If nobody ever paid, record that there is nothing to
-   compare, as the API's user: `as_api` with `server/restored-billing.mjs --skip` in place of `server/main.mjs`.
+   Without sales the runner has no Stripe key, and the command refuses. If nobody ever paid, record in the shell of step 5 that there is
+   nothing to compare:
+
+   ```sh
+   runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite JUSTUP_SHARED_STATE=true \
+     ../runtime/bin/node server/restored-billing.mjs --skip
+   ```
 
    Then start the API and the runner with `systemctl enable --now`.
 7. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
    `systemctl start justup-backup.service`.
 8. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
-   `justup-deploy start-backups restored`.
+   `justup-deploy start-backups restored`, and clear the halts of both model providers as after every [restore](#restore).
 9. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
    files on the owner's machine.
 
