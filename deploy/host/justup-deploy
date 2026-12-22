@@ -8,6 +8,7 @@ Over SSH it is a forced command without arguments and reads its request from SSH
 Only an operator who is root on the host can run:
   justup-deploy install <extracted-release> <build-id>
   justup-deploy install-claude <downloaded-program>
+  justup-deploy start-backups new-installation|restored
 """
 import base64
 import datetime
@@ -231,8 +232,7 @@ class Host:
     # Checks
 
     def check_ready(self) -> None:
-        if not self.mounted(self.volume):
-            raise Refused(f"{VOLUME} is not mounted")
+        self.check_mounted()
         free = self.free(self.root)
         if free < ROOT_DISK_FLOOR:
             raise Refused(f"The root disk has {free / 1000**3:.1f} GB free; a deployment needs {ROOT_DISK_FLOOR / 1000**3:.0f} GB")
@@ -435,10 +435,28 @@ class Host:
             self.systemctl("restart", *SERVICES)
             if not self.healthy(slot):
                 return False
-            self.systemctl("start", INGEST[0], ALERT[0], BACKUP[0])
+            self.systemctl("start", INGEST[0], ALERT[0], *self.backup_timer())
             return True
         except Exception:
             return False
+
+    def backup_timer(self) -> tuple:
+        """The backup timer, once root has said that the database here is the one to back up."""
+        return BACKUP[:1] if (self.volume / ".backups-started").exists() else ()
+
+    def start_backups(self, reason: str) -> dict:
+        """A new host starts with an empty database. Its copies must not run beside those of the database it replaces."""
+        self.check_mounted()
+        if not self.link("current") or self.activating():
+            raise Refused("Deploy a release that proves healthy first")
+        self.write(self.volume / ".backups-started", f"{reason}\n".encode(), 0o600)
+        self.systemctl("enable", BACKUP[0])
+        self.systemctl("start", BACKUP[0])
+        return {"started": BACKUP[0], "database": reason}
+
+    def check_mounted(self) -> None:
+        if not self.mounted(self.volume):
+            raise Refused(f"{VOLUME} is not mounted")
 
     def activating(self) -> bool:
         """True from before `current` names an unproven release until a release has proved healthy."""
@@ -561,7 +579,7 @@ class Host:
         if not self.mounted(self.volume):
             raise Refused(f"{VOLUME} is not mounted")
         self.prepare_volume()
-        self.systemctl("enable", MOUNT, *SERVICES, INGEST[0], ALERT[0], BACKUP[0])
+        self.systemctl("enable", MOUNT, *SERVICES, INGEST[0], ALERT[0], *self.backup_timer())
         return {"installed": sorted(target for target, _ in wanted.values()), "backupPublicKey": self.signing_key()}
 
     def signing_key(self) -> str:
@@ -631,7 +649,9 @@ def handle(host: Host, arguments: list, request: str, stream) -> dict:
             return host.install(arguments[1], arguments[2])
         if len(arguments) == 2 and arguments[0] == "install-claude":
             return host.install_claude(arguments[1])
-        raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program>")
+        if len(arguments) == 2 and arguments[0] == "start-backups" and arguments[1] in ("new-installation", "restored"):
+            return host.start_backups(arguments[1])
+        raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program> | start-backups new-installation|restored")
     words = request.split(" ")
     if len(words) == 2 and words[0] == "deploy" and re.fullmatch(r"[a-f0-9]{64}", words[1]):
         return host.deploy(words[1], stream)

@@ -117,6 +117,24 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(again, first)
         self.assertEqual((self.root / "etc/justup/backup-signing.pem").stat().st_mode & 0o777, 0o600)
 
+    def test_backups_start_only_when_root_says_which_database_this_is(self):
+        self.install()
+        with self.assertRaisesRegex(tool.Refused, "Deploy a release"):
+            tool.handle(self.host, ["start-backups", "new-installation"], "", None)
+        started = lambda: [command for command in self.commands if command[1] in ("start", "enable") and tool.BACKUP[0] in command]
+        self.deploy(0)
+        self.assertEqual(started(), [])
+        with self.assertRaisesRegex(tool.Refused, "Usage"):
+            tool.handle(self.host, ["start-backups", "yes"], "", None)
+        with self.assertRaisesRegex(tool.Refused, "Send one of"):
+            tool.handle(self.host, [], "start-backups restored", None)
+        tool.handle(self.host, ["start-backups", "new-installation"], "", None)
+        self.assertEqual(started(), [("systemctl", "enable", tool.BACKUP[0]), ("systemctl", "start", tool.BACKUP[0])])
+        self.commands.clear()
+        self.deploy(1)
+        self.install(1)
+        self.assertEqual([command[1] for command in started()], ["start", "enable"])
+
     def test_install_refuses_an_earlier_installation_and_leaves_it(self):
         old = self.root / "etc/systemd/system/justup-preview-model.service"
         old.write_text("[Service]\n")

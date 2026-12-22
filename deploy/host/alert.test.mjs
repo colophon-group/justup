@@ -59,7 +59,7 @@ test('refused sweeps give one mail, one reminder at twelve hours and one mail at
   }
   assert.deepEqual(sent, []);
   while (site.now < start + 20 * HOUR) sent.push(...(await site.look()).map(mail => [mail.subject, site.now - start]));
-  assert.deepEqual(sent, [['Justup: still no accepted sweep', 12 * HOUR]]);
+  assert.deepEqual(sent, [['Justup: a problem goes on', 12 * HOUR]]);
 
   site.sweep(true);
   assert.deepEqual((await site.look()).map(mail => [mail.subject, mail.text]), [['Justup: a problem ended', 'justup-ingest.service is well again. The problem was first seen at 2026-01-01 00:10 UTC.\n']]);
@@ -80,7 +80,7 @@ test('a failed backup gives one mail until a run succeeds, across attempts and a
   site.log = '{"event":"backup","status":"failed","error":"journal_copy_failed"}';
   assert.deepEqual(await site.look(), []);
   Object.assign(backup, { active: 'failed', sub: 'failed', result: 'exit-code', ended: 5 });
-  assert.match((await site.look())[0].text, /^justup-backup\.service could not make, check or send a backup\.\n.*\nLog: \{"event":"backup","status":"failed","error":"journal_copy_failed"\}\n$/u);
+  assert.match((await site.look())[0].text, /^justup-backup\.service could not make, check or send a backup \(journal_copy_failed\)\.\n.*\nLog: \{"event":"backup","status":"failed","error":"journal_copy_failed"\}\n$/u);
   Object.assign(backup, { active: 'activating', sub: 'start', result: 'success', ended: 0 });
   assert.deepEqual(await site.look(), [], 'The next attempt runs');
   Object.assign(backup, { active: 'inactive', sub: 'dead' });
@@ -89,6 +89,26 @@ test('a failed backup gives one mail until a run succeeds, across attempts and a
   assert.deepEqual((await site.look()).map(({ subject }) => subject), ['Justup: a problem ended']);
   site.units['justup-backup.timer'].active = 'inactive';
   assert.match((await site.look())[0].text, /^justup-backup\.timer is not running/u);
+});
+
+test('another backup failure is told, and a lasting one every day with the time the last set expires', async t => {
+  const site = await host(t), backup = site.units['justup-backup.service'];
+  const failed = (errors, lastSetExpiresAt) => JSON.stringify({ event: 'backup', status: 'failed', error: errors[0], errors, lastSetExpiresAt });
+  await site.look();
+  Object.assign(backup, { active: 'failed', sub: 'failed', result: 'exit-code', ended: 5 });
+  site.log = failed(['journal_upload_failed'], '2026-01-06T22:20:00.000Z');
+  assert.equal((await site.look()).length, 1);
+  assert.deepEqual(await site.look(), []);
+  site.log = failed(['journal_upload_failed', 'backup_no_room'], '2026-01-06T22:20:00.000Z');
+  assert.match((await site.look())[0].text, /\(journal_upload_failed, backup_no_room\)/u);
+  const sent = [];
+  // The ingest goes on, so that only the backup is told.
+  for (let step = 0; step < 50; step++) { site.health.lastAcceptedAt = site.now; sent.push(...await site.look(60)); }
+  assert.deepEqual(sent.map(({ subject }) => subject), ['Justup: a problem goes on', 'Justup: a problem goes on']);
+  assert.match(sent[0].text, /still could not make.*deleted from the host at 2026-01-06 22:20 UTC\.\n$/u);
+  site.log = failed(['reader@example.org'], 'reader@example.org');
+  const [mail] = await site.look(5);
+  assert.match(mail.text, /\(unknown\)/u); assert.doesNotMatch(mail.text, /example/u);
 });
 
 test('a service that crashes again and again gives one mail, and one when it stays up', async t => {

@@ -15,6 +15,7 @@ const SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service',
 const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer';
 const BACKUP = 'justup-backup.service', BACKUP_TIMER = 'justup-backup.timer';
 export const REMINDER_AGE_MS = 12 * 3_600_000;
+const DAY_MS = 24 * 3_600_000;
 // An activation ends within minutes. Until then its restarts are not problems; after that it was cut off.
 export const ACTIVATION_MS = 15 * 60_000;
 const EMPTY = { problems: {}, restarts: {}, outbox: [] };
@@ -22,7 +23,7 @@ const EMPTY = { problems: {}, restarts: {}, outbox: [] };
 const minutes = at => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 // What is wrong now. `health` is null when the site gave no answer; the ingest is then unknown and left as it was.
-function findProblems(previous, { units, health, activatingSince }, now) {
+function findProblems(previous, { units, health, activatingSince, backup }, now) {
   const found = {};
   for (const name of SERVICES) {
     const { active, sub, restarts } = units[name] ?? {};
@@ -32,7 +33,9 @@ function findProblems(previous, { units, health, activatingSince }, now) {
   }
   for (const timer of [INGEST_TIMER, BACKUP_TIMER]) if (units[timer]?.active !== 'active') found[timer] = 'is not running';
   // Only a run that succeeded ends this problem: neither the next attempt nor a restarted host does.
-  if (units[BACKUP]?.active === 'failed' || previous.problems[BACKUP] && !units[BACKUP]?.succeeded) found[BACKUP] = 'could not make, check or send a backup';
+  // Between two attempts it stays as it was, and another failure is a changed problem.
+  if (backup) found[BACKUP] = `could not make, check or send a backup (${backup.codes.join(', ')})`;
+  else if (previous.problems[BACKUP] && !units[BACKUP]?.succeeded) found[BACKUP] = previous.problems[BACKUP].summary;
   if (activatingSince !== null) found.activation = 'was cut off, and the running release is not proven';
   if (!health) found.site = 'does not answer';
   else if (!health.ready) found.site = 'is not ready';
@@ -60,12 +63,32 @@ export function decide(previous, seen, now, logLine) {
     ingest.reminded = true;
     if (previous.problems[INGEST]) reminded.push(`${INGEST} still has no accepted sweep after 12 hours.`);
   }
+  // While no backup is made, time runs out: the sets that are left are deleted one after the other.
+  for (const name of [BACKUP, BACKUP_TIMER]) {
+    const problem = problems[name];
+    if (!problem) continue;
+    if (name === BACKUP && seen.backup) problem.lastSetExpiresAt = seen.backup.lastSetExpiresAt;
+    if (!previous.problems[name] || previous.problems[name].summary !== problem.summary) problem.told = now;
+    else if (now - problem.told >= DAY_MS) {
+      problem.told = now;
+      const left = name !== BACKUP ? '' : problem.lastSetExpiresAt ? ` The last set that can be restored is deleted from the host at ${minutes(Date.parse(problem.lastSetExpiresAt))}.` : ' No set on the host can be restored.';
+      reminded.push(`${name} still ${problem.summary}.${left}`);
+    }
+  }
   for (const [name, { since }] of Object.entries(previous.problems)) if (!found[name]) ended.push(`${name} is well again. The problem was first seen at ${minutes(since)}.`);
 
   const restarts = Object.fromEntries(SERVICES.map(name => [name, seen.units[name]?.restarts ?? 0])), parts = [...started, ...reminded, ...ended];
-  const subject = started.length ? 'Justup: a problem started' : reminded.length ? 'Justup: still no accepted sweep' : 'Justup: a problem ended';
+  const subject = started.length ? 'Justup: a problem started' : reminded.length ? 'Justup: a problem goes on' : 'Justup: a problem ended';
   const mails = parts.length ? [{ subject, text: `${parts.join('\n\n')}\n` }] : [];
   return { problems, restarts, outbox: [...previous.outbox, ...mails.map(mail => ({ ...mail, id: createHash('sha256').update(`${now}\n${mail.text}`).digest('hex') }))] };
+}
+
+// Why the last backup failed, from the last line of its log. Unknown text becomes a fixed word.
+export function readBackupFailure(output) {
+  const line = output.trimEnd().split('\n').findLast(text => text.startsWith('{"event":"backup"'));
+  let value = {}; try { value = JSON.parse(line); } catch { /* Told as unknown. */ }
+  const codes = (Array.isArray(value.errors) ? value.errors : [value.error]).filter(code => typeof code === 'string' && /^[a-z_]{1,64}$/u.test(code)).slice(0, 8);
+  return { codes: codes.length ? codes : ['unknown'], lastSetExpiresAt: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(value.lastSetExpiresAt) ? value.lastSetExpiresAt : null };
 }
 
 // The last JSON line of a unit, reduced to fields that hold codes and counts. Anything else could hold personal data.
@@ -109,10 +132,9 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
   let state = readState(path);
   if (activatingSince === null || now - activatingSince >= ACTIVATION_MS) {
     const units = parseUnits(command('/usr/bin/systemctl', 'show', '--property=Id,ActiveState,SubState,NRestarts,Result,ExecMainExitTimestampMonotonic', ...SERVICES, INGEST, INGEST_TIMER, BACKUP, BACKUP_TIMER));
-    const logLine = unit => {
-      try { return safeLogLine(command('/usr/bin/journalctl', '--namespace=justup', `--unit=${unit}`, '--lines=50', '--output=cat', '--no-pager')); } catch { return null; }
-    };
-    state = decide(state, { units, health: await health(), activatingSince }, now, logLine);
+    const log = unit => { try { return command('/usr/bin/journalctl', '--namespace=justup', `--unit=${unit}`, '--lines=50', '--output=cat', '--no-pager'); } catch { return ''; } };
+    const backup = units[BACKUP]?.active === 'failed' ? readBackupFailure(log(BACKUP)) : null;
+    state = decide(state, { units, health: await health(), activatingSince, backup }, now, unit => safeLogLine(log(unit)));
     writeState(path, state);
   }
   while (state.outbox.length) {

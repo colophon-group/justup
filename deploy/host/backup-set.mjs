@@ -53,6 +53,9 @@ export function readManifest(directory, { publicKey, now }) {
   return { set, copied };
 }
 
+// The journal's identity, which stays with a database for as long as its journal does.
+export const journalIdentity = path => reading(path, db => db.prepare('SELECT journal_id FROM justup_deletion_journal WHERE id=1').get().journal_id);
+
 export function checkDatabase(db) {
   assertCurrentSchema(db);
   if (db.prepare('PRAGMA integrity_check(1)').get().integrity_check !== 'ok') throw new Error('The copied database is damaged.');

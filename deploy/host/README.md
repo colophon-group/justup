@@ -49,7 +49,8 @@ Resend, from the same address as account mail.
 
 What it found is kept in `/srv/justup_preview/alert/state.json`, so a restart of the host repeats nothing. A mail that
 cannot be sent stays there and is tried again at the next look; until then `justup-alert.service` is `failed` in
-`status`. A backup problem ends only with a run that succeeded.
+`status`. A backup problem ends only with a run that succeeded. Another failure is told as a changed problem, and while it
+lasts a daily mail says when the last set that can be restored is deleted.
 
 ## Backups
 
@@ -61,12 +62,25 @@ integrity check and can be restored with its journal.
 
 - On the volume, `/srv/justup_preview/backups/<UTC time>/` holds a set and `backups/journal/` the latest journal. Seven
   sets stay. Each run first deletes what would reach seven days before the next one, and what a killed run left.
-- In the R2 bucket `justup-backups`, every object has the time it was sent in its name: `sets/<UTC time>.tar.gz.age` and
-  `journals/<UTC time>.tar.gz.age`.
+- In the R2 bucket `justup-backups`, objects are named `<journal>/sets/<UTC time>.tar.gz.age` and
+  `<journal>/journals/<UTC time>.tar.gz.age`. `<journal>` is the identity of the database's deletion journal, so the
+  empty database of a new host never looks like a newer copy of the lost one.
 - When the journal cannot be copied, the database copy is still kept and sent, the run fails, and the operator gets a mail.
   A later run adds the journal. A set without a journal is kept as long as any other.
+- Whatever else fails, a run still tries to copy and send the journal. It reports all failures at its end.
 
-A backup needs free space for two copies of the database and 256 MB more.
+A backup needs free space for three times the database, which covers the copy, its archive and the staging file of an
+import, and 256 MB more. With two releases and Claude Code on the 8 GiB volume, seven sets stop fitting when the
+database reaches about 600 MiB.
+
+Backups run only after root has said once which database the host holds:
+
+```sh
+justup-deploy start-backups new-installation   # the first host, or a deliberate fresh start
+justup-deploy start-backups restored           # after the restore on a new host
+```
+
+Until then the operator gets a daily mail that `justup-backup.timer` is not running.
 
 Every backup has a `manifest.json` with the set's name and the time and SHA-256 of each copied file, signed with a key
 that root holds in `/etc/justup/backup-signing.pem` ([`backup-set.mjs`](backup-set.mjs)). `justup-deploy install` creates
@@ -122,10 +136,79 @@ The last command refuses a backup of another host, a changed or exchanged file, 
 journal copied before its database. It prints when each file was copied. Deletions after the time of the journal are not
 in it, and nothing else shows them: compare that time with the moment the host was lost.
 
-The restore itself is in [Operate backups](../../server/README.md#operate-backups). On the host, everything it puts aside goes
-into `/srv/justup_preview/restore`, which only root can enter (`install -d -m 700 /srv/justup_preview/restore`): the opened
-set, its copies and the replaced database. When the site runs again, and within seven days of the oldest copy, delete
-that directory and `opened` on the owner's machine.
+### Drill
+
+Before the first readers, and after a change to the backup, the owner opens the newest set and the newest journal as
+above, into `opened/set` and `opened/journal`, and starts the API on them. `backup.test.mjs` runs the same commands on
+synthetic data:
+
+```sh
+mkdir opened/drill
+export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=http://127.0.0.1:8787 JUSTUP_ALLOW_LOCAL_HTTP=true
+export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
+cp opened/journal/deletion-journal.jsonl opened/drill/
+cp opened/set/preview.sqlite opened/drill/restored.sqlite
+node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite
+mv opened/drill/restored.sqlite opened/drill/preview.sqlite
+node server/main.mjs &
+curl -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-IP: 127.0.0.1' http://127.0.0.1:8787/api/v1/health
+kill %1 && rm -r opened
+```
+
+The drill has worked when the answer has `"deletionJournal":{"ok":true}`. The files hold the data of real people:
+delete `opened` and the downloaded objects at once.
+
+### Restore
+
+On the host, everything a restore puts aside goes into `/srv/justup_preview/restore`, which only root can enter: the opened
+set, its copies and the replaced database. Work as root.
+
+1. After losing the host, first download the last two sets and the latest journal from the bucket: they are deleted five
+   days after they were sent. [Open](#open-a-backup) and check them. Install Justup, deploy a release with the
+   [schema epoch](../../docs/schema.md) of the set, which is the release that wrote it if the epoch has changed since, and
+   do not run `start-backups` yet.
+2. Copy the opened files to the host. On the same host, use the set in `backups/<UTC time>` and the live journal
+   instead:
+
+   ```sh
+   ssh root@<host> install -d -m 700 /srv/justup_preview/restore
+   scp -r opened/set opened/journal root@<host>:/srv/justup_preview/restore/
+   ```
+
+3. Stop everything that writes. `disable` keeps it stopped after a restart of the host:
+
+   ```sh
+   systemctl disable --now justup-preview-tunnel.service justup-ingest.timer justup-backup.timer \
+     justup-preview-runner.service justup-preview-api.service
+   systemctl stop justup-ingest.service justup-backup.service
+   ```
+
+4. Check the set, put the present database aside, and prepare the set with the journal. On the same host leave out the two
+   lines that replace the journal:
+
+   ```sh
+   cd /srv/justup_preview/current/app
+   state=/srv/justup_preview/state aside=/srv/justup_preview/restore
+   ../runtime/bin/node deploy/host/backup-set.mjs $aside/set <backupPublicKey>
+   ../runtime/bin/node deploy/host/backup-set.mjs $aside/journal <backupPublicKey>
+   install -d -m 700 $aside/old
+   mv $state/deletion-journal.jsonl $aside/old/
+   install -o justup-preview-api -g justup-preview-state -m 640 $aside/journal/deletion-journal.jsonl $state/deletion-journal.jsonl
+   install -o justup-preview-api -g justup-preview-state -m 660 $aside/set/preview.sqlite $state/restored.sqlite
+   runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite JUSTUP_SHARED_STATE=true \
+     ../runtime/bin/node server/main.mjs --prepare-restored-db $state/restored.sqlite
+   for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm; do
+     [ ! -e $state/$file ] || mv $state/$file $aside/old/
+   done
+   mv $state/restored.sqlite $state/preview.sqlite
+   ```
+
+   Go on only when every command succeeds. If the preparation is refused, put the files in `old` back.
+5. Run `systemctl enable --now` for the API, then for the runner, the tunnel and `justup-ingest.timer`. Do the Stripe steps
+   of [Operate backups](../../server/README.md#operate-backups).
+6. Run `justup-deploy start-backups restored`, and `systemctl start justup-backup.service` to see it succeed.
+7. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and `opened` and the downloaded
+   objects on the owner's machine.
 
 ### When the journal is lost everywhere
 
@@ -177,7 +260,8 @@ order it, and the site stays closed until step 7. Work as root on the host:
    [Operate backups](../../server/README.md#operate-backups).
 6. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
    `systemctl start justup-backup.service`.
-7. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-ingest.timer` and `justup-backup.timer`.
+7. When the owner agrees, run `systemctl enable --now` for the tunnel and `justup-ingest.timer`, and
+   `justup-deploy start-backups restored`.
 8. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
    files on the owner's machine.
 
@@ -271,7 +355,7 @@ After the first deployment, check on the host as root:
 
 - `systemctl start justup-alert.service` succeeds, so the operator mail can read unit states and the journal in its
   sandbox. Its first mail arrives with the first real problem.
-- `systemctl start justup-backup.service` succeeds, both of its objects are in the bucket, and the owner can
+- `justup-deploy start-backups new-installation` has been run, `systemctl start justup-backup.service` succeeds, both of its objects are in the bucket, and the owner can
   [open](#open-a-backup) the set. The host's key [cannot change](#set-up-the-keys-and-the-bucket) the bucket's rules.
 - systemd is version 254 or newer, which the growing restart delays need.
 - The API and the runner use the volume for `/var/tmp`: the first loop prints `/dev/loop` twice, not the root disk.

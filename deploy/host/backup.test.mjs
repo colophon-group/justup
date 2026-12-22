@@ -1,13 +1,15 @@
 // Backups of real SQLite files into a temporary volume, with a stand-in for age and an R2 that is a function.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { deletionJournalPath, openDeletionJournal } from '../../server/deletion-journal.mjs';
+import { deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
 import { KEPT_SETS, backUp, backupSettings, createPut, createSeal, setName, signRequest } from './backup.mjs';
@@ -26,6 +28,7 @@ function host(t) {
   mkdirSync(state); mkdirSync(backups);
   const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE));
   const self = {
+    store,
     volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, free: 2 ** 40, settings: true,
     remove: id => transaction(store.db, () => self.journal.record('account', id)),
     run: () => backUp({ volume, clock: () => self.now, free: () => self.free, connect: () => {
@@ -40,7 +43,8 @@ function host(t) {
       for (const [name, content] of Object.entries(self.bucket.get(key))) writeFileSync(join(directory, name), Buffer.from(content, 'base64'));
       return directory;
     },
-    keys: folder => [...self.bucket.keys()].filter(key => key.startsWith(`${folder}/`)),
+    identity: () => JSON.parse(readFileSync(journalPath, 'utf8').split('\n')[0]).journal,
+    keys: folder => [...self.bucket.keys()].filter(key => key.split('/')[1] === folder),
   };
   // The journal reads the clock as soon as it opens.
   self.journal = openDeletionJournal({ db: store.db, path: journalPath, now: () => self.now });
@@ -50,14 +54,14 @@ function host(t) {
 
 test('the first run of a day takes a set and every run sends the journal, each under its own name', async t => {
   const site = host(t);
-  assert.deepEqual(await site.run(), { event: 'backup', status: 'succeeded', set: '20260110T002000Z', taken: true });
+  assert.deepEqual(await site.run(), { event: 'backup', status: 'succeeded', set: '20260110T002000Z', taken: true, lastSetExpiresAt: '2026-01-16T22:20:00.000Z' });
   checkSet(join(site.backups, '20260110T002000Z'));
-  assert.deepEqual([...site.bucket.keys()], ['sets/20260110T002000Z.tar.gz.age', 'journals/20260110T002000Z.tar.gz.age']);
+  assert.deepEqual([...site.bucket.keys()], ['sets', 'journals'].map(folder => `${site.identity()}/${folder}/20260110T002000Z.tar.gz.age`));
   assert.deepEqual(readManifest(site.open(site.keys('sets')[0]), { publicKey: HOST, now: site.now }), { set: '20260110T002000Z', copied: { [DATABASE]: start, [JOURNAL]: start } });
   site.now += HOUR; site.remove('account-gone');
   assert.equal((await site.run()).taken, false);
   assert.equal(site.bucket.size, 3);
-  const latest = site.open('journals/20260110T012000Z.tar.gz.age');
+  const latest = site.open(`${site.identity()}/journals/20260110T012000Z.tar.gz.age`);
   assert.deepEqual(readManifest(latest, { publicKey: HOST, now: site.now }), { set: null, copied: { [JOURNAL]: start + HOUR } });
   assert.match(readFileSync(join(latest, JOURNAL), 'utf8'), /account-gone/u);
   assert.deepEqual(readdirSync(site.backups).filter(name => name.startsWith('.')), []);
@@ -159,6 +163,68 @@ test('expired sets and leftovers of a killed run go before settings are read or 
   site.settings = false; site.free = 0; site.now += 7 * DAY - 2 * HOUR;
   await assert.rejects(site.run(), { code: 'invalid_settings' });
   assert.deepEqual(readdirSync(site.backups), ['journal']);
+});
+
+test('the copies of a new, empty database stand beside those of the lost one', async t => {
+  const lost = host(t), fresh = host(t);
+  await lost.run();
+  const before = new Map(lost.bucket);
+  fresh.bucket = lost.bucket;
+  // The same second and the same bucket: the fake refuses to overwrite.
+  await fresh.run();
+  assert.equal(fresh.bucket.size, 4);
+  for (const [key, object] of before) assert.deepEqual(fresh.bucket.get(key), object);
+  assert.notEqual(lost.identity(), fresh.identity());
+});
+
+test('the journal is sent whatever else fails, and the run reports every failure with what is left', async t => {
+  const site = host(t);
+  await site.run();
+  site.now += DAY; site.free = 0;
+  await assert.rejects(site.run(), { code: 'backup_no_room', codes: ['backup_no_room'], lastSetExpiresAt: '2026-01-16T22:20:00.000Z' });
+  assert.equal(site.keys('journals').length, 2);
+
+  // A new journal starts while a set without any is left: that set can never be completed.
+  site.free = 2 ** 40; rmSync(site.journalPath);
+  await assert.rejects(site.run(), { code: 'journal_copy_failed' });
+  startNewDeletionJournal({ db: site.store.db, path: site.journalPath, now: () => site.now });
+  site.now += HOUR;
+  await assert.rejects(site.run(), { codes: ['journal_copy_failed'] });
+  assert.equal(site.keys('journals').length, 3);
+  assert.equal(site.keys('journals').at(-1).split('/')[0], site.identity());
+
+  site.now += DAY; site.offline = true;
+  await assert.rejects(site.run(), { codes: ['backup_upload_failed', 'journal_upload_failed'] });
+});
+
+test('after the clock jumped, the set just taken is the one that is sent', async t => {
+  const site = host(t);
+  site.now = start + 3 * DAY; await site.run();
+  site.now = start; await site.run();
+  assert.deepEqual(site.sets(), [setName(start), setName(start + 3 * DAY)]);
+  assert.equal(readManifest(site.open(site.keys('sets').at(-1)), { publicKey: HOST, now: site.now }).set, setName(start));
+});
+
+test('the drill of the guide starts the API on an opened backup', async t => {
+  const site = host(t), drill = join(site.volume, 'drill'), port = 20_000 + process.pid % 20_000;
+  site.now = Date.now(); await site.run();
+  const set = site.open(site.keys('sets')[0]), journal = site.open(site.keys('journals')[0]);
+  mkdirSync(drill, { mode: 0o700 });
+  const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: join(drill, DATABASE), JUSTUP_ORIGIN: `http://127.0.0.1:${port}`, JUSTUP_ALLOW_LOCAL_HTTP: 'true',
+    JUSTUP_PORT: String(port), JUSTUP_TRUSTED_INGRESS_SECRET: 'A'.repeat(43) }, main = fileURLToPath(new URL('../../server/main.mjs', import.meta.url));
+  copyFileSync(join(journal, JOURNAL), join(drill, JOURNAL)); chmodSync(join(drill, JOURNAL), 0o600);
+  copyFileSync(join(set, DATABASE), join(drill, 'restored.sqlite'));
+  const prepared = spawnSync(process.execPath, [main, '--prepare-restored-db', join(drill, 'restored.sqlite')], { env, encoding: 'utf8' });
+  assert.equal(prepared.status, 0, prepared.stderr);
+  renameSync(join(drill, 'restored.sqlite'), join(drill, DATABASE));
+  const api = spawn(process.execPath, [main], { env, stdio: 'ignore' }), ended = once(api, 'exit');
+  t.after(async () => { api.kill('SIGTERM'); await ended; });
+  let health;
+  for (let attempt = 0; !health && attempt < 100; attempt++) {
+    try { health = await (await fetch(`http://127.0.0.1:${port}/api/v1/health`, { headers: { 'X-Justup-Ingress': 'A'.repeat(43), 'X-Justup-Client-IP': '127.0.0.1' } })).json(); }
+    catch { await sleep(100); }
+  }
+  assert.deepEqual(health?.deletionJournal, { ok: true });
 });
 
 test('a failed upload fails the run, and the next one sends the same set', async t => {

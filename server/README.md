@@ -97,11 +97,11 @@ The [host files](../deploy/host/README.md#backups) take, check, sign and expire 
 
 Restore in this order:
 
-1. Stop the API, the queue runner and the hourly job ingest with its timer. No deletion may follow the journal copy, and nothing may write while the file is replaced.
+1. Stop the API, the queue runner, the hourly job ingest and the backup, the last two with their timers. No deletion may follow the journal copy, and nothing may write while the file is replaced.
 2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`, or `0640` in shared storage. On the same host, keep the journal that is there. Without a journal that covers it, a backup cannot be restored.
 3. Copy the backup to a separate file and prepare it as the API user with the command below. Read `journalLastEntryAt` in its output: deletions after that time are not in the journal copy. The command cannot see how many there were; after losing the host they come back.
 4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
-5. Start the API, the queue runner and the ingest timer.
+5. Start the API, the queue runner and the timers of the ingest and the backup.
 6. In Stripe, list the subscriptions created since the backup. The restored database does not know them, so these people are charged without getting access. Cancel each one, refund its payment and tell the person to subscribe again.
 7. Look up each account named in a `restored_subscription_unresolved` line in Stripe. `justup_billing_restored` lists every account whose check has not succeeded, with the last failure. Its paid access stays paused until a check succeeds.
 
