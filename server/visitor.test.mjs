@@ -38,13 +38,13 @@ function interpretation({residual=false,filters={titleAny:['engineer']}}={}) {
   const bindings=Object.entries(filters).map(([field,values])=>({field,values}));
   return {title:'Engineering',configuration:{schemaVersion:1,filters:{...Object.fromEntries(FILTERS.map(k=>[k,null])),...filters},residualAi:residual?{condition:'A documented four day working week.',requirementIds:['ai']}:null},requirements:[{id:'role',text:Object.values(filters).flat().join(' ')||'Any job',handling:'primary',reason:'Stated criteria.',bindings,companyReference:null},...(residual?[{id:'ai',text:'A documented four day working week.',handling:'ai',reason:'Needs posting evidence.',bindings:[],companyReference:null}]:[])]};
 }
-async function setup(t,{model,modelAvailable=true,companyModel,provider,residual=false,visitor:visitorConfig,policiesReviewed=true,realAuth=false,measurement=false,runtime={}}={}) {
+async function setup(t,{model,modelAvailable=true,companyModel,provider,residual=false,visitor:visitorConfig,policiesReviewed=true,realAuth=false,measurement=false,accountCleanup=()=>{},runtime={}}={}) {
   let time=START,modelCalls=0,providerCalls=0,companyCalls=0,failNextHandoff=false;
   const accounts=new Map(['one','two'].map(id=>[id,{id,email:`${id}@example.test`,access:{kind:'paid',fullAccess:true,legacy:false,premium:false,billingEnabled:false,until:null}}]));
   const sessions=new Map();let identity,intent,matching,visitor,companies,records;
   const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:ORIGIN,policiesReviewed,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policyVersion:'test-reviewed',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'}),visitor:visitorConfig,...SIGN_IN_CONFIG,...runtime,rateLimits:{auth:100,...runtime.rateLimits}};
   const app=await createApplication({now:()=>time,config,
-    authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:()=>{},acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
+    authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:accountCleanup,acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
       session:token=>{const id=sessions.get(token),a=accounts.get(id);return a?{account:{id:a.id,email:a.email},expiresAt:time+DAY,access:a.access}:null;},
       signIn({email},{consume,afterAuthenticated}) {const a=[...accounts.values()].find(account=>account.email===email);const token=randomBytes(32).toString('base64url');db.exec('BEGIN IMMEDIATE');try{consume();sessions.set(token,a.id);const result={token,account:a,expiresAt:time+DAY};afterAuthenticated({db,accountId:a.id});if(failNextHandoff){failNextHandoff=false;throw Object.assign(new Error('safe'),{code:'dependency_unavailable',status:503});}db.exec('COMMIT');return {...result,created:false};}catch(error){db.exec('ROLLBACK');sessions.delete(token);throw error;}},
       logout:token=>sessions.delete(token),
@@ -689,12 +689,41 @@ test('current policy closure revokes existing visitor reads, query writes and qu
   const pending=await c.request(`/visitor/searches/${id}`,{method:'PATCH',body:{query:'Persisted pending edit',requestKey:'pending-edit',expectedRevision:1}});assert.equal(pending.status,202);
   const before=s.app.store.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,modelCalls=s.modelCalls(),providerCalls=s.providerCalls();
   s.config.policiesReviewed=false;s.identity.refreshAvailability();
-  const cookie=c.jar.get('__Host-justup_visitor');assert.equal((await c.session()).body.visitor,null);assert.equal(c.jar.get('__Host-justup_visitor'),cookie,'policy closure must retain live ownership for explicit cleanup');
+  const cookie=c.jar.get('__Host-justup_visitor');assert((await c.session()).body.visitor);assert.equal(c.jar.get('__Host-justup_visitor'),cookie,'policy closure must retain live ownership for explicit cleanup');
   assert.equal((await s.results(c,id)).status,503);
   assert.notEqual((await c.request(`/visitor/searches/${id}`,{method:'PATCH',body:{query:'Must not persist',requestKey:'denied',expectedRevision:1}})).status,202);
   assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,before);assert.equal(JSON.parse(s.app.store.db.prepare('SELECT draft_json FROM justup_searches WHERE id=?').get(id).draft_json).query,'Persisted pending edit');
   await s.work('search_intent');await s.work('ai_match');assert.equal(s.modelCalls(),modelCalls);assert.equal(s.providerCalls(),providerCalls);
   assert.equal((await c.request('/visitor/session',{method:'DELETE',body:{}})).status,200);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
+});
+
+for(const [reason,close] of [['policy_unavailable',{policiesReviewed:false}],['dependency_unavailable',{accountCleanup(){throw new Error('synthetic cleanup failure');}}]])
+test(`a session read after a restart that closed the site (${reason}) names the live visitor, stores and renews nothing and opens no route`,async t=>{
+  const runtime=diskRuntime(t),before=await setup(t,{runtime}),reader=before.client();await reader.session();const id=await before.create(reader),open=(await reader.session()).body.visitor,cookie=reader.jar.get('__Host-justup_visitor');assert(open);
+  const s=await setup(t,{runtime,...close}),c=s.client();c.restore(reader.snapshot());
+  const db=s.app.store.db,tables=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'justup_%' ORDER BY name").all().map(row=>row.name).filter(name=>name!=='justup_processing_admission');
+  const stored=()=>Object.fromEntries(tables.map(name=>[name,db.prepare(`SELECT * FROM ${name}`).all()]));
+  s.advance(DAY/2);const kept=stored();
+  for(let i=0;i<2;i++) {
+    const read=await c.session();assert.equal(read.status,200);assert.deepEqual(read.body.visitor,open);
+    assert.equal(read.body.authentication.reason,reason);assert.equal(read.body.capabilities.visitorSearch,false);assert.equal(read.body.capabilities.search,false);
+    const sent=read.res.headers.getSetCookie().filter(value=>value.startsWith('__Host-justup_visitor='));
+    assert.deepEqual(sent.map(value=>[value.split(';')[0].split('=')[1],Number(value.match(/Max-Age=(\d+)/)[1])]),[[cookie,Math.floor((Date.parse(open.expiresAt)-s.time())/1000)]],'the cookie ends with its visitor');
+  }
+  for(const [path,method,body] of [['/visitor/workspace','GET'],['/visitor/searches','GET'],['/visitor/workspace','PATCH',{expectedRevision:1,activeSearchId:id,drafts:{new:'Refused'}}],['/visitor/searches','POST',{query:'Refused',requestKey:'refused'}]]) {
+    const refused=await c.request(path,{method,body});assert.equal(refused.status,503,`${method} ${path}`);assert.equal(refused.body.error.code,reason);
+  }
+  assert.deepEqual(stored(),kept);
+  const other=s.client();assert.equal((await other.session()).body.visitor,null);
+  const expiring=c.snapshot();s.advance(DAY/2);assert.equal((await c.session()).body.visitor,null,'expired');
+  c.restore(expiring);assert.equal((await c.session()).body.visitor,null);
+});
+
+test('a visitor deleted while the policies are not reviewed is no longer named',async t=>{
+  const s=await setup(t),c=s.client();await c.session();await s.create(c);s.config.policiesReviewed=false;
+  assert((await c.session()).body.visitor);const cookies=c.snapshot();
+  assert.equal((await c.request('/visitor/session',{method:'DELETE',body:{}})).status,200);assert.equal((await c.session()).body.visitor,null);
+  c.restore(cookies);assert.equal((await c.session()).body.visitor,null,'the old cookie names nobody');
 });
 
 test('restart with unreviewed policy revokes persisted visitor processing before the new API exposes routes',async t=>{

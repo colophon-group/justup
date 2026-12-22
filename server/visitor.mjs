@@ -349,7 +349,9 @@ export function createVisitorService({db,feed,tasks,intent,matching,identity,con
   }
   return {name:'visitors',identity,publicVisitor,cleanup,handoff,visitorRoute,route:stateRoute,deleteAccountData,
     replayDeletion:{recovered_draft(id){db.prepare('DELETE FROM justup_recovered_drafts WHERE id=?').run(id);}},emptyWorkspace,bootstrapWorkspace,searchCreated,searchDeleted,
-    currentSession(token,options){tidy(cleanup);return identity.fromToken(token,options);},sessionExists:token=>identity.fromToken(token,{allowUnavailable:true})!==null,
+    currentSession(token,options){tidy(cleanup);return identity.fromToken(token,options);},
+    // Who the cookie belongs to, also while processing is closed. It names the visitor and admits nothing.
+    liveSession(token){tidy(cleanup);return identity.fromToken(token,{allowUnavailable:true});},
     tokenRetired:token=>identity.tokenRetired(token),admitCreation:body=>intent.admitVisitorCreation(body),refreshAvailability:()=>identity.refreshAvailability(),
     discardEmptySession(token){const current=identity.fromToken(token,{allowUnavailable:true});if(current)reclaimEmptyVisitor(current.visitor.id);},
     openSession(token,options){tidy(cleanup);return identity.open(token,allocating(options));},
