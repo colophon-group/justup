@@ -1,6 +1,7 @@
 // The rules of the outside check with a made-up site, clock, memory and mailbox. No network and no waiting.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { CHECKS } from '../frontend/health.mjs';
 import { MAX_IMPORT_AGE_MS, check } from './look.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, origin = 'https://preview.justup.work', NOON = Date.parse('2026-01-01T12:00:00Z');
@@ -106,7 +107,7 @@ test('a slow answer is given up after 15 seconds and counts as a failed try', as
 test('the answer decides which problem it is, and unusable fields never pass as healthy', async () => {
   const found = async more => { const w = world(); w.answer = () => w.health(more); return (await w.look()).problems; };
   assert.deepEqual(await found({}), []);
-  for (const more of [{ ready: false }, { maintenance: { ok: false } }, { spend: { ok: false } }, { maintenance: undefined }, { spend: null }, { spend: { ok: 1 } }, { ready: 'yes' }, { coverage: null }, { ingest: { lastSuccess: {} } }, { ingest: { lastSuccess: { finishedAt: 'soon' } } }]) {
+  for (const more of [{ ready: false }, ...Object.keys(CHECKS).map(key => ({ [key]: { ok: false } })), { maintenance: undefined }, { spend: null }, { spend: { ok: 1 } }, { ready: 'yes' }, { coverage: null }, { ingest: { lastSuccess: {} } }, { ingest: { lastSuccess: { finishedAt: 'soon' } } }]) {
     assert.deepEqual(await found(more), ['service'], JSON.stringify(more));
   }
   assert.deepEqual(await found({ ingest: { lastSuccess: null } }), ['imports']);

@@ -11,7 +11,7 @@ once when a problem starts and once when it is over. It uses nothing on the host
 | Problem | When |
 | --- | --- |
 | The site does not answer | The page is not 200 with HTML, or the health address gives no JSON with 200 or 503 |
-| The service is not ready | `ready`, `maintenance.ok` or `spend.ok` is not true, or the JSON is not from the API |
+| The service is not ready | `ready` or the `ok` of a part in `CHECKS` of [`health.mjs`](../frontend/health.mjs) is not true, or the JSON is not from the API |
 | No new listings | No import was accepted, or the last one ended more than 6 hours ago |
 | Listings are paused | `coverage.stale` is true |
 

@@ -6,7 +6,7 @@ const MINUTE_MS = 60_000, DAY_MS = 24 * 60 * MINUTE_MS;
 export const TRIES = 4, MAX_IMPORT_AGE_MS = 6 * 60 * MINUTE_MS, MAX_DAILY = 3;
 export const PROBLEMS = {
   site: { name: 'No answer from the site', text: 'The site does not answer: the public page or the health address fails. The host, its network, the tunnel or the site Worker can be the cause.' },
-  service: { name: 'Service not ready', text: 'The site answers, but the service behind it is not ready: the API or the runner is away, a cleanup fails, or a model provider stays off. The health address says which.' },
+  service: { name: 'Service not ready', text: 'The site answers, but the service behind it is not ready: the API or the runner is away, or a part that the API checks fails, such as the deletion journal, a cleanup or a model provider. The health address says which.' },
   imports: { name: 'No new listings', text: 'No import of listings was accepted for more than 6 hours.' },
   paused: { name: 'Listings paused', text: 'Listings are paused, so readers see no results.' },
 };
@@ -36,7 +36,7 @@ async function tryOnce(origin, request, now) {
     readHealth(origin, request).catch(error => ({ failed: error.code === 'not_from_api' ? 'service' : 'site' }))]);
   const problems = page && health.failed !== 'site' ? [] : ['site'];
   if (health.failed) return health.failed === 'service' ? { problems: [...problems, 'service'], unknown: ['imports', 'paused'] } : { problems, unknown: ['service', 'imports', 'paused'] };
-  if (!health.ready || !health.maintenanceOk || !health.spendOk) problems.push('service');
+  if (!health.ready || health.failing.length) problems.push('service');
   if (health.acceptedAt === null || now() - health.acceptedAt > MAX_IMPORT_AGE_MS) problems.push('imports');
   if (health.paused) problems.push('paused');
   return { problems, unknown: [] };
