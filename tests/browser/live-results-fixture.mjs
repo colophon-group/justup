@@ -10,7 +10,7 @@ export async function liveFixture() {
   const jobs = Array.from({ length: 24 }, (_, i) => ({ ...job(i + 1), firstObserved: new Date(Date.UTC(2026, 10, 1, 12, 0, -i)).toISOString() }));
   let preference = { accountId: 'reader', revision: 0, interfaceLocale: null, supportedInterfaceLocales: ['en', 'de', 'fr', 'it', 'es'], defaultInterfaceLocale: 'en', resolvedInterfaceLocale: 'en' };
   let streamFailure = null;
-  let current = jobs, settledAi = 'not_required', workspace = { revision: 0, state: { activeSearchId: 'search-1', drafts: {} }, viewed: [], recoveredDrafts: [] }, staleCursor = false;
+  let current = jobs, settledAi = 'not_required', generation = 1, answerShown = null, workspace = { revision: 0, state: { activeSearchId: 'search-1', drafts: {} }, viewed: [], recoveredDrafts: [] }, staleCursor = false;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const body = []; for await (const chunk of req) body.push(chunk);
@@ -35,6 +35,11 @@ export async function liveFixture() {
       return json(workspace);
     }
     if (url.pathname === '/api/v1/viewed') { workspace.viewed.push({ jobId: call.body.jobId, firstViewedAt: new Date().toISOString() }); return json({ viewed: true }); }
+    if (url.pathname.endsWith('/results/shown')) {
+      // The rows still matching when the question arrives; a test may hold or refuse the answer.
+      const matching = call.body.ids.filter(id => current.some(item => item.id === id)), refused = await answerShown?.();
+      return refused ? json({ error: { code: 'dependency_unavailable', message: 'Unavailable.' } }, refused) : json({ searchId: url.pathname.split('/').at(-3), revision: call.body.revision, matching });
+    }
     if (url.pathname.endsWith('/results')) {
       if (staleCursor && url.searchParams.has('cursor')) { staleCursor = false; return json({ error: { code: 'stale_cursor', message: 'Import changed.' } }, 409); }
       const offset = Number(url.searchParams.get('cursor') || 0), items = current.slice(offset, offset + 12), more = offset + items.length < current.length;
@@ -48,18 +53,20 @@ export async function liveFixture() {
     catch { res.writeHead(404); res.end(); }
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  const snapshot = ({ items = current.slice(0, 96), retained = current.map(item => item.id), complete = true, reason = 'changed', revision = searches[0].revision, id = Buffer.from(String(++sequence).padStart(32, '0')).toString('base64url'), asOf = new Date(Date.UTC(2026, 10, 2, 12, 0, sequence)).toISOString() } = {}) => {
-    const event = { schemaVersion: 1, scope: 'active_search', searchId: 'search-1', revision, asOf, reason, searches: [{ searchId: 'search-1', revision, items, continuation: { state: current.length > items.length ? 'open' : 'exhausted', cursor: null, retryAfterMs: null }, ai: { status: settledAi }, hiddenMatches: { status: 'exact', count: 0 }, reconciliation: { complete, retainedItemIds: retained } }] };
+  const snapshot = ({ items = current.slice(0, 96), reason = 'changed', revision = searches[0].revision, id = Buffer.from(String(++sequence).padStart(32, '0')).toString('base64url'), asOf = new Date(Date.UTC(2026, 10, 2, 12, 0, sequence)).toISOString() } = {}) => {
+    const event = { schemaVersion: 1, scope: 'active_search', searchId: 'search-1', revision, asOf, reason, basis: `import-${generation}`, searches: [{ searchId: 'search-1', revision, items, continuation: { state: current.length > items.length ? 'open' : 'exhausted', cursor: null, retryAfterMs: null }, ai: { status: settledAi }, hiddenMatches: { status: 'exact', count: 0 } }] };
     for (const stream of connections) stream.res.write(`id: ${id}\nevent: snapshot\ndata: ${JSON.stringify(event)}\n\n`);
     return { id, event };
   };
   return { origin: `http://127.0.0.1:${server.address().port}`, calls, streams, jobs, snapshot,
-    setJobs(value, aiStatus = 'not_required') { current = value; settledAi = aiStatus; }, setSession(value) { activeSession = value; }, setSearch(value) {
+    setJobs(value, aiStatus = 'not_required') { generation++; current = value; settledAi = aiStatus; }, setSession(value) { activeSession = value; }, setSearch(value) {
       searches = Array.isArray(value) ? value : [value];
       const ids = new Set(searches.map(item => item.id));
       workspace = { ...workspace, revision: workspace.revision + 1, state: { activeSearchId: ids.has(workspace.state.activeSearchId) ? workspace.state.activeSearchId : null, drafts: Object.fromEntries(Object.entries(workspace.state.drafts).filter(([id]) => id === 'new' || ids.has(id))) } };
     }, staleCursor() { staleCursor = true; },
     unavailable(reason) { for (const stream of connections) { stream.res.write(`event: unavailable\ndata: ${JSON.stringify({ schemaVersion: 1, reason, retryAfterMs: 1000 })}\n\n`); stream.res.end(); } },
+    answerShown(answer) { answerShown = answer; }, questions: () => calls.filter(call => call.path.endsWith('/results/shown')).map(call => call.body.ids),
+    changedSearches: () => calls.filter(call => ['POST', 'PATCH'].includes(call.method) && /\/searches/.test(call.path) && !call.path.endsWith('/results/shown')),
     rejectStreams(status) { streamFailure = status; },
     disconnect() { for (const stream of connections) stream.res.destroy(); },
     async close() { for (const stream of connections) stream.res.destroy(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); },

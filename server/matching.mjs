@@ -295,8 +295,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     else if (scan.state === 'paused' && scan.retry_at > now()) { state = 'paused'; status = scan.pause_code; retryAfterMs = scan.retry_at - now(); }
     else { state = 'pending'; status = 'matching'; retryAfterMs = 1000; }
     return { searchId, revision, asOf: new Date(now()).toISOString(), items,
-      continuation: { cursor: snapshot||state === 'exhausted' ? null : cursorFor(scan.id, next), state, retryAfterMs }, ai: { status }, coverage,
-      ...(snapshot?{reconciliation:{complete:!coverage.stale,retainedItemIds:all.filter(row=>row.decision==='accepted'&&matchingJob(row)).map(row=>row.job_id)}}:{}) };
+      continuation: { cursor: snapshot||state === 'exhausted' ? null : cursorFor(scan.id, next), state, retryAfterMs }, ai: { status }, coverage };
   }
   function taskLive(task) {
     const actual = tasks.get(task.ownerId, task.id);
@@ -394,9 +393,21 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       return { status, output, committed: true };
     });
   }
+  /** What a live snapshot of this search depends on here: it changes with every decision and pause. */
+  const progress = (ownerId, searchId) => ({ available: available(), scans: db.prepare(`SELECT id,state,pause_code,retry_at,
+    (SELECT count(*) FROM justup_match_jobs j WHERE j.scan_id=s.id AND j.decision IS NULL) AS undecided
+    FROM justup_match_scans s WHERE owner_id=? AND search_id=? ORDER BY id`).all(ownerId, searchId) });
+  /** Which of these postings have an accepted verdict for their current text. It starts no check. */
+  function acceptedIds(condition, ids) {
+    const conditionHash = sha(canonicalCondition(condition)), version = currentVersion();
+    const accepted = db.prepare("SELECT 1 FROM justup_match_verdicts WHERE cache_key=? AND classifier=? AND decision='accepted' AND expires_at>?");
+    return new Set(db.prepare('SELECT id,data_json,body_text,evidence_hash FROM justup_jobs WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(ids))
+      .filter((row) => accepted.get(sha({ conditionHash, evidence: fingerprint({ ...JSON.parse(row.data_json), bodyText: row.body_text, evidenceHash: row.evidence_hash }), version }), version, now()))
+      .map((row) => row.id));
+  }
   const page=args=>pageInternal(args);
   const hiddenCount=args=>pageInternal({...args,cursor:null},true);
-  return { available, page, hiddenCount, snapshot:args=>pageInternal({...args,cursor:null,limit:96},false,true),snapshotHiddenCount:args=>pageInternal(args,true,true),runTask,transferOwner, deleteSearchData, deleteAccountData, cleanup,
+  return { available, page, hiddenCount, progress, acceptedIds, snapshot:args=>pageInternal({...args,cursor:null,limit:96},false,true),snapshotHiddenCount:args=>pageInternal(args,true,true),runTask,transferOwner, deleteSearchData, deleteAccountData, cleanup,
     capabilities: () => ({ aiMatching: available() }), readiness: () => {
       const ready = available();
       return { ...provider?.readiness?.(), available: ready, reason: ready ? null : 'dependency_unavailable',

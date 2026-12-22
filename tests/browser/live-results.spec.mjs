@@ -40,19 +40,20 @@ test('live insertion preserves keyed nodes, anchor, focused link and selected te
   await expect(page.locator('[data-job="job-99"]')).toHaveClass(/viewed/);
   await expect(page.locator('#new-results')).toHaveCount(0);
 });
-test('prefix expansion and buffered older rows remain paced and never New; incomplete enumeration cannot remove them', async ({ page }) => {
+test('partial snapshots and buffered older rows remain paced and never New; only the answer about a shown row removes it', async ({ page }) => {
   await open(page); await reveal(page, 7);
   await page.evaluate(() => window.scrollTo(0, 0));
   const count = await page.locator('[data-job]').count();
-  fixture.snapshot({ items: fixture.jobs.slice(0, 20), complete: false, retained: [] });
+  fixture.snapshot({ items: fixture.jobs.slice(0, 20) });
   await page.waitForTimeout(1000);
   expect(await page.locator('[data-job]').count()).toBe(count);
   await expect(page.locator('.is-new')).toHaveCount(0);
   const saved = await page.locator('[data-job="job-6"]').elementHandle();
-  fixture.snapshot({ items: fixture.jobs.slice(0, 2), complete: false, retained: ['job-1'] });
+  fixture.snapshot({ items: fixture.jobs.slice(0, 2) });
   await expect(page.locator('[data-job="job-6"]')).toHaveCount(1);
   expect(await saved.evaluate(element => element === document.querySelector('[data-job="job-6"]'))).toBe(true);
-  fixture.snapshot({ items: fixture.jobs.slice(0, 2), retained: fixture.jobs.filter(item => item.id !== 'job-6').map(item => item.id) });
+  expect(fixture.questions()).toEqual([]);
+  fixture.setJobs(fixture.jobs.filter(item => item.id !== 'job-6')); fixture.snapshot({ items: fixture.jobs.slice(0, 2) });
   await expect(page.locator('[data-job="job-6"]')).toHaveCount(0);
   await page.locator('#feed-tail').scrollIntoViewIfNeeded(); const before = await page.locator('[data-job]').count();
   await page.waitForTimeout(200); expect(await page.locator('[data-job]').count()).toBe(before);
@@ -87,20 +88,20 @@ test('revision rejection and authority loss cannot repopulate private rows; manu
   await expect.poll(() => fixture.streams.length).toBeGreaterThanOrEqual(2);
   fixture.unavailable('authority_lost');
   await expect(page.locator('[data-job]')).toHaveCount(0);
-  expect(fixture.calls.some(call => ['POST', 'PATCH'].includes(call.method) && /\/searches/.test(call.path))).toBe(false);
+  expect(fixture.changedSearches()).toEqual([]);
 });
-test('complete baseline beyond the prefix preserves older paginated rows and recovers a stale cursor without New', async ({ page }) => {
+test('a snapshot shorter than the loaded pages preserves older paginated rows and recovers a stale cursor without New', async ({ page }) => {
   const many = Array.from({ length: 120 }, (_, index) => ({ ...job(index + 1), firstObserved: new Date(Date.UTC(2026, 10, 1, 12, 0, -index)).toISOString() }));
   fixture.setJobs(many);
   await page.goto(fixture.origin); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
   await expect.poll(() => fixture.streams.length).toBe(1);
-  fixture.snapshot({ items: many.slice(0, 2), retained: many.map(item => item.id), reason: 'initial' });
+  fixture.snapshot({ items: many.slice(0, 2), reason: 'initial' });
   await reveal(page, 13);
   await expect.poll(() => fixture.calls.filter(call => call.path.endsWith('/results')).length).toBeGreaterThanOrEqual(2);
   const loaded = fixture.calls.filter(call => call.path.endsWith('/results'));
   expect(loaded[1].query.cursor).toBe('12');
   const row = await page.locator('[data-job="job-13"]').elementHandle();
-  fixture.staleCursor(); fixture.snapshot({ items: many.slice(0, 4), retained: many.map(item => item.id) });
+  fixture.staleCursor(); fixture.snapshot({ items: many.slice(0, 4) });
   await reveal(page, 25);
   const reads = fixture.calls.filter(call => call.path.endsWith('/results'));
   expect(reads.some((call, index) => call.query.cursor === '24' && !reads[index + 1]?.query.cursor)).toBe(true);
@@ -162,7 +163,7 @@ test('pointer selection gesture coalesces live arrivals; editor caret and scroll
   await page.locator('#refresh-results').click();
   await expect(page.locator('#query')).toHaveValue('Unsent reader text');
   await expect(page.locator('#new-results')).toHaveText('2 new ↑');
-  expect(fixture.calls.some(call => ['POST', 'PATCH'].includes(call.method) && /\/searches/.test(call.path))).toBe(false);
+  expect(fixture.changedSearches()).toEqual([]);
 });
 test('reduced motion removes live movement while retaining older-row viewport pacing', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' }); await open(page); await reveal(page, 7);
@@ -199,7 +200,7 @@ test('active tabs, accepted revisions, interface locale and owner changes retire
   await expect(page.locator('[data-job="job-91"]')).toBeVisible();
   await expect(page.locator('[data-job="job-1"]')).toHaveCount(0);
   expect(fixture.streams.at(-1).call.headers['last-event-id']).not.toBe(old.id);
-  expect(fixture.calls.some(call => ['POST', 'PATCH'].includes(call.method) && /\/searches/.test(call.path))).toBe(false);
+  expect(fixture.changedSearches()).toEqual([]);
 });
 test('an HTTP authority rejection on reconnect clears private rows and rechecks the session', async ({ page }) => {
   await open(page);
@@ -226,7 +227,7 @@ test('a policy rejection revalidates authority and pauses until explicit recover
   await page.waitForTimeout(1200); expect(fixture.calls.filter(call => call.path.endsWith('/workspace/events')).length).toBe(connections);
   await page.locator('#refresh-results').click(); await expect.poll(() => fixture.streams.length).toBe(2);
   fixture.snapshot({ reason: 'recovery' }); await expect(page.locator('.is-new')).toHaveCount(0);
-  expect(fixture.calls.some(call => ['POST', 'PATCH'].includes(call.method) && /\/searches/.test(call.path))).toBe(false);
+  expect(fixture.changedSearches()).toEqual([]);
 });
 test('consecutive unavailable reconnects stop after eight retries', async ({ page }) => {
   await page.clock.install(); await open(page);
@@ -269,11 +270,10 @@ test('authoritative import churn retains surviving nodes and reintroduced older 
   const retained = await page.locator('[data-job="job-5"]').elementHandle();
   await page.evaluate(() => window.scrollTo(0, 0));
   const removed = fixture.jobs.filter(item => item.id !== 'job-6');
-  fixture.setJobs(removed); fixture.snapshot({ items: removed, retained: removed.map(item => item.id) });
+  fixture.setJobs(removed); fixture.snapshot({ items: removed });
   await expect(page.locator('[data-job="job-6"]')).toHaveCount(0);
-  // Full accepted-ID evidence can establish a baseline without creating a row.
-  fixture.setJobs(fixture.jobs); fixture.snapshot({ items: fixture.jobs.slice(0, 2), retained: fixture.jobs.map(item => item.id) });
-  fixture.snapshot({ items: fixture.jobs, retained: fixture.jobs.map(item => item.id) });
+  fixture.setJobs(fixture.jobs); fixture.snapshot({ items: fixture.jobs.slice(0, 2) });
+  fixture.snapshot({ items: fixture.jobs });
   await page.waitForTimeout(600);
   await expect(page.locator('[data-job="job-6"]')).toHaveCount(0);
   expect(await retained.evaluate(element => element === document.querySelector('[data-job="job-5"]'))).toBe(true);
@@ -283,18 +283,15 @@ test('authoritative import churn retains surviving nodes and reintroduced older 
   await expect(page.locator('[data-job="job-6"]')).toHaveCount(1);
   expect(await retained.evaluate(element => element === document.querySelector('[data-job="job-5"]'))).toBe(true);
 });
-test('gesture batching folds complete removal evidence before a later incomplete prefix', async ({ page }) => {
+test('a gesture holds back the removal of a withdrawn row, and a later partial snapshot keeps it', async ({ page }) => {
   await open(page); await reveal(page, 8);
   const survivor = await page.locator('[data-job="job-5"]').elementHandle();
   await page.locator('[data-job="job-4"] .posting-link').dispatchEvent('pointerdown');
   const removed = fixture.jobs.filter(item => item.id !== 'job-6');
-  const older = { ...job(90), firstObserved: '2026-10-30T12:00:00Z' };
-  fixture.setJobs([...removed, older]);
-  fixture.snapshot({ items: removed, retained: [...removed.map(item => item.id), older.id] });
-  fixture.snapshot({ items: [removed[0], older], retained: [], complete: false });
+  fixture.setJobs(removed); fixture.snapshot({ items: removed.slice(0, 3) }); fixture.snapshot({ items: removed.slice(0, 2) });
+  await expect.poll(() => fixture.questions().length).toBe(1);
   await page.waitForTimeout(300);
   await expect(page.locator('[data-job="job-6"]')).toHaveCount(1);
-  await expect(page.locator('[data-job="job-90"]')).toHaveCount(0);
   await page.locator('[data-job="job-4"] .posting-link').dispatchEvent('pointerup');
   await expect(page.locator('[data-job="job-6"]')).toHaveCount(0);
   await expect(page.locator('.is-new')).toHaveCount(0);
@@ -324,7 +321,7 @@ test('HTTP404 on reconnect reloads a deleted accepted search without interpretat
   await expect(page.locator('[data-job]')).toHaveCount(0);
   await expect(page.getByRole('tab')).toHaveCount(0);
   expect(fixture.calls.filter(call => call.path === '/api/v1/searches').length).toBeGreaterThanOrEqual(2);
-  expect(fixture.calls.some(call => ['POST', 'PATCH'].includes(call.method) && /\/searches/.test(call.path))).toBe(false);
+  expect(fixture.changedSearches()).toEqual([]);
 });
 
 test('HTTP404 invalidation keeps a real orphan draft in explicit recovery without retaining accepted results', async ({ page }) => {
@@ -335,7 +332,7 @@ test('HTTP404 invalidation keeps a real orphan draft in explicit recovery withou
   await expect(page.locator('#deleted-search-drafts')).toContainText('My unsent museum draft');
   await expect(page.locator('#query')).toHaveValue('My unsent museum draft');
   await expect(page.locator('#keep-local-drafts')).toBeDisabled();
-  expect(fixture.calls.some(call => ['POST', 'PATCH'].includes(call.method) && /\/searches/.test(call.path))).toBe(false);
+  expect(fixture.changedSearches()).toEqual([]);
 });
 test('tail continuation cannot publish a deferred removal while a pointer gesture holds a drained page', async ({ page }) => {
   await page.clock.install();
@@ -355,7 +352,7 @@ test('tail continuation cannot publish a deferred removal while a pointer gestur
   const survivor = await page.locator('[data-job="job-12"]').elementHandle();
   await page.locator('[data-job="job-12"] .posting-link').dispatchEvent('pointerdown');
   const removed = fixture.jobs.filter(item => item.id !== 'job-11');
-  fixture.setJobs(removed); fixture.snapshot({ items: removed.slice(0, 12), retained: removed.map(item => item.id) });
+  fixture.setJobs(removed); fixture.snapshot({ items: removed.slice(0, 12) });
   // Let the real HTTP frame reach the paused browser before advancing its reveal clock.
   await page.waitForTimeout(300);
   await expect(page.locator('[data-job="job-11"]')).toHaveCount(1);
@@ -417,4 +414,43 @@ test('a quiet stream scroll settlement cannot leave an anchor that undoes a late
   await page.clock.runFor(50);
   await expect.poll(() => page.locator('[data-job]').count()).toBeGreaterThan(before);
   expect(await page.evaluate(() => window.scrollY)).toBe(await page.evaluate(() => window.quietScroll));
+});
+test('a failed question removes nothing, and a row delivered while its question runs stays', async ({ page }) => {
+  await open(page); await reveal(page, 8);
+  const row = id => page.locator(`[data-job="job-${id}"]`), left = ids => fixture.jobs.filter(item => !ids.includes(item.id));
+  fixture.answerShown(() => 503); fixture.setJobs(left(['job-6'])); fixture.snapshot({ items: fixture.jobs.slice(0, 2) });
+  await expect.poll(() => fixture.questions().length).toBe(1); expect(fixture.questions()[0]).toContain('job-6');
+  await page.waitForTimeout(300); await expect(row(6)).toHaveCount(1); await expect(page.locator('#live-status')).toContainText('Live results connected.');
+  // The next connection asks again. job-5 comes back in a snapshot before the answer that lacks it.
+  const held = Promise.withResolvers(); fixture.answerShown(() => held.promise); fixture.setJobs(left(['job-5', 'job-6']));
+  fixture.disconnect(); await expect.poll(() => fixture.streams.length).toBe(2);
+  fixture.snapshot({ items: fixture.jobs.slice(0, 2), reason: 'recovery' }); await expect.poll(() => fixture.questions().length).toBe(2);
+  fixture.snapshot({ items: [{ ...fixture.jobs[0], title: 'Restored edition' }, ...fixture.jobs.slice(1, 5)] });
+  await expect(page.locator('[data-job="job-1"] .job-title')).toHaveText('Restored edition');
+  held.resolve(); await expect(row(6)).toHaveCount(0); await expect(row(5)).toHaveCount(1); await expect(page.locator('.is-new')).toHaveCount(0);
+});
+test('a late answer for the previous revision removes nothing', async ({ page }) => {
+  await open(page); await reveal(page, 6);
+  const held = Promise.withResolvers(); fixture.answerShown(() => held.promise); fixture.setJobs(fixture.jobs.filter(item => item.id !== 'job-4'));
+  fixture.snapshot({ items: fixture.jobs.slice(0, 2) }); await expect.poll(() => fixture.questions().length).toBe(1);
+  fixture.setJobs(fixture.jobs); fixture.setSearch(search(2)); fixture.unavailable('search_changed');
+  await expect.poll(() => fixture.streams.at(-1).call.query.revision).toBe('2');
+  await reveal(page, 4); held.resolve(); await page.waitForTimeout(300);
+  await expect(page.locator('[data-job="job-4"]')).toHaveCount(1);
+});
+test('more arrivals than one snapshot holds are all reachable without a reload', async ({ page }) => {
+  await open(page); await reveal(page, 6);
+  const arrivals = Array.from({ length: 10 }, (_, index) => ({ ...job(200 + index), firstObserved: new Date(Date.UTC(2026, 10, 2, 11, 0, -index)).toISOString() }));
+  fixture.setJobs([...arrivals, ...fixture.jobs]); fixture.snapshot({ items: arrivals.slice(0, 4) });
+  await expect(page.locator('#new-results')).toHaveText('4 new ↑');
+  await reveal(page, 20);
+  for (const arrival of arrivals) await expect(page.locator(`[data-job="${arrival.id}"]`)).toHaveCount(1);
+});
+test('a manual check shows new rows after the stream was lost', async ({ page }) => {
+  await open(page); fixture.rejectStreams(403); fixture.disconnect();
+  await expect(page.locator('#live-status')).toContainText('Live results paused.');
+  fixture.setJobs([{ ...job(87), firstObserved: '2026-11-02T11:00:00Z' }, ...fixture.jobs]);
+  fixture.rejectStreams(403); await page.locator('#refresh-results').click();
+  await expect(page.locator('[data-job="job-87"]')).toHaveCount(1);
+  await expect(page.locator('#live-status')).toContainText('Live results paused.');
 });

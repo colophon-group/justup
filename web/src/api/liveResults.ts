@@ -11,7 +11,8 @@ export interface LiveSnapshot {
   asOf: string;
   reason: 'initial' | 'resumed' | 'recovery' | 'changed';
   page: ResultPage;
-  reconciliation: { complete: boolean; retainedItemIds: string[] };
+  /** Changes with the import and with the reader's access. */
+  basis: string;
 }
 export type LiveUnavailable = 'authority_lost' | 'search_changed' | 'dependency_unavailable' | 'reconnect';
 export const validEventId = (id: string) => /^[A-Za-z0-9_-]{43}$/.test(id);
@@ -22,16 +23,20 @@ export function decodeLiveSnapshot(value: unknown, searchId: string, revision: n
     || !['initial', 'resumed', 'recovery', 'changed'].includes(String(event.reason))
     || typeof event.asOf !== 'string' || !/^\d{4}-\d\d-\d\dT/.test(event.asOf) || !Number.isFinite(Date.parse(event.asOf))
     || !Array.isArray(searches) || searches.length !== 1) return invalid();
-  const page = decodeResults(searches[0]), reconciliation = record(record(searches[0]).reconciliation);
+  const page = decodeResults(searches[0]), { basis } = event;
   if (page.searchId !== searchId || page.revision !== revision || page.items.length > 96
     || new Set(page.items.map(item => item.id)).size !== page.items.length
-    || typeof reconciliation.complete !== 'boolean' || !Array.isArray(reconciliation.retainedItemIds)
-    || reconciliation.retainedItemIds.some(id => typeof id !== 'string' || id.length === 0 || id.length > 512)
-    || new Set(reconciliation.retainedItemIds).size !== reconciliation.retainedItemIds.length) return invalid();
-  const retainedItemIds = reconciliation.retainedItemIds as string[];
-  if (reconciliation.complete && page.items.some(item => !retainedItemIds.includes(item.id))) return invalid();
+    || typeof basis !== 'string' || basis.length === 0 || basis.length > 128) return invalid();
   return { schemaVersion: 1, scope: 'active_search', searchId, revision, asOf: event.asOf,
-    reason: event.reason as LiveSnapshot['reason'], page, reconciliation: { complete: reconciliation.complete, retainedItemIds } };
+    reason: event.reason as LiveSnapshot['reason'], page, basis };
+}
+/** How many shown rows one question may name. */
+export const SHOWN_ROWS_LIMIT = 200;
+/** Which of the rows asked about still match. */
+export function decodeShownRows(value: unknown, searchId: string, revision: number, asked: readonly string[]): Set<string> {
+  const answer = record(value), { matching } = answer;
+  if (answer.searchId !== searchId || answer.revision !== revision || !Array.isArray(matching) || matching.some(id => !asked.includes(id))) return invalid();
+  return new Set(matching as string[]);
 }
 export function decodeLiveUnavailable(value: unknown): LiveUnavailable {
   const event = record(value);
