@@ -381,6 +381,9 @@ set, its copies and the replaced database. Work as root in one shell with the
    : ${state:?} ${aside:?} && [ ! -e $aside/old ] && as_api $node server/restored-billing.mjs --skip
    ```
 
+   Removals on request that are newer than the journal are lost too. Before the first import, go through these requests in the
+   mailbox and [repeat them](../../docs/job-data.md#repeat-removals-after-a-loss).
+
    Then run `systemctl enable --now` for the API, the runner and, last, the tunnel, and `justup-deploy start-ingest`.
 
    After a set that is some days old, the first import can end with `sweep_incomplete` every hour, because the source has closed
@@ -484,7 +487,8 @@ order it, and the site stays closed until step 7. Work as root on the host, in o
 6. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
    `systemctl start justup-backup.service`. Never restore a set or a journal from before the new journal: it brings back accounts
    deleted since. The bucket keeps such copies for up to five days.
-7. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
+7. [Repeat every removal on request](../../docs/job-data.md#repeat-removals-after-a-loss) that is newer than the set. The new journal
+   has none of them. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
    `justup-deploy start-backups restored`. The first import can need an operator, as after step 5 [above](#restore).
 8. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
    files on the owner's machine.
@@ -821,17 +825,19 @@ deploy the same release there.
 
 ## Removing a posting on request
 
-As root, first find the posting or company. Then remove it with its ID given twice and the number that `--find` shows.
-There is no undo:
+In a root shell with the [functions above](#run-a-program-of-a-release), first find the posting or company. Then remove it
+with its ID given twice and the number that `--find` shows. There is no undo:
 
 ```sh
-cd /srv/justup_preview/current/app
-removal() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite \
-  JUSTUP_SHARED_STATE=true ../runtime/bin/node server/remove-posting.mjs "$@"; }
-removal --find
+removal() {
+  run_as justup-preview-api -p SupplementaryGroups=justup-preview-state -p PrivateNetwork=yes -p ReadWritePaths=$state \
+    -E JUSTUP_DB_PATH=$state/preview.sqlite -E JUSTUP_SHARED_STATE=true $node server/remove-posting.mjs "$@"
+}
+cat | removal --find
 removal --remove posting-and-address <ID> <ID> <postingsAtAddress>
 ```
 
+`cat |` passes on what you paste, also for `--keep-out address`. Letters with accents are shown as codes: `ü` is `M-CM-<`.
 When the address does not name this one job, use `removal --remove posting-only <ID> <ID>` instead.
 [Removal on request](../../docs/job-data.md#removal-on-request) has the steps, the answers, the other forms, what to repeat after a
 lost host, and what you can tell the person who asked.

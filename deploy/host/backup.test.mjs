@@ -12,6 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
+import { initializeRequestedCompanies } from '../../server/requested-companies.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
 import { KEPT_SETS, backUp, backupSettings, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
 import { DATABASE, JOURNAL, PACKED, checkSet, packDatabase, readManifest, reading, unpackDatabase, writeManifest } from './backup-set.mjs';
@@ -441,7 +442,7 @@ function guide(site) {
   const text = readFileSync(new URL('./README.md', import.meta.url), 'utf8'), checkout = fileURLToPath(new URL('../../', import.meta.url)), work = join(site.volume, 'restore/work');
   mkdirSync(join(site.volume, 'restore'), { mode: 0o700 });
   const block = (heading, mark) => {
-    const from = text.indexOf(`\n### ${heading}\n`), end = text.slice(from + 4).search(/\n##+ /u);
+    const from = text.search(new RegExp(`\n##+ ${heading}\n`, 'u')), end = `${text.slice(from + 4)}\n## `.search(/\n##+ /u);
     const found = [...text.slice(from, from + 4 + end).matchAll(/^ *```sh\n([^]*?)^ *```$/gmu)].map(([, script]) => script).filter(script => script.includes(mark));
     assert.equal(found.length, 1, `${heading}: ${mark}`);
     return found[0];
@@ -487,8 +488,21 @@ test('the programs that the guide starts reach no more of the network than the u
   assert.deepEqual(of('IPAddressDeny'), [...given('IPAddressDeny').split(' '), '203.0.113.7', '2001:db8::7']);
   // `as_api` has no network at all.
   const calls = [...text.matchAll(/^.*\brun_as justup-(?:[^\n]*\\\n)*[^\n]*/gmu)].map(([call]) => call);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   for (const call of calls) assert.match(call, /-p PrivateNetwork=yes|"\$\{public\[@\]\}"/u);
+});
+
+test('the guide finds and removes a posting as the API\'s user, with what to find from a pipe', async t => {
+  const { block, works, site } = await restorable(t, ['reader']), commands = block('Removing a posting on request', 'removal()');
+  const removal = commands.slice(0, commands.indexOf('cat |')), before = readFileSync(site.journalPath, 'utf8');
+  initializeRequestedCompanies(site.store.db);
+  // As on the host, where the API and the runner share the directory.
+  chmodSync(site.state, 0o2770); for (const name of readdirSync(site.state)) chmodSync(join(site.state, name), 0o660);
+  assert.match(commands, /^cat \| removal --find$/mu);
+  assert.deepEqual(JSON.parse(works(`${removal}\necho nobody | cat | removal --find`)), { companiesFound: 0, companies: [], removed: [] });
+  assert.equal(JSON.parse(works(`${removal}\nremoval --keep-out posting job-1 job-1`)).removal, 'done');
+  assert.match(readFileSync(site.journalPath, 'utf8').slice(before.length), /^\{"at":\d+,"kind":"posting","id":"job-1"\}\n$/u);
+  assert.deepEqual(JSON.parse(works(`${removal}\necho job-1 | cat | removal --find`)).removed, ['posting']);
 });
 
 // The steps of a restore on the same host, up to the database that is in place.

@@ -167,6 +167,25 @@ The answers go to standard output only. The posting leaves the feed, searches, c
 and an open search within seconds. An open company page shows it until it is reloaded. A posting that has closed
 can be removed for as long as the store holds it.
 
+Removing a company takes all postings of every source it has, its known host and its catalogue entry, also one that
+was published for a [request](api.md#companies-and-identity-requests) and has no postings yet. Follows of it end.
+Its ID cannot be published again: `record-monitoring` ends with `company_removed`. Whoever requested it reads the state
+of a company without a usable source, and nothing about a removal. For later requests the operator sets that state:
+`blocked` with `source_evidence_unavailable`.
+
+`justup_removals` keeps the kind, an ID and the time, for good: the source's ID of the posting or company, or the
+SHA-256 hash of the address, never the address itself. The IDs of all postings erased with a company or an address
+are kept too, so a posting that moves to another company or address stays out. Each step of an import leaves out a
+posting whose ID, company or address was removed. The log line and the run record count it as `removed`, and
+the [drop guard](#incomplete-answers) does not take it for a loss. The [deletion
+journal](../server/README.md#private-deletion-and-recovery) has the removal too, so a restored backup repeats it.
+
+Published [Hiring Wire](hiring-wire.md) editions name companies and numbers, never postings. New editions leave a
+removed company out. There is no command to withdraw a published edition or to take a company out of one. An edition leaves the start page after at most 14 days and stays
+readable at its own address while it is among the newest 52.
+
+### Repeat removals after a loss
+
 After a lost host or a lost deletion journal, removals newer than the last copy of the journal are gone. Go through
 the requests in the mailbox and repeat them **before the first import**. The database may not hold the posting then, so `--remove`
 ends with `not_found`. This form keeps out what is not stored:
@@ -185,20 +204,9 @@ To repeat `company`, use `--keep-out company` for every ID in `sourceCompanyIds`
 When the database does hold it, also under a slightly different address, the answer is `stored` with what it holds, and
 nothing is recorded. If it is the same job, use `--remove`; otherwise use `--keep-out posting`.
 
-Removing a company takes all postings of every source it has, its known host and its catalogue entry, also one that
-was published for a [request](api.md#companies-and-identity-requests) and has no postings yet. Follows of it end.
-Its ID cannot be published again: `record-monitoring` ends with `company_removed`. Whoever requested it reads the state
-of a company without a usable source, and nothing about a removal. For later requests the operator sets that state:
-`blocked` with `source_evidence_unavailable`.
+### What to tell the person who asked
 
-`justup_removals` keeps the kind, an ID and the time, for good: the source's ID of the posting or company, or the
-SHA-256 hash of the address, never the address itself. The IDs of all postings erased with a company or an address
-are kept too, so a posting that moves to another company or address stays out. Each step of an import leaves out a
-posting whose ID, company or address was removed. The log line and the run record count it as `removed`, and
-the [drop guard](#incomplete-answers) does not take it for a loss. The [deletion
-journal](../server/README.md#private-deletion-and-recovery) has the removal too, so a restored backup repeats it.
-
-What you can truthfully tell the person who asked. After `posting-and-address`:
+This is true after `posting-and-address`:
 
 - "Justup no longer shows the posting, and our next imports will not bring it back." If its ID and its address
   both change, nothing recognises it: it is shown, and has to be removed again.
@@ -221,10 +229,6 @@ After `company`, they are:
   published still name it. If our source lists the company under a new number, it can reappear. Write to us then."
 - "In Justup's database and its deletion record we keep the IDs of the company and of its postings, only to keep them
   out. We also keep your request and our record of what we removed, so that we can repeat the removal if data is lost."
-
-Published [Hiring Wire](hiring-wire.md) editions name companies and numbers, never postings. New editions leave a
-removed company out. There is no command to withdraw a published edition or to take a company out of one. An edition leaves the start page after at most 14 days and stays
-readable at its own address while it is among the newest 52.
 
 ## Request rate
 
