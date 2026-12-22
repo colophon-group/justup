@@ -15,11 +15,14 @@ import { noticePath } from '../../server/policy-proof.mjs';
 import { bindRunnerConfig } from '../../server/runner-adapter.mjs';
 import { POLICY_PROOF } from '../release/build.mjs';
 import { verifyRelease } from '../release/release.mjs';
+import { alertConfigFromEnv } from './alert.mjs';
 import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } from './settings.mjs';
 
 const USAGE = 'Usage: node deploy/host/config.mjs write <extracted-release> <new-directory>/config | check <extracted-release> <directory>/config | guide';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const RUNNER = 'runner.json';
+// The mails a day of the check that runs outside the host. It uses the same mail plan.
+const OUTSIDE_CHECK_MAX_DAILY = 3;
 const byName = new Map(SETTINGS.map(setting => [setting.name, setting]));
 const on = (values, name) => values.get(name) === 'true';
 
@@ -121,6 +124,7 @@ async function refusedFile(values, unit, release) {
       if (runner.TYPESAFE_API_KEY !== undefined) readJevApiKey(runner);
     },
     [RUNNER]: () => bindRunnerConfig(JSON.parse(files.get(RUNNER)), { JUSTUP_SOURCE_COMMIT: release.sourceSha, JUSTUP_BUILD_ID: release.buildId }),
+    'alert.env': () => alertConfigFromEnv(environment(files.get('alert.env'))),
     'ingest.env': () => ingestConfigFromEnv(environment(files.get('ingest.env'))),
   };
   for (const [file, start] of Object.entries(starts)) try { await start(); } catch { return file; }
@@ -150,6 +154,13 @@ async function serverProblems(values, release, qualify) {
   if (on(values, 'JUSTUP_AI_FILTER_ENABLED')) try { qualify(); } catch { problems.push('JUSTUP_AI_FILTER_ENABLED is on, but this release has no recorded evaluation pass of the AI filter'); }
   if (values.get('JUSTUP_NOTICES_SHA256') !== proof.noticesSha256) {
     problems.push(`JUSTUP_NOTICES_SHA256 is not the text of this release, which is ${proof.noticesSha256}. Set it after the notices are approved`);
+  }
+  // Sign-in codes leave this reserve of the shared mail plan, so it has to hold every other sender.
+  if (!problems.length) {
+    const daily = alertConfigFromEnv(Object.fromEntries(values)).maxDaily + OUTSIDE_CHECK_MAX_DAILY;
+    for (const [name, least] of [['JUSTUP_MAIL_ALERT_RESERVE_DAILY', daily], ['JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', 31 * daily]]) {
+      if (Number(values.get(name)) < least) problems.push(`${name} must be at least ${least}, for every mail that is not a sign-in code`);
+    }
   }
   if (!problems.length && on(values, 'JUSTUP_POLICIES_REVIEWED')) {
     const config = apiConfig(values, render(values), unit, release), closed = POLICY_LOCALES.filter(locale => !policyState(config, locale).reviewed);
