@@ -38,6 +38,8 @@ export interface Session {
     legacy: boolean;
     billingEnabled: boolean;
     until?: string | null;
+    /** True in a free period when a subscription exists too and waits for a payment. */
+    paymentDue?: boolean;
     /** On an `expired` account: the grant that ended last. */
     ended?: 'free_period' | 'paid';
     /** True while a subscription exists that deleting the account would end, paid or not. */

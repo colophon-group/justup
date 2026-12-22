@@ -24,6 +24,7 @@ const states = {
   plus: { session: account(access.plus), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Renews on 10 January 2027.'], plus: true, hint: plusHint },
   cancelled: { session: account({ ...access.plus, kind: 'cancelled' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, hint: plusHint },
   pastDue: { session: account({ ...access.plus, kind: 'past_due' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Plus active', 'Access continues until 10 January 2027.'], plus: true, hint: plusHint },
+  paymentDue: { session: account({ kind: 'past_due', fullAccess: false, legacy: false, canActivateFreePeriod: false, description: 'Your last payment failed. Update your payment method to get full access back.' }), heading: 'Your Plus edition.', freeWeek: false, status: ['Justup Plus', 'Your last payment failed. Update your payment method to get full access back.'], plus: true, hint: null },
   freePeriodEnded: { session: account(access.freePeriodEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
   paidEnded: { session: account(access.paidEnded), heading: 'Keep your edition coming.', freeWeek: false, status: null, plus: false, hint: freeHint },
 };
@@ -75,7 +76,7 @@ for (const width of [1411, 390]) {
           await expect(membership.locator('#membership-submit')).toHaveText('Manage plan ↗');
         }
         if (state.button !== false) await expect(membership.locator('#membership-submit')).toBeEnabled();
-        await expect(membership.locator('.membership-choice > .settings-hint')).toHaveText(state.hint);
+        await expect(membership.locator('.membership-choice > .settings-hint')).toHaveText(state.hint ? [state.hint] : []);
         await expect(membership).not.toContainText(unfinished);
         // Two columns on desktop, one on a phone; nothing wider than the screen.
         const [pitch, choice] = await Promise.all([membership.locator('.membership-pitch').boundingBox(), membership.locator('.membership-choice').boundingBox()]);
@@ -245,7 +246,7 @@ for (const width of [1411, 390]) {
       expect(second.body.requestKey).toBe(first.body.requestKey);
     });
 
-    test('back from Stripe, pressing again re-sends the same key and follows the same ready URL', async ({ page }) => {
+    test('back from Stripe, pressing again asks with a new key, so that a payment is noticed', async ({ page }) => {
       const id = '5a6b7c8d-9e0f-4a1b-2c3d-4e5f6a7b8c9d';
       // The aborted navigation leaves the browser on this page; it then behaves as when the browser restores it
       // from history (Playwright's Chromium has no back-forward cache).
@@ -263,7 +264,7 @@ for (const width of [1411, 390]) {
       await expect.poll(() => visits.length).toBe(2);
       expect(visits).toEqual([checkoutUrl, checkoutUrl]);
       const [first, second] = calls.filter(call => call.key === 'POST /account/billing/checkout');
-      expect(second.body.requestKey).toBe(first.body.requestKey);
+      expect(second.body.requestKey).not.toBe(first.body.requestKey);
     });
 
     test('a visitor signs in to start the free week or to buy', async ({ page }) => {

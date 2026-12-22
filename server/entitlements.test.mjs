@@ -84,7 +84,7 @@ test('payment confirmation, cancellation and failure preserve only paid-through 
   f.advance(5 * DAY);
   const nextSession = f.register();
   assert.equal(f.auth.session(nextSession.token).access.fullAccess, false);
-  assert.equal(f.auth.session(nextSession.token).access.kind, 'expired');
+  assert.equal(f.auth.session(nextSession.token).access.kind, 'past_due');
   const renewed = await f.event(account.id, { eventId: 'event-renewed-0005',
     snapshot: { paidThroughAt: f.now() + 7 * DAY } });
   assert.equal(renewed.access.kind, 'paid');
@@ -101,7 +101,7 @@ test('an expired account reports which grant ended last, and its description fol
 
   const paidOnly = fixture(t);
   const buyer = paidOnly.register();
-  await paidOnly.event(buyer.account.id);
+  await paidOnly.event(buyer.account.id, { snapshot: { status: 'cancelled' } });
   paidOnly.advance(8 * DAY);
   assert.deepEqual(ended(paidOnly.auth.accessForAccount(buyer.account.id)), ['expired', 'paid', 'Paid access has ended.']);
 
@@ -109,7 +109,7 @@ test('an expired account reports which grant ended last, and its description fol
   const member = both.register();
   both.auth.activateFreePeriod(member.token);
   both.advance(8 * DAY);
-  await both.event(member.account.id);
+  await both.event(member.account.id, { snapshot: { status: 'cancelled' } });
   both.advance(8 * DAY);
   assert.deepEqual(ended(both.auth.accessForAccount(member.account.id)), ['expired', 'paid', 'Paid access has ended.']);
 
@@ -135,14 +135,15 @@ test('access says whether a subscription exists that deleting the account would 
   const f = fixture(t), { account, token } = f.register(), access = () => f.auth.accessForAccount(account.id);
   f.auth.activateFreePeriod(token); assert.equal('subscribed' in access(), false);
   await f.event(account.id); assert.deepEqual([access().kind, access().subscribed], ['paid', true]);
-  f.advance(8 * DAY); assert.deepEqual([access().kind, access().subscribed], ['expired', true]);
+  f.advance(8 * DAY); assert.deepEqual([access().kind, access().subscribed], ['pending', true]);
+  await f.event(account.id, { eventId: 'event-owed', snapshot: { status: 'past_due' } }); assert.deepEqual([access().kind, access().subscribed], ['past_due', true]);
   await f.event(account.id, { eventId: 'event-ended', snapshot: { status: 'ended', plan: null, paidThroughAt: null } });
   assert.equal(access().kind, 'expired'); assert.equal('subscribed' in access(), false);
 
   // A first payment that has not succeeded: no access yet, but a subscription.
   const g = fixture(t), unpaid = g.register();
   await g.event(unpaid.account.id, { snapshot: { status: 'past_due', plan: 'weekly', paidThroughAt: null } });
-  const state = g.auth.accessForAccount(unpaid.account.id); assert.deepEqual([state.kind, state.subscribed], ['ready', true]);
+  const state = g.auth.accessForAccount(unpaid.account.id); assert.deepEqual([state.kind, state.subscribed], ['past_due', true]);
 });
 
 test('a stale concurrent snapshot cannot overwrite a newer cancellation', async (t) => {
@@ -158,8 +159,7 @@ test('a stale concurrent snapshot cannot overwrite a newer cancellation', async 
     return held;
   } });
   await entered;
-  assert.equal(f.auth.session(token).access.kind, 'pending');
-  assert.equal(f.auth.session(token).access.fullAccess, false);
+  assert.equal(f.auth.session(token).access.kind, 'paid', 'a check in progress leaves the settled access');
   const cancelled = await f.event(account.id, { eventId: 'event-cancelled',
     snapshot: { status: 'cancelled', paidThroughAt: START + 7 * DAY } });
   assert.equal(cancelled.access.kind, 'cancelled');
@@ -175,20 +175,34 @@ test('a stale concurrent snapshot cannot overwrite a newer cancellation', async 
   assert.equal(f.db.prepare('SELECT count(*) n FROM access_billing_events').get().n, 3);
 });
 
-test('failed provider reconciliation pauses paid access until the event is retried', async (t) => {
+test('a check in progress or failed leaves settled access, for a renewing subscription up to three hours past its end', async (t) => {
   const f = fixture(t);
   const { account, token } = f.register();
   await f.event(account.id);
   f.advance(DAY);
   await assert.rejects(f.event(account.id, { eventId: 'event-provider-error',
     reconcile: async () => { throw new Error('provider unavailable'); } }), /provider unavailable/);
-  assert.equal(f.auth.session(token).access.kind, 'pending');
-  assert.equal(f.auth.session(token).access.fullAccess, false);
+  assert.equal(f.auth.session(token).access.kind, 'paid');
   assert.equal(f.db.prepare('SELECT count(*) n FROM access_billing_events').get().n, 1);
+  const access = (at) => { f.setTime(at); return f.auth.accessForAccount(account.id); };
+  const end = START + 7 * DAY, limit = end + 3 * 3_600_000;
+  assert.equal(access(end - 1).until, new Date(end).toISOString());
+  assert.equal(access(limit - 1).kind, 'paid');
+  assert.equal(access(limit - 1).until, new Date(limit).toISOString());
+  assert.equal(access(limit).fullAccess, false);
+  assert.equal(access(limit).kind, 'pending');
+  f.setTime(START + DAY);
   const recovered = await f.event(account.id, { eventId: 'event-provider-error',
     snapshot: { paidThroughAt: START + 7 * DAY } });
   assert.equal(recovered.access.kind, 'paid');
-  assert.equal(f.db.prepare('SELECT count(*) n FROM access_billing_events').get().n, 2);
+  // A subscription that does not renew ends with its paid period.
+  for (const status of ['cancelled', 'past_due']) {
+    f.setTime(START + 2 * DAY);
+    await f.event(account.id, { eventId: `event-${status}`, snapshot: { status, paidThroughAt: end } });
+    assert.equal(access(end - 1).fullAccess, true);
+    assert.equal(access(end).fullAccess, false);
+  }
+  assert.equal(f.db.prepare('SELECT count(*) n FROM access_billing_events').get().n, 4);
 });
 
 test('deletion during provider reconciliation cannot recreate account access', async (t) => {
@@ -224,7 +238,7 @@ test('an unverified billing event cannot award access, while an authoritative en
   await g.event(buyer.account.id);
   await assert.rejects(g.event(buyer.account.id, { eventId: 'event-wrong-binding',
     snapshot: { subscriptionId: 'other-subscription' } }), { code: 'invalid_input' });
-  assert.equal(g.auth.session(buyer.token).access.kind, 'pending');
+  assert.equal(g.auth.session(buyer.token).access.until, new Date(START + 7 * DAY).toISOString());
   await assert.rejects(g.event(buyer.account.id, { eventId: 'event-invalid-window',
     snapshot: { paidThroughAt: START + 63 * DAY } }), { code: 'invalid_input' });
   const revoked = await g.event(buyer.account.id, { eventId: 'event-ended',
