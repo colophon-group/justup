@@ -282,22 +282,35 @@ test('operator receipts bind complete board sets to exact requester scopes and o
   const path=join(directory,'application.sqlite');
   const f=fixture(t,{path});
   const alice=await f.accept('alice',{scope:'Zurich engineering'}),bob=await f.accept('bob',{scope:'Geneva operations'});
-  const sourceCompanyId=randomUUID(), first=randomUUID(), second=randomUUID(), revision=randomUUID();
+  const sourceCompanyId=f.id, first=randomUUID(), second=randomUUID(), revision=randomUUID();
   const env={JUSTUP_DB_PATH:path}, now=f.now;
   const operator=(args, input)=>companySetupCommand({env,now,args,stdin:()=>Buffer.from(JSON.stringify(input))});
   assert.deepEqual(operator(['monitoring-requests','--company',f.id]).items,[
     {id:alice.id,scope:'Zurich engineering'}, {id:bob.id,scope:'Geneva operations'}
   ].sort((a,b)=>a.id.localeCompare(b.id)));
-  const options={schemaVersion:1,companyId:f.id,expectedRevision:1,sourceCompanyId,
+  const options={schemaVersion:2,companyId:f.id,expectedRevision:1,sourceCompanyId,company:null,
     receipts:[sourceReceipt(sourceCompanyId,first,revision,AT),sourceReceipt(sourceCompanyId,second,revision,AT)],
     requests:[{id:alice.id,scope:'Zurich engineering'}]};
-  const apply=input=>operator(['apply-monitoring'],input);
+  const apply=(input,args=[input.companyId,input.sourceCompanyId])=>operator(['record-monitoring',...args],input);
+  const recorded=(revision,changed)=>({event:'record_monitoring',companyId:f.id,catalogueId:f.id,revision,changed});
   assert.throws(()=>apply({...options,requests:[{...options.requests[0],scope:'Geneva operations'}]}),{code:'revision_conflict'});
   assert.throws(()=>apply({...options,receipts:[{...options.receipts[0],sha256:'0'.repeat(64)}]}),{code:'invalid_input'});
   assert.throws(()=>apply({...options,sourceCompanyId:randomUUID()}),{code:'invalid_input'});
+  for(const args of [[f.otherId,f.id],[f.id,f.otherId]])assert.throws(()=>apply(options,args),{code:'approval_mismatch'});
+  for(const args of [[],[f.id],[f.id,f.id,'more'],[f.id,'$(id)'],['../'+f.id,f.id]])assert.throws(()=>apply(options,args),{code:'dependency_unavailable'});
   assert.equal(f.feed.company(f.id).setup.state,'queued');
-  assert.deepEqual(apply(options),{companyId:f.id,revision:2,changed:true});
-  assert.deepEqual(apply(options),{companyId:f.id,revision:2,changed:false});
+  assert.deepEqual(apply(options),recorded(2,true));
+  assert.deepEqual(apply(options),recorded(2,false));
+  const listed=operator(['published','--limit','1']);
+  assert.equal(listed.items.length,1);assert.equal(listed.truncated,true);
+  const [older]=operator(['published']).items.slice(-1);
+  assert.notEqual(older.catalogueId,listed.items[0].catalogueId);
+  assert.deepEqual(operator(['published','--company',older.catalogueId]),{items:[older],truncated:false});
+  assert.deepEqual(operator(['published','--company',randomUUID()]),{items:[],truncated:false});
+  for(const args of [['--company'],['--company','$(id)'],['--company',f.id,'--limit','1']])assert.throws(()=>operator(['published',...args]),{code:'dependency_unavailable'});
+  assert.doesNotMatch(JSON.stringify(operator(['published'])),/alice|bob|Zurich|Geneva/u);
+  for(const args of [[],[f.id,f.id],[f.id,f.id,'0'],[f.id,'$(id)','2']])assert.throws(()=>operator(['make-private',...args]),{code:'dependency_unavailable'});
+  assert.throws(()=>operator(['make-private',f.id,f.id,'1']),{code:'revision_conflict'});
   const status=async owner=>(await f.companies.route(f.ctx('GET','/company-requests',undefined,owner))).body.items[0];
   assert.equal((await status('alice')).setup.state,'monitoring');
   assert.equal((await status('alice')).monitoringStartedAt,new Date(AT).toISOString());
@@ -307,8 +320,7 @@ test('operator receipts bind complete board sets to exact requester scopes and o
   assert.deepEqual(f.progress.pending().items[0].requestedScopes,['Geneva operations']);
   assert.ok(!JSON.stringify(f.feed.company(f.id)).includes(first));
   f.advance(500);
-  assert.deepEqual(apply({...options,expectedRevision:2,receipts:[sourceReceipt(sourceCompanyId,second,revision,f.now(),false)],requests:[]}),
-    {companyId:f.id,revision:3,changed:true});
+  assert.deepEqual(apply({...options,expectedRevision:2,receipts:[sourceReceipt(sourceCompanyId,second,revision,f.now(),false)],requests:[]}),recorded(3,true));
   assert.throws(()=>apply(options),{code:'revision_conflict'});
   assert.equal((await status('alice')).setup.state,'blocked');
   assert.equal((await status('alice')).monitoringStartedAt,new Date(AT).toISOString());
@@ -323,8 +335,8 @@ test('operator receipts bind complete board sets to exact requester scopes and o
 
 test('a retired scope receipt cannot withdraw a newer verified revision', async t=>{
   const f=fixture(t), request = await f.accept();
-  const sourceCompanyId=randomUUID(), board=randomUUID(), retired=randomUUID(), active=randomUUID();
-  const approval={schemaVersion:1, companyId:f.id, expectedRevision:1, sourceCompanyId,
+  const sourceCompanyId=f.id, board=randomUUID(), retired=randomUUID(), active=randomUUID();
+  const approval={schemaVersion:2, companyId:f.id, expectedRevision:1, sourceCompanyId, company:null,
     receipts:[sourceReceipt(sourceCompanyId,board,active,AT)],requests:[{id:request.id,scope:null}]};
   const apply=value=>{
     const input=readMonitoringApproval(Buffer.from(JSON.stringify(value)),f.now());
@@ -339,9 +351,9 @@ test('a retired scope receipt cannot withdraw a newer verified revision', async 
   assert.equal(f.feed.company(f.id).setup.state,'monitoring');
 });
 
-test('a requested company lists verified source-company posts and invalidates the mapped cursor on withdrawal', async t=>{
-  const f=fixture(t), request=await f.accept(), sourceCompanyId=randomUUID(), board=randomUUID(), revision=randomUUID();
-  const approval={schemaVersion:1, companyId:f.id, expectedRevision:1, sourceCompanyId,
+test('a requested company lists the posts of its source, also while monitoring has a gap', async t=>{
+  const f=fixture(t), request=await f.accept(), sourceCompanyId=f.id, board=randomUUID(), revision=randomUUID();
+  const approval={schemaVersion:2, companyId:f.id, expectedRevision:1, sourceCompanyId, company:null,
     receipts:[sourceReceipt(sourceCompanyId,board,revision,AT)],requests:[{id:request.id,scope:null}]};
   const apply=value=>{
     const input=readMonitoringApproval(Buffer.from(JSON.stringify(value)),f.now());
@@ -365,6 +377,6 @@ test('a requested company lists verified source-company posts and invalidates th
   f.advance(500);
   apply({...approval,expectedRevision:2,requests:[],
     receipts:[sourceReceipt(sourceCompanyId,board,revision,f.now(),false)]});
-  assert.throws(()=>f.feed.companyPositions(f.id,{cursor:positions.continuation.cursor}),{code:'stale_cursor'});
-  assert.deepEqual(f.feed.companyPositions(f.id,{}).items,[]);
+  assert.equal(f.feed.company(f.id).setup.state,'blocked');
+  assert.deepEqual(f.feed.companyPositions(f.id,{cursor:positions.continuation.cursor}).items.map(item=>item.id),['role-2']);
 });

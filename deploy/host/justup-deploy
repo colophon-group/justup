@@ -291,11 +291,13 @@ def check_unit(name: str, text: str) -> None:
         if key in GRANTS and not re.fullmatch(GRANTS[key], value):
             raise Refused(f"{name} opens more of the host: {key}")
         if key.startswith("Exec") and not (name == ACCEPT_DROP and f"{key}={value}" == DROP_ENDED) and not (
-                key == "ExecStart" and ".." not in value and TURN.sub("", value).startswith(f"{VOLUME}/current/")):
+                key == "ExecStart" and ".." not in value and ";" not in value and TURN.sub("", value).startswith(f"{VOLUME}/current/")):
             raise Refused(f"{name} runs something outside the release: {key}")
         for word in re.findall(r"[\w@.:-]+\.(?:service|socket|target|slice|timer|mount|path|scope)\b", value):
             if word not in UNITS | TARGETS:
                 raise Refused(f"{name} names another unit: {word}")
+    if name == MOUNT and len(settings.get("Options", ())) != 1:
+        raise Refused(f"{name} must state its mount options once")
     if not name.endswith(".service"):
         return
     if len(settings.get("ExecStart", ())) != 1:
@@ -524,7 +526,10 @@ class Host:
     def own_addresses(self) -> list:
         """The host's addresses that the units do not deny already."""
         denied = [ipaddress.ip_network(value) for value in PUBLIC_ONLY["IPAddressDeny"].split() if "/" in value]
-        found = {ipaddress.ip_address(entry["local"]) for link in json.loads(self._run("ip", "-json", "address", "show")) for entry in link.get("addr_info", []) if "local" in entry}
+        try:
+            found = {ipaddress.ip_address(entry["local"]) for link in json.loads(self._run("ip", "-json", "address", "show")) for entry in link.get("addr_info", []) if "local" in entry}
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
+            raise Refused("The host's own addresses are unknown, because `ip -json address show` (package iproute2) did not work") from None
         return sorted(str(address) for address in found if not address.is_loopback and not address.is_link_local
                       and not any(address in network for network in denied if network.version == address.version))
 
@@ -1470,12 +1475,13 @@ class Host:
         if leftover:
             raise Refused(f"Remove the earlier Justup installation first: {', '.join(leftover)}")
         self.check_image()
+        addresses = self.address_files()
         self._run("visudo", "-cf", "-", stdin=contents["host/justup-deploy.sudoers"].decode())
         for name, (target, mode) in wanted.items():
             path = self.path(target)
             path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
             self.write(path, contents[name], mode)
-        for path, content in self.address_files().items():
+        for path, content in addresses.items():
             path.parent.mkdir(mode=0o755, exist_ok=True)
             self.write(path, content, 0o644)
         self.create_image()
