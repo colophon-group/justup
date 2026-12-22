@@ -199,8 +199,8 @@ first, and drops older texts when it stores the next one. A posting whose title 
 - **Time.** A request has 5 seconds and one retry, and all reads of one check have 15 seconds.
 - **Failures.** A description that is unavailable, missing (404 or 410) or empty leaves its posting unchecked for an
   hour; one that is over 512 KiB, not UTF-8, malformed or under 200 characters, for seven days. The other postings
-  are checked meanwhile. When a whole group of reads finds the host unavailable, the scan also pauses for 5 seconds.
-- **Not asked.** A posting that the rate, a 429 or the 15 seconds left unread stays undecided. The scan goes on when the
+  are checked meanwhile. When a whole group of reads finds the host unavailable, the search also pauses for 5 seconds.
+- **Not asked.** A posting that the rate, a 429 or the 15 seconds left unread stays undecided. Checking goes on when the
   host can be asked again.
 
 ## Freshness
