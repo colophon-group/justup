@@ -125,7 +125,7 @@ beside the newest set. Up to seven sets stay while they fit. When room is missin
 were sent to R2 are deleted first, then the oldest that were not, but never the newest one that can be restored. When one
 goes that was never sent, the new set is made, and the run ends with `unsent_set_deleted`, so that the operator gets a mail. If
 the new set would not fit even then, nothing is deleted and the run fails with `backup_no_room`. Every run reports `sets`, the number kept, and `roomBeside`, how many earlier sets can stay
-when the next one is taken. When that falls below three, a mail asks for a decision: a larger volume or fewer sets.
+when the next one is taken. When that falls below three, a mail asks for a [larger volume](#make-the-volume-larger).
 
 Backups run only after root has said once which database the host holds. Do that after the privacy notice that describes the
 backups is live:
@@ -442,7 +442,7 @@ Installed units belong to the newest release. When a unit needs a new file, a re
 next one the unit that needs it; otherwise the release before cannot run any more. A deployment prints a note when the
 running release was made for other units.
 
-A rollback also restores the older secrets and notices. After replacing a leaked or revoked secret, deploy again
+A rollback also restores the older secrets and notices. After [replacing a key](#replace-a-key), deploy again
 instead. When `JUSTUP_TRUSTED_INGRESS_SECRET` or a notice has changed between the two releases, roll the
 [site](../frontend/README.md) back as well, or deploy the older release again with the new secret: the Worker sends the
 secret it was deployed with and serves the notices of its own release.
@@ -466,11 +466,12 @@ Two releases stay on the volume. When there is no room for the new one beside bo
 Installing puts the units, users, login rule and `justup-deploy` in place and starts only the volume. Repeat steps 1
 and 2 when units or host files change.
 
-The first installation creates the volume, the file `/var/lib/justup-preview.disk` of 8 GiB on the host's root disk. It
-never formats or resizes a file that is there. It is refused, before anything is written, when
+The first installation creates the volume, the file `/var/lib/justup-preview.disk` of 8 GiB on the host's root disk. A
+file that is there is never formatted or made smaller; [with a size](#make-the-volume-larger) it is made larger. The installation is refused,
+before anything is written, when
 
 - units of another Justup installation are there: [remove it](#remove-an-earlier-installation) first
-- something is mounted at `/srv/justup_preview`, or the image has another size
+- something else is mounted at `/srv/justup_preview`, or the image is larger than the size asked for or smaller than 8 GiB
 - less than 5 GB of the root disk would stay free.
 
 Look at the host first, as root:
@@ -752,3 +753,113 @@ deploy the same release there.
 
 `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.
+
+## Replace a key
+
+Two keys of a provider work side by side, so in this order nothing stops:
+
+1. Make the new key at the provider, with the same rights as the old one. Leave the old one valid.
+2. Put it into the secret manager, [write the configuration](#configuration) for the release that runs, and
+   [send both](#send-it). `status` prints the build ID. When GitHub has deleted the archive, build the commit [again](#get-the-release).
+3. Send the same a second time. The release before then has the new key too, so a rollback no longer brings the old one back. The
+   mails about this second deployment are the first ones sent with a new mail key.
+4. Check as in the table, and only then revoke the old key.
+
+Replace several keys in one configuration: at most six mails about deployments go out in a day, and each deployment takes two.
+
+**Until step 3 has ended, the old key comes back** with a `rollback`, and also when the new release does not become healthy within
+90 seconds and `justup-deploy` returns to the release before. That a release is healthy does not show that its keys work: no provider is asked.
+
+**A leaked key is revoked first.** Then expect what the third column says until the first deployment has ended.
+
+| Key | Settings | When the old one is revoked first | Check |
+| --- | --- | --- | --- |
+| Claude | `ANTHROPIC_API_KEY` | New searches, company research and the Hiring Wire stop. The next request halts the provider, and the new key does not lift that: see below | A new search on the site gives results |
+| TypeSafe | `TYPESAFE_API_KEY` | The same for the AI filter | A search with a condition that no filter covers, such as a four-day week |
+| Resend | `JUSTUP_SIGN_IN_RESEND_API_KEY`, `JUSTUP_ALERT_RESEND_API_KEY` | No sign-in codes arrive, and the page does not say so. The operator gets no mail from the host, also none about the first deployment; the mails about the second one repeat it | A code arrives, and so do the two mails about the second deployment |
+| Stripe, API | `JUSTUP_STRIPE_TEST_API_KEY` | Checkout, the customer portal and the checks of subscriptions fail, accounts with a subscription are not deleted, and a restore cannot end | The membership page opens the checkout |
+| Stripe, webhook | `JUSTUP_STRIPE_TEST_WEBHOOK_SECRET` | Events of Stripe are refused. The checks of subscriptions still find each change, later | Stripe shows the next event as delivered |
+| R2 | `JUSTUP_BACKUP_ACCESS_KEY_ID`, `JUSTUP_BACKUP_SECRET_ACCESS_KEY` | Backups stay on the host only, and each hourly run fails with a mail | As root, `systemctl start justup-backup.service` succeeds, and the [requests](#set-up-the-keys-and-the-bucket) show that the key is not too broad |
+| Ingress secret | `JUSTUP_TRUSTED_INGRESS_SECRET` | There is no old one to keep: see below | `node deploy/frontend/site.mjs health` |
+
+**Claude and TypeSafe.** A refused key halts the provider until an operator clears it, also across deployments, and a mail says so.
+Clear it after the deployment; before it, the old key sets the halt again:
+
+```sh
+ssh justup-deploy@<host> clear-halt anthropic provider_auth
+ssh justup-deploy@<host> clear-halt typesafe provider_auth
+```
+
+`"cleared": true` means that there was a halt and it is gone. `"reason": null` means that there was none. Another reason stays: read
+[what halts a provider](../../docs/models.md) first.
+
+**Stripe, webhook.** Do not make a second endpoint. Roll the secret of the one that is there and let the old secret expire later: Stripe
+then signs each event with both.
+
+**Ingress secret.** The API and the site's Worker each know one value, so the site has no search and no sign-in from the moment the
+host has the new one until the Worker has it. Have both commands ready. Deploy the host first, because it can return to the
+old value by itself, and when that command has succeeded, deploy the [site](../frontend/README.md#site) of the same release at once. Then send both a second time. Until then a rollback of one side needs the other as well.
+
+## When space runs out
+
+`status` prints the free bytes of both disks as `rootFreeBytes` and `volumeFreeBytes`. Neither disk can fill the other: the
+volume is a file whose blocks are all taken when it is made.
+
+| Mail | What fails next |
+| --- | --- |
+| `the root disk` has less than 6 GB | Below 5 GB every deployment, also one that closes the site. `rollback` still works |
+| `the volume` has less than 512 MiB | A deployment, a sweep or a backup. With nothing left, the API and the runner cannot store anything |
+| `room for backups` is running out | Fewer than three earlier sets stay beside a new one. Older ones are deleted by themselves |
+
+### Close without room for a deployment
+
+`rollback <release>` writes no release, so it closes the site when the release before has the closed configuration. Otherwise
+[stop Justup](#stop-justup) as root. That needs no space, and the data stays.
+
+### The root disk
+
+Justup holds little there, and none of it grows: the volume file, at most 128 MB of [logs](#logs), and the programs and units
+that `install` places. The cause is almost always another service of the host. Look as root:
+
+```sh
+df -h /
+du -xh --max-depth=3 / | sort -h | tail -30
+journalctl --namespace=justup --disk-usage
+```
+
+- **May go:** `/root/justup-release` and `/root/justup-release.tar.gz`, when an installation left them.
+- **Never:** `/var/lib/justup-preview.disk`, which holds every account, and `/etc/justup`, which holds the key that signs backups.
+- **Not Justup's:** everything else. Whoever runs the other service decides about it, also about Docker's images and volumes.
+
+### The volume
+
+```sh
+df -h /srv/justup_preview
+du -xh --max-depth=2 /srv/justup_preview | sort -h | tail -30
+```
+
+- **May go**, as root:
+  - `/srv/justup_preview/claude.download`, when step 3 of the [installation](#install-as-root) left it
+  - what lies in `/srv/justup_preview/restore/`, when no restore, no change of the schema and no recovery is going on, and
+    `restoreUnfinished` in `status` is false. It holds copies of accounts, so it should not stay anyway
+  - single sets and `replaced-…` directories in `/srv/justup_preview/backups/`, except the newest set with a
+    `deletion-journal.jsonl`. A set with the file `sent` went to the bucket too, which keeps it for five days; one without it exists only here.
+- **Never:** `state/`, also not the files that end in `-wal` and `-shm`: they are part of the database. `journal/`: without it deleted
+  accounts come back in a restore. `backups/journal/`, `releases/`, `claude/`, `tmp/`, `alert/`, `audit.log` and the files whose names begin with a dot.
+
+A deployment deletes the older release by itself when it needs the room. Deleted rows leave free pages inside the database, and it
+uses them again, so its file does not become smaller.
+
+### Make the volume larger
+
+Justup keeps running. The root disk must keep 5 GB free beside what is added; `install` checks that before it writes anything. The size
+is in whole GiB, at least 8, and follows the build ID. Repeat steps 1 and 2 of the [installation](#install-as-root) with the release that runs:
+
+```sh
+python3 -I /root/justup-release/host/justup-deploy install /root/justup-release <build-id> 16
+df -h /srv/justup_preview
+```
+
+The file grows, and then the file system in it. When that was cut off, run the same command again. A volume never becomes
+smaller. From then on every installation has to name the size: without it, `install` refuses and prints the size the volume has. After losing
+the host, name it for the new one too, so that the backup fits.
