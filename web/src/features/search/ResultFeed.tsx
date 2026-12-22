@@ -9,7 +9,7 @@ import type { Search, Session } from "../../api/types.ts";
 import { useFocusAfterRemoval } from "../../shared/useFocusAfterRemoval.ts";
 import { useViewportReveal } from "../../shared/useViewportReveal.ts";
 import { JobRow } from "./JobRow.tsx";
-import { useFeed } from "./useFeed.ts";
+import { CHECKING_MS, useFeed } from "./useFeed.ts";
 import { AccessNotice } from "./AccessNotice.tsx";
 import { feedAccess } from "./access.ts";
 import { pageHref } from "../../app/useRoute.ts";
@@ -73,7 +73,7 @@ export function ResultFeed({
     onNeedMore: next,
     delayMs:
       feed.continuation.retryAfterMs ??
-      (feed.continuation.state === "pending" ? 2000 : 450),
+      (feed.continuation.state === "pending" ? CHECKING_MS : 450),
   });
   const buffered = feed.jobs.length > visible.length;
   const followedOnly = search.options?.followedOnly === true;

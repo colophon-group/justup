@@ -320,6 +320,36 @@ test('naming shown rows tells only which are still results and changes nothing',
   assert.equal((await s.shown(['shown'], { headers: { 'X-CSRF-Token': 'x'.repeat(43) } })).status, 403);
 });
 
+// One opening each. A reader holds two streams at most: a request for a third is refused with the usual
+// 60 seconds, and counts like the others. Over the limit the refusal names what is left of the minute, so the tests
+// let one second pass after the first request.
+const OVER = 'over the limit';
+const opening = async (s, options) => { const { res } = await s.connect('a', options); return res.status === 200 ? 'open' : res.headers.get('retry-after') === '60' ? 'no place' : OVER; };
+test('opening a stream counts as a result page: after 30 of either kind the next one waits for the minute to end', async t => {
+  const s = await setup(t); s.importJobs([job('shown')]); s.search();
+  // The openings of the first minute on a line that always breaks, and pages for the rest.
+  assert.equal(await opening(s), 'open'); s.advance(1000);
+  for (let i = 1; i < 11; i++) assert.notEqual(await opening(s), OVER);
+  for (let i = 0; i < 19; i++) await s.results();
+  await assert.rejects(s.results(), { actual: 429 });
+  const refused = await s.connect(); assert.equal(refused.res.status, 429); assert.equal(refused.body.error.code, 'rate_limit'); assert.equal(refused.res.headers.get('retry-after'), '59');
+  assert.equal((await s.shown(['shown'])).status, 200);
+  s.advance(59_000); assert.notEqual(await opening(s), OVER); await s.results();
+});
+test('thirty openings alone use up the minute as well', async t => {
+  const s = await setup(t); s.importJobs([job('shown')]); s.search();
+  assert.equal(await opening(s), 'open'); s.advance(1000);
+  for (let i = 1; i < 30; i++) assert.notEqual(await opening(s), OVER);
+  assert.equal(await opening(s), OVER); await assert.rejects(s.results(), { actual: 429 });
+});
+test('visitors who use up the result pages of an address leave its accounts alone', async t => {
+  const s = await setup(t, { rateLimits: { results: 2, resultsSite: 3 } }); s.importJobs([job('shown')]); s.search();
+  const [one, two] = [visitor(s, 'one'), visitor(s, 'two')], opened = [];
+  for (const reader of [one, one, one, two, two]) { opened.push(await opening(s, reader)); s.advance(1000); }
+  assert.deepEqual(opened, ['open', 'open', OVER, 'open', OVER]);
+  assert.equal(await opening(s), 'open'); await s.results();
+});
+
 test('naming shown rows counts as a read, not as a change, and outdated listings never empty the page', async t => {
   const s = await setup(t, { sweepTtlMs: 1000, rateLimits: { mutation: 1, read: 5 } }); s.importJobs([job('shown')]); s.search();
   for (let i = 0; i < 4; i++) assert.equal((await s.shown(['shown'])).status, 200);

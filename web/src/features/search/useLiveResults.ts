@@ -4,20 +4,22 @@ import { ApiError, type ApiClient } from '../../api/client.ts';
 import { decodeLiveSnapshot, decodeLiveUnavailable, validEventId, type LiveSnapshot, type LiveUnavailable } from '../../api/liveResults.ts';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
 import type { SearchScope } from '../../api/types.ts';
+// A connection that lasted this long was a good one, and the next loss is repaired at once again.
+const STEADY_MS = 30_000;
 export function useLiveResults({ client, key, searchId, revision, scope, locale, active, enabled, receive, defer, flush, unavailable }:
   { client: ApiClient; key: string; searchId: string; revision: number; scope: SearchScope; locale: InterfaceLocale; active: boolean; enabled: boolean;
     receive: (event: LiveSnapshot, deferred: boolean) => void; defer: () => void; flush: () => void; unavailable: (reason: LiveUnavailable) => void }) {
   const currentScope = useRef('');
   const scopeKey = `${key}:${active}:${enabled}`; currentScope.current = scopeKey;
   const callbacks = useRef({ receive, defer, flush, unavailable }); callbacks.current = { receive, defer, flush, unavailable };
-  const resume = useRef({ key: '', id: null as string | null, recent: new Set<string>(), failures: 0, blocked: false, retry: 0 });
+  const resume = useRef({ key: '', id: null as string | null, recent: new Set<string>(), failures: 0, drops: 0, blocked: false, retry: 0 });
   const [retry, setRetry] = useState(0), [status, setStatus] = useState<'connecting' | 'live' | 'paused' | 'full'>('paused');
   // Every place for a stream is taken. The page is then an ordinary list, and the retries behind it say nothing.
   const setUnlessFull = (next: 'connecting' | 'paused') => setStatus(value => value === 'full' ? value : next);
   useEffect(() => {
-    if (resume.current.key !== key) resume.current = { key, id: null, recent: new Set(), failures: 0, blocked: false, retry };
+    if (resume.current.key !== key) resume.current = { key, id: null, recent: new Set(), failures: 0, drops: 0, blocked: false, retry };
     const state = resume.current;
-    if (state.retry !== retry) { state.retry = retry; state.failures = 0; state.blocked = false; }
+    if (state.retry !== retry) { state.retry = retry; state.failures = 0; state.drops = 0; state.blocked = false; }
     let disposed = false, connection: AbortController | null = null, timer: ReturnType<typeof setTimeout> | undefined;
     let gesture = false, settling: ReturnType<typeof setTimeout> | undefined;
     const apply = (event: LiveSnapshot) => {
@@ -40,7 +42,7 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
     const connect = () => {
       if (!allowed() || connection || timer) return;
       const request = new AbortController(); connection = request; setUnlessFull('connecting');
-      let full = false;
+      let full = false, liveSince: number | null = null;
       void client.streamResults(scope, searchId, revision, locale, resume.current.id, request.signal, frame => {
         if (request.signal.aborted || connection !== request || !allowed()) return;
         if (frame.event === 'snapshot') {
@@ -49,7 +51,7 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
           if (resume.current.recent.has(frame.id)) return;
           resume.current.id = frame.id; resume.current.recent.add(frame.id);
           while (resume.current.recent.size > 64) resume.current.recent.delete(resume.current.recent.values().next().value!);
-          state.failures = 0; setStatus('live'); apply(event);
+          state.failures = 0; liveSince ??= Date.now(); setStatus('live'); apply(event);
         } else if (frame.event === 'unavailable') {
           const reason = decodeLiveUnavailable(JSON.parse(frame.data));
           if (reason !== 'reconnect') state.blocked = true;
@@ -67,9 +69,11 @@ export function useLiveResults({ client, key, searchId, revision, scope, locale,
         if (connection !== request) return;
         connection = null;
         if (!allowed()) return;
+        // A line that delivers and breaks again and again is asked less often: every opening costs the server a page.
+        if (liveSince !== null) state.drops = Date.now() - liveSince >= STEADY_MS ? 1 : Math.min(state.drops + 1, 8);
         // Places become free again, so a full service is asked once a minute from then on.
         if (++state.failures > 8 && !full) { state.blocked = true; setUnlessFull('paused'); return; }
-        timer = setTimeout(() => { timer = undefined; connect(); }, state.failures > 8 ? 60_000 : state.failures * 1000);
+        timer = setTimeout(() => { timer = undefined; connect(); }, state.failures > 8 ? 60_000 : Math.max(state.failures, state.drops) * 1000);
       });
     };
     const update = () => {

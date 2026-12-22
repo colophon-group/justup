@@ -232,6 +232,19 @@ test('a policy rejection revalidates authority and pauses until explicit recover
   fixture.snapshot({ reason: 'recovery' }); await expect(page.locator('.is-new')).toHaveCount(0);
   expect(fixture.changedSearches()).toEqual([]);
 });
+test('a line that breaks after every delivery is opened again after a longer wait each time', async ({ page }) => {
+  await page.clock.install(); await open(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 10_000);
+  const status = page.locator('#live-status');
+  for (let drop = 1; drop <= 4; drop++) {
+    fixture.disconnect(); await expect(status).toContainText('Live results paused.');
+    // The paused status means that the next opening is scheduled.
+    await page.clock.runFor(drop * 1000 - 100);
+    await page.evaluate(() => fetch('/api/v1/session').then(response => response.text())); expect(fixture.streams).toHaveLength(drop);
+    await page.clock.runFor(100); await expect.poll(() => fixture.streams.length).toBe(drop + 1);
+    fixture.snapshot({ reason: 'resumed' }); await expect(status).toContainText('Live results connected.');
+  }
+});
 test('consecutive unavailable reconnects stop after eight retries', async ({ page }) => {
   await page.clock.install(); await open(page);
   // Far enough ahead for a slow runner, and well before the stream's 45-second idle timeout.

@@ -31,7 +31,7 @@ An event has `event: snapshot`, an opaque 43-character `id`, and JSON data:
     "searchId": "saved-search",
     "revision": 1,
     "items": [],
-    "continuation": {"cursor": null, "state": "pending", "retryAfterMs": 2000},
+    "continuation": {"cursor": null, "state": "pending", "retryAfterMs": 3000},
     "ai": {"status": "matching"},
     "coverage": {"kind": "imported_snapshot", "verifiedAt": "2026-11-01T12:00:00.000Z", "stale": false},
     "hiddenMatches": {"status": "pending", "count": null}
@@ -79,7 +79,9 @@ The settings in `config.liveResults` limit how many streams are open at once:
 | `maxVisitorAiConnectionsPerNetwork` | 4 | The same from one client network |
 | `maxConnectionsPerOwner` | 2 | Streams of one account or visitor |
 
-A stream over a limit is refused with 429. The reader then sees the ordinary list with "Check for new positions" and no error. That check replaces the list, so withdrawn positions leave and new ones appear without the New mark, and it tries the stream again. The page also retries by itself without changing the text, eight times within 36 seconds and then once a minute, and turns live when a place is free.
+A stream over a limit is refused with 429. The reader then sees the ordinary list with "Check for new positions" and no error. That check replaces the list, so withdrawn positions leave and new ones appear without the New mark, and it tries the stream again. The page also retries by itself without changing the text, eight times within 36 seconds and then once a minute, and turns live when a place is free. Each opening also counts as a page of results ([limits](api.md)); over that limit the same happens.
+
+After a lost line the page reconnects in one second. While connections that did deliver end within 30 seconds, each wait is a second longer than the last, up to eight. A line that breaks at once every time therefore costs about 11 openings in its first minute and 8 in each later one. Without any delivery the page stops after eight retries. Closing a dialog or returning to the tab opens the stream again at once.
 
 Oversize projections fail closed with `dependency_unavailable`. A blocked response queues no additional frame and is destroyed if it has not drained within five seconds. Disconnects release state; resume metadata is limited to 1,024 opaque identities for ten minutes and contains no posting payload. Application shutdown closes services and their timers before closing HTTP and SQLite. No transaction is held for the duration of a connection.
 

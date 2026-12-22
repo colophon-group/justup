@@ -217,8 +217,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       // Asking which shown rows still match changes nothing. It is a POST only because its list is too long for an address.
       const shownRows = method === 'POST' && /^(?:\/visitor)?\/searches\/[^/]+\/results\/shown$/.test(path);
       category = authRoute ? 'auth' : mutation && !shownRows ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
-      // Without a reader there are no results to compute, only a refusal.
-      const resultPage = method === 'GET' && (viewer || visitorId) && /^(?:\/visitor)?\/searches\/[^/]+\/results$/.test(path);
+      // A live stream computes a page when it opens. Without a reader there is nothing to compute, only a refusal.
+      const resultPage = method === 'GET' && (viewer || visitorId) && /^(?:\/visitor)?\/(?:searches\/[^/]+\/results|workspace\/events)$/.test(path);
       if (category !== 'health') limit.request(resultPage ? 'results' : category === 'read' ? 'read' : 'mutation', { network, site: networkKey, accountId: viewer?.account.id, visitorId });
       let body;
       if (mutation) {

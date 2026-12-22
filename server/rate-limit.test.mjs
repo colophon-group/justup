@@ -22,6 +22,17 @@ test('a full table admits new networks and forgets the oldest first', () => {
   limit('a', 'code');
 });
 
+test('one reader gets 30 result pages a minute, all accounts of a site 120, and its visitors 120 of their own', () => {
+  const limit = createRateLimiter({ now: () => 0 }), page = reader => limit.request('results', { network: 'n', site: 's', ...reader });
+  for (let account = 1; account <= 4; account++) {
+    for (let index = 0; index < 30; index++) page({ accountId: `account-${account}` });
+    assert.throws(() => page({ accountId: `account-${account}` }), limited);
+  }
+  assert.throws(() => page({ accountId: 'account-5' }), limited);
+  limit.request('read', { network: 'n', site: 's', accountId: 'account-1' });
+  page({ visitorId: 'visitor-1' }); page({ accountId: 'account-1000', site: 'elsewhere' });
+});
+
 test('filling one category leaves the counts of the others', () => {
   const limit = createRateLimiter({ ceilings: { signup: 1 }, maxEntries: 2, now: () => 0 });
   limit('a', 'signup');

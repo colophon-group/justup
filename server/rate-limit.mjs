@@ -8,12 +8,12 @@ const CATEGORIES = Object.freeze({
   // One account or visitor.
   read: { ceiling: 120, windowMs: MINUTE },
   mutation: { ceiling: 30, windowMs: MINUTE },
-  // Pages of search results, which cost far more than other reads.
+  // Pages of search results and openings of a live stream, which computes one. They cost far more than other reads.
   results: { ceiling: 30, windowMs: MINUTE },
   // All accounts of one site together, and as much again for all its visitors.
   readSite: { ceiling: 6000, windowMs: MINUTE },
   mutationSite: { ceiling: 600, windowMs: MINUTE },
-  resultsSite: { ceiling: 600, windowMs: MINUTE },
+  resultsSite: { ceiling: 120, windowMs: MINUTE },
   // Requests that name no reader: one network, and all networks of one site.
   readGuest: { ceiling: 3000, windowMs: MINUTE },
   readGuestSite: { ceiling: 6000, windowMs: MINUTE },

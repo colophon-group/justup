@@ -36,6 +36,8 @@ const emptyFeed = (key: string): Feed => ({
   error: null,
 });
 const QUESTION_RETRY_MS = 5000;
+/** How often a search is read while its AI checks go on. It leaves a third of the reader's 30 result pages a minute for scrolling. */
+export const CHECKING_MS = 3000;
 /** `resume` is set while the question waits for the session to be confirmed. */
 interface Question { ids: Set<string>; controller: AbortController; resume: (() => void) | null }
 export function useFeed(
@@ -281,7 +283,7 @@ export function useFeed(
       if (hiddenChecks.current >= 30) { window.clearInterval(timer); return; }
       hiddenChecks.current++;
       void load(null, false, true);
-    }, 2000);
+    }, CHECKING_MS);
     return () => window.clearInterval(timer);
   }, [active, key, feed.key, feed.loading, feed.error, feed.continuation.state, feed.hiddenMatches.status, load]);
   const next = useCallback(() => {
