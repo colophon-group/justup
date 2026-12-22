@@ -55,6 +55,19 @@ test('status codes distinguish missing companies from dependency failures and ma
   const unknown = await createPublicHandler(() => { throw new Error('Must not fetch'); })(request('/not-a-page'), environment());
   assert.equal(unknown.status, 404);
 });
+test('a company the API shows only to its requester is a missing page in server HTML, whatever cookie the reader sends', async () => {
+  const handle = createPublicHandler((target, options) => new Headers(options.headers).has('cookie') ? json({ ...company, coverage: { state: 'being_added' } })
+    : json({ error: { code: 'not_found', message: 'Not found.', requestId: 'r' } }, 404));
+  const response = await handle(request('/companies/public-corp'), environment('production')), html = await response.text();
+  assert.equal(response.status, 404); assert.match(html, /Page not found/); assert.doesNotMatch(html, /Public &amp; Co|Being added/);
+  assert.match(response.headers.get('X-Robots-Tag'), /noindex/);
+});
+test('an earlier ID of a company redirects to its current address and another ID in the answer is refused', async () => {
+  const handle = createPublicHandler(() => json({ ...company, movedFrom: 'earlier' }));
+  const moved = await handle(request('/de/companies/earlier'), environment('production'));
+  assert.equal(moved.status, 308); assert.equal(moved.headers.get('Location'), `${origin}/de/companies/public-corp`);
+  assert.equal((await handle(request('/companies/other'), environment('production'))).status, 503);
+});
 test('public redirects discard private query strings and English aliases; policies work without API', async () => {
   const handle = createPublicHandler(() => { throw new Error('Must not fetch'); });
   for (const [path, target] of [['/en/companies', '/companies'], ['/companies/?private=PRIVATE_QUERY', '/companies'], ['/fr', '/fr/']]) {

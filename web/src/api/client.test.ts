@@ -322,6 +322,9 @@ test('company identity reads reject mismatched successful responses before publi
     const client = new ApiClient({ fetch: async () => json(wrapped ? { company } : company) });
     assert.equal((await client.getCompany('expected')).name, 'Reported company');
     await assert.rejects(client.getCompany('different'), { message: 'The company directory could not be verified. Please try again shortly.' });
+    const moved = new ApiClient({ fetch: async () => json({ ...company, movedFrom: 'earlier' }) });
+    assert.equal((await moved.getCompany('earlier')).id, 'expected');
+    await assert.rejects(moved.getCompany('different'), TypeError);
   }
 });
 

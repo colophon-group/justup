@@ -73,6 +73,24 @@ test('catalogue continuation keeps buffered rows and reports stale cursors witho
   await expect(page.locator('#company-scroll-status')).not.toContainText('All companies in our catalogue.');
 });
 
+test('a company that comes again after a rename keeps its first row and paging goes on', async ({ page }) => {
+  await page.goto('/companies');
+  const rows = page.locator('#company-list [data-company]');
+  const held = await rows.first().getAttribute('data-company');
+  const name = await rows.first().locator('.company-name').textContent();
+  await page.route('**/api/v1/companies?**', async route => {
+    const body = await (await route.fetch()).json(), [renamed, ...others] = body.items;
+    return route.fulfill({ json: { ...body, items: [{ ...renamed, id: held, name: 'Renamed company' }, ...others] } });
+  });
+  await expect(async () => {
+    await page.locator('#company-tail').scrollIntoViewIfNeeded();
+    await expect(rows).toHaveCount(29, { timeout: 500 });
+  }).toPass();
+  await expect(page.locator(`[data-company="${held}"]`)).toHaveCount(1);
+  await expect(rows.first().locator('.company-name')).toHaveText(name);
+  await expect(page.getByRole('button', { name: 'Reload directory' })).toHaveCount(0);
+});
+
 test('company report dates hydrate consistently across browser time zones', async ({ page }) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto('/companies/library');
@@ -184,9 +202,29 @@ test('private fragments, catalogue queries and account dialogs keep noindex thro
   await page.goForward(); await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);
 });
 
+test('a requester opens a company being added, also after a reload; signed out it does not exist', async ({ page }) => {
+  let user = { id: 'reader', username: 'tester' };
+  const missing = { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
+  await mockApi(page, { 'GET /session': () => session({ user }),
+    'GET /companies/missing': () => user ? { id: 'missing', name: 'Quillmoss', coverage: { state: 'being_added' } } : missing, 'GET /companies/missing/report': missing });
+  // The public HTML answers 404 for this address; only the signed-in read knows the company.
+  for (const open of [() => page.goto('/companies/missing'), () => page.reload()]) {
+    expect((await open()).status()).toBe(404);
+    await expect(page.getByRole('heading', { name: 'Quillmoss', exact: true })).toBeVisible();
+    await expect(page.locator('.report-facts')).toHaveText('Being added');
+    await expect(page.getByRole('heading', { name: 'First report incoming.' })).toBeVisible();
+    await expect(page.locator('#positions')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  }
+  user = null; await page.reload();
+  await expect(page.getByRole('heading', { name: 'Page not found.' })).toBeVisible();
+  await expect(page.locator('body')).not.toContainText('Quillmoss');
+});
+
 for (const status of [404, 503]) test(`a client company ${status} clears prior public metadata and survives direct reload`, async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1100 });
-  await mockApi(page, { 'GET /companies/library': { status, body: { error: { code: status === 404 ? 'not_found' : 'unavailable', message: 'Company evidence missing.' } } } });
+  await mockApi(page, { 'GET /companies/library': { status, body: { error: { code: status === 404 ? 'not_found' : 'unavailable', message: 'Company evidence missing.' } } },
+    'GET /companies/missing': { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } } });
   await page.goto('/companies');
   await page.getByRole('link', { name: 'Test Library', exact: true }).click();
   await expect(page.getByRole('heading', { name: status === 404 ? 'Page not found.' : 'Report unavailable.' })).toBeVisible();

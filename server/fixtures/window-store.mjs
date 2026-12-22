@@ -1,6 +1,8 @@
 // A small generated posting window and read accounting for the feed read tests.
 // Read when adding a read of the window: it must return what `windowJobs` defines.
+import { createHash } from 'node:crypto';
 import { openStore, DAY_MS } from '../store.mjs';
+import { updateCatalogue } from '../catalogue.mjs';
 import { canonicalCompanyId } from '../company-identities.mjs';
 
 export const WINDOW_AT = Date.parse('2026-10-31T12:00:00Z');
@@ -25,7 +27,7 @@ export function seededRandom(seed) {
 
 // Observation times fall on few distinct moments, including the exact 48-hour
 // and 14-day limits, so pages cut through postings with equal times.
-function generatedJobs(count, companies, random) {
+export function generatedJobs(count, companies, random) {
   const pick = (values) => values[Math.floor(random() * values.length)];
   const places = ['Berlin, Germany', 'Munich, Germany', 'Germany', 'Paris, France', 'Austin, United States', 'Reykjavik, Iceland', 'Remote', null];
   const titles = ['Senior Engineer', 'Data Engineer', 'UX Designer', 'Cook', 'Kubernetes Platform Lead', 'ＱＡ Analyst', 'Werkstudent "IT"', 'Glaciologist'];
@@ -45,6 +47,13 @@ function generatedJobs(count, companies, random) {
   });
 }
 
+/** One successful sweep at `at` that returns exactly `jobs`, and reads the description of each that has a `bodyText`. */
+export function sweepWindow(store, jobs, at, observations = []) {
+  return store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), found: jobs.length,
+    jobs: jobs.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: iso(at), ...(job.bodyText && { bodyFetchedAt: iso(at),
+      textSha256: createHash('sha256').update(job.bodyText).digest('hex'), bodyBytes: Buffer.byteLength(job.bodyText) }) } })), observations });
+}
+
 /**
  * A store after two sweeps: the second no longer returns a tenth of the
  * postings and reports some of them closed. Six source companies are merged
@@ -52,15 +61,14 @@ function generatedJobs(count, companies, random) {
  */
 export function openWindowStore({ count = 1200, companies = 40, seed = 7 } = {}) {
   const store = openStore(), jobs = generatedJobs(count, companies, seededRandom(seed));
-  const sweep = (rows, at, observations = []) => store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), found: rows.length,
-    jobs: rows.map((job) => ({ ...job, evidence: { ...job.evidence, metadataFetchedAt: iso(at) } })), observations });
-  sweep(jobs, WINDOW_AT);
+  sweepWindow(store, jobs, WINDOW_AT);
   const inWindow = jobs.filter((job) => Date.parse(job.firstObserved) >= WINDOW_AT + 60_000 - 14 * DAY_MS);
   const gone = inWindow.filter((_, index) => index % 10 === 3);
-  sweep(inWindow.filter((job) => !gone.includes(job)), WINDOW_AT + 60_000,
+  sweepWindow(store, inWindow.filter((job) => !gone.includes(job)), WINDOW_AT + 60_000,
     gone.filter((_, index) => index % 2 === 0).map((job) => ({ id: job.id, active: false, reserved: false, observedAt: iso(WINDOW_AT + 60_000) })));
   const alias = store.db.prepare('INSERT INTO justup_company_aliases VALUES(?,?,?,?)');
   for (let index = 0; index < 6; index++) alias.run(`company-${index}`, `company-${index - index % 2}`, `company-${index}.example`, WINDOW_AT);
+  updateCatalogue(store.db);
   return store;
 }
 
@@ -95,14 +103,24 @@ export function recordReads(db) {
 }
 
 /**
- * The steps of `sql` that walk the whole posting window: a scan of the table,
- * an index SQLite builds from it for one statement, or its feed-order index
- * in a statement that no LIMIT stops.
+ * Give SQLite statistics as if gathered when the window was nearly empty, the
+ * worst case for a plan: the feed-order index then looks cheaper than a lookup.
  */
-export function windowScans(db, sql) {
-  if (!/\bjustup_jobs\b/u.test(sql)) return [];
+export function misleadStatistics(db) {
+  db.exec("ANALYZE; DELETE FROM sqlite_stat1 WHERE tbl IN ('justup_jobs','justup_job_feed')");
+  const add = db.prepare('INSERT INTO sqlite_stat1 VALUES(?,?,?)');
+  add.run('justup_jobs', 'justup_jobs_listed', '2 1 1'); add.run('justup_jobs', 'justup_jobs_order', '2 1 1');
+  add.run('justup_jobs', 'justup_jobs_company', '900000 900000 900000 1'); add.run('justup_jobs', 'sqlite_autoindex_justup_jobs_1', '900000 900000');
+  add.run('justup_job_feed', 'justup_job_feed', '2 1 1');
+  db.exec('ANALYZE sqlite_schema');
+}
+
+/**
+ * How `sql` reaches `justup_jobs`: the index of each search in it, or `scan`
+ * for a walk over the table or an index SQLite builds from it for one statement.
+ */
+export function postingAccess(db, sql) {
   const names = new Set(['justup_jobs', ...[...sql.matchAll(/\bjustup_jobs (?:AS )?([a-z])\b/gu)].map((match) => match[1])]);
-  return db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => step.detail)
-    .filter((detail) => names.has(/^(?:SCAN (\S+)|SEARCH (\S+) USING AUTOMATIC )/u.exec(detail)?.slice(1).find(Boolean))
-      || (!/\bLIMIT\b/u.test(sql) && /INDEX justup_jobs_(?:listed|order)\b/u.test(detail)));
+  const steps = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => /^(SCAN|SEARCH) (\S+)(?: USING (AUTOMATIC )?.*?INDEX (\S+))?/u.exec(step.detail));
+  return [...new Set(steps.filter((step) => step && names.has(step[2])).map(([, verb, , automatic, index]) => verb === 'SCAN' || automatic || !index ? 'scan' : index))].sort();
 }

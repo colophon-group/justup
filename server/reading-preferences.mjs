@@ -55,7 +55,7 @@ export function createReadingPreferencesService({db,feed,ownerAuthority,now=Date
   function updateFollow(owner,companyId,followed,{automatic=false,expectedRevision,locale}={}) {
     return transaction(db,()=>{
       if(ownerAuthority(owner,{locale})?.account?.id!==owner)throw problem('unauthenticated',401);
-      companyId=feed.company(companyId).id; // Source aliases resolve to the canonical catalogue identity.
+      companyId=feed.company(companyId,{ownerId:owner}).id; // Source aliases resolve to the canonical catalogue identity.
       const previous=followRows(owner).find(r=>r.canonicalId===companyId);
       if(automatic&&previous)return follows(owner);
       if(!automatic&&expectedRevision!==followsRevision(owner)) {
@@ -67,6 +67,12 @@ export function createReadingPreferencesService({db,feed,ownerAuthority,now=Date
       db.prepare('INSERT INTO justup_follow_revisions VALUES(?,1) ON CONFLICT(owner_id) DO UPDATE SET revision=revision+1').run(owner);
       return follows(owner,invalidateFollowedSearches(owner));
     });
+  }
+  // A company being added stops existing for an account that withdraws its request, and its follow with it.
+  function forgetCompany(owner,companyId) {
+    if(!db.prepare('DELETE FROM justup_company_follows WHERE owner_id=? AND company_id=?').run(owner,companyId).changes)return;
+    db.prepare('INSERT INTO justup_follow_revisions VALUES(?,1) ON CONFLICT(owner_id) DO UPDATE SET revision=revision+1').run(owner);
+    invalidateFollowedSearches(owner);
   }
   function preferences(owner,browserLanguages=[]) {
     const r=db.prepare('SELECT * FROM justup_preferences WHERE owner_id=?').get(owner);
@@ -119,6 +125,7 @@ export function createReadingPreferencesService({db,feed,ownerAuthority,now=Date
       return applySearchOptions(configuration,options(owner,search.id),followedIds(owner));
     },
     followAcceptedCompany:(owner,id,locale)=>updateFollow(owner,id,true,{automatic:true,locale}),
+    forgetCompany,
     setFollowInvalidator(fn){if(typeof fn!=='function')throw new TypeError('Search invalidator required.');invalidateFollowedSearches=fn;},
     deleteSearchData(owner,id){db.prepare('DELETE FROM justup_search_options WHERE owner_id=? AND search_id=?').run(owner,id);},
     transferSearches(from,to){db.prepare('UPDATE justup_search_options SET owner_id=? WHERE owner_id=?').run(to,from);},deleteAccountData};

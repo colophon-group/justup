@@ -2,13 +2,13 @@
 import { useEffect, useState } from 'react';
 import { FollowButton, FollowNotice } from "./FollowButton.tsx";
 import type { FollowControl } from "./useFollows.ts";
-import { pageHref } from '../../app/useRoute.ts';
+import { pageHref, replaceLocation } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { ApiError, type ApiClient, errorText, isAbortError } from '../../api/client';
 import type { PublicDocumentState } from '../../public/metadata.ts';
 import type { Company, CompanyReport } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
-import { companyCoverageLabel, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
+import { companyCoverageLabel, isBeingAdded, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
 import { HiringOverTime } from './HiringOverTime.tsx';
 import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics } from './ReportFigures.tsx';
 import { CompanyGlobe } from './CompanyGlobe';
@@ -76,9 +76,13 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   useEffect(() => {
     if (initialCompany?.id === id && retry === 0) return;
     const controller = new AbortController(); setCompany(null); setError(null);
-    client.getCompany(id, controller.signal).then(result => { if (!controller.signal.aborted) setCompany(result); }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setError({ message: errorText(failure), missing: failure instanceof ApiError && failure.status === 404 }); });
+    client.getCompany(id, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      if (result.id === id) setCompany(result);
+      else replaceLocation(pageHref('company', locale, result.id) + location.hash);
+    }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setError({ message: errorText(failure), missing: failure instanceof ApiError && failure.status === 404 }); });
     return () => controller.abort();
-  }, [client, id, retry, initialCompany]);
+  }, [client, id, retry, initialCompany, locale]);
   useEffect(() => {
     onDocumentState?.(id, { outcome: error ? error.missing ? 'not-found' : 'unavailable' : company ? 'ready' : 'pending', company: company ?? undefined });
   }, [id, company, error, onDocumentState]);
@@ -86,7 +90,9 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   if (error) return <section id="company-page" className="page empty-state"><a className="back" href={pageHref("jobs", locale)}>{t("← Back to search")}</a><h1>{t(error.missing ? 'Page not found.' : 'Report unavailable.')}</h1>{!error.missing ? <p role="status">{notice(error.message)}</p> : null}{!error.missing ? <button className="button outline" onClick={() => setRetry(value => value + 1)}>{t("Try again")}</button> : null}</section>;
   if (!company) return <section id="company-page" className="page empty-state"><p role="status">{t("Opening the company report…")}</p></section>;
   const companyReport = report?.companyId === id ? report : null;
-  const pending = companyReport?.reportState === 'pending';
+  // The public report and positions do not know a company that is still being added.
+  const beingAdded = isBeingAdded(company);
+  const pending = beingAdded || companyReport?.reportState === 'pending';
   const coveredFrom = companyReport?.listingActivity?.coveredFrom;
   return <section id="company-page" className="page">
     <a className="back" href={pageHref("jobs", locale)}>{t("← Back to search")}</a>
@@ -124,7 +130,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         {hasListingNotes(companyReport) ? <ListingNotes report={companyReport} /> : null}
       </div> : null}
     </>}
-    {positionsReady ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} /> : null}
-    <ReportRecord report={companyReport} pending={pending} failed={reportRead === 'failed'} onRetry={() => setReportRetry(value => value + 1)} />
+    {positionsReady && !beingAdded ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} /> : null}
+    <ReportRecord report={companyReport} pending={pending} failed={reportRead === 'failed' && !beingAdded} onRetry={() => setReportRetry(value => value + 1)} />
   </section>;
 }

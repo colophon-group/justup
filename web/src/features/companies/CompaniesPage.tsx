@@ -98,9 +98,11 @@ export function CompaniesPage({ client, active, connected = true, session = null
     const controller = new AbortController(); pageRequest.current = controller; setPaging(true);
     loadPage(nextCursor, controller.signal).then(page => {
       if (controller.signal.aborted || currentKey.current !== key) return;
-      if (page.nextCursor === nextCursor || page.items.some(company => ids.current.has(company.id))) throw new Error(t('The company directory changed. Reload the directory to continue.'));
-      page.items.forEach(company => ids.current.add(company.id));
-      setItems(previous => [...previous, ...page.items]); setNextCursor(page.nextCursor);
+      if (page.nextCursor === nextCursor) throw new Error(t('The company directory changed. Reload the directory to continue.'));
+      // A company renamed since it was read can come again further down; the row stays where it is.
+      const added = page.items.filter(company => !ids.current.has(company.id));
+      added.forEach(company => ids.current.add(company.id));
+      setItems(previous => [...previous, ...added]); setNextCursor(page.nextCursor);
     }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setError(errorText(failure)); })
       .finally(() => { if (!controller.signal.aborted && currentKey.current === key) setPaging(false); });
   }, [error, key, loadPage, nextCursor, paging, t]);

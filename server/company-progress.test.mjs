@@ -13,6 +13,7 @@ import {createFeed} from './feed.mjs';
 import {createTasks} from './tasks.mjs';
 import {createEntitlements,createAccessReader} from './entitlements.mjs';
 import {createCompanyService} from './companies.mjs';
+import {listRequestedCompany} from './company-test-fixtures.mjs';
 import {createReadingPreferencesService} from './reading-preferences.mjs';
 import {createCompanyProgress} from './company-progress.mjs';
 import {readMonitoringApproval} from './company-monitoring.mjs';
@@ -29,8 +30,8 @@ function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   const feed=createFeed({db,now:()=>clock}),tasks=createTasks({db,now:()=>clock}),reading=createReadingPreferencesService({db,feed,ownerAuthority:authority,now:()=>clock});
   const companies=createCompanyService({db,feed,tasks,ownerAuthority:authority,readingPreferences:reading,now:()=>clock,recordDeletion:()=>{},model:{resolveCompany(){assert.fail('Published-company priority never invokes a model.');}}});
   const progress=createCompanyProgress({db,now:()=>clock,canonicalCompanyId:feed.canonicalCompanyId,accessForAccount:access});
-  const id=feed.publishCompany({name:'Shared Company',domain:'shared.example.org',websiteUrl:'https://shared.example.org/',evidenceUrls:['https://shared.example.org/about']});
-  const otherId=feed.publishCompany({name:'Other Company',domain:'other.example.org',websiteUrl:'https://other.example.org/',evidenceUrls:['https://other.example.org/about']});
+  const id=listRequestedCompany({db,feed},{name:'Shared Company',domain:'shared.example.org',websiteUrl:'https://shared.example.org/',evidenceUrls:['https://shared.example.org/about']});
+  const otherId=listRequestedCompany({db,feed},{name:'Other Company',domain:'other.example.org',websiteUrl:'https://other.example.org/',evidenceUrls:['https://other.example.org/about']});
   const ctx=(method,path,body,owner='alice',extra={})=>({method,path,url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:{account:{id:owner},access:{fullAccess:false,premium:true}},interfaceLocale:'fr',...extra});
   const priority=(key='priority',owner='alice',companyId=id)=>companies.route(ctx('POST',`/account/companies/${companyId}/priority`,{requestKey:key},owner));
   function paid(owner,until=clock+60_000) {db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'active','monthly',?,0) ON CONFLICT(subscription_hash) DO UPDATE SET paid_through_at=excluded.paid_through_at,status='active'").run(`subscription-${owner}`,owner,until);}
@@ -191,7 +192,7 @@ test('operator handoff bounds scopes and rows and preserves accepted premium ord
   const publicCursor=f.feed.companies({limit:1}).nextCursor,first=f.progress.pending({limit:1});
   assert.equal(first.truncated,true);assert.equal(first.items[0].companyId,f.id);assert.equal(first.items[0].requestedScopeCount,12);assert.equal(first.items[0].requestedScopes.length,8);
   f.progress.update({companyId:f.id,expectedRevision:1,state:'in_progress',reason:'source_validation_pending'});
-  assert.throws(()=>f.feed.companies({cursor:publicCursor}),{code:'stale_cursor'});
+  assert.deepEqual(f.feed.companies({cursor:publicCursor}).items.map(company=>[company.id,company.setup.state]),[[f.id,'in_progress']]);
   f.advance(60_001);assert.equal(f.progress.pending({limit:1}).items[0].companyId,f.id);
   assert.throws(()=>f.progress.pending({limit:51}),{code:'invalid_limit'});
 });

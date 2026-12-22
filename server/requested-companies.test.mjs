@@ -1,0 +1,324 @@
+// Who can see a company that somebody requested. One test per surface, over real SQLite and the HTTP
+// boundary with stub sessions. Nothing here runs research, a crawler or a provider.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {createHash,randomUUID} from 'node:crypto';
+import {openStore} from './store.mjs';
+import {createFeed} from './feed.mjs';
+import {createTasks} from './tasks.mjs';
+import {createCompanyService} from './companies.mjs';
+import {createCompanyProgress} from './company-progress.mjs';
+import {createCompanyReports} from './company-reports.mjs';
+import {createReadingPreferencesService} from './reading-preferences.mjs';
+import {compileIntent,createIntentService} from './intent.mjs';
+import {readMonitoringApproval} from './company-monitoring.mjs';
+import {requestedCompanyId} from './requested-companies.mjs';
+import {createHandler} from './http.mjs';
+
+const AT=Date.parse('2026-11-01T12:00:00Z'),DAY=86_400_000,TOKENS={alice:'a'.repeat(43),bob:'b'.repeat(43)};
+const candidate=(name='Quillmoss',extra={})=>({name,domain:'quillmoss.example.org',websiteUrl:'https://quillmoss.example.org/',evidenceUrls:['https://quillmoss.example.org/about'],...extra});
+async function fixture(t) {
+  const store=openStore(),db=store.db;let clock=AT;const now=()=>clock;
+  const feed=createFeed({db,now,cursorSecret:'requested-test-secret'.repeat(2)}),tasks=createTasks({db,now});
+  /** Imports a listed company and these postings, observed now. */
+  function sweep(postings=[]) {
+    const at=new Date(clock).toISOString();
+    store.importSnapshot({schemaVersion:1,snapshotAt:at,verifiedAt:at,observations:[],jobs:[{id:'listed-job',companyId:'listed',companyName:'Listed Company'},...postings].map(({id,companyId,companyName})=>({id,companyId,companyName,companySlug:null,title:'Engineer',
+      sourceUrl:`https://listed.example.org/jobs/${id}`,active:true,reserved:false,hasContent:true,firstObserved:new Date(AT-3*DAY).toISOString(),lastObserved:at,locales:['en'],locations:[],employmentTypes:[],seniority:null,salary:null,bodyText:null,
+      evidence:{source:'jobseek_public',metadataFetchedAt:at,bodyFetchedAt:null,bodyUrl:null,bodySha256:null,textSha256:null,bodyBytes:0,normalizationVersion:1,truncated:false}}))});
+  }
+  sweep();
+  const authority=id=>Object.hasOwn(TOKENS,id)?{account:{id},access:{fullAccess:true,premium:true}}:null;
+  const reading=createReadingPreferencesService({db,feed,ownerAuthority:authority,now});
+  let researched=candidate();
+  const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,ownerAuthority:authority,now,recordDeletion:()=>{},
+    model:{resolveCompany:async()=>({data:{status:'candidate',candidate:researched,clarification:null},evidenceVerified:true})}});
+  const intent=createIntentService({db,feed,tasks,ownerAuthority:authority,readingPreferences:reading,now});
+  const auth={session:token=>authority(Object.keys(TOKENS).find(id=>TOKENS[id]===token))};
+  const server=createServer(createHandler({auth,feed,tasks,db,now,services:[companies,reading,createCompanyReports({db,feed,now})],
+    config:{allowedOrigin:'https://preview.example',csrfSecret:'x'.repeat(32),policiesReviewed:false}}));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));store.close();});
+  const get=async(path,viewer=null)=>{
+    const response=await fetch(`http://127.0.0.1:${server.address().port}/api/v1${path}`,{headers:viewer?{Cookie:`__Host-justup_session=${TOKENS[viewer]}`}:{}});
+    return {status:response.status,body:await response.json()};
+  };
+  const route=(owner,method,path,body,extra={})=>companies.route({method,path,url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:authority(owner),interfaceLocale:'en',...extra});
+  /** Requests a company, researches it as `company` and confirms it, as `owner`. */
+  async function request(owner,company=candidate(),scope=null) {
+    researched=company;
+    const created=(await route(owner,'POST','/company-requests',{input:`${company.name} ${owner}`,requestKey:randomUUID(),...(scope?{scope}:{})})).body.request;
+    const task=tasks.claim({workerId:'fixture',kinds:['company_resolution']}),outcome=await companies.runTask(task);
+    assert.equal(outcome.status,'succeeded');
+    const preview=(await route(owner,'GET','/company-requests')).body.items.find(item=>item.id===created.id);
+    return (await route(owner,'POST',`/company-requests/${created.id}/accept`,{candidateId:preview.candidate.id,previewRevision:preview.previewRevision},{idempotencyKey:randomUUID()})).body.request;
+  }
+  const progress=createCompanyProgress({db,now,canonicalCompanyId:feed.canonicalCompanyId,accessForAccount:id=>authority(id)?.access??null});
+  /** What `setup.mjs apply-monitoring` does with a reviewed receipt. */
+  function recordMonitoring(handle,{current=true,sourceCompanyId=randomUUID()}={}) {
+    const companyId=requestedCompanyId(db,handle),boardId=randomUUID(),revision=randomUUID(),at=ms=>new Date(clock+ms).toISOString();
+    const raw=Buffer.from(JSON.stringify({schemaVersion:1,sourceVersion:'jobseek-monitoring-v1',companyId:sourceCompanyId,boardId,revision,observedAt:at(0),
+      state:current?'current':'unavailable',reason:current?null:'no_complete_check',verifiedAt:current?at(-1000):null,expiresAt:current?at(60_000):null})+'\n');
+    const receipt={boardId,revision,sha256:createHash('sha256').update(raw).digest('hex'),receiptBase64:raw.toString('base64')};
+    const approval=readMonitoringApproval(Buffer.from(JSON.stringify({schemaVersion:1,companyId,expectedRevision:progress.snapshot(companyId).revision,sourceCompanyId,receipts:[receipt],requests:[]})),clock);
+    db.exec('BEGIN IMMEDIATE');try{progress.applyMonitoring(approval);db.exec('COMMIT');}catch(error){db.exec('ROLLBACK');throw error;}
+  }
+  const tables=()=>db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row=>row.name);
+  const stored=()=>JSON.stringify(tables().map(name=>[name,db.prepare(`SELECT * FROM "${name}"`).all()]));
+  return {db,feed,tasks,reading,companies,intent,progress,get,route,request,sweep,recordMonitoring,stored,advance:ms=>{clock+=ms;}};
+}
+const withoutRequestId=({status,body})=>({status,body:JSON.stringify(body).replace(/"requestId":"[^"]*"/u,'')});
+const companyFilter=(f,name)=>compileIntent({title:'Search',configuration:{schemaVersion:1,
+  filters:{companyInclude:[name],companyExclude:null,titleAny:null,locations:null,workplaces:null,employmentTypes:null,postingLanguages:null,seniority:null},residualAi:null},
+  requirements:[{id:'company',text:name,handling:'primary',reason:'Named company.',bindings:[{field:'companyInclude',values:[name]}],companyReference:null}]},f.intent.compilerCapabilities(),{query:name});
+
+test('catalogue and company search: a requested company is in neither, for other readers or for its requester',async t=>{
+  const f=await fixture(t),before=await f.get('/companies?limit=1');
+  await f.request('alice');
+  for(const viewer of [null,'bob','alice'])for(const path of ['/companies','/companies?q=quillmoss'])
+    assert.doesNotMatch(JSON.stringify((await f.get(path,viewer)).body),/quillmoss/iu);
+  assert.deepEqual(await f.get('/companies?limit=1'),before);
+});
+
+test('catalogue order, cursors and search are those of a catalogue without the request, for every reader',async t=>{
+  const [f,plain]=[await fixture(t),await fixture(t)],others=[['aster','Aster'],['zebra','Zebra']].map(([id,name])=>({id:`${id}-job`,companyId:id,companyName:name}));
+  const own=[await f.request('alice'),await f.request('alice',candidate('Aster',{domain:'aster.example.org',websiteUrl:'https://aster.example.org/',evidenceUrls:['https://aster.example.org/']}))].map(({companyId})=>companyId);
+  for(const each of [f,plain]){each.advance(60_000);each.sweep(others);}
+  const stored=({db})=>db.prepare('SELECT * FROM justup_catalogue ORDER BY position').all();
+  assert.deepEqual(stored(f).map(row=>[row.position,row.id]),[[1,'aster'],[2,'listed'],[3,'zebra']]);assert.deepEqual(stored(f),stored(plain));
+  for(const viewer of [null,'bob','alice']) {
+    for(const q of ['quillmoss','quillmoss.example.org','aster.example.org'])assert.deepEqual((await f.get(`/companies?q=${q}`,viewer)).body.items,[],q);
+    let cursor='';
+    for(const expected of ['aster','listed','zebra']) {
+      const page=await f.get(`/companies?limit=1${cursor}`,viewer);
+      assert.deepEqual(page,await plain.get(`/companies?limit=1${cursor}`,viewer));assert.deepEqual(page.body.items.map(item=>item.id),[expected]);
+      cursor=`&cursor=${page.body.nextCursor}`;
+    }
+  }
+  // The requester's own list has them in the same order and finds them by address.
+  const first=(await f.get('/account/companies?view=requested&limit=1','alice')).body,second=(await f.get(`/account/companies?view=requested&limit=1&cursor=${first.nextCursor}`,'alice')).body;
+  assert.deepEqual([...first.items,...second.items].map(item=>item.id),[own[1],own[0]]);assert.equal(second.nextCursor,null);
+  assert.deepEqual((await f.get('/account/companies?view=requested&q=aster.example.org','alice')).body.items.map(item=>item.id),[own[1]]);
+  assert.equal((await f.get(`/account/companies?view=requested&limit=1&cursor=${first.nextCursor}`,'bob')).status,400);
+  assert.equal((await f.get(`/companies?limit=1&cursor=${first.nextCursor}`)).status,400);
+  // From publication on a page that was already open reaches it.
+  const open=(await f.get('/companies?limit=2')).body;f.recordMonitoring(own[0]);
+  assert.deepEqual((await f.get(`/companies?cursor=${open.nextCursor}`)).body.items.map(item=>item.name),['Quillmoss','Zebra']);
+});
+
+test('company address, positions and report: everyone else gets the answer for a company that does not exist',async t=>{
+  const f=await fixture(t),{companyId}=await f.request('alice');
+  for(const viewer of [null,'bob'])for(const suffix of ['','/positions','/report']) {
+    const answer=await f.get(`/companies/${companyId}${suffix}`,viewer);
+    assert.equal(answer.status,404);
+    assert.deepEqual(withoutRequestId(answer),withoutRequestId(await f.get(`/companies/${randomUUID()}${suffix}`,viewer)));
+  }
+});
+
+// The reads of stored postings, while a company being added has postings in the import under its source's ID and
+// an operator has recorded that source, still without a current receipt. Each answers as if nobody had asked.
+const SOURCE='5d0c5c0e-5b7f-4d0e-9a5a-0d1c1f7f3a11',VIEWERS=[null,...Object.keys(TOKENS).map(id=>({account:{id},access:{fullAccess:true,premium:true}}))];
+async function sourceOfRequest(t) {
+  const [f,plain]=[await fixture(t),await fixture(t)],{companyId}=await f.request('alice');
+  f.recordMonitoring(companyId,{current:false,sourceCompanyId:SOURCE});
+  for(const each of [f,plain]){each.advance(60_000);each.sweep([{id:'source-job',companyId:SOURCE,companyName:'Source Name'}]);}
+  return {f,plain,ids:[companyId,requestedCompanyId(f.db,companyId)]};
+}
+
+test('feed page: the postings of a company being added stay with their source and name no request',async t=>{
+  const {f,plain,ids}=await sourceOfRequest(t);
+  for(const viewer of VIEWERS) {
+    const first=f.feed.list({viewer,limit:1}),rest=f.feed.list({viewer,limit:1,cursor:first.continuation.cursor});
+    assert.deepEqual([first,rest].flatMap(page=>page.items.map(item=>[item.id,item.company.id,item.company.name])),[['listed-job','listed','Listed Company'],['source-job',SOURCE,'Source Name']]);
+    assert.deepEqual(f.feed.list({viewer}),plain.feed.list({viewer}));
+    for(const id of ids)assert.equal(JSON.stringify([first,rest]).includes(id),false);
+  }
+});
+
+test('company positions: a company being added has none for anyone, also when its source has postings',async t=>{
+  const {f,plain,ids}=await sourceOfRequest(t);
+  for(const viewer of VIEWERS) {
+    for(const id of ids)assert.throws(()=>f.feed.companyPositions(id,{viewer}),{code:'not_found',status:404});
+    assert.deepEqual(f.feed.companyPositions(SOURCE,{viewer}),plain.feed.companyPositions(SOURCE,{viewer}));
+  }
+});
+
+test('company postings for a report: none under an ID of a company being added, and the source\'s are unchanged',async t=>{
+  const {f,plain,ids}=await sourceOfRequest(t);
+  for(const viewer of VIEWERS) {
+    for(const id of ids)assert.deepEqual(f.feed.companyJobs(id,{viewer}),[]);
+    assert.deepEqual(f.feed.companyJobs(SOURCE,{viewer}).map(job=>[job.id,job.companyId]),[['source-job',SOURCE]]);
+    assert.deepEqual(f.feed.companyJobs(SOURCE,{viewer}),plain.feed.companyJobs(SOURCE,{viewer}));
+  }
+  for(const viewer of [null,'bob','alice'])for(const id of ids)assert.equal((await f.get(`/companies/${id}/report`,viewer)).status,404);
+});
+
+test('single postings: the visible IDs are those of the import and never confirm an ID of a company being added',async t=>{
+  const {f,plain,ids}=await sourceOfRequest(t),asked=['source-job','listed-job',...ids];
+  for(const viewer of VIEWERS) {
+    assert.deepEqual([...f.feed.visibleIds(asked,{viewer})].sort(),['listed-job','source-job']);
+    assert.deepEqual([...plain.feed.visibleIds(asked,{viewer})].sort(),['listed-job','source-job']);
+  }
+});
+
+test('requester: the company is being added in the own catalogue, requests and company page, and has no report or positions',async t=>{
+  const f=await fixture(t),accepted=await f.request('alice');
+  assert.deepEqual(accepted.candidate.coverage,{state:'being_added'});
+  for(const view of ['requested','followed']) {
+    const {body}=await f.get(`/account/companies?view=${view}&q=quill`,'alice');
+    assert.deepEqual(body.items.map(item=>[item.id,item.name,item.coverage.state]),[[accepted.companyId,'Quillmoss','being_added']]);
+    assert.deepEqual((await f.get(`/account/companies?view=${view}`,'bob')).body.items,[]);
+  }
+  const page=await f.get(`/companies/${accepted.companyId}`,'alice');
+  assert.equal(page.status,200);assert.equal(page.body.name,'Quillmoss');assert.equal(page.body.coverage.state,'being_added');assert.equal(page.body.setup,undefined);
+  for(const suffix of ['/positions','/report'])assert.equal((await f.get(`/companies/${accepted.companyId}${suffix}`,'alice')).status,404);
+});
+
+test('follow and priority: a guessed ID of a company being added is unknown to other accounts',async t=>{
+  const f=await fixture(t),{companyId}=await f.request('alice');
+  assert.throws(()=>f.reading.route({method:'PATCH',path:`/follows/${companyId}`,url:new URL('https://preview.example/'),body:{followed:true,expectedRevision:0},accountId:'bob',viewer:{account:{id:'bob'}},interfaceLocale:'en'}),{code:'not_found',status:404});
+  await assert.rejects(f.route('bob','POST',`/account/companies/${companyId}/priority`,{requestKey:'guess'}),{code:'not_found',status:404});
+  assert.equal((await f.route('alice','POST',`/account/companies/${companyId}/priority`,{requestKey:'own'})).body.request.companyId,companyId);
+});
+
+test('posting search: a requested company is no filter value and leaves the filter of a listed company with its name alone',async t=>{
+  const f=await fixture(t);
+  await f.request('alice');await f.request('alice',candidate('Listed Company',{domain:'other.example.org',websiteUrl:'https://other.example.org/',evidenceUrls:['https://other.example.org/']}));
+  assert.doesNotMatch(JSON.stringify(f.intent.compilerCapabilities()),/quillmoss|other\.example/iu);
+  assert.deepEqual(companyFilter(f,'Listed Company').value.configuration.filters.companyInclude,['listed']);
+  assert(companyFilter(f,'Quillmoss').diagnostics.some(item=>item.code==='unknown_value'));
+  for(const {companyId} of f.progress.pending().items)f.recordMonitoring(companyId);
+  assert.deepEqual(companyFilter(f,'Listed Company').value.configuration.filters.companyInclude,['listed'],'also once both are in the catalogue');
+  assert.equal(companyFilter(f,'Quillmoss').ok,true);
+});
+
+const second=candidate('Quillmoss GmbH',{websiteUrl:'https://www.quillmoss.example.org',evidenceUrls:['https://quillmoss.example.org/imprint?ref=bob']});
+const requestsOf=async(f,owner)=>(await f.get('/company-requests',owner)).body.items;
+
+test('a second requester joins the request and cannot tell that there was a first',async t=>{
+  const f=await fixture(t),first=await f.request('alice',candidate(),'Secret scope of the first'),shared=requestedCompanyId(f.db,first.companyId);
+  f.progress.update({companyId:shared,expectedRevision:1,state:'in_progress',reason:'source_validation_pending'});
+  f.advance(60_000);
+  const own=await f.request('bob',second);
+  assert.equal(requestedCompanyId(f.db,own.companyId),shared);
+  assert.deepEqual(f.progress.pending().items.map(item=>[item.companyId,item.state]),[[shared,'in_progress']]);
+  assert.equal(new Set([shared,first.companyId,own.companyId]).size,3);
+  // The same shape and times as for a company nobody asked for before.
+  const alone=await f.request('bob',candidate('Nobody Else',{domain:'alone.example.org',websiteUrl:'https://alone.example.org/',evidenceUrls:['https://alone.example.org/']}));
+  assert.deepEqual({...own.setup,companyId:null},{...alone.setup,companyId:null});
+  const seen=JSON.stringify([own,await requestsOf(f,'bob'),f.reading.follows('bob'),(await f.get(`/companies/${own.companyId}`,'bob')).body,
+    ...await Promise.all(['requested','followed'].map(async view=>(await f.get(`/account/companies?view=${view}`,'bob')).body.items))]);
+  assert.match(seen,/Quillmoss GmbH/u);
+  for(const trace of ['alice','Secret scope','in_progress','"Quillmoss"','/about','2026-11-01T12:00:00',shared,first.companyId])assert.equal(seen.includes(trace),false,trace);
+  for(const id of [shared,first.companyId])assert.equal((await f.get(`/companies/${id}`,'bob')).status,404);
+});
+
+for(const others of [false,true])test(`deleting a request and asking again looks the same ${others?'while another account has asked for the company':'for the only requester'}`,async t=>{
+  const f=await fixture(t);if(others)await f.request('alice');
+  const before=await f.request('bob',second),again=await f.request('bob',second,'Another scope');
+  assert.equal(again.companyId,before.companyId,'one account has one ID for the company');
+  for(const {id} of [before,again])await f.route('bob','DELETE',`/company-requests/${id}`);
+  assert.equal((await f.get(`/companies/${before.companyId}`,'bob')).status,404);
+  const after=await f.request('bob',second);
+  assert.notEqual(after.companyId,before.companyId);
+  assert.equal((await f.get(`/companies/${before.companyId}`,'bob')).status,404);
+  assert.deepEqual(f.reading.follows('bob').items.map(item=>item.companyId),[after.companyId]);
+  assert.equal(after.setup.state,'queued');assert.equal(after.setup.revision,1);
+});
+
+// One account's two requests, with Alice's wording in the shared entry or without it.
+for(const [title,again,sameId] of [
+  ['the same name at another address',candidate('Quillmoss GmbH',{websiteUrl:'https://quillmoss.example.org/en'}),true],
+  ['another name at another address',candidate('Quillmoss',{websiteUrl:'https://quillmoss.example.org/en'}),false],
+])for(const others of [false,true])test(`two requests for ${title} ${sameId?'share an ID':'have two IDs'} ${others?'also after another account asked':'for the only requester'}`,async t=>{
+  const f=await fixture(t);if(others)await f.request('alice');
+  const one=await f.request('bob',candidate('Quillmoss GmbH')),two=await f.request('bob',again,'Another scope');
+  assert.equal(one.companyId===two.companyId,sameId);
+  const own=sameId?[one.companyId]:[one.companyId,two.companyId];
+  assert.deepEqual(new Set(f.reading.follows('bob').items.map(item=>item.companyId)),new Set(own));
+  assert.equal((await f.get('/account/companies?view=requested','bob')).body.items.length,own.length);
+  // The operator sees one row for each company: with Alice's request, all three lead to hers.
+  const queue=f.progress.pending({limit:50}).items;
+  assert.equal(queue.length,others||sameId?1:2);
+  assert.equal(new Set(queue.map(item=>item.companyId)).size,queue.length);
+  await f.route('bob','DELETE',`/company-requests/${two.id}`);
+  assert.equal((await f.get(`/companies/${one.companyId}`,'bob')).status,200);
+  assert.equal((await f.get(`/companies/${two.companyId}`,'bob')).status,sameId?200:404);
+});
+
+test('recording current monitoring puts the company into the catalogue for everyone, and an unavailable receipt does not',async t=>{
+  const f=await fixture(t),{id,companyId}=await f.request('alice'),shared=requestedCompanyId(f.db,companyId);
+  f.recordMonitoring(companyId,{current:false});
+  assert.equal((await f.get(`/companies/${shared}`)).status,404);
+  f.recordMonitoring(companyId);
+  for(const suffix of ['','/positions','/report'])assert.equal((await f.get(`/companies/${shared}${suffix}`)).status,200);
+  const [listed]=(await f.get('/companies?q=quillmoss')).body.items;
+  assert.equal(listed.setup.state,'monitoring');assert.deepEqual(listed.evidence,[]);
+  f.advance(60_000);f.recordMonitoring(companyId,{current:false});
+  assert.equal((await f.get(`/companies/${shared}`)).status,200,'a later gap in monitoring does not withdraw it');
+  await f.route('alice','DELETE',`/company-requests/${id}`);
+  assert.equal((await f.get(`/companies/${shared}`)).status,200);
+});
+
+test('at publication the links, follows, requests and priority of every requester continue at the catalogue ID',async t=>{
+  const f=await fixture(t),first=await f.request('alice'),shared=requestedCompanyId(f.db,first.companyId);
+  f.advance(DAY);const own=await f.request('bob',second);
+  f.recordMonitoring(first.companyId);
+  for(const [owner,{companyId}] of [['alice',first],['bob',own]]) {
+    const {status,body}=await f.get(`/companies/${companyId}`,owner);
+    assert.equal(status,200);assert.equal(body.id,shared);assert.equal(body.movedFrom,companyId);
+    assert.deepEqual(f.reading.follows(owner).items.map(item=>item.companyId),[shared]);
+    assert.deepEqual((await requestsOf(f,owner)).map(item=>[item.companyId,item.candidate.companyId]),[[shared,shared]]);
+    for(const view of ['requested','followed'])assert.deepEqual((await f.get(`/account/companies?view=${view}`,owner)).body.items.map(item=>item.id),[shared]);
+  }
+  assert.equal((await f.get(`/companies/${shared}`)).body.movedFrom,undefined);
+  assert.equal((await f.route('bob','POST',`/account/companies/${own.companyId}/priority`,{requestKey:'after'})).body.request.id,own.id);
+  const unfollowed=f.reading.route({method:'PATCH',path:`/follows/${own.companyId}`,url:new URL('https://preview.example/'),body:{followed:false,expectedRevision:1},accountId:'bob',viewer:{account:{id:'bob'}},interfaceLocale:'en'}).body;
+  assert.deepEqual(unfollowed.items,[]);
+});
+
+test('a request made after monitoring was recorded shows no progress time from before it',async t=>{
+  const f=await fixture(t),{companyId}=await f.request('alice');f.recordMonitoring(companyId);
+  f.advance(30_000);
+  const own=await f.request('bob',second);
+  assert.equal(own.setup.updatedAt,own.createdAt);
+});
+
+test('the catalogue never takes evidence links from a request, and a withdrawn request leaves the wording of one that remains',async t=>{
+  const f=await fixture(t),first=await f.request('alice',candidate('Quillmoss',{websiteUrl:'https://quillmoss.example.org/alice?from=alice'})),own=await f.request('bob',{...second,websiteUrl:'https://quillmoss.example.org/',name:'Quillmoss'});
+  const [reviewed]=f.progress.pending().items;
+  assert.equal(reviewed.websiteUrl,'https://quillmoss.example.org/alice?from=alice');
+  await f.route('alice','DELETE',`/company-requests/${first.id}`);
+  const [now]=f.progress.pending().items;
+  assert.equal(now.companyId,reviewed.companyId);assert.equal(now.websiteUrl,'https://quillmoss.example.org/');
+  assert.equal(now.revision,reviewed.revision+1,'monitoring approved for the earlier wording is refused');
+  f.recordMonitoring(own.companyId);
+  const {body}=await f.get(`/companies/${now.companyId}`);
+  assert.equal(body.websiteUrl,'https://quillmoss.example.org/');assert.doesNotMatch(JSON.stringify(body),/alice|\/about|imprint/u);
+});
+
+test('deleting a request or an account leaves nothing of it, and the company goes with its last request',async t=>{
+  const f=await fixture(t),first=await f.request('alice'),own=await f.request('bob',{...second,name:'Moosfeder',websiteUrl:'https://quillmoss.example.org'});
+  assert.equal(requestedCompanyId(f.db,own.companyId),requestedCompanyId(f.db,first.companyId));
+  await f.route('alice','DELETE',`/company-requests/${first.id}`);
+  assert.equal((await f.get(`/companies/${first.companyId}`,'alice')).status,404);
+  assert.deepEqual(f.reading.follows('alice').items,[]);
+  assert.equal((await f.get(`/companies/${own.companyId}`,'bob')).status,200);
+  // Alice's account still exists; of her request nothing is left beside Bob's.
+  for(const trace of [first.id,first.companyId,'Quillmoss"','/about'])assert.equal(f.stored().includes(trace),false,trace);
+  for(const [owner,request,order] of [['bob',own,['companies','reading']],['alice',await f.request('alice'),['reading','companies']]]) {
+    f.db.exec('BEGIN IMMEDIATE');
+    for(const service of order)f[service].deleteAccountData(owner);
+    f.tasks.deleteOwner(owner);f.db.exec('COMMIT');
+    for(const trace of [owner,request.id,request.companyId])assert.equal(f.stored().includes(trace),false,`${trace} after ${order.join(', ')}`);
+  }
+  assert.doesNotMatch(f.stored(),/quillmoss|moosfeder/iu);
+  for(const table of ['justup_requested_companies','justup_requested_company_handles','justup_company_setups'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
+});
+
+test('input that could disguise what the operator reads in a terminal is refused',async t=>{
+  const f=await fixture(t);
+  for(const code of [0x1b,0x85,0x9b,0x061c,0x200e,0x200f,0x2028,0x202e,0x2066,0x2069])for(const body of [{input:`Quill${String.fromCodePoint(code)}moss`},{input:'Quillmoss',scope:`a${String.fromCodePoint(code)}b`}])
+    await assert.rejects(async()=>f.route('alice','POST','/company-requests',{...body,requestKey:'control'}),{code:'invalid_input'},code.toString(16));
+});
