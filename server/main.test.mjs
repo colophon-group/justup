@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { openStore } from './store.mjs';
-import { SCHEMA_VERSION } from './schema.mjs';
 import { tmpdir } from 'node:os';
 import { createApplication, prepareRestoredDatabase, configFromEnv } from './main.mjs';
 // configFromEnv is the deployed entry and requires the trusted ingress secret.

@@ -96,6 +96,9 @@ test('catalogue order, cursors and search are those of a catalogue without the r
       cursor=`&cursor=${page.body.nextCursor}`;
     }
   }
+  const totals=async(path,viewer)=>{const {total,monitoring}=(await f.get(path,viewer)).body;return [total,monitoring];};
+  for(const viewer of [null,'bob','alice'])assert.deepEqual([await totals('/companies',viewer),await totals('/companies?q=quillmoss',viewer)],[[3,0],[0,0]]);
+  assert.deepEqual(await totals('/account/companies?view=requested&limit=1','alice'),[2,0]);assert.deepEqual(await totals('/account/companies?view=requested','bob'),[0,0]);
   // The requester's own list has them in the same order and finds them by address.
   const first=(await f.get('/account/companies?view=requested&limit=1','alice')).body,second=(await f.get(`/account/companies?view=requested&limit=1&cursor=${first.nextCursor}`,'alice')).body;
   assert.deepEqual([...first.items,...second.items].map(item=>item.id),[own[1],own[0]]);assert.equal(second.nextCursor,null);
@@ -105,6 +108,7 @@ test('catalogue order, cursors and search are those of a catalogue without the r
   // From publication on a page that was already open reaches it.
   const open=(await f.get('/companies?limit=2')).body;f.recordMonitoring(own[0]);
   assert.deepEqual((await f.get(`/companies?cursor=${open.nextCursor}`)).body.items.map(item=>item.name),['Quillmoss','Zebra']);
+  assert.deepEqual(await totals('/companies'),[4,1]);
 });
 
 test('company address, positions and report: everyone else gets the answer for a company that does not exist',async t=>{

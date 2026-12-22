@@ -10,7 +10,7 @@ import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { CompanyMark } from '../../shared/CompanyMark.tsx';
 import { useViewportReveal } from '../../shared/useViewportReveal.ts';
 import {
-  canPrioritize, catalogueCount, catalogueEmptyState, catalogueEndLine, catalogueStatus, companyCountText, monitoringCount,
+  canPrioritize, catalogueEmptyState, catalogueEndLine, catalogueStatus, companyCountText,
   requestNotes, useMonitoringClock, type CatalogueView, type MonitoringClock,
 } from './presentation.ts';
 import { useRequestedCompanies, type RequestedCompanies } from './useRequestedCompanies.ts';
@@ -44,8 +44,10 @@ export function CompaniesPage({ client, active, connected = true, session = null
   const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'failed'>(initialCompanies ? 'ready' : 'idle');
   const [paging, setPaging] = useState(false);
   const [error, setError] = useState('');
-  // The monitoring stat describes the whole unfiltered catalogue, so it keeps the last whole read of it across views and searches.
-  const [census, setCensus] = useState<Company[] | null>(null);
+  // Companies of this view and search on every page, those already unfollowed below included.
+  const [total, setTotal] = useState(initialCatalogue?.total ?? 0);
+  // The monitoring stat describes the whole public catalogue, so it stays across views and searches.
+  const [monitoring, setMonitoring] = useState(initialCatalogue?.monitoring ?? null);
   // The Followed view reads again when a follow is added anywhere (a report, another tab, an accepted request);
   // removals are applied to the shown rows at once. The Requested view reads again with every new request list.
   const followIds = follows?.available ? [...follows.items].sort().join('\n') : '';
@@ -64,14 +66,16 @@ export function CompaniesPage({ client, active, connected = true, session = null
   const [itemsKey, setItemsKey] = useState(initialKey);
   const currentKey = useRef(key); currentKey.current = key;
   const ids = useRef(new Set(initialCompanies?.map(company => company.id)));
+  // Loaded rows of the Followed view that the reader has unfollowed: they are counted in `total` and not shown.
+  const unfollowedRows = useRef(0);
   const pageRequest = useRef<AbortController | null>(null);
   const tail = useRef<HTMLDivElement>(null);
   const queryInput = useRef<HTMLInputElement>(null);
   const followedFilter = useRef<HTMLButtonElement>(null);
   const unfollowed = useRef<string | null>(null);
-  const loadPage = useCallback((cursor: string | null, signal: AbortSignal): Promise<CompanyCataloguePage> => {
+  const loadPage = useCallback((cursor: string | null, signal: AbortSignal): Promise<Omit<CompanyCataloguePage, 'monitoring'> & { monitoring: number | null }> => {
     if (view === 'all') return client.getCompanyCataloguePage(search.query, cursor, signal);
-    if (!owner) return Promise.resolve({ items: [], nextCursor: null });
+    if (!owner) return Promise.resolve({ items: [], nextCursor: null, total: 0, monitoring: null });
     return client.getAccountCompanyPage(view, search.query, cursor, signal).then(page => {
       if (page.accountId !== owner) throw new Error('The company directory could not be verified. Please try again shortly.');
       return page;
@@ -86,7 +90,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
     loadPage(null, controller.signal).then(page => {
       if (controller.signal.aborted || currentKey.current !== key) return;
       loaded.current = key; ids.current = new Set(page.items.map(company => company.id));
-      setItems(page.items); setItemsKey(key); setNextCursor(page.nextCursor); setStatus('ready');
+      setItems(page.items); setItemsKey(key); setNextCursor(page.nextCursor); setTotal(page.total); setMonitoring(current => page.monitoring ?? current); setStatus('ready');
     }).catch(failure => {
       if (!isAbortError(failure) && !controller.signal.aborted) { setError(errorText(failure)); setStatus('failed'); }
     });
@@ -102,13 +106,14 @@ export function CompaniesPage({ client, active, connected = true, session = null
       // A company renamed since it was read can come again further down; the row stays where it is.
       const added = page.items.filter(company => !ids.current.has(company.id));
       added.forEach(company => ids.current.add(company.id));
-      setItems(previous => [...previous, ...added]); setNextCursor(page.nextCursor);
+      setItems(previous => [...previous, ...added]); setNextCursor(page.nextCursor); setTotal(page.total + unfollowedRows.current); setMonitoring(current => page.monitoring ?? current);
     }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setError(errorText(failure)); })
       .finally(() => { if (!controller.signal.aborted && currentKey.current === key) setPaging(false); });
   }, [error, key, loadPage, nextCursor, paging, t]);
   // In the Followed view a company leaves the list as soon as its unfollow is acknowledged.
   const followsKnown = !!follows?.available && !follows.error && (follows.items.size > 0 || !follows.busy);
   const rows = view === 'followed' && followsKnown ? items.filter(company => follows!.items.has(company.id)) : items;
+  unfollowedRows.current = items.length - rows.length;
   useEffect(() => {
     const id = unfollowed.current;
     if (id === null || rows.some(company => company.id === id)) return;
@@ -117,7 +122,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
   }, [rows]);
   const { visible, revealing, initialCount } = useViewportReveal({ items: rows, resetKey: key, tailRef: tail, active,
     loading: status === 'loading' || paging, hasMore: !!nextCursor && !error, onNeedMore: more, prerenderedCount: initialCompanies?.length ?? 0 });
-  const monitoringTime = useMonitoringClock([...items, ...census ?? []].map(company => company.setup), monitoringClock);
+  const monitoringTime = useMonitoringClock(items.map(company => company.setup), monitoringClock);
   function reload(nextQuery = search.query) {
     const criteria = nextQuery.trim();
     const params = new URLSearchParams(); if (criteria) params.set('q', criteria);
@@ -127,12 +132,10 @@ export function CompaniesPage({ client, active, connected = true, session = null
   }
   function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); reload(query); }
   function browseAll() { setView('all'); setQuery(''); reload(''); queryInput.current?.focus({ preventScroll: true }); }
-  // A Requested list read before the request list is read again may be out of date, so it is not yet whole.
-  const whole = status === 'ready' && itemsKey === key && fromStart && !nextCursor && !error && !(view === 'requested' && requests.refreshing);
-  const count = catalogueCount(rows, whole);
-  const isCensus = view === 'all' && !search.query && whole;
-  useEffect(() => { if (isCensus) setCensus(items); }, [isCensus, items]);
-  const monitoring = monitoringCount(isCensus ? items : census ?? [], isCensus || census !== null, monitoringTime);
+  // A Requested list read before the request list is read again may be out of date.
+  const current = status === 'ready' && itemsKey === key && !(view === 'requested' && requests.refreshing);
+  const whole = current && fromStart && !nextCursor && !error;
+  const count = current ? total - unfollowedRows.current : null;
   // Without the request list, only a search can tell that the reader has requests the search did not match.
   const hasRequests = !owner ? false : (requests.loaded ? requests.items.size > 0 : !!search.query);
   const empty = whole && !rows.length ? catalogueEmptyState(view, search.query, view === 'followed' ? !!follows?.available && follows.items.size > 0 : hasRequests) : null;

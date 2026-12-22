@@ -42,6 +42,7 @@ test('pages hold every matching company once, in name order and by ID for equal 
     const expected = companies.filter(([, name]) => name.toLocaleLowerCase('en').includes(q.trim().toLocaleLowerCase('en')))
       .sort(([a, x], [b, y]) => x.localeCompare(y, 'en') || (a < b ? -1 : 1)).map(([id]) => id);
     for (const limit of [1, 7, 50]) assert.deepEqual(f.walk({ q, limit }), expected, `${q} by ${limit}`);
+    assert.equal(f.feed.companies({ q, limit: 1 }).total, expected.length, q);
   }
 });
 
@@ -80,6 +81,17 @@ test('a web address finds the company with that official host, and a plain word 
   assert.deepEqual(f.walk({ q: 'quillmoss.example.net' }), [listed]);
   assert.deepEqual(new Set(f.walk({ q: 'example.org' })), new Set(['acme', 'other', 'dotted', 'umlaut']));
   for (const q of ['group', 'net', 'https://', 'www.']) assert.deepEqual(f.walk({ q }), [], q);
+});
+
+test('the monitoring total covers the whole catalogue and counts what the rows call monitored', (t) => {
+  const f = fixture(t), receipt = f.db.prepare("INSERT INTO justup_company_monitoring VALUES(?,?,?,'rev','sha',?,?,?)");
+  f.sweep([['a', 'Alder'], ['b', 'Birch'], ['c', 'Cedar'], ['d', 'Damson']]);
+  for (const [board, company, expiresAt] of [['a1', 'a', AT + 10 * MINUTE], ['a2', 'a', AT + 20 * MINUTE], ['b1', 'b', AT + 10 * MINUTE], ['absent', 'absent', AT + 20 * MINUTE]]) receipt.run(board, company, company, AT, AT, expiresAt);
+  receipt.run('d1', 'd', 'd', AT, null, null);
+  const counted = () => { const { items, monitoring } = f.feed.companies(); assert.equal(items.filter((company) => company.setup.state === 'monitoring').length, monitoring); return monitoring; };
+  assert.equal(counted(), 2); assert.equal(f.feed.companies({ q: 'cedar', limit: 1 }).monitoring, 2);
+  f.advance(9 * MINUTE); assert.equal(counted(), 1);
+  f.advance(10 * MINUTE); assert.equal(counted(), 0);
 });
 
 test('a sweep that changes no company leaves the catalogue unwritten', (t) => {

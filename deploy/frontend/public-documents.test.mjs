@@ -24,7 +24,7 @@ test('public documents have real shared HTML, canonical localized URLs, no priva
     assert.deepEqual([...options.headers], [['accept', 'application/json'], ['x-justup-client-ip', clientAddress], ['x-justup-ingress', ingressSecret]]);
     assert.equal(options.redirect, 'manual');
     assert.equal(options.cache, 'no-store');
-    return json(url.pathname.endsWith('/companies') ? { items: [company], nextCursor: null, account: 'PRIVATE_CANARY' } : company);
+    return json(url.pathname.endsWith('/companies') ? { items: [company], nextCursor: null, total: 1, monitoring: 0, account: 'PRIVATE_CANARY' } : company);
   });
   const root = await handle(request('/'), environment());
   const rootHTML = await root.text();
@@ -90,7 +90,7 @@ test('public serialized markup cannot break out of its inert template or metadat
 test('replacement patterns in a query or a company name reach the page as plain text', async () => {
   const text = "US$& $' $` $$ more", payload = { ...company, name: text };
   const bootstrap = html => JSON.parse(html.match(/<template id="public-bootstrap" data-public="([^"]*)"><\/template>/)[1].replace(/&quot;|&#39;|&lt;|&gt;|&amp;/g, entity => ({ '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>', '&amp;': '&' })[entity]));
-  const list = await createPublicHandler(() => json({ items: [payload], nextCursor: null, coverage: { state: 'imported_snapshot' } }))(request(`/companies?${new URLSearchParams({ q: text })}`), environment());
+  const list = await createPublicHandler(() => json({ items: [payload], nextCursor: null, total: 1, monitoring: 0, coverage: { state: 'imported_snapshot' } }))(request(`/companies?${new URLSearchParams({ q: text })}`), environment());
   assert.equal(list.status, 200);
   const catalogue = bootstrap(await list.text());
   assert.equal(catalogue.catalogue.query, text); assert.equal(catalogue.companies[0].name, text);
@@ -110,7 +110,7 @@ test('public catalogue pages preserve only catalogue criteria and expose real co
     const url = new URL(target);
     assert.equal(url.searchParams.get('limit'), '20');
     assert.equal(url.searchParams.get('q'), 'public');
-    return json({ items: [company], nextCursor: url.searchParams.has('cursor') ? null : 'signed-public-next', coverage: { state: 'imported_snapshot' } });
+    return json({ items: [company], nextCursor: url.searchParams.has('cursor') ? null : 'signed-public-next', total: 1, monitoring: 0, coverage: { state: 'imported_snapshot' } });
   });
   const first = await handle(request('/companies?q=public'), environment('production'));
   assert.equal(first.status, 200); assert.match(first.headers.get('X-Robots-Tag'), /noindex/);
@@ -119,7 +119,7 @@ test('public catalogue pages preserve only catalogue criteria and expose real co
   assert.match(html, /rel="canonical" href="https:\/\/public.justup.test\/companies"/);
   const next = await handle(request('/companies?q=public&cursor=signed-public-next'), environment('production'));
   assert.equal(next.status, 200); assert.doesNotMatch(await next.text(), /More companies/);
-  const unbounded = await createPublicHandler(() => json({ items: Array.from({ length: 21 }, (_, i) => ({ ...company, id: String(i) })), nextCursor: null }))(request('/companies'), environment());
+  const unbounded = await createPublicHandler(() => json({ items: Array.from({ length: 21 }, (_, i) => ({ ...company, id: String(i) })), nextCursor: null, total: 21, monitoring: 0 }))(request('/companies'), environment());
   assert.equal(unbounded.status, 503);
 });
 test('indexable company HTML excludes unapproved legacy links and browser-local company URLs', async () => {
@@ -133,7 +133,7 @@ test('indexable company HTML excludes unapproved legacy links and browser-local 
   assert.doesNotMatch(html, /Verified career-page links are unavailable|No successful check reported/);
 });
 test('production public filtered catalogue stays noindex and follow without weakening preview or API privacy', async () => {
-  const handle = createPublicHandler(() => json({ items: [company], nextCursor: null }));
+  const handle = createPublicHandler(() => json({ items: [company], nextCursor: null, total: 1, monitoring: 0 }));
   const production = await handle(request('/companies?q=Public'), environment('production'));
   assert.equal(production.status, 200); assert.equal(production.headers.get('X-Robots-Tag'), 'noindex, follow');
   const preview = await handle(request('/companies?q=Public'), environment());
@@ -223,7 +223,7 @@ test('direct GET and HEAD public metadata remains route-specific in both release
     const path = new URL(target).pathname;
     if (path.endsWith('/missing')) return json({}, 404);
     if (path.endsWith('/unavailable')) return json({}, 503);
-    return json(path.endsWith('/companies') ? { items: [company], nextCursor: null } : path.endsWith('/report') ? {} : company);
+    return json(path.endsWith('/companies') ? { items: [company], nextCursor: null, total: 1, monitoring: 0 } : path.endsWith('/report') ? {} : company);
   });
   for (const mode of ['preview', 'production']) {
     const env = environment(mode);

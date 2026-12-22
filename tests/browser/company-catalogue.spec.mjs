@@ -25,12 +25,12 @@ async function readerApi(page, { followed = ['northline'], ...overrides } = {}) 
   const handlers = {
     'GET /session': reader(),
     'GET /follows': snapshot,
-    'GET /companies': call => ({ items: catalogue.filter(item => item.name.toLowerCase().includes((call.url.searchParams.get('q') || '').toLowerCase())), nextCursor: null }),
+    'GET /companies': call => ({ items: catalogue.filter(item => item.name.toLowerCase().includes((call.url.searchParams.get('q') || '').toLowerCase())), monitoring: 1 }),
     'GET /account/companies': call => {
       const view = call.url.searchParams.get('view');
       const ids = view === 'followed' ? account.follows : account.requests;
       const query = (call.url.searchParams.get('q') || '').toLowerCase();
-      return { accountId: 'reader', view, items: catalogue.filter(item => ids.has(item.id) && item.name.toLowerCase().includes(query)), nextCursor: null };
+      return { accountId: 'reader', view, items: catalogue.filter(item => ids.has(item.id) && item.name.toLowerCase().includes(query)), monitoring: 1 };
     },
     'GET /company-requests': () => ({ items: [...account.requests].map(([id, priority]) => accepted(id, priority)) }),
     'POST /account/companies/meridian/priority': () => { account.requests.set('meridian', 'premium'); follow('meridian'); return { request: accepted('meridian', 'premium') }; },

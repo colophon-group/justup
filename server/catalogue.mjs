@@ -59,20 +59,31 @@ function positionOf(db, last) {
 }
 
 /**
- * At most `limit` public companies ({id, name}) that match `text`, which is
- * trimmed and in lower case, after the company `last` ({id, name}) when given.
- * It reads more than once, so a sweep must not commit in between.
+ * The public companies that match `text`, which is trimmed and in lower case:
+ * their number `total`, and as `rows` at most `limit` of them ({id, name}),
+ * after the company `last` ({id, name}) when given. It reads more than once, so
+ * a sweep must not commit in between.
  */
 export function cataloguePage(db, { text, last, limit }) {
-  return db.prepare(`SELECT id,name FROM justup_catalogue WHERE position>$after AND ${MATCHES} ORDER BY position LIMIT $limit`)
-    .all({ ...search(text), after: last ? positionOf(db, last) : 0, limit });
+  const criteria = search(text);
+  const total = db.prepare(text ? `SELECT count(*) AS n FROM justup_catalogue WHERE ${MATCHES}` : 'SELECT coalesce(max(position),0) AS n FROM justup_catalogue')
+    .get(text ? criteria : {}).n;
+  const rows = db.prepare(`SELECT id,name FROM justup_catalogue WHERE position>$after AND ${MATCHES} ORDER BY position LIMIT $limit`)
+    .all({ ...criteria, after: last ? positionOf(db, last) : 0, limit });
+  return { total, rows };
 }
 
 /** The same for one account: of the public companies `ids`, and of `privateCompanies`, which only this account sees. */
 export function accountCataloguePage(db, { ids, privateCompanies, text, last, limit }) {
   const unlisted = privateCompanies.map(({ id, name, websiteUrl }) => folded({ id, name, hosts: dotted(new URL(websiteUrl).hostname) }));
-  return db.prepare(`SELECT id,name FROM (SELECT id,name,name_fold,hosts FROM justup_catalogue WHERE id IN (SELECT value FROM json_each($ids))
+  const matching = db.prepare(`SELECT id,name FROM (SELECT id,name,name_fold,hosts FROM justup_catalogue WHERE id IN (SELECT value FROM json_each($ids))
       UNION ALL SELECT value->>'id',value->>'name' AS name,value->>'nameFold' AS name_fold,value->>'hosts' AS hosts FROM json_each($unlisted)) WHERE ${MATCHES}`)
-    .all({ ...search(text), ids: JSON.stringify(ids), unlisted: JSON.stringify(unlisted) })
-    .filter((company) => !last || compare(company, last) > 0).sort(compare).slice(0, limit);
+    .all({ ...search(text), ids: JSON.stringify(ids), unlisted: JSON.stringify(unlisted) });
+  return { total: matching.length, rows: matching.filter((company) => !last || compare(company, last) > 0).sort(compare).slice(0, limit) };
+}
+
+/** How many public companies have a current monitoring receipt at `at`. */
+export function monitoredCompanies(db, at) {
+  return db.prepare(`SELECT count(*) AS n FROM justup_catalogue WHERE id IN
+    (SELECT company_id FROM justup_company_monitoring WHERE observed_at<=? AND expires_at>?)`).get(at, at).n;
 }

@@ -13,6 +13,8 @@ test('public company reports and catalogue work without JavaScript', async ({ br
   expect(iconResponse.ok()).toBe(true);
   expect(iconResponse.headers()['content-type']).toBe('image/svg+xml');
   await expect(page.locator('#company-list [data-company]')).toHaveCount(20);
+  // The totals cover every page, also on a page that starts further down.
+  for (const text of [['#company-count', '30 companies'], ['.coverage-stats', '7monitoring']]) await expect(page.locator(text[0])).toHaveText(text[1]);
   await page.getByRole('link', { name: 'More companies' }).click();
   await expect(page.locator('#company-list [data-company]')).toHaveCount(10);
   await page.goBack();

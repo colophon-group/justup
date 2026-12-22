@@ -244,6 +244,10 @@ export interface CompanyReport {
 export interface CompanyCataloguePage {
   items: Company[];
   nextCursor: string | null;
+  /** All companies of this view that match the search, on this page or not. */
+  total: number;
+  /** Companies of the whole public catalogue that are monitored now. */
+  monitoring: number;
 }
 /** The signed-in account's own catalogue rows: companies it follows or has requested. */
 export type AccountCatalogueView = "followed" | "requested";

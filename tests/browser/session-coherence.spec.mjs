@@ -121,7 +121,7 @@ async function sharedAccounts(context, baseURL, options = {}) {
         await respond(route, completed(items, revision, `${owner}-search`)); return;
       }
     }
-    if (path === '/companies') { await respond(route, { items: [], nextCursor: null }); return; }
+    if (path === '/companies') { await respond(route, { items: [], nextCursor: null, total: 0, monitoring: 0 }); return; }
     await respond(route, { error: { code: 'unavailable', message: 'Unavailable in this test.' } }, 503);
   });
   return { state, calls, workspace,

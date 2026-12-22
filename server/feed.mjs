@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createCursors } from './cursors.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, problem, transaction } from './store.mjs';
-import { accountCataloguePage, cataloguePage } from './catalogue.mjs';
+import { accountCataloguePage, cataloguePage, monitoredCompanies } from './catalogue.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
 import {initializeRequestedCompanies,createRequestedCompanies} from './requested-companies.mjs';
@@ -146,15 +146,15 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     // place in the order, whatever changed in the catalogue since.
     const kind = privateScope ? `companies:${privateScope.view}:${privateScope.ownerId}` : 'companies', scope = { q: text };
     const criteria = { text, last: cursor == null ? null : cursors.read(cursor, kind, scope), limit: limit + 1 }, ownerId = privateScope?.ownerId ?? null;
-    let rows;
+    let found;
     if (privateScope) {
       const ids = [...new Set(privateScope.companyIds.map(canonicalId))];
       // Companies being added are in the pages of their requester only.
       const privateCompanies = ids.map(id => requests.privateTo(ownerId, id)).filter(Boolean);
-      rows = accountCataloguePage(db, { ...criteria, ids, privateCompanies });
-    } else rows = transaction(db, () => cataloguePage(db, criteria), 'DEFERRED');
-    const page = rows.slice(0, limit), { id, name } = page.at(-1) ?? {};
-    return { items: page.map(row => company(row.id, { ownerId })), coverage: coverageAt(at),
+      found = accountCataloguePage(db, { ...criteria, ids, privateCompanies });
+    } else found = transaction(db, () => cataloguePage(db, criteria), 'DEFERRED');
+    const { rows, total } = found, page = rows.slice(0, limit), { id, name } = page.at(-1) ?? {};
+    return { items: page.map(row => company(row.id, { ownerId })), coverage: coverageAt(at), total, monitoring: monitoredCompanies(db, at),
       nextCursor: rows.length > limit ? cursors.issue(kind, scope, { id, name }) : null };
   }
   const companies = ({q='',cursor=null,limit=20}={}) => companyPage({q,cursor,limit});
