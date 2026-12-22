@@ -1,0 +1,3 @@
+# The deployment login may run one command as root, without arguments. The command reads its request from SSH_ORIGINAL_COMMAND.
+Defaults!/usr/local/sbin/justup-deploy env_keep += "SSH_ORIGINAL_COMMAND", !requiretty
+justup-deploy ALL=(root) NOPASSWD: /usr/local/sbin/justup-deploy ""

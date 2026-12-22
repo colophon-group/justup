@@ -116,7 +116,7 @@ export function stageSearchChanges(db) {
 export const compactTitles = (db) => db.exec("INSERT INTO justup_job_titles(justup_job_titles) VALUES('optimize')");
 
 /** The conditions on `justup_job_feed f` for one filter configuration. An empty list of values matches nothing. */
-function conditions(db, filters) {
+export function conditions(db, filters) {
   const sql = [], values = [];
   const add = (condition, ...bound) => { sql.push(` AND ${condition}`); values.push(...bound); };
   for (const [list, operator] of [[filters.companyInclude, 'IN'], [filters.companyExclude, 'NOT IN']]) {

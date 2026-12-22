@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
+import {createCursors} from './cursors.mjs';
 import { createIntentService,compileIntent,intentCapabilities,primaryFilter,intentModelInput,INTENT_CACHE_TTL_MS } from './intent.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
@@ -30,7 +31,7 @@ function fixture(answers={search_intent:async()=>output({titleAny:['backend']})}
     publicView(t,result=null){return {id:t.id,kind:t.kind,status:t.status,createdAt:t.createdAt,updatedAt:t.updatedAt,result:['succeeded','warning'].includes(t.status)?result:null,error:null};},
   };
   const jobs=[job('a'),job('b',{title:'Designer',companyId:'other',companyName:'Other',companySlug:'other'})];
-  const feed={eligibleJobs:({viewer})=>viewer?.account?.id?jobs:jobs.filter(j=>j.id==='b'),generation:()=>generation,coverage:()=>({verifiedAt:new Date(at).toISOString(),stale:false}),publicJob:j=>({id:j.id,title:j.title,firstObserved:j.firstObserved})};
+  const feed={cursors:createCursors({secret:'x'.repeat(32)}),eligibleJobs:({viewer})=>viewer?.account?.id?jobs:jobs.filter(j=>j.id==='b'),generation:()=>generation,coverage:()=>({verifiedAt:new Date(at).toISOString(),stale:false}),publicJob:j=>({id:j.id,title:j.title,firstObserved:j.firstObserved})};
   let deletions=0;
   const service=createIntentService({db,feed,tasks,now:()=>clock,recordDeletion:()=>{deletions++;},client,ownerAuthority:id=>({account:{id},access:currentAccess}),...config});
   const ctx=(method,path,body,owner='owner')=>({method,path:path.split('?')[0],url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:owner?{account:{id:owner},access:{kind:'free'}}:null});
@@ -238,7 +239,7 @@ test('the matching service reads an AI search by position, and its cursor surviv
   const path=`/searches/${a.body.search.id}/results?revision=1`,empty=(await f.route('GET',path)).body;
   assert.deepEqual([empty.continuation,empty.hiddenMatches],[{state:'pending',cursor:null,retryAfterMs:1000},{status:'exact',count:3}]);
   const position={first:at,id:'a'};result={items:[{id:'a'}],continuation:{state:'open',position,retryAfterMs:null},ai:{status:'matching'}};
-  const {cursor}=(await f.route('GET',path)).body.continuation;assert.ok(!cursor.includes('a:'));
+  const {cursor}=(await f.route('GET',path)).body.continuation;
   f.setGeneration('g2');result={items:[],continuation:{state:'paused',position,retryAfterMs:60_000},ai:{status:'budget_exhausted'}};
   const paused=(await f.route('GET',`${path}&cursor=${cursor}`)).body;
   assert.deepEqual(asked.at(-1).position,position);assert.deepEqual(paused.continuation,{state:'paused',cursor,retryAfterMs:60_000},'an empty page returns its cursor');
@@ -246,8 +247,9 @@ test('the matching service reads an AI search by position, and its cursor surviv
   const calls=asked.length;f.feed.coverage=()=>({stale:true,verifiedAt:null});
   const stale=(await f.route('GET',`${path}&cursor=${cursor}`)).body;assert.deepEqual([stale.continuation.state,stale.continuation.cursor,stale.ai.status],['paused',cursor,'dependency_unavailable']);assert.equal(asked.length,calls);
   f.feed.coverage=()=>({stale:false,verifiedAt:new Date(at).toISOString()});
-  f.db.prepare("UPDATE justup_search_delegate_cursors SET access_hash='another'").run();await assert.rejects(()=>f.route('GET',`${path}&cursor=${cursor}`),{code:'stale_cursor',status:409});
-  await assert.rejects(()=>f.route('GET',`${path}&cursor=invented`),{code:'stale_cursor',status:409});
+  const foreign=f.feed.cursors.issue('ai_results',{accessHash:'another',searchId:a.body.search.id,revision:1},position);
+  await assert.rejects(()=>f.route('GET',`${path}&cursor=${foreign}`),{code:'stale_cursor',status:409});
+  await assert.rejects(()=>f.route('GET',`${path}&cursor=invented`),{code:'invalid_cursor',status:400});
 });
 test('account deletion composes synchronously and a missing deletion journal preserves private data',async t=>{
   const f=fixture();t.after(()=>f.db.close());const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'});

@@ -271,6 +271,26 @@ test('keyboard opening the language picker stages an in-flight hidden reply unti
   } finally { release(); }
 });
 
+test('a page that pauses with its own cursor keeps the rows and resumes from the same place', async ({ page }) => {
+  let paused = true; const cursors = [];
+  await mockApi(page, {
+    'GET /session': visitor(), 'GET /visitor/searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': call => {
+      const cursor = call.url.searchParams.get('cursor'); cursors.push(cursor);
+      const hiddenMatches = { status: 'exact', count: 0 };
+      if (!cursor) return { ...completed(Array.from({ length: 12 }, (_, index) => visibleJob(index + 1))), hiddenMatches, continuation: { state: 'open', cursor: 'page-2', retryAfterMs: null } };
+      if (paused) return { ...completed([]), hiddenMatches, continuation: { state: 'paused', cursor: 'page-2', retryAfterMs: 5000 } };
+      return { ...completed([visibleJob(13)]), hiddenMatches };
+    },
+  });
+  await page.goto('/'); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect(page.locator('#feed-status')).toContainText('Search paused. There may be more matches.');
+  await expect(page.locator('[data-job]')).toHaveCount(12);
+  paused = false; await page.locator('#resume-results').click();
+  await expect(page.locator('[data-job="job-13"]')).toBeVisible(); await expect(page.locator('[data-job]')).toHaveCount(13);
+  expect(cursors).toEqual([null, 'page-2', 'page-2']);
+});
+
 test('same-owner resume keeps interrupted hidden reads metadata-only and within the original budget after multiple pages', async ({ page }) => {
   await freezeClock(page); let reads = 0, metadataStarted = false, releaseMetadata, releaseSession, reachedSession;
   const metadata = new Promise(resolve => { releaseMetadata = resolve; }), sessionHeld = new Promise(resolve => { releaseSession = resolve; });

@@ -263,10 +263,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     CREATE TABLE IF NOT EXISTS justup_search_submissions(owner_id TEXT NOT NULL,request_key TEXT NOT NULL,search_id TEXT NOT NULL,input_hash TEXT NOT NULL,task_id TEXT NOT NULL,PRIMARY KEY(owner_id,request_key)) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_proposals(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,expected_revision INTEGER NOT NULL,task_id TEXT NOT NULL,proposal_json TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,position INTEGER NOT NULL,created_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE IF NOT EXISTS justup_search_delegate_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,delegate_cursor TEXT,created_at INTEGER NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_search_proposals_owner ON justup_search_proposals(owner_id,search_id);
     CREATE INDEX IF NOT EXISTS justup_search_cursors_owner ON justup_search_cursors(owner_id,search_id);
-    CREATE INDEX IF NOT EXISTS justup_search_delegate_cursors_owner ON justup_search_delegate_cursors(owner_id,search_id);
     CREATE TABLE IF NOT EXISTS justup_intent_cache(key TEXT PRIMARY KEY,output_json TEXT NOT NULL,created_at INTEGER NOT NULL,first_owner_id TEXT NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_intent_cache_owner ON justup_intent_cache(first_owner_id);`);
   const ownerOf=ctx=>ctx.viewer?.visitor?.id??ctx.accountId;
@@ -324,7 +322,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     const accepted=current.accepted_json?{...JSON.parse(current.accepted_json),revision:current.revision+1}:null;
     const draft=current.draft_json?{...JSON.parse(current.draft_json),taskId:null,status:'interrupted'}:null;
     db.prepare('UPDATE justup_searches SET revision=revision+1,accepted_json=?,draft_json=?,task_id=NULL,updated_at=? WHERE owner_id=? AND id=?').run(accepted?JSON.stringify(accepted):null,draft?JSON.stringify(draft):null,now(),owner,id);
-    for(const table of ['justup_search_proposals','justup_search_cursors','justup_search_delegate_cursors'])db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
+    for(const table of ['justup_search_proposals','justup_search_cursors'])db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
     matching?.resetSearch?.(owner,id);
   }
   readingPreferences?.setFollowInvalidator(owner=>{
@@ -333,7 +331,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
   });
   function purgeSearch(owner,id) {
     for(const s of db.prepare('SELECT task_id FROM justup_search_submissions WHERE owner_id=? AND search_id=?').all(owner,id)) tasks.delete(owner,s.task_id);
-    for(const table of ['justup_search_proposals','justup_search_cursors','justup_search_delegate_cursors','justup_search_submissions']) db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
+    for(const table of ['justup_search_proposals','justup_search_cursors','justup_search_submissions']) db.prepare(`DELETE FROM ${table} WHERE owner_id=? AND search_id=?`).run(owner,id);
     db.prepare('DELETE FROM justup_searches WHERE owner_id=? AND id=?').run(owner,id);
     matching?.deleteSearchData?.(owner,id);
     readingPreferences?.deleteSearchData(owner,id);
@@ -399,7 +397,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
       if(!snapshot&&(feed.generation?.()??null)!==generation)throw err('stale_cursor',409);
     }
     const coverage=feed.coverage();
-    for(const name of ['justup_search_cursors','justup_search_delegate_cursors'])db.prepare(`DELETE FROM ${name} WHERE created_at<=?`).run(now()-600_000);
+    db.prepare('DELETE FROM justup_search_cursors WHERE created_at<=?').run(now()-600_000);
     if(search.configuration.residualAi)return aiResults(r,ctx,{snapshot,cursor,limit,coverage,accessHash});
     let position=0;
     if(cursor){
@@ -426,14 +424,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
   // With an AI requirement the matching service reads the page. Its cursor holds
   // the last row served, so it continues after a sweep.
   async function aiResults(r,ctx,{snapshot,cursor,limit,coverage,accessHash}) {
-    const owner=ownerOf(ctx);
-    let position=null;
-    if(cursor){
-      if(cursor.length>128)throw err('invalid_cursor');
-      const c=db.prepare('SELECT * FROM justup_search_delegate_cursors WHERE id=? AND owner_id=? AND search_id=?').get(cursor,owner,r.id);
-      if(!c||c.revision!==r.revision||c.access_hash!==accessHash||c.created_at>now())throw err('stale_cursor',409,'This search changed. Reload it and try again.');
-      position=JSON.parse(c.delegate_cursor);
-    }
+    const owner=ownerOf(ctx),scope={accessHash,searchId:r.id,revision:r.revision};
+    const position=cursor==null?null:feed.cursors.read(cursor,'ai_results',scope);
     const base={searchId:r.id,revision:r.revision,asOf:new Date(now()).toISOString(),coverage,hiddenMatches:{status:'unavailable',count:null},...(snapshot?{reconciliation:{complete:false,retainedItemIds:[]}}:{})};
     // An empty page returns the cursor it was given.
     const paused={...base,items:[],continuation:{cursor:snapshot?null:cursor,state:'paused',retryAfterMs:5000},ai:{status:'dependency_unavailable'}};
@@ -445,14 +437,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     if(!current||hash({accountId:owner,access:current.access??null})!==accessHash)throw err('stale_cursor',409);
     if(row(owner,r.id)?.revision!==r.revision)throw err('revision_conflict',409);
     const hiddenMatches=matching.hiddenCount?.(request)??base.hiddenMatches,next=continuation.position;
-    function token(){
-      if(snapshot||next==null)return null;
-      if(!page.items.length)return cursor;
-      const id=randomUUID();
-      db.prepare('INSERT INTO justup_search_delegate_cursors VALUES(?,?,?,?,?,?,?,?)').run(id,owner,r.id,r.revision,null,accessHash,JSON.stringify(next),now());
-      return id;
-    }
-    return {...base,...page,hiddenMatches,continuation:{state:continuation.state,retryAfterMs:continuation.retryAfterMs,cursor:token()}};
+    const nextCursor=snapshot||next==null?null:page.items.length?feed.cursors.issue('ai_results',scope,next):cursor;
+    return {...base,...page,hiddenMatches,continuation:{state:continuation.state,retryAfterMs:continuation.retryAfterMs,cursor:nextCursor}};
   }
 
   const acceptedRows=owner=>db.prepare('SELECT * FROM justup_searches WHERE owner_id=? AND accepted_json IS NOT NULL ORDER BY id').all(owner);
@@ -577,7 +563,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     db.prepare('UPDATE justup_search_proposals SET owner_id=? WHERE owner_id=?').run(to,from);
     // A visitor's cached answers move with its searches, so the account's deletion removes them.
     db.prepare('UPDATE justup_intent_cache SET first_owner_id=? WHERE first_owner_id=?').run(to,from);
-    for(const table of ['justup_search_cursors','justup_search_delegate_cursors','justup_search_submissions'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(from);
+    for(const table of ['justup_search_cursors','justup_search_submissions'])db.prepare(`DELETE FROM ${table} WHERE owner_id=?`).run(from);
   }
   function admitVisitorCreation(body){
     bodyKeys(body,['query','requestKey','options','presentationLocale']);text(body.query);key(body.requestKey);
