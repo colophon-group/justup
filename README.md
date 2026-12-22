@@ -22,7 +22,7 @@ Justup is in development and has not been released.
 
 ## Run it locally
 
-You need Node.js 24 (CI uses 24.22.2) and Git. From a fresh clone:
+You need Node.js 24 (CI uses 24.24.0) and Git. From a fresh clone:
 
 ```sh
 npm ci
@@ -92,6 +92,5 @@ A single server file runs with `node --test server/auth.test.mjs`.
 ## Licence
 
 The code is MIT-licensed; see [LICENSE](LICENSE). Third-party components keep their own licences: npm
-dependencies carry theirs, and `server/model-catalogue.json` contains material from OpenAI Codex under the
-[Apache License 2.0](server/codex-LICENSE). The display face `web/public/fonts/anton-latin.woff2` is a subset of
+dependencies carry theirs. The display face `web/public/fonts/anton-latin.woff2` is a subset of
 Anton by The Anton Project Authors under the [SIL Open Font License 1.1](web/public/fonts/OFL.txt).

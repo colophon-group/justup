@@ -104,7 +104,10 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
           <h2>{t("A little more to go on.")}</h2><p>{request.clarification || t('Which company did you mean?')}</p>
           <form id="clarification-form" onSubmit={submitClarification}><label htmlFor="company-clarification">{t("More details")}</label><div className="query-field"><input id="company-clarification" required disabled={flow.busy} maxLength={500} placeholder={t("Website, industry, or the full name")} value={clarification} onChange={event => setClarification(event.target.value)} /></div><button className="button dark" disabled={flow.busy}>{t("Continue ↗")}</button></form>
         </> : request.status === 'unresolved' ? <>
-          <h2>{t("No confirmed match.")}</h2><p>{request.reason || t('We couldn’t confidently identify this company. Try its website or full name.')}</p><button className="button outline" id="new-request" onClick={flow.reset}>{t("Try another lead")}</button>
+          <h2>{t("No confirmed match.")}</h2><p>{request.reason === 'research_limit_day' ? t("Company research has reached today’s limit. Try again after 00:00 UTC.")
+            : request.reason === 'research_limit_month' ? t("Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.")
+            : request.reason === 'research_unavailable' ? t("Company requests are unavailable right now. Please try again later.")
+            : t('We couldn’t confidently identify this company. Try its website or full name.')}</p><button className="button outline" id="new-request" onClick={flow.reset}>{t("Try another lead")}</button>
         </> : request.status === 'accepted' ? <>
           <h2>{t("On the record.")}</h2><p>{request.message || t('Your company request is recorded. Career-page collection is not confirmed.')}</p>
           {publishedCompanyId ? <a className="button dark" href={pageHref("company", locale, publishedCompanyId)}>{t("View company ↗")}</a> : <a className="button outline" href={pageHref("companies", locale)}>{t("Company catalogue ↗")}</a>}

@@ -20,6 +20,8 @@ sample", and a missing figure is a dash.
   when the company record has them. "Company file / 007" comes from
   `fileNumber` and "On record since" from `listingActivity.coveredFrom`.
   "See positions ↗" opens the Positions section.
+- Positions (`CompanyPositions.tsx`): the company's eligible listings, 12 at a
+  time, as the feed's own rows without the employer.
 - Market block (`HiringOverTime.tsx`, geometry in `hiringChart.ts`): new
   listings in the last 7 days, the change against the 7 days before ("Comparison
   paused" for a `stale` report or an uncovered day, "No previous-week baseline"
@@ -168,7 +170,7 @@ publication ordering and the shared fact compiler's schema. Source generation
 must precede publication and publication must not be in the future. Revalidation
 uses the frozen generation time: a valid historical edition does not disappear
 merely because its ingestion was more than 24 hours ago. The API receives no
-source directory, provider configuration, broker or queue constructor.
+source directory, provider configuration or queue constructor.
 
 `monitoringSince` is null without source coverage evidence. When supplied, it is
 the earliest `trackedSince` among the current recorded scopes for that canonical
@@ -238,10 +240,10 @@ them, and a report without them decodes as before.
 
 The "Last 14 days" metric is the sum of the two 7-day totals.
 
-`tests/browser/company-report-fixture.mjs` has synthetic full, pending, stale and
-short-history reports, an available sample with no listing, unavailable samples,
+`tests/browser/company-report-fixture.mjs` has synthetic full, pending, stale,
+short-history and source-only reports, an available sample with no listing, unavailable samples,
 pay reported only by the hour and month, and nine roles across seven countries;
-`web/src/api/companyReportElements.test.ts` decodes them and rejects malformed
+`web/src/api/companyReport.test.ts` decodes them and rejects malformed
 values.
 
 ## Display approved career pages

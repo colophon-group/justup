@@ -7,7 +7,7 @@ read_when: Verifying live results, company sources, visitor bootstrap, lost resp
 
 The assembled browser suite loads the checked-out `server/` source and composes it with the built frontend. It never substitutes an older backend or skips an incompatible source; an explicitly archived API (below) is only for component comparison.
 
-Run the current-source journey after building:
+Run every assembled journey with `npm run test:assembled` after building. CI does this for server changes. Run one journey with:
 
 ```sh
 JUSTUP_TEST_PORT=4202 JUSTUP_PUBLIC_TEST_PORT=4203 JUSTUP_ASSEMBLED_TEST_PORT=4204 \
@@ -22,7 +22,7 @@ JUSTUP_TEST_PORT=4202 JUSTUP_PUBLIC_TEST_PORT=4203 JUSTUP_ASSEMBLED_TEST_PORT=42
 npm run test:browser -- tests/browser/assembled-visitor-bootstrap.spec.mjs
 ```
 
-Run `npm run build` first under Node 24.22.2. An explicit ref is archived from local Git objects into a temporary directory; no fetch, credential loading or backend edit occurs. Without that variable, tests use the current source. The selected source must provide `server/model-fake.mjs`, which the runtime loads for its interpreter; earlier commits do not. Git, tar and OpenSSL must be available. Temporary TLS material, a local synthetic account, SQLite files, deletion generation and backup directory are isolated and removed afterward.
+Run `npm run build` first under Node 24.24.0. An explicit ref is archived from local Git objects into a temporary directory; no fetch, credential loading or backend edit occurs. Without that variable, tests use the current source. The selected source must provide `server/model-fake.mjs`, which the runtime loads for its interpreter; earlier commits do not. Git, tar and OpenSSL must be available. Temporary TLS material, a local synthetic account, SQLite files, deletion generation and backup directory are isolated and removed afterward.
 
 The local HTTPS adapter supplies a synthetic Workers ingress binding and simulated incoming Cloudflare client address. The same synthetic secret is configured on the real API; no production credential or browser-supplied forwarding address is used.
 
