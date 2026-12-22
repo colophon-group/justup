@@ -15,6 +15,7 @@ swap) and its files stay on a fixed-size volume at `/srv/justup_preview`.
 | `justup-preview-tunnel.service` | `cloudflared`, which forwards the tunnel to the API | Public addresses and loopback |
 | `justup-ingest.service`, `.timer` | The [job ingest](../ingest/README.md) | Public addresses and the local DNS stub |
 | `justup-alert.service`, `.timer` | The [operator mail](#operator-mail) | Public addresses and the local DNS stub |
+| `justup-backup.service`, `.timer` | The [backup](#backups) | Public addresses and the local DNS stub |
 | `justup-preview.slice` | The shared limits, inside `justup.slice`, which holds the CPU and IO weights | |
 | `srv-justup_preview.mount` | The volume image `/var/lib/justup-preview.disk` | |
 
@@ -22,7 +23,8 @@ The services start only when a release is active. A service that keeps failing i
 to ten minutes; a deployment or rollback starts it at once.
 
 Every service has its own user (`justup.sysusers.conf`) without capabilities, and cannot see home directories,
-Docker or mounted volumes. No unit runs a backup or the JEV qualification command.
+Docker or mounted volumes. The backup runs as the API's user, which alone can read the deletion journal. No unit runs
+the JEV qualification command.
 
 Temporary files stay off the root disk: `/tmp` is a small in-memory file system and `/var/tmp`, where SQLite
 writes, is a directory on the volume.
@@ -36,8 +38,8 @@ overridden, or older entries remain. Read the logs as root with `journalctl --na
 
 ## Operator mail
 
-`alert.mjs` looks at Justup every five minutes, and at once when an ingest run fails: the services, the ingest and its
-timer, a release activation that was cut off, and the health answer of the public site. It mails the operator through
+`alert.mjs` looks at Justup every five minutes, and at once when an ingest run or a backup fails: the services, the ingest, the
+backup and their timers, a release activation that was cut off, and the health answer of the public site. It mails the operator through
 Resend, from the same address as account mail.
 
 - One mail when a problem starts or changes, and one when it ends. Problems found together share a mail.
@@ -47,7 +49,78 @@ Resend, from the same address as account mail.
 
 What it found is kept in `/srv/justup_preview/alert/state.json`, so a restart of the host repeats nothing. A mail that
 cannot be sent stays there and is tried again at the next look; until then `justup-alert.service` is `failed` in
-`status`. Backups are not watched, because no unit makes them.
+`status`. A backup problem ends only with a run that succeeded.
+
+## Backups
+
+`backup.mjs` runs every hour. Each run copies the deletion journal, checks it against the database and sends it to R2. The
+first run of a UTC day also copies the database into a new set and then puts the journal beside it: a journal copied
+before its database can lack a deletion that the database knows, and the restore refuses such a set. A set counts only
+when its database opens, passes SQLite's integrity check and can be restored with its journal.
+
+- On the volume, `/srv/justup_preview/backups/<UTC time>/` holds `preview.sqlite` and `deletion-journal.jsonl`. Seven
+  sets stay, and each is deleted before it is seven days old. `backups/deletion-journal.jsonl` is the latest journal.
+- In the R2 bucket `justup-backups`, `set-odd.tar.gz.age` and `set-even.tar.gz.age` hold the last two sets and
+  `deletion-journal.jsonl.tar.gz.age` the latest journal. The bucket has a lifecycle rule that deletes objects after
+  seven days, which ends the copies when no run replaces them.
+- When the journal cannot be copied, the database copy is still kept and sent, the run fails, and the operator gets a mail.
+  A later run adds the journal. A set without a journal is kept as long as any other.
+
+A backup needs free space for two copies of the database and 256 MB more.
+
+`age` encrypts what leaves the host to a public key. The owner keeps the private key away from the host; it is needed only
+to open an object from R2, on the owner's machine:
+
+```sh
+age --decrypt --identity <private-key-file> set-odd.tar.gz.age | tar -xzf -
+```
+
+The restore itself is in [Operate backups](../../server/README.md#operate-backups).
+
+### When the journal is lost everywhere
+
+Without its journal a set cannot be restored in the usual way, and no command overrides that. The restore below brings
+back every account, search and company request that people deleted after the set was taken. Only the owner may
+order it, and the site stays closed until the last step. Work as root:
+
+1. Close the site and stop everything that writes:
+
+   ```sh
+   systemctl stop justup-preview-tunnel.service justup-ingest.timer justup-backup.timer \
+     justup-ingest.service justup-backup.service justup-preview-runner.service justup-preview-api.service
+   ```
+
+2. Move `preview.sqlite`, its `-wal` and `-shm` files and any `deletion-journal.jsonl` out of
+   `/srv/justup_preview/state`. Put the set's database there and start a journal for it:
+
+   ```sh
+   cd /srv/justup_preview/current/app
+   state=/srv/justup_preview/state
+   install -o justup-preview-api -g justup-preview-state -m 660 <set>/preview.sqlite $state/preview.sqlite
+   as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
+     JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
+   as_api --new-deletion-journal
+   ```
+
+3. Find the deletions again. Stripe lists the subscriptions that ended since the set was taken, and the support mailbox
+   holds written requests. For each one, append a line to `state/deletion-journal.jsonl` with the time in
+   milliseconds and the ID from the table `auth_accounts`: `{"at":<time>,"kind":"account","id":"<id>"}`. Other
+   deletions cannot be found. The owner decides before the site opens how the people with an account are told that
+   something they deleted may be back.
+
+4. Prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in place:
+
+   ```sh
+   install -o justup-preview-api -g justup-preview-state -m 660 $state/preview.sqlite $state/restored.sqlite
+   as_api --prepare-restored-db $state/restored.sqlite
+   rm -f $state/preview.sqlite-wal $state/preview.sqlite-shm
+   mv $state/restored.sqlite $state/preview.sqlite
+   ```
+
+5. Start the API and the runner, and do the Stripe steps of [Operate backups](../../server/README.md#operate-backups).
+6. Delete the earlier sets, which the new journal does not cover, and take a new one with
+   `systemctl start justup-backup.service`.
+7. When the owner agrees, start the tunnel, `justup-ingest.timer` and `justup-backup.timer`.
 
 ## justup-deploy
 
@@ -71,7 +144,8 @@ off, `rollback` returns to the last release that proved healthy.
 A rollback also restores the older secrets. After replacing a leaked or revoked secret, deploy again instead.
 
 The database is not part of a rollback. A release that raises `SCHEMA_VERSION` ([schema](../../docs/schema.md))
-cannot be rolled back: older code refuses the new database. Take a database backup before deploying one.
+cannot be rolled back: older code refuses the new database. Take a database backup before deploying one: delete the
+set of the day, if there is one, and start `justup-backup.service`.
 
 Two releases stay on the volume. When there is no room for the new one beside both, the older is deleted first.
 
@@ -83,7 +157,7 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
 1. Create the volume image once:
 
    ```sh
-   fallocate -l 4G /var/lib/justup-preview.disk
+   fallocate -l 8G /var/lib/justup-preview.disk
    chmod 600 /var/lib/justup-preview.disk
    mkfs.ext4 -q /var/lib/justup-preview.disk
    ```
@@ -138,6 +212,8 @@ After the first deployment, check on the host as root:
 
 - `systemctl start justup-alert.service` succeeds, so the operator mail can read unit states and the journal in its
   sandbox. Its first mail arrives with the first real problem.
+- `systemctl start justup-backup.service` succeeds, and both of its objects are in the bucket. The owner opens one with the
+  private key and lists its files.
 - systemd is version 254 or newer, which the growing restart delays need.
 - The API and the runner use the volume for `/var/tmp`: the first loop prints `/dev/loop` twice, not the root disk.
 - With `harness` configured, the runner can execute Claude Code but not change it: the last command prints
@@ -179,6 +255,7 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. Without `harness`, company research is off. With it, the value is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
 | `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
 | `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, and `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key. |
+| `backup.env` | `JUSTUP_BACKUP_RECIPIENT`, the public `age1…` key of the owner's pair; `JUSTUP_BACKUP_ENDPOINT`, `https://<account-id>.r2.cloudflarestorage.com`; `JUSTUP_BACKUP_ACCESS_KEY_ID` and `JUSTUP_BACKUP_SECRET_ACCESS_KEY`, limited to the bucket. |
 | `ingest.env` | Optional `JUSTUP_INGEST_*` settings. |
 
 The build identity is not a setting; `justup-deploy` takes it from the release. Configuration goes first in the

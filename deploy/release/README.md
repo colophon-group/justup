@@ -23,10 +23,11 @@ archive's SHA-256. A failed build leaves no output directory.
 | `host/` | The [host files](../host/README.md) that root installs: `justup-deploy`, service users and the login rule. |
 | `runtime/` | Node for linux-arm64 and its licence. |
 | `cloudflared/` | `cloudflared` for linux-arm64 and its licence. |
+| `age/` | `age` for linux-arm64, which encrypts backups, and its licence. |
 | `release.json` | Source commit and tree, runtime versions, and the mode, size and SHA-256 of every file. |
 
 `ENTRY_POINTS` in `build.mjs` lists what runs on the host: the API, the runner,
-the ingest, the [operator mail](../host/README.md#operator-mail), the operator commands for [company setup](../../scripts/company-requests/README.md), the
+the ingest, the [operator mail](../host/README.md#operator-mail), the [backup](../host/README.md#backups), the operator commands for [company setup](../../scripts/company-requests/README.md), the
 [Hiring Wire](../../scripts/hiring-wire/README.md) and [product records](../../docs/product-records.md), and the
 JEV qualification command, which runs only on the host with the runner's key and database. Tests, fixtures, fakes
 and the local launcher are not shipped.
@@ -55,5 +56,6 @@ node deploy/release/release.mjs <empty-directory>
 
 `runtimes.json` names the version, address and SHA-256 of each download. The build refuses other bytes and
 executables that are not linux-arm64. To update one, take the checksum from the publisher:
-`https://nodejs.org/dist/v<version>/SHASUMS256.txt` for Node, the GitHub release notes for `cloudflared`.
+`https://nodejs.org/dist/v<version>/SHASUMS256.txt` for Node, the GitHub release
+notes for `cloudflared`, the asset digests of the GitHub release for `age`.
 The bundled Node is the version CI tests with; `build.test.mjs` fails when they differ.

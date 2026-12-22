@@ -36,12 +36,13 @@ CONFIG_LIMIT = 64 * 1024
 MANIFEST_LIMIT = 1024**2
 # This program runs outside the Justup slice, so it limits its own memory.
 MEMORY_LIMIT = 256 * 1024**2
-CONFIG = {"api.env": True, "runner.env": True, "runner.json": True, "tunnel.env": True, "alert.env": True, "ingest.env": False}
+CONFIG = {"api.env": True, "runner.env": True, "runner.json": True, "tunnel.env": True, "alert.env": True, "backup.env": True, "ingest.env": False}
 SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
 ALERT = ("justup-alert.timer", "justup-alert.service")
+BACKUP = ("justup-backup.timer", "justup-backup.service")
 MOUNT = "srv-justup_preview.mount"
-UNITS = frozenset((*SERVICES, *INGEST, *ALERT, "justup.slice", "justup-preview.slice", MOUNT))
+UNITS = frozenset((*SERVICES, *INGEST, *ALERT, *BACKUP, "justup.slice", "justup-preview.slice", MOUNT))
 # The logging service of the Justup log namespace; the host's own logging is systemd-journald.service.
 LOGGING = "systemd-journald@justup.service"
 MANAGED = UNITS | {LOGGING}
@@ -431,7 +432,7 @@ class Host:
             self.systemctl("restart", *SERVICES)
             if not self.healthy(slot):
                 return False
-            self.systemctl("start", INGEST[0], ALERT[0])
+            self.systemctl("start", INGEST[0], ALERT[0], BACKUP[0])
             return True
         except Exception:
             return False
@@ -521,7 +522,7 @@ class Host:
         return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
                 # True while `current` has not proved healthy: during an activation, or after one that was cut off.
                 "activating": self.activating(),
-                "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0], *ALERT)},
+                "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0], *ALERT, *BACKUP)},
                 "rootFreeBytes": self.free(self.root), "volumeFreeBytes": self.free(self.volume)}
 
     def install(self, release_directory: str, expected: str) -> dict:
@@ -557,7 +558,7 @@ class Host:
         if not self.mounted(self.volume):
             raise Refused(f"{VOLUME} is not mounted")
         self.prepare_volume()
-        self.systemctl("enable", MOUNT, *SERVICES, INGEST[0], ALERT[0])
+        self.systemctl("enable", MOUNT, *SERVICES, INGEST[0], ALERT[0], BACKUP[0])
         return {"installed": sorted(target for target, _ in wanted.values())}
 
     def install_claude(self, program: str) -> dict:

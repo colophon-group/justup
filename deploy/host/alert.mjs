@@ -13,6 +13,7 @@ import { SWEEP_TTL_MS, readHealth } from '../frontend/health.mjs';
 const VOLUME = '/srv/justup_preview';
 const SERVICES = ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-preview-tunnel.service'];
 const INGEST = 'justup-ingest.service', INGEST_TIMER = 'justup-ingest.timer';
+const BACKUP = 'justup-backup.service', BACKUP_TIMER = 'justup-backup.timer';
 export const REMINDER_AGE_MS = 12 * 3_600_000;
 // An activation ends within minutes. Until then its restarts are not problems; after that it was cut off.
 export const ACTIVATION_MS = 15 * 60_000;
@@ -29,7 +30,9 @@ function findProblems(previous, { units, health, activatingSince }, now) {
     if (active === 'failed' || sub?.startsWith('auto-restart') || restarts > (previous.restarts[name] ?? restarts)) found[name] = 'keeps stopping';
     else if (active !== 'active') found[name] = 'is not running';
   }
-  if (units[INGEST_TIMER]?.active !== 'active') found[INGEST_TIMER] = 'is not running';
+  for (const timer of [INGEST_TIMER, BACKUP_TIMER]) if (units[timer]?.active !== 'active') found[timer] = 'is not running';
+  // Only a run that succeeded ends this problem: neither the next attempt nor a restarted host does.
+  if (units[BACKUP]?.active === 'failed' || previous.problems[BACKUP] && !units[BACKUP]?.succeeded) found[BACKUP] = 'could not make, check or send a backup';
   if (activatingSince !== null) found.activation = 'was cut off, and the running release is not proven';
   if (!health) found.site = 'does not answer';
   else if (!health.ready) found.site = 'is not ready';
@@ -83,7 +86,8 @@ export function safeLogLine(output) {
 export function parseUnits(output) {
   return Object.fromEntries(output.trim().split(/\n\n+/u).map(block => {
     const values = Object.fromEntries(block.split('\n').map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
-    return [values.Id, { active: values.ActiveState, sub: values.SubState, restarts: Number(values.NRestarts ?? 0) }];
+    return [values.Id, { active: values.ActiveState, sub: values.SubState, restarts: Number(values.NRestarts ?? 0),
+      succeeded: values.ActiveState === 'inactive' && values.Result === 'success' && Number(values.ExecMainExitTimestampMonotonic) > 0 }];
   }));
 }
 
@@ -104,7 +108,7 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
   const path = join(volume, 'alert/state.json');
   let state = readState(path);
   if (activatingSince === null || now - activatingSince >= ACTIVATION_MS) {
-    const units = parseUnits(command('/usr/bin/systemctl', 'show', '--property=Id,ActiveState,SubState,NRestarts', ...SERVICES, INGEST, INGEST_TIMER));
+    const units = parseUnits(command('/usr/bin/systemctl', 'show', '--property=Id,ActiveState,SubState,NRestarts,Result,ExecMainExitTimestampMonotonic', ...SERVICES, INGEST, INGEST_TIMER, BACKUP, BACKUP_TIMER));
     const logLine = unit => {
       try { return safeLogLine(command('/usr/bin/journalctl', '--namespace=justup', `--unit=${unit}`, '--lines=50', '--output=cat', '--no-pager')); } catch { return null; }
     };
