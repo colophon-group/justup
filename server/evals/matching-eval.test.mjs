@@ -3,15 +3,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch } from '../jev.mjs';
 import { createFakeJevClient, fakeJevFetch } from '../jev-fake.mjs';
 import { assertJevQualified, JEV_QUALIFICATION, LANGUAGES, qualificationProblems, REQUIRED_CALLS, ROUNDS } from '../jev-qualification.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
-import { ceilingLimits, committedSource, MATCHING_CEILING_USD, MEASURED_FILES, runLiveEval } from './live-eval-cli.mjs';
+import { ceilingLimits, committedSource, MATCHING_CEILING_USD, MEASURED_FILES, parseArguments, runLiveEval } from './live-eval-cli.mjs';
 import { evaluateMatching, matchingBatches, passRecord, readMatchingCases, validateMatchingCases } from './matching-eval.mjs';
 
 const LABELS = ['accepted', 'accepted', 'accepted', 'rejected', 'rejected', 'rejected', 'insufficient_evidence', 'insufficient_evidence', 'insufficient_evidence', 'insufficient_evidence'];
@@ -105,6 +106,11 @@ test('a live run is saved from its start, and only a pass of committed sources i
   const run = (flags, options) => runLiveEval(['matching', ...flags], { env, qualificationFile, source: () => commit, ...options });
   await assert.rejects(run(['--record']), /need --save-to/u);
   await assert.rejects(run(['--record', saveTo], { fetch: assert.fail, source: () => { throw new Error('not committed'); } }), /not committed/u);
+  const repository = fileURLToPath(new URL('../../', import.meta.url)), link = join(directory, 'link'); symlinkSync(repository, link);
+  for (const inside of [repository, join(repository, 'server/evals/runs'), join(repository, '..runs'), join(link, 'new/runs')]) {
+    await assert.rejects(run([`--save-to=${inside}`], { fetch: assert.fail }), /saved outside the repository/u, inside);
+  }
+  assert.doesNotThrow(() => parseArguments(['matching', `--save-to=${repository.replace(/\/$/u, '')}-runs`]));
   assert.deepEqual(saved(), [], 'a refused run made no request');
   // The file is there before the first request.
   await run(['--development', saveTo], { fetch: async (...args) => { assert.equal(saved()[0].status, 'started'); return fakeJevFetch()(...args); } });

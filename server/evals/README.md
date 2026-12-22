@@ -80,7 +80,7 @@ The ceiling is 0.30 USD, by default and at most.
 Each run spends through its own in-memory spend ledger whose every limit equals the ceiling (default 1 USD,
 at most 5 USD), so the adapter refuses the first request that would cross it and the run ends as
 `interrupted`. A live run needs `--save-to`, an absolute directory outside the
-repository. It writes a file there before its first request and replaces it with the output at the end, passed or
+repository, checked with links followed. It writes a file there before its first request and replaces it with the output at the end, passed or
 failed, so every run leaves a trace. The output is JSON, also on stdout: the verdict, each case's outcome, repeat consistency, p50 and p95
 latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. `modelCalls`
 counts calls to the model client: one per search interpretation attempt, and one per Wire editorial however
