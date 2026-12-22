@@ -30,13 +30,16 @@ export function freeAccessEnd(ownWeekEndsAt, openedAt) {
   return openedAt === null ? null : Math.max(ownWeekEndsAt ?? 0, openedAt + WEEK_MS);
 }
 
-// `on_sale` says whether Plus was put on sale for this date, or is only planned to be.
+// `on_sale` says whether Plus was put on sale for this date, or is only planned to be. `selling` and `mail_held` are for a
+// mail about the opening: whether Plus can be bought now, and whether that mail waits for the operator. No mail is sent
+// here, so nothing writes them: 0 is right for both, and values that are already there stay.
 const createTable = db => db.exec(`CREATE TABLE IF NOT EXISTS justup_plus_opening (id INTEGER PRIMARY KEY CHECK(id=1),
-  opens_at INTEGER NOT NULL, on_sale INTEGER NOT NULL CHECK(on_sale IN (0,1))) STRICT;`);
+  opens_at INTEGER NOT NULL, on_sale INTEGER NOT NULL CHECK(on_sale IN (0,1)),
+  selling INTEGER NOT NULL DEFAULT 0 CHECK(selling IN (0,1)), mail_held INTEGER NOT NULL DEFAULT 0 CHECK(mail_held IN (0,1))) STRICT;`);
 const storedOpening = db => db.prepare('SELECT opens_at,on_sale FROM justup_plus_opening').get();
 function store(db, opensAt, onSale) {
   if (opensAt === null) db.exec('DELETE FROM justup_plus_opening');
-  else db.prepare('INSERT INTO justup_plus_opening VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET opens_at=excluded.opens_at,on_sale=excluded.on_sale').run(opensAt, Number(onSale));
+  else db.prepare('INSERT INTO justup_plus_opening(id,opens_at,on_sale) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET opens_at=excluded.opens_at,on_sale=excluded.on_sale').run(opensAt, Number(onSale));
 }
 // A billing account exists only after a purchase was started.
 const sold = db => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get() !== undefined
