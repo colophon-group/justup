@@ -38,6 +38,8 @@ export interface Session {
     legacy: boolean;
     billingEnabled: boolean;
     until?: string | null;
+    /** True in a free period when a subscription exists too and waits for a payment. */
+    paymentDue?: boolean;
     /** On an `expired` account: the grant that ended last. */
     ended?: 'free_period' | 'paid';
     /** True while a subscription exists that deleting the account would end, paid or not. */
@@ -296,6 +298,8 @@ export type CompanyRequestReason = "research_limit_day" | "research_limit_month"
 export interface CompanyRequest {
   id: string;
   input: string;
+  /** The website a lookup of this input starts from by itself, when the input or its latest answer is one. */
+  inputWebsite?: string;
   status: "pending" | "candidate" | "clarification" | "unresolved" | "accepted";
   candidate: Company | null;
   previewRevision: number | null;
