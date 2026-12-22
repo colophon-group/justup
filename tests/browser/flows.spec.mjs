@@ -136,7 +136,7 @@ test('a refused email address is named and keeps focus in its field', async ({ p
 
 test('unverified session policy keeps sign-in closed without calling published notices drafts', async ({ page }) => {
   await mockApi(page, { 'GET /session': session({ user: null, policies: {locale:'en',reviewedLocale:null,fallback:false, reviewed: false, version: 'product-draft-4', privacyUrl: null, usageUrl: null } }) }); await page.goto('/'); await page.locator('#header-sign-in').click();
-  await expect(page.locator('#sign-in-unavailable')).toContainText('unavailable right now'); await expect(page.locator('#sign-in-form')).toBeHidden();
+  await expect(page.locator('#sign-in-unavailable')).toHaveText('Sign-in is unavailable right now. Try again later.'); await expect(page.locator('#sign-in-form')).toBeHidden();
 });
 
 test('unfinished zero-yield pages continue, while failed matching never becomes a clean empty search', async ({ page }) => {

@@ -13,7 +13,7 @@ const ERROR_DETAILS = {
   invalid_input: [400, 'Invalid account input.'],
   code_expired: [410, 'The code has expired.'],
   unauthenticated: [401, 'Sign in to continue.'],
-  policy_unavailable: [503, 'Processing is unavailable until policies are approved for this language.'],
+  policy_unavailable: [503, 'This is unavailable right now. Try again later.'],
 };
 
 function failure(code) {

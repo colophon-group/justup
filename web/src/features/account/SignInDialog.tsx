@@ -49,7 +49,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   const usageVersion = policyLinks ? session?.policies.version : null;
   const canRequest = Boolean(usageVersion) && session?.authentication.method === 'email_code' && session.authentication.codesEnabled;
 
-  const step = useCodeStep(session, 'sign_in', () => { cancel(); setCode(''); setStatus(progress('That code has expired. Send a new one to continue.')); });
+  const step = useCodeStep(session, 'sign_in', () => { setCode(''); if (!emailStep) setStatus(progress('That code has expired. Send a new one to continue.')); });
   const codeFor = emailStep ? null : step.address, sentTo = step.fullAddress;
 
   // Returning from the mail app revalidates the session, and closing the dialog
@@ -129,7 +129,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
         <button id="auth-submit" className="button dark" disabled={busy}>{t("Continue ↗")}</button>
       </form>
       <p id="sign-in-unavailable" role="status" hidden={canRequest}>{notice(session?.authentication.codesResumeAt ? codesPausedText(session.authentication.codesResumeAt) : "Sign-in is unavailable right now. Try again later.")}</p>
-      {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("For account access, the reviewed notices are in {language}.", { language: localeName[policyLinks.fallbackLocale] })}</p> : null}
+      {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("Our privacy notice and terms are in {language}.", { language: localeName[policyLinks.fallbackLocale] })}</p> : null}
       <p className="small-print">{t("Before signing in, read our")}{" "}<a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("and")}{" "}<a href={policyLinks?.usage ?? policyDocument(locale, "usage")} target="_blank" rel="noopener">{t("Terms")}</a>.</p>
     </>}
     <p id="auth-status" role="status">{notice(status.text)}</p>

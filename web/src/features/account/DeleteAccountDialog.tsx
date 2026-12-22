@@ -4,6 +4,7 @@ import { type ApiClient, ApiError, isAbortError } from '../../api/client.ts';
 import type { Session } from '../../api/types.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
+import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { CodeField } from './CodeField.tsx';
 import { codeStatus, NO_STATUS, progress } from './codeStatus.ts';
@@ -21,12 +22,13 @@ export interface DeleteAccountDialogProps {
 export function DeleteAccountDialog({ client, session, open, onClose, onDeleted }: DeleteAccountDialogProps) {
   const { t, notice, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
+  const confirm = useConfirmation();
   const [code, setCode] = useState('');
   const [status, setStatus] = useState(NO_STATUS);
   const { busy, begin, cancel } = useLatestAction();
   const requestKey = useRef(crypto.randomUUID());
   const email = session?.user?.email ?? '';
-  const step = useCodeStep(session, 'delete_account', () => { cancel(); setCode(''); setStatus(progress('That code has expired. Send a new one to continue.')); });
+  const step = useCodeStep(session, 'delete_account', () => { setCode(''); setStatus(progress('That code has expired. Send a new one to continue.')); });
   const codeSent = step.address !== null;
   const sendButton = useRef<HTMLButtonElement>(null);
 
@@ -56,6 +58,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted 
       await client.deleteAccount(code, requestKey.current, action.signal);
       if (!action.valid()) return;
       onClose();
+      confirm('Your account has been deleted.');
       await onDeleted();
     } catch (error) {
       if (!action.valid() || isAbortError(error)) return;

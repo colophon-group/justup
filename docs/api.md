@@ -39,7 +39,7 @@ Sign-in and private processing stay disabled until the Privacy and Usage pages f
 
 | Route | Input or result |
 | --- | --- |
-| `GET /session` | Viewer or null, server time, access rules, CSRF token, authentication availability, capabilities, policy URLs/version and import freshness. |
+| `GET /session` | Viewer or null, server time, access rules, CSRF token, authentication availability, capabilities and policy URLs/version. |
 | `POST /auth/code` | `{email,acceptance:{usageVersion,locale,adultAndCapable:true}}` → `202 {requested:true}`, the same for every address. Mails a one-time code. The current admitted version and the resolved request locale are required; the action accepts the Terms and attests 18+ and legal capacity. |
 | `POST /auth/session` | `{code}` → `201` with a new account or `200` with an existing one: session body and `visitorHandoff`. |
 | `POST /session/logout` | Revoke the current session, clear its cookie and establish fresh stateless guest authority before tab revalidation. A competing or repeated revoked-session request returns 401 without cookies. |
@@ -61,8 +61,7 @@ Session example:
   "authentication":{"method":"email_code","loginEnabled":true,"codesEnabled":true,"codesResumeAt":null,"reason":null,"pendingCode":null},
   "csrfToken":"opaque-token",
   "capabilities":{"search":true,"aiMatching":true,"companyRequests":true,"sse":false,"follows":true,"viewed":true,"preferences":true,"hiddenMatchCounts":true},
-  "policies":{"privacyUrl":"https://justup.work/privacy.html","usageUrl":"https://justup.work/usage.html","version":"reviewed-version","reviewed":true,"locale":"en","reviewedLocale":"en","fallback":false},
-  "coverage":{"kind":"imported_snapshot","verifiedAt":"2026-10-31T15:00:00Z","stale":false}
+  "policies":{"privacyUrl":"https://justup.work/privacy.html","usageUrl":"https://justup.work/usage.html","version":"reviewed-version","reviewed":true,"locale":"en","reviewedLocale":"en","fallback":false}
 }
 ```
 

@@ -6,6 +6,7 @@ import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { useLayoutEffect, useState } from 'react';
 import { type ApiClient, errorText, isAbortError } from '../../api/client';
 import type { Session } from '../../api/types';
+import { useConfirmation } from '../../shared/Confirmation.tsx';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog';
 import { accountInitials, accountName, accountPlan, type AccountPlan } from '../../shared/account.ts';
 import { DeleteAccountDialog } from './DeleteAccountDialog.tsx';
@@ -50,10 +51,11 @@ export interface AccountControlsProps {
   onBeforeAuthenticate?: (signal: AbortSignal) => Promise<void>;
 }
 export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
-  const { t, notice, override, locale, browserLanguages } = useInterfaceLocale();
+  const { t, notice, override, explicitRequestLocale, locale, browserLanguages } = useInterfaceLocale();
   const state = accessState(session), access = accessText(state, locale);
   const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
+  const confirm = useConfirmation();
   const [accountError, setAccountError] = useState('');
   const { busy, begin, cancel } = useLatestAction();
   const policyLinks = reviewedPolicyLinks(session?.policies, locale, window.location.origin);
@@ -67,6 +69,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
       await client.logout(action.signal);
       if (!action.valid()) return;
       onDialogChange(null);
+      confirm('You’re signed out.');
       await onSignedOut();
     } catch (error) { if (action.valid() && !isAbortError(error)) setAccountError(errorText(error)); }
     finally { action.finish(); }
@@ -104,7 +107,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
             <section className="settings-section" id="settings-display" aria-labelledby="settings-display-title">
               <span className="eyebrow" id="settings-display-title">{t("Language & display")}</span>
               <label className="settings-label" htmlFor="interface-language">{t("Interface language")}</label>
-              <select id="interface-language" value={override ?? ''} disabled={interfaceLanguage.disabled} aria-disabled={interfaceLanguage.busy} aria-busy={interfaceLanguage.busy}
+              <select id="interface-language" value={explicitRequestLocale ?? override ?? ''} disabled={interfaceLanguage.disabled} aria-disabled={interfaceLanguage.busy} aria-busy={interfaceLanguage.busy}
                 onChange={event => { if (!interfaceLanguage.busy) void interfaceLanguage.choose(parseInterfaceLocale(event.target.value)); }}>
                 <option value="">{t("Browser preference")}</option>
                 {interfaceLanguage.supported.map(value => <option key={value} value={value}>{localeName[value]}</option>)}

@@ -9,7 +9,7 @@ The browser application uses React and strict TypeScript, built by Vite. Its sou
 
 ## Develop and build
 
-Use Node 24.22.2, then run from the repository root:
+Use Node 24.24.0, then run from the repository root:
 
 ```sh
 npm ci
@@ -25,7 +25,11 @@ npm run build
 npm run preview
 ```
 
-The production build runs TypeScript checking, emits hashed client assets and ten static notices into `web/dist`, and bundles shared public server rendering plus the HTTP boundary into `web/worker-dist/worker.mjs`. The preview server uses `http://127.0.0.1:4173`.
+The production build runs TypeScript checking, emits hashed client assets and ten static notices into `web/dist`, and bundles shared public server rendering plus the HTTP boundary into `web/worker-dist/worker.mjs`. The preview server uses `http://127.0.0.1:4173`. The client build also writes `licenses.txt`: the licence texts of the npm packages in the bundle, then [bundled-data.txt](licenses/bundled-data.txt) for data and the font. Add a notice there when bundling new data.
+
+The Worker bundle inlines every dynamic `import()` it can reach. Data that only the browser needs, such as the language catalogue and the country boundaries, stays out of it when the code returns on `import.meta.env.SSR` before the `import()`. `deploy/frontend/build-output.test.mjs` checks both modules; add a new lazy data module there.
+
+Files under `/assets/` are named by their content, and browsers keep them for a year. Every other file, including the display face, is revalidated on each load.
 
 ## Find the implementation
 
@@ -39,7 +43,7 @@ The production build runs TypeScript checking, emits hashed client assets and te
 | Company catalogue, source reports and identity requests | `src/features/companies/` |
 | Hiring footprint globe controls, projection and local geography | `src/features/companies/CompanyGlobe.tsx`, `globe.ts` and [geography provenance](src/features/companies/geography.md) |
 | Interface copy in English, German, French, Italian and Spanish | `src/i18n/messages.ts`; see [interface copy](#interface-copy) |
-| Dialog, company mark and measured viewport reveal behavior | `src/shared/` |
+| Dialog, confirmation message, company mark and measured viewport reveal behavior | `src/shared/` |
 | Coral, cream and ink tokens and component styling | `src/styles/` |
 | Public documents readable without JavaScript | `src/public/` shared App rendering; `policies/` generated notices and their `policies.css` |
 
@@ -49,7 +53,7 @@ The shared masthead positions the [wordmark](src/app/justup-wordmark.svg) over a
 
 Account, query, draft and request state remains in memory or on the server, never in application localStorage. A session change cancels old operations and clears private view state. Network data is validated before rendering; React renders text without raw HTML insertion. Company evidence is displayed without inferring headquarters, missing pay, monitoring dates or hiring history.
 
-Successful account changes notify other tabs through a fixed, identity-free invalidation signal. Pages revalidate the authoritative session on that signal, visibility/page restoration and known server-relative session, visitor or access deadlines. While ownership is uncertain, private requests are aborted and blocked and the retained private interface is hidden. Native dialog layers close during that barrier while preserving their logical open state, so Settings can reopen after same-owner confirmation; an entered code is cleared while the code step stays open. A failed read keeps the barrier closed with Reconnect reachable. The existing owned visitor clear/deletion renewal keeps its editor editable while writes remain blocked, including after a failed renewal; its transition-aware hydration owns draft/conflict reconciliation. An external ownership signal still forces full quarantine and cannot be overridden by that local renewal. Confirmation of the same owner preserves unsent text, focus and reading position; changed owners clear private state, and changed access reloads result rows. A storage-restricted browser still revalidates on resume; the fallback storage hint, when available, contains only a fixed invalidation value and is immediately removed. No deadline check invokes search interpretation or continuously polls authentication.
+Successful account changes notify other tabs through a fixed, identity-free invalidation signal. Pages revalidate the authoritative session on that signal, visibility/page restoration and known server-relative session, visitor or access deadlines. Pages also revalidate when the browser reports that the network returned. Until a read succeeds, private requests are aborted and blocked and the retained private interface cannot be used. It stays visible, so a reader who returns without a connection keeps their results. It is hidden, with the account's initials, when another tab signalled an account change, when this tab's own sign-in is unconfirmed, when the server refused the result stream for lack of authority, when the browser restored the page from history, and from the moment the session, visitor or access deadline passes, also while no check can succeed. Native dialog layers close during that barrier while preserving their logical open state, so Settings can reopen after same-owner confirmation; an entered code is cleared while the code step stays open. A failed read keeps the barrier closed, replaces “Live edition” with “Service unavailable” and keeps Reconnect in view. The existing owned visitor clear/deletion renewal keeps its editor editable while writes remain blocked, including after a failed renewal; its transition-aware hydration owns draft/conflict reconciliation. An external ownership signal still forces full quarantine and cannot be overridden by that local renewal. Confirmation of the same owner preserves unsent text, focus and reading position; changed owners clear private state, and changed access reloads result rows. A storage-restricted browser still revalidates on resume; the fallback storage hint, when available, contains only a fixed invalidation value and is immediately removed. No deadline check invokes search interpretation or continuously polls authentication.
 
 When visitor search is enabled, signed-out searches use the separate cookie-bound `/visitor/` routes. The server advertises the visitor deadline; its current default is 24 hours. Account routes remain private. Saved tabs, selected search, unsent drafts, viewed positions and recovered drafts come from the server workspace. One revision-checked writer saves edits; a conflict keeps the local text visible until the reader chooses which copy to keep. A search deleted elsewhere cannot be recreated by retrying an old draft write.
 
@@ -98,7 +102,7 @@ Browser fixtures are outside `web/` and are not included in public assets. Suite
 
 The browser consumes the same-origin `/api/v1` account and search API through the [validated API client](src/api/client.ts). The same application serves visitors and signed-in accounts. Session capabilities govern search interpretation and company-request submission; reviewed policy metadata and explicit authentication availability govern account forms. Settings show the server's access description, with a neutral fallback when none is supplied. Billing availability never implies that a payment or subscription has occurred.
 
-The top bar holds the navigation, the edition date (long form, upper-cased, in the interface language; hidden below 1000px), a Sign in button for visitors and the settings button. Signed in, the settings button shows the first two characters of the account name (the local part of the email address) and a plan badge from the session's access kind: Plus for paid, cancelled or past-due access; Free week during an active free period, or Welcome month when that period is the legacy welcome month; Free otherwise. Below 720px it shows the gear and initials only. The footer holds the Privacy and Terms links.
+The top bar holds the navigation, the edition date (the reader's own day, long form, upper-cased, in the interface language; hidden below 1000px), a Sign in button for visitors and the settings button. Server-rendered pages carry the UTC day and switch to the reader's day after hydration. Signed in, the settings button shows the first two characters of the account name (the local part of the email address) and a plan badge from the session's access kind: Plus for paid, cancelled or past-due access; Free week during an active free period, or Welcome month when that period is the legacy welcome month; Free otherwise. Below 720px it shows the gear and initials only. The footer holds the Privacy and Terms links.
 
 Company pages display only reported facts. Their compact career-page list reads the public report’s approved source links; raw legacy source URLs do not qualify. Each link shows its last recorded check only when supplied. Missing report evidence does not suppress the company identity, and a failed report read can be retried separately. The same report supplies fresh role, salary, experience and workplace samples to public HTML and browser navigation. Compact cream sections state the listing sample and discovery window, distinguish labelled and unlabelled roles, and retain reported, unreported and incomplete salary evidence. Pay groups preserve currency, pay period, group sample size and one-sided bounds; unknown aggregate bounds never become a numeric range. Experience panels show reported bounds in years. Workplace modes are distinct per listing, and a listing can contribute to several modes. Both panels show the labelled and unlabelled portions of the same sample. Empty or unavailable numerical sections are omitted.
 
