@@ -16,3 +16,12 @@ export function integerEnv(env, suffix, { nullable = false } = {}) {
   if (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value))) throw new TypeError(`Invalid runtime configuration: ${suffix}.`);
   return Number(value);
 }
+// An HTTPS origin, or with `path` a full HTTPS URL without credentials, query or fragment.
+export function httpsOrigin(env, suffix, fallback, { path = false } = {}) {
+  const value = runtimeEnv(env, suffix) ?? fallback;
+  let url;
+  try { url = new URL(value); } catch { throw new TypeError(`Invalid runtime configuration: ${suffix}.`); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash
+      || (!path && url.pathname !== '/')) throw new TypeError(`Invalid runtime configuration: ${suffix}.`);
+  return path ? url.href : url.origin;
+}

@@ -22,11 +22,10 @@ function setup(t, options) {
   /** One more accepted sweep, a minute later, that finds only these postings listed. */
   const commitSweep = (jobs) => {
     at += 60_000;
-    const evidence = { source: 'jobseek_public', metadataFetchedAt: iso(at), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false };
-    const rows = jobs.map((job) => ({ ...job, active: true, reserved: false, hasContent: true, lastObserved: iso(at), bodyText: null, evidence }));
+    const rows = jobs.map((job) => ({ ...job, active: true, reserved: false, hasContent: true, lastObserved: iso(at), evidence: { source: 'jobseek_public', metadataFetchedAt: iso(at) } }));
     const sweep = store.beginSweep(at);
     try {
-      sweep.stage(rows); for (const row of rows) sweep.describe(row.id, row);
+      sweep.stage(rows);
       sweep.commit({ verifiedAt: at, found: rows.length, acceptDrop: true });
     } finally { sweep.discard(); }
   };

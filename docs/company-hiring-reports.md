@@ -272,8 +272,8 @@ rewrite supplies identity proof. A shared host never merges distinct source IDs
 or binds an imported company to an accepted request. Only a monitoring approval
 that names the source company joins the two; until then requested and imported
 companies on one domain have separate reports, follows and priority. Missing,
-invalid or duplicate rows omit host metadata, and a failed lookup fails
-the run. A recorded host is not replaced. No new credential, network host,
+invalid or duplicate rows omit host metadata. A failed lookup leaves the
+remaining hosts unread, and the next run asks for them again. A recorded host is not replaced. No new credential, network host,
 source write or crawler setup is involved. Raw source posting IDs/company IDs
 remain unchanged. Existing stored aliases are preserved.
 
