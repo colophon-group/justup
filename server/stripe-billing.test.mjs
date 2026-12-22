@@ -492,16 +492,16 @@ async function durableFixture(t,options={}){
   return f;
 }
 
-for(const outcome of ['active','canceled'])test(`a restored paid subscription waits for Stripe and follows it when ${outcome}`,async t=>{
+for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['refunded','pending']])test(`a restored paid subscription waits for Stripe and follows it when ${outcome}`,async t=>{
   const f=await durableFixture(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');
   f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();
   const access=()=>f.app.auth.accessForAccount(f.owner.account.id).kind;assert.equal(access(),'paid');
-  f.app.store.db.prepare('VACUUM INTO ?').run(restored);f.state.subscription.status=outcome;
+  f.app.store.db.prepare('VACUUM INTO ?').run(restored);if(outcome==='refunded')f.state.charge.amount_refunded=1;else f.state.subscription.status=outcome;
   assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).subscriptionsPaused,1);
   f.config.dbPath=restored;await f.reopen();assert.equal(access(),'pending');
   f.api.cleanup();f.api.cleanup();const waiting=()=>f.app.store.db.prepare("SELECT count(*) n FROM justup_billing_operations WHERE request_key LIKE 'restored:%'").get().n;assert.equal(waiting(),1);
-  assert.equal((await f.work()).result.status,'succeeded');assert.equal(access(),outcome==='active'?'paid':'expired');
-  f.api.cleanup();assert.equal(waiting(),0);assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_billing_restored').get().n,0);
+  assert.equal((await f.work()).result.status,outcome==='refunded'?'failed':'succeeded');assert.equal(access(),expected);
+  f.api.cleanup();assert.equal(waiting(),outcome==='refunded'?1:0);assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_billing_restored').get().n,0);
 });
 
 test('restored subscriptions enter the queue in bounded batches and closing accounts are left alone',async t=>{

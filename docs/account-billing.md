@@ -118,7 +118,8 @@ lists its account. API maintenance queues one reconciliation per listed account,
 at most 32 at a time, with the current policy and configuration. Paid access
 returns only from the provider's current state. A finished check leaves the
 operation history at once. An account that is closing or has no customer is not
-checked.
+checked. A subscription bought after the backup is unknown to the restored
+database; the [operator](../server/README.md#operate-backups) ends it in Stripe.
 
 ## Delete only after provider termination
 

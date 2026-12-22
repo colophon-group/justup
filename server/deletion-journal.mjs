@@ -63,43 +63,74 @@ function replace(path, { journal, since, entries }) {
   } finally { rmSync(temporary, { force: true }); }
 }
 
-function append(path, line) {
-  const { bytes, torn } = read(path), fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW);
-  try {
-    if (torn) ftruncateSync(fd, bytes);
-    writeFileSync(fd, `${JSON.stringify(line)}\n`);
-    fsyncSync(fd);
-  } finally { closeSync(fd); }
-}
-
 function exists(path) {
   try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
 }
 
+// What the database noted about its journal: the identity, when it last saw it, and
+// the newest deletion in it. A backup carries the note as of the time it was taken.
+const createNote = db => db.exec(`CREATE TABLE IF NOT EXISTS justup_deletion_journal(id INTEGER PRIMARY KEY CHECK(id=1),
+  journal_id TEXT NOT NULL,seen_at INTEGER NOT NULL,last_at INTEGER,last_id TEXT) STRICT`);
+const readNote = db => db.prepare('SELECT * FROM justup_deletion_journal WHERE id=1').get();
+const writeNote = (db, { journal, at, last }) => db.prepare('INSERT OR REPLACE INTO justup_deletion_journal VALUES(1,?,?,?,?)').run(journal, at, last?.at ?? null, last?.id ?? null);
+const newest = entries => entries.findLast(entry => !entry.kept);
+// Why this journal cannot be the noted one, or null. The noted deletion must be in
+// it unless it has expired; otherwise the file is an old or shortened copy.
+function mismatch(note, { journal, since, entries }) {
+  if (note.journal_id !== journal) return 'The deletion journal belongs to another database.';
+  if (note.last_id !== null && note.last_at >= since && !entries.some(entry => entry.at === note.last_at && entry.id === note.last_id))
+    return 'The deletion journal lacks deletions that the database knows. Put its latest copy back.';
+  return null;
+}
+
 // Opens the live database's journal. Every write holds the SQLite write
 // reservation, so API processes sharing the database never interleave.
-export function openDeletionJournal({ db, path, now = Date.now, logger = () => {} }) {
-  if (path === null) return { record() {}, settle() {}, maintain() {} };
+// `report` receives {event} objects for the operator.
+export function openDeletionJournal({ db, path, now = Date.now, report = () => {} }) {
+  if (path === null) return { ok: () => true, record() {}, settle() {}, maintain() {} };
   // The latest recorded deletion, until its transaction is known to have committed.
-  let unsettled = null, clockReported = false;
-  const lastSeen = () => db.prepare('SELECT journal_id,seen_at FROM justup_deletion_journal WHERE id=1').get();
+  let unsettled = null, working = true, clockReported = false;
+  // The file and its length after the last append, which spare the next one a full read.
+  let end = null;
+  const tell = event => { try { report(event); } catch { /* Reporting cannot stop a deletion. */ } };
+  function setWorking(value, error) {
+    if (working !== value) tell(value ? { event: 'deletion_journal_recovered' } : { event: 'deletion_journal_failed', reason: error.message });
+    working = value;
+  }
   // Times never run backwards. A note from the future means that the clock had
   // jumped forward, which can drop entries too early; their backups are then refused.
   function currentTime() {
-    const at = now(), seenAt = lastSeen()?.seen_at ?? at;
-    if (seenAt - at > SEEN_WINDOW_MS && !clockReported) {
-      clockReported = true;
-      try { logger({ event: 'deletion_journal_clock_behind', aheadMs: seenAt - at }); } catch { /* Logging cannot stop a deletion. */ }
-    }
+    const at = now(), seenAt = readNote(db)?.seen_at ?? at;
+    if (seenAt - at > SEEN_WINDOW_MS && !clockReported) { clockReported = true; tell({ event: 'deletion_journal_clock_behind', aheadMs: seenAt - at }); }
     return Math.max(at, seenAt);
   }
-  const markSeen = journal => db.prepare('INSERT INTO justup_deletion_journal VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET journal_id=excluded.journal_id,seen_at=excluded.seen_at').run(journal, currentTime());
+  function current() {
+    const state = read(path), problem = mismatch(readNote(db), state);
+    if (problem) throw new Error(problem);
+    return state;
+  }
+  function append(line) {
+    const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK), text = `${JSON.stringify(line)}\n`;
+    try {
+      const { ino, size } = fstatSync(fd);
+      if (end?.ino !== ino || end.size !== size) {
+        const state = current();
+        if (state.torn) ftruncateSync(fd, state.bytes);
+        end = { ino, size: state.bytes };
+      }
+      const written = { ino, size: end.size + Buffer.byteLength(text) };
+      end = null;
+      writeFileSync(fd, text);
+      fsyncSync(fd);
+      end = written;
+    } finally { closeSync(fd); }
+  }
 
   // A rolled-back deletion leaves its record stored; a replay must not remove it.
   function settle() {
     if (!unsettled) return;
     if (stored(db, unsettled)) {
-      const keep = () => append(path, { kept: unsettled.id });
+      const keep = () => append({ kept: unsettled.id });
       if (db.isTransaction) keep(); else transaction(db, keep);
     }
     unsettled = null;
@@ -112,46 +143,74 @@ export function openDeletionJournal({ db, path, now = Date.now, logger = () => {
     try {
       settle();
       unsettled = { kind, id };
-      append(path, { at: currentTime(), kind, id });
-    } catch { throw unavailable(); }
+      const entry = { at: currentTime(), kind, id };
+      append(entry);
+      // Commits or rolls back with the deletion itself.
+      writeNote(db, { journal: readNote(db).journal_id, at: entry.at, last: entry });
+      setWorking(true);
+    } catch (error) { setWorking(false, error); throw unavailable(); }
     // Transactions are synchronous: this one has ended when the callback runs.
-    setImmediate(() => { try { settle(); } catch { /* The next deletion, maintenance or startup settles it. */ } });
+    setImmediate(() => { try { settle(); } catch (error) { setWorking(false, error); /* The next deletion, maintenance or startup settles it. */ } });
   }
 
   function maintain() {
-    settle();
-    transaction(db, () => {
-      const state = read(path), cutoff = now() - DELETION_RETENTION_MS;
-      if (state.entries.some(entry => entry.at <= cutoff)) replace(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
-        entries: state.entries.filter(entry => entry.at > cutoff && !entry.kept) });
-      markSeen(state.journal);
-    });
+    try {
+      settle();
+      transaction(db, () => {
+        const state = current(), at = currentTime(), cutoff = now() - DELETION_RETENTION_MS;
+        writeNote(db, { journal: state.journal, at, last: newest(state.entries) });
+        if (state.entries.some(entry => entry.at <= cutoff)) replace(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
+          entries: state.entries.filter(entry => entry.at > cutoff && !entry.kept) });
+        end = null;
+      });
+      setWorking(true);
+    } catch (error) { setWorking(false, error); }
   }
 
   transaction(db, () => {
-    db.exec('CREATE TABLE IF NOT EXISTS justup_deletion_journal(id INTEGER PRIMARY KEY CHECK(id=1),journal_id TEXT NOT NULL,seen_at INTEGER NOT NULL) STRICT');
-    const seen = lastSeen();
+    createNote(db);
+    const note = readNote(db);
     if (!exists(path)) {
-      if (seen) throw new Error('The deletion journal of this database is missing. Put its latest copy back.');
+      if (note) throw new Error('The deletion journal of this database is missing. Put its latest copy back.');
       replace(path, { journal: randomUUID(), since: now(), entries: [] });
     }
-    const { journal, entries } = read(path), last = entries.at(-1);
-    if (seen && seen.journal_id !== journal) throw new Error('The deletion journal belongs to another database.');
-    const kept = entries.filter(entry => !entry.kept && stored(db, entry));
+    const state = read(path), last = state.entries.at(-1), problem = note ? mismatch(note, state) : null;
+    if (problem) throw new Error(problem);
+    const kept = state.entries.filter(entry => !entry.kept && stored(db, entry));
     // A crash before the SQL commit can leave only the last deletion undone, moments
     // after the database last saw the journal. Anything else is an older copy.
-    if (kept.some(entry => entry !== last || !seen || entry.at > seen.seen_at + SEEN_WINDOW_MS)) throw new Error('The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.');
-    if (kept.length) append(path, { kept: last.id });
-    markSeen(journal);
+    if (kept.some(entry => entry !== last || !note || entry.at > note.seen_at + SEEN_WINDOW_MS)) throw new Error('The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.');
+    if (!note) writeNote(db, { journal: state.journal, at: now(), last: null });
+    if (kept.length) { append({ kept: last.id }); last.kept = true; }
+    writeNote(db, { journal: state.journal, at: currentTime(), last: newest(state.entries) });
   });
-  return { record, settle, maintain };
+  return { ok: () => working, record, settle, maintain };
 }
 
-// The deletions a restored database must repeat, oldest first. Refuses a backup
-// the journal cannot vouch for.
+// Starts a journal for a live database whose own is lost or damaged, keeping the old
+// file aside. No earlier backup is covered by the new one.
+export function startNewDeletionJournal({ db, path, now = Date.now }) {
+  transaction(db, () => {
+    createNote(db);
+    const note = readNote(db);
+    if (exists(path)) {
+      let usable = false;
+      try { usable = !note || mismatch(note, read(path)) === null; } catch { /* Damaged. */ }
+      if (usable) throw new Error('The deletion journal is intact and stays in use.');
+      renameSync(path, `${path}.${randomUUID()}.old`);
+    }
+    const journal = randomUUID(), at = Math.max(now(), note?.seen_at ?? 0);
+    replace(path, { journal, since: at, entries: [] });
+    writeNote(db, { journal, at, last: null });
+  });
+}
+
+// The deletions a restored database must repeat, oldest first, and the time of the
+// newest one in the journal. Refuses a backup the journal cannot vouch for.
 export function deletionsToReplay({ db, path }) {
-  const { journal, since, entries } = read(path);
-  const seen = hasTable(db, 'justup_deletion_journal') ? db.prepare('SELECT journal_id,seen_at FROM justup_deletion_journal WHERE id=1').get() : null;
-  if (seen?.journal_id !== journal || seen.seen_at < since) throw new Error('The deletion journal does not cover this backup.');
-  return entries.filter(entry => !entry.kept && stored(db, entry));
+  const state = read(path), note = hasTable(db, 'justup_deletion_journal') ? readNote(db) : null;
+  if (!note || note.journal_id !== state.journal || note.seen_at < state.since) throw new Error('The deletion journal does not cover this backup.');
+  const problem = mismatch(note, state);
+  if (problem) throw new Error(problem);
+  return { deletions: state.entries.filter(entry => !entry.kept && stored(db, entry)), lastEntryAt: newest(state.entries)?.at ?? null };
 }

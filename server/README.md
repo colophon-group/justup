@@ -76,34 +76,43 @@ The fixed feature composition adds bounded private journey/execution metadata an
 
 Deleting something never touches a backup. `deletion-journal.mjs` records each deletion a person asks for in `deletion-journal.jsonl` beside the database, and preparing a restored database repeats them. An entry holds the kind (`account`, `search`, `company_request` or `recovered_draft`), the random ID of the row and the time; it holds no name, text or owner. An in-memory database has no journal.
 
-A deletion calls `recordDeletion(kind, id)` once, inside its write transaction and before its SQL deletes. The entry reaches the disk before the transaction can commit. When the journal cannot be written, the deletion rolls back with 503 `deletion_unavailable` and everything else keeps working. When the transaction rolls back after the entry was written, a `{"kept": id}` line cancels it; startup does the same for a crash between the two. Every service that owns a recorded kind exposes `replayDeletion: {[kind]: (id) => void}`, which deletes the row again without a session or owner. Search, request and draft deletions of a visitor are not recorded, and neither is `use` of a recovered draft, which moves text without erasing it.
+A deletion calls `recordDeletion(kind, id)` once, inside its write transaction and before its SQL deletes. The entry reaches the disk before the transaction can commit. When the journal cannot be written while the API runs, the deletion rolls back with 503 `deletion_unavailable` and everything else keeps working. `GET /health` then reports `deletionJournal: {ok: false}`, and the API writes `deletion_journal_failed` with the reason to stderr; maintenance checks the journal every minute. When the transaction rolls back after the entry was written, a `{"kept": id}` line cancels it; startup does the same for a crash between the two. Every service that owns a recorded kind exposes `replayDeletion: {[kind]: (id) => void}`, which deletes the row again without a session or owner. Search, request and draft deletions of a visitor are not recorded, and neither is `use` of a recovered draft, which moves text without erasing it.
 
 Everything that ends by itself needs no entry: preparation expires every visitor, revokes every session and runs each service's `cleanup()`, which clears email challenges, checkout links, finished billing operations and rows past their age or count limit.
 
 Preparation also pauses every subscription that has not ended, because the provider may have ended or refunded it since. The serving API then queues one reconciliation per account, at most 32 at a time, and paid access returns when the provider confirms it.
 
-Entries are dropped after seven days, once every backup older than them has expired. The database stores the journal's ID and the last minute it was seen. Preparation refuses a backup taken before the time the journal covers or bound to another journal, and a damaged journal.
+Entries are dropped after seven days, once every backup older than them has expired. The database stores the journal's ID, the last minute it was seen and the newest deletion in it. Preparation refuses a backup taken before the time the journal covers or bound to another journal, a journal that lacks a deletion the backup knows, and a damaged journal.
 
-The API does not start when the journal is damaged, is missing although the database knows one, or belongs to another database, or when the database still holds a record whose deletion was recorded more than three minutes after the database last saw the journal. That database is an older copy and must be prepared. A journal damaged while the API runs stops deletions, and the next start fails.
+The API does not start when the journal is damaged, is missing although the database knows one, belongs to another database or lacks a deletion the database knows, or when the database still holds a record whose deletion was recorded more than three minutes after the database last saw the journal. That database is an older copy and must be prepared. A journal damaged while the API runs stops deletions, and the next start fails.
 
-Entry times never run backwards. The API logs `deletion_journal_clock_behind` once when the clock is more than three minutes behind the last time the database saw, which means that the clock had jumped forward. Entries may then have been dropped too early; preparation refuses the backups they covered.
+Entry times never run backwards. The API writes `deletion_journal_clock_behind` to stderr once when the clock is more than three minutes behind the last time the database saw, which means that the clock had jumped forward. Entries may then have been dropped too early; preparation refuses the backups they covered.
 
 ### Operate backups
 
 - Delete each backup, on and off the host, seven days after it was taken.
-- Copy the journal off the host more often than the backups. A restore after losing the host repeats only the deletions in the latest copy.
+- Copy the journal off the host more often than the backups, and always right after taking a backup: a journal copy older than the newest deletion in a backup cannot prepare that backup. A restore after losing the host repeats only the deletions in the latest copy.
 
 Restore in this order:
 
 1. Stop the API and the queue runner, so that no deletion follows the journal copy.
 2. After losing the host, put the latest journal copy at `deletion-journal.jsonl` beside the live `JUSTUP_DB_PATH`. It must be a regular file with one link, owned by the API user, with mode `0600`. On the same host, keep the journal that is there. Without a journal that covers it, a backup cannot be restored.
-3. Copy the backup to a separate file and prepare it as the API user with the command below.
+3. Copy the backup to a separate file and prepare it as the API user with the command below. Read `journalLastEntryAt` in its output: deletions after that time are not in the journal copy. The command cannot see how many there were; after losing the host they come back.
 4. Move the old database away together with its `-wal` and `-shm` files, and put the prepared file at `JUSTUP_DB_PATH`. An old `-wal` beside a new database corrupts it.
 5. Start the API and the queue runner.
+6. In Stripe, list the subscriptions created since the backup. The restored database does not know them, so these people are charged without getting access. Cancel each one, refund its payment and tell the person to subscribe again.
 
 Never start the API on a file that was not prepared. Startup refuses most of them, but a backup taken within three minutes before a single later deletion looks like a crash before the commit, and the deleted record stays.
 
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:2,deletionsRepeated,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+### Recover the journal
+
+When the journal of the live database is missing or damaged, stop the API and put the latest off-host copy back. The API starts if the copy holds the newest deletion the database knows. Deletions made after the database last noted one cannot be missed this way, because the note commits with each deletion.
+
+Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUSTUP_DB_PATH` set to the live database. It starts a new journal, keeps a damaged file beside it as `deletion-journal.jsonl.<id>.old`, and refuses when the journal is intact. No earlier backup can be prepared any more: take a new backup at once and delete the earlier ones. Never use this command on a backup; its sessions, visitors and deleted data would become live.
+
+### Prepare a restored database
+
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` names the live database, which locates the journal, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:2,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
 ## Storage compatibility
 
