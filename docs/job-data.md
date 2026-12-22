@@ -139,14 +139,16 @@ and `JUSTUP_SHARED_STATE`. There is no page and no API for it. **A removal canno
    how many readers opened it. `postingsAtAddress` is the number of postings with exactly the same address. A company
    is shown with its ID, name, website, the number of its postings and the newest 20. An address is found also with
    `http://`, a `#…` part, `utm_…` parameters or a slash at the end. **An empty answer proves nothing:** the employer may
-   have changed the address, or we may show the job from another one. Then look the company up by name.
+   have changed the address, or we may show the job from another one. Then look the company up by name, or by a part of
+   it. Accents count: `Zurich` does not find `Zürich`.
 2. Check that this is what the request means. Then choose one form. The ID given twice is the confirmation, and the
    number is the one from `--find`:
 
    ```sh
    # The address names this one job. Keeps the ID and the address out, so the job stays away also under a new ID.
    node server/remove-posting.mjs --remove posting-and-address <ID> <ID> <postingsAtAddress>
-   # The address does not name this one job, for example a page with all jobs of the employer. Keeps only the ID out.
+   # The address does not name this one job, for example a page with all jobs of the employer. Keeps only the ID out:
+   # the same job can come back under a new ID.
    node server/remove-posting.mjs --remove posting-only <ID> <ID>
    # Everything of a company.
    node server/remove-posting.mjs --remove company <ID> <ID> <postings>
@@ -176,6 +178,9 @@ node server/remove-posting.mjs --keep-out company <ID> <ID>
 node server/remove-posting.mjs --keep-out address
 ```
 
+When the database does hold it, also under a slightly different address, the answer is `stored` with what it holds, and
+nothing is recorded. Use `--remove` then.
+
 Removing a company takes all postings of every source it has, its known host and its catalogue entry, also one that
 was published for a [request](api.md#companies-and-identity-requests) and has no postings yet. Follows of it end.
 Its ID cannot be published again: `record-monitoring` ends with `company_removed`. Whoever requested it reads the state
@@ -189,7 +194,7 @@ posting whose ID, company or address was removed. The log line and the run recor
 the [drop guard](#incomplete-answers) does not take it for a loss. The [deletion
 journal](../server/README.md#private-deletion-and-recovery) has the removal too, so a restored backup repeats it.
 
-What you can truthfully tell the person who asked:
+What you can truthfully tell the person who asked, after `posting-and-address`:
 
 - "Justup no longer shows the posting, and our next imports will not bring it back." If its ID and its address
   both change, nothing recognises it: it is shown, and has to be removed again. A removed company that appears at the source with a new
@@ -197,6 +202,14 @@ What you can truthfully tell the person who asked:
 - "Copies remain in our backups for up to 7 days. If we have to use one, the removal is repeated."
 - "We keep the ID of the posting and a hash of its address, only to keep it out."
 - "The employer's own site and Jobseek may still show it."
+
+After `posting-only`, say this in place of the first and the third sentence:
+
+- "Justup no longer shows the posting. If the employer's site or our source lists the job again under a new number, it
+  can reappear. Write to us then."
+- "We keep the ID of the posting, only to keep it out."
+
+After `company`, the third sentence is: "We keep the IDs of the company and of its postings, only to keep them out."
 
 Published [Hiring Wire](hiring-wire.md) editions name companies and numbers, never postings. New editions leave a
 removed company out. There is no command to withdraw a published edition or to take a company out of one. An edition leaves the start page after at most 14 days and stays

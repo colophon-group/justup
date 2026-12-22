@@ -285,7 +285,12 @@ test('what the database does not hold can be kept out before the next import bri
   assert.equal(out('company', 'c0').removal, 'already_removed'); assert.throws(() => out('address', 'no address'), { code: 'invalid_input' });
   const backup = join(f.dir, 'backup.sqlite'); f.db.prepare('VACUUM INTO ?').run(backup);
   await f.ingest(); assert.deepEqual(ids(f.db, f.now), jobs(2, 5, 7, 8));
-  for (const [kind, wanted] of [['posting', 'job-2'], ['company', 'c2'], ['address', f.source.jobs[2].source_url]]) assert.throws(() => out(kind, wanted), { code: 'stored' });
+  const address = f.source.jobs[2].source_url, before = count(f.db, 'justup_removals');
+  assert.deepEqual(out('posting', 'job-2'), { kind: 'posting', removal: 'stored', stored: [{ postingId: 'job-2', title: 'Role 2', company: 'Company 2', address }] });
+  assert.deepEqual(out('company', 'c2').stored.map((found) => found.company), ['Company 2']);
+  // Recorded as it was typed, the address would keep nothing out, so the answer has the stored one.
+  for (const typed of [address, `${address}/`, address.replace('https:', 'http:'), `${address}?utm_source=mail`]) assert.deepEqual([out('address', typed).removal, out('address', typed).stored[0].address], ['stored', address], typed);
+  assert.equal(count(f.db, 'justup_removals'), before);
 });
 
 test('looking up forgives how an address was copied, finds a company by name, and shows at most 20 postings', async (t) => {
@@ -294,6 +299,8 @@ test('looking up forgives how an address was copied, finds a company by name, an
     const { postings: [shown], postingsFound } = look(typed);
     assert.deepEqual([shown.postingId, shown.address, shown.postingsAtAddress, postingsFound], ['job-4', address, 1, 1], typed); assert.match(shown.advice, /use posting-only/u);
   }
+  f.source.jobs[7].source_url = 'https://jobs.quillfeather.example/apply?q=a%20b'; await f.ingest();
+  for (const query of ['q=a%20b', 'q=a+b', 'q=a%20b&utm_x=1']) assert.deepEqual(look(`https://jobs.quillfeather.example/apply?${query}`).postings.map((shown) => shown.postingId), ['job-7'], query);
   assert.equal(look(`${address}?job=2`).postingsFound, 0, 'another parameter can name another job');
   const byName = look('company 1'); assert.deepEqual([byName.companiesFound, byName.companies], [1, [{ companyId: 'c1', company: 'Company 1', website: 'https://www.quillfeather.example/', postings: 21, listed: 21 }]]);
   assert.equal(look('company').companiesFound, 3); assert.deepEqual(look('nobody'), { companiesFound: 0, companies: [], removed: [] });
@@ -310,7 +317,7 @@ test('the command reads what to find from standard input, removes on a repeated 
   assert.deepEqual([posting.postingId, posting.title, posting.companyId, posting.address, posting.listed], ['job-4', 'Role 4', 'c1', address, true]);
   const wide = ['--remove', 'posting-and-address', 'job-4', 'job-4'];
   for (const [args, input] of [[['--find', address]], [['--find'], 'two\nlines'], [['--remove', 'posting', 'job-4', 'job-4']], [['--remove', 'posting-only', 'job-4']], [['--remove', 'posting-only', 'job-4', 'job-5']],
-    [['--remove', 'posting-only', 'job-4', 'job-4', '1']], [wide], [[...wide, '2']], [['--remove', 'company', 'c1', 'c1']], [['--remove', 'posting-only', address, address]], [['--keep-out', 'address', address]], [['--keep-out', 'address'], address], [['--keep-out', 'account', 'a', 'a']], [[]]]) {
+    [['--remove', 'posting-only', 'job-4', 'job-4', '1']], [wide], [[...wide, '2']], [['--remove', 'company', 'c1', 'c1']], [['--remove', 'posting-only', address, address]], [['--keep-out', 'address', address]], [['--keep-out', 'account', 'a', 'a']], [[]]]) {
     const refused = run(args, input); assert.equal(refused.status, 1, args.join(' ')); assert.equal(refused.stdout, ''); assert.doesNotMatch(refused.stderr, /quillfeather|two/u);
   }
   assert.equal(ids(f.db, f.now).length, 9);
@@ -321,6 +328,7 @@ test('the command reads what to find from standard input, removes on a repeated 
   assert.deepEqual(ids(f.db, f.now), jobs(0, 1, 2, 3, 5, 6, 7, 8)); assert.equal(f.take('posting-only', 'job-5').removal, 'done');
   assert.deepEqual(JSON.parse(run(['--find'], 'job-4').stdout), { companiesFound: 0, companies: [], removed: ['posting'] });
   assert.deepEqual(JSON.parse(run(['--find'], address).stdout), { postingsFound: 0, postings: [], removed: ['address'] });
+  const stored = run(['--keep-out', 'address'], f.source.jobs[6].source_url); assert.deepEqual([stored.status, stored.stderr, JSON.parse(stored.stdout).removal], [1, '', 'stored']);
   assert.equal(JSON.parse(run(['--keep-out', 'address'], 'https://jobs.quillfeather.example/later\n').stdout).removal, 'done');
 });
 

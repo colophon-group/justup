@@ -67,11 +67,16 @@ function companiesNamed(db, name) {
   return { companiesFound: ids.length, companies: ids.slice(0, SHOWN).map((id) => company(db, id)) };
 }
 
-// How an address is compared to find a posting: without scheme, fragment, tracking parameters and the slash at the end.
+// How an address is compared to find a posting: without scheme, fragment, tracking parameters and the slash at the end,
+// and with one spelling of the query.
 function looseAddress(address) {
-  const url = new URL(address);
-  for (const name of [...url.searchParams.keys()]) if (/^utm_/iu.test(name)) url.searchParams.delete(name);
-  return `${url.host}${url.pathname.replace(/\/+$/u, '')}${url.search}`;
+  const url = new URL(address), query = new URLSearchParams([...url.searchParams].filter(([name]) => !/^utm_/iu.test(name)));
+  return `${url.host}${url.pathname.replace(/\/+$/u, '')}?${query}`;
+}
+function postingsNear(db, address) {
+  const loose = looseAddress(address);
+  return db.prepare("SELECT *,json_extract(data_json,'$.sourceUrl') AS address FROM justup_jobs WHERE instr(data_json,?) ORDER BY first_seen_at DESC,id").all(new URL(address).host)
+    .filter((row) => looseAddress(row.address) === loose);
 }
 function parseAddress(value) {
   const typed = /^https?:\/\//iu.test(value) ? value : /^[^\s/]+\.[^\s/]+\/\S*$/u.test(value) ? `https://${value}` : null;
@@ -79,15 +84,13 @@ function parseAddress(value) {
 }
 /**
  * What the database holds under a posting ID, a posting's address, a company ID or a company's name. A closed posting
- * counts until it is deleted. An address is compared loosely here, and exactly wherever it is kept out.
+ * counts until it is deleted. An address is compared loosely here, and exactly when an import asks what to leave out.
  */
 export function find({ db, wanted }) {
   const value = wanted.trim(), isRemoved = removalCheck(db), address = parseAddress(value);
   if (!value || value.length > 2048 || value.includes('\n')) throw problem('invalid_input', 400, 'Standard input has to hold one ID, address or name.');
   if (address) {
-    const loose = looseAddress(address);
-    const rows = db.prepare("SELECT *,json_extract(data_json,'$.sourceUrl') AS address FROM justup_jobs WHERE instr(data_json,?) ORDER BY first_seen_at DESC,id").all(new URL(address).host)
-      .filter((row) => looseAddress(row.address) === loose);
+    const rows = postingsNear(db, address);
     return { postingsFound: rows.length, postings: rows.slice(0, SHOWN).map((row) => posting(db, row, rows.filter((other) => other.address === row.address).length)),
       removed: isRemoved({ address }) ? ['address'] : [] };
   }
@@ -134,14 +137,18 @@ export function remove({ db, journal, kind, id, postings, now = Date.now }) {
   });
 }
 
-/** Keeps out what the database does not hold, for a removal that was lost with the host or its journal. */
+/**
+ * Keeps out what the database does not hold, for a removal that was lost with the host or its journal. What it holds is
+ * answered as `stored` and nothing is recorded: the address may be stored in another spelling than the one that was given.
+ */
 export function keepOut({ db, journal, kind, wanted, now = Date.now }) {
   const address = kind === 'address' ? parseAddress(wanted.trim()) : null, id = kind === 'address' ? address && addressKey(address) : wanted;
   if (!id) throw problem('invalid_input', 400, 'Standard input has to hold one address.');
   return transaction(db, () => {
-    const held = kind === 'company' ? company(db, id) !== null : (kind === 'address' ? postingsAtAddress(db, address) : storedPostings(db, 'posting', id)).length > 0;
-    if (held) throw problem('stored', 409, 'The database holds this. Look it up with --find and use --remove.');
     if (removalCheck(db)({ [kind]: address ?? id })) return { kind, removal: 'already_removed' };
+    const stored = kind === 'company' ? [company(db, id)].filter(Boolean)
+      : (kind === 'address' ? postingsNear(db, address) : db.prepare('SELECT id,data_json FROM justup_jobs WHERE id=?').all(id)).map(brief);
+    if (stored.length) return { kind, removal: 'stored', stored: stored.slice(0, SHOWN) };
     journal.record(kind, id, kind === 'posting' ? undefined : []);
     removeForGood(db, kind, id, now(), []);
     return { kind, removal: 'done', staysOut: { [kind]: address ?? id } };
@@ -171,5 +178,9 @@ async function command([mode, kind, ...args]) {
   } finally { store.close(); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)
-  try { console.log(JSON.stringify(await command(process.argv.slice(2)), null, 2)); }
+  try {
+    const answer = await command(process.argv.slice(2));
+    console.log(JSON.stringify(answer, null, 2));
+    if (answer.removal === 'stored') process.exitCode = 1;
+  }
   catch (error) { console.error([error.code, error.message].filter(Boolean).join(': ')); process.exitCode = 1; }
