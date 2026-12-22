@@ -14,7 +14,8 @@ const LEAD_LIMIT = 300;
 const DETAILS_JOIN = ' — ';
 
 export interface CompanyRequestPageProps {
-  onAccepted?: (() => void) | undefined;
+  /** The server follows a company as its request is confirmed, and may end that when the request is deleted. */
+  onFollowsChanged?: (() => void) | undefined;
   client: ApiClient;
   session: Session | null;
   active: boolean;
@@ -26,7 +27,7 @@ export interface CompanyRequestPageProps {
   /** Opens the catalogue's Requested view. */
   onTrackRequests: () => void;
 }
-export function CompanyRequestPage({ client, session, active, onSignIn, accountEpoch, prefill, onPrefillConsumed, onTrackRequests, onAccepted, monitoringClock = null }: CompanyRequestPageProps) {
+export function CompanyRequestPage({ client, session, active, onSignIn, accountEpoch, prefill, onPrefillConsumed, onTrackRequests, onFollowsChanged, monitoringClock = null }: CompanyRequestPageProps) {
   const { t, locale, notice } = useInterfaceLocale();
   const [input, setInput] = useState('');
   const [scope, setScope] = useState('');
@@ -36,7 +37,8 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   const content = useRef<HTMLDivElement>(null);
   // Set by each action: the step it leads to takes focus on its heading or field.
   const moveFocus = useRef(false);
-  const flow = useCompanyRequest(client, active, accountEpoch, onAccepted);
+  const [lastDeleted, setLastDeleted] = useState<string | null>(null);
+  const flow = useCompanyRequest(client, active, accountEpoch, onFollowsChanged);
   useLayoutEffect(() => {
     if (!prefill) return;
     moveFocus.current = true;
@@ -52,7 +54,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
     if (!target) return;
     moveFocus.current = false;
     target.focus();
-  }, [active, flow.request, flow.busy, prefill]);
+  }, [active, flow.request, flow.busy, prefill, lastDeleted]);
   // The form starts empty after a finished request.
   useLayoutEffect(() => { if (flow.request?.status === 'accepted') { setInput(''); setScope(''); } }, [flow.request]);
   useLayoutEffect(() => {
@@ -69,6 +71,12 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   function act(action: () => unknown) { moveFocus.current = true; void action(); }
   /** Back to the form with the lead as it was sent, details included. */
   function startOver() { act(() => { if (request) setInput(request.input); flow.reset(); }); }
+  function requestDeleted(id: string, last: boolean) {
+    // A deleted request's ending has nothing left to show.
+    if (flow.request?.id === id) flow.reset();
+    // The list is gone with its last request; the current step takes the focus once the dialog has closed.
+    if (last) { moveFocus.current = true; setLastDeleted(id); }
+  }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!session?.user) { onSignIn('Sign in to request a company. Your lead stays here.'); return; }
@@ -171,6 +179,6 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
         {flow.error && request?.status === 'pending' ? <button className="text-link" disabled={flow.busy} onClick={startOver}>{t("Try another lead")}</button> : null}
       </div>
     </div>
-    <CompanyRequestUpdates client={client} owner={session?.user?.id} active={active} latest={request} monitoringClock={monitoringClock} />
+    <CompanyRequestUpdates client={client} owner={session?.user?.id} active={active} latest={request} monitoringClock={monitoringClock} onFollowsChanged={onFollowsChanged} onDeleted={requestDeleted} />
   </section>;
 }
