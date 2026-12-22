@@ -228,5 +228,5 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return requests.join(candidate,ownerId);
   }
   const companyPositions = (id, options) => list(options,company(id));
-  return { list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { list, companies, accountCompanies, company, listedCompany,publishedMatch:requests.publishedMatch,companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, window: (viewer) => bounds(viewer, now()), companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }

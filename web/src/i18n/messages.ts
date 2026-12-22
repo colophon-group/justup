@@ -49,6 +49,8 @@ export const messages = {
   "Connecting live results…": ["Live-Ergebnisse werden verbunden…", "Connexion aux résultats en direct…", "Connessione ai risultati in tempo reale…", "Conectando los resultados en directo…"],
   "Live results connected.": ["Live-Ergebnisse verbunden.", "Résultats en direct connectés.", "Risultati in tempo reale connessi.", "Resultados en directo conectados."],
   "Live results paused. Check again to reconnect.": ["Live-Ergebnisse pausiert. Prüfe erneut, um die Verbindung herzustellen.", "Résultats en direct en pause. Vérifiez à nouveau pour vous reconnecter.", "Risultati in tempo reale in pausa. Controlla di nuovo per riconnetterti.", "Resultados en directo en pausa. Comprueba de nuevo para reconectar."],
+  "{count} more matching position added.": ["{count} weitere passende Stelle hinzugefügt.", "{count} autre offre correspondante ajoutée.", "{count} altra posizione corrispondente aggiunta.", "Se añadió {count} oferta coincidente más."],
+  "{count} more matching positions added.": ["{count} weitere passende Stellen hinzugefügt.", "{count} autres offres correspondantes ajoutées.", "Altre {count} posizioni corrispondenti aggiunte.", "Se añadieron {count} ofertas coincidentes más."],
   "{count} new matching position added.": ["{count} neue passende Stelle hinzugefügt.", "{count} nouvelle offre correspondante ajoutée.", "{count} nuova posizione corrispondente aggiunta.", "Se añadió {count} nueva oferta coincidente."],
   "{count} new matching positions added.": ["{count} neue passende Stellen hinzugefügt.", "{count} nouvelles offres correspondantes ajoutées.", "{count} nuove posizioni corrispondenti aggiunte.", "Se añadieron {count} nuevas ofertas coincidentes."],
   "{count} new ↑": ["{count} neu ↑", "Nouveautés : {count} ↑", "Novità: {count} ↑", "Novedades: {count} ↑"],
@@ -386,11 +388,29 @@ export const messages = {
     "Il tuo abbonamento è cambiato. Ricarica la pagina e riprova.",
     "Tu plan ha cambiado. Recarga la página e inténtalo de nuevo."
   ],
-  "Your subscription is being stopped. Try deleting your account again in a moment.": [
-    "Dein Abo wird gerade beendet. Versuche gleich noch einmal, dein Konto zu löschen.",
-    "Votre abonnement est en cours de résiliation. Réessayez de supprimer votre compte dans un instant.",
-    "Il tuo abbonamento è in fase di chiusura. Riprova a eliminare l’account tra un momento.",
-    "Tu suscripción se está cancelando. Intenta eliminar tu cuenta de nuevo en un momento."
+  "Your account is being deleted.": [
+    "Dein Konto wird gelöscht.",
+    "Votre compte est en cours de suppression.",
+    "Il tuo account è in fase di eliminazione.",
+    "Tu cuenta se está eliminando."
+  ],
+  "Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.": [
+    "Dein Konto wird gelöscht. Das wird von selbst abgeschlossen, sobald feststeht, dass dir nichts mehr berechnet wird.",
+    "Votre compte est en cours de suppression. La suppression se termine d’elle-même dès qu’il est certain que vous ne serez plus débité.",
+    "Il tuo account è in fase di eliminazione. L’operazione si conclude da sola non appena è certo che non ti verrà addebitato altro.",
+    "Tu cuenta se está eliminando. El proceso termina solo en cuanto sea seguro que no se te volverá a cobrar."
+  ],
+  "Your last payment failed. Update your payment method to get full access back.": [
+    "Deine letzte Zahlung ist fehlgeschlagen. Aktualisiere deine Zahlungsmethode, um wieder vollen Zugang zu haben.",
+    "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour retrouver l’accès complet.",
+    "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per riavere l’accesso completo.",
+    "Tu último pago ha fallado. Actualiza tu método de pago para recuperar el acceso completo."
+  ],
+  "Your last payment failed. Update your payment method to keep full access after your free period.": [
+    "Deine letzte Zahlung ist fehlgeschlagen. Aktualisiere deine Zahlungsmethode, um auch nach deinem kostenlosen Zeitraum vollen Zugang zu haben.",
+    "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour garder l’accès complet après votre période gratuite.",
+    "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per mantenere l’accesso completo dopo il periodo gratuito.",
+    "Tu último pago ha fallado. Actualiza tu método de pago para mantener el acceso completo después de tu periodo gratuito."
   ],
   "Your subscription could not be stopped yet. Your account has not been deleted.": [
     "Dein Abo konnte noch nicht beendet werden. Dein Konto wurde nicht gelöscht.",
