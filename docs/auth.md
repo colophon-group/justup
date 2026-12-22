@@ -137,6 +137,10 @@ Mail is plain text from `Justup <accounts@notify.justup.work>` in the request's 
 
 Signing out revokes one session. The reply also sets a fresh guest CSRF seed and visitor hint, so open tabs agree before they reload. Only the request that actually revoked the session publishes cookies. [Visitor search](visitor-search.md) describes guest ownership.
 
+`POST /session/logout-others`, "Sign out other devices" in Settings, ends every other session of the account in one transaction and keeps the caller's, which all tabs of that browser share. It needs no fresh code, because it only takes rights away, and it works while processing is closed. The same transaction ends the codes requested for the address in other browsers, so a code already read elsewhere opens nothing; this browser's own deletion code stays valid. Whoever can still read the mailbox can request a new code. Nothing about browsers or devices is stored, and the reply does not say whether other sessions existed.
+
+An ended session is refused from its next request on. A request whose body was still arriving when its session ended answers `401` and changes nothing; a task accepted before goes on, because it belongs to the account. An open page finds out when it next asks for something of the account or comes back into view, and then shows itself signed out. A Stripe page that is already open is outside these sessions.
+
 ## Delete an account
 
 `POST /account/deletion-code` with `{}` sends a code to the account's address (`202`). When the site or everybody has used up the [codes without a check](#limits), it answers `person_check_required` and the page repeats it with `personCheck`. `DELETE /account` with exactly `{code}` uses it. A sign-in code cannot delete an account, and a deletion code cannot sign in. Both routes work while processing is closed.

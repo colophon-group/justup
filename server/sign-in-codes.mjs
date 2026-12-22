@@ -53,9 +53,10 @@ function initialize(db) {
       PRIMARY KEY(day,subject_hash)) STRICT;`);
 }
 
-// Ends outstanding codes for one address.
-export function clearSignInChallenges(db, email) {
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_sign_in_challenges'").get()) db.prepare('DELETE FROM justup_sign_in_challenges WHERE email=?').run(email);
+// Ends outstanding codes for one address, except the one of the browser holding `keepToken`.
+export function clearSignInChallenges(db, email, keepToken = null) {
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_sign_in_challenges'").get())
+    db.prepare('DELETE FROM justup_sign_in_challenges WHERE email=? AND token_hash<>?').run(email, keepToken ? sha256(keepToken) : '');
 }
 
 const periods = at => { const day = new Date(at).toISOString().slice(0, 10); return { day, month: day.slice(0, 7) }; };

@@ -79,6 +79,7 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   const removeExpired = db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?');
   const removeAllSessions = db.prepare('DELETE FROM auth_sessions');
   const removeAccountSessions = db.prepare('DELETE FROM auth_sessions WHERE account_id = ?');
+  const removeOtherSessions = db.prepare('DELETE FROM auth_sessions WHERE account_id = ? AND token_hash <> ?');
   const removeAccount = db.prepare('DELETE FROM auth_accounts WHERE id = ?');
   const insertAccount = db.prepare('INSERT INTO auth_accounts (id, email, created_at) VALUES (?, ?, ?)');
 
@@ -176,6 +177,17 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
   // whatever ends the account's sessions elsewhere, in the same transaction; a browser that stays gets a new cookie.
   function forgetKnownBrowsers(accountId) { renewBrowserSecret.run(accountId); }
 
+  // Ends every other session of the account, and the codes requested in other browsers
+  // that could still open one. codeToken: this browser's own code request, which stays.
+  function logoutOthers(token, { codeToken = null } = {}) {
+    transaction(() => {
+      const current = session(token);
+      if (!current) throw failure('unauthenticated');
+      removeOtherSessions.run(current.account.id, tokenHash(token));
+      clearSignInChallenges(db, current.account.email, codeToken);
+    });
+  }
+
   // Feature deletion runs in this hook and may throw to abort the whole SQL transaction.
   function deleteStoredAccount(accountId) {
     removeAccountSessions.run(accountId);
@@ -234,7 +246,7 @@ export function createAuth({ db, config = {}, now = Date.now, terms = createTerm
     return entitlements.activateFreePeriod(current.account.id);
   }
 
-  return { acceptPolicy, signIn, session, logout, deleteAccount, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
+  return { acceptPolicy, signIn, session, logout, logoutOthers, deleteAccount, finishDeletion, replayDeletion: { account: deleteStoredAccount }, cleanup, invalidateAllSessions,
     browserSecret, forgetKnownBrowsers,
     activateFreePeriod, accessForAccount: entitlements.accessForAccount,
     applyBillingEvent: entitlements.applyBillingEvent };

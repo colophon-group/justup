@@ -1304,6 +1304,9 @@ export const messages = {
     "Disconnessione…",
     "Cerrando sesión…"
   ],
+  "Sign out other devices": ["Andere Geräte abmelden", "Déconnecter les autres appareils", "Disconnetti gli altri dispositivi", "Cerrar sesión en otros dispositivos"],
+  "Signing out other devices…": ["Andere Geräte werden abgemeldet…", "Déconnexion des autres appareils…", "Disconnessione degli altri dispositivi…", "Cerrando sesión en otros dispositivos…"],
+  "Other devices are signed out.": ["Andere Geräte sind abgemeldet.", "Les autres appareils sont déconnectés.", "Gli altri dispositivi sono disconnessi.", "Se ha cerrado la sesión en los demás dispositivos."],
   "Deleting your account…": [
     "Dein Konto wird gelöscht…",
     "Suppression de votre compte…",

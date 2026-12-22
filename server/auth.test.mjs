@@ -73,6 +73,20 @@ test('logout revokes only its own session and repeated or invalid logout is harm
   for (const token of [first.token, undefined, null, '', 'invalid', 'x'.repeat(43), {}, 1]) assert.equal(auth.session(token), null);
 });
 
+test('ending the other sessions keeps the caller and other accounts, and an ended session cannot end the rest', t => {
+  const { auth, count, signIn, setTime } = fixture(t);
+  const here = signIn(), lost = signIn(), old = signIn(), stranger = signIn('stranger@example.test');
+  auth.logoutOthers(here.token);
+  assert.ok(auth.session(here.token)); assert.ok(auth.session(stranger.token));
+  for (const { token } of [lost, old]) assert.equal(auth.session(token), null);
+  for (const token of [lost.token, undefined, 'invalid']) assert.throws(() => auth.logoutOthers(token), { code: 'unauthenticated', status: 401 });
+  auth.logoutOthers(here.token);
+  assert.equal(count('auth_sessions'), 2);
+  assert.ok(auth.session(signIn().token), 'a later sign-in works as before');
+  setTime(here.expiresAt);
+  assert.throws(() => auth.logoutOthers(here.token), { code: 'unauthenticated' });
+});
+
 test('any failing step of a sign-in leaves no account, session, revocation or transfer behind', t => {
   const { auth, db, count, signIn } = fixture(t);
   db.exec('CREATE TABLE transfers (account_id TEXT NOT NULL) STRICT');

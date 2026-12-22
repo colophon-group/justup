@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { createHandler } from './http.mjs';
 import { localPersonCheck, TEST_SITE_KEY, TEST_TOKEN } from './local-providers.mjs';
 import { createPersonCheck } from './person-check.mjs';
@@ -16,6 +16,7 @@ async function setup(t, options = {}) {
     signIn: (proof, { consume }) => { consume(); signedIn = true; mutations++; return { account, token, expiresAt: Date.now() + 60_000, created: false }; },
     ...(options.activation?{activateFreePeriod:()=>{if(options.activationError)throw Object.assign(new Error('safe'),options.activationError);mutations++;}}:{}),
     logout: () => { signedIn = false; mutations++; },
+    logoutOthers: () => { mutations++; },
     deleteAccount: async (_token, { consume }) => { consume(); signedIn = false; mutations++; return { deleted: true }; },
   };
   const calls = [], logs = [];
@@ -42,7 +43,9 @@ async function setup(t, options = {}) {
     const result = await request('/auth/session', { method: 'POST', headers: { Origin: ORIGIN, 'X-CSRF-Token': guest.body.csrfToken, Cookie: guestCookie, 'Content-Type': 'application/json' }, body: '{"code":"12345678"}' });
     return { ...result, cookie: result.res.headers.getSetCookie().map((v) => v.split(';')[0]).join('; ') };
   }
-  return { request, guest, guestCookie, login, calls, logs, mutations: () => mutations };
+  // Resolves at the next look at a session cookie.
+  const nextSessionRead = () => new Promise(resolve => { const { session } = auth; auth.session = token => { auth.session = session; resolve(); return session(token); }; });
+  return { base, nextSessionRead, request, guest, guestCookie, login, calls, logs, mutations: () => mutations };
 }
 test('session and auth set opaque host-only secure cookies and honest capabilities', async (t) => {
   const s = await setup(t); assert.equal(s.guest.body.user, null); assert.equal(s.guest.body.access.kind, 'guest');
@@ -156,6 +159,28 @@ test('logout and confirmed account deletion clear cookie and invalidate viewer',
   const before=await s.request('/session',{headers:{Cookie:s.guestCookie}});assert.equal(before.res.headers.getSetCookie().length,0);
   // Both delayed seeded snapshots carry no cookie writes across future transitions.
   assert.notEqual(guest.body.csrfToken,before.body.csrfToken);
+});
+
+test('a request whose session ends while its body arrives changes nothing', async (t) => {
+  const s = await setup(t), login = await s.login();
+  const headers = { Origin: ORIGIN, 'X-CSRF-Token': login.body.csrfToken, Cookie: login.cookie, 'Content-Type': 'application/json' };
+  const reply = Promise.withResolvers(), held = httpRequest(`${s.base}/searches`, { method: 'POST', headers: { ...headers, 'Content-Length': '2' } }, reply.resolve);
+  held.on('error', reply.reject); t.after(() => held.destroy());
+  // The first read is the check of the request's cookie; the rest of the body follows only after it.
+  const checked = s.nextSessionRead(); held.write('{'); await checked;
+  assert.equal((await s.request('/session/logout', { method: 'POST', headers, body: '{}' })).res.status, 200);
+  held.end('}');
+  const response = await reply.promise; response.resume();
+  assert.equal(response.statusCode, 401); assert.equal(s.calls.length, 0);
+});
+
+test('signing out, here and on other devices, works while processing is closed', async (t) => {
+  let ready = true;
+  const s = await setup(t, { config: { authMaintenanceReady: () => ready } }), login = await s.login(); ready = false;
+  const post = path => s.request(path, { method: 'POST', body: '{}', headers: { Origin: ORIGIN, 'X-CSRF-Token': login.body.csrfToken, Cookie: login.cookie, 'Content-Type': 'application/json' } });
+  assert.equal((await post('/searches')).res.status, 503);
+  assert.deepEqual((await post('/session/logout-others')).body, { othersLoggedOut: true });
+  assert.deepEqual((await post('/session/logout')).body, { loggedOut: true });
 });
 
 test('authentication availability reflects maintenance and a wrong deletion code retains the session', async (t) => {

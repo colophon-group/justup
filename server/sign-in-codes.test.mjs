@@ -561,6 +561,34 @@ test('deletion needs a fresh code for that purpose and revokes sessions and outs
   for (const table of ['auth_accounts', 'auth_sessions', 'justup_sign_in_challenges']) assert.equal(s.count(table), 0, table);
 });
 
+test('signing out other devices ends their sessions and codes, and keeps this browser with its own code', async t => {
+  const s = await setup(t), here = s.browser(), lost = s.browser('198.51.100.4'), pending = s.browser('198.51.100.5'), stranger = s.browser('198.51.100.6');
+  await here.signIn(); await lost.signIn(); await stranger.signIn('stranger@example.test');
+  await pending.session(); await pending.request(); const read = await s.mailbox.codeFor(EMAIL);
+  await here.call('POST', '/account/deletion-code', {}); const own = await s.mailbox.codeFor(EMAIL);
+  assert.equal((await here.call('POST', '/session/logout-others', { all: true })).code, 'invalid_input');
+  assert.equal((await lost.session()).body.user.email, EMAIL);
+  const ended = await here.call('POST', '/session/logout-others', {});
+  assert.equal(ended.status, 200); assert.deepEqual(ended.body, { othersLoggedOut: true }); assert.deepEqual(ended.cookies, []);
+  assert.equal((await lost.call('POST', '/session/logout-others', {})).code, 'unauthenticated');
+  assert.equal((await lost.session()).body.user, null);
+  assert.equal((await pending.confirm(read)).code, 'code_expired');
+  assert.equal((await stranger.session()).body.user.email, 'stranger@example.test');
+  assert.equal((await here.session()).body.user.email, EMAIL);
+  assert.equal((await pending.signIn()).status, 200, 'the mailbox still opens the account');
+  assert.deepEqual((await here.call('DELETE', '/account', { code: own })).body, { deleted: true });
+});
+
+test('signing out other devices needs a session and its CSRF token and counts as an account write', async t => {
+  const s = await setup(t, { config: { rateLimits: { mutation: 3 } } }), here = s.browser(), guest = s.browser('198.51.100.4');
+  await here.signIn(); await guest.session();
+  assert.equal((await guest.call('POST', '/session/logout-others', {})).code, 'unauthenticated');
+  const url = `http://127.0.0.1:${s.app.server.address().port}/api/v1/session/logout-others`, Cookie = [...here.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+  const forged = await fetch(url, { method: 'POST', body: '{}', headers: { Cookie, Origin: ORIGIN, 'X-CSRF-Token': 'x'.repeat(43), 'Content-Type': 'application/json', 'X-Justup-Ingress': INGRESS, 'X-Justup-Client-IP': '192.0.2.1' } });
+  assert.equal(forged.status, 403);
+  for (const status of [200, 200, 429]) assert.equal((await here.call('POST', '/session/logout-others', {})).status, status);
+});
+
 test('no address, code, cookie or challenge identity reaches logs, errors or URLs', async t => {
   const s = await setup(t), b = s.browser(); await b.session(); const sent = await b.request(), code = await s.mailbox.codeFor(EMAIL), { mail_id: mailId } = s.db.prepare('SELECT mail_id FROM justup_sign_in_challenges').get();
   const denied = await b.confirm(wrong(code)), token = b.jar.get('__Host-justup_code');

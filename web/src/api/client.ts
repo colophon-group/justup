@@ -582,6 +582,10 @@ export class ApiClient {
     }
     this.onAuthenticationChanged?.();
   }
+  /** Ends every other session of this account. This browser and its tabs stay signed in. */
+  logoutOthers(signal?: AbortSignal) {
+    return this.request("/session/logout-others", ignored, { method: "POST", signal });
+  }
   /** Mails a deletion code to the reader's address. `personCheck` is needed once the codes without a check are used up. */
   requestDeletionCode(body: { personCheck?: string } = {}, signal?: AbortSignal) {
     return this.request("/account/deletion-code", ignored, { method: "POST", body, signal });
