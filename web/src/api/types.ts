@@ -174,7 +174,7 @@ export type CompanySalarySample = { state: "unavailable" } | {
 };
 export interface CompanyHiringFootprint {
   state: "observed" | "unknown";
-  source: "jobseek_direct_country_locations_v1";
+  source: "geonames_place_countries_v1";
   sampleSize: number;
   knownSampleSize: number;
   unknownSampleSize: number;

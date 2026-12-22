@@ -393,7 +393,7 @@ function decodeCompanyListingMixes(o: Record<string, unknown>, roles: CompanyRep
 }
 function decodeHiringFootprint(value: unknown, roles: CompanyReport["hiringRoles"]): CompanyHiringFootprint {
   const footprint = record(value, "hiring footprint");
-  const source = "jobseek_direct_country_locations_v1";
+  const source = "geonames_place_countries_v1";
   const sampleSize = sampleCount(footprint.sampleSize, "country sample size");
   const knownSampleSize = sampleCount(footprint.knownSampleSize, "known country sample size");
   const unknownSampleSize = sampleCount(footprint.unknownSampleSize, "unknown country sample size");
