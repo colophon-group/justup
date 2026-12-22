@@ -3,10 +3,10 @@
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
-import { DAY_MS, problem, transaction } from './store.mjs';
+import { problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
-export const DELETION_RETENTION_MS = 7 * DAY_MS;
+export const DELETION_RETENTION_MS = 7 * 86_400_000;
 // What an entry can name. Each table has a random, never reused `id`.
 const TABLES = { account: 'auth_accounts', search: 'justup_searches', company_request: 'justup_company_requests', recovered_draft: 'justup_recovered_drafts' };
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
