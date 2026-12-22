@@ -41,6 +41,8 @@ function officialDomain(value){
 }
 const emptySpend=()=>({model:null,usage:{inputTokens:0,outputTokens:0,cacheReadTokens:0,cacheWriteTokens:0},webSearches:0,costNanodollars:0});
 const noIdentity=(clarification,status='clarification')=>({status,candidate:null,clarification});
+// A question of the server's own is a code, which the page words in the reader's language.
+const ask=reason=>({...noIdentity(null),reason});
 function inputWebsite(value){
   // The normal browser form sends only input/scope. Recognize a whole URL or
   // bare host, never extract a website from an ambiguous company-name sentence.
@@ -228,18 +230,18 @@ export async function resolveCompanyIdentity(task,{harness,fetchPage=fetchCompan
     return result.data;
   }
   let root=null,urls=[],websiteHint=null;
-  try{websiteHint=inputWebsite(input.input);}catch{return finish(noIdentity('Please provide a public HTTPS official company website, rather than an ATS or private address.'));}
+  try{websiteHint=inputWebsite(input.input);}catch{return finish(ask('official_website_needed'));}
   if(input.domain!==null)root=officialDomain(input.domain);
   if(websiteHint){
     const host=new URL(websiteHint.url).hostname;
-    if(root&&!sameOfficialHost(host,root)&&!host.endsWith(`.${root}`))return finish(noIdentity('The supplied websites conflict. Which official company website should be used?'));
+    if(root&&!sameOfficialHost(host,root)&&!host.endsWith(`.${root}`))return finish(ask('websites_conflict'));
     root??=host;urls.push(websiteHint.url);
   }
   if(input.careerUrl!==null){
     let url;try{url=validateCompanyUrl(input.careerUrl,{official:true});}catch{
-      if(!root)return finish(noIdentity('Please provide the official company website, rather than an applicant tracking page.'));
+      if(!root)return finish(ask('official_website_needed'));
     }
-    if(url){const site=new URL(url);if(root&&!sameOfficialHost(site.hostname,root)&&!site.hostname.endsWith(`.${root}`))return finish(noIdentity('The domain and career URL refer to different websites. Which official company website should be used?'));root??=site.hostname;urls.push(url);}
+    if(url){const site=new URL(url);if(root&&!sameOfficialHost(site.hostname,root)&&!site.hostname.endsWith(`.${root}`))return finish(ask('websites_conflict'));root??=site.hostname;urls.push(url);}
   }
   if(!root){
     const discovery=await infer('web_discovery',input);

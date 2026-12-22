@@ -36,7 +36,7 @@ test("ten approved notices carry one version, operator and complete local naviga
     for (const kind of ["privacy", "usage"] as const) {
       const html = documents.get(policyPath(kind, locale))!;
       assert.match(html, new RegExp(`<html lang="${locale}">`));
-      assert.match(html, /data-policy-status="approved" data-policy-version="2026-11-01\.1" data-policy-reviewed="true"/);
+      assert.match(html, /data-policy-status="approved" data-policy-version="2026-12-22\.1" data-policy-reviewed="true"/);
       if (kind === "privacy") assert.match(html, /data-copy="privacy\.accounts\.acceptance"/);
       assert.match(html, /name="justup-policy-reviewed" content="true"/);
       assert.match(html, /name="robots" content="index,follow"/);
@@ -66,7 +66,7 @@ test("ten approved notices carry one version, operator and complete local naviga
 test("approved notice covers identity, consent, AI, purchases and mandatory rights", () => {
   const privacy = renderPolicy("privacy", "en");
   const usage = renderPolicy("usage", "en");
-  for (const fact of ["Google, Apple, Microsoft and LinkedIn", "Matching email addresses alone do not merge accounts", "unchecked consent choice", "withdraw in Settings", "OpenAI Codex", "TypeSafe JEV", "Route d&#39;Oron 5", "Swiss Federal Data Protection", "18 or older", "Cloudflare", "Hetzner", "Resend", "Stripe"]) {
+  for (const fact of ["a one-time code we send to it", "Requesting or entering a code does not authorize marketing", "unchecked consent choice", "withdraw in Settings", "OpenAI Codex", "TypeSafe JEV", "Route d&#39;Oron 5", "Swiss Federal Data Protection", "18 or older", "Cloudflare", "Hetzner", "Resend", "Stripe"]) {
     assert.ok(`${privacy} ${usage}`.includes(fact), fact);
   }
   for (const fact of ["weekly access is USD 3", "monthly access is USD 10", "inclusive of applicable tax", "through the already paid period", "Refunds and remedies required by applicable law", "App Store", "Google Play", "mandatory consumer protections", "The English version governs where law permits"]) assert.ok(usage.includes(fact), fact);

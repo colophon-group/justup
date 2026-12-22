@@ -6,12 +6,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createTasks } from './tasks.mjs';
+import { createTasks,WIRE_PAUSE_MS } from './tasks.mjs';
 import { createRunner } from './runner.mjs';
 import { createHiringWireApi,createHiringWireRunner,hiringWirePeriodEnd } from './hiring-wire-integration.mjs';
 import { SOURCE_COVERAGE_VERSION } from './source-coverage.mjs';
 import { AT,END,wireFixture } from './hiring-wire-fixtures.mjs';
-import { createFakeModelClient,providerError,toolUse } from './model-fake.mjs';
+import { createFakeModelClient,fakeWireItem,providerError } from './model-fake.mjs';
 import { readModelLimits } from './anthropic.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 
@@ -23,16 +23,11 @@ function state(t,{path=':memory:',at=AT}={}) {
   let instant=at;const now=()=>instant,tasks=createTasks({db,now});
   return {db,tasks,now,setNow:value=>instant=value};
 }
-// calls counts editorial generations; decide(context, {signal}) returns the
-// selection from the facts the model read, or throws providerError(...).
+// calls counts editorial calls; decide(input, {signal}) returns the selection
+// from the model's input, or throws providerError(...).
 function fakes({snapshot=()=>{const value=wireFixture();value.sourceVersion=SOURCE_COVERAGE_VERSION;return value;},decide,hasSnapshot=async()=>true,client=true}={}) {
   let reads=0,calls=0;
-  const answer=(task,results,options)=>{
-    const facts=results.find(r=>r.name==='read_facts')?.result;
-    if(!facts){calls++;return toolUse([{name:'read_facts',input:{}}]);}
-    const context={snapshot:task.snapshot,facts};
-    return decide?decide(context,options):{snapshotId:context.snapshot.id,items:[{factId:facts[0].id,angle:'increase'}]};
-  };
+  const answer=(input,options)=>{calls++;return decide?decide(input,options):{items:[fakeWireItem(input.candidates[0])]};};
   return {reads:()=>reads,calls:()=>calls,
     client:db=>client?createFakeModelClient({ledger:createSpendLedger({db,limits:{anthropic:readModelLimits({})}}),answers:{hiring_wire:answer}}):null,
     factories:{source:()=>({authoritative:true,version:SOURCE_COVERAGE_VERSION,hasSnapshot,readSnapshot:async()=>{reads++;return snapshot();}})}};
@@ -87,7 +82,7 @@ test('enabled weekly path publishes synthetic facts once across SQLite restart a
   const restarted=state(t,{path}),next=await composition(restarted,fake);
   assert.equal(await next.runner.runOnce(),false);assert.equal(fake.calls(),1);
   assert.equal(published(next.api).state,'published');
-  restarted.setNow(Date.parse(END)+7*86_400_000);
+  restarted.setNow(Date.parse(END)+14*86_400_000);
   assert.equal(published(next.api).state,'unavailable');
   assert.equal(next.api.publicRoute({method:'GET',path:'/hiring-wire/editions/2026-11-02'}).body.state,'published');
   for(const method of ['POST','PUT','DELETE'])assert.equal(next.api.publicRoute({method,path:'/hiring-wire'}),null);
@@ -138,7 +133,25 @@ test('dependency retries use the frozen snapshot and stop after bounded backoff'
   s.setNow(AT+15*60_000+2*60*60_000);await runner.runOnce();await wire.beforeClaim();
   s.setNow(AT+86_400_000);for(let i=0;i<100;i++)await wire.beforeClaim();
   assert.equal(s.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,3);
-  assert.equal(fake.calls(),3);assert.equal(fake.reads(),1);assert.equal(probes,1);
+  // Three attempts, each repeated once by the model client.
+  assert.equal(fake.calls(),6);assert.equal(fake.reads(),1);assert.equal(probes,1);
+});
+test('a spent daily budget is no attempt, and the next day publishes',async t=>{
+  // The app's day or the Wire's own is spent, or has too little left for one call.
+  const cases={day:[['search_intent',700_000_000],['company_resolution',600_000_000]],workload:[['hiring_wire',500_000_000]]};
+  for(const [name,spends] of Object.entries(cases))for(const left of [0,1000])await t.test(`${name} ${left}`,async t=>{
+    const s=state(t);let calls=0;
+    const ledger=createSpendLedger({db:s.db,now:s.now,limits:{anthropic:readModelLimits({})}});
+    spends.forEach(([workload,amount],i)=>{const spent=amount-(i?0:left);ledger.settle(ledger.reserve({provider:'anthropic',workload,amountNanodollars:spent}).id,spent);});
+    const client=createFakeModelClient({ledger,onRequest:()=>calls++});
+    const first=await composition(s,fakes(),{client});
+    await first.runner.runOnce();assert.equal((await first.wire.beforeClaim()).state,'model_budget_exhausted');
+    const row=()=>({...s.db.prepare('SELECT attempts,next_attempt FROM hiring_wire_schedule').get()});
+    assert.deepEqual(row(),{attempts:0,next_attempt:Date.parse(END)+86_400_000});
+    s.setNow(Date.parse(END)+86_400_000-1);assert.equal(await first.runner.runOnce(),false);assert.equal(calls,0);
+    s.setNow(Date.parse(END)+86_400_000);
+    await first.runner.runOnce();assert.equal(published(first.api).state,'published');assert.equal(calls,1);assert.equal(row().attempts,1);
+  });
 });
 test('a stale missing-file probe cannot move an enqueued edition back to waiting',async t=>{
   const s=state(t);
@@ -178,13 +191,14 @@ test('without a model client the edition waits on the dependency and makes no ed
   await runner.runOnce();assert.equal((await wire.beforeClaim()).state,'dependency_unavailable');
   assert.equal(published(api).state,'unavailable');assert.equal(fake.reads(),1);assert.equal(fake.calls(),0);
 });
-test('invalid facts and unsupported editorial output never get an automatic lucky retry',async t=>{
+test('invalid facts and rejected editorial output repeat within the attempt limit and publish nothing',async t=>{
   for(const mode of ['facts','quality'])await t.test(mode,async t=>{
-    const s=state(t),fake=fakes(mode==='facts'?{snapshot:()=>({...wireFixture(),sourceVersion:SOURCE_COVERAGE_VERSION,privateQuery:'forbidden'})}:{decide:()=>({snapshotId:'invented',items:[{factId:'invented',angle:'counts'}]})});
+    const s=state(t),fake=fakes(mode==='facts'?{snapshot:()=>({...wireFixture(),sourceVersion:SOURCE_COVERAGE_VERSION,privateQuery:'forbidden'})}:{decide:({candidates:[candidate]})=>({items:[{...fakeWireItem(candidate),metric:'steady'}]})});
     const {runner,wire,api}=await composition(s,fake);await runner.runOnce();
     assert.equal((await wire.beforeClaim()).state,'invalid_output');
-    s.setNow(AT+86_400_000);for(let i=0;i<100;i++)await wire.beforeClaim();
-    assert.equal(s.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,1);assert.equal(published(api).state,'unavailable');
+    for(const wait of [15*60_000,3*60*60_000,86_400_000]){s.setNow(AT+wait);await runner.runOnce();for(let i=0;i<20;i++)await wire.beforeClaim();}
+    assert.equal(s.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,3);assert.equal(published(api).state,'unavailable');
+    assert.equal(fake.calls(),mode==='facts'?0:3);
   });
 });
 test('scheduler restart rediscovers an enqueued task if its durable reference write was interrupted',async t=>{
@@ -221,7 +235,7 @@ test('preempted weekly editorial settles, publishes nothing, then resumes the sa
     if(++turn===1) {
       started();await new Promise((_,reject)=>signal.addEventListener('abort',()=>{settled=true;reject(Error('aborted'));},{once:true}));
     }
-    return {snapshotId:context.snapshot.id,items:[{factId:context.facts[0].id,angle:'increase'}]};
+    return {items:[fakeWireItem(context.candidates[0])]};
   }});
   const {wire,api}=await composition(s,fake),runner=createRunner({tasks:s.tasks,beforeClaim:wire.beforeClaim,pollMs:10,handlers:{
     hiring_wire:wire.runTask,search_intent:()=>{assert.equal(settled,true);return {status:'succeeded'};}
@@ -233,7 +247,8 @@ test('preempted weekly editorial settles, publishes nothing, then resumes the sa
   assert.equal(s.tasks.get('__hiring_wire__',wireId).status,'pending');assert.equal(published(api).state,'unavailable');
   assert.equal(s.db.prepare('SELECT error_code FROM hiring_wire_executions').get().error_code,'task_preempted');
   await runner.runOnce();assert.equal(s.tasks.get('account',foreground.id).status,'succeeded');
-  await runner.runOnce();assert.equal(published(api).state,'published');assert.equal(fake.calls(),2);
+  await runner.runOnce();assert.equal(fake.calls(),1,'the preempted edition waits');
+  s.setNow(AT+WIRE_PAUSE_MS);await runner.runOnce();assert.equal(published(api).state,'published');assert.equal(fake.calls(),2);
   assert.equal(s.db.prepare("SELECT count(*) n FROM justup_tasks WHERE kind='hiring_wire'").get().n,1);
 });
 test('a Wire task whose runner died is recovered after its lease and published',async t=>{

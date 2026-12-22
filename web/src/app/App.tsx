@@ -5,10 +5,12 @@ import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
 import type { CompanyRequestPrefill, Session } from "../api/types.ts";
-import { AccountButton, AccountControls, DEFAULT_SIGN_IN_REASON } from "../features/account/AccountControls.tsx";
+import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
+import { DEFAULT_SIGN_IN_REASON } from "../features/account/SignInDialog.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
+import type { CatalogueView } from "../features/companies/presentation.ts";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
 import { SearchWorkspace } from "../features/search/SearchWorkspace.tsx";
@@ -69,6 +71,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const [companyPrefill, setCompanyPrefill] =
     useState<CompanyRequestPrefill | null>(null);
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
+  const [catalogueView, setCatalogueView] = useState<CatalogueView | null>(null);
+  const trackRequests = useCallback(() => setCatalogueView("requested"), []);
+  const catalogueViewOpened = useCallback(() => setCatalogueView(null), []);
 
   const [dialog, setDialog] = useState<AccountDialog>(null),
     [signInReason, setSignInReason] = useState(DEFAULT_SIGN_IN_REASON);
@@ -85,6 +90,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const publicPage = initialPublicPage?.route.locale === route.locale && initialPublicPage.route.page === route.page && (route.page !== "company" || (initialPublicPage.route.page === "company" && initialPublicPage.route.id === route.id)) ? initialPublicPage : undefined;
   const [companyDocument, setCompanyDocument] = useState<{ id: string; state: PublicDocumentState } | null>(null);
   const companyDocumentChanged = useCallback((id: string, state: PublicDocumentState) => setCompanyDocument({ id, state }), []);
+  // Public HTML does not know a company that is still being added for the reader; signed in, the page asks again.
+  const notFound = route.page === "invalid" || publicPage?.outcome === "not-found" && !(route.page === "company" && session?.user);
   const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
   const editionZone = interactive ? undefined : 'UTC';
   const topLink = useRef<HTMLAnchorElement>(null),
@@ -120,7 +127,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setConnecting(false);
     setNotice("Your visitor search session expired. Reconnect to start a new search.");
   };
-  const refreshSession = useCallback(async (expectedReclamation = false, recoveryUsername?: string) => {
+  /** Resolves with the session it confirmed, or null when the read failed or a newer one replaced it. */
+  const refreshSession = useCallback(async (expectedReclamation = false, recoveryEmail?: string): Promise<Session | null> => {
     const generation = ++requestGeneration.current;
     sessionRequest.current?.abort();
     const previous = sessionRef.current;
@@ -128,7 +136,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     if (previous && !keepVisitorEditor) ownershipUncertain.current = true;
     const localAuthentication = ownAuthentication.current;
     ownAuthentication.current = false;
-    if (recoveryUsername) ownerInDoubt.current = true;
+    if (recoveryEmail) ownerInDoubt.current = true;
     networkReturned.current = false;
     const nextBarrier = sessionBarrier(previous, { keepEditor: keepVisitorEditor, ownerInDoubt: ownerInDoubt.current, requestStarted: sessionStartedRef.current, now: Date.now() });
     if (previous && !keepVisitorEditor && !heldFocus.current) {
@@ -146,15 +154,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     try {
       const superseded = () => generation !== requestGeneration.current || controller.signal.aborted;
       let next = await client.getSession(controller.signal);
-      if (superseded()) return;
+      if (superseded()) return null;
       // The deadline passed while the answer travelled, but not yet on the server. Read once more when it has.
       const left = sessionDeadlineRemaining(next, started.wall, started.wall) ?? 0;
       if (left > 0 && expiredSessionSnapshot(next, started.wall)) {
         await new Promise(resolve => setTimeout(resolve, left));
-        if (superseded()) return;
+        if (superseded()) return null;
         started = { wall: Date.now(), monotonic: performance.now() };
         next = await client.getSession(controller.signal);
-        if (superseded()) return;
+        if (superseded()) return null;
       }
       if (expiredSessionSnapshot(next, started.wall)) {
         if (nextBarrier === 'inert') setBarrier('hidden');
@@ -171,7 +179,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       // and CSRF seed. Preserve that local editor only for this owned renewal.
       const reclaimedVisitor = keepVisitorEditor && previous && !previous.user && !next.user && next.visitor === null;
       const sameGuestBootstrap = previous && !previous.user && !next.user && !previous.visitor && next.visitor && previous.csrfToken === next.csrfToken;
-      const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryUsername, previous);
+      const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryEmail, previous);
       if (previous && !previous.user && next.user && (localAuthentication || recoveredAuthentication)) {
         heldFocus.current = null;
         // Search handoff must reload the merged server workspace, while a
@@ -197,6 +205,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       ownerInDoubt.current = false;
       setNotice("");
       if (recoveredAuthentication) signalBus.current?.notify();
+      return next;
     } catch (error) {
       if (generation === requestGeneration.current && !isAbortError(error)) {
         setSessionCheckFailed(true);
@@ -204,11 +213,12 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         // The network came back while this read was already under way.
         if (networkReturned.current) void refreshSession();
       }
+      return null;
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
   }, [client, openSignIn]);
-  const recoverAuthentication = useCallback((username: string) => refreshSession(false, username), [refreshSession]);
+  const recoverAuthentication = useCallback(async (email: string) => { await refreshSession(false, email); }, [refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   useLayoutEffect(() => {
     if (quarantined || !heldFocus.current) return;
@@ -366,7 +376,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             </span>
           </span>
         </div>
-        <HiringWire client={client} connected={!!session} generation={epoch} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
+        <HiringWire client={client} connected={!!session} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
         <main ref={mainRef} id="main" tabIndex={-1}>
           <div
             id="service-notice"
@@ -406,12 +416,14 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             session={session}
             onSignIn={openSignIn}
             onCompanyRequest={requestCompany}
+            openView={catalogueView}
+            onViewOpened={catalogueViewOpened}
             active={route.page === "companies" && publicPage?.outcome !== "unavailable"}
             initialCompanies={publicPage?.companies}
             initialCatalogue={publicPage?.catalogue}
             monitoringClock={monitoringClock}
           /> : null}
-          {route.page === "company" && publicPage?.outcome !== "unavailable" && publicPage?.outcome !== "not-found" ? (
+          {route.page === "company" && publicPage?.outcome !== "unavailable" && !notFound ? (
             <CompanyPage
               key={`${epoch}:${route.id}`}
               follows={follows}
@@ -438,6 +450,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             accountEpoch={epoch}
             prefill={companyPrefill}
             onPrefillConsumed={consumePrefill}
+            onTrackRequests={trackRequests}
           /> : null}
           {route.page === "membership" ? <MembershipPage
             key={`membership-${epoch}`}
@@ -448,7 +461,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onSessionRefresh={refreshSession}
           /> : null}
           {publicPage?.outcome === "unavailable" ? <section className="page empty-state"><h1>{t('Coverage temporarily unavailable')}</h1><p>{t('The company directory could not be verified. Please try again shortly.')}</p><a className="button outline" href={pageHref(route.page === "company" ? "company" : "companies", locale, route.page === "company" ? route.id : undefined)}>{t('Try again')}</a><a href={pageHref("jobs", locale)}>{t("← Back to search")}</a></section> : null}
-          {route.page === "invalid" || publicPage?.outcome === "not-found" ? (
+          {notFound ? (
             <section className="page empty-state">
               <h1>{t("Page not found.")}</h1>
               <a className="button dark" href={pageHref("jobs", locale)}>{t("Back to search ↗")}</a>

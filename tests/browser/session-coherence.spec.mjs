@@ -1,5 +1,6 @@
 // Same-browser account ownership contracts. The shared fixture reads a real context cookie on every request.
 import { expect, test } from '@playwright/test';
+import { CODE, enterDeletionCode, requestDeletionCode, signInWithCode } from './sign-in.mjs';
 import { access, completed, job, search, session, task } from './api-fixture.mjs';
 
 const START = Date.parse('2026-11-01T12:00:00.000Z');
@@ -39,14 +40,14 @@ async function sharedAccounts(context, baseURL, options = {}) {
     return state.now < state.deadline ? { ...access.plus, until: new Date(state.deadline).toISOString() } : access.paidEnded;
   };
   const dto = owner => session({
-    user: owner && owner !== 'visitor' ? { id: owner, username: names[owner] } : null,
+    user: owner && owner !== 'visitor' ? { id: owner, email: `${names[owner]}@example.test` } : null,
     visitor: owner === 'visitor' ? { expiresAt: new Date(state.deadline).toISOString() } : null,
     serverTime: new Date(state.now).toISOString(),
     expiresAt: owner && owner !== 'visitor' ? new Date(state.deadlineKind === 'session' ? state.deadline : START + 3_600_000).toISOString() : null,
     csrfToken: `csrf-${owner || 'guest'}`,
     access: accessOf(owner),
     capabilities: { search: true, visitorSearch: owner === 'visitor', companyRequests: false, follows: false, viewed: false, preferences: false, sse: false },
-    authentication: { method: 'username_password', loginEnabled: true, registrationEnabled: true, requiresInvitation: false, reason: null },
+    authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
   });
   const setOwner = async owner => {
     if (owner) await context.addCookies([{ url: baseURL, name: 'fixture_owner', value: owner }]);
@@ -77,16 +78,21 @@ async function sharedAccounts(context, baseURL, options = {}) {
     if (method !== 'GET' && headers['x-csrf-token'] !== `csrf-${owner || 'guest'}`) {
       await respond(route, { error: { code: 'csrf_invalid', message: 'Reconnect before saving.' } }, 403); return;
     }
-    if (method === 'POST' && path === '/auth/login') {
-      if (body.password !== 'test-only-password' || !names[body.username] || deleted.has(body.username)) {
+    if (method === 'POST' && path === '/auth/code') {
+      await respond(route, { requested: true }, 202, { 'Set-Cookie': `fixture_code=${body.email.split('@')[0]}; Path=/; SameSite=Lax` }); return;
+    }
+    if (method === 'POST' && path === '/account/deletion-code') { await respond(route, { requested: true }, 202); return; }
+    if (method === 'POST' && path === '/auth/session') {
+      const account = /(?:^|;\s*)fixture_code=([^;]+)/.exec(headers.cookie || '')?.[1];
+      if (body.code !== CODE || !names[account] || deleted.has(account)) {
         if (invalidLogin) { const gate = invalidLogin; invalidLogin = null; gate.started.resolve(); await gate.release.promise; }
-        await respond(route, { error: { code: 'invalid_credentials', message: 'Username or password is incorrect.' } }, 401); return;
+        await respond(route, { error: { code: 'code_invalid', message: 'Synthetic refusal.' } }, 400); return;
       }
-      await respond(route, {}, 200, { 'Set-Cookie': `fixture_owner=${body.username}; Path=/; SameSite=Lax` }); return;
+      await respond(route, {}, 200, { 'Set-Cookie': `fixture_owner=${account}; Path=/; SameSite=Lax` }); return;
     }
     if (method === 'POST' && path === '/session/logout' || method === 'DELETE' && path === '/account') {
-      if (method === 'DELETE' && body.password !== 'test-only-password') {
-        await respond(route, { error: { code: 'invalid_credentials', message: 'Password is incorrect.' } }, 401); return;
+      if (method === 'DELETE' && body.code !== CODE) {
+        await respond(route, { error: { code: 'code_invalid', message: 'Synthetic refusal.' } }, 400); return;
       }
       if (method === 'DELETE') deleted.add(owner);
       await respond(route, {}, 200, { 'Set-Cookie': 'fixture_owner=; Path=/; Max-Age=0; SameSite=Lax' }); return;
@@ -165,12 +171,11 @@ async function revealJob(page, selector, clock = false) {
     return page.locator(selector).isVisible();
   }, { timeout: 5000, intervals: [100, 150, 250] }).toBe(true);
 }
-async function signIn(page, username, password) {
-  await page.locator('#header-sign-in').click(); await fillSignIn(page, username, password);
+async function signIn(page, account, code) {
+  await page.locator('#header-sign-in').click(); await fillSignIn(page, account, code);
 }
-async function fillSignIn(page, username = 'beta', password = 'test-only-password') {
-  await page.locator('#auth-username').fill(username);
-  await page.locator('#auth-password').fill(password); await page.locator('#auth-submit').click();
+async function fillSignIn(page, account = 'beta', code = CODE) {
+  await signInWithCode(page, { email: `${account}@example.test`, code });
 }
 async function signOut(page) {
   await page.locator('#account-open').click(); await page.locator('#logout').click();
@@ -219,12 +224,12 @@ test('failed deletion keeps both tabs signed in, and confirmed deletion clears t
   const [reader, account] = await openPages(context, baseURL, fixture);
   await reader.locator('#query').fill('An unsent Alpha edit');
   await account.locator('#account-open').click(); await account.locator('#delete-account').click();
-  await account.locator('#delete-password').fill('incorrect'); await account.locator('#confirm-delete-account').click();
-  await expect(account.locator('#delete-account-status')).toContainText('incorrect');
+  await requestDeletionCode(account); await enterDeletionCode(account, '00000000');
+  await expect(account.locator('#delete-account-status')).toContainText('Synthetic refusal.');
   await expect(reader.locator('#query')).toHaveValue('An unsent Alpha edit');
   await expect(reader.locator('[data-job="alpha-job"]')).toBeVisible();
   expect(await account.evaluate(() => window.__sentSessionMessages)).toEqual([]);
-  await account.locator('#delete-password').fill('test-only-password'); await account.locator('#confirm-delete-account').click();
+  await enterDeletionCode(account);
   await expect(account.locator('#confirmation')).toHaveText('Your account has been deleted.');
   await expect(reader.locator('#header-sign-in')).toBeVisible();
   await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
@@ -236,11 +241,11 @@ test('failed deletion keeps both tabs signed in, and confirmed deletion clears t
   noInterpretation(fixture.calls);
 });
 
-test('a delayed rejected login cannot revoke the account established in another tab', async ({ context, baseURL }) => {
+test('a delayed rejected sign-in cannot revoke the account established in another tab', async ({ context, baseURL }) => {
   const fixture = await sharedAccounts(context, baseURL, { owner: null });
   const [account, stale] = await openPages(context, baseURL, fixture);
   const rejected = fixture.holdInvalidLogin();
-  await signIn(stale, 'beta', 'incorrect'); await rejected.started;
+  await signIn(stale, 'beta', '00000000'); await rejected.started;
   await signIn(account, 'alpha');
   await revealJob(stale, '[data-job="alpha-job"]');
   rejected.release();

@@ -148,17 +148,17 @@ the same list, and prints the others for the
 
 ## Delete only after provider termination
 
-Correct password verification occurs before billing closure. The API durably
+The deletion code is checked before billing closure and stays valid until the deletion succeeds or it expires. The API durably
 closes billing and queues termination outside SQL; checkout/portal admission and
 URL disclosure stop immediately. The account and its private data remain until
 current provider termination is confirmed. `billing_termination_pending` (409) or
 `billing_termination_unavailable` (503) never means `deleted:true`. Read the
-termination operation, then retry the ordinary password-confirmed account delete.
+termination operation, then retry the ordinary code-confirmed account delete.
 Retries inspect the actual queue task, preserve a live lease and reuse the same
 termination operation and provider idempotency keys after an exhausted or missing
 task, with a five-second cooldown. One owner-bound termination reservation is
 separate from ordinary operation history limits. A full shared task queue leaves
-billing durably closed with that pending reservation; a later password-confirmed
+billing durably closed with that pending reservation; a later code-confirmed
 retry can enqueue it when capacity returns. The queue keeps 96 active tasks
 separate from 2,048 ordinary retained receipts and a default reserve of 16 billing
 termination receipts (hard maximum 96). Ordinary completed history does not spend
@@ -167,7 +167,7 @@ active capacity or evict earlier request-key receipts.
 After the generic runner observes terminal completion, billing records the
 outcome in its existing private operation. A bounded startup/before-claim check
 recovers completion-observation crash gaps. This queue-side observation removes
-no receipt. API maintenance and password-confirmed retries release only fully
+no receipt. API maintenance and code-confirmed retries release only fully
 absorbed receipts, together with their task pointer, inside the deletion
 transaction. Failed outcomes may be
 absorbed while all original uncertainty, provider idempotency keys and mutation
@@ -195,10 +195,8 @@ charged.
 
 Only fresh termination proof and no remaining owned termination receipt allow
 the existing atomic local deletion to erase
-all owned billing, ordinary/welcome redemption, identity and private application
-rows. Session is rechecked after waits and during final SQL. Temporary accounts
-with a persisted non-null deadline cannot start checkout, avoiding a network
-dependency during ordinary account expiry. Restore invalidation removes hosted
+all owned billing, free-period and private application
+rows. Session is rechecked after waits and during final SQL. Restore invalidation removes hosted
 URLs and invalidates termination proof; it cannot revive payment authority.
 
 ## Private state

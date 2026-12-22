@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { ANTHROPIC_PROVIDER } from '../anthropic.mjs';
-import { createFakeModelClient, toolUse } from '../model-fake.mjs';
+import { createFakeModelClient, fakeWireItem } from '../model-fake.mjs';
 import { createCompanyResolver } from '../company-resolution.mjs';
 import { createFakeCompanyResearch } from '../harness-fake.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
@@ -181,15 +181,12 @@ test('the Wire check passes an edition naming the largest change and fails a bus
   const fail = await evaluateWire({ client: busiest.client, db: busiest.db, runs: 1 });
   assert.equal(fail.status, 'fail'); assert.deepEqual(fail.cases[0].failures, ['largest_change_missing']);
   assert.equal(fail.cases[0].observed.items.length, 6); assert.equal(fail.cases[0].observed.items[0].company, 'birch');
-  // Running the default recipe (largest change first) names Kestrel.
-  const recipe = (task, results) => {
-    const preview = results.find((r) => r.name === 'preview_selection')?.result;
-    return preview ? { snapshotId: task.snapshot.id, items: preview } : toolUse([{ name: 'preview_selection', input: {} }]);
-  };
-  const { db, client } = setup(t, undefined, { hiring_wire: recipe });
+  const largestFirst = ({ candidates }) => ({ items: candidates.slice(0, 3).map((candidate) => fakeWireItem(candidate)) });
+  const { db, client } = setup(t, undefined, { hiring_wire: largestFirst });
   const pass = await evaluateWire({ client, db });
   assert.equal(pass.status, 'pass'); assert.equal(pass.consistent, true); assert.ok(pass.ledger.recordedNanodollars > 0);
-  assert.equal(pass.cases[0].observed.items[0].company, 'kestrel'); assert.equal(pass.cases[0].toolCalls, 1);
+  assert.equal(pass.modelCalls, 3); assert.equal(pass.cases[0].observed.items[0].company, 'kestrel');
+  assert.equal(pass.cases[0].observed.items[0].headlines.en, 'A quieter week at the source');
 });
 
 test('the command line takes a bounded ceiling, never runs live in CI and reads no key on a dry run', async () => {
