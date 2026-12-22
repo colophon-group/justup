@@ -69,6 +69,10 @@ test('polarity is read from a negation before the term in its own clause', () =>
     ["The posting doesn't mention a recruiter", 'recruiter', true],
     ['Mentions Python and does not mention Java', 'python', false],
     ['Mentions Python and does not mention Java', 'java', true],
+    ['Does not mention a staffing agency or recruiter', 'recruiter', true],
+    ['No staffing agency or recruiter', 'staffing agency', true],
+    ["Doesn't mention Java or Python", 'python', true],
+    ['Does not mention Java and mentions Python', 'python', false],
   ]) assert.equal(negatesTerm(condition, term), negated, condition);
 });
 

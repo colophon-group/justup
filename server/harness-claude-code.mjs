@@ -22,13 +22,16 @@ const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput';
 const MAX_STDOUT_BYTES = 262_144;
 const MAX_STDERR_BYTES = 16_384;
 const KILL_GRACE_MS = 100;
+// How long to wait for the killed process to close before removing its files anyway.
+const CLOSE_WAIT_MS = 2000;
 
 // Reservation bound, in tokens. Claude Code adds its own instructions and tool
-// definitions to every request, and hands each WebSearch result back to the
-// model. One WebSearch call is a separate request that may run up to eight
-// server searches, each adding its results to that request's context.
+// definitions to every request. One WebSearch call is a separate request,
+// without prompt caching, that may run up to eight server searches, each adding
+// its results to that request's context; its answer, at most
+// SEARCH_OUTPUT_TOKENS, goes back into the main conversation.
 const OVERHEAD_TOKENS = 4096;
-const SEARCH_RESULT_TOKENS = 16_384;
+const SEARCH_RESULT_TOKENS = 6144;
 const SEARCHES_PER_CALL = 8;
 const SEARCH_OUTPUT_TOKENS = 8192;
 
@@ -118,20 +121,27 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
     return models[workload] ?? WORKLOADS[workload].model;
   };
 
-  // The most one task can cost: every main request at its full context and
-  // output allowance, plus each WebSearch call at its server-search maximum.
-  function reservation({ workload, model, system, input, schema, maxWebSearchCalls, maxOutputTokens }) {
+  // The most one task can cost, in two parts: every main request at its full
+  // context and output allowance, and each WebSearch call at its server-search
+  // maximum. A run that ends without a usage report is settled at the main
+  // part plus one search part per WebSearch call it announced.
+  function bounds({ workload, model, system, input, schema, maxWebSearchCalls, maxOutputTokens }) {
     const price = MODELS[model], turns = WORKLOADS[workload].maxTurns;
     const context = Buffer.byteLength(system) + Buffer.byteLength(input) + Buffer.byteLength(JSON.stringify(schema))
-      + OVERHEAD_TOKENS + maxWebSearchCalls * SEARCH_RESULT_TOKENS;
-    const inputPrice = Math.max(price.input, price.cacheWrite);
-    const main = turns * context * inputPrice + turns * maxOutputTokens * price.output;
+      + OVERHEAD_TOKENS + maxWebSearchCalls * SEARCH_OUTPUT_TOKENS;
+    const main = turns * context * Math.max(price.input, price.cacheWrite) + turns * maxOutputTokens * price.output;
     const searchContext = Array.from({ length: SEARCHES_PER_CALL + 1 }, (_, i) => OVERHEAD_TOKENS + i * SEARCH_RESULT_TOKENS).reduce((a, b) => a + b, 0);
-    const search = searchContext * inputPrice + SEARCH_OUTPUT_TOKENS * price.output + SEARCHES_PER_CALL * WEB_SEARCH_NANODOLLARS;
-    return main + maxWebSearchCalls * search;
+    const search = searchContext * price.input + SEARCH_OUTPUT_TOKENS * price.output + SEARCHES_PER_CALL * WEB_SEARCH_NANODOLLARS;
+    return { main, search };
+  }
+  function reservation(request) {
+    const { main, search } = bounds(request);
+    return main + request.maxWebSearchCalls * search;
   }
 
-  function execute({ model, system, input, schema, maxWebSearchCalls, maxOutputTokens, budgetNanodollars, signal, timeoutMs, workload }) {
+  function execute(request) {
+    const { model, system, input, schema, maxWebSearchCalls, maxOutputTokens, budgetNanodollars, signal, timeoutMs, workload } = request;
+    const bound = bounds(request);
     return new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(new ModelError('task_timeout')); return; }
       let root;
@@ -140,23 +150,38 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
         for (const [name, mode] of [['home', 0o700], ['tmp', 0o700], ['work', 0o700]]) mkdirSync(join(root, name), { mode });
         // An empty, read-only working directory.
         chmodSync(join(root, 'work'), 0o500);
-      } catch { if (root) rmSync(root, { recursive: true, force: true }); reject(new ModelError('dependency_unavailable')); return; }
+      } catch { if (root) removeQuietly(root); reject(new ModelError('dependency_unavailable', { usage: {} })); return; }
       const expectedTools = [STRUCTURED_OUTPUT_TOOL, ...(maxWebSearchCalls > 0 ? [WEB_SEARCH_TOOL] : [])].sort().join(',');
       const args = claudeArguments({ model, system, schema, maxWebSearchCalls, maxTurns: WORKLOADS[workload].maxTurns,
         budgetUsd: (Math.ceil(budgetNanodollars / 100_000) / 10_000).toFixed(4) });
       const env = claudeEnvironment({ apiKey, home: join(root, 'home'), tmp: join(root, 'tmp'), maxOutputTokens, maxWebSearchCalls });
-      let child, deadline, done = false, killTimer, stdoutBytes = 0, stderrBytes = 0, buffer = '', initialised = false, result = null;
+      let child, deadline, done = false, closed = false, onClosed = null, stdoutBytes = 0, stderrBytes = 0, buffer = '', initialised = false, result = null;
       const decoder = new StringDecoder('utf8'), toolCalls = {};
-      const cleanup = () => rmSync(root, { recursive: true, force: true });
+      // Stops the whole process group: TERM, then KILL, then a bounded wait for
+      // the process to close, then removal of its files. finished always runs, once.
       function kill(finished) {
-        if (!child?.pid) { finished(); return; }
+        let ran = false, waitTimer;
+        const end = () => {
+          if (ran) return; ran = true; clearTimeout(waitTimer); onClosed = null;
+          removeQuietly(root);
+          finished();
+        };
+        if (!child?.pid) { end(); return; }
         try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already gone */ }
-        killTimer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } finished(); }, KILL_GRACE_MS);
+        setTimeout(() => {
+          try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+          if (closed) { end(); return; }
+          onClosed = end; waitTimer = setTimeout(end, CLOSE_WAIT_MS);
+        }, KILL_GRACE_MS);
       }
+      // Without a usage report, the most the run can have cost from what the stream showed.
+      const spentBound = () => bound.main + (toolCalls[WEB_SEARCH_TOOL] ?? 0) * bound.search;
+      // usage: the run's reported usage; without one, the error carries the bound.
       function stop(code, usage) {
         if (done) return; done = true;
         clearTimeout(deadline); signal?.removeEventListener('abort', abort);
-        kill(() => { cleanup(); reject(new ModelError(code, usage ? { usage } : {})); });
+        const details = usage ? { usage } : { boundNanodollars: Math.min(spentBound(), budgetNanodollars) };
+        kill(() => reject(new ModelError(code, details)));
       }
       const abort = () => stop('task_timeout', result ? modelUsage(result) : undefined);
       function event(e) {
@@ -164,7 +189,7 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
         if (e.type === 'system' && e.subtype === 'init') {
           if (initialised) return stop('invalid_output');
           initialised = true;
-          if (!Array.isArray(e.tools) || [...e.tools].sort().join(',') !== expectedTools || (Array.isArray(e.mcp_servers) && e.mcp_servers.length)) return stop('tool_not_allowed');
+          if (!Array.isArray(e.tools) || [...e.tools].sort().join(',') !== expectedTools || !Array.isArray(e.mcp_servers) || e.mcp_servers.length) return stop('tool_not_allowed');
           if (e.apiKeySource !== 'ANTHROPIC_API_KEY' || e.model !== model) return stop('dependency_unavailable');
           return;
         }
@@ -179,17 +204,20 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
           return;
         }
         if (e.type === 'result') {
-          if (result) return stop('invalid_output');
+          if (result || !initialised) return stop(initialised ? 'invalid_output' : 'tool_not_allowed');
           result = e;
         }
       }
       function finish(code) {
         if (done) return;
+        if (!initialised) return stop('tool_not_allowed');
         if (!result) return stop(code === 0 ? 'invalid_output' : 'provider_unavailable');
         const usage = modelUsage(result);
         if (result.is_error !== false || result.subtype !== 'success') {
           const failure = result.subtype === 'success' || result.subtype === 'error_during_execution' ? apiFailure(result) : 'invalid_output';
-          return stop(failure, usage);
+          // A request the API refused is not billed: without a usage report it costs nothing.
+          const refused = failure !== 'invalid_output' && (Number.isSafeInteger(result.api_error_status) || result.api_error === 'no_credential');
+          return stop(failure, usage ?? (refused ? {} : undefined));
         }
         if (!usage) return stop('invalid_output');
         if (!Array.isArray(result.permission_denials) || result.permission_denials.length
@@ -200,13 +228,14 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
         done = true; clearTimeout(deadline); signal?.removeEventListener('abort', abort);
         const data = canonicalEnums(canonicalNulls(result.structured_output, schema), schema);
         // The process group goes too, so no descendant outlives the task.
-        kill(() => { cleanup(); resolve({ data, usage, toolCalls: { ...toolCalls } }); });
+        kill(() => resolve({ data, usage, toolCalls: { ...toolCalls } }));
       }
       try { child = spawnImpl(executable, args, { cwd: join(root, 'work'), env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
-      catch { cleanup(); reject(new ModelError('dependency_unavailable')); return; }
+      catch { removeQuietly(root); reject(new ModelError('dependency_unavailable', { usage: {} })); return; }
       signal?.addEventListener('abort', abort, { once: true });
       deadline = setTimeout(abort, timeoutMs);
-      child.once('error', () => stop('dependency_unavailable'));
+      // A binary that could not start ran nothing.
+      child.once('error', () => stop('dependency_unavailable', child.pid ? undefined : {}));
       child.stdout.on('data', (chunk) => {
         if (done) return;
         stdoutBytes += chunk.length;
@@ -225,8 +254,9 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
       child.stdin.on('error', () => { /* the close path decides the failure */ });
       child.stdin.end(input);
       child.once('close', (code) => {
+        closed = true;
+        if (onClosed) { onClosed(); return; }
         if (done) return;
-        clearTimeout(killTimer);
         buffer += decoder.end();
         if (buffer.trim()) { try { event(JSON.parse(buffer)); } catch { return stop('invalid_output'); } }
         finish(code);
@@ -234,6 +264,11 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
     });
   }
   return { version: `claude-code-${version}`, prices: CLAUDE_CODE_PRICES, modelFor, reservation, execute };
+}
+
+// Removal never throws: a leftover directory must not leave a task unsettled.
+function removeQuietly(path) {
+  try { rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch { /* left for the temporary-directory cleanup */ }
 }
 
 // Fails closed: an unreadable or older binary stops composition with a clear error.

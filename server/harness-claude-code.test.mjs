@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { CLAUDE_CODE_MIN_VERSION, claudeArguments, createClaudeCodeAdapter } from './harness-claude-code.mjs';
 import { createHarness } from './harness.mjs';
@@ -28,6 +29,7 @@ if(process.argv[2]==='--version'){process.stdout.write((scenario.version??'2.1.3
 let stdin='';process.stdin.on('data',c=>stdin+=c).on('end',()=>{
   fs.writeFileSync(path.join(dir,'call.json'),JSON.stringify({argv:process.argv.slice(2),env:process.env,cwd:process.cwd(),stdin,pid:process.pid}));
   if(scenario.behaviour==='hang'){
+    for(const event of scenario.events??[])process.stdout.write(JSON.stringify(event)+'\n');
     const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
     fs.writeFileSync(path.join(dir,'pids.json'),JSON.stringify([process.pid,child.pid]));
     process.on('SIGTERM',()=>{});setInterval(()=>{},1000);return;
@@ -61,9 +63,9 @@ function binary(t, scenario) {
   return { executable, temp, call: () => existsSync(join(dir, 'call.json')) ? JSON.parse(readFileSync(join(dir, 'call.json'), 'utf8')) : null,
     pids: () => JSON.parse(readFileSync(join(dir, 'pids.json'), 'utf8')), pidsReady: () => existsSync(join(dir, 'pids.json')) };
 }
-function adapterFor(t, scenario) {
+function adapterFor(t, scenario, options = {}) {
   const fake = binary(t, scenario);
-  return { ...fake, adapter: createClaudeCodeAdapter({ executable: fake.executable, apiKey: KEY, tempRoot: fake.temp }) };
+  return { ...fake, adapter: createClaudeCodeAdapter({ executable: fake.executable, apiKey: KEY, tempRoot: fake.temp, ...options }) };
 }
 function request(extra = {}) {
   return { workload: 'company_resolution', stage: 'web_discovery', model: MODEL, system: 'Find the company.', input: '{"input":"Acme"}', schema,
@@ -140,6 +142,9 @@ test('permission denials, a tool other than WebSearch, an extra WebSearch call o
     [success({ usage: { server_tool_use: { web_fetch_requests: 1 } } }), 'tool_not_allowed'],
     [[init(['StructuredOutput', 'WebSearch', 'WebFetch']), result()], 'tool_not_allowed'],
     [[init(['StructuredOutput', 'WebSearch'], { mcp_servers: [{ name: 'x' }] }), result()], 'tool_not_allowed'],
+    [[init(['StructuredOutput', 'WebSearch'], { mcp_servers: undefined }), result()], 'tool_not_allowed'],
+    [[result()], 'tool_not_allowed'],
+    [[toolUse('WebSearch')], 'tool_not_allowed'],
   ]) {
     const { adapter } = adapterFor(t, { events });
     await assert.rejects(() => adapter.execute(request()), { code });
@@ -169,6 +174,23 @@ test('abort and the deadline kill the whole process group and leave no child', a
   }
 });
 
+test('the run settles even when the killed process never reports closing, and its files are removed', async (t) => {
+  // A spawn whose close event is never delivered, as when a descendant holds the pipes.
+  const silentClose = (...args) => {
+    const child = spawn(...args), once = child.once.bind(child);
+    child.once = (name, listener) => (name === 'close' ? child : once(name, listener));
+    return child;
+  };
+  const { adapter, pids, pidsReady, temp } = adapterFor(t, { behaviour: 'hang' }, { spawnImpl: silentClose });
+  const controller = new AbortController();
+  const running = adapter.execute(request({ signal: controller.signal, timeoutMs: 30_000 }));
+  while (!pidsReady()) await new Promise((resolve) => setTimeout(resolve, 20));
+  controller.abort();
+  await assert.rejects(running, { code: 'task_timeout' });
+  for (const pid of pids()) assert.equal(alive(pid), false);
+  assert.deepEqual(readdirSync(temp), []);
+});
+
 test('composition fails closed with a clear error without a usable binary', (t) => {
   for (const executable of [undefined, '', 'claude', '/nonexistent/claude']) {
     assert.throws(() => createClaudeCodeAdapter({ executable, apiKey: KEY }), /Claude Code executable is not configured/u);
@@ -179,9 +201,9 @@ test('composition fails closed with a clear error without a usable binary', (t) 
   assert.throws(() => createClaudeCodeAdapter({ executable: fine.executable, apiKey: '', tempRoot: fine.temp }), TypeError);
 });
 
-function harnessFor(t, scenario, limits = readModelLimits({})) {
-  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
-  const ledger = createSpendLedger({ db, limits: { anthropic: limits } });
+function harnessFor(t, scenario, limits = readModelLimits({}), shared = null) {
+  const db = shared?.db ?? new DatabaseSync(':memory:'); if (!shared) t.after(() => db.close());
+  const ledger = shared?.ledger ?? createSpendLedger({ db, limits: { anthropic: limits } });
   const fake = adapterFor(t, scenario);
   return { ...fake, db, ledger, harness: createHarness({ ledger, adapter: fake.adapter }) };
 }
@@ -207,7 +229,37 @@ test('through the harness, a ledger refusal starts no process and a run without 
   const lost = harnessFor(t, { events: [init(), toolUse('WebSearch')], exitCode: 1 });
   await assert.rejects(() => lost.harness.run(task()), { code: 'provider_unavailable' });
   const { settled, reserved } = spent(lost.db);
-  assert.equal(reserved, 0); assert.ok(settled > 10_000_000, 'settled at the whole reservation');
+  assert.equal(reserved, 0); assert.ok(settled > 100_000_000, 'an announced WebSearch call settles at its whole search bound');
+  const early = harnessFor(t, { events: [init()], exitCode: 1 });
+  await assert.rejects(() => early.harness.run(task()), (error) => error.code === 'provider_unavailable' && error.spent.costNanodollars === spent(early.db).settled);
+  assert.ok(spent(early.db).settled > 0 && spent(early.db).settled < 10_000_000, 'without a WebSearch call, only the main requests count');
+});
+
+const account = { scope: 'account', id: 'reader' };
+const status = (ledger) => ledger.status('anthropic', 'company_resolution');
+
+test('with default limits, a discovery preempted mid-search can be retried the same day by the same account', async (t) => {
+  const first = harnessFor(t, { behaviour: 'hang', events: [init(), toolUse('WebSearch')] });
+  const controller = new AbortController();
+  const running = first.harness.run(task({ subject: account, signal: controller.signal }));
+  while (!first.pidsReady()) await new Promise((resolve) => setTimeout(resolve, 20));
+  controller.abort();
+  await assert.rejects(running, (error) => error.code === 'task_timeout' && error.spent.costNanodollars > 0);
+  for (const pid of first.pids()) assert.equal(alive(pid), false);
+  const retry = harnessFor(t, { events: success() }, undefined, first);
+  const answer = await retry.harness.run(task({ subject: account }));
+  assert.deepEqual(answer.data, discovered);
+  assert.equal(status(first.ledger).available, true);
+});
+
+test('an API refusal without usage costs nothing; a rejected key or an exhausted provider limit halts the provider', async (t) => {
+  for (const [api, code, halts] of [[{ api_error_status: 429 }, 'provider_rate_limited', false], [{ api_error_status: 401 }, 'provider_auth', true],
+    [{ api_error_status: 400, result: 'Your credit balance is too low' }, 'provider_limit', true]]) {
+    const { harness, db, ledger } = harnessFor(t, { events: [init(), result({ is_error: true, ...api, modelUsage: undefined })] });
+    await assert.rejects(() => harness.run(task({ subject: account })), (error) => error.code === code && error.spent.costNanodollars === 0);
+    assert.deepEqual({ ...spent(db) }, { settled: 0, reserved: 0 });
+    assert.deepEqual(status(ledger), halts ? { available: false, reason: 'budget_halted' } : { available: true, reason: null });
+  }
 });
 
 test('through the harness, output off the schema fails after settling to actual usage', async (t) => {

@@ -164,12 +164,17 @@ after the reservation carries `spent` like the Claude adapter's errors.
 | Any tool other than WebSearch, a permission denial, a WebFetch request, or another tool offered at start | `tool_not_allowed` |
 | More WebSearch calls than `maxUses`, or more searches than eight per call | `tool_limit` |
 | Output missing or off the schema | `invalid_output`, with paths and rule codes |
-| Abort or deadline | `task_timeout` |
+| Abort, deadline or preemption | `task_timeout` |
 | More than 256 KiB of stdout or 16 KiB of stderr | `output_limit` |
 | Settled cost above the reservation | `usage_overrun`, and the provider halts |
 | A 401/403, a usage limit, a 429, or no usable reply | `provider_auth`, `provider_limit`, `provider_rate_limited`, `provider_unavailable` |
 
-A run with no usage report keeps its whole reservation.
+Settlement follows what the run shows. A run that reports usage settles at its priced usage. A request the API
+refused (401, 403, 429, a usage limit) with no usage report settles at zero. A run that stops without a usage
+report (abort, deadline, preemption, crash, a size cap) settles at the adapter's bound for what the stream
+showed: the main requests, plus one WebSearch part for each WebSearch call announced before it stopped. Anything
+else keeps the whole reservation. `provider_auth` and `provider_limit` halt the provider, as in the Claude
+adapter.
 
 ### Run company research in Claude Code
 
@@ -189,17 +194,21 @@ The input is written to stdin. Each run gets a fresh temporary directory holding
 built from nothing: the key, those directories, `PATH=/usr/bin:/bin`, `LANG`, the switches that turn off updates,
 telemetry, error reporting and other non-essential traffic, one retry, and the output-token and web-search caps of
 the stage. The process runs in its own group; abort or deadline sends `SIGTERM` to the group and `SIGKILL` 100 ms
-later.
+later. The adapter then waits up to two seconds for the process to close, removes its directory, retrying a
+busy removal, and settles even if the removal fails.
 
-The adapter reads the stream as it arrives. The start event must list exactly `StructuredOutput` and the allowed
-tools, no MCP server, the key from `ANTHROPIC_API_KEY` and the requested model. Each tool use is counted as it is
+The adapter reads the stream as it arrives. The start event is required, before any other event, and must list exactly
+`StructuredOutput` and the allowed tools, an empty MCP server list, the key from `ANTHROPIC_API_KEY` and the requested model. Each tool use is counted as it is
 announced. The final result must succeed and carry `structured_output`; a string `"null"` where the schema allows
 null is read as null. Usage is taken per model from `modelUsage`, which includes the request the WebSearch tool
 makes inside each call; the top-level `usage` leaves it out.
 
-The reservation assumes the worst run: every turn sends the whole prompt at the cache-write price and the full
-output allowance, and each WebSearch call makes its eight inner searches at 0.01 USD each with a growing context.
-A discovery reserves about 0.155 USD and a grounded decision about 0.02 USD. A discovery with one search has cost
+The reservation assumes the worst run in two parts. The main part: every one of the four turns sends the whole
+prompt, plus each WebSearch answer of up to 8,192 tokens, at the cache-write price, and uses the full output
+allowance. The WebSearch part, per call: eight inner searches at 0.01 USD each, a context that grows by 6,144
+tokens per search at the input price (the inner request has no prompt caching), and 8,192 output tokens. A
+discovery reserves about 0.12 USD (0.01 main, 0.11 search) and a grounded decision at most about 0.02 USD, so
+under the default limits one account can retry a discovery stopped mid-search on the same day. A discovery with one search has cost
 about 0.012 USD; the claude process peaks at about 220 MB of memory.
 
 ## Evaluate

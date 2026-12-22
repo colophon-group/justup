@@ -337,3 +337,31 @@ test('local fake research resolves any typed name through the real evidence chec
   const site=await resolver.resolveCompany({input:'https://acme.example.com/',domain:null,careerUrl:null,scope:null});
   assert.equal(site.data.status,'candidate');assert.equal(site.data.candidate.domain,'acme.example.com');
 });
+
+test('hostile markup is read in linear time: long whitespace runs, unterminated values and unterminated tags', async () => {
+  const room = COMPANY_EVIDENCE_MAX_BYTES - 1024, run = ' '.repeat(room), head = '<title>Acme</title><h1>Acme</h1>Official Acme company website.';
+  // A page that cannot be parsed is not evidence, so the request ends unresolved without a grounded decision.
+  for (const [body, expected] of [
+    [`${head}<p a=${run}>`, 'candidate'],
+    [`${head}<p hidden${' '.repeat(room / 2)}a${' '.repeat(room / 2)}>`, 'candidate'],
+    [`${head}<p a="${'x'.repeat(room)}`, 'unresolved'],
+    [`${head}<p${run}`, 'unresolved'],
+    [`${head}${"<p a=' ".repeat(room / 8)}`, 'unresolved'],
+  ]) {
+    const started = performance.now();
+    const outcome = await resolveCompanyIdentity(companyTask(), { fetchPage: async (url) => page(url, body),
+      executeStage: async () => ({ data: companyCandidate(), usage, toolCalls: 0 }) }).then((result) => result.data.status, (error) => error.code);
+    assert.equal(outcome, expected);
+    assert.ok(performance.now() - started < 3000, `${body.length} bytes took ${Math.round(performance.now() - started)} ms`);
+  }
+});
+
+test('an attribute right after a quoted value or a slash still hides its element', async () => {
+  for (const [markup, outcome] of [['<div class="x"hidden><h1>Acme</h1></div>', 'invalid_output'], ['<div/hidden><h1>Acme</h1></div>', 'invalid_output'],
+    ['<h1 style=display:none>Acme</h1>', 'invalid_output'], ['<h1 style="color: red">Acme</h1>', 'candidate']]) {
+    const body = `<title>Different Company</title>${markup}We mention Acme as a customer.`;
+    const result = await resolveCompanyIdentity(companyTask(), { fetchPage: async (url) => page(url, body),
+      executeStage: async () => ({ data: companyCandidate(), usage, toolCalls: 0 }) }).then((value) => value.data.status, (error) => error.code);
+    assert.equal(result, outcome, markup);
+  }
+});

@@ -95,8 +95,10 @@ const valueSet = (values) => [...new Set(values.map(fold))].sort();
 // A condition the description must not meet says so with one of these words
 // before the expected term, in the same clause.
 const NEGATION = /\b(?:not|no|never|without|exclud\w*|avoid\w*|lack\w*|absent|omit\w*|free of|don t|doesn t|isn t)\b/u;
-// Clause boundaries in the original text: punctuation and the conjunctions that start a new condition.
-const CLAUSE = /[,;:.()]|\b(?:and|or|but)\b/iu;
+// Clause boundaries in the original text: punctuation, "but", and an "and" or
+// "or" that starts a new statement. An "and" or "or" inside a list ("a staffing
+// agency or recruiter") keeps the clause, so a negation carries across the list.
+const CLAUSE = /[,;:.()]|\bbut\b|\b(?:and|or)\b(?=\s+(?:does|do|is|are|has|have|must|should|may|can|will|mentions?|includes?|requires?|lists?|says?|offers?|states?|names?)\b)/iu;
 // Whether the clause holding the term negates it before the term. "Absent" also
 // negates after it ("recruiter must be absent").
 export function negatesTerm(condition, term) {

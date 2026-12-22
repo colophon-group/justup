@@ -89,6 +89,7 @@ test('a waiting search preempts company research, which returns to the queue and
   const search=tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',payload:{}});
   await running;
   assert.equal(tasks.get('owner',company.id).status,'pending');assert.equal(tasks.get('owner',company.id).errorCode,null);
+  assert.equal(tasks.get('owner',company.id).attempts,0,'a preemption is not an attempt');
   await runner.runOnce();await runner.runOnce();
   assert.deepEqual(order,['search','company']);assert.equal(tasks.get('owner',search.id).status,'succeeded');
   assert.equal(tasks.get('owner',company.id).status,'succeeded');

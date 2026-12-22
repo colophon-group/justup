@@ -15,7 +15,9 @@ import { COMPANY_EVIDENCE_MAX_BYTES, sameOfficialHost, validateCompanyUrl } from
 
 const SAFE=new Set(['dependency_unavailable','provider_unavailable','invalid_input','invalid_output','task_timeout','output_limit','tool_limit','tool_not_allowed',
   'budget_exhausted','budget_halted','budget_unavailable','provider_auth','provider_limit','provider_rate_limited','usage_overrun']);
-const problem=(code)=>Object.assign(new Error('Model research is unavailable.'),{code:SAFE.has(code)?code:'provider_unavailable'});
+// A spend refusal keeps the ledger scope it hit (month, day, workload, account), which decides when research resumes.
+const problem=(code,scope)=>Object.assign(new Error('Model research is unavailable.'),{code:SAFE.has(code)?code:'provider_unavailable'},
+  code==='budget_exhausted'&&typeof scope==='string'?{scope}:{});
 const plain=(v)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype;
 const code=(e)=>SAFE.has(e?.code)?e.code:'provider_unavailable';
 const WORKLOAD='company_resolution';
@@ -59,11 +61,25 @@ const foreignElements=new Set(['svg','math']);
 const voidElements=new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
 const htmlTypes=new Set(['text/html','application/xhtml+xml']);
 
-function evidenceAttributes(markup){
-  const values=new Map();
-  for(const [,name,double,single,bare] of markup.matchAll(/\s+([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>=]+)))?/gu)){
-    const key=name.toLowerCase();
-    if(['hidden','aria-hidden','style','href'].includes(key)&&!values.has(key))values.set(key,double??single??bare??'');
+// The attributes of one start tag that decide visibility and links. A single
+// forward scan: every step consumes at least one character, so a hostile tag
+// (a long whitespace run, an unterminated value) costs linear time.
+const attributeSpace=(c)=>c===' '||c==='\t'||c==='\n'||c==='\r'||c==='\f';
+const attributeStop=(c)=>attributeSpace(c)||c==='"'||c==="'"||c==='<'||c==='>'||c==='/'||c==='=';
+function evidenceAttributes(source){
+  const values=new Map(),n=source.length;let i=0;
+  while(i<n){
+    if(attributeStop(source[i])){i++;continue;}
+    const start=i;while(i<n&&!attributeStop(source[i]))i++;
+    const key=source.slice(start,i).toLowerCase();let value='',j=i;
+    while(j<n&&attributeSpace(source[j]))j++;
+    if(source[j]==='='){
+      j++;while(j<n&&attributeSpace(source[j]))j++;
+      const quote=source[j];
+      if(quote==='"'||quote==="'"){const end=source.indexOf(quote,j+1);value=source.slice(j+1,end<0?n:end);i=end<0?n:end+1;}
+      else{let k=j;while(k<n&&(source[k]==='/'||!attributeStop(source[k])))k++;value=source.slice(j,k);i=k;}
+    }
+    if(['hidden','aria-hidden','style','href'].includes(key)&&!values.has(key))values.set(key,value);
   }
   return values;
 }
@@ -194,7 +210,7 @@ export async function resolveCompanyIdentity(task,{harness,fetchPage=fetchCompan
     if(++calls>2||Buffer.byteLength(system)+Buffer.byteLength(JSON.stringify(payload))>HARNESS_INPUT_MAX_BYTES)throw problem('invalid_input');
     let result;
     try{result=await abortable(harness.run({workload:WORKLOAD,stage,system,input:payload,schema,webSearch:{maxUses:webSearchCalls},maxOutputTokens,subject,signal:combined,timeoutMs:remaining}),combined);}
-    catch(error){record(error?.spent);throw problem(combined.aborted?'task_timeout':code(error));}
+    catch(error){record(error?.spent);throw problem(combined.aborted?'task_timeout':code(error),error?.scope);}
     record({model:result.model,usage:result.usage,webSearches:result.webSearches,costNanodollars:result.costNanodollars});
     if(!Number.isSafeInteger(result.toolCalls)||result.toolCalls<0||result.toolCalls>webSearchCalls)throw problem('tool_limit');
     toolCalls+=result.toolCalls;
@@ -319,7 +335,7 @@ export function createCompanyResolver({harness=null,fetchPage=fetchCompanyEviden
       if(validateModelData(result.data,schemas.company).length)throw problem('invalid_output');
       outcome='succeeded';
       return {data:result.data,evidenceVerified:result.evidenceVerified,evidenceProvenance:result.evidenceProvenance};
-    }catch(error){outcome=code(error);throw problem(outcome);}
+    }catch(error){outcome=code(error);throw problem(outcome,error?.scope);}
     finally{
       // Diagnostics must not alter task behaviour. A request answered without a model call records none.
       try{if(spend.model)onMetric({kind,model:spend.model,promptVersion:COMPANY_PROMPT_VERSION,toolVersion:harness.toolVersion,code:outcome,

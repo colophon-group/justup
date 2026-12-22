@@ -286,6 +286,7 @@ export interface ResultPage {
   hiddenMatches: HiddenMatches;
   coverage?: Coverage;
 }
+export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable";
 export interface CompanyRequest {
   id: string;
   input: string;
@@ -294,7 +295,8 @@ export interface CompanyRequest {
   previewRevision: number | null;
   clarification?: string | null;
   message?: string;
-  reason?: string;
+  /** Why research ended unresolved without a model answer. */
+  reason?: CompanyRequestReason;
   companyId?: string;
   company?: Company;
   taskId?: string | null;

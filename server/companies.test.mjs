@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { createCompanyService, validateCompanyUrl } from './companies.mjs';
+import { createTasks } from './tasks.mjs';
 import { resolveCompanyIdentity } from './company-resolution.mjs';
 // A harness that answers every stage with answer(stage).
 const harness=(answer)=>({run:async({stage})=>({...await answer(stage),webSearches:0,toolCalls:0,costNanodollars:0,model:'test-model',durationMs:1})});
@@ -226,7 +227,7 @@ test('provider failure is distinct from ambiguity and leaks no provider text', a
   assert.equal(outcome.errorCode, 'provider_unavailable');
   assert.equal(outcome.output, null);
   const result = await f.service.route(f.ctx('GET'));
-  assert.equal(result.body.items[0].status, 'unresolved');
+  assert.equal(result.body.items[0].status, 'unresolved'); assert.equal(result.body.items[0].reason, 'research_unavailable');
   assert.equal(JSON.stringify(result).includes('secret'), false);
 });
 test('research spends against the requesting account, and a spend limit says when research resumes', async (t) => {
@@ -234,9 +235,14 @@ test('research spends against the requesting account, and a spend limit says whe
   const f = fixture(t, { model: { async resolveCompany(_input, given) { options = given; throw Object.assign(new Error('limit'), { code: 'budget_exhausted' }); } } });
   const created = await f.create(body()), outcome = await f.service.runTask(f.claim(created.body.task.id));
   assert.deepEqual(options.subject, { scope: 'account', id: 'owner-a' });
-  assert.equal(outcome.status, 'failed'); assert.equal(outcome.errorCode, 'dependency_unavailable');
+  assert.equal(outcome.status, 'failed'); assert.equal(outcome.errorCode, 'company_research_limit');
   const [item] = (await f.service.route(f.ctx('GET'))).body.items;
-  assert.equal(item.status, 'unresolved'); assert.match(item.clarification, /today's limit/u);
+  assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_limit_day'); assert.equal(item.clarification, null);
+  for (const [scope, reason] of [['month', 'research_limit_month'], ['workload', 'research_limit_day'], ['account', 'research_limit_day']]) {
+    const g = fixture(t, { model: { async resolveCompany() { throw Object.assign(new Error('limit'), { code: 'budget_exhausted', scope }); } } });
+    const again = await g.create(body(scope)); await g.service.runTask(g.claim(again.body.task.id));
+    assert.equal((await g.service.route(g.ctx('GET'))).body.items[0].reason, reason, scope);
+  }
 });
 test('new request key retries unresolved research and deletion purges every attempt',async t=>{
   let down=true;const f=fixture(t,{model:{resolveCompany:async()=>{if(down)throw Error('offline');return candidate();}}});
@@ -331,4 +337,24 @@ test('bounded requests and malformed task projections fail without publishing pr
   assert.equal(f.service.taskResult({ ...task, status: 'succeeded', output: null }, { accountId: 'owner-a' }), null);
   assert.equal(f.service.taskResult({ ...task, kind: 'search_intent' }, { accountId: 'owner-a' }), undefined);
   assert.equal((await f.service.runTask({ ...task, payload: {} })).errorCode, 'invalid_output');
+});
+
+test('a research task that fails outside its handler leaves the request unresolved, and the same input can be asked again', async (t) => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  let clock = AT;
+  const tasks = createTasks({ db, now: () => clock, maxAttempts: 1 });
+  const service = createCompanyService({ db, feed: { companies: () => ({ items: [] }) }, tasks, model: { resolveCompany: async () => candidate() }, now: () => clock });
+  const ctx = (method, path = '/company-requests', payload) => ({ method, path, body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
+  const first = await service.route(ctx('POST', '/company-requests', body('first')));
+  // The runner fails the task itself (a deadline), then a later lease expires during recovery.
+  let lease = tasks.claim({ workerId: 'runner' });
+  tasks.complete(lease.id, lease.leaseToken, { status: 'failed', errorCode: 'task_timeout' });
+  let [item] = (await service.route(ctx('GET'))).body.items;
+  assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_unavailable');
+  const retry = await service.route(ctx('POST', '/company-requests', body('retry')));
+  assert.equal(retry.status, 202); assert.equal(retry.body.request.id, first.body.request.id); assert.equal(retry.body.request.status, 'pending');
+  assert.equal(retry.body.request.reason, undefined);
+  lease = tasks.claim({ workerId: 'runner', leaseMs: 1000 }); clock += 1001; tasks.recover();
+  [item] = (await service.route(ctx('GET'))).body.items;
+  assert.equal(tasks.get('owner-a', lease.id).status, 'failed'); assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_unavailable');
 });

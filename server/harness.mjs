@@ -11,7 +11,10 @@
 // or throws a ModelError. usage is per model:
 // {[model]:{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, webSearches}};
 // toolCalls counts the agent's tool calls by name, structured output excluded.
-// A failure after the agent reported usage carries that usage on the error.
+// A failure carries what the run cost as far as the adapter knows: usage when
+// the agent reported it ({} when nothing was billed, such as a refused API
+// request), otherwise boundNanodollars, the most the run can have cost from
+// what the adapter saw. With neither, the whole reservation counts as spent.
 import { ANTHROPIC_PROVIDER, ModelError } from './anthropic.mjs';
 import { validateModelData } from './model-output.mjs';
 
@@ -25,6 +28,8 @@ export const WEB_SEARCH_TOOL = 'WebSearch';
 const MAX_WEB_SEARCH_CALLS = 2;
 const MAX_OUTPUT_TOKENS = 4096;
 const SPEND_CODES = new Set(['budget_exhausted', 'budget_halted', 'budget_unavailable']);
+// Failures that stop the provider until an operator clears the halt, as in the plain adapter.
+const HALTING_CODES = new Set(['provider_auth', 'provider_limit']);
 const USAGE_KEYS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'webSearches'];
 
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
@@ -47,9 +52,10 @@ export function checkedTask(task) {
   return { workload, stage, system, inputText, schema, maxWebSearchCalls: webSearch.maxUses, maxOutputTokens, subject, signal, timeoutMs };
 }
 
-// Per-model usage as reported by an adapter, checked and summed.
-function checkedUsage(usage, prices) {
-  if (!plain(usage) || !Object.keys(usage).length) throw new ModelError('invalid_output');
+// Per-model usage as reported by an adapter, checked and summed. Only a failure
+// may report no model at all.
+function checkedUsage(usage, prices, { empty = false } = {}) {
+  if (!plain(usage) || (!empty && !Object.keys(usage).length)) throw new ModelError('invalid_output');
   const total = Object.fromEntries(USAGE_KEYS.map((key) => [key, 0]));
   let costNanodollars = 0;
   for (const [model, row] of Object.entries(usage)) {
@@ -64,7 +70,7 @@ function checkedUsage(usage, prices) {
 }
 
 export function createHarness({ ledger, adapter, now = Date.now } = {}) {
-  if (typeof ledger?.reserve !== 'function' || typeof ledger.settle !== 'function' || typeof ledger.status !== 'function'
+  if (typeof ledger?.reserve !== 'function' || typeof ledger.settle !== 'function' || typeof ledger.status !== 'function' || typeof ledger.halt !== 'function'
       || typeof adapter?.execute !== 'function' || typeof adapter.reservation !== 'function' || typeof adapter.modelFor !== 'function'
       || !plain(adapter.prices?.models) || !count(adapter.prices.webSearchNanodollars) || typeof adapter.version !== 'string') {
     throw new TypeError('A spend ledger and a harness adapter are required.');
@@ -84,17 +90,25 @@ export function createHarness({ ledger, adapter, now = Date.now } = {}) {
       throw new ModelError(SPEND_CODES.has(e?.code) ? e.code : e?.code === 'invalid_request' ? 'invalid_request' : 'budget_unavailable',
         e?.scope ? { scope: e.scope } : {});
     }
-    let outcome, failure = null, priced = null;
+    let outcome, failure = null, priced = null, bound = null;
     try { outcome = await adapter.execute({ ...request, budgetNanodollars: amountNanodollars }); }
-    catch (error) { failure = signal.aborted ? new ModelError('task_timeout') : error instanceof ModelError ? error : new ModelError('provider_unavailable'); }
+    catch (error) {
+      const known = error instanceof ModelError;
+      failure = new ModelError(signal.aborted ? 'task_timeout' : known ? error.code : 'provider_unavailable');
+      if (known && error.usage !== undefined) failure.usage = error.usage;
+      else if (known && count(error.boundNanodollars)) bound = Math.min(error.boundNanodollars, amountNanodollars);
+    }
     const reported = failure ? failure.usage : outcome.usage;
-    try { priced = reported === undefined ? null : checkedUsage(reported, adapter.prices); }
+    try { priced = reported === undefined ? null : checkedUsage(reported, adapter.prices, { empty: failure !== null }); }
     catch (error) { failure ??= error; }
     if (!failure && !priced) failure = new ModelError('invalid_output');
-    // Without usable usage the agent may still have been billed: the reservation is spent.
-    const { overrun } = ledger.settle(reservation.id, priced ? priced.costNanodollars : null);
-    const { webSearches, ...usage } = priced?.total ?? {};
-    const spent = priced ? { model, usage, webSearches, costNanodollars: priced.costNanodollars } : undefined;
+    // Without usage the agent may still have been billed: up to the adapter's
+    // bound when it gave one, otherwise the whole reservation.
+    const costNanodollars = priced ? priced.costNanodollars : bound ?? amountNanodollars;
+    const { overrun } = ledger.settle(reservation.id, costNanodollars);
+    if (failure && HALTING_CODES.has(failure.code)) ledger.halt(ANTHROPIC_PROVIDER, failure.code);
+    const { webSearches = 0, ...usage } = priced?.total ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const spent = { model, usage, webSearches, costNanodollars };
     const fail = (code, details = {}) => Object.assign(new ModelError(code, details), { spent });
     if (overrun) throw fail('usage_overrun');
     if (failure) throw Object.assign(failure, { spent });
