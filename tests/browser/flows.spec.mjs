@@ -13,7 +13,7 @@ test('accepted server searches show actual source links and warnings without a g
   await expect(page.locator('#search-accounting')).toContainText('Salary evidence'); await expect(page.locator('body')).not.toContainText('Metadata only');
   await expect(page.locator('.posting-link')).toHaveAttribute('href', 'https://employer.test/careers/1'); await capture(page, 'desktop-results');
   await page.locator('.job-company').click(); await expect(page.getByRole('heading', { name: 'Test Library', exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: '← Back to search' })).toBeVisible(); await capture(page, 'desktop-company-report'); expect(calls.some(call => call.key.includes('/viewed/'))).toBe(false);
+  await expect(page.getByRole('link', { name: '← Back to search' })).toBeVisible(); await capture(page, 'desktop-company-report'); expect(calls.some(call => call.key.includes('/viewed'))).toBe(false);
   expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
 });
 
@@ -340,18 +340,15 @@ for (const reason of ['policy_unavailable', 'dependency_unavailable']) test(`a l
   await expect(query).toHaveValue('A local museum'); expect(calls.some(call => call.key === 'POST /company-requests')).toBe(false);
 });
 
-test('while search is unavailable a reader with accepted searches is told that they remain', async ({ page }) => {
-  const base = session(); await mockApi(page, { 'GET /session': { ...base, capabilities: { ...base.capabilities, search: false } }, 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() });
-  await page.goto('/'); await expect(page.locator('#search-status')).toHaveText('Search interpretation is unavailable right now. Your accepted searches remain available.');
-});
-
-test('a signed-out reader whose searches are on the page is not told that they remain once the site closes', async ({ page }) => {
-  let open = true; const before = session({ user: null });
-  const closed = { ...before, capabilities: { ...before.capabilities, search: false, companyRequests: false, visitorSearch: false }, policies: { ...before.policies, reviewed: false, reviewedLocale: null },
-    authentication: { ...before.authentication, loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable' } };
-  await mockApi(page, { 'GET /session': () => open ? before : closed, 'GET /visitor/searches': { items: [search()] }, 'GET /visitor/searches/search-1/results': completed() });
-  await page.goto('/'); await expect(page.getByRole('tab', { name: 'Library desk' })).toBeVisible(); await expect(page.locator('#search-status')).toHaveText('');
-  open = false; await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+for (const [reader, overrides, prefix] of [['an account', {}, ''], ['a signed-out reader', { user: null }, '/visitor']]) test(`${reader} with accepted searches is told that they remain while only interpretation is unavailable, and not once the site closes`, async ({ page }) => {
+  const base = session(overrides), outage = { ...base, capabilities: { ...base.capabilities, search: false } };
+  const closed = { ...base, capabilities: { ...outage.capabilities, companyRequests: false, visitorSearch: false }, policies: { ...base.policies, reviewed: false, reviewedLocale: null },
+    authentication: { ...base.authentication, loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable' } };
+  let current = outage;
+  await mockApi(page, { 'GET /session': () => current, [`GET ${prefix}/searches`]: { items: [search()] }, [`GET ${prefix}/searches/search-1/results`]: completed() });
+  await page.goto('/'); await expect(page.getByRole('tab', { name: 'Library desk' })).toBeVisible();
+  await expect(page.locator('#search-status')).toHaveText('Search interpretation is unavailable right now. Your accepted searches remain available.');
+  current = closed; await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
   await expect(page.locator('#search-status')).toHaveText('Search is unavailable right now. Try again later.');
 });
 
