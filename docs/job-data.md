@@ -65,20 +65,24 @@ with `lookup_incomplete`, and none of its closures is committed. `--accept-drop`
 
 A run must not hide the feed because the source answered with a fraction of its postings. It fails with
 `sweep_incomplete`, keeps the stored window and lets coverage go stale ([Freshness](#freshness)) when, after the last
-page, either of these is at least 25 and more than 20%:
+page, one of these is at least 25 and above its limit:
 
 - the listed postings of the window that the sweep did not return, or returned with another first observation (such a
-  posting is withheld, see [Store](#store)), out of all listed ones;
-- the hits that are malformed, out of all hits received: against the [contract](#source-contract), or without a usable title, company name, address or
+  posting is withheld, see [Store](#store)), out of all listed ones: 20%;
+- how far the sweep stays below the most postings any accepted run listed in the 24 hours up to the last accepted one: 30%. Losses that each
+  stay under 20% add up here. The limit leaves room for one such loss and for the tenth that a 14-day window loses in a day without
+  new postings;
+- the hits that are malformed, out of all hits received: 20%. That is, against the [contract](#source-contract), or without a usable title, company name, address or
   date.
 
-The log line of a refused run has `refused`: the listed postings `stored`, the hits `received`, the `distinct` usable postings among them, how many hits were
+The log line of a refused run has `refused`: the listed postings `stored`, the `peak` of those 24 hours, the hits `received`, the `distinct` usable postings among them, how many hits were
 `malformed`, and the listed postings that were `missing` or `redated` (returned with another first observation). The unit fails. The next run with a normal answer
 is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
-The first rule is checked before the lookups, so postings that really closed count as missing there; the commit checks it
-again without them. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
-([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The flag does not lift the rule for malformed hits.
+The first two rules are checked before the lookups, so postings that really closed count as missing there; the commit checks them
+again. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
+([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The flag does not lift the rule for malformed hits. A run accepted with a loss above the 30% is marked in the run
+record (`drop_accepted`), and later runs count the loss of a day from that run on.
 It does not relist redated postings either: each stays hidden until its stored row is deleted, up to 16 days later.
 
 ## Staging and commit

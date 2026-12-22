@@ -272,7 +272,7 @@ test('a sweep that loses a large share of the listed postings fails before any l
     const before = lookups(), good = f.store.latestSweep(); f.advance(60_000);
     await assert.rejects(f.run(), { code: 'sweep_incomplete' });
     assert.deepEqual([listed(), lookups(), f.store.latestRun().error], [300, before, 'sweep_incomplete']);
-    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, malformed: 0, redated: 0, ...counts });
+    assert.deepEqual(f.lines.at(-1).refused, { stored: 300, peak: 300, malformed: 0, redated: 0, ...counts });
     // The last good set stays visible, and its age is what health reports.
     assert.equal(f.visible().length, 50); assert.deepEqual(f.store.latestSweep(), good);
     assert.deepEqual([f.feed.ingestStatus().lastRun.error, f.feed.ingestStatus().lastSuccess.finishedAt], ['sweep_incomplete', iso(good.finished_at)]);
@@ -299,6 +299,54 @@ test('a sweep that loses a large share of the listed postings fails before any l
   assert.equal((await f.run({ acceptDrop: true })).seen, 50); assert.equal(listed(), 50);
   answer(all.slice(0, 10)); f.advance(60_000);
   await assert.rejects(f.run(), { code: 'sweep_incomplete' }); assert.equal(listed(), 50);
+});
+
+// Runs an hour apart, each finding `counts[n]` postings; returns how many each listed, or its error.
+async function hourly(t, counts, options = () => ({})) {
+  const f = setup(t, { count: counts[0] }), all = [...f.source.jobs], results = [];
+  const run = async (count, extra) => {
+    // New postings keep the window full when a later count is higher.
+    while (all.length < count) all.push(sourceDocument(`late-${all.length}`, AT - DAY_MS));
+    f.source.jobs.splice(0, Infinity, ...all.slice(0, count));
+    const result = await f.run(extra).then((summary) => summary.seen, (error) => error.code);
+    f.advance(3_600_000); return result;
+  };
+  for (const [index, count] of counts.entries()) results.push(await run(count, options(index)));
+  return { ...f, run, results };
+}
+
+test('losses that each stay under a fifth are refused once they add up to 30% of the most listed within a day', async (t) => {
+  const f = await hourly(t, [1000, 820, 672, 551]);
+  assert.deepEqual(f.results, [1000, 820, 'sweep_incomplete', 'sweep_incomplete']);
+  const { stored, peak, distinct, missing } = f.lines.at(-2).refused;
+  assert.deepEqual({ stored, peak, distinct, missing }, { stored: 820, peak: 1000, distinct: 672, missing: 148 });
+  // Time does not lift the refusal: the day counts back from the last accepted run.
+  f.advance(3 * DAY_MS); assert.equal(await f.run(672), 'sweep_incomplete');
+  // Exactly 30% is still accepted.
+  assert.equal(await f.run(700), 700);
+});
+
+test('an operator accepts a loss of a day once, and the next runs count from there', async (t) => {
+  const f = await hourly(t, [1000, 820]);
+  assert.equal(await f.run(672), 'sweep_incomplete');
+  assert.equal(await f.run(672, { acceptDrop: true }), 672);
+  assert.deepEqual([await f.run(660), await f.run(560), await f.run(460)], [660, 560, 'sweep_incomplete']);
+  // One large loss needs the same decision.
+  assert.equal(await f.run(100), 'sweep_incomplete');
+  assert.equal(await f.run(100, { acceptDrop: true }), 100);
+  assert.equal(await f.run(99), 99);
+});
+
+test('a flag on a run that needs none leaves the peak of the day in force', async (t) => {
+  const f = await hourly(t, [1000, 820, 820], (index) => ({ acceptDrop: index === 2 }));
+  assert.equal(await f.run(672), 'sweep_incomplete');
+});
+
+test('the ordinary movement of a day is accepted, and a slower decline over several days too', async (t) => {
+  const day = await hourly(t, Array.from({ length: 30 }, (_, hour) => Math.round(1000 * (1 - 0.1 * Math.sin(hour / 24 * 2 * Math.PI)))));
+  assert.ok(day.results.every(Number.isInteger));
+  const decline = await hourly(t, Array.from({ length: 48 }, (_, hour) => 1000 - 8 * hour));
+  assert.equal(decline.results.at(-1), 1000 - 8 * 47);
 });
 
 test('a source that repeats a page fails the first sweep of an empty store', async (t) => {

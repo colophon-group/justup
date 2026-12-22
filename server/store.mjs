@@ -107,8 +107,11 @@ function applyStorageMode(path, mode, allowMissing = false) {
   if ((info.mode & 0o7777) !== mode) chmodSync(path, mode);
 }
 const RUN_ERROR = /^[a-z][a-z0-9_]{0,63}$/u;
-// Whether `part` of `total` is too large to be ordinary change: at least 25 and more than a fifth.
-export const largeShare = (part, total) => part >= 25 && part > total * 0.2;
+// Whether `part` of `total` is too large to be ordinary change: at least 25 and more than `share`, by default a fifth.
+export const largeShare = (part, total, share = 0.2) => part >= 25 && part > total * share;
+// The most a window may shrink within a day of accepted runs: the fifth of one run and the tenth
+// that a window of 14 days loses in a day without a new posting.
+const DAY_LOSS_SHARE = 0.3;
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
@@ -144,6 +147,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       companies_unread INTEGER NOT NULL DEFAULT 0,
       -- How long the source's search took to answer, in milliseconds.
       answer_ms_median INTEGER, answer_ms_max INTEGER,
+      -- 1 for a run accepted with a large loss since the day's peak. Earlier runs no longer count for that loss.
+      drop_accepted INTEGER NOT NULL DEFAULT 0 CHECK (drop_accepted IN (0,1)),
       CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS justup_ingest_runs_succeeded ON justup_ingest_runs(id) WHERE status = 'succeeded';
@@ -219,11 +224,21 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     const oldestStaged = (limit) => db.prepare('SELECT id FROM swept_jobs ORDER BY first_seen_at,id LIMIT ?').all(limit).map((row) => row.id);
     // The listed postings of the window, and how many of them the commit would
     // withdraw without a closure: `missing` are not staged, `redated` are staged
-    // with another discovery time and therefore withheld.
-    const absence = () => ({ ...db.prepare(`SELECT count(*) AS listed,
+    // with another discovery time and therefore withheld. `peak` is the most any accepted run listed in the
+    // 24 hours up to the last one, so it does not fade while runs are refused. `large` tells whether a
+    // commit needs an operator: against the last run, or against that peak, which a slow loss cannot lower.
+    // Closures staged by a lookup explain a loss; `reset` says that the day's loss is large even so.
+    function absence() {
+      const counts = db.prepare(`SELECT count(*) AS listed,
       count(*) FILTER (WHERE s.id IS NULL AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id)) AS missing,
       count(*) FILTER (WHERE s.first_seen_at<>j.first_seen_at) AS redated
-      FROM justup_jobs j LEFT JOIN swept_jobs s ON s.id=j.id WHERE j.listed=1 AND j.first_seen_at>=?`).get(windowStart) });
+      FROM justup_jobs j LEFT JOIN swept_jobs s ON s.id=j.id WHERE j.listed=1 AND j.first_seen_at>=?`).get(windowStart);
+      const peak = db.prepare(`SELECT max(seen) AS peak FROM justup_ingest_runs WHERE status='succeeded'
+        AND finished_at>=?-${DAY_MS} AND id>=(SELECT coalesce(max(id),0) FROM justup_ingest_runs WHERE drop_accepted=1)`).get(latestSweep()?.finished_at ?? 0).peak ?? 0;
+      const lost = peak - (staged - counts.redated), closed = db.prepare('SELECT count(*) AS n FROM swept_closures').get().n;
+      return { ...counts, peak, reset: largeShare(lost, peak, DAY_LOSS_SHARE),
+        large: largeShare(counts.missing + counts.redated, counts.listed) || largeShare(lost - closed, peak, DAY_LOSS_SHARE) };
+    }
     // The IDs of the staged companies without a recorded official host.
     const unidentifiedCompanies = () => db.prepare(`SELECT DISTINCT company_id AS id FROM swept_jobs s
       WHERE NOT EXISTS(SELECT 1 FROM justup_company_aliases a WHERE a.source_company_id=s.company_id) ORDER BY company_id`).all().map((row) => row.id);
@@ -236,8 +251,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
           || (found != null && (!Number.isSafeInteger(found) || found < 0))
           || !Number.isSafeInteger(companiesUnread) || companiesUnread < 0) throw problem('invalid_import');
       const companyIdentities = validateCompanyIdentities(identities);
-      const { listed, missing, redated } = absence(), withdrawn = missing + redated;
-      if (!acceptDrop && largeShare(withdrawn, listed)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
+      const { missing, redated, large, reset } = absence(), withdrawn = missing + redated;
+      if (!acceptDrop && large) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
       db.exec(`-- Source discovery time is immutable: a record that changes it is withheld.
         CREATE TEMP TABLE sweep_changes AS SELECT s.id AS id, j.id IS NULL AS added,
             j.id IS NOT NULL AND (j.active=0 OR j.reserved=1 OR j.data_json<>s.data_json) AS updated
@@ -271,9 +286,9 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
             WHERE true ON CONFLICT(id) DO UPDATE SET name=excluded.name,slug=excluded.slug,newest_posting_at=max(newest_posting_at,excluded.newest_posting_at)
             WHERE name<>excluded.name OR slug IS NOT excluded.slug OR newest_posting_at<excluded.newest_posting_at;`);
         recordCompanyIdentities(db, companyIdentities, verifiedAt);
-        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,answer_ms_median,answer_ms_max)
-          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
-          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, answerMs?.median ?? null, answerMs?.max ?? null);
+        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,answer_ms_median,answer_ms_max,drop_accepted)
+          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
+          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, answerMs?.median ?? null, answerMs?.max ?? null, reset ? 1 : 0);
         db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
         // A posting older than the window cannot be listed again: its discovery time never changes.
         db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run((Math.floor(startedAt / DAY_MS) - POSTING_RETENTION_DAYS) * DAY_MS);

@@ -33,7 +33,8 @@ wait at most 5 seconds for that lock, so a write of theirs could fail meanwhile.
 
 ## Accept a genuine drop
 
-A run fails with `sweep_incomplete` when more than 20% of the listed postings are missing from the source's answer
+A run fails with `sweep_incomplete` when more than 20% of the listed postings are missing from the source's answer, or
+when it finds 30% fewer than the most any run listed within a day
 ([incomplete answers](../../docs/job-data.md#incomplete-answers)). First check that the source really holds that many
 fewer postings, for example after a long outage of the ingest or a planned removal of boards. Then run the ingest once
 with the unit's identity and limits and the flag:

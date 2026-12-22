@@ -255,9 +255,9 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     // pages a little; far fewer distinct postings than `found` means pages were
     // lost or repeated. This comes before the lookups, which would ask for every
     // missing posting.
-    const { listed, missing, redated } = sweep.absence();
+    const { listed, missing, redated, peak, large } = sweep.absence();
     const refuse = (code) => {
-      refused = { stored: listed, received, distinct, malformed, missing, redated };
+      refused = { stored: listed, peak, received, distinct, malformed, missing, redated };
       throw new SourceFailure(code);
     };
     if (received >= OPTIONAL_FIELD_HITS && unseen.size) {
@@ -265,7 +265,7 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
       refuse('source_field_missing');
     }
     if (found - distinct - malformed > Math.max(SWEEP_SHORTFALL_MIN, found * SWEEP_SHORTFALL) || largeShare(malformed, received)
-        || (!acceptDrop && largeShare(missing + redated, listed))) refuse('sweep_incomplete');
+        || (!acceptDrop && large)) refuse('sweep_incomplete');
     // The source deletes a closed posting, so one that a complete lookup does not return has
     // closed. The control IDs tell that from an index that answers with nothing.
     const controls = sweep.oldestStaged(LOOKUP_CONTROLS);
