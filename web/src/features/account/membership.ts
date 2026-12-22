@@ -67,6 +67,13 @@ function cancelText(session: Session | null, locale: InterfaceLocale): string {
     : translate(locale, 'Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until it ends. Your searches and followed companies stay saved.');
 }
 
+/** The renewal of a subscription that waits for a payment. */
+function unpaidRenewal(session: Session | null, locale: InterfaceLocale): MembershipView['renewal'] {
+  if (session?.capabilities.billing !== true) return null;
+  if (session.access.cancelling) return { change: 'resume', unconfirmed: true };
+  return { change: 'cancel', confirm: translate(locale, 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.') };
+}
+
 export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView {
   const state = accessState(session), billing = session?.capabilities.billing === true;
   const freeHint = translate(locale, 'No automatic charge at the end of your free period.');
@@ -83,15 +90,15 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
     case 'payment-due':
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Justup Plus', line: accessText(state, locale).body },
-        plans: false, current: null, action: billing ? 'manage' : null, renewal: !billing ? null : session?.access.cancelling ? { change: 'resume', unconfirmed: true } : { change: 'cancel', confirm: translate(locale, 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.') }, hint: null,
+        plans: false, current: null, action: billing ? 'manage' : null, renewal: unpaidRenewal(session, locale), hint: null,
       };
     case 'free-period':
       return {
         heading: 'Keep your edition coming.',
         box: { kind: 'status', eyebrow: state.legacy ? 'Welcome month' : 'Free week active', line: accessText(state, locale).body },
-        plans: true, current: null, action: billing ? 'checkout' : null, renewal: null,
+        plans: !state.paymentDue, current: null, action: !billing ? null : state.paymentDue ? 'manage' : 'checkout', renewal: state.paymentDue ? unpaidRenewal(session, locale) : null,
         // Beside the button, the sentence about the free period would read as if buying cost nothing yet.
-        hint: billing && state.until ? translate(locale, 'If you subscribe now, you pay today and your paid period starts today. Your free access until {date} is not added.', { date: accessDate(state.until, locale) }) : freeHint,
+        hint: state.paymentDue ? null : billing && state.until ? translate(locale, 'If you subscribe now, you pay today and your paid period starts today. Your free access until {date} is not added.', { date: accessDate(state.until, locale) }) : freeHint,
       };
     default:
       return {

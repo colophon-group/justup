@@ -698,6 +698,7 @@ export function decodeSession(value: unknown): Session {
       ...(access.renewalStopped === undefined ? {} : { renewalStopped: flag(access.renewalStopped, 'renewal') }),
       ...(access.cancelling === undefined ? {} : { cancelling: flag(access.cancelling, 'cancellation') }),
       ...(access.billedUntil === undefined ? {} : { billedUntil: access.billedUntil === null ? null : date(access.billedUntil) }),
+      ...(access.paymentDue === undefined ? {} : { paymentDue: flag(access.paymentDue, "payment status") }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),
       ...(access.canActivateFreePeriod === undefined ? {} : { canActivateFreePeriod: flag(access.canActivateFreePeriod, "free period availability") }),

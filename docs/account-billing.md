@@ -133,7 +133,8 @@ code never provisions them.
 All provider requests use the fixed Stripe API origin, pinned API version,
 five-second request bounds, a 32 KiB response ceiling and rejected redirects.
 The client checks the exact sandbox account before resource access. Mutations
-use stable private operation idempotency keys. Hosted checkout expires after
+use private idempotency keys, one per attempt of an operation and step, because Stripe repeats
+a stored failure for the same key. Hosted checkout expires after
 30–31 minutes, uses the membership page for both return paths and
 explicitly disables Managed Payments.
 
@@ -150,7 +151,9 @@ A signed event only says that something changed. If it names a known customer, o
 charge that paid for a known subscription, the API makes that account's next check
 due at once and answers 200. It never establishes ownership or access from
 metadata, event creation time or a success redirect. Events about anyone else are
-answered 200 and ignored. Repeated, late and unordered events therefore cost at
+answered 200. When such an event can mean that someone is charged without an account,
+the API writes `stripe_customer_unknown` with the Stripe customer ID to stderr, for the
+same customer again only after 30 days. Repeated, late and unordered events therefore cost at
 most one more check, and none of them changes access by itself. Signed events are not
 counted against the network request limit; anything else sent to the route is.
 
@@ -178,7 +181,8 @@ finds no place in the shared queue is tried again after a minute, after the othe
 
 When an account's checks or its termination fail three times in a row, the API or the
 runner writes `billing_check_unresolved` with the account ID and the reason to stderr, once
-until a check succeeds again.
+until a check succeeds again or the program restarts. While Stripe cannot be reached every
+account fails, so with the reason `billing_unavailable` each program names one account an hour.
 
 ### What a check decides
 
@@ -194,17 +198,18 @@ checked again at commit.
 | The renewal is being billed | Full access until 3 hours after the paid period, unless the first attempt fails sooner |
 | A renewal attempt failed | `past_due` without full access. "Manage plan" opens the invoice's own Stripe page, which takes another card, and the reader cannot buy a second subscription |
 | A failed renewal stays unpaid for 3 days (weekly) or 14 days (monthly) after the paid period, or its renewal is cancelled | None; the queue cancels the subscription |
-| The first payment is still open | None; `past_due`, as for a failed renewal |
+| The first payment is still open | None; `past_due`, as for a failed renewal. During a free period, which gives access itself, `paymentDue:true` |
 | Renewal cancelled (`cancel_at_period_end`, or `cancel_at` within the current period) | To the end of the paid period. A renewal already being billed keeps the first rule |
 | The charge of the newest paid period was refunded in full | Ends at once; the queue also cancels the subscription |
 | A partial refund, or a refund of an earlier period | Unchanged |
 | A dispute on any charge of the subscription | To the end of the paid period; the queue also stops the renewal. If that period is over, the queue cancels the subscription at once |
 
 A check that is waiting, running or failing leaves the last settled access in place,
-within the same limits. A new subscription gives access only once its payment is confirmed.
+within the same limits. The access, the finished check and the next check time are written
+together. A new subscription gives access only once its payment is confirmed.
 
-When a subscription has ended, the check voids its open invoice, so that its page takes no
-late payment, and switches off the collection of its draft. Account deletion does the same.
+When a subscription has ended, the check voids each of its open invoices, so that their pages take
+no late payment, and switches off the collection of a draft. Account deletion does the same.
 
 Each charge that paid for a subscription is read again weekly for four months, in case the
 event about a dispute was lost. A dispute on a charge that is not recorded yet is kept for 30
@@ -223,8 +228,13 @@ ended paid access nor against the free period.
 Preparing a restored database sets every subscription that has not ended to `unknown`,
 which gives no access, and makes every account due for a check. The checks above then
 bring back paid access from the current state at Stripe. A deletion the backup had begun is
-finished the same way. A subscription bought after the backup is unknown to the restored
-database; the [operator](../server/README.md#operate-backups) ends it in Stripe.
+finished the same way.
+
+Customers and subscriptions created after the backup are missing from the restored
+database. `restored-billing.mjs` compares it with Stripe before the API opens. It expires
+every open checkout, so that none is paid afterwards, then links those whose
+`metadata.justup_reference` belongs to exactly one account and makes that account due for a
+check, and prints the others for the [operator](../server/README.md#operate-backups).
 
 ## Delete only after provider termination
 
@@ -239,9 +249,9 @@ The queue repeats a failed termination by itself, after a minute and then after 
 long each time, up to an hour, so a subscription is cancelled even if the reader does not
 come back. A deletion still unfinished after a day is written to stderr as
 `account_deletion_overdue`, and a subscription the reader started during the deletion, which is
-cancelled, as `payment_during_deletion`, so that the operator can refund it. The attempts do not depend on the configured prices, portal or origin.
+cancelled, as `payment_during_deletion`, so that the operator can refund it. That line is written before the cancellation and again when it has to be repeated. The attempts do not depend on the configured prices, portal or origin.
 Retries inspect the actual queue task, preserve a live lease and reuse the same
-termination operation and provider idempotency keys after an exhausted or missing
+termination operation, with new provider idempotency keys, after an exhausted or missing
 task, with a five-second cooldown. One owner-bound termination reservation is
 separate from ordinary operation history limits. A full shared task queue leaves
 billing durably closed with that pending reservation; the scheduled attempts enqueue it

@@ -46,6 +46,8 @@ export interface Session {
     cancelling?: boolean;
     /** Present while the payment for the next period is being taken: the end of that period, null until it is known. */
     billedUntil?: string | null;
+    /** True in a free period when a subscription exists too and waits for a payment. */
+    paymentDue?: boolean;
     /** On an `expired` account: the grant that ended last. */
     ended?: 'free_period' | 'paid';
     /** True when this account can start its free week now (`POST /access/activate`). */

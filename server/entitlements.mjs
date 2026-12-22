@@ -100,6 +100,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     }
     if (trial?.ends_at > at) return { kind: 'free', fullAccess: true, legacy: trial.kind === 'legacy',
       premium: false, billingEnabled: false, until: new Date(Math.min(trial.ends_at, ceiling)).toISOString(),
+      ...(paymentRows.some((row) => row.status === 'past_due') ? { paymentDue: true, ...(cancelling ? { cancelling } : {}) } : {}),
       canActivateFreePeriod: false, description: 'Free access is active.' };
     // The subscription still exists at Stripe: the reader pays its open invoice instead of buying another one.
     if (paymentRows.some((row) => row.status === 'past_due')) return { ...limited('past_due', 'Your last payment failed. Update your payment method to get full access back.'), ...(cancelling ? { cancelling } : {}) };
@@ -290,13 +291,13 @@ export function createEntitlements({ db, now = Date.now, identityProofVerifier =
       if (!current?.reconcile_pending || current.state_version !== reservation.version) {
         throw failure('billing_reconcile_required', 409, 'Billing state changed; retry reconciliation.');
       }
-      // A trusted provider adapter may atomically fence closure and preserve its
-      // private reference mapping alongside the authoritative entitlement write.
-      if(event.commit!==undefined&&event.commit()!==true)throw failure('billing_reconcile_required',409,'Billing state changed; retry reconciliation.');
       // An ended subscription keeps the time it was paid through; its status alone denies access.
       updateSubscription.run(snapshot.status, snapshot.plan ?? null, snapshot.status === 'ended' ? 1 : 0, snapshot.paidThroughAt ?? null, subscriptionHash);
       forgetBillingEvents.run(event.accountId, now() - 30 * DAY_MS);
       insertBillingEvent.run(eventHash, canonicalHash, event.accountId, subscriptionHash, reservation.version, now());
+      // A trusted provider adapter may refuse, which undoes the above, and writes its own records
+      // together with the entitlement. It sees the new state, and never runs for a repeated event.
+      if(event.commit!==undefined&&event.commit()!==true)throw failure('billing_reconcile_required',409,'Billing state changed; retry reconciliation.');
       const updated = subscription.get(subscriptionHash);
       if (updated.status !== current.status || updated.paid_through_at !== current.paid_through_at) try{onAccessTransition({ownerId:event.accountId,event:'subscription_transition',key:eventHash,viewer:{access:accessForAccount(event.accountId)},outcome:snapshot.status});}catch{}
       return { applied: true, access: accessForAccount(event.accountId) };

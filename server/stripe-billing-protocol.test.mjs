@@ -90,7 +90,7 @@ test('settlement uses the actual service line and current successful charge',()=
   const f=fixture(),period=stripeSettledPeriod(f);
   assert.deepEqual(period,{invoiceId:'in_Current',chargeId:f.charge.id,paidThroughAt:AT+(WEEK-100)*1000,refunded:false,disputed:false});
   const projected=stripeEntitlementSnapshot({...f,settledPeriods:[period],observedAt:AT});
-  assert.deepEqual(projected,{accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt:AT,status:'active',plan:'weekly',renewalStopped:false,paidThroughAt:period.paidThroughAt});
+  assert.deepEqual(projected,{accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt:AT,status:'active',plan:'weekly',paidThroughAt:period.paidThroughAt});
   assert.equal(JSON.stringify(projected).includes('synthetic-not-to-be-projected'),false);
 });
 

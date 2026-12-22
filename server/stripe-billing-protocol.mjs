@@ -232,8 +232,7 @@ export function stripeRequiredStop({subscription,settledPeriods=[],earlierDisput
   if (!stripeSubscriptionLive(subscription)) return null;
   const newest = latest(settledPeriods), item = subscription.items?.data?.[0], owed = ['past_due','unpaid'].includes(subscription.status);
   if (newest?.refunded) return 'now';
-  // The current period is the unpaid one, so it began when the paid time ended.
-  if (owed && now >= item.current_period_start * 1000 + STRIPE_GIVE_UP_MS[item.price.recurring.interval === 'week' ? 'weekly' : 'monthly']) return 'now';
+  if (owed && now >= (newest?.paidThroughAt ?? item.current_period_start * 1000) + STRIPE_GIVE_UP_MS[item.price.recurring.interval === 'week' ? 'weekly' : 'monthly']) return 'now';
   // The reader does not want this renewal, and Stripe would go on trying to charge it.
   if (owed && stripeRenewalStopped(subscription)) return 'now';
   if (!earlierDispute && !settledPeriods.some(period => period.disputed)) return null;
@@ -259,8 +258,7 @@ export function stripeEntitlementSnapshot({subscription,settledPeriods=[],newest
   const beingBilled = subscription.status === 'active' && ['draft','open'].includes(newestInvoice?.status) && newestInvoice.attempt_count === 0;
   const status = owed ? 'past_due' : !canKeepPaidPeriod ? 'ended'
     : stripeRenewalStopped(subscription) && !beingBilled ? 'cancelled' : 'active';
-  // `status` stays active while a renewal is being billed; `renewalStopped` says whether another one follows.
-  return {accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt,status,plan,renewalStopped:stripeRenewalStopped(subscription),
+  return {accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt,status,plan,
     paidThroughAt:status === 'ended' ? null : paidThroughAt};
 }
 

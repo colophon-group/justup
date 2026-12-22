@@ -39,6 +39,11 @@ test('a free week or welcome month shows its end, only when the session carries 
     assert.equal(membershipView(session({ kind: 'free', fullAccess: true, until }, reader, billing), 'en').hint, freeHint);
   assert.deepEqual(membershipView(session({ kind: 'free', fullAccess: true, legacy: true, until: '2027-01-05T12:00:00.000Z' }), 'de').box,
     { kind: 'status', eyebrow: 'Welcome month', line: 'Voller Zugang bis 5. Januar 2027.' });
+  // A subscription that waits for a payment is paid, not bought again.
+  const due = membershipView(session({ kind: 'free', fullAccess: true, until: '2026-12-17T12:00:00.000Z', paymentDue: true }), 'en');
+  assert.deepEqual([due.plans, due.action, due.hint], [false, 'manage', null]);
+  assert.equal(due.renewal?.change, 'cancel');
+  assert.deepEqual(membershipView(session({ kind: 'free', fullAccess: true, until: '2026-12-17T12:00:00.000Z', paymentDue: true, cancelling: true }), 'en').renewal, { change: 'resume', unconfirmed: true });
   assert.deepEqual(membershipView(session({ kind: 'free', fullAccess: true, until: null }), 'en').box,
     { kind: 'status', eyebrow: 'Free week active', line: null });
 });
