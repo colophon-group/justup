@@ -144,8 +144,10 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   function companyDto(source,readSetup=setup.publicSnapshot,verifiedAt=coverage().verifiedAt) {
     const id=canonicalId(source.id),requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
     const known=requested?JSON.parse(requested.data_json):null;
+    // A company without a posting in the source window of that sweep has no listings to date.
+    const listed=verifiedAt!==null&&Date.parse(verifiedAt)-source.newest_posting_at<=SOURCE_WINDOW_MS;
     return { id, name:known?.name??source.name, slug: source.slug, logoUrl: null,
-      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt }, setup:readSetup(id), history: null,
+      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt: listed?verifiedAt:null }, setup:readSetup(id), history: null,
       evidence: [...(known?.evidence??[]),{ source: 'jobseek_public', url: typeof source.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.slug)
         ? `https://jseek.co/en/company/${source.slug}` : 'https://jseek.co/' }] };
   }

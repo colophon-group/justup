@@ -197,6 +197,12 @@ test('a company states when its listings last changed at the source, and keeps t
   advance(DAY_MS); assert.deepEqual(stated(), [iso(changed), iso(changed)]);
 });
 
+test('a company whose newest posting left the source window states no update time', (t) => {
+  const { s, feed, add } = setup(t), stated = () => [feed.company('company'), feed.companies().items[0]].map((co) => co.coverage.verifiedAt);
+  add([['oldest', 14]]); assert.deepEqual(stated(), [iso(AT), iso(AT)]);
+  s.db.exec('UPDATE justup_companies SET newest_posting_at=newest_posting_at-1'); assert.deepEqual(stated(), [null, null]);
+});
+
 test('public catalogue pages cover all identities in stable name and canonical ID order', t => {
   const { feed } = setup(t);
   for (let i = 54; i >= 0; i--) feed.publishCompany({ name: `Company ${String(i).padStart(2, '0')}`, domain: `company-${i}.example`, websiteUrl: `https://company-${i}.example/`, evidenceUrls: [] });
