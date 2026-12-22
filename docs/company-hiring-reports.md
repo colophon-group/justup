@@ -269,9 +269,9 @@ reader uses the same field. Successful lookups emit only
 `companyIdentities:[{companyId,officialDomain}]`, using the validated HTTPS website
 hostname. No name, applicant-tracking-system URL, parent-domain guess or `www`
 rewrite supplies identity proof. A shared host never merges distinct source IDs
-or binds an imported company to an accepted request. Until a separately reviewed
-identity link exists, requested and imported companies can remain separate on
-the same domain; their reports, follows and priority stay separate too. Missing,
+or binds an imported company to an accepted request. Only a monitoring approval
+that names the source company joins the two; until then requested and imported
+companies on one domain have separate reports, follows and priority. Missing,
 invalid or duplicate rows omit host metadata, and a failed lookup fails
 the run. A recorded host is not replaced. No new credential, network host,
 source write or crawler setup is involved. Raw source posting IDs/company IDs
