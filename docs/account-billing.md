@@ -124,8 +124,10 @@ termination operation and provider idempotency keys after an exhausted or missin
 task, with a five-second cooldown. One owner-bound termination reservation is
 separate from ordinary operation history limits. A full system lane leaves
 billing durably closed with that pending reservation; a later password-confirmed
-retry can enqueue it when capacity returns. Billing tasks share the queue's
-8-place system lane. The queue keeps at most 64 retained receipts per owner and a default reserve of 16 billing
+retry can enqueue it when capacity returns. Termination and reconciliation use
+the queue's 4-place system lane; checkout and portal use the 4-place billing
+lane, where one client network holds at most two places, and a full billing lane
+refuses with 429 `billing_queue_busy` ("Many billing requests are waiting."). The queue keeps at most 64 retained receipts per owner and a default reserve of 16 billing
 termination receipts (hard maximum 96). Completed history does not spend active
 capacity, and an owner's receipt limit never removes billing receipts.
 

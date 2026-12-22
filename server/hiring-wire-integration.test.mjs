@@ -228,7 +228,7 @@ test('preempted weekly editorial settles, publishes nothing, then resumes the sa
   }});
   const pending=runner.runOnce();await active;
   const wireId=s.db.prepare("SELECT id FROM justup_tasks WHERE kind='hiring_wire'").get().id;
-  const foreground=s.tasks.enqueue({ownerId:'account',kind:'search_intent',requestKey:'interactive',payload:{}});
+  const foreground=s.tasks.enqueue({ownerId:'account',kind:'search_intent',requestKey:'interactive',admission:{networkKey:'k',access:'paid'},payload:{}});
   await pending;
   assert.equal(s.tasks.get('__hiring_wire__',wireId).status,'pending');assert.equal(published(api).state,'unavailable');
   assert.equal(s.db.prepare('SELECT error_code FROM hiring_wire_executions').get().error_code,'task_preempted');

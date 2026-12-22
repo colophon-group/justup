@@ -1,6 +1,6 @@
 ---
 summary: Compose published Hiring Wire reads and bounded weekly work in the existing API and queue.
-read_when: Reviewing Wire configuration, weekly scheduling, foreground priority or release evidence.
+read_when: Reviewing Wire configuration, weekly scheduling, claim order, preemption or release evidence.
 ---
 
 # Hiring Wire integration
@@ -62,12 +62,13 @@ uses the same bounded backoff. Factual, quality, cancellation and timeout
 failures require a decision and receive no automatic lucky retry.
 Missing input or qualification never produces a fabricated edition.
 
-The queue atomically claims every non-Wire kind before Wire, while preserving
-its one global lease and existing task/account/resource ceilings. If foreground
-work arrives during Wire, the runner checks within at most 250 milliseconds,
+The Wire has its own turn in the queue's rotation over lanes (see
+`server/README.md`), so reader requests cannot starve it, while the queue keeps
+its one global lease and existing task/account/resource ceilings. If a paid
+reader's task arrives during Wire, the runner checks within at most 250 milliseconds,
 aborts the editorial signal and awaits the handler's cancellation cleanup before
 performing a lease-token compare-and-set pause. The same task and frozen period
-resume after foreground work. A pause is not an attempt, so preemption never
+resume on a later Wire turn. A pause is not an attempt, so preemption never
 makes the task fail; only claims that end in a failure count toward its bound. A completed, cancelled, deleted, expired or replaced lease
 cannot be resurrected by a late pause. Publication checks the abort signal and
 live lease before committing, so a preempted attempt publishes nothing.

@@ -3,43 +3,61 @@
 import { randomUUID } from 'node:crypto';
 import { boundedJson, problem, transaction, DAY_MS } from './store.mjs';
 
-const QUEUE_BUSY = 'Many searches are waiting. Try again in a minute.';
-const SAFE_TASK_ERRORS = new Set(['processing_unavailable', 'task_failed', 'task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', 'invalid_output', 'unsupported_requirements', 'revision_conflict', 'preview_conflict', 'model_budget_exhausted', 'search_limit', 'task_limit', 'queue_busy', 'company_research_limit']);
+const SAFE_TASK_ERRORS = new Set(['processing_unavailable', 'task_failed', 'task_interrupted', 'dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', 'invalid_output', 'unsupported_requirements', 'revision_conflict', 'preview_conflict', 'model_budget_exhausted', 'search_limit', 'task_limit', 'queue_busy', 'company_queue_busy', 'billing_queue_busy', 'email_queue_busy', 'company_research_limit']);
 // Failures with their own user-visible text; every other failure says the task could not finish.
 export const TASK_ERROR_MESSAGES = Object.freeze({
   processing_unavailable: 'Processing is paused until current policy and data protections are available.',
   model_budget_exhausted: 'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
   search_limit: 'You have reached today\'s limit for new searches. Your saved searches and their results still work.',
   task_limit: 'The task limit has been reached.',
-  queue_busy: QUEUE_BUSY,
+  queue_busy: 'Many searches are waiting. Try again in a minute.',
+  company_queue_busy: 'Many company requests are waiting. Try again in a minute.',
+  billing_queue_busy: 'Many billing requests are waiting. Try again in a minute.',
+  email_queue_busy: 'Many emails are waiting to be sent. Try again in a minute.',
   company_research_limit: 'Company research has reached its spending limit.',
 });
-const RETRYABLE_TASK_ERRORS = new Set(['dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', 'queue_busy']);
+// A full lane refuses with the code of the work asked for. The refusal's sentence
+// has no wait in it: the client adds the wait from Retry-After.
+export const QUEUE_BUSY_MESSAGES = Object.freeze({
+  queue_busy: 'Many searches are waiting.',
+  company_queue_busy: 'Many company requests are waiting.',
+  billing_queue_busy: 'Many billing requests are waiting.',
+  email_queue_busy: 'Many emails are waiting to be sent.',
+});
+const busyCode = (kind) => kind === 'company_resolution' ? 'company_queue_busy' : kind.startsWith('billing_') ? 'billing_queue_busy'
+  : kind === 'email_verification' ? 'email_queue_busy' : 'queue_busy';
+const RETRYABLE_TASK_ERRORS = new Set(['dependency_unavailable', 'provider_unavailable', 'provider_down', 'task_timeout', 'timeout', 'rate_limit', 'provider_rate_limit', ...Object.keys(QUEUE_BUSY_MESSAGES)]);
 const TERMINAL = new Set(['succeeded', 'warning', 'failed', 'cancelled']);
 const KIND = /^[a-z][a-z0-9_.-]{0,63}$/;
 const WIRE_KIND = 'hiring_wire', WIRE_OWNER = '__hiring_wire__';
-// Background work runs only while nothing of an earlier rank waits, and yields
-// when such work arrives: company research, then the Hiring Wire. Every other kind
-// ranks 0. After BACKGROUND_TURN_AFTER claims of rank 0 while background work waits,
-// the next claim is a background turn, which is not preempted.
+// Long background work: it yields when a paid reader's task waits, and returns to the queue.
 export const BACKGROUND_KINDS = Object.freeze(['company_resolution', WIRE_KIND]);
-const RANK = "CASE kind WHEN 'company_resolution' THEN 1 WHEN 'hiring_wire' THEN 2 ELSE 0 END";
-const BACKGROUND_TURN_AFTER = 4;
 const CLEANUP_KIND = 'billing_terminate';
 // Billing receipts are evidence until billing absorbs them, so an owner's receipt
 // limit never removes them; the 30-day sweep still does, except for termination.
 const EVIDENCE = "kind LIKE 'billing\\_%' ESCAPE '\\'";
 const ACTIVE = "status IN ('pending','running')";
 // Active places are split into lanes, so no kind of work takes another's places:
-// system work (billing, the Hiring Wire), background work for readers (company
-// research, AI filter batches), and searches by access: paid, free week, and
-// everyone else. Lanes shared by strangers are split by network.
-export const DEFAULT_LANES = Object.freeze({ system: 8, background: 24, paid: 16, trial: 24, open: 24 });
-const STRANGER_LANES = new Set(['background', 'trial', 'open']);
+// system work (account termination, billing reconciliation, the Hiring Wire),
+// checkout and portal requests, reader background work (company research, AI
+// filter batches; backgroundPaid more places in that lane only paid access uses),
+// and other reader work by access: paid, free week, everyone else.
+export const DEFAULT_LANES = Object.freeze({ system: 4, billing: 4, background: 24, backgroundPaid: 8, paid: 16, trial: 16, open: 24 });
+// Lanes split by network: one network holds at most a third of the places.
+const NETWORK_LANES = new Set(['billing', 'background', 'trial', 'open']);
+// Lanes where a network holding nothing displaces another network's waiting task.
+const DISPLACING_LANES = new Set(['background', 'trial', 'open']);
 const READER_BACKGROUND_KINDS = new Set(['company_resolution', 'ai_match']);
+const SYSTEM_KINDS = new Set([CLEANUP_KIND, 'billing_reconcile', WIRE_KIND]);
+// A waiting paid task is claimed first, until PAID_RUN paid claims in a row have
+// passed over other waiting work; then the other lanes get one claim. The other
+// lanes take turns in TURNS order, oldest task first within a lane, skipping
+// empty lanes; the Wire has its own turn. Both counters live in one stored row.
+const PAID_RUN = 4;
+const TURNS = Object.freeze(['system', 'billing', 'trial', 'open', 'background', 'wire']);
+const TURN_FILTER = { system: "lane='system' AND kind<>'hiring_wire'", wire: "kind='hiring_wire'" };
 const ownLimit = () => Object.assign(problem('task_limit', 429, 'The task limit has been reached.'), { retryAfter: 60 });
-// The client adds the wait from Retry-After to the refusal's sentence.
-const queueBusy = () => Object.assign(problem('queue_busy', 429, 'Many searches are waiting.'), { retryAfter: 60 });
+const queueBusy = (kind) => { const code = busyCode(kind); return Object.assign(problem(code, 429, QUEUE_BUSY_MESSAGES[code]), { retryAfter: 60 }); };
 // The network a lane share counts: an IPv4 address, or the /48 of an IPv6 /64,
 // since one subscriber usually holds a whole /48. HTTP stores only a keyed hash of it.
 export function networkGroup(network) {
@@ -69,13 +87,17 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
     payload_json TEXT NOT NULL, output_json TEXT, status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','warning','failed','cancelled')),
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, lease_until INTEGER, lease_token TEXT, worker_id TEXT,
     attempts INTEGER NOT NULL DEFAULT 0, error_code TEXT, lane TEXT NOT NULL DEFAULT 'system', network_key TEXT,
-    claimed_at INTEGER, turn INTEGER NOT NULL DEFAULT 0 CHECK(turn IN (0,1)), UNIQUE(owner_id,kind,request_key)
+    access TEXT, UNIQUE(owner_id,kind,request_key)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS justup_tasks_owner ON justup_tasks(owner_id);
   CREATE INDEX IF NOT EXISTS justup_tasks_queue ON justup_tasks(status,created_at);`);
   const columns = new Set(db.prepare('PRAGMA table_info(justup_tasks)').all().map((column) => column.name));
-  for (const [column, definition] of [['lane', "TEXT NOT NULL DEFAULT 'system'"], ['network_key', 'TEXT'], ['claimed_at', 'INTEGER'],
-    ['turn', 'INTEGER NOT NULL DEFAULT 0 CHECK(turn IN (0,1))']]) if (!columns.has(column)) db.exec(`ALTER TABLE justup_tasks ADD COLUMN ${column} ${definition}`);
+  for (const [column, definition] of [['lane', "TEXT NOT NULL DEFAULT 'system'"], ['network_key', 'TEXT'], ['access', 'TEXT']])
+    if (!columns.has(column)) db.exec(`ALTER TABLE justup_tasks ADD COLUMN ${column} ${definition}`);
+  // The next other-lane turn and the paid claims in a row that passed over other work.
+  // Kept apart from task rows, which owners can delete.
+  db.exec(`CREATE TABLE IF NOT EXISTS justup_task_turn (id INTEGER PRIMARY KEY CHECK(id=1),
+    position INTEGER NOT NULL CHECK(position >= 0), paid_run INTEGER NOT NULL CHECK(paid_run >= 0)) STRICT`);
   // Called in the same transaction as each terminal failure of their kind, with
   // {id, ownerId, kind, errorCode}, however the task failed: by its handler, by
   // the runner, or by recovery of an expired lease.
@@ -109,8 +131,9 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
         || (kind === WIRE_KIND) !== (ownerId === WIRE_OWNER)
         || admission !== null && (typeof admission !== 'object' || !['paid', 'trial', 'open'].includes(admission.access))) throw problem('invalid_input');
     const json = boundedJson(payload, 16_384);
-    const lane = READER_BACKGROUND_KINDS.has(kind) ? 'background' : admission === null ? 'system' : admission.access;
-    const network = STRANGER_LANES.has(lane) ? checkedNetworkKey(admission?.networkKey ?? null) : null;
+    const lane = SYSTEM_KINDS.has(kind) ? 'system' : kind.startsWith('billing_') ? 'billing' : READER_BACKGROUND_KINDS.has(kind) ? 'background'
+      : admission === null ? 'system' : admission.access;
+    const network = NETWORK_LANES.has(lane) ? checkedNetworkKey(admission?.networkKey ?? null) : null, access = admission?.access ?? null;
     const work=() => {
       const existing = db.prepare('SELECT * FROM justup_tasks WHERE owner_id=? AND kind=? AND request_key=?').get(ownerId, kind, requestKey);
       if (existing) {
@@ -132,29 +155,39 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
         if (stored() >= maxReceiptsPerOwner) throw ownLimit();
       }
       if (db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${ACTIVE} AND owner_id=?`).get(ownerId).n >= maxPendingPerOwner) throw ownLimit();
-      admit(lane, network);
+      admit(kind, lane, network, access);
       const id = randomUUID(), at = now();
-      db.prepare('INSERT INTO justup_tasks (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at,lane,network_key) VALUES (?,?,?,?,?,\'pending\',?,?,?,?)')
-        .run(id, ownerId, kind, requestKey, json, at, at, lane, network);
+      db.prepare('INSERT INTO justup_tasks (id,owner_id,kind,request_key,payload_json,status,created_at,updated_at,lane,network_key,access) VALUES (?,?,?,?,?,\'pending\',?,?,?,?,?)')
+        .run(id, ownerId, kind, requestKey, json, at, at, lane, network, access);
       return byId(id);
     };
     return db.isTransaction?work():transaction(db,work);
   }
-  // Makes a place in the lane or refuses. In a lane shared by strangers, a network
-  // may hold a third of the places, and a network that holds none always gets in:
-  // when the lane is full, the newest waiting task of the network holding the most
-  // fails with queue_busy, so its reader sees why and can retry.
-  function admit(lane, network) {
-    const size = lanes[lane], inLane = db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${ACTIVE} AND lane=?`).get(lane).n;
-    if (!STRANGER_LANES.has(lane)) { if (inLane >= size) throw queueBusy(); return; }
-    const held = db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${ACTIVE} AND lane=? AND network_key=?`).get(lane, network).n;
-    if (held >= Math.ceil(size / 3) || inLane >= size && held > 0) throw queueBusy();
-    if (inLane < size) return;
-    const displaced = db.prepare(`SELECT * FROM justup_tasks t WHERE status='pending' AND lane=?
-      ORDER BY (SELECT count(*) FROM justup_tasks u WHERE u.${ACTIVE} AND u.lane=t.lane AND u.network_key=t.network_key) DESC, created_at DESC, id DESC LIMIT 1`).get(lane);
-    if (!displaced) throw queueBusy();
-    db.prepare("UPDATE justup_tasks SET status='failed',error_code='queue_busy',network_key=NULL,updated_at=? WHERE id=?").run(now(), displaced.id);
-    failed([db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(displaced.id)]);
+  // Makes a place in the lane or refuses. In a lane split by network, one network
+  // holds at most a third of the places; in the background lane that counts only
+  // other access, and paid access there is bounded per owner instead.
+  // In a displacing lane, a newcomer from a network holding none gets in when the
+  // lane is full: the newest waiting task of the network holding the most, if it
+  // holds at least two, fails with its busy code, so its reader sees why and can
+  // retry. In the background lane only paid access uses the backgroundPaid places,
+  // and its tasks there are never displaced by others.
+  function admit(kind, lane, network, access) {
+    const count = (where, ...values) => db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${ACTIVE} AND lane=? AND ${where}`).get(lane, ...values).n;
+    const size = lanes[lane];
+    if (!NETWORK_LANES.has(lane)) { if (count('1') >= size) throw queueBusy(kind); return; }
+    const paid = access === 'paid', reserved = lane === 'background' ? lanes.backgroundPaid : 0;
+    const held = reserved ? count("network_key=? AND access IS NOT 'paid'", network) : count('network_key=?', network);
+    const paidHeld = reserved ? count("access='paid'") : 0;
+    if (!(paid && reserved) && held >= Math.ceil(size / 3)) throw queueBusy(kind);
+    const total = count('1');
+    if (total < size + reserved && (paid || total - paidHeld + Math.max(0, paidHeld - reserved) < size)) return;
+    if (!DISPLACING_LANES.has(lane) || (!(paid && reserved) && held > 0)) throw queueBusy(kind);
+    const spared = paid || paidHeld > reserved ? '' : "AND t.access IS NOT 'paid'";
+    const victim = db.prepare(`SELECT t.id, t.kind, (SELECT count(*) FROM justup_tasks u WHERE u.${ACTIVE} AND u.lane=t.lane AND u.network_key=t.network_key) AS held
+      FROM justup_tasks t WHERE t.status='pending' AND t.lane=? AND t.network_key IS NOT ? ${spared} ORDER BY held DESC, t.created_at DESC, t.id DESC LIMIT 1`).get(lane, network);
+    if (!victim || victim.held < 2) throw queueBusy(kind);
+    db.prepare('UPDATE justup_tasks SET status=\'failed\',error_code=?,network_key=NULL,updated_at=? WHERE id=?').run(busyCode(victim.kind), now(), victim.id);
+    failed([db.prepare('SELECT * FROM justup_tasks WHERE id=?').get(victim.id)]);
   }
   function recoverWithinTransaction() {
     const exhausted = db.prepare("SELECT id FROM justup_tasks WHERE status='running' AND lease_until<=? AND attempts>=?").all(now(), maxAttempts);
@@ -172,18 +205,25 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
       recoverWithinTransaction();
       if (db.prepare("SELECT 1 FROM justup_tasks WHERE status='running' LIMIT 1").get()) return null;
       const filter = kinds == null ? '' : kinds.length ? `AND kind IN (${kinds.map(() => '?').join(',')})` : 'AND 0';
-      const pending = (order) => db.prepare(`SELECT id FROM justup_tasks WHERE status='pending' ${filter} ORDER BY ${order} LIMIT 1`).get(...(kinds ?? []));
-      // Rank 0 claims since background work started waiting or last had a turn.
-      const waiting = db.prepare(`SELECT min(created_at) AS at FROM justup_tasks WHERE status='pending' AND ${RANK}>0`).get().at;
-      const lastTurn = db.prepare(`SELECT coalesce(max(claimed_at),0) AS at FROM justup_tasks WHERE ${RANK}>0`).get().at;
-      const since = waiting == null ? 0
-        : db.prepare(`SELECT count(*) AS n FROM justup_tasks WHERE ${RANK}=0 AND claimed_at>?`).get(Math.max(waiting, lastTurn)).n;
-      const background = since >= BACKGROUND_TURN_AFTER ? pending(`${RANK}=0,${RANK},created_at,id`) : null;
-      const turn = Boolean(background) && db.prepare(`SELECT ${RANK} AS rank FROM justup_tasks WHERE id=?`).get(background.id).rank > 0;
-      const row = turn ? background : pending(`${RANK},created_at,id`);
+      const oldest = (where, ...values) => db.prepare(`SELECT id FROM justup_tasks WHERE status='pending' AND ${where} ${filter} ORDER BY created_at,id LIMIT 1`)
+        .get(...values, ...(kinds ?? []));
+      const state = db.prepare('SELECT position, paid_run AS paidRun FROM justup_task_turn WHERE id=1').get() ?? { position: 0, paidRun: 0 };
+      const paid = oldest("lane='paid'");
+      let row = null, { position, paidRun } = state;
+      if (!paid || paidRun >= PAID_RUN) for (let step = 0; step < TURNS.length && !row; step++) {
+        const turn = TURNS[(state.position + step) % TURNS.length];
+        row = TURN_FILTER[turn] ? oldest(TURN_FILTER[turn]) : oldest('lane=?', turn);
+        if (row) { position = (state.position + step + 1) % TURNS.length; paidRun = 0; }
+      }
+      if (!row && paid) {
+        row = paid;
+        const others = db.prepare(`SELECT 1 FROM justup_tasks WHERE status='pending' AND lane<>'paid' ${filter} LIMIT 1`).get(...(kinds ?? []));
+        paidRun = others ? Math.min(paidRun + 1, PAID_RUN) : 0;
+      }
       if (!row) return null;
-      db.prepare("UPDATE justup_tasks SET status='running',worker_id=?,lease_token=?,lease_until=?,attempts=attempts+1,updated_at=?,claimed_at=?,turn=? WHERE id=?")
-        .run(workerId, randomUUID(), now() + leaseMs, now(), now(), turn ? 1 : 0, row.id);
+      db.prepare('INSERT INTO justup_task_turn VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET position=excluded.position,paid_run=excluded.paid_run').run(position, paidRun);
+      db.prepare("UPDATE justup_tasks SET status='running',worker_id=?,lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE id=?")
+        .run(workerId, randomUUID(), now() + leaseMs, now(), row.id);
       return byId(row.id);
     });
   }
@@ -203,12 +243,9 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
     };
     return db.isTransaction ? work() : transaction(db, work);
   }
-  // Whether a pending task ranks ahead of this running task, which then yields.
-  // A background turn never yields.
+  // Whether this running background task should yield: a paid reader's task waits.
   function waitingAhead(task) {
-    if (db.prepare('SELECT turn FROM justup_tasks WHERE id=?').get(task.id)?.turn === 1) return false;
-    const rank = BACKGROUND_KINDS.indexOf(task.kind) + 1;
-    return !!db.prepare(`SELECT 1 FROM justup_tasks WHERE status='pending' AND ${RANK}<? LIMIT 1`).get(rank);
+    return BACKGROUND_KINDS.includes(task.kind) && !!db.prepare("SELECT 1 FROM justup_tasks WHERE status='pending' AND lane='paid' LIMIT 1").get();
   }
   // Called after the runner has awaited the cancelled background task. It goes
   // back to the queue unchanged; a preemption is not an attempt.

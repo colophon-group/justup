@@ -7,7 +7,7 @@ import { problem, boundedJson } from './store.mjs';
 import { emailSessionHash } from './email-verification.mjs';
 import { createTrustedIngress } from './ingress.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
-import { TASK_ERROR_MESSAGES, networkGroup } from './tasks.mjs';
+import { TASK_ERROR_MESSAGES, QUEUE_BUSY_MESSAGES, networkGroup } from './tasks.mjs';
 
 const DISABLED = { sse: false };
 const GUEST_ACCESS = { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false, until: null };
@@ -39,7 +39,7 @@ const SAFE_ERRORS = new Map([
   ['provider_mode_mismatch','Invalid provider notification.'],
   ['not_found', 'Not found.'], ['rate_limit', 'Too many requests. Try again later.'],
   ['task_limit', TASK_ERROR_MESSAGES.task_limit], ['search_limit', TASK_ERROR_MESSAGES.search_limit],
-  ['queue_busy', 'Many searches are waiting.'],
+  ...Object.entries(QUEUE_BUSY_MESSAGES),
   ['model_budget_exhausted', TASK_ERROR_MESSAGES.model_budget_exhausted], ['idempotency_conflict', 'This request key was already used.'],
   ['stale_cursor', 'This feed changed. Reload it and try again.'], ['invalid_cursor', 'Invalid cursor.'],
   ['invalid_limit', 'Invalid page size.'], ['invalid_query', 'Invalid query.'],
@@ -244,7 +244,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       }
       if(billing&&path.startsWith('/account/billing')){
         if(!viewer)throw problem('unauthenticated',401);
-        const result=await billing.handleBilling({method,path,url,body,accountId:viewer.account.id,sessionHash:emailSessionHash(sessionToken),interfaceLocale});
+        const result=await billing.handleBilling({method,path,url,body,viewer,networkKey,accountId:viewer.account.id,sessionHash:emailSessionHash(sessionToken),interfaceLocale});
         return finish(result.status,result.body);
       }
       if(method==='POST'&&path==='/access/activate') {

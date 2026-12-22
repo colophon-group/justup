@@ -36,7 +36,7 @@ test('fixed maintenance hook enqueues before a claim and shares foreground prior
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
   const runner=createRunner({tasks,beforeClaim:()=>{
     tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
-    tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',payload:{}});
+    tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',admission:{networkKey:'k',access:'paid'},payload:{}});
   },handlers:{hiring_wire:()=>{order.push('wire');return {status:'succeeded'};},search_intent:()=>{order.push('search');return {status:'succeeded'};}}});
   await runner.runOnce();await runner.runOnce();assert.deepEqual(order,['search','wire']);
 });
@@ -55,7 +55,7 @@ test('foreground arrival aborts Wire and waits cleanup before releasing its leas
     },search_intent:()=>{assert.equal(cleaned,true);return {status:'succeeded'};}
   }});
   const running=runner.runOnce();await active;
-  const foreground=tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',payload:{}});
+  const foreground=tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',admission:{networkKey:'k',access:'paid'},payload:{}});
   await cancelling;
   assert.equal(tasks.get(wire.ownerId,wire.id).status,'running');
   assert.equal(tasks.claim({workerId:'other'}),null);assert.equal(await runner.runOnce(),false);
@@ -68,13 +68,13 @@ test('preemption cannot resurrect Wire when cancellation invalidated its lease',
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db});
   const wire=tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
   const runner=createRunner({tasks,pollMs:10,handlers:{hiring_wire:async(_,{signal})=>{
-    tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',payload:{}});
+    tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',admission:{networkKey:'k',access:'paid'},payload:{}});
     await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
     tasks.cancel(wire.ownerId,wire.id);return {status:'paused'};
   }}});
   await runner.runOnce();assert.equal(tasks.get(wire.ownerId,wire.id).status,'cancelled');
 });
-test('a waiting search preempts company research, which returns to the queue and runs after it',async t=>{
+test('a waiting paid search preempts company research, which returns to the queue and runs after it',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
   const company=tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
   let started,attempt=0;const active=new Promise(resolve=>started=resolve);
@@ -86,7 +86,7 @@ test('a waiting search preempts company research, which returns to the queue and
     },search_intent:()=>{order.push('search');return {status:'succeeded'};},
   }});
   const running=runner.runOnce();await active;
-  const search=tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',payload:{}});
+  const search=tasks.enqueue({ownerId:'owner',kind:'search_intent',requestKey:'search',admission:{networkKey:'k',access:'paid'},payload:{}});
   await running;
   assert.equal(tasks.get('owner',company.id).status,'pending');assert.equal(tasks.get('owner',company.id).errorCode,null);
   assert.equal(tasks.get('owner',company.id).attempts,0,'a preemption is not an attempt');
@@ -94,13 +94,14 @@ test('a waiting search preempts company research, which returns to the queue and
   assert.deepEqual(order,['search','company']);assert.equal(tasks.get('owner',search.id).status,'succeeded');
   assert.equal(tasks.get('owner',company.id).status,'succeeded');
 });
-test('company research claims before Wire and after every foreground kind',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db}),order=[];
+test('claims take turns over lanes, oldest first within a lane, and the Wire has its own turn',async t=>{
+  let at=1_000;const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db,now:()=>at++}),order=[];
   tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
   tasks.enqueue({ownerId:'owner',kind:'company_resolution',requestKey:'company',payload:{}});
   tasks.enqueue({ownerId:'owner',kind:'ai_match',requestKey:'match',payload:{}});
   const done=kind=>()=>{order.push(kind);return {status:'succeeded'};};
   const runner=createRunner({tasks,handlers:{hiring_wire:done('wire'),company_resolution:done('company'),ai_match:done('match')}});
   while(await runner.runOnce());
-  assert.deepEqual(order,['match','company','wire']);
+  // Background turn: the company request is older than the AI filter batch; then the Wire's turn.
+  assert.deepEqual(order,['company','wire','match']);
 });

@@ -9,7 +9,7 @@ function setup(t, config = {}) {
   const s = openStore(); t.after(() => s.close()); let at = 100_000;
   return { db: s.db, tasks: createTasks({ db: s.db, now: () => at, ...config }), advance: (v) => { at += v; } };
 }
-const ONE_PLACE = { system: 1, background: 1, paid: 1, trial: 1, open: 1 };
+const ONE_PLACE = { system: 1, billing: 1, background: 1, backgroundPaid: 1, paid: 1, trial: 1, open: 1 };
 const input = (extra = {}) => ({ ownerId: 'a', kind: 'search_intent', requestKey: 'one', payload: { query: 'Engineer' }, ...extra });
 test('task idempotence is scoped to owner and kind and rejects reused-key payloads', (t) => {
   const { tasks } = setup(t); const one = tasks.enqueue(input());
@@ -60,10 +60,11 @@ test('completed work leaves active capacity while exact retries survive a SQLite
   assert.equal(tasks.enqueue(input({ownerId:'owner-0',requestKey:'work:0'})).id,first.id);
   assert.equal(tasks.get('a',next.id).status,'pending');
   assert.equal(tasks.get('__hiring_wire__',wire.id).status,'pending');
-  const foreground=tasks.claim({workerId:'worker'});
-  assert.equal(foreground.id,next.id);
-  assert.equal(tasks.complete(next.id,foreground.leaseToken,{status:'succeeded'}),true);
-  assert.equal(tasks.claim({workerId:'worker'}).id,wire.id);
+  // The 96 system claims left the turn after the system lane; the Wire's turn comes before the system lane's next.
+  const claimed=tasks.claim({workerId:'worker'});
+  assert.equal(claimed.id,wire.id);
+  assert.equal(tasks.complete(wire.id,claimed.leaseToken,{status:'succeeded'}),true);
+  assert.equal(tasks.claim({workerId:'worker'}).id,next.id);
 });
 test('an owner keeps its newest receipts and never refuses another owner; receipts expire after retention', (t) => {
   const {tasks,db,advance}=setup(t,{maxReceiptsPerOwner:4,maxPendingPerOwner:2,retentionMs:1000});
@@ -93,10 +94,10 @@ test('an owner keeps its newest receipts and never refuses another owner; receip
   assert.equal(db.prepare("SELECT count(*) n FROM justup_tasks WHERE owner_id='a'").get().n,1);
 });
 test('each lane keeps its own places; in a lane of strangers a network holding nothing displaces the largest network\'s newest waiting task', (t) => {
-  const {tasks,db,advance}=setup(t,{lanes:{system:2,background:3,paid:2,trial:3,open:6}});
+  const {tasks,db,advance}=setup(t,{lanes:{system:2,billing:2,background:3,backgroundPaid:1,paid:2,trial:3,open:6}});
   const displaced=[];tasks.onTerminalFailure('search_intent',failure=>displaced.push(failure));
   const ask=(ownerId,network,access='open',extra={})=>{advance(1);return tasks.enqueue(input({ownerId,admission:{networkKey:network,access},...extra}));};
-  const [a1]=[ask('a1','198.51.100.7'),ask('a2','198.51.100.7')];
+  ask('a1','198.51.100.7');ask('a2','198.51.100.7');
   assert.throws(()=>ask('a3','198.51.100.7'),{code:'queue_busy',status:429,retryAfter:60},'a network holds at most a third of the lane');
   const b=[ask('b1','198.51.100.8'),ask('b2','198.51.100.8')];ask('c1','198.51.100.9');ask('d1','198.51.100.10');
   assert.equal(ask('e1','203.0.113.9').status,'pending','a network holding nothing gets in');
@@ -114,7 +115,7 @@ test('each lane keeps its own places; in a lane of strangers a network holding n
   ask('t1','key-one','trial');
   assert.throws(()=>ask('t2','key-one','trial'),{code:'queue_busy'});
   const lease=tasks.claim({workerId:'worker'});
-  assert.equal(lease.id,a1.id);
+  assert.equal(lease.ownerId,'p1','the system lane holds only the Wire, whose turn comes later, so the paid lane goes first');
   assert.equal(tasks.complete(lease.id,lease.leaseToken,{status:'succeeded'}),true);
   assert.equal(db.prepare('SELECT network_key FROM justup_tasks WHERE id=?').get(lease.id).network_key,null,'a finished task keeps no network key');
   assert.throws(()=>tasks.enqueue(input({ownerId:'x',admission:{networkKey:'n',access:'full'}})),{code:'invalid_input'});
@@ -130,30 +131,71 @@ test('with default lanes, networks refilling first never shut out a newcomer, a 
     assert.ok(ask('paying','10.0.0.1','paid'),`${attackers} networks: a paying reader gets in`);
   }
 });
-test('twelve accounts with four company requests each all get research started', (t) => {
+test('twelve accounts with four company requests each all get research started, and paid access keeps its places', (t) => {
   const {tasks,advance}=setup(t);
+  const request=(owner,key,networkKey,access)=>{advance(1);return tasks.enqueue(input({ownerId:owner,kind:'company_resolution',requestKey:key,admission:{networkKey,access}}));};
   const admitted=new Set();
-  for (let account=0;account<12;account++) for (let request=0;request<4;request++) {
-    advance(1);
-    try { tasks.enqueue(input({ownerId:`account-${account}`,kind:'company_resolution',requestKey:`r${request}`,admission:{networkKey:`10.2.${account}.1`,access:'paid'}})); admitted.add(account); }
-    catch (error) { assert.equal(error.code,'queue_busy'); }
+  for (let account=0;account<12;account++) for (let r=0;r<4;r++) {
+    try { request(`account-${account}`,`r${r}`,`net-${account}`,'open'); admitted.add(account); }
+    catch (error) { assert.equal(error.code,'company_queue_busy'); assert.equal(error.message,'Many company requests are waiting.'); }
   }
   assert.equal(admitted.size,12);
+  for (let p=0;p<2;p++) for (let r=0;r<4;r++) assert.equal(request(`paid-${p}`,`r${r}`,`paid-net-${p}`,'paid').status,'pending','paid access has its own places');
 });
-test('waiting background work gets a turn after four searches and is not preempted on it', (t) => {
+test('paid work is claimed first, other lanes take turns from a stored position, and four paid claims in a row let one other through', (t) => {
+  const {tasks,db,advance}=setup(t);
+  const add=(ownerId,access,extra={})=>{advance(1);return tasks.enqueue(input({ownerId,requestKey:`k${ownerId}`,admission:access?{networkKey:ownerId,access}:null,...extra}));};
+  const claimAll=()=>{const order=[];for(let lease;(lease=tasks.claim({workerId:'worker'}));){order.push(lease.ownerId);tasks.complete(lease.id,lease.leaseToken,{status:'succeeded'});}return order;};
+  for (const owner of ['o1','o2','o3']) add(owner,'open');
+  for (const owner of ['t1','t2']) add(owner,'trial');
+  add('c1','open',{kind:'company_resolution'});
+  add('__hiring_wire__',null,{kind:'hiring_wire'});
+  add('s1',null);
+  add('b1','open',{kind:'billing_checkout'});
+  add('p1','paid');add('p2','paid');
+  assert.deepEqual(claimAll(),['p1','p2','s1','b1','t1','o1','c1','__hiring_wire__','t2','o2','o3']);
+  for (let i=0;i<6;i++) add(`q${i}`,'paid');
+  add('o4','open');add('o5','open');
+  assert.deepEqual(claimAll(),['q0','q1','q2','q3','o4','q4','q5','o5']);
+  // The position is its own row: deleting task rows does not move it.
+  add('t3','trial');add('c2','open',{kind:'company_resolution'});
+  db.prepare("DELETE FROM justup_tasks WHERE status<>'pending'").run();
+  assert.equal(tasks.claim({workerId:'worker'}).ownerId,'c2','after the open lane comes the background lane');
+  assert.deepEqual({...db.prepare('SELECT position,paid_run FROM justup_task_turn').get()},{position:5,paid_run:0});
+});
+test('a paid task arriving while the paid lane is idle waits only for the running task', (t) => {
   const {tasks,advance}=setup(t);
-  const company=tasks.enqueue(input({ownerId:'reader',kind:'company_resolution',admission:{networkKey:'n',access:'paid'}}));
-  const claims=[];
-  for (let i=0;i<6;i++) {
-    advance(1000);
-    tasks.enqueue(input({requestKey:`search-${i}`}));
-    advance(1000);
-    const lease=tasks.claim({workerId:'worker'});claims.push(lease.kind);
-    if (lease.kind==='company_resolution') { assert.equal(tasks.waitingAhead(lease),false,'a turn is not preempted'); break; }
-    tasks.complete(lease.id,lease.leaseToken,{status:'succeeded'});
-  }
-  assert.deepEqual(claims,['search_intent','search_intent','search_intent','search_intent','company_resolution']);
-  assert.equal(tasks.get('reader',company.id).status,'running');
+  for (let i=0;i<20;i++) { advance(1);tasks.enqueue(input({ownerId:`o${i}`,requestKey:'k',admission:{networkKey:`n${i%4}`,access:i%2?'open':'trial'}})); }
+  const running=tasks.claim({workerId:'worker'});
+  advance(1);const paid=tasks.enqueue(input({ownerId:'payer',admission:{networkKey:'p',access:'paid'}}));
+  tasks.complete(running.id,running.leaseToken,{status:'succeeded'});
+  assert.equal(tasks.claim({workerId:'worker'}).id,paid.id);
+});
+test('a running background task yields only to a waiting paid task', (t) => {
+  const {tasks,advance}=setup(t);
+  const company=tasks.enqueue(input({ownerId:'reader',kind:'company_resolution',admission:{networkKey:'n',access:'open'}}));
+  const lease=tasks.claim({workerId:'worker'});
+  assert.equal(lease.id,company.id);
+  advance(1);tasks.enqueue(input({ownerId:'visitor',admission:{networkKey:'v',access:'open'}}));
+  assert.equal(tasks.waitingAhead(lease),false,'other lanes wait for their turn');
+  advance(1);tasks.enqueue(input({ownerId:'payer',admission:{networkKey:'p',access:'paid'}}));
+  assert.equal(tasks.waitingAhead(lease),true);
+});
+test('checkout and portal have their own lane shared by network; termination keeps its system places', (t) => {
+  const {tasks,advance}=setup(t);
+  const checkout=(owner,networkKey)=>{advance(1);return tasks.enqueue(input({ownerId:owner,kind:'billing_checkout',requestKey:owner,admission:{networkKey,access:'open'}}));};
+  checkout('a','n1');checkout('b','n1');
+  assert.throws(()=>checkout('c','n1'),{code:'billing_queue_busy',message:'Many billing requests are waiting.',status:429});
+  checkout('c','n2');checkout('d','n3');
+  assert.throws(()=>checkout('e','n4'),{code:'billing_queue_busy'},'checkout never displaces another reader\'s payment');
+  for (let i=0;i<4;i++) assert.equal(tasks.enqueue(input({ownerId:`closing-${i}`,kind:'billing_terminate',requestKey:'t',payload:{operationId:'t'}})).status,'pending');
+});
+test('a lane refuses at once unless the largest network holds at least two tasks', (t) => {
+  const {tasks,advance}=setup(t,{lanes:{...ONE_PLACE,open:3}});
+  const ask=(owner,networkKey)=>{advance(1);return tasks.enqueue(input({ownerId:owner,admission:{networkKey,access:'open'}}));};
+  const held=[ask('a','n1'),ask('b','n2'),ask('c','n3')];
+  assert.throws(()=>ask('d','n4'),{code:'queue_busy',message:'Many searches are waiting.'});
+  assert.deepEqual(held.map(task=>tasks.get(task.ownerId,task.id).status),['pending','pending','pending']);
 });
 test('a cancelled task that never ran leaves no receipt; one that ran keeps a cancelled one', (t) => {
   const {tasks,db,advance}=setup(t);
@@ -220,7 +262,7 @@ test('other owners\' history never refuses new work or termination, and only a p
 test('the cleanup reserve does not bypass active work and recycles only after proved completion', t => {
   const {tasks,db}=setup(t,{lanes:ONE_PLACE,maxCleanupReceipts:1});
   const ordinary=tasks.enqueue(input());
-  assert.throws(()=>tasks.enqueue(input({ownerId:'closing',kind:'billing_terminate',requestKey:'one',payload:{operationId:'one'}})),{code:'queue_busy'});
+  assert.throws(()=>tasks.enqueue(input({ownerId:'closing',kind:'billing_terminate',requestKey:'one',payload:{operationId:'one'}})),{code:'billing_queue_busy'});
   const firstLease=tasks.claim({workerId:'worker'});
   assert.equal(tasks.complete(ordinary.id,firstLease.leaseToken,{status:'succeeded'}),true);
   const first=tasks.enqueue(input({ownerId:'closing',kind:'billing_terminate',requestKey:'one',payload:{operationId:'one'}}));
@@ -285,17 +327,17 @@ test('private Wire work reserves its system owner and cannot produce a public ta
   assert.equal(tasks.get('a',wire.id),null);
   assert.throws(()=>tasks.publicView(wire),{status:404});
 });
-test('all foreground kinds claim before older Wire work with one global lease', t => {
+test('two stores share one lease and one turn position', t => {
   const directory=mkdtempSync(join(tmpdir(),'task-priority-')),path=join(directory,'queue.sqlite');
   const store=openStore(path),rival=openStore(path);t.after(()=>{rival.close();store.close();rmSync(directory,{recursive:true,force:true});});
   const tasks=createTasks({db:store.db,now:()=>100_000}),other=createTasks({db:rival.db,now:()=>100_001});
   const wire=tasks.enqueue(input({ownerId:'__hiring_wire__',kind:'hiring_wire'}));
-  const foreground=other.enqueue(input({kind:'future_foreground'}));
-  assert.equal(tasks.waitingAhead(wire),true);
+  const system=other.enqueue(input({kind:'future_system'}));
   const claimed=tasks.claim({workerId:'worker'});
-  assert.equal(claimed.id,foreground.id);assert.equal(other.claim({workerId:'racing-worker'}),null);
+  assert.equal(claimed.id,system.id,'the system lane\'s turn comes before the Wire\'s');assert.equal(other.claim({workerId:'racing-worker'}),null);
   tasks.complete(claimed.id,claimed.leaseToken,{status:'succeeded'});
-  assert.equal(tasks.waitingAhead(wire),false);assert.equal(other.claim({workerId:'racing-worker'}).id,wire.id);
+  other.enqueue(input({ownerId:'later',kind:'future_system'}));
+  assert.equal(other.claim({workerId:'racing-worker'}).id,wire.id,'the other store continues from the stored position');
 });
 test('a background pause compares the live lease, never resurrects a task and is not an attempt', t => {
   const {tasks,advance}=setup(t,{maxAttempts:2});

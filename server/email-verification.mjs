@@ -54,6 +54,11 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
   if(config.emailVerificationEnabled===true&&!validSecret(config.csrfSecret))throw problem('verification_unavailable',503);
   const admission=createProcessingAdmission({db,config,now,availability:processingAvailability});
   const rowFor=owner=>db.prepare('SELECT * FROM justup_email_challenges WHERE account_id=?').get(owner);
+  // A challenge whose task a full queue displaced ends at once; its reader may ask again without the cooldown.
+  tasks.onTerminalFailure?.('email_verification',({id,errorCode})=>{
+    if(errorCode==='email_queue_busy')db.prepare("UPDATE justup_email_challenges SET status='failed' WHERE task_id=? AND status='queued'").run(id);
+  });
+  const displaced=row=>tasks.get(row.account_id,row.task_id)?.errorCode==='email_queue_busy';
   const configured=()=>config.emailVerificationEnabled===true;
   const enabled=()=>{try{return configured()&&availability()===true;}catch{return false;}};
   const policy=locale=>admission.processingPolicy(locale);
@@ -65,7 +70,7 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
   function state(owner,sessionHash) {
     if(db.prepare('SELECT 1 FROM access_identities WHERE account_id=?').get(owner))return {state:'verified',challengeId:null,challengeLocale:null,expiresAt:null,retryAfterMs:null};
     const row=rowFor(owner);
-    if(usableRow(db,row,now)&&row.session_hash===sessionHash)return {state:row.status==='queued'?'pending':row.status,challengeId:row.id,challengeLocale:row.locale,expiresAt:new Date(row.expires_at).toISOString(),retryAfterMs:Math.max(0,row.created_at+COOLDOWN-now())};
+    if(usableRow(db,row,now)&&row.session_hash===sessionHash)return {state:row.status==='queued'?'pending':row.status,challengeId:row.id,challengeLocale:row.locale,expiresAt:new Date(row.expires_at).toISOString(),retryAfterMs:displaced(row)?0:Math.max(0,row.created_at+COOLDOWN-now())};
     return {state:enabled()?'unverified':'unavailable',challengeId:null,challengeLocale:null,expiresAt:null,retryAfterMs:null};
   }
   function cleanup() {
@@ -112,7 +117,7 @@ export function createEmailVerificationApi({db,tasks,config={},now=Date.now,getA
       const email=normalizedEmail(ctx.body.email),inputHash=createHmac('sha256',config.csrfSecret).update(`email-request-v1:${email}`).digest('hex'),previous=rowFor(ctx.accountId);
       if(previous?.request_key===ctx.body.requestKey){if(previous.session_hash!==ctx.sessionHash||previous.input_hash!==inputHash)throw problem('idempotency_conflict',409);return {status:202,body:{verification:state(ctx.accountId,ctx.sessionHash)}};}
       if(db.prepare('SELECT 1 FROM access_identities WHERE account_id=?').get(ctx.accountId))throw problem('verification_conflict',409);
-      if(previous&&previous.created_at+COOLDOWN>now())throw problem('rate_limit',429);
+      if(previous&&previous.created_at+COOLDOWN>now()&&!displaced(previous))throw problem('rate_limit',429);
       withPrivateTransaction(()=>{
         requireCurrent(ctx);
         if(previous){beforePrivateDelete();tasks.cancel(ctx.accountId,previous.task_id);db.prepare('DELETE FROM justup_email_challenges WHERE account_id=?').run(ctx.accountId);}

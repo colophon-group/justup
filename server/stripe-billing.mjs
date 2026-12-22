@@ -7,6 +7,7 @@ import {stripeEventReference,stripeOffer,stripeCheckoutFields,stripePortalFields
   stripeSettledPeriod,stripeEntitlementSnapshot,stripeTerminationReady} from './stripe-billing-protocol.mjs';
 import {createEntitlements} from './entitlements.mjs';
 import {problem,transaction} from './store.mjs';
+import {readerAdmission} from './tasks.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join(',')===[...keys].sort().join(',');
@@ -83,8 +84,8 @@ function unresolvedCheckout(db,binding){
   const anchor=operationRow(db,binding.account_id,binding.current_checkout_operation_id);
   return !anchor||anchor.error_code==='billing_operator_reconciliation_required'||anchor.resource_kind==='checkout'&&Boolean(anchor.resource_id);
 }
-// The queue refuses with task_limit for its own limits and queue_busy for a full lane.
-const QUEUE_FULL=['task_limit','queue_busy'];
+// The queue refuses with task_limit for its own limits and billing_queue_busy for a full lane.
+const QUEUE_FULL=['task_limit','billing_queue_busy'];
 function taskActive(tasks,task,now){const current=tasks.get(task.ownerId,task.id);return current?.status==='running'&&current.leaseToken===task.leaseToken&&current.leaseUntil>now();}
 function terminationReceipt(db,receipt){
   if(!receipt||receipt.kind!=='billing_terminate'||!['succeeded','failed'].includes(receipt.status)||receipt.output!==null
@@ -114,17 +115,17 @@ function absorbedTermination(db,receipt){
 }
 function hasTerminationReceipt(db,owner){return Boolean(db.prepare("SELECT 1 FROM justup_tasks WHERE ((kind='billing_terminate' AND owner_id=?) OR id IN (SELECT task_id FROM justup_billing_operations WHERE account_id=? AND kind='terminate')) LIMIT 1").get(owner,owner));}
 function freshTerminationProof(binding,at){return binding?.closing_revision>0&&binding.termination_revision===binding.closing_revision&&binding.termination_verified_at<=at&&binding.termination_verified_at>=at-30_000;}
-function enqueue(db,tasks,operation,now) {
+function enqueue(db,tasks,operation,now,admission=null) {
   if(operation.task_id&&['pending','running'].includes(tasks.get(operation.account_id,operation.task_id)?.status))return;
   // A terminal cleanup receipt must be observed and released through the API's
   // protected transaction before a retry can replace its canonical pointer.
   if(operation.kind==='terminate'&&operation.task_id&&db.prepare('SELECT 1 FROM justup_tasks WHERE id=?').get(operation.task_id))return;
   if(operation.task_id)tasks.delete(operation.account_id,operation.task_id);
   const attempt=operation.attempt+1,task=tasks.enqueue({ownerId:operation.account_id,kind:`billing_${operation.kind}`,
-    requestKey:`${operation.id}:${attempt}`,payload:{operationId:operation.id,locale:operation.locale,policyKey:operation.policy_key}});
+    requestKey:`${operation.id}:${attempt}`,admission,payload:{operationId:operation.id,locale:operation.locale,policyKey:operation.policy_key}});
   db.prepare("UPDATE justup_billing_operations SET task_id=?,attempt=?,status='pending',updated_at=?,error_code=NULL WHERE id=?").run(task.id,attempt,now(),operation.id);
 }
-function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,policyKey,sessionHash=null,configHash,expiresAt=null,resourceKind=null,resourceId=null,eventId=null},now) {
+function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,policyKey,sessionHash=null,configHash,expiresAt=null,resourceKind=null,resourceId=null,eventId=null,admission=null},now) {
   // One reusable termination reservation per binding is outside ordinary history
   // capacity. It remains owner-bound and still obeys the shared task queue limits.
   if(kind==='terminate'){if(db.prepare("SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind='terminate'").get(owner))fail('billing_conflict',409);}
@@ -135,7 +136,7 @@ function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,pol
     configuration_hash,created_at,updated_at,expires_at,status,resource_kind,resource_id,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)`)
     .run(identifier,owner,kind,key,inputHash,plan,locale,policyKey,sessionHash,configHash,now(),now(),expiresAt,resourceKind,resourceId,eventId);
   const operation=operationRow(db,owner,identifier);
-  try{enqueue(db,tasks,operation,now);}catch(error){if(kind!=='terminate'||!QUEUE_FULL.includes(error.code))throw error;}
+  try{enqueue(db,tasks,operation,now,admission);}catch(error){if(kind!=='terminate'||!QUEUE_FULL.includes(error.code))throw error;}
   return operationRow(db,owner,identifier);
 }
 
@@ -199,7 +200,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
       const operation=insertOperation(db,tasks,{owner:ctx.accountId,kind,key:ctx.body.requestKey,inputHash:fingerprint,plan:ctx.body.plan??null,
         locale:ctx.interfaceLocale,policyKey:policy.key,sessionHash:ctx.sessionHash,configHash:configurationHash(settings),
         resourceKind:kind==='reconcile'?(binding.subscription_id?'subscription':'customer'):null,resourceId:kind==='reconcile'?(binding.subscription_id??binding.customer_id):null,
-        expiresAt:kind==='reconcile'?null:now()+(kind==='checkout'?31*60_000:5*60_000)},now);
+        expiresAt:kind==='reconcile'?null:now()+(kind==='checkout'?31*60_000:5*60_000),admission:readerAdmission(ctx)},now);
       if(kind==='checkout'){
         db.prepare('UPDATE justup_billing_accounts SET current_checkout_operation_id=? WHERE account_id=?').run(operation.id,ctx.accountId);
         db.prepare("UPDATE access_subscriptions SET state_version=state_version+1,reconcile_pending=1 WHERE account_id=? AND (status<>'ended' OR reconcile_pending=1)").run(ctx.accountId);
