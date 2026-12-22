@@ -288,6 +288,19 @@ export function startNewDeletionJournal({ db, path, now = Date.now }) {
   });
 }
 
+// Writes a deletion that only a person can prove, because its entry was lost with the journal. The record stays in the database until
+// that is prepared again, so nothing else may use the database. Returns how many deletions the preparation then repeats.
+export function recordProvenDeletion({ db, path, id, now = Date.now }) {
+  const refuse = code => { throw Object.assign(new Error('The deletion was not recorded.'), { code }); };
+  const { deletions } = deletionsToReplay({ db, path }), entry = { kind: 'account', id };
+  if (!ID.test(id) || !stored(db, entry)) refuse('unknown_account');
+  if (deletions.some(known => known.kind === entry.kind && known.id === id)) refuse('already_recorded');
+  const { bytes, entries } = read(path), at = Math.max(now(), readNote(db).seen_at, entries.at(-1)?.at ?? 0);
+  writeWhole(path, Buffer.concat([readBytes(path).subarray(0, bytes), Buffer.from(`${JSON.stringify({ at, ...entry })}\n`)]));
+  syncDirectory(dirname(path));
+  return { deletionsToRepeat: deletionsToReplay({ db, path }).deletions.length };
+}
+
 // The deletions a restored database must repeat, oldest first, and the time of the
 // newest one in the journal. Refuses a backup the journal cannot vouch for.
 export function deletionsToReplay({ db, path }) {

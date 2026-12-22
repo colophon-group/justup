@@ -9,9 +9,9 @@ import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createConfiguredApplication, prepareRestoredDatabase } from './main.mjs';
-import { DELETION_RETENTION_MS, SET_ASIDE_MS, UNREADABLE_ASIDE_MS, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
+import { DELETION_RETENTION_MS, SET_ASIDE_MS, UNREADABLE_ASIDE_MS, openDeletionJournal, recordProvenDeletion, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createApiServices } from './composition.mjs';
-import { deletionJournalPath } from './database.mjs';
+import { connectDatabase, deletionJournalPath } from './database.mjs';
 import { createMaintenance } from './maintenance.mjs';
 import { openStore } from './store.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
@@ -323,6 +323,25 @@ test('a backup put in place without its journal is prepared with what a damaged 
   await assert.rejects(start(t, files, { now }), /Prepare it with --prepare-restored-db/);
   fs.copyFileSync(files.dbPath, backup);
   assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now })).deletionsRepeated, 1);
+});
+
+test('a proven deletion is written once, for a known account, and the preparation repeats exactly the number it said', async t => {
+  const files = storage(t); let clock = AT; const now = () => clock;
+  const f = await start(t, files, { now }), ids = [(await f.register('one')).account.id, (await f.register('two')).account.id], leaving = await f.register('leaving'), backup = join(files.dir, 'restored.sqlite');
+  clock += 3_600_000; await f.app.auth.deleteAccount(leaving.token); await f.close();
+  const db = connectDatabase(files.dbPath);
+  // The last entry was cut off while it was written.
+  appendFileSync(files.journalPath, '{"at":');
+  const record = id => recordProvenDeletion({ db, path: files.journalPath, id, now });
+  for (const id of ['unknown', leaving.account.id, '']) assert.throws(() => record(id), { code: 'unknown_account' });
+  assert.deepEqual(record(ids[0]), { deletionsToRepeat: 1 });
+  assert.throws(() => record(ids[0]), { code: 'already_recorded' });
+  assert.deepEqual(record(ids[1]), { deletionsToRepeat: 2 }); db.close();
+  assert.ok(readFileSync(files.journalPath, 'utf8').endsWith('}\n'));
+  fs.copyFileSync(files.dbPath, backup);
+  assert.equal((await prepareRestoredDatabase({ dbPath: backup, journalPath: files.journalPath, now })).deletionsRepeated, 2);
+  const prepared = new DatabaseSync(backup, { readOnly: true }); t.after(() => prepared.close());
+  assert.deepEqual(prepared.prepare('SELECT id FROM auth_accounts').all(), []);
 });
 
 test('entries expire with the backups they protect, and a backup the journal does not cover is refused', async t => {

@@ -59,7 +59,7 @@ Do not restart, create or delete anything first:
 | `database_unreadable` | is a link, no regular file, no SQLite database, or not the API's | It may be whole, so restore nothing yet. Look with `ls -l`: it belongs to `justup-preview-api:justup-preview-state` with mode 660. Then look whether the volume is mounted |
 | `database_other_release` | has the schema of another release | [Deploy](#deploy) a release with that schema |
 | `database_not_live` | is a backup, or its restore was not finished | [Restore](#restore) a backup; a file put here by hand is never used |
-| `database_has_old_wal` | lies beside the `-wal` or `-shm` file of another database | Move those two files aside and keep them. When a command that [prepares a backup by hand](#when-the-journal-is-lost-everywhere) says it, copy the backup again too |
+| `database_has_old_wal` | lies beside the `-wal` or `-shm` file of another database | Move those two files aside and keep them. When a command that [prepares a backup by hand](#when-the-journal-is-lost-everywhere) says it, copy the backup again too. A `-journal` that a lost database left belongs aside with them |
 
 ## Logs
 
@@ -465,7 +465,7 @@ order it, and the site stays closed until step 8. Work as root on the host:
    cd /srv/justup_preview/current/app
    state=/srv/justup_preview/state aside=/srv/justup_preview/restore
    ../runtime/bin/node deploy/host/backup-set.mjs $aside/set <backupPublicKey>
-   mkdir -p -m 700 $aside/old && for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm; do
+   mkdir -p -m 700 $aside/old && for file in preview.sqlite preview.sqlite-wal preview.sqlite-shm preview.sqlite-journal; do
      [ ! -e $state/$file ] || [ -e $aside/old/$file ] || mv $state/$file $aside/old/
    done
    ls $state $aside/old
@@ -475,7 +475,7 @@ order it, and the site stays closed until step 8. Work as root on the host:
    `old` holds the only copy of the database that was lost: never move or copy anything over a file in it. When a file with
    one of these names is now in both directories, stop and find out which is which.
 
-3. Place the set's database and start a journal for it. Nothing happens while a database, a `-wal` or a `-shm` is in
+3. Place the set's database and start a journal for it. Nothing happens while a database, a `-wal`, a `-shm` or a `-journal` is in
    `state/`, because SQLite would write an old `-wal` into the new database:
 
    ```sh
@@ -484,6 +484,7 @@ order it, and the site stays closed until step 8. Work as root on the host:
    as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
      JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
    [ ! -e $state/preview.sqlite ] && [ ! -e $state/preview.sqlite-wal ] && [ ! -e $state/preview.sqlite-shm ] &&
+     [ ! -e $state/preview.sqlite-journal ] &&
      install -o justup-preview-api -g justup-preview-state -m 660 $aside/set/preview.sqlite $state/preview.sqlite &&
      as_api --new-deletion-journal
    ```
@@ -542,7 +543,7 @@ order it, and the site stays closed until step 8. Work as root on the host:
    state=/srv/justup_preview/state
    as_api() { runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite \
      JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl JUSTUP_SHARED_STATE=true ../runtime/bin/node server/main.mjs "$@"; }
-   rm -f $state/restored.sqlite $state/restored.sqlite-wal $state/restored.sqlite-shm &&
+   rm -f $state/restored.sqlite $state/restored.sqlite-wal $state/restored.sqlite-shm $state/restored.sqlite-journal &&
      runuser -u justup-preview-api -- env state=$state ../runtime/bin/node --no-warnings -e '
        const { DatabaseSync } = require("node:sqlite"), { state } = process.env;
        new DatabaseSync(`${state}/preview.sqlite`, { readOnly: true }).prepare("VACUUM INTO ?").run(`${state}/restored.sqlite`);' &&
@@ -555,7 +556,7 @@ order it, and the site stays closed until step 8. Work as root on the host:
    database in `state/` is unchanged, so look for the cause. With the right number, put the copy in place:
 
    ```sh
-   rm -f $state/preview.sqlite-wal $state/preview.sqlite-shm &&
+   rm -f $state/preview.sqlite-wal $state/preview.sqlite-shm $state/preview.sqlite-journal &&
      mv $state/restored.sqlite $state/preview.sqlite
    ```
 

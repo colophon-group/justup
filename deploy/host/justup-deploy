@@ -19,6 +19,7 @@ Only an operator who is root on the host can run:
   justup-deploy start-ingest
   justup-deploy start-backups new-installation|restored
   justup-deploy restore-opened <backup-public-key> [<extracted-release> <build-id>]
+  justup-deploy record-deletion <account-id>
 """
 import base64
 import contextlib
@@ -72,6 +73,9 @@ BACKUP = ("justup-backup.timer", "justup-backup.service")
 # Timers that run only after root has started them once, and the file on the volume that remembers it.
 STARTED = {INGEST[0]: ".ingest-started", BACKUP[0]: ".backups-started"}
 MOUNT = "srv-justup_preview.mount"
+# There from before sign-in and search open for the first time, and never removed by this program: from then on the database
+# can hold what belongs to readers.
+WAS_OPEN = ".was-open"
 # There from before a restore stops anything until everything runs again. While it is there nothing else starts a service: the
 # runner must not act at Stripe on a database that was not compared with it. `proven` names the last release that proved
 # healthy. `billing` says what may end the restore, and a later restore never makes it easier: "compare" with Stripe only;
@@ -79,6 +83,8 @@ MOUNT = "srv-justup_preview.mount"
 RESTORING = ".restoring"
 # The set and the journal of the last restore that has ended, and when.
 RESTORED = ".restored"
+# What SQLite leaves beside a database that was not closed. Beside another one it would be written into that.
+LOGS_OF_DATABASE = tuple(f"{DATABASE}{end}" for end in ("-wal", "-shm", "-journal"))
 # Why a file is not the live database of a release: the words and their order are those of server/database.mjs.
 LIVE_MARK = 0x4A555354
 DATABASE_REFUSALS = {
@@ -833,6 +839,12 @@ class Host:
         mark = self.volume / RESTORING
         return json.loads(mark.read_text()) if mark.exists() else {}
 
+    def mark_open(self) -> None:
+        if not (self.volume / WAS_OPEN).exists():
+            self.write(self.volume / WAS_OPEN, b"", 0o600)
+        # Also when it was there: a run that was cut off may not have come this far.
+        self.sync(self.volume)
+
     def last_restore(self) -> dict | None:
         """The backup that the live database was restored from last, and when that ended."""
         path = self.volume / RESTORED
@@ -1135,10 +1147,10 @@ class Host:
             self.systemctl("stop", OPERATOR)
             raise
 
-    def application(self, *words: str, temporary=f"{VOLUME}/tmp/api", seconds=120, release=f"{VOLUME}/current") -> dict:
+    def application(self, *words: str, temporary=f"{VOLUME}/tmp/api", seconds=120, release=f"{VOLUME}/current", writes=f"{VOLUME}/state") -> dict:
         """Run an operator command as the API's user, without a network or settings."""
         try:
-            return json.loads(self.transient(("deploy/host/operator.mjs", *words), user="justup-preview-api", temporary=temporary, seconds=seconds, release=release, more={"PrivateNetwork": "yes"}))
+            return json.loads(self.transient(("deploy/host/operator.mjs", *words), user="justup-preview-api", temporary=temporary, seconds=seconds, release=release, more={"PrivateNetwork": "yes", "ReadWritePaths": writes}))
         except subprocess.CalledProcessError as error:
             code = self.failure_code(error)
             advice = f". {JOURNAL_ADVICE[code].format(since=self.journal_began())}" if code in JOURNAL_ADVICE else ""
@@ -1317,6 +1329,17 @@ class Host:
         self.open_release()
         return self.application("clear-halt", provider, reason)
 
+    def record_deletion(self, account: str) -> dict:
+        """A deletion that only a person can prove. Whatever prepares the database next repeats it, so nothing may run on it before."""
+        self.check_mounted()
+        if not self.link("current"):
+            raise Refused("There is no release")
+        for unit in (*SERVICES[:2], INGEST[1], ACCEPT_DROP, BACKUP[1]):
+            with contextlib.suppress(subprocess.CalledProcessError):
+                self.systemctl("is-active", unit)
+                raise Refused(f"{unit} runs. Stop Justup first; nothing was recorded")
+        return self.application("record-deletion", account, writes=f"{VOLUME}/state {VOLUME}/journal")
+
     def company(self, words: tuple, stdin="") -> dict:
         """The commands of the queue of requested companies, as the API's user and without a network."""
         self.open_release()
@@ -1370,7 +1393,7 @@ class Host:
         if self.link("current") or self.restoring():
             raise Refused("This host is not new: a release is active or a restore is open. A lost database comes back with a restore")
         state, journal = self.volume / "state", self.volume / "journal" / JOURNAL
-        if any(os.path.lexists(state / f"{DATABASE}{end}") for end in ("", "-wal", "-shm")):
+        if any(os.path.lexists(state / name) for name in (DATABASE, *LOGS_OF_DATABASE)):
             raise Refused("A database or its log is there already (database_exists); nothing was changed")
         if os.path.lexists(journal):
             raise Refused(f"Only the deletion journal of a database is there (database_journal_left); nothing was changed. {JOURNAL_LEFT}")
@@ -1436,6 +1459,9 @@ class Host:
                 result = self.application("restore", name, key, **place)
                 if cause := self.database_refusal(slot, work / "ready" / DATABASE):
                     raise Refused(f"The prepared database is refused: {DATABASE_REFUSALS[cause]} ({cause})")
+                # The backup of a lost host can come from a site that was open.
+                if name == "opened":
+                    self.mark_open()
                 self.swap_database(work / "ready")
                 # The set's own name: root chooses the directory of another host's backup.
                 self.write(self.volume / RESTORING, json.dumps({**self.restore_mark(), "restored": {"set": result.get("set") or name, "journal": result.get("journal")}}).encode(), 0o600)
@@ -1510,20 +1536,20 @@ class Host:
         """Put the prepared files in place and the old ones beside the backups, whose program deletes them within seven days.
         The database always has a file under its name; an error moves everything back, and a signal waits until `replaced` says so."""
         state, aside = self.volume / "state", self.volume / "backups" / f"replaced-{self.clock():%Y%m%dT%H%M%SZ}"
-        live = {JOURNAL: self.volume / "journal" / JOURNAL, **{name: state / name for name in (DATABASE, f"{DATABASE}-wal", f"{DATABASE}-shm")}}
+        live = {JOURNAL: self.volume / "journal" / JOURNAL, **{name: state / name for name in (DATABASE, *LOGS_OF_DATABASE)}}
         # The journal goes first: the API refuses the old database with the new journal, and would accept the reverse.
         new = [name for name in (JOURNAL, DATABASE) if (ready / name).is_file()]
         for name in new:
             mode, group = (0o660, "justup-preview-state") if name == DATABASE else (0o640, "justup-backup")
             self.own(ready / name, os.O_RDONLY, mode, self.account("justup-preview-api")[0], self.group(group))
         waiting = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
-        old = [name for name in (*new, f"{DATABASE}-wal") if live[name].exists()]
+        old = [name for name in (*new, *LOGS_OF_DATABASE) if not name.endswith("-shm") and live[name].exists()]
         try:
             self.make_directory(aside, 0o700, *self.account("justup-backup"))
             try:
                 for name in old:
                     os.link(live[name], aside / name, follow_symlinks=False)
-                for name in (f"{DATABASE}-wal", f"{DATABASE}-shm"):
+                for name in LOGS_OF_DATABASE:
                     live[name].unlink(missing_ok=True)
                 for name in new:
                     os.replace(ready / name, live[name])
@@ -1771,8 +1797,10 @@ def root_work(host: Host, arguments: list):
         return lambda: host.start_backups(values[0])
     if command == "restore-opened" and len(values) in (1, 3) and re.fullmatch(r"[a-f0-9]{64}", values[0]):
         return lambda: host.restore_opened(*values)
+    if command == "record-deletion" and len(values) == 1 and re.fullmatch(r"[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,127}", values[0]):
+        return lambda: host.record_deletion(values[0])
     raise Refused("Usage: justup-deploy install <extracted-release> <build-id> [<volume-GiB>, at least 8] | create-database <extracted-release> <build-id> | install-claude <downloaded-program> | check-network | start-ingest | "
-                  "start-backups new-installation|restored | restore-opened <backup-public-key> [<extracted-release> <build-id>]")
+                  "start-backups new-installation|restored | restore-opened <backup-public-key> [<extracted-release> <build-id>] | record-deletion <account-id>")
 
 
 def remote_work(host: Host, request: str, stream):

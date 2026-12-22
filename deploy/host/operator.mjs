@@ -3,6 +3,7 @@
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { connectDatabase } from '../../server/database.mjs';
+import { recordProvenDeletion } from '../../server/deletion-journal.mjs';
 import { ANTHROPIC_PROVIDER } from '../../server/anthropic.mjs';
 import { JEV_PROVIDER } from '../../server/jev.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
@@ -20,15 +21,23 @@ export function clearHalt({ dbPath, provider, reason }) {
   } finally { db.close(); }
 }
 
+// On a stopped site, for the preparation that follows. The database is only read.
+export function recordDeletion({ dbPath, journalPath, id }) {
+  const db = connectDatabase(dbPath, { state: 'copy', readOnly: true });
+  try { return { event: 'record_deletion', ...recordProvenDeletion({ db, path: journalPath, id }) }; } finally { db.close(); }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [command, ...args] = process.argv.slice(2);
   try {
     let result;
+    const live = `${VOLUME}/journal/deletion-journal.jsonl`, dbPath = `${VOLUME}/state/preview.sqlite`;
     const backup = { state: `${VOLUME}/state`, work: '/var/tmp', name: args[0], publicKey: args[1] };
-    if (command === 'restore' && args.length === 2) result = await restore({ ...backup, live: `${VOLUME}/journal/deletion-journal.jsonl` });
+    if (command === 'restore' && args.length === 2) result = await restore({ ...backup, live });
     else if (command === 'find-stripe' && args.length === 2) result = { stripe: await findStripe(backup) };
-    else if (command === 'stripe-customers' && !args.length) result = { stripe: soldIn(`${VOLUME}/state/preview.sqlite`) ? 'found' : 'none' };
-    else if (command === 'clear-halt' && args.length === 2) result = clearHalt({ dbPath: `${VOLUME}/state/preview.sqlite`, provider: args[0], reason: args[1] });
+    else if (command === 'stripe-customers' && !args.length) result = { stripe: soldIn(dbPath) ? 'found' : 'none' };
+    else if (command === 'clear-halt' && args.length === 2) result = clearHalt({ dbPath, provider: args[0], reason: args[1] });
+    else if (command === 'record-deletion' && args.length === 1) result = recordDeletion({ dbPath, journalPath: live, id: args[0] });
     else throw Object.assign(new Error('Unknown command.'), { code: 'unknown_command' });
     console.log(JSON.stringify(result));
   } catch (error) {

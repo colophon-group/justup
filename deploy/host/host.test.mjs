@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { describeRelease, packRelease } from '../release/release.mjs';
 import { describeNotices } from '../../server/policy-proof.mjs';
 import { exampleSettings, render } from './config.mjs';
@@ -226,6 +227,9 @@ test('justup-deploy installs, activates, rolls back and refuses against a tempor
     await packRelease(root, archive);
     releases[kind] = [archive, release.buildId, proof.noticesSha256];
   }
+  const lost = new DatabaseSync(join(directory, 'lost.sqlite'));
+  lost.exec("PRAGMA cache_size=1; CREATE TABLE t(x); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500) INSERT INTO t SELECT hex(randomblob(200)) FROM n; BEGIN; UPDATE t SET x='new'||x;");
+  await copyFile(join(directory, 'lost.sqlite-journal'), join(directory, 'cut-off-journal')); lost.close();
   execFileSync('python3', ['-B', join(here, 'test_justup_deploy.py')], { stdio: ['ignore', 'inherit', 'inherit'],
-    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases), JUSTUP_TEST_CONFIG: JSON.stringify(config), ...isRunner && { JUSTUP_TEST_NODE: process.execPath } } });
+    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases), JUSTUP_TEST_CONFIG: JSON.stringify(config), JUSTUP_TEST_JOURNAL: join(directory, 'cut-off-journal'), ...isRunner && { JUSTUP_TEST_NODE: process.execPath } } });
 });

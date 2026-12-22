@@ -16,7 +16,6 @@ import re
 import shutil
 import signal
 import socket
-import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -1257,6 +1256,52 @@ class DeployTest(unittest.TestCase):
         (self.volume / "state/preview.sqlite").unlink()
         with self.assertRaisesRegex(tool.Refused, "send this request again"):
             self.ask(f"restore {SET} {SET}")
+
+    def test_a_proven_deletion_is_recorded_only_while_nothing_runs(self):
+        self.with_backup()
+        record = lambda account="acc_1": tool.handle(self.host, ["record-deletion", account], "", None)
+        self.commands.clear()
+        with self.assertRaisesRegex(tool.Refused, "Stop Justup first; nothing was recorded"):
+            record()
+        units = {*tool.SERVICES[:2], tool.INGEST[1], tool.ACCEPT_DROP, tool.BACKUP[1]}
+        for unit in units:
+            self.dead_units = units - {unit}
+            with self.subTest(unit), self.assertRaisesRegex(tool.Refused, f"{unit} runs"):
+                record()
+        self.assertFalse([command for command in self.commands if command[0] == "systemd-run"])
+        self.dead_units, self.answer = units, {"event": "record_deletion", "deletionsToRepeat": 3}
+        self.assertEqual(record(), self.answer)
+        self.assertEqual(self.commands[-1][-3:], ("deploy/host/operator.mjs", "record-deletion", "acc_1"))
+        self.assertIn(f"--property=ReadWritePaths={tool.VOLUME}/state {tool.VOLUME}/journal", self.commands[-1])
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"unknown_account"}')
+        with self.assertRaisesRegex(tool.Refused, "record-deletion failed: unknown_account"):
+            record()
+        for account in ("", "--help", "a b"):
+            with self.subTest(account), self.assertRaisesRegex(tool.Refused, "Usage"):
+                record(account)
+
+    def test_the_rollback_journal_of_a_lost_database_never_meets_the_restored_one(self):
+        self.with_backup()
+        live = self.volume / "state/preview.sqlite"
+        # Of a transaction that was cut off after SQLite had begun to write into the file.
+        journal = Path(os.environ["JUSTUP_TEST_JOURNAL"]).read_bytes()
+        self.assertTrue(journal.startswith(bytes.fromhex("d9d505f920a163d7")))
+        beside = Path(f"{live}-journal")
+        beside.write_bytes(journal)
+        swap = os.replace
+
+        def fail(source, target):
+            if Path(target) == live and Path(source).parent.name == "ready":
+                raise OSError("cut off")
+            swap(source, target)
+
+        with mock.patch.object(tool.os, "replace", fail), self.assertRaises(OSError):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual(beside.read_bytes(), journal)
+        self.ask(f"restore {SET} {SET}")
+        self.assertFalse(beside.exists())
+        aside, = (self.volume / "backups").glob("replaced-*")
+        self.assertEqual((aside / beside.name).read_bytes(), journal)
 
     def test_a_refusal_about_the_journal_of_this_host_names_the_way_on(self):
         self.with_backup()
