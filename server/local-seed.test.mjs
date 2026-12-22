@@ -99,7 +99,7 @@ test('a Plus search with a mentioning condition gets verdicts from the fake JEV 
   const { db } = application.store;
   const { output_json: output } = db.prepare("SELECT output_json FROM justup_tasks WHERE kind = 'ai_match'").get();
   assert.equal(JSON.parse(output).classifierVersion, FAKE_CLASSIFIER_VERSION);
-  const verdicts = db.prepare('SELECT v.decision FROM justup_match_verdicts v JOIN justup_match_links l ON l.condition_key = v.condition_key WHERE l.search_id = ?').all(search.id);
+  const verdicts = db.prepare('SELECT v.decision FROM justup_match_verdicts v JOIN justup_match_links l ON l.condition_id = v.condition_id WHERE l.search_id = ?').all(search.id);
   assert.ok(verdicts.some(verdict => verdict.decision === 'accepted'));
   assert.ok(served.items.length > 0, 'accepted postings are served');
 });

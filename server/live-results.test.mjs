@@ -153,8 +153,8 @@ test('residual snapshots wait for newest resolution, retain older accepted match
   const stream = await s.connect(); const pending = await stream.next(); assert.deepEqual(ids(pending), []); assert.equal(pending.data.searches[0].continuation.state, 'pending');
   const delivered = () => s.app.store.db.prepare("SELECT delivered_id FROM justup_match_work WHERE cohort='visible'").get().delivered_id;
   // An older posting is decided first, for example by another search with this condition.
-  s.app.store.db.prepare(`INSERT INTO justup_match_verdicts SELECT w.condition_key,f.id,f.evidence_key,'accepted',?,?
-    FROM justup_match_work w,justup_job_feed f WHERE w.cohort='visible' AND f.id='second'`).run(AT, AT + DAY);
+  s.app.store.db.prepare(`INSERT INTO justup_match_verdicts SELECT w.condition_id,f.first_seen_at,f.id,f.evidence_key,'accepted',?
+    FROM justup_match_work w,justup_job_feed f WHERE w.cohort='visible' AND f.id='second'`).run(AT + DAY);
   const late = await stream.next(); assert.deepEqual(ids(late), []); assert(late.data.searches[0].reconciliation.retainedItemIds.includes('second'));
   assert.equal(delivered(), null);
   await s.work(); const resolved = await stream.next(); assert.deepEqual(ids(resolved), ['first','second']);

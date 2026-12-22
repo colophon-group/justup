@@ -6,7 +6,8 @@ import { createFeed } from './feed.mjs';
 import { createIntentService, primaryFilter } from './intent.mjs';
 import { createFakeJevClient, FAKE_CLASSIFIER_VERSION } from './jev-fake.mjs';
 import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch, readJevLimits } from './jev.mjs';
-import { createMatchingService, MAX_VERDICTS, READ_WINDOW_MS } from './matching.mjs';
+import { createMatchingService, READ_WINDOW_MS } from './matching.mjs';
+import { MAX_VERDICTS } from './match-verdicts.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { DAY_MS, openStore } from './store.mjs';
 import { createTasks } from './tasks.mjs';
@@ -35,7 +36,9 @@ function setup(t, { jobs = postings(10), decide = () => 'accepted', matching = {
   createIntentService({ db, feed, tasks, now, ownerAuthority });
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits }, now });
   const fake = createFakeJevClient({ ledger, now, decide: (job) => decide(job.title) });
+  const refused = { active: false };
   const provider = supplied ?? { ...fake, async classify(request) {
+    if (refused.active) throw Object.assign(new Error('Limit reached.'), { code: 'budget_exhausted' });
     checked.push(request.jobs.map((job) => job.id));
     const result = await fake.classify(request);
     if (hold.until) { const { promise } = hold.until; await promise; }
@@ -61,20 +64,29 @@ function setup(t, { jobs = postings(10), decide = () => 'accepted', matching = {
     if (!result.committed) tasks.complete(task.id, task.leaseToken, result);
     return result;
   }
-  // Read a search to its end, running the work each read queues.
-  async function walk(options = {}) {
+  // Every page from the head, without running any check.
+  function pages(options = {}) {
     const items = []; let result, position = null;
+    do { result = page({ ...options, position }); items.push(...ids(result)); position = result.continuation.position; } while (result.continuation.state === 'open');
+    return items;
+  }
+  // Read a search to its end, running the work each read queues, then once more
+  // from the head: a row accepted above the reader's place is not on a later page.
+  async function walk(options = {}) {
+    let result, position = null;
     for (let guard = 0; guard < 2000; guard++) {
-      result = page({ ...options, position }); items.push(...ids(result)); position = result.continuation.position ?? position;
-      if (result.continuation.state === 'exhausted') return items;
+      result = page({ ...options, position }); position = result.continuation.position ?? position;
+      if (result.continuation.state === 'exhausted') return pages(options);
       if (queued()) await run(); else assert.notEqual(result.continuation.state, 'paused', result.ai.status);
     }
     assert.fail('the walk did not end');
   }
+  // The next reservations are refused as if today's budget were spent.
+  const exhaust = () => { refused.active = true; };
   const total = (table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
   const queued = () => total('justup_tasks', "status='pending'");
   signIn('one'); sweep(jobs); save();
-  return { store, db, feed, tasks, ledger, service, provider, fake, checked, viewers, signIn, sweep, save, request, page, hidden, claim, run, walk, total, queued, hold, now, ownerAuthority,
+  return { store, db, feed, tasks, ledger, service, provider, fake, checked, viewers, signIn, sweep, save, request, page, pages, exhaust, hidden, claim, run, walk, total, queued, hold, now, ownerAuthority,
     jobs: () => jobs, verdicts: () => total('justup_match_verdicts'), advance: (ms) => { time += ms; } };
 }
 
@@ -106,7 +118,7 @@ test('a search that only the AI filter answers works at the size of the whole wi
   const s = setup(t, { jobs: postings(1), decide: (title) => title.endsWith('7') ? 'accepted' : 'rejected' });
   s.db.exec(`CREATE TEMP TABLE numbers AS WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<367091) SELECT i FROM n;
     INSERT INTO justup_jobs SELECT printf('wide-%06d',n.i),j.company_id,j.first_seen_at-n.i*2000,1,0,1,NULL,'hash',json_set(j.data_json,'$.id',printf('wide-%06d',n.i),'$.title','Engineer '||n.i),j.body_text FROM numbers n,justup_jobs j;
-    INSERT INTO justup_job_feed SELECT f.first_seen_at-n.i*2000,printf('wide-%06d',n.i),1+n.i,f.company_id,f.location_set,f.language_set,f.workplace_set,f.employment_set,f.seniority_set,'engineer '||n.i,printf('key-%d',n.i) FROM numbers n,justup_job_feed f`);
+    INSERT INTO justup_job_feed SELECT f.first_seen_at-n.i*2000,printf('wide-%06d',n.i),1+n.i,f.company_id,f.location_set,f.language_set,f.workplace_set,f.employment_set,f.seniority_set,'engineer '||n.i,x'00' FROM numbers n,justup_job_feed f`);
   const first = s.page(); assert.equal(first.continuation.state, 'pending');
   await s.run();
   assert.deepEqual(ids(s.page()), ['wide-000007', 'wide-000017']); assert.equal(s.checked.length, 1);
@@ -120,16 +132,65 @@ test('a hundred readers with AI searches are all served', async (t) => {
   assert.equal(s.checked.length, 1);
 });
 
-test('pages keep feed order, wait for the newest undecided posting and give an empty page its own position back', async (t) => {
+test('pages show known matches in feed order, never an undecided one, and end only when nothing is undecided', async (t) => {
   const s = setup(t, { jobs: postings(30), matching: { batchSize: 5 } });
-  const empty = s.page(); assert.deepEqual([empty.items, empty.continuation, empty.ai], [[], { position: null, state: 'pending', retryAfterMs: 1000 }, { status: 'matching' }]);
+  const empty = s.page(); assert.deepEqual([empty.items, empty.continuation, empty.ai], [[], { position: null, state: 'pending', retryAfterMs: 1000 }, { status: 'matching', newerUnchecked: false }]);
   await s.run();
   const head = s.page(); assert.deepEqual(ids(head), [0, 1, 2, 3, 4].map(id)); assert.equal(head.continuation.state, 'pending'); assert.ok(!JSON.stringify(head).includes('bodyText'));
+  assert.equal(head.ai.newerUnchecked, false, 'only older postings are undecided');
   const waiting = s.page({ position: head.continuation.position }); assert.deepEqual(waiting.items, []); assert.deepEqual(waiting.continuation.position, head.continuation.position);
-  // A full page is open, whatever comes after it.
-  const full = s.page({ limit: 5 }); assert.equal(full.continuation.state, 'open'); assert.equal(full.ai.status, 'matching');
+  const full = s.page({ limit: 4 }); assert.equal(full.continuation.state, 'open'); assert.deepEqual(full.ai, { status: 'matching', newerUnchecked: false });
   await s.run(); s.page(); await s.run();
   const rest = s.page({ position: head.continuation.position }); assert.deepEqual(ids(rest), [5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(id));
+  // Undecided postings above and between known matches hide none of them.
+  s.advance(MINUTE); s.sweep([posting(900, RECENT), ...postings(30).map((job, i) => i === 2 ? { ...job, title: 'Engineer 2, changed' } : job)]);
+  const known = s.page({ limit: 50 }); assert.deepEqual(ids(known), [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(id)); assert.deepEqual([known.continuation.state, known.ai], ['pending', { status: 'matching', newerUnchecked: true }]);
+  const below = s.page({ position: known.continuation.position }); assert.deepEqual([below.items, below.continuation.state, below.ai.newerUnchecked], [[], 'pending', true]);
+  await s.walk(); assert.deepEqual(s.page({ position: known.continuation.position, limit: 50 }).ai, { status: 'complete', newerUnchecked: false });
+});
+
+// A full import: 4,000 new postings above 300 checked ones, of which every third is a match.
+for (const budget of [true, false]) test(`4,000 unchecked postings above known matches, ${budget ? 'with budget left' : 'with the budget used up'}`, async (t) => {
+  const older = postings(300), arrivals = Array.from({ length: 4000 }, (_, i) => posting(1000 + i, { firstObserved: new Date(START - HOUR - i * 1000).toISOString() }));
+  const accept = (title) => Number(/\d+$/u.exec(title)[0]) % 3 === 0 ? 'accepted' : 'rejected', known = older.filter((job) => accept(job.title) === 'accepted').map((job) => job.id);
+  const s = setup(t, { jobs: older, decide: accept }); assert.deepEqual(await s.walk(), known);
+  s.save({ owner: s.signIn('guest', false), search: 'theirs' }); const calls = s.checked.length;
+  s.advance(HOUR); s.sweep([...arrivals, ...older]);
+  if (!budget) s.exhaust();
+  const first = s.page(); assert.deepEqual(ids(first), known.slice(0, 12)); assert.deepEqual([first.continuation.state, first.ai.newerUnchecked], ['open', true]);
+  if (budget) {
+    for (let i = 0; i < 3; i++) { await s.run(); s.page(); }
+    assert.deepEqual(s.checked.slice(calls).flat(), arrivals.slice(0, s.checked.slice(calls).flat().length).map((job) => job.id), 'the newest are checked first');
+    const found = s.checked.slice(calls).flat().filter((job) => Number(job.slice(-4)) % 3 === 0);
+    assert.ok(found.length > 12); assert.deepEqual(s.pages({ limit: 50 }), [...found, ...known], 'matches found meanwhile join in their place');
+    // The reader further down goes on from the same place.
+    assert.deepEqual(ids(s.page({ position: first.continuation.position })), known.slice(12, 24));
+  } else {
+    const task = await s.run(); assert.equal(task.output.pause, 'budget_exhausted'); assert.equal(s.checked.length, calls);
+    assert.deepEqual(s.page().ai, { status: 'budget_exhausted', newerUnchecked: true }); assert.deepEqual(s.pages({ limit: 50 }), known);
+    const end = s.page({ position: { first: START - 13 * DAY_MS, id: 'z' } }); assert.deepEqual([end.items, end.continuation.state, end.ai], [[], 'paused', { status: 'budget_exhausted', newerUnchecked: true }]);
+  }
+  // Without full access the arrivals are only counted, and the known matches are complete.
+  const limited = s.page({ owner: 'guest', search: 'theirs' }); assert.deepEqual([ids(limited), limited.ai], [known.slice(0, 12), { status: 'complete', newerUnchecked: false }]);
+  const hidden = s.hidden({ owner: 'guest', search: 'theirs' }); assert.equal(hidden.status, budget ? 'lower_bound' : 'pending');
+  if (budget) assert.equal(hidden.count, s.checked.slice(calls).flat().filter((job) => Number(job.slice(-4)) % 3 === 0).length);
+});
+
+test('only postings that pass the filters are sent, each once for all readers of a condition', async (t) => {
+  const cities = ['Bern', 'Paris', 'Rome'], place = (i) => ({ locations: [{ name: cities[i % 3], workplace: i % 2 ? 'remote' : 'onsite' }] });
+  const s = setup(t, { jobs: Array.from({ length: 120 }, (_, i) => posting(i, place(i))), matching: { batchSize: 5 } });
+  const searches = [['one', 'search-1', { locations: ['Bern'] }], [s.signIn('two'), 'search-2', { workplaces: ['remote'] }], [s.signIn('visitor:three'), 'search-3', { locations: ['Bern'], workplaces: ['remote'] }]];
+  for (const [owner, search, filters] of searches) s.save({ owner, search, filters });
+  // All three read at once, so their checks take turns.
+  const places = new Map();
+  for (let guard = 0; guard < 200; guard++) {
+    const results = searches.map(([owner, search]) => { const result = s.page({ owner, search, limit: 50, position: places.get(search) ?? null }); places.set(search, result.continuation.position ?? places.get(search)); return result.continuation.state; });
+    if (results.every((state) => state === 'exhausted')) break;
+    while (s.queued()) await s.run();
+  }
+  const sent = s.checked.flat(), wanted = Array.from({ length: 120 }, (_, i) => i).filter((i) => i % 3 === 0 || i % 2 === 1).map(id);
+  assert.deepEqual([...sent].sort(), wanted, 'everything a filter admits and nothing else, each once');
+  assert.deepEqual(s.pages({ owner: 'visitor:three', search: 'search-3' }), Array.from({ length: 120 }, (_, i) => i).filter((i) => i % 6 === 3).map(id));
 });
 
 test('verdicts, postings and positions survive a sweep, and new postings are checked first', async (t) => {
@@ -153,7 +214,7 @@ test('a sweep before the first check or during a call loses no verdict', async (
   const running = s.run(); await new Promise(setImmediate);
   s.advance(1000); s.sweep([posting(900, RECENT), ...postings(11)]); s.hold.until.resolve(); s.hold.until = null;
   assert.equal((await running).committed, true); assert.equal(s.verdicts(), 11);
-  const waiting = s.page(); assert.deepEqual(waiting.items, []); assert.equal(waiting.continuation.state, 'pending');
+  const waiting = s.page(); assert.equal(waiting.items.length, 11); assert.deepEqual([waiting.continuation.state, waiting.ai.newerUnchecked], ['pending', true]);
   await s.run(); assert.deepEqual(s.checked[1], [id(900)]); assert.equal((await s.walk()).length, 12);
 });
 
@@ -166,7 +227,7 @@ test('a withdrawn posting goes with the sweep and comes back with its verdict', 
 test('changed text is undecided until checked again, and a title that leaves the filters disappears at once', async (t) => {
   const s = setup(t); s.save({ filters: { titleAny: ['engineer'] } }); await s.walk(); const calls = s.checked.length;
   s.advance(MINUTE); s.sweep(postings(10).map((job, i) => i === 2 ? { ...job, bodyText: `${job.bodyText} Changed.` } : i === 1 ? { ...job, title: 'Designer 1' } : job));
-  const page = s.page(); assert.deepEqual(ids(page), [id(0)]); assert.equal(page.continuation.state, 'pending');
+  const page = s.page(); assert.deepEqual(ids(page), [0, 3, 4, 5, 6, 7, 8, 9].map(id)); assert.equal(page.continuation.state, 'pending');
   await s.run(); assert.deepEqual(s.checked.slice(calls), [[id(2)]]);
   assert.deepEqual(ids(s.page()), [0, 2, 3, 4, 5, 6, 7, 8, 9].map(id));
 });
@@ -175,7 +236,7 @@ test('a verdict is kept for the evidence that was sent, not for text that arrive
   const s = setup(t, { jobs: postings(2) }); s.page(); s.hold.until = deferred();
   const running = s.run(); await new Promise(setImmediate);
   s.advance(1000); s.sweep(postings(2).map((job, i) => i ? job : { ...job, bodyText: `${job.bodyText} Changed.` })); s.hold.until.resolve(); s.hold.until = null; await running;
-  assert.deepEqual(s.page().items, []); await s.run(); assert.deepEqual(s.checked[1], [id(0)]);
+  assert.deepEqual(ids(s.page()), [id(1)]); await s.run(); assert.deepEqual(s.checked[1], [id(0)]);
 });
 
 test('a posting that passes two days moves from the hidden count to a limited reader, with its verdict', async (t) => {
@@ -272,8 +333,7 @@ test('checks stay one page of accepted rows ahead of the lowest row the reader f
 test('an open idle tab gets new postings checked after a sweep, and a closed one spends nothing after ten seconds', async (t) => {
   const s = setup(t); const snapshot = () => s.page({ snapshot: true, limit: 96 });
   await s.walk(); s.advance(HOUR); s.sweep([posting(900, RECENT), ...postings(10)]);
-  // The older accepted rows wait behind the arrival.
-  assert.deepEqual(snapshot().items, []); assert.equal(s.queued(), 1); const work = () => ({ ...s.db.prepare('SELECT * FROM justup_match_work').get() });
+  const waiting = snapshot(); assert.deepEqual(ids(waiting), postings(10).map((job) => job.id)); assert.equal(waiting.ai.newerUnchecked, true); assert.equal(s.queued(), 1); const work = () => ({ ...s.db.prepare('SELECT * FROM justup_match_work').get() });
   assert.deepEqual(snapshot().reconciliation.retainedItemIds, postings(10).map((job) => job.id));
   await s.run(); assert.equal(snapshot().items.length, 11); assert.equal(work().delivered_id, id(9), 'a snapshot is no fetched page');
   const settled = work(); snapshot(); assert.deepEqual(work(), settled, 'an unchanged snapshot writes nothing');
@@ -321,11 +381,11 @@ test('a provider failure or malformed answer pauses with every undecided row lef
 
 test('missing, short and oversized descriptions are never accepted and leave a notice at the end', async (t) => {
   const s = setup(t, { jobs: [posting(0, { bodyText: null }), posting(1, { bodyText: 'Too short.' }), posting(2, { bodyText: 'x'.repeat(20_000) }), posting(3)] });
-  assert.deepEqual(await s.walk(), [id(3)]); assert.deepEqual(s.checked, [[id(3)]]); assert.deepEqual(s.page().ai, { status: 'insufficient_evidence' });
+  assert.deepEqual(await s.walk(), [id(3)]); assert.deepEqual(s.checked, [[id(3)]]); assert.deepEqual(s.page().ai, { status: 'insufficient_evidence', newerUnchecked: false });
   // An oversized posting alone is decided without a request.
   const alone = setup(t, { jobs: [posting(2, { bodyText: 'x'.repeat(20_000) })] }); assert.deepEqual(await alone.walk(), []); assert.deepEqual(alone.checked, []);
-  assert.deepEqual(alone.page().ai, { status: 'insufficient_evidence' });
-  const rejected = setup(t, { decide: () => 'rejected' }); assert.deepEqual(await rejected.walk(), []); assert.deepEqual(rejected.page().ai, { status: 'complete' });
+  assert.deepEqual(alone.page().ai, { status: 'insufficient_evidence', newerUnchecked: false });
+  const rejected = setup(t, { decide: () => 'rejected' }); assert.deepEqual(await rejected.walk(), []); assert.deepEqual(rejected.page().ai, { status: 'complete', newerUnchecked: false });
 });
 
 test('stale listings and an absent provider pause; they never look like an end', (t) => {
@@ -371,12 +431,12 @@ test('concurrent reads share one task, and a full queue pauses instead of refusi
 
 test('verdicts, links and work end seven days after their last use, and the oldest verdicts go above the total', async (t) => {
   const s = setup(t, { jobs: postings(3) }); await s.walk();
-  s.db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${MAX_VERDICTS}) INSERT INTO justup_match_verdicts SELECT 'other','job-'||i,'key','rejected',${START},${START + 7 * DAY_MS}+i FROM n`);
+  s.db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<${MAX_VERDICTS}) INSERT INTO justup_match_verdicts SELECT 0,${START},'job-'||i,x'00','rejected',${START + 7 * DAY_MS}+i FROM n`);
   s.save({ condition: 'Another condition.' }); s.advance(1000); s.page(); await s.run();
-  assert.equal(s.verdicts(), MAX_VERDICTS); assert.equal(s.total('justup_match_verdicts', `expires_at=${START + 7 * DAY_MS}`), 0); assert.equal(s.total('justup_match_verdicts', "condition_key<>'other'"), 3);
+  assert.equal(s.verdicts(), MAX_VERDICTS); assert.equal(s.total('justup_match_verdicts', `expires_at=${START + 7 * DAY_MS}`), 0); assert.equal(s.total('justup_match_verdicts', 'condition_id<>0'), 3);
   s.advance(7 * DAY_MS); s.service.cleanup();
   for (const table of ['justup_match_links', 'justup_match_work']) assert.equal(s.total(table), 0, table);
-  assert.equal(s.total('justup_match_verdicts', "condition_key<>'other'"), 0);
+  assert.equal(s.total('justup_match_verdicts', 'condition_id<>0'), 0);
 });
 
 test('every read walks the narrow table in order and takes only the postings of its page, whatever the statistics say', async (t) => {
@@ -384,12 +444,16 @@ test('every read walks the narrow table in order and takes only the postings of 
   const recorded = recordReads(s.db), service = createMatchingService({ db: recorded.db, feed: s.feed, tasks: s.tasks, provider: s.provider, ownerAuthority: s.ownerAuthority, now: s.now });
   s.advance(1000); s.sweep([posting(900, RECENT), ...postings(60)]); s.signIn('one', false); recorded.reads();
   service.page(s.request({ position: { first: START - 3 * DAY_MS, id: id(0) } })); service.hiddenCount(s.request()); service.page(s.request({ snapshot: true, limit: 96 }));
-  const reads = recorded.reads().filter(({ sql }) => sql.includes('justup_job_feed')); assert.ok(reads.length > 6);
-  for (const { sql, rows } of reads) {
+  const reads = recorded.reads(), feed = reads.filter(({ sql }) => /\bf\.first_seen_at\b/u.test(sql)); assert.ok(feed.length > 6);
+  const walk = [/^SEARCH f USING PRIMARY KEY \(first_seen_at>\? AND first_seen_at<\?\)$/u, /^SEARCH v USING PRIMARY KEY \(condition_id=\? AND first_seen_at=\? AND job_id=\?\)/u];
+  const stored = [/^SEARCH v USING (?:COVERING )?INDEX justup_match_verdicts_shown \(condition_id=\? AND decision=\? AND first_seen_at>\? AND first_seen_at<\?\)$/u, /^SEARCH f USING PRIMARY KEY \(first_seen_at=\? AND id=\?\)$/u];
+  const unjudged = [/^SEARCH f USING (?:COVERING )?INDEX justup_job_feed_unjudged \(first_seen_at>\? AND first_seen_at<\?\)$/u];
+  for (const { sql } of feed) {
     const plan = s.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((step) => step.detail);
-    assert.ok(plan.includes('SEARCH f USING PRIMARY KEY (first_seen_at>? AND first_seen_at<?)'), plan.join('; '));
-    assert.ok(plan.some((step) => step.startsWith('SEARCH v USING PRIMARY KEY (condition_key=? AND job_id=?)')), plan.join('; '));
+    assert.ok([walk, stored, unjudged].some((shape) => shape.every((step) => plan.some((detail) => step.test(detail)))), plan.join('; '));
     assert.equal(plan.some((step) => /^SCAN (?:[fvj]$|justup_)|AUTOMATIC|USE TEMP B-TREE FOR (?:LAST TERM OF )?ORDER BY/u.test(step)), false, plan.join('; '));
-    if (sql.includes('data_json')) { assert.ok(rows <= 60); assert.deepEqual(postingAccess(s.db, sql), ['sqlite_autoindex_justup_jobs_1']); }
   }
+  // Whole postings are read for the page alone, one by one.
+  const whole = reads.filter(({ sql }) => sql.includes('data_json')); assert.ok(whole.length > 0 && whole.length <= 12 + 96);
+  for (const { sql } of whole) assert.deepEqual(postingAccess(s.db, sql), ['sqlite_autoindex_justup_jobs_1']);
 });

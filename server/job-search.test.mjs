@@ -130,10 +130,10 @@ test('a new description changes only the evidence key, which follows what the AI
   const row = () => ({ ...store.db.prepare('SELECT * FROM justup_job_feed').get() }), text = 'Repairs glacier instruments. '.repeat(10);
   sweepWindow(store, [job], WINDOW_AT); const bare = row(); assert.equal(bare.evidence_key, null);
   sweepWindow(store, [{ ...job, bodyText: text }], WINDOW_AT + HOUR); const first = row();
-  assert.match(first.evidence_key, /^[a-f0-9]{64}$/u); assert.deepEqual({ ...first, evidence_key: null }, bare);
+  assert.equal(first.evidence_key.length, 16); assert.deepEqual({ ...first, evidence_key: null }, bare);
   sweepWindow(store, [{ ...job, bodyText: text }], WINDOW_AT + 2 * HOUR); assert.deepEqual(row(), first);
-  sweepWindow(store, [{ ...job, bodyText: `${text}!` }], WINDOW_AT + 3 * HOUR); const edited = row(); assert.notEqual(edited.evidence_key, first.evidence_key);
-  sweepWindow(store, [{ ...job, title: 'Renamed' }], WINDOW_AT + 4 * HOUR); assert.notEqual(row().evidence_key, edited.evidence_key);
+  sweepWindow(store, [{ ...job, bodyText: `${text}!` }], WINDOW_AT + 3 * HOUR); const edited = row(); assert.notDeepEqual(edited.evidence_key, first.evidence_key);
+  sweepWindow(store, [{ ...job, title: 'Renamed' }], WINDOW_AT + 4 * HOUR); assert.notDeepEqual(row().evidence_key, edited.evidence_key);
   sweepWindow(store, [{ ...job, bodyText: 'Too short.' }], WINDOW_AT + 5 * HOUR); assert.equal(row().evidence_key, null);
   const stored = store.db.prepare('SELECT data_json,body_text,evidence_hash FROM justup_jobs').get();
   assert.equal(evidenceKey({ ...JSON.parse(stored.data_json), bodyText: stored.body_text, evidenceHash: stored.evidence_hash }), null);

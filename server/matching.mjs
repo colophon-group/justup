@@ -1,37 +1,26 @@
 // The AI filter: stored verdicts joined to the ordinary search query decide what
 // a page shows, and one small work row per search schedules the next checks.
 // Read when changing how postings are checked, delivered or kept.
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { canonicalCondition, CLASSIFIER_VERSION, planJevBatch } from './jev.mjs';
 import { conditions } from './job-search.mjs';
+import { conditionHash, createVerdicts, DECISIONS, precedes, RETENTION_MS } from './match-verdicts.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, transaction } from './store.mjs';
 
-const RETENTION_MS = 7 * DAY_MS;
-/** Verdicts kept in total; those closest to their expiry go first. */
-export const MAX_VERDICTS = 131_072;
 /**
  * Checks run only while someone reads the search: a page or count read within
  * this long. A live snapshot counts as a read once after each sweep.
  */
 export const READ_WINDOW_MS = 10_000;
-const DECISIONS = ['accepted', 'rejected', 'insufficient_evidence'];
+// A read this soon after the last recorded one is not recorded again.
+const READ_MARK_MS = 5000;
+const SQLITE_BUSY = 5;
 // The runner's reasons for stopping a task that has only lost its lease.
 const LEASE_LOST = ['revision_conflict', 'task_interrupted'];
 const err = (code, status = 400) => Object.assign(new Error('Matching request could not finish.'), { code, status });
 const failed = (errorCode) => ({ status: 'failed', errorCode, output: null });
 const validVersion = (v) => typeof v === 'string' && v.length > 0 && v.length <= 200;
 const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].includes(t.status);
-
-// A posting is undecided until a verdict exists for its current evidence.
-// `ifnull` also keeps the join an outer one, so the feed is always walked in order.
-const DECISION = "ifnull(v.decision,'undecided')";
-const STATES = {
-  shown: `f.evidence_key IS NOT NULL AND ${DECISION} IN ('undecided','accepted')`,
-  accepted: `${DECISION}='accepted'`,
-  undecided: `f.evidence_key IS NOT NULL AND ${DECISION}='undecided'`,
-  decided: `${DECISION}<>'undecided'`,
-  lacking: `(f.evidence_key IS NULL OR ${DECISION}='insufficient_evidence')`,
-};
 
 // provider: the JEV client ({available, classify, classifierVersion, readiness}); the worker role
 // needs it, the API role never has one. runnerClassifier (API role): returns the
@@ -65,29 +54,30 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       || !Number.isInteger(lookahead) || lookahead < 12 || lookahead > 48
       || !Number.isInteger(workMs) || workMs < 1 || workMs > 60_000) throw new TypeError('Invalid matching bounds.');
   db.exec(`
-    -- condition_key: hash of the canonical condition and the classifier version. No owner here.
-    CREATE TABLE IF NOT EXISTS justup_match_verdicts (
-      condition_key TEXT NOT NULL, job_id TEXT NOT NULL, evidence_key TEXT NOT NULL,
-      decision TEXT NOT NULL CHECK (decision IN ('accepted','rejected','insufficient_evidence')),
-      created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (condition_key, job_id)
-    ) STRICT, WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS justup_match_verdicts_expiry ON justup_match_verdicts(expires_at);
-    -- Which searches use a condition. Verdicts of a condition without a link are deleted.
-    CREATE TABLE IF NOT EXISTS justup_match_links (
-      owner_id TEXT NOT NULL, search_id TEXT NOT NULL, condition_key TEXT NOT NULL, used_at INTEGER NOT NULL,
-      PRIMARY KEY (owner_id, search_id, condition_key)
-    ) STRICT, WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS justup_match_links_condition ON justup_match_links(condition_key);
     -- Scheduling only. Losing a row costs nothing but a restart from the newest posting.
     CREATE TABLE IF NOT EXISTS justup_match_work (
       owner_id TEXT NOT NULL, search_id TEXT NOT NULL, cohort TEXT NOT NULL CHECK (cohort IN ('visible','hidden')),
-      revision INTEGER NOT NULL, condition_key TEXT NOT NULL,
+      revision INTEGER NOT NULL, condition_id INTEGER NOT NULL,
       generation TEXT NOT NULL, -- the sweep last read
       delivered_at INTEGER, delivered_id TEXT, -- the lowest row the reader has fetched
       read_at INTEGER NOT NULL, task_id TEXT, pause_code TEXT, retry_at INTEGER, updated_at INTEGER NOT NULL,
       PRIMARY KEY (owner_id, search_id, cohort)
     ) STRICT, WITHOUT ROWID;`);
+  const verdicts = createVerdicts({ db, now, generation: () => feed.generation() });
   const tx = (work) => db.isTransaction ? work() : transaction(db, work);
+  // Reads that must agree: a sweep in another process can end between two of them.
+  const reading = (work) => db.isTransaction ? work() : transaction(db, work, 'DEFERRED');
+  // A write that a page can do without: null when another process holds the
+  // write lock. Waiting would stop every reader while a sweep commits.
+  function writeUnlessBusy(work) {
+    if (db.isTransaction) return work();
+    const { timeout } = db.prepare('PRAGMA busy_timeout').get();
+    db.exec('PRAGMA busy_timeout=0');
+    try { return transaction(db, work); } catch (error) {
+      if ((error.errcode & 0xff) !== SQLITE_BUSY) throw error;
+      return null;
+    } finally { db.exec(`PRAGMA busy_timeout=${timeout}`); }
+  }
   const authority = (owner, locale) => typeof ownerAuthority === 'function' ? ownerAuthority(owner, { locale }) : null;
   const executionAvailable = () => !readOnlyProvider && provider?.available?.() === true && typeof provider.classify === 'function';
   // The API has no provider key. Its trusted same-build runner heartbeat can
@@ -102,44 +92,27 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const { filters, residualAi } = readingPreferences?.configurationForSearch(ownerId, search) ?? search.configuration;
     if (!residualAi) return null;
     const condition = canonicalCondition(residualAi.condition);
-    const conditionKey = createHash('sha256').update(JSON.stringify([condition, currentVersion()])).digest('hex');
-    return { ownerId, searchId, revision: row.revision, condition, conditionKey, match: conditions(db, filters) };
+    return { ownerId, searchId, revision: row.revision, condition, conditionHash: conditionHash(condition, currentVersion()), match: conditions(db, filters) };
   }
-  // First-observation bounds of the postings this reader sees, or of the newest
-  // two days, which are only counted for a reader without full access.
-  function bounds(viewer, cohort) {
+  // The postings this reader sees, or those of the newest two days, which are
+  // only counted for a reader without full access.
+  function rangeOf(viewer, cohort) {
     const at = now(), limited = viewer.access?.fullAccess !== true;
-    return cohort === 'hidden' ? { lower: at - 2 * DAY_MS + 1, upper: at } : { lower: at - SOURCE_WINDOW_MS, upper: at - (limited ? 2 * DAY_MS : 0) };
+    if (cohort === 'hidden') return { name: 'hidden', lower: at - 2 * DAY_MS + 1, upper: at };
+    return { name: limited ? 'visible:limited' : 'visible:full', lower: at - SOURCE_WINDOW_MS, upper: at - (limited ? 2 * DAY_MS : 0) };
   }
-  // The postings of a search in one state, from `lower` through `upper`, below
-  // the row `after` and above the row `before` when given ({first, id}).
-  function matching(search, { lower, upper }, { state, after = null, before = null }) {
-    const values = [search.conditionKey, now(), Math.max(lower, before?.first ?? lower), Math.min(upper, after?.first ?? upper)];
-    let sql = `FROM justup_job_feed f LEFT JOIN justup_match_verdicts v ON v.condition_key=? AND v.job_id=f.id AND v.evidence_key=f.evidence_key AND v.expires_at>?
-      WHERE f.first_seen_at>=? AND f.first_seen_at<=?`;
-    if (after) { sql += ' AND (f.first_seen_at<? OR f.id>?)'; values.push(after.first, after.id); }
-    if (before) { sql += ' AND (f.first_seen_at>? OR f.id<?)'; values.push(before.first, before.id); }
-    return { sql: `${sql}${search.match.sql} AND ${STATES[state]}`, values: [...values, ...search.match.values] };
+  function posting({ id }) {
+    const { company_id, data_json, body_text, evidence_hash } = db.prepare('SELECT company_id,data_json,body_text,evidence_hash FROM justup_jobs WHERE id=?').get(id);
+    return { ...JSON.parse(data_json), companyId: feed.canonicalCompanyId?.(company_id) ?? company_id, bodyText: body_text, evidenceHash: evidence_hash };
   }
-  function count(search, range, options) {
-    const { sql, values } = matching(search, range, options);
-    return db.prepare(`SELECT count(*) AS n ${sql}`).get(...values).n;
-  }
-  // Newest first, at most `limit`.
-  function rows(search, range, { limit = -1, ...options }) {
-    const { sql, values } = matching(search, range, options);
-    return db.prepare(`SELECT f.first_seen_at AS first,f.id ${sql} ORDER BY f.first_seen_at DESC,f.id LIMIT ?`).all(...values, limit);
-  }
-  const some = (search, range, state) => rows(search, range, { state, limit: 1 }).length > 0;
-  // The same rows with their postings, read in one statement so that a sweep in
-  // another process cannot come between a verdict and the text it judged.
-  function postings(search, range, { limit, ...options }) {
-    const { sql, values } = matching(search, range, options);
-    return db.prepare(`SELECT p.*,j.company_id,j.data_json,j.body_text,j.evidence_hash FROM
-        (SELECT f.first_seen_at AS first,f.id,f.evidence_key,${DECISION} AS decision ${sql} ORDER BY f.first_seen_at DESC,f.id LIMIT ?) p
-      CROSS JOIN justup_jobs j INDEXED BY sqlite_autoindex_justup_jobs_1 ON j.id=p.id ORDER BY p.first DESC,p.id`).all(...values, limit)
-      .map(({ company_id, data_json, body_text, evidence_hash, ...row }) => ({ ...row,
-        job: { ...JSON.parse(data_json), companyId: feed.canonicalCompanyId?.(company_id) ?? company_id, bodyText: body_text, evidenceHash: evidence_hash } }));
+  // The one rule for what a reader is shown: every accepted posting below
+  // `after`, whatever is undecided above or between them, and never an undecided
+  // one. Returns one row more than `limit` when there are more, the newest
+  // undecided posting, and whether that one lies above the end of the page.
+  function shownRows(search, range, { after = null, limit }) {
+    const undecided = verdicts.firstUndecided(search, range), rows = verdicts.accepted(search, range, { after, limit: limit + 1 });
+    const end = rows[Math.min(limit, rows.length) - 1] ?? after;
+    return { rows, undecided, newerUnchecked: undecided !== null && end !== null && precedes(undecided, end) };
   }
 
   const workRow = (ownerId, searchId, cohort) => db.prepare('SELECT * FROM justup_match_work WHERE owner_id=? AND search_id=? AND cohort=?').get(ownerId, searchId, cohort) ?? null;
@@ -148,41 +121,40 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function dropPendingTask(work) {
     if (work.task_id && tasks.get(work.owner_id, work.task_id)?.status === 'pending') tasks.delete(work.owner_id, work.task_id);
   }
+  // Whether this read moves the reader on to a lower row.
+  const further = (work, last) => last !== null && (work?.delivered_at == null || precedes({ first: work.delivered_at, id: work.delivered_id }, last));
   // Record a read and the lowest row it fetched. A live snapshot is a read only
-  // when a sweep has ended since the last one.
-  function touch(search, cohort, { snapshot, last = null }) {
-    const at = now(), generation = feed.generation() ?? 'unavailable', key = [search.ownerId, search.searchId, cohort];
-    let work = workRow(...key);
-    if (work && (work.revision !== search.revision || work.condition_key !== search.conditionKey)) {
+  // when a sweep has ended since the last one, and fetches nothing.
+  function touch(search, cohort, work, { generation, last }) {
+    const at = now(), key = [search.ownerId, search.searchId, cohort], id = verdicts.link(search);
+    if (work && (work.revision !== search.revision || work.condition_id !== id)) {
       dropPendingTask(work);
       db.prepare('DELETE FROM justup_match_work WHERE owner_id=? AND search_id=? AND cohort=?').run(...key);
       work = null;
     }
-    if (work && snapshot && work.generation === generation) return work;
-    db.prepare('INSERT INTO justup_match_links VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET used_at=excluded.used_at').run(search.ownerId, search.searchId, search.conditionKey, at);
-    if (!work) db.prepare('INSERT INTO justup_match_work(owner_id,search_id,cohort,revision,condition_key,generation,read_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
-      .run(...key, search.revision, search.conditionKey, generation, at, at);
-    const further = last && !snapshot && (work?.delivered_at == null || last.first < work.delivered_at || last.first === work.delivered_at && last.id > work.delivered_id);
-    db.prepare(`UPDATE justup_match_work SET generation=?,read_at=?,updated_at=?${further ? ',delivered_at=?,delivered_id=?' : ''} WHERE owner_id=? AND search_id=? AND cohort=?`)
-      .run(generation, at, at, ...(further ? [last.first, last.id] : []), ...key);
+    if (!work) db.prepare('INSERT INTO justup_match_work(owner_id,search_id,cohort,revision,condition_id,generation,read_at,updated_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(...key, search.revision, id, generation, at, at);
+    const moved = further(work, last);
+    db.prepare(`UPDATE justup_match_work SET generation=?,read_at=?,updated_at=?${moved ? ',delivered_at=?,delivered_id=?' : ''} WHERE owner_id=? AND search_id=? AND cohort=?`)
+      .run(generation, at, at, ...(moved ? [last.first, last.id] : []), ...key);
     return workRow(...key);
   }
   // The newest undecided postings to check now. The visible part stops once
   // `lookahead` accepted rows lie below the last one fetched; the hidden count
   // needs every posting, after the visible part has none left.
   function nextChecks(search, work, viewer, limit) {
-    const range = bounds(viewer, work.cohort);
+    const range = rangeOf(viewer, work.cohort);
     if (work.cohort === 'hidden') {
-      if (viewer.access?.fullAccess === true || some(search, bounds(viewer, 'visible'), 'undecided')) return [];
-      return postings(search, range, { state: 'undecided', limit });
+      if (viewer.access?.fullAccess === true || verdicts.firstUndecided(search, rangeOf(viewer, 'visible'))) return [];
+      return verdicts.undecided(search, range, { limit });
     }
     const after = work.delivered_at == null ? null : { first: work.delivered_at, id: work.delivered_id };
-    const ahead = rows(search, range, { state: 'accepted', after, limit: lookahead });
-    return postings(search, range, { state: 'undecided', before: ahead[lookahead - 1], limit });
+    const ahead = verdicts.accepted(search, range, { after, limit: lookahead });
+    return verdicts.undecided(search, range, { before: ahead[lookahead - 1], limit });
   }
-  function schedule(search, work, viewer) {
-    if (!watched(work) || work.retry_at > now() || !available() || !terminal(work.task_id ? tasks.get(work.owner_id, work.task_id) : null)
-        || !nextChecks(search, work, viewer, 1).length) return;
+  const wantsCheck = (search, work, viewer) => watched(work) && !(work.retry_at > now()) && available()
+    && terminal(work.task_id ? tasks.get(work.owner_id, work.task_id) : null) && nextChecks(search, work, viewer, 1).length > 0;
+  function schedule(work, viewer) {
     const set = (taskId, pauseCode, retryAt) => db.prepare('UPDATE justup_match_work SET task_id=?,pause_code=?,retry_at=?,updated_at=? WHERE owner_id=? AND search_id=? AND cohort=?')
       .run(taskId, pauseCode, retryAt, now(), work.owner_id, work.search_id, work.cohort);
     try {
@@ -195,12 +167,19 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       set(null, 'task_limit', now() + 60_000);
     }
   }
-  // Record the read and queue the next check; returns the work row after both.
-  function readWork(search, cohort, viewer, options) {
-    return tx(() => {
-      schedule(search, touch(search, cohort, options), viewer);
-      return workRow(search.ownerId, search.searchId, cohort);
+  // Record the read and queue the next check, when there is anything to write.
+  // Returns the work row, or null while a new search could not be recorded.
+  function readWork(search, cohort, viewer, { snapshot, last = null }) {
+    const generation = feed.generation() ?? 'unavailable', known = workRow(search.ownerId, search.searchId, cohort);
+    const current = known?.revision === search.revision && known.condition_id === verdicts.conditionId(search);
+    const arrived = !current || known.generation !== generation;
+    const mark = arrived || !snapshot && (now() - known.read_at >= READ_MARK_MS || further(known, last));
+    if (!mark && !reading(() => wantsCheck(search, known, viewer))) return known;
+    writeUnlessBusy(() => {
+      const work = mark ? touch(search, cohort, known, { generation, last: snapshot ? null : last }) : known;
+      if (wantsCheck(search, work, viewer)) schedule(work, viewer);
     });
+    return workRow(search.ownerId, search.searchId, cohort);
   }
 
   // The current reader and search behind one read, or the refusal of it.
@@ -216,58 +195,47 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     return { viewer: current, search };
   }
   /**
-   * Accepted postings in feed order after `position` ({first, id}), up to the
-   * first undecided one. An empty page returns the position it was given.
+   * Accepted postings in feed order after `position` ({first, id}). The state is
+   * `exhausted` only when nothing is undecided, above the position or below it.
+   * An empty page returns the position it was given.
    */
   function page({ position = null, limit = 12, snapshot = false, ...request }) {
     if (!Number.isInteger(limit) || limit < 1 || limit > (snapshot ? 96 : 50)) throw err('invalid_limit');
-    const { viewer, search } = admit(request), coverage = feed.coverage(), range = bounds(viewer, 'visible');
+    const { viewer, search } = admit(request), coverage = feed.coverage(), range = rangeOf(viewer, 'visible');
     const envelope = { searchId: search.searchId, revision: search.revision, asOf: new Date(now()).toISOString(), coverage };
     if (coverage.stale) return { ...envelope, items: [], continuation: { position, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'import_unavailable' },
       ...(snapshot ? { reconciliation: { complete: false, retainedItemIds: [] } } : {}) };
-    cleanup();
-    // One row more than the page says whether it is the last.
-    const found = postings(search, range, { state: 'shown', after: position, limit: limit + 1 });
-    const undecided = found.findIndex((row) => row.decision === 'undecided');
-    const served = found.slice(0, undecided < 0 ? limit : Math.min(limit, undecided)), last = served.at(-1) ?? null;
-    const work = readWork(search, 'visible', viewer, { snapshot, last });
-    // Undecided postings can also lie above this page.
-    const settled = () => some(search, range, 'undecided') ? 'matching' : some(search, range, 'lacking') ? 'insufficient_evidence' : 'complete';
-    let state = 'pending', retryAfterMs = 1000, status = 'matching';
-    if (served.length === limit && found.length > limit) { state = 'open'; retryAfterMs = null; status = settled(); }
-    else if (undecided < 0) { state = 'exhausted'; retryAfterMs = null; status = settled(); }
-    else if (!available()) { state = 'paused'; retryAfterMs = 5000; status = 'dependency_unavailable'; }
-    else if (work.retry_at > now()) { state = 'paused'; retryAfterMs = work.retry_at - now(); status = work.pause_code; }
-    return { ...envelope, items: served.map(({ job }) => feed.publicJob(job)), ai: { status },
+    const { rows, undecided, newerUnchecked, items, lacking, retained } = reading(() => {
+      const shown = shownRows(search, range, { after: position, limit });
+      return { ...shown, items: shown.rows.slice(0, limit).map((row) => feed.publicJob(posting(row))),
+        lacking: !shown.undecided && verdicts.anyLacking(search, range),
+        retained: snapshot ? verdicts.accepted(search, range).map((row) => row.id) : null };
+    });
+    const last = rows[Math.min(limit, rows.length) - 1] ?? null, work = readWork(search, 'visible', viewer, { snapshot, last });
+    // How the checks stand, whatever this page holds.
+    const checks = !undecided ? { state: 'exhausted', status: lacking ? 'insufficient_evidence' : 'complete', retryAfterMs: null }
+      : !available() ? { state: 'paused', status: 'dependency_unavailable', retryAfterMs: 5000 }
+      : work?.retry_at > now() ? { state: 'paused', status: work.pause_code, retryAfterMs: work.retry_at - now() }
+      : { state: 'pending', status: 'matching', retryAfterMs: 1000 };
+    const { state, retryAfterMs } = rows.length > limit ? { state: 'open', retryAfterMs: null } : checks;
+    return { ...envelope, items, ai: { status: checks.status, newerUnchecked },
       continuation: { position: state === 'exhausted' ? null : last ? { first: last.first, id: last.id } : position, state, retryAfterMs },
-      ...(snapshot ? { reconciliation: { complete: true, retainedItemIds: rows(search, range, { state: 'accepted' }).map((row) => row.id) } } : {}) };
+      ...(snapshot ? { reconciliation: { complete: true, retainedItemIds: retained } } : {}) };
   }
   /** How many accepted postings of the newest two days a reader without full access is not shown. */
   function hiddenCount({ snapshot = false, ...request }) {
-    const { viewer, search } = admit(request), range = bounds(viewer, 'hidden');
+    const { viewer, search } = admit(request), range = rangeOf(viewer, 'hidden');
     if (feed.coverage().stale) return { status: 'unavailable', count: null };
     if (viewer.access?.fullAccess === true) return { status: 'exact', count: 0 };
     readWork(search, 'hidden', viewer, { snapshot });
-    const [undecided = null] = rows(search, range, { state: 'undecided', limit: 1 });
-    const accepted = count(search, range, { state: 'accepted', before: undecided });
-    if (!undecided && !some(search, range, 'lacking')) return { status: 'exact', count: accepted };
-    if (undecided && !some(search, range, 'decided')) return { status: available() ? 'pending' : 'unavailable', count: null };
-    return { status: 'lower_bound', count: accepted };
-  }
-
-  // Keep verdicts for the evidence that was judged. They belong to a condition,
-  // so only the search's link to it is needed, never a lease or the revision.
-  function saveVerdicts(search, verdicts) {
-    return tx(() => {
-      if (!db.prepare('SELECT 1 FROM justup_match_links WHERE owner_id=? AND search_id=? AND condition_key=?').get(search.ownerId, search.searchId, search.conditionKey)) return 0;
-      const at = now(), save = db.prepare(`INSERT INTO justup_match_verdicts VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET
-        evidence_key=excluded.evidence_key,decision=excluded.decision,created_at=excluded.created_at,expires_at=excluded.expires_at`);
-      for (const { id, evidenceKey, decision } of verdicts) save.run(search.conditionKey, id, evidenceKey, decision, at, at + RETENTION_MS);
-      db.prepare(`DELETE FROM justup_match_verdicts WHERE (condition_key,job_id) IN
-        (SELECT condition_key,job_id FROM justup_match_verdicts ORDER BY expires_at DESC LIMIT -1 OFFSET ?)`).run(MAX_VERDICTS);
-      return verdicts.length;
+    return reading(() => {
+      const undecided = verdicts.firstUndecided(search, range), count = verdicts.countAccepted(search, range);
+      if (!undecided && !verdicts.anyLacking(search, range)) return { status: 'exact', count };
+      if (undecided && !count && !verdicts.anyDecided(search, range)) return { status: available() ? 'pending' : 'unavailable', count: null };
+      return { status: 'lower_bound', count };
     });
   }
+
   // One provider request within what is left of `workMs`. A lost lease does not
   // cancel it: it is paid for, and its verdicts are kept.
   async function classify(request, remainingMs, signal) {
@@ -283,6 +251,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       return result;
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
+  const save = (search, judged) => tx(() => { const kept = verdicts.save(search, judged); verdicts.prune(); return kept; });
   function taskLive(task) {
     const actual = tasks.get(task.ownerId, task.id);
     return actual?.kind === 'ai_match' && actual.status === 'running' && actual.leaseToken === task.leaseToken && actual.leaseUntil > now();
@@ -301,16 +270,16 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       const work = ownWork(), search = acceptedSearch(ownerId, searchId), viewer = admitted();
       if (!viewer || !work || search?.revision !== work.revision || !watched(work)) break;
       if (feed.coverage().stale) { pause = 'import_unavailable'; break; }
-      if (search.conditionKey !== work.condition_key || !executionAvailable()) {
+      if (verdicts.conditionId(search) !== work.condition_id || !executionAvailable()) {
         const reason = readOnlyProvider ? null : provider?.readiness?.().reason;
         pause = ['budget_exhausted', 'budget_halted'].includes(reason) ? reason : 'dependency_unavailable'; break;
       }
-      const candidates = new Map(nextChecks(search, work, viewer, batchSize).map((row) => [row.id, row]));
+      const candidates = new Map(reading(() => nextChecks(search, work, viewer, batchSize).map((row) => [row.id, { ...row, job: posting(row) }])));
       if (!candidates.size) break;
-      const verdict = (id, decision) => ({ id, decision, evidenceKey: candidates.get(id).evidence_key });
+      const verdict = (id, decision) => ({ ...candidates.get(id), decision });
       const plan = planJevBatch(search.condition, [...candidates.values()].map((row) => row.job), { maxCandidates: batchSize });
       // Evidence too large for a request is decided without one.
-      if (plan.skipped.length) insufficient += saveVerdicts(search, plan.skipped.map((id) => verdict(id, 'insufficient_evidence')));
+      if (plan.skipped.length) insufficient += save(search, plan.skipped.map((id) => verdict(id, 'insufficient_evidence')));
       if (!plan.selected.length) { if (plan.skipped.length) continue; pause = 'invalid_evidence'; break; }
       const subject = viewer.visitor ? { scope: 'visitor', id: ownerId } : { scope: 'account', id: ownerId };
       let result;
@@ -323,7 +292,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       batches++; evaluated += result.decisions.length;
       for (const key of ['inputTokens', 'outputTokens']) usage[key] += result.usage?.[key] ?? 0;
       for (const key of ['costNanodollars', 'attempts', 'ambiguousAttempts']) usage[key] += result[key] ?? 0;
-      if (admitted()) saveVerdicts(search, result.decisions.map((d) => verdict(d.id, d.decision)));
+      if (admitted()) save(search, result.decisions.map((d) => verdict(d.id, d.decision)));
     }
     const output = { schemaVersion: 2, classifierVersion: currentVersion(), batches, evaluated, insufficient,
       ...usage, latencyMs: Math.max(0, now() - started), pause };
@@ -338,19 +307,14 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     });
   }
 
-  // Delete the links a condition selects, and the verdicts no other search links.
-  function deleteLinks(where, ...values) {
-    const keys = new Set(db.prepare(`DELETE FROM justup_match_links WHERE ${where} RETURNING condition_key`).all(...values).map((row) => row.condition_key));
-    for (const key of keys) db.prepare('DELETE FROM justup_match_verdicts WHERE condition_key=? AND NOT EXISTS (SELECT 1 FROM justup_match_links WHERE condition_key=?)').run(key, key);
-  }
   function deleteWork(where, ...values) {
     for (const work of db.prepare(`DELETE FROM justup_match_work WHERE ${where} RETURNING owner_id,task_id`).all(...values)) if (work.task_id) tasks.delete(work.owner_id, work.task_id);
   }
   function cleanup() {
     const before = now() - RETENTION_MS;
     deleteWork('updated_at<=?', before);
-    deleteLinks('used_at<=?', before);
-    db.prepare('DELETE FROM justup_match_verdicts WHERE expires_at<=?').run(now());
+    verdicts.unlink('used_at<=?', before);
+    verdicts.prune();
     ledger?.cleanup();
   }
   /** Start again from the newest posting after an option or follow change. Verdicts stay. */
@@ -359,11 +323,11 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   }
   function deleteSearchData(ownerId, searchId) {
     deleteWork('owner_id=? AND search_id=?', ownerId, searchId);
-    deleteLinks('owner_id=? AND search_id=?', ownerId, searchId);
+    verdicts.unlink('owner_id=? AND search_id=?', ownerId, searchId);
   }
   function deleteAccountData(ownerId) {
     deleteWork('owner_id=?', ownerId);
-    deleteLinks('owner_id=?', ownerId);
+    verdicts.unlink('owner_id=?', ownerId);
     ledger?.deleteOwner(ownerId);
   }
   // Verdicts are reusable evidence, never an access grant. A visitor's links and
@@ -372,7 +336,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
   function transferOwner(from, to) {
     for (const work of db.prepare('SELECT * FROM justup_match_work WHERE owner_id=?').all(from)) if (work.task_id) tasks.delete(from, work.task_id);
     db.prepare('UPDATE OR IGNORE justup_match_work SET owner_id=?,task_id=NULL WHERE owner_id=?').run(to, from);
-    db.prepare('INSERT OR IGNORE INTO justup_match_links SELECT ?,search_id,condition_key,used_at FROM justup_match_links WHERE owner_id=?').run(to, from);
+    verdicts.copyLinks(from, to);
     deleteAccountData(from);
   }
   return { available, page, hiddenCount, runTask, transferOwner, resetSearch, deleteSearchData, deleteAccountData, cleanup,

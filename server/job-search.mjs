@@ -32,9 +32,10 @@ export function initializeJobSearch(db) {
       seq INTEGER NOT NULL, -- the row of the title in justup_job_titles
       company_id TEXT NOT NULL, -- the source company
       ${columns((kind) => `${kind}_set INTEGER NOT NULL`)}, title_fold TEXT NOT NULL,
-      evidence_key TEXT, -- what the AI filter would judge, null when it cannot
+      evidence_key BLOB, -- what the AI filter would judge, null when it cannot
       PRIMARY KEY (first_seen_at DESC, id)
     ) STRICT, WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS justup_job_feed_unjudged ON justup_job_feed(first_seen_at DESC, id) WHERE evidence_key IS NULL;
     -- One row for each distinct list of values some listed posting carries.
     CREATE TABLE IF NOT EXISTS justup_value_sets (
       id INTEGER PRIMARY KEY, kind TEXT NOT NULL, values_json TEXT NOT NULL, UNIQUE (kind, values_json)
@@ -60,8 +61,8 @@ export const dropSearchStages = (db) => db.exec(['search_rows', 'search_sets', '
 export function stageSearchChanges(db) {
   db.exec(`
     CREATE TEMP TABLE search_rows (position INTEGER PRIMARY KEY, id TEXT NOT NULL, first_seen_at INTEGER NOT NULL, company_id TEXT NOT NULL,
-      ${columns((kind) => `${kind}_json TEXT NOT NULL`)}, title_fold TEXT NOT NULL, evidence_key TEXT) STRICT;
-    CREATE TEMP TABLE search_evidence (first_seen_at INTEGER NOT NULL, id TEXT NOT NULL, evidence_key TEXT, PRIMARY KEY (first_seen_at, id)) STRICT, WITHOUT ROWID;
+      ${columns((kind) => `${kind}_json TEXT NOT NULL`)}, title_fold TEXT NOT NULL, evidence_key BLOB) STRICT;
+    CREATE TEMP TABLE search_evidence (first_seen_at INTEGER NOT NULL, id TEXT NOT NULL, evidence_key BLOB, PRIMARY KEY (first_seen_at, id)) STRICT, WITHOUT ROWID;
     CREATE TEMP TABLE search_sets (kind TEXT NOT NULL, values_json TEXT NOT NULL, PRIMARY KEY (kind, values_json)) STRICT, WITHOUT ROWID;
     CREATE TEMP TABLE search_members (kind TEXT NOT NULL, values_json TEXT NOT NULL, value TEXT NOT NULL, observed INTEGER NOT NULL) STRICT;`);
   const addRow = db.prepare(`INSERT INTO search_rows(id,first_seen_at,company_id,${columns((kind) => `${kind}_json`)},title_fold,evidence_key) VALUES(?,?,?,${columns(() => '?')},?,?)`);
