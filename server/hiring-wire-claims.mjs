@@ -39,7 +39,7 @@ const CLAIMS = {
   },
   down: {
     en: 'fewer less fall* fell drop* declin* decreas* down downturn lower* slow* dip dips dipped quieter calmer cool* ease* easing shrink* shrank slump* slid* retreat* weak* reduc* thin(?:s|ned|ning|ner) taper* tail_off tails_off subsid*',
-    de: 'weniger* sink* sank* gesunken *rückgang* zurück* abnahme* nimmt_ab nehmen_ab lässt_nach lassen_nach nachlass* fällt fallen* ruhigere* wird_ruhiger werden_ruhiger geringer* niedriger* abwärts* *verlangsam* minus flau* abkühl* *schwäch* reduzier*',
+    de: 'weniger* sink* sank* gesunken *rückgang* zurück* abnahme* nimmt_ab nehmen_ab lässt_nach lassen_nach nachlass* fällt fallen* ruhigere* wird_ruhiger werden_ruhiger geringer* niedriger* abwärts* *verlangsam* minus abflau* flaut_ab flauen_ab flauer* langsamer* abkühl* *schwäch* reduzier*',
     fr: 'plus_(?:calme|lent|faible|bas|basse|rare|tranquille)s? moins baiss* recul* diminu* ralenti* repli* chut* tomb* faibli* rédui* réduc* décl*',
     it: 'più_(?:tranquill|calm|lent|bass|debol|rar|fiacc)* meno cal[oai] calano diminu* diminuzione scend* sces* rallent* ribass* flession* ridu* frena* in_calo',
     es: 'más_(?:tranquil|calmad|lent|baj|débil|floj|escas)* menos baj[aeo]n? bajada* ca(?:e|en|er|ída|ídas) descen* disminu* ralent* reduc* retroce* desaceler* afloj*',

@@ -45,6 +45,12 @@ test('a direction holds only for the computed one', () => {
     assert.equal(claimsHold(phrase, locale, claim), i === j, `${phrase} ${claim.metrics[0]}`)));
 });
 
+test('new listings after a pause are not read as a fall', () => {
+  const phrases = { en: 'Fresh listings after a lull', de: 'Neue Anzeigen nach einer Flaute', fr: 'Annonces nouvelles après un creux', it: 'Nuovi annunci dopo una pausa', es: 'Nuevas ofertas tras una pausa' };
+  for (const locale of WIRE_LOCALES) assert.equal(claimsHold(phrases[locale], locale, { direction: 1, metrics: ['new_activity'] }), true, phrases[locale]);
+  assert.equal(claimsHold('Langsamerer Zufluss neuer Anzeigen', 'de', UP), false);
+});
+
 test('the most, every day and a single day need their metric', () => {
   const said = {
     most_listings: { en: 'The most new listings', de: 'Spitzenreiter bei neuen Stellen', fr: 'Le plus de nouvelles annonces', it: 'Il maggior numero di annunci', es: 'El mayor número de ofertas' },
