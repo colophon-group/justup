@@ -80,7 +80,8 @@ export async function createHiringWireRunner({db,tasks,now=Date.now,hiringWire,s
         if(!record.changes)return {state:scheduled(end)?.outcome??'task_unavailable',periodEnd:end};
         schedule={...schedule,outcome,next_attempt:retryAt};
       }
-      // Factual/quality/timeout/preemption failures require a decision. Only
+      // Factual/quality/timeout failures require a decision; a preemption returns the
+      // task to the queue without failing it. Only
       // unavailable dependencies get the fixed bounded automatic backoff.
       if(outcome!=='dependency_unavailable')return {state:outcome,periodEnd:end};
     } else if(schedule.task_id) {

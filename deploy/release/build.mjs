@@ -11,14 +11,12 @@ import { describeRelease, packRelease } from './release.mjs';
 
 export const RUNTIMES = JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
 export const ARCHIVE = 'justup-release.tar.gz';
-// Files that must accompany a shipped file: the catalogue is derived from OpenAI Codex under this licence.
-const COMPANIONS = { 'server/model-catalogue.json': ['server/codex-LICENSE'] };
 const UNIT = /^deploy\/(?:[^/]+\/)+([^/]+\.(?:service|timer|slice|socket|mount))$/u;
 // Installed by root on the host: the deployment command, service users and login rule.
 const HOST_FILE = /^deploy\/host\/(justup[^/]*)$/u;
 // What runs on the host. The archive holds these modules, everything they reach and nothing else.
 export const ENTRY_POINTS = [
-  'server/main.mjs', 'server/runner.mjs', 'server/model-broker.mjs', 'server/ingest.mjs',
+  'server/main.mjs', 'server/runner.mjs', 'server/ingest.mjs',
   // Operator commands on the application database.
   'server/product-records-cli.mjs', 'scripts/company-requests/setup.mjs', 'scripts/hiring-wire/enqueue.mjs', 'scripts/hiring-wire/check-snapshot.mjs',
   // Qualifies the JEV provider with the runner's key, limits and database; it refuses to run anywhere but the host.
@@ -61,8 +59,7 @@ async function placeSource(root, git, sourceSha, entryPoints) {
   for (const [name, from] of reached) {
     const bytes = read(name, from);
     await place(root, `app/${name}`, bytes);
-    const named = [...(name.endsWith('.mjs') ? references(name, bytes.toString()) : []), ...(COMPANIONS[name] ?? [])];
-    for (const next of named) if (!reached.has(next)) reached.set(next, name);
+    for (const next of name.endsWith('.mjs') ? references(name, bytes.toString()) : []) if (!reached.has(next)) reached.set(next, name);
   }
   for (const name of blobs.keys()) {
     const unit = UNIT.exec(name), file = unit ? null : HOST_FILE.exec(name);

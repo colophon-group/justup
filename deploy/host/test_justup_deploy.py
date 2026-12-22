@@ -1,6 +1,7 @@
 """Deployments against a temporary root with a recording service manager. Run by host.test.mjs, which builds the releases."""
 import datetime
 import gzip
+import hashlib
 import http.client
 import http.server
 import importlib.machinery
@@ -18,6 +19,7 @@ import threading
 import time
 import tracemalloc
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 RELEASES = [(Path(archive), build) for archive, build in json.loads(os.environ["JUSTUP_TEST_RELEASES"])]
@@ -383,6 +385,32 @@ class DeployTest(unittest.TestCase):
         verbs = [command[1:] for command in self.commands if command[0] == "systemctl"]
         for unit in tool.SERVICES:
             self.assertLess(verbs.index(("reset-failed", unit)), verbs.index(("restart", *tool.SERVICES)))
+
+    def test_only_the_pinned_claude_program_is_installed(self):
+        program, content = self.root / "download", b"synthetic claude program"
+        program.write_bytes(content)
+        pin = {"version": "9.9.9", "sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)}
+        installed = self.root / "srv/justup_preview/claude/claude"
+        with mock.patch.object(tool, "CLAUDE", pin):
+            with self.assertRaisesRegex(tool.Refused, "install first"):
+                tool.handle(self.host, ["install-claude", str(program)], "", None)
+            self.install()
+            tool.handle(self.host, ["install-claude", str(program)], "", None)
+            self.assertEqual(installed.read_bytes(), content)
+            self.assertEqual(installed.stat().st_mode & 0o7777, 0o755)
+            for other in (content[::-1], content + b"x"):
+                program.write_bytes(other)
+                with self.assertRaisesRegex(tool.Refused, "Not Claude Code 9.9.9"):
+                    tool.handle(self.host, ["install-claude", str(program)], "", None)
+            program.write_bytes(content)
+            self.free = 1024
+            with self.assertRaisesRegex(tool.Refused, "lacks room"):
+                tool.handle(self.host, ["install-claude", str(program)], "", None)
+        self.assertEqual(installed.read_bytes(), content)
+        self.assertEqual([path.name for path in installed.parent.iterdir()], ["claude"])
+        self.assertRegex(tool.CLAUDE["sha256"], "^[0-9a-f]{64}$")
+        with self.assertRaises(tool.Refused):
+            tool.handle(self.host, [], f"install-claude {program}", None)
 
     def test_a_stalled_upload_ends(self):
         reader, writer = os.pipe()

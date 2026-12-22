@@ -21,7 +21,7 @@ The services start only when a release is active. A service that keeps failing i
 to ten minutes; a deployment or rollback starts it at once.
 
 Every service has its own user (`justup.sysusers.conf`) without capabilities, and cannot see home directories,
-Docker or mounted volumes. No unit runs the company research broker, a backup or the JEV qualification command.
+Docker or mounted volumes. No unit runs a backup or the JEV qualification command.
 
 Temporary files stay off the root disk: `/tmp` is a small in-memory file system and `/var/tmp`, where SQLite
 writes, is a directory on the volume.
@@ -92,12 +92,27 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
    rm -r /root/justup-release /root/justup-release.tar.gz
    ```
 
-4. Give the deployment key one forced command, in `/home/justup-deploy/.ssh/authorized_keys`. Root owns the
+4. Install Claude Code, which the runner starts for company research. Its terms do not allow redistribution, so it
+   is not in the release archive. `justup-deploy` accepts only the version, size and SHA-256 in its `CLAUDE`
+   constant:
+
+   ```sh
+   curl -fsSL -o /srv/justup_preview/claude.download \
+     https://downloads.claude.ai/claude-code-releases/2.1.352/linux-arm64/claude
+   justup-deploy install-claude /srv/justup_preview/claude.download
+   rm /srv/justup_preview/claude.download
+   ```
+
+5. Give the deployment key one forced command, in `/home/justup-deploy/.ssh/authorized_keys`. Root owns the
    file and its directories; `justup-deploy` can read them.
 
    ```text
    restrict,command="sudo -n /usr/local/sbin/justup-deploy" ssh-ed25519 <public key>
    ```
+
+To change the Claude Code version, verify the signature of that version's `manifest.json` as its
+[setup guide](https://code.claude.com/docs/en/setup) describes, copy the `linux-arm64` checksum and size into
+`CLAUDE` and the version into step 4, install the release, then repeat step 4.
 
 After the first deployment, check on the host that the services use the volume for `/var/tmp`. Each command names
 `/dev/loop`, not the root disk:
@@ -121,7 +136,7 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | --- | --- |
 | `api.env` | API settings ([server](../../server/README.md)), including `JUSTUP_TRUSTED_INGRESS_SECRET`. |
 | `runner.env` | Provider keys and limits of the runner. |
-| `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. |
+| `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. For company research, `harness` is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
 | `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
 | `ingest.env` | Optional `JUSTUP_INGEST_*` settings. |
 

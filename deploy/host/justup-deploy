@@ -5,7 +5,9 @@ Over SSH it is a forced command without arguments and reads its request from SSH
   deploy <build-id>   read config/ and justup-release.tar.gz as a tar stream on standard input, then activate
   rollback            activate the previous release again
   status              print the current and previous release, unit states and free disk
-Only an operator who is root on the host can run: justup-deploy install <extracted-release> <build-id>
+Only an operator who is root on the host can run:
+  justup-deploy install <extracted-release> <build-id>
+  justup-deploy install-claude <downloaded-program>
 """
 import datetime
 import fcntl
@@ -55,6 +57,9 @@ INSTALLED = {
     "host/justup.journald.conf": ("/etc/systemd/journald@justup.conf", 0o644),
     "host/justup-deploy.sudoers": ("/etc/sudoers.d/justup-deploy", 0o440),
 }
+# Claude Code for linux-arm64, which the runner starts for company research. It may not be redistributed, so it is
+# not part of a release. The checksum is the one in Anthropic's signed manifest of this version.
+CLAUDE = {"version": "2.1.352", "sha256": "c8cb45c2b0d99c8ff8c8d5c82bee3164a367da500de74635afb656278edf8588", "bytes": 343139912}
 SAFE_NAME = re.compile(r"[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*")
 
 
@@ -553,9 +558,39 @@ class Host:
         self.systemctl("enable", MOUNT, *SERVICES, INGEST[0])
         return {"installed": sorted(target for target, _ in wanted.values())}
 
+    def install_claude(self, program: str) -> dict:
+        """Put the pinned Claude Code where the runner configuration names it, replacing an earlier version at once."""
+        directory = self.volume / "claude"
+        if not self.mounted(self.volume) or not directory.is_dir():
+            raise Refused("Run justup-deploy install first")
+        incoming, digest = directory / "claude.incoming", hashlib.sha256()
+        incoming.unlink(missing_ok=True)
+        try:
+            with open(program, "rb") as source:
+                if os.fstat(source.fileno()).st_size != CLAUDE["bytes"]:
+                    raise Refused(f"Not Claude Code {CLAUDE['version']} for linux-arm64")
+                if self.free(self.volume) < CLAUDE["bytes"] + VOLUME_RESERVE:
+                    raise Refused("The volume lacks room for Claude Code")
+                with open(incoming, "xb") as target:
+                    while data := source.read(1024 * 1024):
+                        digest.update(data)
+                        target.write(data)
+                    target.flush()
+                    os.fchmod(target.fileno(), 0o755)
+                    os.fsync(target.fileno())
+            if digest.hexdigest() != CLAUDE["sha256"]:
+                raise Refused(f"Not Claude Code {CLAUDE['version']} for linux-arm64")
+            os.replace(incoming, directory / "claude")
+        except OSError as error:
+            raise Refused(f"Claude Code could not be installed: {error.strerror}") from None
+        finally:
+            incoming.unlink(missing_ok=True)
+        return {"installed": f"{VOLUME}/claude/claude", "version": CLAUDE["version"]}
+
     def prepare_volume(self) -> None:
         api, state_group = self.account("justup-preview-api"), self.group("justup-preview-state")
         directories = [(self.volume, 0o755, 0, 0), (self.releases, 0o755, 0, 0), (self.volume / "tmp", 0o755, 0, 0),
+                       (self.volume / "claude", 0o755, 0, 0),
                        (self.volume / "state", 0o2770, 0, state_group), (self.volume / "backups", 0o700, *api)]
         directories += [(self.volume / "tmp" / name, 0o700, *self.account(user)) for name, user in TEMPORARY.items()]
         for path, mode, user, group in directories:
@@ -595,7 +630,9 @@ def handle(host: Host, arguments: list, request: str, stream) -> dict:
     if arguments:
         if len(arguments) == 3 and arguments[0] == "install":
             return host.install(arguments[1], arguments[2])
-        raise Refused("Usage: justup-deploy install <extracted-release> <build-id>")
+        if len(arguments) == 2 and arguments[0] == "install-claude":
+            return host.install_claude(arguments[1])
+        raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program>")
     words = request.split(" ")
     if len(words) == 2 and words[0] == "deploy" and re.fullmatch(r"[a-f0-9]{64}", words[1]):
         return host.deploy(words[1], stream)
