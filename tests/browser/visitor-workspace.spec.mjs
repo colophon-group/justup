@@ -305,7 +305,7 @@ for (const choice of ['local', 'saved']) {
     await page.locator(choice === 'local' ? '#keep-local-drafts' : '#use-saved-drafts').click();
     await expect(page.locator('#workspace-conflict')).toHaveCount(0);
     const expected = choice === 'local' ? 'My latest unsent edit' : 'Changed in another tab';
-    await expect(page.locator('#query')).toHaveValue(expected);
+    await expect(page.locator('#query')).toHaveValue(expected); await expect(page.locator('#query')).toBeFocused();
     await expect.poll(() => state.read().state.drafts.new).toBe(expected);
     expect(state.read().state.drafts['other-search']).toBe('An unrelated saved edit');
   });
@@ -371,30 +371,32 @@ test('a lost committed sign-in reply restores both durable drafts and never repe
       return { abort: true };
     },
     'GET /workspace': member.read, 'PATCH /workspace': member.save,
-    'POST /workspace/recovered-drafts/recovery-1': call => {
-      const state = member.read(); expect(call.body.expectedRevision).toBe(state.revision);
-      if (call.body.action === 'use') {
-        const previous = state.state.drafts.new;
-        state.state.drafts.new = state.recoveredDrafts[0].text;
-        state.recoveredDrafts = [{ ...state.recoveredDrafts[0], text: previous }];
-      } else state.recoveredDrafts = [];
-      state.revision++; member.replace(state); return state;
-    },
+    'POST /workspace/recovered-drafts/recovery-1': call => recover(call), 'POST /workspace/recovered-drafts/recovery-2': call => recover(call),
   });
+  // As on the server, the text that a used draft replaces becomes another record.
+  function recover(call) {
+    const state = member.read(); expect(call.body.expectedRevision).toBe(state.revision);
+    if (call.body.action === 'use') {
+      const previous = state.state.drafts.new;
+      state.state.drafts.new = state.recoveredDrafts[0].text;
+      state.recoveredDrafts = [{ ...state.recoveredDrafts[0], id: 'recovery-2', text: previous }];
+    } else state.recoveredDrafts = [];
+    state.revision++; member.replace(state); return state;
+  }
   await page.goto('/'); await page.locator('#query').fill('Visitor draft before sign-in'); await page.locator('#header-sign-in').click(); await signInWithCode(page);
   await expect(page.locator('#header-sign-in')).toBeHidden();
   await expect(page.locator('#query')).toHaveValue('Existing member draft');
   await page.locator('#recovered-drafts summary').click();
   await expect(page.locator('#recovered-drafts')).toContainText('Visitor draft before sign-in');
   await page.getByRole('button', { name: 'Use this draft', exact: true }).click();
-  await expect(page.locator('#query')).toHaveValue('Visitor draft before sign-in');
+  await expect(page.locator('#query')).toHaveValue('Visitor draft before sign-in'); await expect(page.locator('#query')).toBeFocused();
   await expect(page.locator('#recovered-drafts')).toContainText('Existing member draft');
   await page.getByRole('button', { name: 'Discard this saved draft', exact: true }).click();
   expect(calls.filter(call => call.key === 'POST /workspace/recovered-drafts/recovery-1')).toHaveLength(1);
   await page.getByRole('button', { name: 'Keep draft', exact: true }).click();
   expect(member.read().recoveredDrafts).toHaveLength(1);
   await page.getByRole('button', { name: 'Discard this saved draft', exact: true }).click(); await page.locator('#confirm-discard-draft').click();
-  await expect(page.locator('#recovered-drafts')).toHaveCount(0);
+  await expect(page.locator('#recovered-drafts')).toHaveCount(0); await expect(page.locator('#query')).toBeFocused();
   expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(1);
   expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
 });
