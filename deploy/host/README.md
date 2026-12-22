@@ -146,6 +146,15 @@ as_api() {
     -p ReadWritePaths="$state" -p BindPaths=$aside/work:/var/tmp \
     -E JUSTUP_DB_PATH=$state/preview.sqlite -E JUSTUP_SHARED_STATE=true "$@"
 }
+# A program that needs the internet reaches public addresses only: not this host, a neighbour or the provider's metadata.
+public=(-p RestrictAddressFamilies='AF_UNIX AF_INET AF_INET6' -p IPAddressAllow=127.0.0.53/32)
+for range in localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 $(hostname -I); do
+  public+=(-p IPAddressDeny=$range)
+done
+stopped() {   # whether nothing of Justup can write to state/
+  [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service justup-ingest.service |
+    grep -cE '^(inactive|failed)$')" = 3 ] || { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
+}
 hand_over() {   # copies for the API's user, which as_api shows it as /var/tmp
   rm -rf $aside/work && install -d -o justup-preview-api -g justup-preview-api -m 700 $aside/work &&
     cp -RP "$@" $aside/work/ && chown -RP justup-preview-api: $aside/work
@@ -191,7 +200,7 @@ broad does no harm. First compare `same` with what the dashboard shows. As root,
 [`run_as`](#run-a-program-of-a-release), the requests run as the backup's user, which has the key anyway:
 
 ```sh
-run_as justup-backup -p EnvironmentFile=/srv/justup_preview/current/config/backup.env /bin/bash -c '
+run_as justup-backup "${public[@]}" -p EnvironmentFile=/srv/justup_preview/current/config/backup.env /bin/bash -c '
   ask() { printf "%s: " "$1"; shift; printf "user = \"%s:%s\"\n" "$JUSTUP_BACKUP_ACCESS_KEY_ID" "$JUSTUP_BACKUP_SECRET_ACCESS_KEY" |
     curl -sS -w " %{http_code}\n" --config - --aws-sigv4 aws:amz:auto:s3 "$@"; }
   bucket="$JUSTUP_BACKUP_ENDPOINT/justup-backups" object="throwaway/$(date -u +%Y%m%dT%H%M%SZ)"
@@ -283,12 +292,12 @@ set, its copies and the replaced database. Work as root in one shell with the
    [schema epoch](../../docs/schema.md) of the set, which is the release that wrote it if the epoch has changed since, and
    do not run `start-backups` yet. The deployment opens the site with an empty database, and an account that somebody makes
    there is lost with the restore: [stop Justup](#stop-justup) directly after it.
-2. On the same host, [stop Justup](#stop-justup) before anything else. A backup that still runs can delete the set or replace
-   the journal while you copy, and a deletion made later than your copy of the live journal would come back.
+2. On the same host, [stop Justup](#stop-justup) with its three commands before anything else, because the backup's program could
+   exchange files while root copies them, and a deletion made after your copy of the live journal would come back.
 3. Bring the set to `restore/`. On the same host, take it from the volume:
 
    ```sh
-   install -d -m 700 $aside && [ ! -e $aside/set ] && cp -RP /srv/justup_preview/backups/<UTC time> $aside/set
+   : ${aside:?} && install -d -m 700 $aside && [ ! -e $aside/set ] && cp -RP /srv/justup_preview/backups/<UTC time> $aside/set
    ```
 
    When this fails and `$aside/set` is there, it is the set of an earlier restore: delete it with `rm -r $aside/set` and repeat
@@ -303,22 +312,29 @@ set, its copies and the replaced database. Work as root in one shell with the
    attempt:
 
    ```sh
-   rm -rf $aside/journal && install -d -m 700 $aside/journal && cp -RP $state/deletion-journal.jsonl $aside/journal/ &&
-     hand_over $aside/set $aside/journal && as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey>
+   : ${state:?} ${aside:?} && rm -rf $aside/checked $aside/journal && install -d -m 700 $aside/journal &&
+     cp -RP $state/deletion-journal.jsonl $aside/journal/ && hand_over $aside/set $aside/journal &&
+     as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey> && echo live > $aside/checked
    ```
 
    After losing the host, check the set together with the journal from the bucket. When the check refuses with
    `journal_older_than_database`, use the journal of the set itself, as [above](#open-a-backup):
 
    ```sh
-   hand_over $aside/set $aside/journal && as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey> /var/tmp/journal
+   : ${state:?} ${aside:?} && rm -f $aside/checked && hand_over $aside/set $aside/journal &&
+     as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey> /var/tmp/journal && echo bucket > $aside/checked
    ```
 
-   Go on only when the check succeeds and the `set` it prints is the one you chose. Then put the present `state/` aside as a
-   whole, and prepare the set in a new one:
+   Go on only when the check succeeds and the `set` it prints is the one you chose. If you stop here, run the
+   [undo](#undo-an-unfinished-restore), which deletes the copies. Otherwise put the present `state/` aside as a whole, and prepare
+   the set in a new one:
 
    ```sh
-   [ -d $aside/work/set ] && mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state && as_api /bin/sh -euc '
+   : ${state:?} ${aside:?} && stopped && case $(cat $aside/checked) in
+     live) as_api /usr/bin/cmp $state/deletion-journal.jsonl /var/tmp/journal/deletion-journal.jsonl;;
+     bucket) ;;
+     *) false;;
+   esac && rm $aside/checked && mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state && as_api /bin/sh -euc '
      cp /var/tmp/journal/deletion-journal.jsonl /srv/justup_preview/state/deletion-journal.jsonl
      cp /var/tmp/set/preview.sqlite /srv/justup_preview/state/restored.sqlite
      chmod 640 /srv/justup_preview/state/deletion-journal.jsonl
@@ -328,13 +344,16 @@ set, its copies and the replaced database. Work as root in one shell with the
      rm -rf $aside/work/set $aside/work/journal && mv -T $aside/old $aside/replaced-$(date -u +%Y%m%dT%H%M%SZ)
    ```
 
-   Go on only when all of it succeeds. Otherwise [undo it](#undo-an-unfinished-restore) before you try again or start Justup.
+   It begins only while Justup is stopped, after a check that succeeded, and on the same host only while the live journal is still
+   the one that was checked. Go on only when all of it succeeds. Otherwise [undo it](#undo-an-unfinished-restore) before you
+   try again or start Justup.
 5. Compare the database with Stripe, as the runner's user with its settings. The API does not start before this has
-   completed. Handle everything it lists as [Operate backups](../../server/README.md#operate-backups) says:
+   completed. While `restore/old` is there, the restore before it is unfinished, and both commands of this step end at once without
+   an answer. Handle everything it lists as [Operate backups](../../server/README.md#operate-backups) says:
 
    ```sh
-   run_as justup-preview-runner -p SupplementaryGroups=justup-preview-state -p ReadWritePaths=$state \
-     -p BindPaths=/srv/justup_preview/tmp/runner:/var/tmp \
+   : ${state:?} ${aside:?} && [ ! -e $aside/old ] && run_as justup-preview-runner \
+     -p SupplementaryGroups=justup-preview-state -p ReadWritePaths=$state -p BindPaths=/srv/justup_preview/tmp/runner:/var/tmp "${public[@]}" \
      -p EnvironmentFile=/srv/justup_preview/current/config/runner.env -p EnvironmentFile=/srv/justup_preview/current/identity.env \
      $node server/restored-billing.mjs --check
    ```
@@ -344,13 +363,23 @@ set, its copies and the replaced database. Work as root in one shell with the
    backup would stay charged without access.
 
    ```sh
-   as_api $node server/restored-billing.mjs --skip
+   : ${state:?} ${aside:?} && [ ! -e $aside/old ] && as_api $node server/restored-billing.mjs --skip
    ```
 
    Then run `systemctl enable --now` for the API, the runner and, last, the tunnel, and `justup-deploy start-ingest`.
-6. On the same host, move the set of the day from `backups/` to `restore/` first: while it is there, the restored database is
-   copied only on the next UTC day. Then run `justup-deploy start-backups restored`, and
-   `systemctl start justup-backup.service` to see it succeed.
+
+   After a set that is some days old, the first import can end with `sweep_incomplete` every hour, because the source has closed
+   many of the restored postings. Then [accept the drop](../ingest/README.md#accept-a-genuine-drop), also when one was accepted after the backup.
+6. On the same host, first move the set of the day, if there is one, out of `backups/`: while it is there, the restored database
+   is copied only on the next UTC day. No backup runs before the second command:
+
+   ```sh
+   mv -T /srv/justup_preview/backups/<set of the day> /srv/justup_preview/restore/<set of the day>
+   justup-deploy start-backups restored &&
+     systemctl start justup-backup.service
+   ```
+
+   Go on when the last command succeeds.
 7. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and `opened` and the downloaded
    objects on the owner's machine.
 
@@ -358,22 +387,28 @@ set, its copies and the replaced database. Work as root in one shell with the
 
 `restore/old` is the `state/` from before, and it has this name only until the new one is ready. Then it is called
 `replaced-<UTC time>`, so it never stands in the way of another restore. While `old` is there, a restore was
-refused or cut off, and `mv` refuses to begin another: that changes nothing. This puts `old` back, also when `state/` is
-missing. It deletes no database and no journal of the host, only the copies made for the check. The unfinished directory stays
-as `refused-<UTC time>`:
+refused or cut off, and `mv` refuses to begin another: that changes nothing. The undo needs none of the functions, so it also
+works in a new shell. It deletes the copies made for the check and puts `old` back, also when `state/` is missing. It
+deletes no database and no journal of the host. The unfinished directory stays as `refused-<UTC time>`:
 
 ```sh
-if [ -d $aside/old ]; then
-  rm -rf $aside/work/set $aside/work/journal
-  { [ ! -e $state ] || mv -T $state $aside/refused-$(date -u +%Y%m%dT%H%M%SZ); } && mv -T $aside/old $state
+rm -rf /srv/justup_preview/restore/checked /srv/justup_preview/restore/work/set /srv/justup_preview/restore/work/journal
+if [ ! -d /srv/justup_preview/restore/old ]; then
+  echo 'Nothing to put back: state/ is untouched, or its restore was completed.'
+elif [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service justup-ingest.service |
+    grep -cE '^(inactive|failed)$')" != 3 ]; then
+  echo 'Refused: Justup runs. Stop it first.' >&2; false
 else
-  echo 'Nothing to undo: state/ is untouched, or its restore was completed.'
+  { [ ! -e /srv/justup_preview/state ] ||
+    mv -T /srv/justup_preview/state /srv/justup_preview/restore/refused-$(date -u +%Y%m%dT%H%M%SZ); } &&
+    mv -T /srv/justup_preview/restore/old /srv/justup_preview/state
 fi
 ```
 
 Do not run it once Justup has started on the restored database: `state/` then holds what people have deleted since. After it,
 start Justup with the old database as in [Stop Justup](#stop-justup), or try again. A new attempt begins with the check of the
-set, and with stopping Justup if it was started meanwhile.
+set, and with stopping Justup if it was started meanwhile. Without a new attempt, delete `refused-<UTC time>`, `set` and `journal`
+in `restore/` within seven days of the set's time.
 
 ### When the journal is lost everywhere
 
@@ -387,13 +422,15 @@ order it, and the site stays closed until step 7. Work as root on the host, in o
    prints is the one you chose:
 
    ```sh
-   hand_over $aside/set && as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey>
+   : ${state:?} ${aside:?} && rm -f $aside/checked && hand_over $aside/set &&
+     as_api $node deploy/host/backup-set.mjs /var/tmp/set <backupPublicKey> && echo lost > $aside/checked
    ```
 
    Put the present `state/` aside as a whole. Then place the set's database in a new one and start a journal for it:
 
    ```sh
-   [ -d $aside/work/set ] && mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state && as_api /bin/sh -euc '
+   : ${state:?} ${aside:?} && stopped && [ "$(cat $aside/checked)" = lost ] && rm $aside/checked &&
+     mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state && as_api /bin/sh -euc '
      cp /var/tmp/set/preview.sqlite /srv/justup_preview/state/preview.sqlite
      chmod 660 /srv/justup_preview/state/preview.sqlite
      ../runtime/bin/node server/main.mjs --new-deletion-journal'
@@ -416,7 +453,8 @@ order it, and the site stays closed until step 7. Work as root on the host, in o
 4. Prepare a copy, which repeats these deletions, ends all sessions and pauses paid access, and put it in place:
 
    ```sh
-   as_api /bin/sh -euc '
+   : ${state:?} ${aside:?} && stopped && as_api /bin/sh -euc '
+     rm -f /srv/justup_preview/state/restored.sqlite /srv/justup_preview/state/restored.sqlite-wal /srv/justup_preview/state/restored.sqlite-shm
      cp /srv/justup_preview/state/preview.sqlite /srv/justup_preview/state/restored.sqlite
      chmod 660 /srv/justup_preview/state/restored.sqlite
      ../runtime/bin/node server/main.mjs --prepare-restored-db /srv/justup_preview/state/restored.sqlite
@@ -430,7 +468,7 @@ order it, and the site stays closed until step 7. Work as root on the host, in o
 6. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
    `systemctl start justup-backup.service`.
 7. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
-   `justup-deploy start-backups restored`.
+   `justup-deploy start-backups restored`. The first import can need an operator, as after step 5 [above](#restore).
 8. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
    files on the owner's machine.
 
