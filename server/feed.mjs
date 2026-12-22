@@ -1,7 +1,8 @@
 // Public projections and time/access filtering for the swept job feed.
 // Pages, companies and single postings are read by index; every read applies the
 // source window, the reader's access and the freshness gate, then publicJob.
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createCursors } from './cursors.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, problem } from './store.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
@@ -32,8 +33,8 @@ export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs 
 }
 export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS, cursorTtlMs = 10 * 60_000 }) {
   const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
-  if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS) || !window(cursorTtlMs, DAY_MS)
-      || Buffer.byteLength(cursorSecret) < 32) throw new TypeError('Invalid feed configuration.');
+  if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS) || !window(cursorTtlMs, DAY_MS)) throw new TypeError('Invalid feed configuration.');
+  const cursors = createCursors({ secret: cursorSecret, now, ttlMs: cursorTtlMs });
   db.exec('CREATE TABLE IF NOT EXISTS justup_requested_companies(id TEXT PRIMARY KEY,domain TEXT NOT NULL UNIQUE,data_json TEXT NOT NULL) STRICT');
   initializeCompanyIdentities(db);
   const canonicalId=id=>canonicalCompanyId(db,id);
@@ -97,45 +98,22 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash }));
   }
   const eligibleJobs = ({ viewer = null } = {}) => eligibleAt(viewer, now());
-  function sign(value) { return createHmac('sha256', cursorSecret).update(value).digest('base64url'); }
-  function encode(value) {
-    const data = Buffer.from(JSON.stringify(value)).toString('base64url');
-    return `${data}.${sign(data)}`;
-  }
-  // Keyset cursors on (first observed, id) survive sweeps: a page continues
-  // after the last row served, whatever the sweep added or withdrew since.
-  function decode(cursor, viewer, companyId, companyScope) {
-    if (typeof cursor !== 'string' || cursor.length > 2048) throw problem('invalid_cursor');
-    const [data, signature, extra] = cursor.split('.');
-    if (!data || !signature || extra) throw problem('invalid_cursor');
-    const expected = Buffer.from(sign(data)), actual = Buffer.from(signature);
-    if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw problem('invalid_cursor');
-    let parsed;
-    try { parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')); } catch { throw problem('invalid_cursor'); }
-    if (parsed.v !== 2 || typeof parsed.id !== 'string' || !Number.isSafeInteger(parsed.first)
-        || !Number.isSafeInteger(parsed.createdAt)) throw problem('invalid_cursor');
-    if ((parsed.companyId ?? null) !== companyId || (parsed.companyScope ?? null) !== companyScope
-        || parsed.access !== access(viewer) || now() - parsed.createdAt >= cursorTtlMs || parsed.createdAt > now()) {
-      throw problem('stale_cursor', 409, 'This feed changed. Reload it and try again.');
-    }
-    return parsed;
-  }
   function list({ viewer = null, cursor = null, limit = 12 } = {}, company = null) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
     const at = now(), currentCoverage = coverageAt(at);
     const companyId = company?.id ?? null;
     const sourceIds = company ? setup.positionSources(companyId, at) : [];
     const companyScope = company ? createHash('sha256').update(JSON.stringify(sourceIds)).digest('hex') : null;
-    const position = cursor == null ? null : decode(cursor, viewer, companyId, companyScope);
+    // The position is the last row served, whatever a sweep added or withdrew since.
+    const scope = { access: access(viewer), companyId, companyScope }, from = cursor == null ? null : cursors.read(cursor, 'jobs', scope);
     if (currentCoverage.stale) return { asOf: new Date(at).toISOString(), items: [],
       continuation: { cursor, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'not_required' }, coverage: currentCoverage };
-    const matches = pageRows(viewer, at, { position, limit: limit + 1, sources: company && sourceCompanyIds(db, [companyId, ...sourceIds]) });
+    const matches = pageRows(viewer, at, { position: from?.position, limit: limit + 1, sources: company && sourceCompanyIds(db, [companyId, ...sourceIds]) });
     const page = matches.slice(0, limit), last = page.at(-1), more = matches.length > limit;
     const items = page.map(job => publicJob(company && job.companyId !== companyId
       ? {...job, companyId, companyName:company.name} : job));
     return { asOf: new Date(at).toISOString(), items, continuation: {
-      cursor: more ? encode({ v: 2, access: access(viewer), ...(company ? {companyId,companyScope} : {}),
-        createdAt: position?.createdAt ?? at, first: Date.parse(last.firstObserved), id: last.id }) : null,
+      cursor: more ? cursors.issue('jobs', scope, { first: Date.parse(last.firstObserved), id: last.id }, from?.createdAt ?? at) : null,
       state: more ? 'open' : 'exhausted', retryAfterMs: null,
     }, ai: { status: 'not_required' }, coverage: currentCoverage };
   }
@@ -166,31 +144,15 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     // Accepted public identities can change between imports. Bind the cursor to
     // both the import and the allowlisted catalogue, never to account state.
     const generation = createHash('sha256').update(JSON.stringify([latest()?.generation ?? null, all])).digest('hex');
-    const scope = privateScope ? 'account_companies' : 'public_companies';
-    const owner = privateScope ? sign(`account_companies:${privateScope.ownerId}`) : null;
+    const kind = privateScope ? `companies:${privateScope.view}:${privateScope.ownerId}` : 'companies';
     const membership = privateScope ? new Set(privateScope.companyIds.map(canonicalId)) : null;
     const membershipGeneration = membership ? createHash('sha256').update(JSON.stringify([...membership].sort())).digest('hex') : null;
-    let position = null;
-    if (cursor != null) {
-      if (typeof cursor !== 'string' || cursor.length > 2048) throw problem('invalid_cursor');
-      const [data, signature, extra] = cursor.split('.');
-      if (!data || !signature || extra) throw problem('invalid_cursor');
-      const actual = Buffer.from(signature), expected = Buffer.from(sign(data));
-      if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw problem('invalid_cursor');
-      try { position = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')); } catch { throw problem('invalid_cursor'); }
-      if (position?.v !== 1 || position.scope !== scope || typeof position.id !== 'string'
-          || typeof position.q !== 'string' || !Number.isSafeInteger(position.createdAt)) throw problem('invalid_cursor');
-      if (privateScope && (position.owner !== owner || position.view !== privateScope.view)) throw problem('invalid_cursor');
-      if (position.generation !== generation || position.q !== needle || position.membershipGeneration !== (membershipGeneration ?? undefined)
-          || at - position.createdAt >= cursorTtlMs || position.createdAt > at) throw problem('stale_cursor', 409);
-    }
+    const scope = { generation, membershipGeneration, q: needle }, from = cursor == null ? null : cursors.read(cursor, kind, scope);
     const matching = all.filter(company => (!membership || membership.has(company.id)) && company.name.toLocaleLowerCase('en').includes(needle));
-    const start = position ? matching.findIndex(company => company.id === position.id) + 1 : 0;
-    if (position && !start) throw problem('invalid_cursor');
+    const start = from ? matching.findIndex(company => company.id === from.position.id) + 1 : 0;
+    if (from && !start) throw problem('invalid_cursor');
     const items = matching.slice(start, start + limit), more = matching.length > start + limit;
-    return { items, coverage: coverageAt(at), nextCursor: more ? encode({ v: 1, scope,
-      ...(privateScope ? {owner,view:privateScope.view,membershipGeneration} : {}),
-      generation, q: needle, createdAt: position?.createdAt ?? at, id: items.at(-1).id }) : null };
+    return { items, coverage: coverageAt(at), nextCursor: more ? cursors.issue(kind, scope, { id: items.at(-1).id }, from?.createdAt ?? at) : null };
   }
   const companies = ({q='',cursor=null,limit=20}={}) => companyPage({q,cursor,limit});
   function accountCompanies({ownerId,view,companyIds,...options}) {
@@ -221,5 +183,5 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?)').run(id,candidate.domain,JSON.stringify(value));return id;
   }
   const companyPositions = (id, options) => list(options,company(id));
-  return { list, companies, accountCompanies, company, companyPositions, publishCompany,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, requestedCompanies:()=>db.prepare('SELECT data_json FROM justup_requested_companies ORDER BY id').all().map(r=>JSON.parse(r.data_json)), coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { cursors, list, companies, accountCompanies, company, companyPositions, publishCompany,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, requestedCompanies:()=>db.prepare('SELECT data_json FROM justup_requested_companies ORDER BY id').all().map(r=>JSON.parse(r.data_json)), coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }
