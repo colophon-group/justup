@@ -90,6 +90,7 @@ export function SearchWorkspace({
     else workspace.select(id);
   };
   const inputRef = useRef<HTMLTextAreaElement>(null),
+    keepSearchButton = useRef<HTMLButtonElement>(null),
     focusAfterDelete = useRef(false);
   useLayoutEffect(() => {
     if (!active) { setPendingDelete(null); setPendingDiscard(null); }
@@ -389,6 +390,7 @@ export function SearchWorkspace({
         }}
         labelledBy="delete-search-title"
         describedBy="delete-search-description"
+        initialFocus={keepSearchButton}
       >
         <div className="dialog-heading">
           <span className="eyebrow">{t("YOUR SEARCHES")}</span>
@@ -409,8 +411,8 @@ export function SearchWorkspace({
         </p>
         <div className="dialog-actions">
           <button
+            ref={keepSearchButton}
             className="button outline"
-            autoFocus
             onClick={() => setPendingDelete(null)}
           >{t("Keep search")}</button>
           <button

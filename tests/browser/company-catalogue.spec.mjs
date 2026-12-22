@@ -565,6 +565,16 @@ test('a refused link is explained in the reader\'s language, and the answer repl
   expect(calls.filter(call => call.key === 'POST /company-requests').at(-1).body.input).toBe('https://library.example');
 });
 
+test('a website that does not confirm the company is not answered with "try its website"', async ({ page }) => {
+  await readerApi(page, { 'POST /company-requests': ({ body }) => ({ request: companyRequest({ input: body.input, status: 'unresolved', ...(body.input === 'wrong.example' ? { inputWebsite: 'https://wrong.example' } : {}) }) }) });
+  await page.goto('/#request');
+  await page.locator('#request-query').fill('wrong.example'); await page.getByRole('button', { name: 'Find company' }).click();
+  await expect(page.locator('#request-content')).toContainText('Check the address or try the company’s full name.');
+  await page.getByRole('button', { name: 'Try another lead' }).click();
+  await page.locator('#request-query').fill('Acme'); await page.getByRole('button', { name: 'Find company' }).click();
+  await expect(page.locator('#request-content')).toContainText('Try its website or full name.');
+});
+
 for (const [reason, text] of [['research_limit_day', 'Company research has reached today’s limit. Try again after 00:00 UTC.'],
   ['research_limit_month', 'Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.']]) {
   test(`a lookup stopped by the ${reason} spend limit says when research resumes`, async ({ page }) => {
@@ -582,3 +592,115 @@ for (const [reason, text] of [['research_limit_day', 'Company research has reach
     await expect(page.getByRole('heading', { name: 'No confirmed match.' })).toBeFocused();
   });
 }
+
+const requestList = page => page.getByRole('region', { name: 'Your company requests' });
+const beingAdded = { ...accepted('newcomer', 'standard'), candidate: { ...company, id: 'newcomer', name: 'Newcomer', coverage: { state: 'being_added' } }, setup: undefined };
+const listed = { ...accepted('meridian', 'standard'), candidate: meridian };
+
+test('a confirmed request is deleted from the list after a question', async ({ page }) => {
+  let items = [beingAdded, listed];
+  const remove = id => () => { items = items.filter(item => item.id !== id); return { deleted: true }; };
+  const calls = await readerApi(page, {
+    'GET /company-requests': () => ({ items }),
+    'DELETE /company-requests/request-newcomer': remove('request-newcomer'),
+    'DELETE /company-requests/request-meridian': remove('request-meridian'),
+  });
+  const deletions = () => calls.filter(call => call.key.startsWith('DELETE /company-requests/')).map(call => call.key);
+  await page.setViewportSize({ width: 390, height: 1000 });
+  await page.goto('/#request');
+  const open = requestList(page).getByRole('button', { name: 'Delete request: Newcomer', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Delete this request?' });
+  await open.focus(); await page.keyboard.press('Enter');
+  await expect(dialog).toHaveAccessibleDescription('Your request for Newcomer will be deleted. We’re still adding the company, so you’ll no longer see or follow it.');
+  await expect(dialog.locator('.dialog-actions').getByRole('button', { name: 'Keep request' })).toBeFocused();
+  expect(await fits(page)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0); await expect(open).toBeFocused();
+  expect(deletions()).toEqual([]);
+
+  const follows = calls.filter(call => call.key === 'GET /follows').length;
+  await open.click(); await dialog.getByRole('button', { name: 'Delete request' }).click();
+  await expect(page.locator('#confirmation')).toHaveText('Your request has been deleted.');
+  await expect(open).toHaveCount(0);
+  await expect(requestList(page).getByRole('heading', { name: 'Your company requests' })).toBeFocused();
+  await expect.poll(() => calls.filter(call => call.key === 'GET /follows').length).toBeGreaterThan(follows);
+
+  await requestList(page).getByRole('button', { name: 'Delete request: Meridian' }).click();
+  await expect(dialog).toHaveAccessibleDescription('Your request for Meridian will be deleted. The company stays in the catalogue. If you follow it, you still will.');
+  await dialog.getByRole('button', { name: 'Delete request' }).click();
+  await expect(requestList(page)).toHaveCount(0);
+  await expect(page.locator('#request-query')).toBeFocused();
+  expect(deletions()).toEqual(['DELETE /company-requests/request-newcomer', 'DELETE /company-requests/request-meridian']);
+});
+
+test('a deletion that fails keeps the request and can be repeated; one already done counts as deleted', async ({ page }) => {
+  let items = [{ ...beingAdded, scope: 'Research' }, { ...beingAdded, id: 'request-again' }], attempts = 0;
+  await readerApi(page, {
+    'GET /company-requests': () => ({ items }),
+    'DELETE /company-requests/request-again': () => {
+      if (++attempts === 1) return { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } };
+      items = items.filter(item => item.id !== 'request-again');
+      return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
+    },
+  });
+  await page.goto('/#request');
+  await requestList(page).getByRole('button', { name: 'Delete request: Newcomer', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Delete this request?' });
+  await expect(dialog).toHaveAccessibleDescription('This request for Newcomer will be deleted. Your other request for it stays.');
+  await dialog.getByRole('button', { name: 'Delete request' }).click();
+  await expect(dialog.getByRole('status')).not.toBeEmpty();
+  await expect(page.locator('.request-updates li')).toHaveCount(2);
+  await expect(dialog.getByRole('button', { name: 'Delete request' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(requestList(page).getByRole('button', { name: /^Delete request:/ })).toHaveAccessibleName('Delete request: Newcomer, Research');
+});
+
+test('a session check that ends a deletion shows no error, and the question can be answered again', async ({ page }) => {
+  let items = [beingAdded, { ...beingAdded, id: 'request-second' }, { ...beingAdded, id: 'request-third' }], attempts = 0;
+  const calls = await readerApi(page, {
+    'GET /company-requests': () => ({ items }),
+    'DELETE /company-requests/request-newcomer': () => {
+      if (++attempts === 1) return new Promise(() => {});
+      items = items.filter(item => item.id !== 'request-newcomer');
+      return { deleted: true };
+    },
+  });
+  const count = key => calls.filter(call => call.key === key).length;
+  await page.goto('/#request');
+  await requestList(page).getByRole('button', { name: 'Delete request: Newcomer', exact: true }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Delete this request?' }), confirm = dialog.getByRole('button', { name: 'Delete request' });
+  await expect(dialog).toHaveAccessibleDescription('This request for Newcomer will be deleted. Your other requests for it stay.');
+  await confirm.click();
+  await expect(confirm).toHaveAttribute('aria-busy', 'true');
+  await expect.poll(() => attempts).toBe(1);
+  const sessions = count('GET /session');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(() => count('GET /session')).toBeGreaterThan(sessions);
+  await expect(confirm).toHaveAttribute('aria-busy', 'false');
+  await expect(dialog.getByRole('status')).toBeEmpty();
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('#confirmation')).toHaveText('Your request has been deleted.');
+  await expect(page.locator('.request-updates li')).toHaveCount(2);
+  expect(attempts).toBe(2);
+});
+
+test('closing the question after a failed deletion reads the requests and follows again', async ({ page }) => {
+  const calls = await readerApi(page, {
+    'GET /company-requests': { items: [beingAdded] },
+    'DELETE /company-requests/request-newcomer': { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } },
+  });
+  const count = key => calls.filter(call => call.key === key).length;
+  await page.goto('/#request');
+  const open = requestList(page).getByRole('button', { name: 'Delete request: Newcomer', exact: true });
+  await open.click();
+  const dialog = page.getByRole('dialog', { name: 'Delete this request?' });
+  await dialog.getByRole('button', { name: 'Delete request' }).click();
+  await expect(dialog.getByRole('status')).not.toBeEmpty();
+  const requests = count('GET /company-requests'), follows = count('GET /follows');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => [count('GET /company-requests') > requests, count('GET /follows') > follows]).toEqual([true, true]);
+  await open.click(); await expect(dialog).toBeVisible(); await expect(dialog.getByRole('status')).toBeEmpty();
+});
