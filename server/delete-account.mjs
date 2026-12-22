@@ -29,7 +29,7 @@ export function findAccount({ db, address }) {
       .map(({ status, paid_through_at: until }) => ({ status, paidThrough: until === null ? null : new Date(until).toISOString() })), rows };
 }
 
-/** The same deletion as the reader's own. A subscription has to end at Stripe first; until then the account stays closed. */
+/** The same deletion as the reader's own. A subscription has to end at Stripe first; until then the account is closed, and the API finishes. */
 export async function deleteAccount({ auth, accountId }) {
   try { return { accountId, deletion: await auth.deleteAccountById(accountId) ? 'done' : 'no_such_account' }; }
   catch (error) { if (error.code !== 'billing_termination_pending') throw error; return { accountId, deletion: 'waiting_for_billing' }; }

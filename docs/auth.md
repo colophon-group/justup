@@ -123,7 +123,7 @@ node server/delete-account.mjs --delete <account ID>
 | Value | Meaning |
 | --- | --- |
 | `done` | The account and its data are deleted, and the journal repeats that after a restore. |
-| `waiting_for_billing` | The account is closed and the queue is ending its subscription. Run the command again after a few seconds until it prints `done`. |
+| `waiting_for_billing` | The account is closed. The queue ends its subscription, and the API then deletes the account by itself, normally within two minutes. Run `--find` again: `accountId` is null when it is done. |
 | `no_such_account` | No account has this ID, for example because it is deleted already. |
 
 A subscription ends at once and nothing is refunded; a refund is made in Stripe. The command fails with `billing_termination_unavailable` when billing is switched off or the queue is not running, and the account stays as it is. At the end, answer the person that the account is deleted.
