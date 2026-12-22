@@ -3,7 +3,7 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { DAY_MS, problem } from './store.mjs';
 import { compileWireSnapshot, digest } from './hiring-wire-facts.mjs';
-import { postingCountryCode } from './geonames-country-codes.mjs';
+import { postingCountryCode } from '../shared/geonames-country-codes.mjs';
 import { occupationDomain } from './occupation-domains.mjs';
 
 const iso = value => new Date(value).toISOString();

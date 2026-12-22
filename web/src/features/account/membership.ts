@@ -41,8 +41,8 @@ export interface MembershipView {
   hint: MessageKey;
 }
 
-/** Accounts whose checkout the server refuses: not yet verified, or payment or deletion being settled. */
-const cannotBuy = new Set(['limited', 'pending']);
+/** Accounts whose checkout the server refuses: payment or deletion is being settled. */
+const cannotBuy = new Set(['pending']);
 
 export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView {
   const state = accessState(session), billing = session?.capabilities.billing === true;

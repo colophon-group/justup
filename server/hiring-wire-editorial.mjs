@@ -4,7 +4,7 @@
 import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
 import { isDailyLimit } from './anthropic.mjs';
-import { WIRE_LOCALES, WIRE_PHRASE_LENGTH } from './hiring-wire-phrase.mjs';
+import { WIRE_LOCALES, WIRE_PHRASE_LENGTH } from '../shared/hiring-wire-phrase.mjs';
 import { WIRE_METRICS, bounded, digest, exact, token, validateWireSelection, wireError } from './hiring-wire-facts.mjs';
 
 export const WIRE_PROFILE='hiring_wire';

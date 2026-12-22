@@ -5,7 +5,7 @@ read_when: Changing policy configuration, session language metadata or diagnosin
 
 # Policy and processing admission
 
-Registration, login and private processing require reviewed Privacy and Usage metadata for the request language. `JUSTUP_POLICIES_REVIEWED` is the global switch and defaults to false. The server default policy version `product-draft-5` is unreviewed. The static notices themselves are built from `web/policies/` ([web](../web/README.md)).
+Sign-in and private processing require reviewed Privacy and Usage metadata for the request language. `JUSTUP_POLICIES_REVIEWED` is the global switch and defaults to false. The server default policy version `product-draft-5` is unreviewed. The static notices themselves are built from `web/policies/` ([web](../web/README.md)).
 
 ## Bind approval to the served language
 
@@ -15,7 +15,7 @@ The API accepts this configuration, without a settings or consent API:
 - URLs must equal the configured frontend origin plus `/privacy.html` and `/usage.html` for English, or `/privacy.de.html` and `/usage.de.html` for German, with corresponding `fr`, `it`, `es` suffixes. HTTPS is required outside explicit localhost HTTP tests. Query strings, fragments, other origins and mismatched language paths are rejected.
 - `JUSTUP_POLICY_FALLBACKS` optionally maps a requested supported locale to a different explicitly reviewed locale entry. Fallbacks do not chain.
 - The global reviewed flag remains the kill switch for every locale. `JUSTUP_PRIVACY_URL`, `JUSTUP_USAGE_URL`, `JUSTUP_POLICY_VERSION` configure English metadata with the exact same-origin `/privacy.html` and `/usage.html` paths. When no explicit English entry exists, valid legacy metadata supplies its locale approval configuration without a separate per-locale `reviewed` field. Admission still requires global review and the same exact asset proof as an explicit English locale entry. Swapped, arbitrary, localized or decorated URLs cannot supply approval. This configuration never approves the other four locales or creates a fallback.
-- `JUSTUP_POLICY_ASSET_PROOF` is a JSON object with exactly `{origin,sourceCommit,assetsSha256,locales}`. The origin and source commit must match the trusted frontend origin and candidate source. `locales` maps supported page languages to exactly `{version,privacySha256,usageSha256}`. Hashes are lowercase SHA256 values from the reviewed retained frontend inventory. The API never creates this proof. Every requested locale, including English and an explicit fallback, remains unreviewed without a matching proof for its exact served policy version. For an explicit fallback, the binding belongs to the reviewed target pair. Asset proof does not replace global review or matching locale approval configuration.
+- `JUSTUP_POLICY_ASSET_PROOF` is a JSON object with exactly `{origin,sourceCommit,assetsSha256,locales}`. The origin and source commit must match the trusted frontend origin and candidate source. `locales` maps supported page languages to exactly `{version,privacySha256,usageSha256}`. Hashes are lowercase SHA256 values of the notices in the release's web build. The API never creates this proof: the [release build](../deploy/release/README.md) writes it, and the [host](../deploy/host/README.md#deploy) adds the origin and refuses notices whose text the operator has not approved. Every requested locale, including English and an explicit fallback, remains unreviewed without a matching proof for its exact served policy version. For an explicit fallback, the binding belongs to the reviewed target pair. Asset proof does not replace global review or matching locale approval configuration.
 
 Without an explicit entry, valid legacy English metadata or a configured fallback, a locale resolves to its canonical URLs and `product-draft-5`, with `reviewed:false`. An explicit locale entry takes precedence over legacy English values, including an unreviewed entry. Each approved locale retains its own exact URLs/version; there is no inferred translation equivalence.
 
@@ -37,7 +37,7 @@ Before each dispatch and again after waits/before transaction commit, account an
 
 An expired/wrong-build proof, unreviewed locale or changed exact policy metadata prevents inference and new private processing effects. HTTP reports `policy_unavailable` or, during a maintenance failure, `dependency_unavailable`; queued work reports non-retryable `processing_unavailable` separately from provider/network failures. Refresh the session before offering a new submission.
 
-Safe logout and deletion remain available during a policy pause, subject to their own session, CSRF/password and deletion protections. Stored account reads remain owner-bound; result pagination and SSE are processing paths because they can update cursors or enqueue matching. Visitor processing reads retain their policy gate. An account deletion also needs a writable deletion journal.
+Safe logout and deletion remain available during a policy pause, subject to their own session, CSRF, code and deletion protections. Stored account reads remain owner-bound; result pagination and SSE are processing paths because they can update cursors or enqueue matching. Visitor processing reads retain their policy gate. An account deletion also needs a writable deletion journal.
 
 ## Tests
 
