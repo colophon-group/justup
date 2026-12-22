@@ -32,7 +32,7 @@ async function place(root, path, bytes, mode = 0o644) {
 function references(name, source) {
   if (/\bimport\(\s*[^'"\s]|\bnew URL\(\s*[^'"\s][^,()]*,\s*import\.meta\.url/u.test(source)) throw new Error(`Computed module or data path: ${name}`);
   const found = [];
-  for (const [, , specifier] of source.matchAll(/(?:\bfrom\s*|\bimport\s*|\bimport\(\s*)(['"])([^'"\n]+)\1/gu)) {
+  for (const [, , specifier] of source.matchAll(/(?:\bfrom\s*|\bimport\s*|\bimport\(\s*)(['"])([\w@.][\w@./:-]*)\1/gu)) {
     if (specifier.startsWith('node:')) continue;
     if (!/^\.{1,2}\//u.test(specifier)) throw new Error(`Import of a package that is not shipped: ${specifier} in ${name}`);
     found.push(specifier);
