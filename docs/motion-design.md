@@ -86,7 +86,7 @@ Search submission keeps the user’s complete text in place. Do not fade away th
 
 Honor the operating system’s reduced-motion preference. Remove translations, edge animation, color transitions, and the repeating live pulse. State changes are immediate, with the same New labels, eye indicator, counts, newest-first order, and reading-position protection. Infinite scrolling retains its per-job cadence deadline as specified above.
 
-Announce incoming batches through one polite status region, such as “2 new matching positions added.” Do not make the entire feed a live region or announce every frame. Announce the start, the end and a pause of requirement checks and of the hidden-match count once each; numbers that change in between change only on screen. Eye and outbound-link icons have accessible labels. Neither color nor motion is the only way to identify a new or viewed position.
+Announce incoming batches through one polite status region, such as “2 new matching positions added.” Do not make the entire feed a live region or announce every frame. Announce the start, the end and a pause of requirement checks and of the hidden-match count once each; numbers that change in between change only on screen. Announce a lost live connection only when reconnecting keeps failing, and its return after that. Eye and outbound-link icons have accessible labels. Neither color nor motion is the only way to identify a new or viewed position.
 
 ## Verification
 

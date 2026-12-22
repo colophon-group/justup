@@ -242,6 +242,29 @@ async function listen(page) {
   });
   return () => page.evaluate(() => window.heard);
 }
+test('a planned reconnect and an open dialog keep the results connected and say nothing', async ({ page }) => {
+  await open(page); const heard = await listen(page);
+  await page.evaluate(() => { const status = document.querySelector('#live-status'); window.lines = new Set();
+    new MutationObserver(() => window.lines.add(status.textContent)).observe(status, { childList: true, subtree: true, characterData: true }); });
+  fixture.unavailable('reconnect'); await expect.poll(() => fixture.streams.length).toBe(2);
+  fixture.snapshot({ reason: 'resumed' });
+  await page.locator('#account-open').click(); await expect.poll(() => fixture.streams[1].closed).toBe(true);
+  await expect(page.locator('#live-status')).toContainText('Live results connected.');
+  await page.keyboard.press('Escape'); await expect.poll(() => fixture.streams.length).toBe(3);
+  fixture.snapshot({ reason: 'resumed' }); await page.waitForTimeout(300);
+  expect(await page.evaluate(() => [...window.lines])).toEqual([]);
+  expect(await heard()).toEqual([]);
+});
+test('a lost connection is announced once when reconnecting keeps failing, and its return once', async ({ page }) => {
+  await open(page); const heard = await listen(page);
+  // One failed attempt is no news.
+  fixture.rejectStreams(503); fixture.disconnect(); await expect.poll(() => fixture.streams.length, { timeout: 10_000 }).toBe(2);
+  fixture.snapshot({ reason: 'resumed' }); await expect(page.locator('#live-status')).toContainText('Live results connected.');
+  expect(await heard()).toEqual([]);
+  fixture.rejectStreams(503, 4); fixture.disconnect(); await expect.poll(() => fixture.streams.length, { timeout: 20_000 }).toBe(3);
+  fixture.snapshot({ reason: 'resumed' }); await expect(page.locator('#live-supply')).toHaveText('Live results connected.');
+  expect(await heard()).toEqual(['Live results paused. Check again to reconnect.', 'Live results connected.']);
+});
 test('requirement checks and the hidden count are announced at their start and end while the numbers change on screen', async ({ page }) => {
   fixture.setJobs(fixture.jobs.slice(0, 2));
   fixture.setSession(session({ access: access.freePeriodEnded, capabilities: { ...session().capabilities, sse: true, viewed: true } }));
