@@ -1,17 +1,18 @@
 // Three leased tasks at a time, one per place (tasks.mjs PLACES): reader work, background work and billing
 // work run side by side. Only Hiring Wire yields once started, when company research waits in the background
-// place; a started company lookup finishes. Embedders inject handlers; no polling schedule, provider
-// credential loading or production process is started by importing this file.
+// place; a started company lookup finishes. A stopped runner lets running tasks end before it aborts them,
+// because an aborted model call is paid and its answer is lost. Embedders inject handlers; no polling schedule,
+// provider credential loading or production process is started by importing this file.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { reportRefusal } from './database.mjs';
 import { PLACES, placeOf, PREEMPTABLE_KINDS } from './tasks.mjs';
 
-export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,leaseMs=30_000,taskTimeoutMs=90_000,pollMs=1000,onMetric=()=>{},onTaskFinished=()=>{},beforeClaim=()=>{}}={}) {
-  if(!tasks||!handlers||Object.values(handlers).some(h=>typeof h!=='function')||typeof beforeClaim!=='function'||!Number.isInteger(leaseMs)||leaseMs<1000||leaseMs>300_000||!Number.isInteger(taskTimeoutMs)||taskTimeoutMs<1||taskTimeoutMs>120_000||!Number.isInteger(pollMs)||pollMs<10||pollMs>60_000) throw new TypeError('Invalid runner configuration.');
+export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,leaseMs=30_000,taskTimeoutMs=90_000,graceMs=30_000,settleMs=15_000,pollMs=1000,onMetric=()=>{},onTaskFinished=()=>{},beforeClaim=()=>{}}={}) {
+  if(!tasks||!handlers||Object.values(handlers).some(h=>typeof h!=='function')||typeof beforeClaim!=='function'||!Number.isInteger(leaseMs)||leaseMs<1000||leaseMs>300_000||!Number.isInteger(taskTimeoutMs)||taskTimeoutMs<1||taskTimeoutMs>120_000||[graceMs,settleMs].some(ms=>!Number.isInteger(ms)||ms<0||ms>60_000)||!Number.isInteger(pollMs)||pollMs<10||pollMs>60_000) throw new TypeError('Invalid runner configuration.');
   const kindsOf=Object.fromEntries(PLACES.map(place=>[place,Object.keys(handlers).filter(kind=>placeOf(kind)===place)]));
-  const busy=new Set(),controllers=new Map();
+  const busy=new Set(),halts=new Map();
   // The places share one maintenance pass at a time; a synchronous pass returns null.
   let maintenance=null;
   function maintain(){
@@ -19,19 +20,30 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
     const pass=beforeClaim();
     return pass?.then?(maintenance=Promise.resolve(pass).finally(()=>{maintenance=null;})):null;
   }
+  // Puts a task whose handler was stopped back into the queue.
+  function giveBack(task) {
+    const status=tasks.release(task.id,task.leaseToken);
+    if(status==='failed')try{onTaskFinished(task);}catch{}
+    try{onMetric({kind:task.kind,code:status===null?'lease_lost':status==='failed'?'task_interrupted':'task_released'});}catch{}
+    return true;
+  }
   async function runPlace(place,{signal}={}) {
     if(busy.has(place)||signal?.aborted||!kindsOf[place].length)return false;
-    busy.add(place);let task,timer,heartbeat,preemption,abort;
+    busy.add(place);let task,timer,heartbeat,preemption,grace,settling;
+    const drain=()=>{grace=setTimeout(()=>halts.get(place)?.(),graceMs);};
     try {
       const pass=maintain();if(pass)await pass;
       if(signal?.aborted)return false;
       task=tasks.claim({workerId,kinds:kindsOf[place],leaseMs,place});
       if(!task)return false;
-      const controller=new AbortController();controllers.set(place,controller);
+      const controller=new AbortController();
       let rejectBoundary;
       const boundary=new Promise((_,reject)=>{rejectBoundary=reject;});
       const stop=(code)=>{const reason=Object.assign(new Error('Task boundary ended.'),{code});controller.abort(reason);rejectBoundary(reason);};
-      abort=()=>stop('task_timeout');signal?.addEventListener('abort',abort,{once:true});
+      // Once halted, a handler has `settleMs` to end its model process and record the spend.
+      let abandon;const abandoned=new Promise(resolve=>{abandon=resolve;});
+      halts.set(place,()=>{if(settling)return;settling=setTimeout(abandon,settleMs);if(!controller.signal.aborted)stop('runner_stopping');});
+      signal?.addEventListener('abort',drain,{once:true});
       timer=setTimeout(()=>stop('task_timeout'),taskTimeoutMs);
       heartbeat=setInterval(()=>{try{if(!tasks.heartbeat(task.id,task.leaseToken,leaseMs))stop('revision_conflict');}catch{stop('task_interrupted');}},Math.max(250,Math.floor(leaseMs/3)));
       controller.signal.addEventListener('abort',()=>rejectBoundary(controller.signal.reason??Object.assign(new Error('Task aborted.'),{code:'task_timeout'})),{once:true});
@@ -45,12 +57,22 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
       const handling=Promise.resolve().then(()=>handlers[task.kind](task,{signal:controller.signal}));
       try {result=await Promise.race([handling,boundary]);}
       catch(error){
-        // A background task may hold a model process, and a billing task a Stripe request: their place starts
+        const stopping=error.code==='runner_stopping';
+        // A background task may hold a model call, and a billing task a Stripe request: their place starts
         // nothing else until the cancelled handler has settled.
-        if(place!=='reader') {
-          try{await handling;}catch(cause){error=cause;}
+        if(place!=='reader'||stopping) {
+          const settled=await Promise.race([handling.then(value=>({value}),cause=>({cause})),abandoned]);
+          if(settled?.cause)error=settled.cause;
+          if(stopping){
+            // Without an end its spend may still change: the lease runs out, as after a crash.
+            if(!settled)return true;
+            result=settled.value;
+            // A billing task has noted at its operation how far it came, and is not repeated.
+            const ended=result?.committed===true||['succeeded','warning'].includes(result?.status)||task.kind.startsWith('billing_');
+            if(!ended)return giveBack(task);
+          }
         }
-        result={status:'failed',errorCode:['task_timeout','revision_conflict','task_interrupted'].includes(error.code)?error.code:'task_failed'};
+        result??={status:'failed',errorCode:['task_timeout','revision_conflict','task_interrupted'].includes(error.code)?error.code:'task_failed'};
       }
       if(preemptable&&controller.signal.reason?.code==='task_preempted') {
         const paused=tasks.pauseBackground(task.id,task.leaseToken);
@@ -65,7 +87,7 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
       if(completed)try{onTaskFinished(task);}catch{}
       try{onMetric({kind:task.kind,code:completed?result.errorCode??result.status:'lease_lost'});}catch{}
       return true;
-    } finally {clearTimeout(timer);clearInterval(heartbeat);clearInterval(preemption);signal?.removeEventListener('abort',abort);controllers.delete(place);busy.delete(place);}
+    } finally {clearTimeout(timer);clearInterval(heartbeat);clearInterval(preemption);clearTimeout(grace);clearTimeout(settling);signal?.removeEventListener('abort',drain);halts.delete(place);busy.delete(place);}
   }
   // Runs one task in the first free place that has work, in PLACES order.
   async function runOnce({signal}={}) {
@@ -78,15 +100,20 @@ export function createRunner({tasks,handlers,workerId=`runner-${randomUUID()}`,l
       while(!signal?.aborted){const worked=await runPlace(place,{signal});if(!worked)try{await delay(pollMs,undefined,{signal});}catch{break;}}
     }));
   }
-  return {runOnce,runPlace,run,stop:()=>{for(const controller of controllers.values())controller.abort(Object.assign(new Error('Runner stopped.'),{code:'task_timeout'}));},ready:()=>busy.size<PLACES.length,workerId};
+  // Ends the grace of the running tasks at once.
+  const stop=()=>{for(const halt of halts.values())halt();};
+  return {runOnce,runPlace,run,stop,ready:()=>busy.size<PLACES.length,workerId};
 }
 
 // CLI bootstrap is a fixed reviewed module. Operator JSON supplies bounded
 // configuration, never a module, command or browser/model-supplied path.
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
-  const shutdown=new AbortController();process.once('SIGTERM',()=>shutdown.abort());process.once('SIGINT',()=>shutdown.abort());let deps;
-  try{const module=await import('./runner-adapter.mjs');deps=await module.createRunnerDependencies();await createRunner(deps).run({signal:shutdown.signal});}
+  const shutdown=new AbortController();let deps,runner;
+  // A second signal ends the grace.
+  for(const name of ['SIGTERM','SIGINT'])process.on(name,()=>{if(shutdown.signal.aborted)runner?.stop();else shutdown.abort();});
+  try{const module=await import('./runner-adapter.mjs');deps=await module.createRunnerDependencies();runner=createRunner(deps);await runner.run({signal:shutdown.signal});}
   // Of the startup errors only the AI filter's fixed refusals are printed; others can hold configuration.
   catch(error){if(!reportRefusal(error))console.error(error?.code==='jev_not_qualified'?`Runner could not start. ${error.message}`:'Runner could not start.');process.exitCode=1;}
-  finally{await deps?.close?.();}
+  // A handler that did not settle must not keep the process alive.
+  finally{await deps?.close?.();process.exit();}
 }

@@ -107,6 +107,11 @@ test('the lock keeps the second run waiting until the first has ended', { skip: 
   assert.ok(Number(started) >= Number(ended.split('\n')[1]));
 });
 
+test('a stop reaches only the runner itself, with time for its running tasks', () => {
+  const lines = units.get('justup-preview-runner.service').split('\n');
+  for (const line of ['KillMode=mixed', 'TimeoutStopSec=60s']) assert.ok(lines.includes(line), line);
+});
+
 test('logs leave within seven days: one-day files, deleted at six days', async () => {
   const lines = (await readFile(join(here, 'justup.journald.conf'), 'utf8')).split('\n');
   for (const line of ['MaxFileSec=1day', 'MaxRetentionSec=6day']) assert.ok(lines.includes(line), line);
