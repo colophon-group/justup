@@ -246,3 +246,22 @@ test('a mismatched company identity cannot publish wrong facts under the request
   expect(await page.content()).not.toContain('WRONG_COMPANY_CANARY');
   expect(await page.locator('head').innerHTML()).not.toContain('Wrong company facts.');
 });
+
+test('the edition date hydrates from the server render and then shows the reader\'s own day', async ({ page }) => {
+  const problems = []; page.on('pageerror', error => problems.push(error.message));
+  page.on('console', message => { if (message.type() === 'error' && /hydrat/i.test(message.text())) problems.push(message.text()); });
+  await mockApi(page, { 'GET /session': session({ user: null }) });
+  // Fix the server's render time: Sunday in UTC is already Monday in this file's time zone, UTC+14.
+  let rendered;
+  await page.route(origin + '/', async route => {
+    const response = await route.fetch(), html = await response.text();
+    rendered = html.match(/&quot;renderedAt&quot;:&quot;([^&]+)&quot;/)[1];
+    const serverDate = /(<time id="edition-date")[^>]*>[^<]*</;
+    expect(html).toMatch(serverDate);
+    await route.fulfill({ response, body: html.replaceAll(rendered, '2026-12-06T12:00:00.000Z').replace(serverDate, '$1 datetime="2026-12-06">SUNDAY, 6 DECEMBER 2026<') });
+  });
+  await page.goto('/');
+  await expect(page.locator('#edition-date')).toHaveText('MONDAY, 7 DECEMBER 2026');
+  await expect(page.locator('#edition-date')).toHaveAttribute('datetime', '2026-12-07');
+  expect(problems).toEqual([]);
+});

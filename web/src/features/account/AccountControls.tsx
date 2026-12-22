@@ -51,7 +51,7 @@ export interface AccountControlsProps {
   onBeforeAuthenticate?: (signal: AbortSignal) => Promise<void>;
 }
 export function AccountControls({ client, interfaceLanguage, session, dialog, onDialogChange, onSignIn, onSessionRefresh, onAuthenticationRecovery, onSignedOut, motionChoice, onMotionChoiceChange, signInReason, onBeforeAuthenticate }: AccountControlsProps) {
-  const { t, notice, override, locale, browserLanguages } = useInterfaceLocale();
+  const { t, notice, override, explicitRequestLocale, locale, browserLanguages } = useInterfaceLocale();
   const state = accessState(session), access = accessText(state, locale);
   const browserLocale = resolveInterfaceLocale({ browserLanguages });
   const suspended = useDialogSuspended();
@@ -205,7 +205,7 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
             <section className="settings-section" id="settings-display" aria-labelledby="settings-display-title">
               <span className="eyebrow" id="settings-display-title">{t("Language & display")}</span>
               <label className="settings-label" htmlFor="interface-language">{t("Interface language")}</label>
-              <select id="interface-language" value={override ?? ''} disabled={interfaceLanguage.disabled} aria-disabled={interfaceLanguage.busy} aria-busy={interfaceLanguage.busy}
+              <select id="interface-language" value={explicitRequestLocale ?? override ?? ''} disabled={interfaceLanguage.disabled} aria-disabled={interfaceLanguage.busy} aria-busy={interfaceLanguage.busy}
                 onChange={event => { if (!interfaceLanguage.busy) void interfaceLanguage.choose(parseInterfaceLocale(event.target.value)); }}>
                 <option value="">{t("Browser preference")}</option>
                 {interfaceLanguage.supported.map(value => <option key={value} value={value}>{localeName[value]}</option>)}
@@ -234,8 +234,8 @@ export function AccountControls({ client, interfaceLanguage, session, dialog, on
         <button id="auth-submit" className="button dark" disabled={busy}>{t("Continue ↗")}</button>
         <p id="auth-status" role="status">{notice(authError)}</p>
       </form>
-      <p id="sign-in-unavailable" role="status" hidden={loginEnabled}>{!session || reviewed ? t("Account access is unavailable right now. Please try again later.") : t("Account access is unavailable until the published notices and data protections are verified for this service.")}</p>
-      {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("For account access, the reviewed notices are in {language}.", {language: localeName[policyLinks.fallbackLocale]})}</p> : null}
+      <p id="sign-in-unavailable" role="status" hidden={loginEnabled}>{t("Sign-in is unavailable right now. Try again later.")}</p>
+      {policyLinks?.fallbackLocale ? <p className="small-print" id="policy-language-fallback">{t("Our privacy notice and terms are in {language}.", {language: localeName[policyLinks.fallbackLocale]})}</p> : null}
       <p className="small-print">{t("Before signing in, read our")}{" "}<a href={policyLinks?.privacy ?? policyDocument(locale, "privacy")}>{t("Privacy notice")}</a>{" "}{t("and")}{" "}<a href={policyLinks?.usage ?? policyDocument(locale, "usage")}>{t("Terms")}</a>.</p>
     </Dialog>
     <Dialog id="delete-account-dialog" open={dialog === 'delete-account'} onClose={() => onDialogChange(null)} labelledBy="delete-account-title">
