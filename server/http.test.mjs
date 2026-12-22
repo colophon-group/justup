@@ -102,6 +102,10 @@ test('origin, CSRF and body limits run before private injected services; guests 
   assert.equal(s.calls.length, 0);
   const ok = await s.request('/searches', { method: 'POST', headers, body: '{}' }); assert.equal(ok.res.status, 202);
   assert.equal(s.calls[0].accountId, 'account-a'); assert.equal(s.calls[0].viewer.account.id, 'account-a');
+  // Routes get the keyed client network, never the address; the company host limit counts per network with it.
+  const { networkKey } = s.calls[0];
+  assert.match(networkKey, /^[A-Za-z0-9_-]{43}$/u); assert.equal(networkKey.includes('127.0.0.1'), false);
+  await s.request('/searches', { method: 'POST', headers, body: '{}' }); assert.equal(s.calls.at(-1).networkKey, networkKey);
 });
 test('task status is owner-only and generic stored output never reaches HTTP', async (t) => {
   const s = await setup(t); const login = await s.login();
