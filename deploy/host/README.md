@@ -298,9 +298,10 @@ journal knows. Until the restore has ended, a deployment and a rollback only swi
   after the key was taken out of the configuration, and when the restored database has customers of Stripe. While a restore is
   open, a second one on a host without a key never opens the site by itself.
 
-**After every restore both model providers are off,** because the spending recorded in the backup is older than what was spent. New
-searches, the AI filter, company research and the Hiring Wire stand still until you clear both halts. With any other reason than the
-recorded one, `clear-halt` changes nothing and prints the totals of the day and the month. Compare them with the provider's console first:
+**After every restore both model providers are off,** because the spending recorded in the backup is older than what was
+spent. New searches, the AI filter, company research and the Hiring Wire stand still until you clear both halts. With any
+other reason than the recorded one, `clear-halt` changes nothing and prints the totals of the day and the month. Compare
+them with the provider's console first:
 
 ```sh
 ssh justup-deploy@<host> clear-halt anthropic show
@@ -309,9 +310,9 @@ ssh justup-deploy@<host> clear-halt typesafe show
 ssh justup-deploy@<host> clear-halt typesafe restored_database
 ```
 
-What was spent after the backup is missing from the totals, so the limits of that day and month allow that much more. When the console shows much
-more than the totals, wait with clearing until the next day, or the next month. This halt replaces an earlier one of the same provider that was in
-the backup.
+What was spent after the backup is missing from the totals, so the limits of that day and month allow that much more. When
+the console shows much more than the totals, wait with clearing until the next day, or the next month. This halt replaces an
+earlier one of the same provider that was in the backup.
 
 After losing the host:
 
@@ -330,20 +331,24 @@ After losing the host:
    ssh root@<host> justup-deploy restore-opened <backupPublicKey>
    ```
 
-3. Stop Justup again and make up for what happened after the last copies:
-
-   - **Deletions** made after the journal copy are back. `journalCopiedAt` in the answer to `restore-opened` is the time of the copy, usually up to an hour or
-     two before the host was lost. Look for proven deletions since then as in step 4 of the [next section](#when-the-journal-is-lost-everywhere).
-     When there are some, add them and do its steps 5 and 6. The owner decides before the site opens how the people with an account are told that something they
-     deleted may be back and has to be deleted again.
-   - **Purchases** made after the set are in the `billing` part of the answer to `restore-opened`. Handle every entry as
-     [Operate backups](../../server/README.md#operate-backups) says: these people pay and have no access.
-   - **Accounts, searches and company requests** made after the set are gone. Nothing can bring them back.
-
-   Then start the API, the runner and the tunnel with `systemctl enable --now`, in this order, and clear the halts of both model providers as above.
+3. [Stop Justup](#stop-justup) again, [make up for what came after the last copies](#make-up-for-what-came-after-the-last-copies),
+   and start the API, the runner and the tunnel with `systemctl enable --now`, in this order. Then clear the halts of both
+   model providers as above.
 4. Run `justup-deploy start-ingest` and, when its run is accepted, `justup-deploy start-backups restored`. See
    `systemctl start justup-backup.service` succeed.
 5. Delete `opened` and the downloaded objects on the owner's machine.
+
+### Make up for what came after the last copies
+
+After losing the host, with Justup stopped:
+
+- **Deletions** made after the journal copy are back. `journalCopiedAt` in the answer to `restore-opened` is the time of
+  that copy. Look for proven deletions since then as in step 4 of the [next section](#when-the-journal-is-lost-everywhere).
+  When there are some, add them and do its steps 5 and 6. The owner decides before the site opens how the people with an
+  account are told that something they deleted may be back and has to be deleted again.
+- **Purchases** made after the set are in the list that the comparison with Stripe printed. Handle every entry as
+  [Operate backups](../../server/README.md#operate-backups) says: these people pay and have no access.
+- **Accounts, searches and company requests** made after the set are gone, and nothing brings them back.
 
 ### When the journal is lost everywhere
 
@@ -395,8 +400,8 @@ order it, and the site stays closed until step 8. Work as root on the host:
    not delete: ask the reader.
 
    For each proven deletion, append a line to `/srv/justup_preview/journal/deletion-journal.jsonl` with the time in
-   milliseconds and the account's ID: `{"at":<time>,"kind":"account","id":"<id>"}`. This prints the ID. Type the address of the
-   request, or the `sub_…` or `cus_…` number from Stripe, then press Enter and Ctrl-D:
+   milliseconds and the account's ID: `{"at":<time>,"kind":"account","id":"<id>"}`. This prints the ID. Type the address of
+   the request, or the `sub_…` or `cus_…` number from Stripe, then press Enter and Ctrl-D:
 
    ```sh
    runuser -u justup-preview-api -- /srv/justup_preview/current/runtime/bin/node --no-warnings -e '
@@ -406,8 +411,12 @@ order it, and the site stays closed until step 8. Work as root on the host:
        ON b.account_id = a.id WHERE a.email = lower(:known) OR b.customer_id = :known OR b.subscription_id = :known`).all({ known }));'
    ```
 
-   `[]` means that the set does not have the account, or not yet its purchase; then there is nothing to add. Other deletions cannot be found. The owner decides before the site opens how
-   the people with an account are told that something they deleted may be back.
+   `[]` for an address means that the set does not have the account, so there is nothing to add. `[]` for a number means only
+   that the set does not have the purchase; the account can still be there. Then type the e-mail address of the customer in
+   Stripe. The payer typed it and nobody checked it, so when it finds an account, ask the reader before you add it.
+
+   Other deletions cannot be found. The owner decides before the site opens how the people with an account are told that
+   something they deleted may be back.
 
 5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
    place. When a command fails, the ones after it do not run:
@@ -425,15 +434,15 @@ order it, and the site stays closed until step 8. Work as root on the host:
    ```
 
 6. Compare the database with Stripe, and handle everything the answer lists as
-   [Operate backups](../../server/README.md#operate-backups) says. The API does not start before this has completed. No restore of `justup-deploy` is open
-   here, so the command only compares and starts nothing:
+   [Operate backups](../../server/README.md#operate-backups) says. The API does not start before this has completed. No
+   restore of `justup-deploy` is open here, so the command only compares and starts nothing:
 
    ```sh
    ssh justup-deploy@<host> check-billing
    ```
 
-   Without sales the runner has no Stripe key, and the command refuses. If nobody ever paid, record in the shell of step 5 that there is
-   nothing to compare:
+   Without sales the runner has no Stripe key, and the command refuses. If nobody ever paid, record in the shell of step 5
+   that there is nothing to compare:
 
    ```sh
    runuser -u justup-preview-api -- env JUSTUP_DB_PATH=$state/preview.sqlite JUSTUP_SHARED_STATE=true \
