@@ -383,5 +383,21 @@ test('a research task that fails outside its handler leaves the request unresolv
   assert.equal(retry.body.request.reason, undefined);
   lease = tasks.claim({ workerId: 'runner', leaseMs: 1000 }); clock += 1001; tasks.recover();
   [item] = (await service.route(ctx('GET'))).body.items;
-  assert.equal(tasks.get('owner-a', lease.id).status, 'failed'); assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_unavailable');
+  assert.equal(tasks.get('owner-a', lease.id).status, 'failed'); assert.equal(item.status, 'unresolved'); assert.equal(item.reason, 'research_interrupted');
+});
+
+test('a lookup that waited while a release changed is told as interrupted, one without permission as unavailable', async (t) => {
+  const db = new DatabaseSync(':memory:'); t.after(() => db.close());
+  let key = 'release-1', calls = 0; const tasks = createTasks({ db, now: () => AT });
+  const service = createCompanyService({ db, feed: { companies: () => ({ items: [] }) }, tasks, model: { resolveCompany: async () => { calls++; return candidate(); } }, now: () => AT,
+    ownerAuthority: () => key && { processingPolicy: { key } } });
+  const ctx = (method, payload) => ({ method, path: '/company-requests', body: payload, viewer: { account: { id: 'owner-a' } }, accountId: 'owner-a' });
+  const lookup = async (requestKey, next) => {
+    assert.equal((await service.route(ctx('POST', body(requestKey)))).status, 202); key = next;
+    const lease = tasks.claim({ workerId: 'runner' }), result = await service.runTask(lease); tasks.complete(lease.id, lease.leaseToken, result);
+    return [result.errorCode, (await service.route(ctx('GET'))).body.items[0].reason];
+  };
+  assert.deepEqual(await lookup('waited', 'release-2'), ['task_interrupted', 'research_interrupted']);
+  assert.deepEqual(await lookup('again', null), ['processing_unavailable', 'research_unavailable']);
+  assert.equal(calls, 0);
 });

@@ -57,6 +57,14 @@ test('a locked database ends the pass, is tried again soon and is shown only whe
   const locked = setup(); locked.broken.accounts = busy; locked.run(); assert.equal(locked.maintenance.accountsClean(), false, 'a start under a lock stays closed until a pass succeeds');
 });
 
+test('a pass that meets a lock leaves the log alone, and the next free one cuts it once, after everything else', () => {
+  const ran = []; let lock = true;
+  const maintenance = createMaintenance({ now: () => AT, services: [], journal: { maintain: () => ran.push('journal') }, truncateLog: () => { ran.push('cut'); return null; },
+    auth: { cleanup() { if (lock) busy(); ran.push('accounts'); } } });
+  assert.equal(maintenance.run(), 5_000); assert.deepEqual(ran, []);
+  lock = false; assert.equal(maintenance.run(), 60_000); assert.deepEqual(ran, ['accounts', 'journal', 'cut']);
+});
+
 test('a halted provider is told once, with its reason', () => {
   const f = setup(), halt = { provider: 'anthropic', reason: 'provider_limit', since: '2026-12-22T11:00:00.000Z' }; f.halts.push(halt); f.run(); f.run();
   assert.deepEqual(f.events, [{ event: 'provider_halted', ...halt }]); assert.equal(f.maintenance.state().ok, true);
