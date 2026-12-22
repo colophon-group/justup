@@ -33,7 +33,7 @@ test('a full sweep pages the whole window, reads no description and commits one 
   const f = setup(t, { count: PAGE_SIZE * 2 + 7 });
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 507, seen: 507, new: 507,
-    updated: 0, closed: 0, withdrawn: 0, failed: 0, companyLookupError: null, durationMs: undefined, hosts: undefined });
+    updated: 0, closed: 0, withdrawn: 0, failed: 0, companiesUnread: 0, companyLookupError: null, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.lines, [summary]);
   // Request counts per host are in the log line; with a frozen clock every paced start is a recorded pause.
   // Three sweep pages and one company lookup, 500 ms apart at 120/min.
@@ -74,7 +74,7 @@ test('a later sweep adds, updates, closes and withdraws postings', async (t) => 
   const runStart = f.now();
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 4, seen: 4, new: 1,
-    updated: 1, closed: 2, withdrawn: 1, failed: 0, companyLookupError: null, durationMs: undefined, hosts: undefined });
+    updated: 1, closed: 2, withdrawn: 1, failed: 0, companiesUnread: 0, companyLookupError: null, durationMs: undefined, hosts: undefined });
   const lookups = f.source.calls.search.filter(({ search }) => search.collection === 'job_posting' && search.filter_by.startsWith('id:='));
   assert.equal(lookups.length, 1);
   assert.deepEqual(lookups[0].search.filter_by, 'id:=[`job-0001`,`job-0002`,`job-0003`,`job-0004`]');
@@ -349,7 +349,8 @@ test('an ambiguous company row records no website; a failed company lookup leave
   f.source.fail = (kind, call, search) => (kind === 'search' && search?.collection === 'company' ? new Response('{}', { status: 400 }) : null);
   f.advance(60_000);
   const failed = await f.run();
-  assert.deepEqual([failed.status, failed.seen, failed.companyLookupError], ['succeeded', 2, 'search_unavailable']);
+  assert.deepEqual([failed.status, failed.seen, failed.companiesUnread, failed.companyLookupError], ['succeeded', 2, 2, 'search_unavailable']);
+  assert.equal(f.store.latestSweep().companies_unread, 2);
   assert.equal(f.feed.coverage().stale, false);
   f.source.fail = () => null; f.advance(60_000);
   assert.equal((await f.run()).companyLookupError, null);

@@ -139,6 +139,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL, newest_source_at INTEGER, found INTEGER,
       seen INTEGER NOT NULL DEFAULT 0, new INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
       closed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, error TEXT,
+      -- Companies without a known official host whose lookup failed; the next run asks again.
+      companies_unread INTEGER NOT NULL DEFAULT 0,
       CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS justup_ingest_runs_succeeded ON justup_ingest_runs(id) WHERE status = 'succeeded';
@@ -224,9 +226,10 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // before the transaction, so the write lock is held for the changes alone.
     // A source that answers with a fraction of its postings must not hide the
     // rest, so a large absence is refused unless `acceptDrop` is set.
-    function commit({ verifiedAt, found = null, companyIdentities: identities = [], acceptDrop = false }) {
+    function commit({ verifiedAt, found = null, companyIdentities: identities = [], companiesUnread = 0, acceptDrop = false }) {
       if (!Number.isSafeInteger(verifiedAt) || verifiedAt < observedThrough || verifiedAt > Date.now() + 60_000
-          || (found != null && (!Number.isSafeInteger(found) || found < 0))) throw problem('invalid_import');
+          || (found != null && (!Number.isSafeInteger(found) || found < 0))
+          || !Number.isSafeInteger(companiesUnread) || companiesUnread < 0) throw problem('invalid_import');
       const companyIdentities = validateCompanyIdentities(identities);
       const { listed, missing, redated } = absence(), withdrawn = missing + redated;
       if (!acceptDrop && largeShare(withdrawn, listed)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
@@ -263,9 +266,9 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
             WHERE true ON CONFLICT(id) DO UPDATE SET name=excluded.name,slug=excluded.slug,newest_posting_at=max(newest_posting_at,excluded.newest_posting_at)
             WHERE name<>excluded.name OR slug IS NOT excluded.slug OR newest_posting_at<excluded.newest_posting_at;`);
         recordCompanyIdentities(db, companyIdentities, verifiedAt);
-        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed)
-          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
-          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed);
+        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread)
+          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
+          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread);
         db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
         // A posting older than the window cannot be listed again: its discovery time never changes.
         db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run((Math.floor(startedAt / DAY_MS) - POSTING_RETENTION_DAYS) * DAY_MS);

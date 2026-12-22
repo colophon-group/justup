@@ -33,7 +33,8 @@ Each run is one process:
 4. **Companies.** Companies without a recorded official host are read from the `company` collection
    (`id,website`, 250 IDs per request). The website is recorded as the host if it is HTTPS on a public hostname
    that is not an applicant-tracking-system domain. An ID the index returns more than once counts as unknown. The
-   host is optional: a failed read is logged, and the next run asks again. Every swept posting is kept whatever its
+   host is optional: after a failed read the run commits without the rest, counts them in its record, and the next run
+   asks again. Every swept posting is kept whatever its
    company or host ([Sources](#sources)).
 5. **Commit.** The staged sweep is compared with the store and the differences are written in one SQLite
    transaction. Either the whole run is committed or nothing is.
@@ -116,7 +117,7 @@ with `timeout` instead of committing a partial window.
 The run prints one JSON line. On success:
 
 ```json
-{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"companyLookupError":null,"durationMs":61234,
+{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"companiesUnread":0,"companyLookupError":null,"durationMs":61234,
  "hosts":{"key":{"requests":1,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":null},
           "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":97500,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}}}}
 ```
@@ -126,8 +127,8 @@ The run prints one JSON line. On success:
 `found` is the source's count for the window, `seen` the postings stored as listed, `new` those not stored before,
 `updated` those whose listing fields changed or that reopened, `closed` the closures and reservations recorded, `withdrawn` the postings of the window that
 lost their listing without either,
-`failed` the malformed hits and the records withheld as invalid, and `companyLookupError` the error class that ended
-the company reads early, or `null`. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
+`failed` the malformed hits and the records withheld as invalid, `companiesUnread` the companies without a
+host that could not be read, and `companyLookupError` the error class that ended those reads, or `null`. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).
 On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"durationMs":…,"hosts":{…}}`
 (plus `refused` after [an incomplete answer](#incomplete-answers)),

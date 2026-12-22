@@ -243,9 +243,9 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
     // without a recorded one. The host is optional: a failed lookup leaves the
     // rest to the next run.
     const companyIdentities = [];
-    let companyLookupError = null;
+    const unidentified = sweep.unidentifiedCompanies();
+    let companiesUnread = unidentified.length, companyLookupError = null;
     try {
-      const unidentified = sweep.unidentifiedCompanies();
       for (let start = 0; start < unidentified.length; start += COMPANY_BATCH) {
         const batch = unidentified.slice(start, start + COMPANY_BATCH), websites = new Map();
         const rows = documents(await client.query({ collection: 'company', q: '*', query_by: 'name', filter_by: idFilter(batch),
@@ -257,14 +257,15 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
           if (!domain) continue;
           try { companyIdentities.push(...validateCompanyIdentities([{ companyId, officialDomain: domain }])); } catch { /* Not an official host. */ }
         }
+        companiesUnread -= batch.length;
       }
     } catch (error) {
       if (!(error instanceof SourceFailure)) throw error;
       companyLookupError = error.code;
     }
-    const result = sweep.commit({ verifiedAt: now(), found, companyIdentities, acceptDrop });
+    const result = sweep.commit({ verifiedAt: now(), found, companyIdentities, companiesUnread, acceptDrop });
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
-      closed: result.closed, withdrawn: result.withdrawn, failed: result.failed + rejected, companyLookupError, durationMs: now() - startedAt,
+      closed: result.closed, withdrawn: result.withdrawn, failed: result.failed + rejected, companiesUnread, companyLookupError, durationMs: now() - startedAt,
       hosts: client.stats() };
     log(summary);
     return summary;
