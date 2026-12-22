@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { freeWeekAddress } from './account-provider-clients.mjs';
+import { mailboxOf } from './account-provider-clients.mjs';
 import { createAuth } from './auth.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createFreeWeekRecords, FREE_WEEK_RECORD_DAYS } from './free-week.mjs';
@@ -85,8 +85,8 @@ test('a used week counts for 365 days after its end, whether or not cleanup ran'
 });
 
 test('the spellings of one mailbox share a week and keep separate accounts', t => {
-  assert.equal(freeWeekAddress('A.b+x@Googlemail.com'), 'ab@gmail.com'); assert.equal(freeWeekAddress('Name+a+b@example.com'), 'name@example.com');
-  for (const whole of ['+x@example.com', 'a.b@example.com', 'ab@example.com']) assert.equal(freeWeekAddress(whole), whole);
+  assert.equal(mailboxOf('A.b+x@Googlemail.com'), 'ab@gmail.com'); assert.equal(mailboxOf('Name+a+b@example.com'), 'name@example.com');
+  for (const whole of ['+x@example.com', 'a.b@example.com', 'ab@example.com']) assert.equal(mailboxOf(whole), whole);
   const f = fixture(t), first = f.signIn('A.b+x@Googlemail.com');
   f.setTime(START + 3 * DAY);
   for (const email of ['ab@gmail.com', 'a.b@gmail.com', 'AB@GMAIL.COM']) assert.equal(f.access(f.signIn(email)).until, iso(DATE), email);
@@ -94,6 +94,9 @@ test('the spellings of one mailbox share a week and keep separate accounts', t =
   f.signIn('name@example.com'); for (let index = 0; index < 20; index++) f.signIn(`name+${index}@example.com`);
   assert.equal(f.rows().length, 2);
   f.signIn('na.me@example.com'); assert.equal(f.rows().length, 3);
+  // Proton has one mailbox for both.
+  f.signIn('f.oo@proton.me'); assert.equal(f.rows().length, 4);
+  f.setTime(START + 60 * DAY); assert.equal(f.access(f.signIn('foo@pm.me')).kind, 'expired'); assert.equal(f.rows().length, 4);
 });
 
 test('a deleted account leaves only a keyed hash, the ID of the key and the date the week ends', async t => {

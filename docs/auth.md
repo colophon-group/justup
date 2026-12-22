@@ -71,7 +71,7 @@ A cookie also counts only from the account's `browsers_known_from` on, by the st
 
 ## Limits
 
-Code requests count in one of two ways. A **site** is an IPv4 address or an IPv6 /48, a **network** an IPv4 address or an IPv6 /64. A **mailbox** is where the mail for an address arrives. What follows `+` does not matter, nor do dots at Gmail and dots, hyphens and underscores at Proton. The domains of Gmail count as one, as do those of Proton, of iCloud and of Yandex, and `x@name.fastmail.com` counts as `name@fastmail.com`. The mailbox is used for counting only and never finds an account. Spellings that only a customer's own domain knows count apart.
+Code requests count in one of two ways. A **site** is an IPv4 address or an IPv6 /48, a **network** an IPv4 address or an IPv6 /64. A **mailbox** is where the mail for an address arrives. What follows `+` does not matter, nor do dots at Gmail and dots, hyphens and underscores at Proton. The domains of Gmail count as one, as do those of Proton, of iCloud and of Yandex, and `x@name.fastmail.com` counts as `name@fastmail.com`. The mailbox is used for counting only, here and for the [free week](account-billing.md#the-free-week), and never finds an account. Spellings that only a customer's own domain knows count apart.
 
 | Who asks | Limit | An hour | A UTC day |
 | --- | --- | --- | --- |

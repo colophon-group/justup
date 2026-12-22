@@ -244,8 +244,8 @@ access for seven days, or longer around the [opening of the sale](#open-and-clos
 An address gets one week. When a week starts, `free-week.mjs` writes an HMAC-SHA-256 of the address and the date the
 week ends (the next 00:00 UTC) to `access_free_week_uses`, without a link to the account. Deleting the account leaves that row. An account created
 again has access until that date, but never longer than a week, or none. A row counts until 365 days after that date
-(`FREE_WEEK_RECORD_DAYS`, the number the privacy notice names) and is then removed by maintenance. For this check alone,
-`name+anything@` counts as `name@`, and Gmail addresses count without dots and as `gmail.com`; accounts stay separate.
+(`FREE_WEEK_RECORD_DAYS`, the number the privacy notice names) and is then removed by maintenance. For this check
+all spellings of one [mailbox](auth.md#limits) count as one address, for example with `+anything` or with dots at Gmail; accounts stay separate.
 
 `JUSTUP_FREE_WEEK_KEY` is the HMAC key. It must differ from the sign-in code key. Without it the server can read,
 delete and prepare a restored database, but a first sign-in answers `dependency_unavailable`. To change it, set the old
