@@ -2,6 +2,7 @@
 // request shape behind the ordinary client and spend ledger, with no network:
 // the adapter, its ledger reservations and its output checks all run as live.
 import { createModelClient, MODELS, readModelLimits, WORKLOADS } from './anthropic.mjs';
+import { WIRE_LOCALES } from '../shared/hiring-wire-phrase.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { localInterpretation } from './local-providers.mjs';
 
@@ -10,16 +11,21 @@ export const FAKE_MODEL = 'fake-model';
 const FAKE_CATALOGUE = Object.freeze({ ...MODELS, [FAKE_MODEL]: MODELS[WORKLOADS.search_intent.model] });
 const FAKE_MODELS = Object.freeze(Object.fromEntries(Object.keys(WORKLOADS).map((workload) => [workload, FAKE_MODEL])));
 
-// An answer that asks for tools instead of answering: [{name, input}].
-const TOOL_USE = Symbol('toolUse');
-export const toolUse = (calls) => ({ [TOOL_USE]: calls });
-
-// The Wire selection: read the facts, then pick up to six with the most current activity.
-export function fakeWireSelection({ snapshot }, results) {
-  const facts = results.find((result) => result.name === 'read_facts')?.result;
-  if (!facts) return toolUse([{ name: 'read_facts', input: {} }]);
-  return { snapshotId: snapshot.id, items: [...facts].sort((a, b) => b.current - a.current || a.id.localeCompare(b.id)).slice(0, 6)
-    .map((fact) => ({ factId: fact.id, angle: 'counts' })) };
+// One canned phrase per metric, in the order en, de, fr, it, es.
+const WIRE_PHRASES = Object.freeze({
+  increase: ['Listing activity picks up', 'Stellenaktivität nimmt zu', 'Les annonces accélèrent', 'L’attività degli annunci accelera', 'Aumentan las nuevas ofertas'],
+  decrease: ['A quieter week at the source', 'Ruhigere Woche an der Quelle', 'Une semaine plus calme à la source', 'Una settimana più tranquilla alla fonte', 'Una semana más tranquila en origen'],
+  steady: ['New listings hold steady', 'Neue Stellen bleiben stabil', 'Les nouvelles annonces restent stables', 'I nuovi annunci restano stabili', 'Las nuevas ofertas se mantienen'],
+  new_activity: ['New listings after a quiet week', 'Neue Stellen nach ruhiger Woche', 'De nouvelles annonces après une semaine calme', 'Nuovi annunci dopo una settimana tranquilla', 'Nuevas ofertas tras una semana tranquila'],
+  most_listings: ['The busiest board of the week', 'Die meisten neuen Stellen der Woche', 'Le plus d’annonces de la semaine', 'La bacheca più attiva della settimana', 'El tablón más activo de la semana'],
+  one_day: ['New listings arrive all at once', 'Neue Stellen auf einen Schlag', 'Les annonces arrivent d’un coup', 'Annunci arrivati tutti insieme', 'Ofertas publicadas de golpe'],
+  every_day: ['New listings every day', 'Jeden Tag neue Stellen', 'De nouvelles annonces chaque jour', 'Nuovi annunci ogni giorno', 'Nuevas ofertas cada día'],
+});
+export const fakeWireItem = ({ factId, metrics }, metric = metrics[0]) => ({ factId, metric,
+  headlines: Object.fromEntries(WIRE_LOCALES.map((locale, index) => [locale, WIRE_PHRASES[metric][index]])) });
+// The Wire selection: up to six candidates with the most current activity.
+export function fakeWireSelection({ candidates }) {
+  return { items: [...candidates].sort((a, b) => b.current - a.current || a.factId.localeCompare(b.factId)).slice(0, 6).map((candidate) => fakeWireItem(candidate)) };
 }
 
 // Thrown by an answer to make the fake reply with a provider error.
@@ -30,19 +36,10 @@ export function providerError(status, type = 'api_error', message = 'Synthetic p
 // Search answers with the local run's canned interpreter (server/local-providers.mjs).
 const DEFAULT_ANSWERS = Object.freeze({ search_intent: localInterpretation, hiring_wire: fakeWireSelection });
 // The schema tells the workloads apart: the request carries no workload name.
-const workloadOf = (schema) => (schema?.required ?? []).includes('snapshotId') ? 'hiring_wire' : 'search_intent';
+const workloadOf = (schema) => (schema?.required ?? []).includes('items') ? 'hiring_wire' : 'search_intent';
 
-// The tool results so far, in order: [{name, input, result}].
-function toolResults(messages) {
-  const uses = new Map(messages.flatMap((message) => message.role === 'assistant' ? message.content.filter((block) => block.type === 'tool_use') : [])
-    .map((block) => [block.id, block]));
-  return messages.flatMap((message) => message.role === 'user' ? message.content.filter((block) => block.type === 'tool_result') : [])
-    .map((block) => ({ name: uses.get(block.tool_use_id)?.name, input: uses.get(block.tool_use_id)?.input, result: JSON.parse(block.content) }));
-}
-
-// answers: {search_intent?(input, results, {signal}), hiring_wire?(...)} returning
-// the output data or toolUse([...]), or throwing providerError(...). Usage is a
-// quarter of the bytes.
+// answers: {search_intent?(input, {signal}), hiring_wire?(...)} returning the
+// output data or throwing providerError(...). Usage is a quarter of the bytes.
 export function fakeMessagesFetch({ answers = {}, onRequest = () => {} } = {}) {
   return async (_url, { body, signal } = {}) => {
     if (signal?.aborted) throw signal.reason ?? new Error('aborted');
@@ -51,17 +48,14 @@ export function fakeMessagesFetch({ answers = {}, onRequest = () => {} } = {}) {
     const workload = workloadOf(request.output_config?.format?.schema);
     const input = JSON.parse(request.messages[0].content[0].text);
     let data;
-    try { data = await (answers[workload] ?? DEFAULT_ANSWERS[workload])(input, toolResults(request.messages), { signal }); }
+    try { data = await (answers[workload] ?? DEFAULT_ANSWERS[workload])(input, { signal }); }
     catch (error) {
       if (!error?.providerStatus) throw error;
       return Response.json({ type: 'error', error: { type: error.providerType, message: error.message } }, { status: error.providerStatus });
     }
-    const turn = request.messages.length;
-    const content = data?.[TOOL_USE] ? data[TOOL_USE].map((call, i) => ({ type: 'tool_use', id: `toolu_fake_${turn}_${i}`, name: call.name, input: call.input }))
-      : [{ type: 'text', text: JSON.stringify(data) }];
-    const text = JSON.stringify(content);
+    const text = JSON.stringify(data);
     return Response.json({ id: 'msg_fake', type: 'message', role: 'assistant', model: request.model,
-      content, stop_reason: data?.[TOOL_USE] ? 'tool_use' : 'end_turn',
+      content: [{ type: 'text', text }], stop_reason: 'end_turn',
       usage: { input_tokens: Math.ceil(Buffer.byteLength(body) / 4), output_tokens: Math.ceil(Buffer.byteLength(text) / 4) } });
   };
 }

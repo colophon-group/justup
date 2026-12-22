@@ -63,13 +63,12 @@ searches, drafts and viewed postings into the account.
 
 ## Accounts and access
 
-- Local username and password accounts ([accounts](auth.md)). Registration is invitation-only by default and
-  capped at 30 accounts by default; both are configuration. Sessions last seven days.
-- A new account has the same limited access as a visitor. Verifying an email address
-  ([account verification](account-verification.md)) makes a free period ready; the user then activates it
-  deliberately. The free period is seven days, or one calendar month for a verified former Jobseek user.
+- People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). The first sign-in
+  creates the account. Sessions last seven days.
+- A new account sees the same postings as a visitor until the user starts the free week, once, on the
+  Membership page.
 - Paid access uses Stripe's hosted Checkout ([billing](account-billing.md)), with `weekly` and `monthly`
-  plans. Billing and email verification are off by default.
+  plans. Billing is off by default.
 - Deleting an account removes its searches, drafts, follows, requests and billing records.
 - **Membership** (`/#membership`): what Plus gives, and the plans, "USD 3 /week" and "USD 10 /month"
   (amounts in `web/src/features/account/membership.ts`). Signed out, it offers the free week, which asks to
@@ -78,14 +77,14 @@ searches, drafts and viewed postings into the account.
   the session carries one. While the server can bill (`capabilities.billing`) the page has one button:
   without Plus, "Continue with Plus ↗" (sign-in when signed out, else a hosted Stripe Checkout for the chosen
   plan); with Plus, "Manage plan ↗", the hosted Stripe billing portal, where renewal is cancelled at the end
-  of the paid period. An account that is not yet verified (`limited`) or whose payment or deletion is being
-  settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
+  of the paid period. An account whose payment or deletion is being settled
+  (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
   when the server records the payment. While billing is off there is no button and no message
   about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗")
   and Settings link here.
-- **Settings** (the top bar's settings button) has three sections. Account: sign in, or the username with
-  Log out and Delete account. Your access: the plan the session carries, with a date only when the server
+- **Settings** (the top bar's settings button) has three sections. Account: sign in, or the account's name and
+  email address with Log out and Delete account, which is confirmed with a code sent by email. Your access: the plan the session carries, with a date only when the server
   sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
   period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
   server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus) to the membership
@@ -109,9 +108,15 @@ searches, drafts and viewed postings into the account.
 - **Follow** a company from the catalogue or its report, and limit any search to followed companies
   ([reading preferences](reading-preferences.md)).
 - **Request a company.** The user names a company; known companies resolve immediately, unknown ones go
-  through a model-assisted identity lookup and the user confirms or rejects the candidate. An accepted
-  company joins the catalogue at once, marked as requested; monitoring its career pages is a separate setup
-  step tracked as queued, in progress, blocked or monitoring ([company requests](../scripts/company-requests/README.md)).
+  through a model-assisted identity lookup and the user confirms or rejects the candidate. A company the
+  catalogue already has is not requested: its page opens, or its priority is requested while it is being set up.
+  An accepted
+  company the catalogue does not have is "Being added": only the people who requested it see it, in their
+  Requested and Followed views, their requests and its page. It is in no public list, search, filter, report or
+  Hiring Wire edition, and for everyone else its address is "Page not found". Someone who requests the same
+  company joins the request and is not told of an earlier one. The company joins the catalogue for everyone
+  when monitoring of its career pages is first recorded ([company requests](../scripts/company-requests/README.md)).
+  Deleting a request or an account removes the request, and an unmonitored company goes with its last request.
 
 ## Hiring Wire
 
@@ -122,7 +127,7 @@ A strip under the masthead shows a weekly tape of company hiring changes when a 
 
 The landing page, catalogue and company reports are server rendered per language (`/`, `/de/`, `/fr/`,
 `/it/`, `/es/`). Privacy and Terms notices are static pages in all five languages
-([web app](../web/README.md)). Registration and private processing stay closed until the served notices
+([web app](../web/README.md)). Sign-in and private processing stay closed until the served notices
 are configured as reviewed ([processing admission](processing-admission.md)).
 
 ## Job data

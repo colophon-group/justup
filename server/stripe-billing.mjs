@@ -82,7 +82,7 @@ function initialize(db) {
   }});
 }
 const accountRow=(db,owner)=>db.prepare('SELECT * FROM justup_billing_accounts WHERE account_id=?').get(owner);
-function liveOwner(db,owner,now){return db.prepare('SELECT id,account_expires_at FROM auth_accounts WHERE id=? AND (account_expires_at IS NULL OR account_expires_at>?)').get(owner,now());}
+function liveOwner(db,owner){return db.prepare('SELECT id FROM auth_accounts WHERE id=?').get(owner);}
 function liveSession(db,owner,sessionHash,now){return typeof sessionHash==='string'&&/^[a-f0-9]{64}$/.test(sessionHash)&&Boolean(db.prepare('SELECT 1 FROM auth_sessions WHERE account_id=? AND token_hash=? AND expires_at>?').get(owner,Buffer.from(sessionHash,'hex'),now()));}
 const operationRow=(db,owner,identifier)=>db.prepare('SELECT * FROM justup_billing_operations WHERE id=? AND account_id=?').get(identifier,owner);
 // The current checkout if its outcome is not recorded yet: a hosted session, or a creation whose response was
@@ -166,7 +166,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
   const admission=createProcessingAdmission({db,config,now,availability:processingAvailability});
   const enabled=()=>{try{return configured&&availability()===true;}catch{return false;}};
   function current(ctx,{cleanup=false}={}) {
-    const owner=liveOwner(db,ctx.accountId,now);
+    const owner=liveOwner(db,ctx.accountId);
     if(!owner||!liveSession(db,ctx.accountId,ctx.sessionHash,now))fail('unauthenticated',401);
     if(!cleanup&&!admission.processingPolicy(ctx.interfaceLocale))fail('policy_unavailable',503);
     return owner;
@@ -248,7 +248,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
       for(const {account_id:owner} of due){
         if(active>=RESTORED_BATCH)break;
         const binding=accountRow(db,owner);
-        if(!binding?.customer_id||binding.closing_revision>0||!liveOwner(db,owner,now)){forget.run(owner);continue;}
+        if(!binding?.customer_id||binding.closing_revision>0||!liveOwner(db,owner)){forget.run(owner);continue;}
         const policy=admission.processingPolicy(binding.locale);if(!policy)continue;
         db.exec('SAVEPOINT restored_subscription');
         try{insertOperation(db,tasks,{owner,kind:'reconcile',key:`restored:${randomUUID()}`,inputHash:hash('restored'),locale:binding.locale,policyKey:policy.key,
@@ -260,9 +260,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
     for(const event of unresolved)try{report(event);}catch{ /* Reporting cannot stop maintenance. */ }
   }
   function start(ctx,kind) {
-    const owner=current(ctx);if(!enabled())fail();
-    if(owner.account_expires_at!==null)fail('billing_account_lifetime',403);
-    if(!db.prepare('SELECT 1 FROM access_identities WHERE account_id=?').get(ctx.accountId))fail('identity_unverified',403);
+    current(ctx);if(!enabled())fail();
     const required=kind==='checkout'?['plan','requestKey']:['requestKey'];if(!exact(ctx.body,required)||!requestKey(ctx.body.requestKey)||kind==='checkout'&&!['weekly','monthly'].includes(ctx.body.plan))fail('invalid_input',400);
     const fingerprint=hash(JSON.stringify({kind,plan:ctx.body.plan??null})),policy=admission.processingPolicy(ctx.interfaceLocale);
     return transaction(db,()=>{
@@ -324,13 +322,13 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
     const reference=stripeEventReference(event,{accountId:settings.accountId});if(!reference)return {status:200,body:{received:true}};
     const binding=reference.customerId?db.prepare('SELECT * FROM justup_billing_accounts WHERE customer_id=?').get(reference.customerId)
       :db.prepare('SELECT * FROM justup_billing_accounts WHERE settled_charge_id=?').get(reference.resourceId);
-    if(!binding||!liveOwner(db,binding.account_id,now)){
+    if(!binding||!liveOwner(db,binding.account_id)){
       if(!binding&&reference.customerId&&!CLOSING_EVENTS.includes(event.type))reportUnknownCustomer(reference.customerId);
       return {status:200,body:{received:true}};
     }
     if(!enabled())fail();
     transaction(db,()=>{
-      if(!liveOwner(db,binding.account_id,now))return;
+      if(!liveOwner(db,binding.account_id))return;
       const previous=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='reconcile' AND request_key=?").get(binding.account_id,event.id);
       const fingerprint=hash(JSON.stringify(reference));if(previous){
         if(previous.input_hash!==fingerprint)fail('billing_conflict',409);
@@ -351,12 +349,12 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
     if(!ctx.path.startsWith('/account/billing'))return null;
     if([...ctx.url.searchParams].length)fail('invalid_query',400);cleanup();current(ctx,{cleanup:ctx.method==='GET'});
     if(ctx.method==='GET'&&ctx.path==='/account/billing'){
-      const binding=accountRow(db,ctx.accountId),owner=liveOwner(db,ctx.accountId,now),available=enabled()&&Boolean(admission.processingPolicy(ctx.interfaceLocale)),closing=Boolean(binding?.closing_revision>0);
+      const binding=accountRow(db,ctx.accountId),available=enabled()&&Boolean(admission.processingPolicy(ctx.interfaceLocale)),closing=Boolean(binding?.closing_revision>0);
       const operation=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind='terminate' ORDER BY created_at DESC LIMIT 1").get(ctx.accountId);
       const active=db.prepare("SELECT * FROM justup_billing_operations WHERE account_id=? AND kind IN ('checkout','portal') ORDER BY created_at DESC,id DESC LIMIT 1").get(ctx.accountId);
       const access=getAuth?.()?.accessForAccount?.(ctx.accountId),activeCheckout=active?.kind==='checkout'&&active.expires_at>now()&&['pending','running'].includes(active.status);
       return {status:200,body:{billing:{available,mode:configured?'test':null,offers:configured?['weekly','monthly'].map(plan=>({plan,currency:settings.offers[plan].currency,amount:settings.offers[plan].amount,interval:plan==='weekly'?'week':'month'})):[],
-        closing,canCheckout:available&&!closing&&!activeCheckout&&!currentCheckout(db,binding).blocked&&owner.account_expires_at===null&&(!binding?.subscription_id||access?.fullAccess===false&&access?.kind!=='pending')&&Boolean(db.prepare('SELECT 1 FROM access_identities WHERE account_id=?').get(ctx.accountId)),
+        closing,canCheckout:available&&!closing&&!activeCheckout&&!currentCheckout(db,binding).blocked&&(!binding?.subscription_id||access?.fullAccess===false&&access?.kind!=='pending'),
         canManage:available&&!closing&&Boolean(binding?.customer_id),operation:active?view(active):null,termination:operation?view(operation):null}}};
     }
     const match=/^\/account\/billing\/operations\/([a-f0-9-]{36})$/.exec(ctx.path);
@@ -400,7 +398,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
   function current(task,{cleanup=false}={}) {
     if(signals.get(task)?.aborted)fail('task_interrupted');
     const operation=operationRow(db,task.ownerId,task.payload?.operationId),binding=accountRow(db,task.ownerId);
-    if(!enabled||!operation||!binding||!liveOwner(db,task.ownerId,now)||operation.task_id!==task.id||task.kind!==`billing_${operation.kind}`
+    if(!enabled||!operation||!binding||!liveOwner(db,task.ownerId)||operation.task_id!==task.id||task.kind!==`billing_${operation.kind}`
         ||task.payload.locale!==operation.locale||task.payload.policyKey!==operation.policy_key||!taskActive(tasks,task,now)
         ||operation.configuration_hash!==configurationHash(settings))fail('processing_unavailable');
     if(!cleanup){if(operation.error_code==='billing_operator_reconciliation_required')fail('billing_operator_reconciliation_required');
@@ -447,7 +445,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
     });
   }
   async function checkout(task,signal) {
-    let {operation,binding}=current(task);if(binding.closing_revision>0||liveOwner(db,task.ownerId,now).account_expires_at!==null)fail('billing_termination_pending',409);
+    let {operation,binding}=current(task);if(binding.closing_revision>0)fail('billing_termination_pending',409);
     if(operation.expires_at<=now())fail('billing_unavailable');
     const prices=Object.fromEntries(Object.entries(settings.offers).map(([plan,value])=>[plan,value.priceId]));
     const price=await client.retrievePrice(prices[operation.plan],{signal}),offer=stripeOffer(price,{plan:operation.plan,prices});

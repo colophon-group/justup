@@ -10,6 +10,9 @@ import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { describeRelease, packRelease } from '../release/release.mjs';
+import { describeNotices } from '../../server/policy-proof.mjs';
+import { exampleSettings, render } from './config.mjs';
+import { shippedSettings } from './settings.mjs';
 
 process.umask(0o022);
 const here = fileURLToPath(new URL('./', import.meta.url)), ingest = join(here, '../ingest');
@@ -134,20 +137,30 @@ test('systemd accepts the units and rates their exposure', { skip: hasSystemd ? 
 });
 
 test('justup-deploy installs, activates, rolls back and refuses against a temporary root', async t => {
-  const directory = await temporary(t), releases = [];
-  for (const [index, sha] of ['a', 'b'].entries()) {
-    const root = join(directory, sha);
+  const directory = await temporary(t), releases = {};
+  let config;
+  // Two good releases with the same notices, one with changed notices, and three with a proof that is not theirs.
+  const kinds = { first: 'a', second: 'b', changed: 'c', missing: 'd', stale: 'e', foreign: 'f' };
+  for (const [kind, sha] of Object.entries(kinds)) {
+    const root = join(directory, sha), page = text => path => `${path} ${text}<meta name="justup-policy-version" content="1"><meta name="justup-policy-reviewed" content="true">`;
+    const served = page(kind === 'changed' ? 'new text' : 'text');
+    await mkdir(join(root, 'web/assets'), { recursive: true });
+    await describeNotices(async path => { await writeFile(join(root, 'web/assets', path), served(path)); return served(path); });
+    const proof = { sourceCommit: (kind === 'stale' ? 'a' : sha).repeat(40), assetsSha256: '0'.repeat(64), ...await describeNotices(kind === 'foreign' ? page('of another build') : served) };
+    await writeFile(join(root, 'settings.json'), JSON.stringify(shippedSettings()));
+    config ??= Object.fromEntries(render(exampleSettings('https://site.example.test', proof)));
+    if (kind !== 'missing') await writeFile(join(root, 'policy-proof.json'), JSON.stringify(proof));
     await mkdir(join(root, 'units'), { recursive: true }); await mkdir(join(root, 'host')); await mkdir(join(root, 'app/server'), { recursive: true });
     for (const [name, text] of units) await writeFile(join(root, 'units', name), text);
     for (const name of await readdir(here)) if (name.startsWith('justup') && !isUnit(name)) await writeFile(join(root, 'host', name), await readFile(join(here, name)));
-    await writeFile(join(root, 'app/server/main.mjs'), `// release ${index}\n`);
+    await writeFile(join(root, 'app/server/main.mjs'), `// release ${sha}\n`);
     await mkdir(join(root, 'runtime/bin'), { recursive: true });
     await writeFile(join(root, 'runtime/bin/node'), 'x'.repeat(70_000)); await chmod(join(root, 'runtime/bin/node'), 0o755);
     const release = await describeRelease(root, { sourceSha: sha.repeat(40), treeSha: sha.repeat(40), runtimes: { node: '1.0.0' } });
     const archive = join(directory, `${sha}.tar.gz`);
     await packRelease(root, archive);
-    releases.push([archive, release.buildId]);
+    releases[kind] = [archive, release.buildId, proof.noticesSha256];
   }
   execFileSync('python3', ['-B', join(here, 'test_justup_deploy.py')], { stdio: ['ignore', 'inherit', 'inherit'],
-    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases) } });
+    env: { PATH: process.env.PATH, TMPDIR: directory, JUSTUP_TEST_RELEASES: JSON.stringify(releases), JUSTUP_TEST_CONFIG: JSON.stringify(config) } });
 });

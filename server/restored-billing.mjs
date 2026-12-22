@@ -59,8 +59,7 @@ export async function checkRestoredBilling({ db, client, now = Date.now }) {
     throw failure(code, `The comparison with Stripe failed: ${error.message} Nothing was changed in the database; run the command again.`, error);
   }
   return transaction(db, () => {
-    const byReference = db.prepare(`SELECT * FROM justup_billing_accounts WHERE billing_reference=?
-      AND account_id IN (SELECT id FROM auth_accounts WHERE account_expires_at IS NULL OR account_expires_at>?)`);
+    const byReference = db.prepare('SELECT * FROM justup_billing_accounts WHERE billing_reference=?');
     const count = values => { const counts = new Map(); for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1); return counts; };
     const perCustomer = count(subscriptions.map(value => idOf(value.customer))), owners = new Map();
     // The one customer of a reference, or among several the only one with a live subscription.
@@ -73,7 +72,7 @@ export async function checkRestoredBilling({ db, client, now = Date.now }) {
     const checkingOut = db.prepare(`SELECT 1 FROM justup_billing_operations WHERE id=? AND (status IN ('pending','running','ambiguous') OR status='ready' AND expires_at>?)`);
     let customersLinked = 0, subscriptionsLinked = 0;
     for (const customer of customers) {
-      const reference = referenceOf(customer), account = reference === null ? null : byReference.get(reference, now());
+      const reference = referenceOf(customer), account = reference === null ? null : byReference.get(reference);
       if (!account || account.customer_id !== customer.id && (account.customer_id !== null || holderOf(reference) !== customer)) continue;
       if (account.customer_id === null) {
         db.prepare('UPDATE justup_billing_accounts SET customer_id=?,termination_revision=NULL,termination_verified_at=NULL WHERE account_id=?').run(customer.id, account.account_id);

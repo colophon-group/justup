@@ -136,10 +136,10 @@ test('normal UI URL and bare-host input skip discovery and ground the name in su
 });
 test('UI website inputs reject ATS/private/unsafe addresses and conflicting explicit hints before inference',async()=>{
   for(const input of ['https://boards.greenhouse.io/acme','boards.greenhouse.io','https://127.0.0.1/','127.0.0.1','https://private.internal/','https://user:pass@acme.com/','http://acme.com/']){
-    const result=await resolveCompanyIdentity(companyTask({input,domain:null}),{fetchPage:()=>assert.fail('Rejected website must not fetch.'),executeStage:()=>assert.fail('Rejected website must not infer.')});assert.equal(result.data.status,'clarification');assert.equal(result.evidenceVerified,false);
+    const result=await resolveCompanyIdentity(companyTask({input,domain:null}),{fetchPage:()=>assert.fail('Rejected website must not fetch.'),executeStage:()=>assert.fail('Rejected website must not infer.')});assert.deepEqual(result.data,{status:'clarification',candidate:null,clarification:null,reason:'official_website_needed'});assert.equal(result.evidenceVerified,false);
   }
   for(const extra of [{input:'https://other.com/',domain:'acme.com'},{input:'acme.com',domain:null,careerUrl:'https://other.com/jobs'}]){
-    const result=await resolveCompanyIdentity(companyTask(extra),{fetchPage:()=>assert.fail('Conflict must not fetch.'),executeStage:()=>assert.fail('Conflict must not infer.')});assert.equal(result.data.status,'clarification');
+    const result=await resolveCompanyIdentity(companyTask(extra),{fetchPage:()=>assert.fail('Conflict must not fetch.'),executeStage:()=>assert.fail('Conflict must not infer.')});assert.deepEqual(result.data,{status:'clarification',candidate:null,clarification:null,reason:'websites_conflict'});
   }
 });
 test('website anchoring does not permit an unfetched domain or a name unsupported by title/H1',async()=>{
@@ -184,10 +184,10 @@ test('ambiguous names and ATS-only hints clarify without guessed candidates or p
   let calls=0;
   const result=await resolveCompanyIdentity(companyTask({input:'Mercury',domain:null}),{fetchPage:()=>assert.fail('Ambiguity must not fetch.'),executeStage:async()=>{calls++;return {data:{status:'clarification',domain:null,sourceUrls:[],clarification:'Which Mercury company and country do you mean?'},usage,toolCalls:0};}});
   assert.equal(calls,1);assert.equal(result.data.candidate,null);assert.equal(result.evidenceVerified,false);
-  const ats=await resolveCompanyIdentity(companyTask({domain:null,careerUrl:'https://boards.greenhouse.io/acme'}),{fetchPage:()=>assert.fail('ATS must not fetch.'),executeStage:()=>assert.fail('ATS must not infer.')});assert.equal(ats.data.status,'clarification');assert.equal(ats.usage.outputTokens,0);
+  const ats=await resolveCompanyIdentity(companyTask({domain:null,careerUrl:'https://boards.greenhouse.io/acme'}),{fetchPage:()=>assert.fail('ATS must not fetch.'),executeStage:()=>assert.fail('ATS must not infer.')});assert.equal(ats.data.reason,'official_website_needed');assert.equal(ats.usage.outputTokens,0);
 });
 test('conflicting supplied sites clarify, while a valid official domain can ignore an ATS hint',async()=>{
-  const conflict=await resolveCompanyIdentity(companyTask({careerUrl:'https://unrelated.com/careers'}),{fetchPage:()=>assert.fail('Conflicting sites must not fetch.'),executeStage:()=>assert.fail('Conflicting sites must not infer.')});assert.equal(conflict.data.status,'clarification');
+  const conflict=await resolveCompanyIdentity(companyTask({careerUrl:'https://unrelated.com/careers'}),{fetchPage:()=>assert.fail('Conflicting sites must not fetch.'),executeStage:()=>assert.fail('Conflicting sites must not infer.')});assert.equal(conflict.data.reason,'websites_conflict');
   const urls=[];await resolveCompanyIdentity(companyTask({careerUrl:'https://boards.greenhouse.io/acme'}),{fetchPage:async url=>{urls.push(url);return page(url);},executeStage:async()=>({data:companyCandidate(),usage,toolCalls:0})});assert.deepEqual(urls,['https://acme.com/']);
 });
 test('unverified discovery never becomes a preview when trusted fetch fails',async()=>{

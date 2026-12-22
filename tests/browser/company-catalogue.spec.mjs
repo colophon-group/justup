@@ -6,7 +6,7 @@ const now = new Date().toISOString();
 const monitored = { state: 'monitoring', updatedAt: now, verifiedAt: now, expiresAt: '2099-01-01T00:00:00.000Z' };
 const northline = { id: 'northline', name: 'Northline', industry: 'Robotics & automation', coverage: { state: 'imported_snapshot' }, setup: monitored };
 const meridian = { id: 'meridian', name: 'Meridian', industry: 'Developer tools', coverage: { state: 'requested' }, setup: { state: 'queued', updatedAt: now } };
-const library = { ...company, industry: 'Libraries', setup: { state: 'blocked', updatedAt: null } };
+const library = { ...company, coverage: { state: 'imported_snapshot', verifiedAt: '2026-12-06T08:05:00.000Z' }, industry: 'Libraries', setup: { state: 'blocked', updatedAt: null } };
 const catalogue = [meridian, northline, library];
 const capabilities = { search: true, companyRequests: true, follows: true, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false };
 const reader = (overrides = {}) => session({ serverTime: now, capabilities, ...overrides });
@@ -68,7 +68,7 @@ for (const width of [1411, 390]) {
       await expect(row(page, 'northline').locator('.company-state')).toHaveText('MonitoringCompany career pages');
       await expect(row(page, 'meridian').locator('.status.configuring')).toHaveText('Monitoring setup pending');
       await expect(row(page, 'meridian').locator('.status-note')).toHaveText('Jobs not available yet');
-      await expect(row(page, 'library').locator('.company-state')).toHaveText('Imported snapshot');
+      await expect(row(page, 'library').locator('.company-state')).toHaveText('In the company catalogueListings updated 6 Dec, 08:05 UTC');
       await expect(row(page, 'library').locator('.mark')).toHaveText('T');
 
       const follow = row(page, 'northline').getByRole('button', { name: 'Unfollow Northline', exact: true });
@@ -276,6 +276,130 @@ for (const width of [1411, 390]) {
   });
 }
 
+const lookUp = async page => {
+  await page.goto('/#request');
+  await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
+};
+const listedCandidate = setup => ({ request: companyRequest({ companyId: 'library',
+  candidate: { id: 'preview', name: 'Test Library', coverage: { state: 'requested' }, setup } }) });
+
+test('looking up a monitored company opens its page and leaves no request', async ({ page }) => {
+  const calls = await readerApi(page, {
+    'POST /company-requests': listedCandidate(monitored),
+    'DELETE /company-requests/request-1': {},
+  });
+  await lookUp(page);
+  await expect(page.locator('#request-content .eyebrow')).toHaveText('Already in our catalogue');
+  await expect(page.locator('#request-content .status')).toHaveText('Monitoring');
+  await expect(page.locator('#step-confirm')).toHaveClass('active');
+  await expect(page.locator('#accept-company')).toHaveCount(0);
+  await page.getByRole('button', { name: 'See company coverage ↗' }).click();
+  await expect(page).toHaveURL(/\/companies\/library$/u);
+  await expect.poll(() => calls.filter(call => call.key === 'DELETE /company-requests/request-1').length).toBe(1);
+  expect(calls.some(call => call.key.endsWith('/accept'))).toBe(false);
+});
+
+for (const fullAccess of [true, false]) {
+  test(`looking up a listed company that is being set up ${fullAccess ? 'requests its priority' : 'opens the membership page without full access'}`, async ({ page }) => {
+    const calls = await readerApi(page, {
+      'GET /session': reader({ access: { ...session().access, fullAccess } }),
+      'POST /company-requests': listedCandidate({ state: 'in_progress', updatedAt: now }),
+      'POST /company-requests/request-1/accept': { request: { ...accepted('library', 'premium'), id: 'request-1', candidate: { id: 'preview', name: 'Test Library', coverage: { state: 'requested' } } } },
+    });
+    await lookUp(page);
+    await page.getByRole('button', { name: 'Yes, request priority ↗' }).click();
+    if (fullAccess) {
+      await expect(page.locator('#request-content')).toContainText('Plus priority · Your request gets priority.');
+      // The company may have jobs already, so nothing is said about when they will appear.
+      await expect(page.locator('#request-content')).not.toContainText(/Next, we’ll start|Jobs will appear/u);
+    }
+    else await expect(page).toHaveURL(/#membership$/u);
+    expect(calls.some(call => call.key.endsWith('/accept'))).toBe(fullAccess);
+  });
+}
+
+test('a confirmed request ends on the list, keeps its three steps in columns on a phone and leads to the Requested view', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await readerApi(page, {
+    'POST /company-requests': { request: companyRequest() },
+    'POST /company-requests/request-1/accept': { request: { ...accepted('meridian', 'standard'), id: 'request-1', candidate: { id: 'preview', name: 'Meridian', coverage: { state: 'being_added' } } } },
+  });
+  // An earlier catalogue search must not narrow the view that "Track your request" opens.
+  await page.goto('/companies');
+  await page.locator('#company-query').fill('Northline'); await page.locator('#company-query').press('Enter');
+  await expect(row(page, 'northline')).toHaveCount(1);
+  await expect(row(page, 'meridian')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Request a company +' }).first().click();
+  await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
+  await expect(page.locator('#request-status')).toHaveText('Company found: Test Library');
+  await expect(page.getByRole('heading', { name: 'Test Library' })).toBeFocused();
+  await page.getByRole('button', { name: 'Yes, that’s the one ↗' }).click();
+  await expect(page.locator('.success-stamp')).toHaveText('On the list.');
+  await expect(page.getByRole('heading', { name: 'Meridian is in the catalogue.' })).toBeFocused();
+  await expect(page.locator('#request-status')).toHaveText('Meridian is in the catalogue.');
+  await expect(page.locator('#request-content')).toContainText('Jobs will appear once we start checking the company’s career page.');
+  await expect(page.locator('#request-content .status')).toHaveText('Being added');
+  await expect(page.locator('#request-content .status-note')).toHaveText('Standard request');
+  await expect(page.locator('#step-add')).toHaveClass('active');
+  const tops = await page.locator('.request-steps li').evaluateAll(steps => steps.map(step => step.getBoundingClientRect().top));
+  expect(new Set(tops).size).toBe(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('link', { name: 'Track your request' }).click();
+  await expect(page.getByRole('group', { name: 'Company filters' }).getByRole('button', { name: /^Requested/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#company-query')).toHaveValue('');
+  await expect(row(page, 'meridian')).toHaveCount(1);
+  // The finished request is over: the page starts again with an empty form.
+  await page.getByRole('link', { name: 'Request a company +' }).first().click();
+  await expect(page.locator('#request-query')).toHaveValue('');
+});
+
+test('a lookup interrupted by leaving the page resumes on return with the same request', async ({ page }) => {
+  let done = false;
+  const calls = await readerApi(page, {
+    'POST /company-requests': { httpStatus: 202, body: { request: companyRequest({ status: 'pending' }), task: task('lookup', 'pending', null, 'company_resolution') } },
+    'GET /tasks/lookup': () => done ? task('lookup', 'succeeded', { request: companyRequest() }, 'company_resolution') : task('lookup', 'pending', null, 'company_resolution'),
+  });
+  await lookUp(page);
+  await expect(page.locator('#request-status')).toHaveText('Finding the company…');
+  await expect.poll(() => calls.some(call => call.key === 'GET /tasks/lookup')).toBe(true);
+  await page.getByRole('link', { name: 'Companies', exact: true }).click();
+  await expect(page.locator('#request-page')).toBeHidden();
+  done = true;
+  await page.getByRole('link', { name: 'Request a company +' }).first().click();
+  await expect(page.getByRole('heading', { name: 'Test Library' })).toBeVisible();
+  expect(calls.filter(call => call.key === 'POST /company-requests')).toHaveLength(1);
+});
+
+test('details that fail to send stay in the field, within what the server accepts', async ({ page }) => {
+  const lead = 'L'.repeat(200); let attempts = 0;
+  const calls = await readerApi(page, { 'POST /company-requests': () => ++attempts === 2
+    ? { status: 503, body: { error: { code: 'unavailable', message: 'Discovery is unavailable.' } } }
+    : { request: attempts === 1 ? companyRequest({ input: lead, status: 'clarification', clarification: 'Which one?' }) : companyRequest({ id: 'request-2' }) } });
+  await page.goto('/#request');
+  await page.locator('#request-query').fill(lead); await page.getByRole('button', { name: 'Find company' }).click();
+  const field = page.locator('#company-clarification');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveAttribute('maxlength', '97');
+  await field.fill('London'); await page.getByRole('button', { name: 'Continue ↗' }).click();
+  await expect(page.locator('#request-status')).toContainText('Discovery is unavailable.');
+  await expect(field).toHaveValue('London');
+  await page.getByRole('button', { name: 'Continue ↗' }).click();
+  await expect(page.getByRole('heading', { name: 'Test Library' })).toBeFocused();
+  expect(calls.filter(call => call.key === 'POST /company-requests').at(-1).body.input).toBe(`${lead} — London`);
+});
+
+test('a refused link is explained in the reader\'s language, and the answer replaces it', async ({ page }) => {
+  let attempts = 0;
+  const calls = await readerApi(page, { 'POST /company-requests': () => ({ request: ++attempts === 1
+    ? companyRequest({ input: 'http://library.example', status: 'clarification', reason: 'official_website_needed' }) : companyRequest({ id: 'request-2' }) }) });
+  await page.goto('/de/#request');
+  await page.locator('#request-query').fill('http://library.example'); await page.locator('#request-form button[type=submit]').click();
+  await expect(page.locator('#request-content')).toContainText('Gib die offizielle Website des Unternehmens mit https:// ein.');
+  await page.locator('#company-clarification').fill('https://library.example'); await page.locator('#clarification-form button[type=submit]').click();
+  await expect(page.getByRole('heading', { name: 'Test Library' })).toBeFocused();
+  expect(calls.filter(call => call.key === 'POST /company-requests').at(-1).body.input).toBe('https://library.example');
+});
+
 for (const [reason, text] of [['research_limit_day', 'Company research has reached today’s limit. Try again after 00:00 UTC.'],
   ['research_limit_month', 'Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.']]) {
   test(`a lookup stopped by the ${reason} spend limit says when research resumes`, async ({ page }) => {
@@ -289,6 +413,7 @@ for (const [reason, text] of [['research_limit_day', 'Company research has reach
     await page.goto('/#request');
     await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
     await expect(page.locator('#request-content')).toContainText(text);
-    await expect(page.locator('#request-status')).toHaveText('');
+    await expect(page.locator('#request-status')).toHaveText(`No confirmed match. ${text}`);
+    await expect(page.getByRole('heading', { name: 'No confirmed match.' })).toBeFocused();
   });
 }

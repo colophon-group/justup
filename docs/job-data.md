@@ -84,6 +84,7 @@ lock on the application database and writes nothing to it.
 - postings that became listed or stopped being listed;
 - closures and reservations;
 - companies that are new, renamed or have a newer posting;
+- the [search rows](#search-tables) of the postings above; a new description alone changes only `evidence_key`;
 - the run record, and the deletions described under [Store](#store).
 
 A posting that did not change is not written, so observation times are not stored per posting: the run record holds
@@ -128,7 +129,7 @@ first run on an empty store describes up to 10,000 postings; later hourly runs d
 The run prints one JSON line. On success:
 
 ```json
-{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"deferred":0,"durationMs":61234,
+{"event":"ingest","status":"succeeded","found":48211,"seen":48190,"new":312,"updated":95,"closed":280,"withdrawn":4,"failed":3,"deferred":0,"compacted":false,"durationMs":61234,
  "hosts":{"key":{"requests":1,"rateLimited":0,"retries":0,"pausedMs":0,"advertised":null},
           "search":{"requests":196,"rateLimited":0,"retries":0,"pausedMs":97500,"advertised":{"limit":600,"remaining":412,"resetSeconds":31,"windowSeconds":60}},
           "asset":{"requests":312,"rateLimited":0,"retries":1,"pausedMs":38875,"advertised":null}}}
@@ -140,7 +141,8 @@ The run prints one JSON line. On success:
 `updated` those whose listing fields or description text changed or that reopened, `closed` the closures and reservations recorded, `withdrawn` the postings of the window that
 lost their listing without either,
 `failed` the descriptions that could not be read plus the malformed hits and records withheld as invalid, and `deferred` the descriptions
-left for a later run. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
+left for a later run. `compacted` says whether this run merged the title index: `true`, `false`, or `"failed"` when it tried and
+could not, which only slows title searches. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).
 On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"durationMs":…,"hosts":{…}}`
 (plus `refused` after [an incomplete answer](#incomplete-answers)),
@@ -212,6 +214,21 @@ changed source company is applied. A `last_seen_at` later than the run's observa
 `justup_companies` holds each source company's ID, name, slug and the first observation of its newest posting. The
 company catalogue and pages read it. A company is never deleted, so it outlives its postings.
 
+### Search tables
+
+`server/job-search.mjs` keeps a compact copy of the listed postings for search and holds the queries on it.
+
+| Table | Holds |
+| --- | --- |
+| `justup_job_feed` | One narrow row per listed posting, stored newest first: source company, folded title and one value set for each of location, language, workplace, employment type and seniority. `evidence_key` identifies the text the AI filter would judge; it is null when the filter cannot judge the posting. |
+| `justup_value_sets` | Each distinct list of values some listed posting carries. |
+| `justup_value_set_members` | Every filter value that matches a set. `Bern, Switzerland` also matches `Switzerland`, and `de-CH` also matches `de`; such wider values have `observed=0`. |
+| `justup_job_titles` | A three-character index of the folded titles. Terms of one or two characters are looked up in the feed row instead. Titles are folded when a sweep writes them and each term once per query; a term over 100 characters or with more than 30 combining marks in a row matches no title. |
+
+The commit replaces the rows of changed postings and removes sets that no posting uses. Merged companies need no change
+here: the queries resolve them. After the first successful run of each UTC day the ingest merges the title index, in its
+own transaction, because replaced titles slow title searches.
+
 Each successful run deletes postings first observed before that midnight and run records older than 30 days.
 
 Each successful run gets a new generation ID. Feed cursors (`GET /jobs`, company positions) are keyset cursors on
@@ -220,7 +237,7 @@ access mode and company scope. Search result cursors and live snapshots follow t
 
 ## Tests
 
-`node --test server/ingest.test.mjs server/store.test.mjs server/feed.test.mjs` covers paging, closures,
-lookups, description budget, retries, pacing, 429 back-off and rate-limit headers, transaction rollback, freshness
-and cursor stability. The tests use a
+`node --test server/ingest.test.mjs server/store.test.mjs server/feed.test.mjs server/job-search.test.mjs` covers paging, closures,
+lookups, description budget, retries, pacing, 429 back-off and rate-limit headers, transaction rollback, freshness,
+cursor stability and the search tables. The tests use a
 fake source (`server/fixtures/job-source.mjs`) behind an injected `fetch`; none reaches a real host.
