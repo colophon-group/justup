@@ -6,7 +6,7 @@ const now = new Date().toISOString();
 const monitored = { state: 'monitoring', updatedAt: now, verifiedAt: now, expiresAt: '2099-01-01T00:00:00.000Z' };
 const northline = { id: 'northline', name: 'Northline', industry: 'Robotics & automation', coverage: { state: 'imported_snapshot' }, setup: monitored };
 const meridian = { id: 'meridian', name: 'Meridian', industry: 'Developer tools', coverage: { state: 'requested' }, setup: { state: 'queued', updatedAt: now } };
-const library = { ...company, industry: 'Libraries', setup: { state: 'blocked', updatedAt: null } };
+const library = { ...company, coverage: { state: 'imported_snapshot', verifiedAt: '2026-12-06T08:05:00.000Z' }, industry: 'Libraries', setup: { state: 'blocked', updatedAt: null } };
 const catalogue = [meridian, northline, library];
 const capabilities = { search: true, companyRequests: true, follows: true, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false };
 const reader = (overrides = {}) => session({ serverTime: now, capabilities, ...overrides });
@@ -68,7 +68,7 @@ for (const width of [1411, 390]) {
       await expect(row(page, 'northline').locator('.company-state')).toHaveText('MonitoringCompany career pages');
       await expect(row(page, 'meridian').locator('.status.configuring')).toHaveText('Monitoring setup pending');
       await expect(row(page, 'meridian').locator('.status-note')).toHaveText('Jobs not available yet');
-      await expect(row(page, 'library').locator('.company-state')).toHaveText('Imported snapshot');
+      await expect(row(page, 'library').locator('.company-state')).toHaveText('In the company catalogueListings updated 6 Dec, 08:05 UTC');
       await expect(row(page, 'library').locator('.mark')).toHaveText('T');
 
       const follow = row(page, 'northline').getByRole('button', { name: 'Unfollow Northline', exact: true });

@@ -259,12 +259,6 @@ export const messages = {
     "L’accesso non è disponibile al momento. Riprova più tardi.",
     "No se puede iniciar sesión ahora. Vuelve a intentarlo más tarde."
   ],
-  "Account access is temporarily unavailable.": [
-    "Der Kontozugriff ist vorübergehend nicht verfügbar.",
-    "L’accès au compte est temporairement indisponible.",
-    "L’accesso all’account è temporaneamente non disponibile.",
-    "El acceso a la cuenta no está disponible temporalmente."
-  ],
   "This request is not allowed.": [
     "Diese Anfrage ist nicht erlaubt.",
     "Cette demande n’est pas autorisée.",
@@ -452,12 +446,6 @@ export const messages = {
     "Vos modifications les plus récentes n’ont pas été appliquées.",
     "Le modifiche più recenti non sono state applicate.",
     "No se han aplicado tus cambios más recientes."
-  ],
-  "Saved searches unavailable.": [
-    "Gespeicherte Suchen nicht verfügbar.",
-    "Recherches enregistrées indisponibles.",
-    "Ricerche salvate non disponibili.",
-    "Búsquedas guardadas no disponibles."
   ],
   "The last accepted revision and its results are unchanged.": [
     "Die zuletzt bestätigte Version und ihre Ergebnisse sind unverändert.",
@@ -779,12 +767,6 @@ export const messages = {
     "Datore di lavoro / fonte",
     "Empresa / fuente"
   ],
-  "English interface": [
-    "Deutsche Oberfläche",
-    "Interface en français",
-    "Interfaccia in italiano",
-    "Interfaz en español"
-  ],
   "Find a company": [
     "Unternehmen finden",
     "Trouver une entreprise",
@@ -815,12 +797,6 @@ export const messages = {
     "Offerte recenti.",
     "Empleos recientes."
   ],
-  "Fresh work. Clear sources.": [
-    "Frische Jobs. Klare Quellen.",
-    "Des offres récentes. Des sources claires.",
-    "Offerte recenti. Fonti chiare.",
-    "Empleo reciente. Fuentes claras."
-  ],
   "Good coverage starts with being clear about it.": [
     "Gute Abdeckung beginnt mit Transparenz.",
     "Une bonne couverture commence par la transparence.",
@@ -850,18 +826,6 @@ export const messages = {
     "Couverture incomplète",
     "Copertura incompleta",
     "Cobertura incompleta"
-  ],
-  "Historical hiring data is not available for this company.": [
-    "Für dieses Unternehmen liegen keine historischen Stellendaten vor.",
-    "Aucun historique des offres n’est disponible pour cette entreprise.",
-    "I dati storici sulle offerte di questa azienda non sono disponibili.",
-    "No hay datos históricos de ofertas para esta empresa."
-  ],
-  "Interface language: English.": [
-    "Sprache der Oberfläche: Deutsch.",
-    "Langue de l’interface : français.",
-    "Lingua dell’interfaccia: italiano.",
-    "Idioma de la interfaz: español."
   ],
   "Invitation code": [
     "Einladungscode",
@@ -899,23 +863,11 @@ export const messages = {
     "Ultimi 14 giorni",
     "Últimos 14 días"
   ],
-  "Last successful check": [
-    "Letzte erfolgreiche Prüfung",
-    "Dernière vérification réussie",
-    "Ultima verifica riuscita",
-    "Última comprobación correcta"
-  ],
   "Legal": [
     "Rechtliches",
     "Informations légales",
     "Informazioni legali",
     "Información legal"
-  ],
-  "Listing activity reported by the source data.": [
-    "In den Quelldaten erfasste Stellenaktivität.",
-    "Activité des offres indiquée par les données sources.",
-    "Attività delle offerte riportata dai dati di origine.",
-    "Actividad de ofertas registrada en los datos de origen."
   ],
   "Main navigation": [
     "Hauptnavigation",
@@ -958,12 +910,6 @@ export const messages = {
     "Aucun placement payant.",
     "Nessun posizionamento a pagamento.",
     "Sin posiciones de pago."
-  ],
-  "No tracked career pages reported.": [
-    "Keine erfassten Karriereseiten gemeldet.",
-    "Aucune page carrières suivie n’est indiquée.",
-    "Nessuna pagina carriere monitorata indicata.",
-    "No se indican páginas de empleo seguidas."
   ],
   "Not met:": [
     "Nicht erfüllt:",
@@ -1423,12 +1369,6 @@ export const messages = {
     "Potrai poi avviare una nuova ricerca.",
     "Después puedes empezar otra búsqueda."
   ],
-  "Sign in to interpret and save your search. Your unsent text stays here.": [
-    "Melde dich an, um deine Suche auszuwerten und zu speichern. Dein ungesendeter Text bleibt hier.",
-    "Connectez-vous pour interpréter et enregistrer votre recherche. Votre texte non envoyé reste ici.",
-    "Accedi per interpretare e salvare la ricerca. Il testo non inviato resta qui.",
-    "Inicia sesión para interpretar y guardar tu búsqueda. El texto sin enviar se queda aquí."
-  ],
   "Listings are out of date. Results return with the next update.": [
     "Die Stellen sind nicht aktuell. Mit der nächsten Aktualisierung erscheinen wieder Ergebnisse.",
     "Les offres ne sont pas à jour. Les résultats reviendront avec la prochaine mise à jour.",
@@ -1720,12 +1660,6 @@ export const messages = {
     "Il catalogo delle aziende non è disponibile finché il servizio non si riconnette.",
     "El catálogo de empresas no está disponible hasta que se reconecte el servicio."
   ],
-  "No successful check reported.": [
-    "Keine erfolgreiche Prüfung gemeldet.",
-    "Aucune vérification réussie signalée.",
-    "Nessuna verifica riuscita segnalata.",
-    "No se ha registrado ninguna comprobación correcta."
-  ],
   "Sources:": [
     "Quellen:",
     "Sources :",
@@ -1762,12 +1696,6 @@ export const messages = {
     "Non siamo riusciti a identificare l’azienda con certezza. Prova il sito o il nome completo.",
     "No pudimos identificar esta empresa con seguridad. Prueba con su web o nombre completo."
   ],
-  "Imported snapshot": [
-    "Importierter Datenstand",
-    "Instantané importé",
-    "Istantanea importata",
-    "Instantánea importada"
-  ],
   "Identity requested · collection not confirmed": [
     "Identität angefragt · Erfassung nicht bestätigt",
     "Identité demandée · collecte non confirmée",
@@ -1782,6 +1710,7 @@ export const messages = {
   ],
   "Your company requests": ["Deine Unternehmensanfragen", "Vos demandes d’entreprise", "Le tue richieste di aziende", "Tus solicitudes de empresas"],
   "Refresh company requests": ["Unternehmensanfragen aktualisieren", "Actualiser les demandes d’entreprise", "Aggiorna le richieste di aziende", "Actualizar solicitudes de empresas"],
+  "Listings updated {time}": ["Stellenanzeigen aktualisiert: {time}", "Offres mises à jour : {time}", "Annunci aggiornati: {time}", "Ofertas actualizadas: {time}"],
   "In the company catalogue": ["Im Unternehmenskatalog", "Dans le catalogue des entreprises", "Nel catalogo delle aziende", "En el catálogo de empresas"],
   "Monitoring confirmed": ["Überwachung bestätigt", "Suivi confirmé", "Monitoraggio confermato", "Seguimiento confirmado"],
   "Monitoring setup pending": ["Einrichtung der Überwachung ausstehend", "Configuration du suivi en attente", "Configurazione del monitoraggio in attesa", "Configuración del seguimiento pendiente"],
@@ -2158,7 +2087,7 @@ export function translate(locale: InterfaceLocale, key: MessageKey, params: Reco
 // This helper is only for application-owned status and transport text, never job/model content.
 export function translateNotice(locale: InterfaceLocale, text: string): string {
   if (Object.hasOwn(messages, text)) return translate(locale, text as MessageKey);
-  const prefixes = ['Saved searches unavailable.', 'Saved workspace unavailable.', 'Viewed status is not synced yet.'] as const;
+  const prefixes = ['Saved workspace unavailable.', 'Viewed status is not synced yet.'] as const;
   for (const prefix of prefixes) if (text.startsWith(prefix + ' '))
     return `${translate(locale, prefix)} ${translateNotice(locale, text.slice(prefix.length + 1))}`;
   const suffixes = ['Your newer edits have not been applied.', 'The last accepted revision and its results are unchanged.', 'The last accepted search is unchanged.'] as const;
