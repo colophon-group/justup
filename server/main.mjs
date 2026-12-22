@@ -61,7 +61,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   try {
     assertRestoredBillingSettled(store.db);
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, report });
-    let maintenanceReady=false;
+    let maintenanceReady=false, logKeptSince=null, logReported=false;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenanceReady, report });
     function maintainAuth() {
@@ -78,6 +78,16 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
       for (const service of services) try {
         for (const id of service.terminatedAccounts?.() ?? []) try { auth.finishDeletion(id); } catch { /* This one is tried again; the others go on. */ }
       } catch { /* The next maintenance tries again. */ }
+      // Last, so that a deletion finished just now leaves the log too.
+      cutLog();
+    }
+    // Another process in the way is normal for minutes. After an hour the operator is told, once until it works again.
+    function cutLog() {
+      const reason = store.truncateLog(), kept = reason !== null, at = now();
+      logKeptSince = kept ? logKeptSince ?? at : null;
+      if (kept ? logReported || at - logKeptSince < 3_600_000 : !logReported) return;
+      logReported = kept;
+      try { report?.(kept ? { event: 'database_log_not_cut', since: new Date(logKeptSince).toISOString(), reason } : { event: 'database_log_cut' }); } catch { /* Reporting cannot stop maintenance. */ }
     }
     maintainAuth();
     const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();
