@@ -6,6 +6,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { readAnthropicApiKey, readModelChoice, readModelLimits } from '../../server/anthropic.mjs';
+import { descriptionConfigFromEnv } from '../../server/descriptions.mjs';
 import { ingestConfigFromEnv } from '../../server/ingest.mjs';
 import { assertJevQualified } from '../../server/jev-qualification.mjs';
 import { readJevApiKey, readJevLimits } from '../../server/jev.mjs';
@@ -119,7 +120,7 @@ async function refusedFile(values, unit, release) {
     },
     'runner.env': () => {
       const runner = environment(files.get('runner.env'));
-      readModelLimits(runner); readModelChoice(runner); readJevLimits(runner);
+      readModelLimits(runner); readModelChoice(runner); readJevLimits(runner); descriptionConfigFromEnv(runner);
       if (runner.ANTHROPIC_API_KEY !== undefined) readAnthropicApiKey(runner);
       if (runner.TYPESAFE_API_KEY !== undefined) readJevApiKey(runner);
     },

@@ -100,7 +100,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const lower=at-(restrictedLatest?2:14)*DAY_MS;
     return db.prepare(`SELECT * FROM justup_jobs WHERE listed=1 AND first_seen_at${restrictedLatest?'>':'>='}? AND first_seen_at<=?
       ORDER BY first_seen_at DESC, id ASC`).all(lower, upper)
-      .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash }));
+      .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id) }));
   }
   const eligibleJobs = ({ viewer = null } = {}) => eligibleAt(viewer, now());
   function sign(value) { return createHmac('sha256', cursorSecret).update(value).digest('base64url'); }
