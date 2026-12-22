@@ -555,11 +555,15 @@ order it, and the site stays closed until step 8. Work as root on the host:
      ../runtime/bin/node server/restored-billing.mjs --skip
    ```
 
+   When `restoreUnfinished` is true, send `skip-billing` instead of these commands; if it answers that nothing has to be
+   skipped, send `check-billing`.
+
    Then start the API and the runner with `systemctl enable --now`.
 7. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
    `systemctl start justup-backup.service`.
 8. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
    `justup-deploy start-backups restored`, and clear the halts of both model providers as after every [restore](#restore).
+   Then open the site as in [First deployment](#first-deployment), step 5.
 9. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
    files on the owner's machine.
 
