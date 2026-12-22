@@ -32,7 +32,8 @@ IMPACT = {
     # the assembled journeys run the built app against the real server.
     "server": ("build", "web", "server", "deployment", "assembled"),
     "shared": FULL_SUITES,
-    "deployment": ("build", "deployment", "server", "browser"),
+    # The web contract suite checks that every message is used, also by the edge Worker.
+    "deployment": ("build", "web", "deployment", "server", "browser"),
     "tooling": FULL_SUITES,
     "unknown": FULL_SUITES,
 }
@@ -123,7 +124,8 @@ def classify(path: str) -> str:
         return "tooling"
     if path.startswith(("web/", "tests/browser/", "src/public/")):
         return "web"
-    if path in {"server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts"}:
+    if path in {"server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts",
+                "server/hiring-wire-phrase.mjs", "server/hiring-wire-phrase.d.mts"}:
         return "shared"
     if path.startswith("server/"):
         return "server"
@@ -534,8 +536,8 @@ def selftest() -> None:
     assert classify("scripts/README.md") == "docs"
     assert select(["LICENSE", "README.md"], False)[0] == ()
     assert classify("deploy/frontend/README.md") == "docs"
-    assert select(["deploy/frontend/worker.mjs"], False)[0] == ("build", "deployment", "server", "browser")
-    assert select(["scripts/frontend-smoke.mjs"], False)[0] == ("build", "deployment", "server", "browser")
+    assert select(["deploy/frontend/worker.mjs"], False)[0] == ("build", "web", "deployment", "server", "browser")
+    assert select(["scripts/frontend-smoke.mjs"], False)[0] == ("build", "web", "deployment", "server", "browser")
     assert select(["new-server/runtime.go"], False) == (FULL_SUITES, "unrecognized path requires the full suite")
     assert select(["web/src/app/App.tsx"], True) == (FULL_SUITES, "full-ci label requested every available suite")
     assert select(["web/public/privacy.html", "web/policies/policies.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
@@ -548,11 +550,12 @@ def selftest() -> None:
     assert select(["web/src/api/client.ts", "web/src/app/App.tsx", "web/src/styles/index.css"], False)[0] == ("typecheck", "build", "web", "deployment", "browser")
     assert select(["vite.config.ts", "tsconfig.json"], False)[0] == FULL_SUITES
     assert classify("web/README.md") == "docs"
-    assert select(["deploy/ingest/justup-ingest.service", "deploy/ingest/units.test.mjs"], False)[0] == ("build", "deployment", "server", "browser")
+    assert select(["deploy/ingest/justup-ingest.service", "deploy/ingest/units.test.mjs"], False)[0] == ("build", "web", "deployment", "server", "browser")
     for path in ("server/auth.mjs", "server/store.mjs", "server/feed.mjs", "server/company-reports.mjs"):
         assert select([path], False)[0] == ("build", "web", "deployment", "server", "assembled")
     assert select(["server/auth.mjs", "deploy/frontend/worker.mjs"], False)[0] == ("build", "web", "deployment", "server", "browser")
-    for path in ("server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts"):
+    for path in ("server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts",
+                 "server/hiring-wire-phrase.mjs", "server/hiring-wire-phrase.d.mts"):
         assert select([path], False)[0] == FULL_SUITES
     for suites in IMPACT.values():
         if "deployment" in suites:
