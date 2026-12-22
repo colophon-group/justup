@@ -1,0 +1,7 @@
+# Parent of justup-preview.slice. The weights belong here: this slice is what competes with the host's other services.
+[Unit]
+Description=Justup
+
+[Slice]
+CPUWeight=10
+IOWeight=10
