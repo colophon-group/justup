@@ -12,6 +12,7 @@ import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
 import type { CatalogueView } from "../features/companies/presentation.ts";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
+import { UnsentLead } from "../features/companies/unsentLead.ts";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
 import { SearchWorkspace, type WorkspaceBridge } from "../features/search/SearchWorkspace.tsx";
 import { useRoute, pageHref, navigate } from "./useRoute.ts";
@@ -73,6 +74,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const refusedSession = useRef<Session | null>(null);
   const [companyPrefill, setCompanyPrefill] =
     useState<CompanyRequestPrefill | null>(null);
+  const [unsentLead] = useState(() => new UnsentLead());
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
   const [catalogueView, setCatalogueView] = useState<CatalogueView | null>(null);
   const trackRequests = useCallback(() => setCatalogueView("requested"), []);
@@ -134,6 +136,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     if (mayHaveRetiredVisitor() && workspaceBridge.current?.visitorRefused()) { void refreshSession(); return; }
     requestGeneration.current++;
     sessionRequest.current?.abort();
+    unsentLead.clear();
     clearPrivate();
     setConnecting(false);
     setNotice("Your visitor search session expired. Reconnect to start a new search.");
@@ -190,6 +193,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       // and CSRF seed. Preserve that local editor only for this owned renewal.
       // A check that runs by itself, or after one that failed, can be the first to see it after a deletion here.
       const reclaimedVisitor = (keepVisitorEditor || mayHaveRetiredVisitor()) && retiredVisitor(previous, next);
+      const accountExpired = !next.user && Boolean(refused?.user || accountSessionExpired(previous, next));
       const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryEmail, previous);
       if (previous && !previous.user && next.user && (localAuthentication || recoveredAuthentication)) {
         heldFocus.current = null;
@@ -201,9 +205,11 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         heldFocus.current = null;
         setEpoch((value) => value + 1);
         setCompanyPrefill(null);
+        // Signed out elsewhere, or another visitor. An expired account finds its lead again after signing in.
+        if (!next.user && !accountExpired) unsentLead.clear();
         setDialog(null);
       }
-      if (!next.user && (refused?.user || accountSessionExpired(previous, next))) openSignIn("Your session expired. Sign in again.");
+      if (accountExpired) openSignIn("Your session expired. Sign in again.");
       refusedSession.current = null;
       sessionRef.current = next;
       client.setSession(next, keepsReader);
@@ -230,7 +236,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
-  }, [client, mayHaveRetiredVisitor, openSignIn]);
+  }, [client, mayHaveRetiredVisitor, openSignIn, unsentLead]);
   const recoverAuthentication = useCallback(async (email: string) => { await refreshSession(false, email); }, [refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   // The next session read compares against these. Nothing on screen depends on them, so the page is not rendered again.
@@ -295,10 +301,11 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       throw new Error("Reconnect the saved workspace before continuing.");
   }, [refreshSession]);
   const signedOut = useCallback(async () => {
+    unsentLead.clear();
     clearPrivate();
     navigate(pageHref("jobs", route.locale));
     await refreshSession();
-  }, [clearPrivate, refreshSession, route.locale]);
+  }, [clearPrivate, refreshSession, route.locale, unsentLead]);
   useEffect(() => {
     void refreshSession();
     return () => {
@@ -467,6 +474,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             monitoringClock={monitoringClock}
             onSignIn={openSignIn}
             accountEpoch={epoch}
+            unsent={unsentLead}
             prefill={companyPrefill}
             onPrefillConsumed={consumePrefill}
             onTrackRequests={trackRequests}
