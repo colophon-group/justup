@@ -541,7 +541,7 @@ test('customers and subscriptions without exactly one account are listed and sta
   f.state.customers=[customer('cus_First'),customer('cus_Second'),customer('cus_Later','later-reference'),customer('cus_Bare',null)];
   f.state.subscriptions=[subscription('sub_First','cus_First'),subscription('sub_Second','cus_Second'),subscription('sub_Later','cus_Later','later-reference')];
   assert.deepEqual(await check(),{customersLinked:0,subscriptionsLinked:0,unmatchedCustomers:['cus_Bare'],
-    unmatchedSubscriptions:[{subscription:'sub_First',customer:'cus_First'},{subscription:'sub_Second',customer:'cus_Second'},{subscription:'sub_Later',customer:'cus_Later'}]});
+    unmatchedSubscriptions:[{subscription:'sub_First',customer:'cus_First'},{subscription:'sub_Later',customer:'cus_Later'},{subscription:'sub_Second',customer:'cus_Second'}]});
   assert.deepEqual(billingRow(f),{customer_id:null,subscription_id:null});
   // One listed without a subscription who pays later is reported; the listed payer is not reported twice.
   const event=customer=>f.api.handleWebhook(f.notification(`evt_${customer.slice(4)}`,{...subscription('sub_New',customer),status:'active'}));
@@ -569,7 +569,7 @@ test('a known customer who completes a second checkout while the comparison expi
   // The backup knows an expired checkout; the one opened after it is paid just before it would be expired.
   let f;f=await fixture(t,{hooks:{expire:()=>{f.paid();throw new Error('synthetic refusal of a completed session');}}});const db=f.app.store.db;
   f.start();await f.work();const first=f.state.checkouts[0];first.status='expired';
-  f.state.checkouts=[{...structuredClone(first),id:'cs_test_Later',status:'open'},first];f.advance(3_600_000);
+  f.state.checkouts=[{...structuredClone(first),id:'cs_test_Later',status:'open'},first];f.advance(3_600_000);f.api.refreshAvailability();
   f.api.pauseRestoredSubscriptions();const result=await checkRestoredBilling({db,client:f.client,now:f.now});
   assert.equal(result.subscriptionsLinked,1);assert.deepEqual(result.unmatchedSubscriptions,[]);
   f.api.handleWebhook(f.notification());while(db.prepare("SELECT count(*) n FROM justup_tasks WHERE status='pending'").get().n)await f.work();
@@ -581,7 +581,7 @@ test('a known customer who completes a second checkout while the comparison expi
 test('a closing account gets its customer back for termination, and an expired account is not linked',async t=>{
   const f=await fixture(t),db=f.app.store.db;f.start();await f.work();f.paid();
   const forget=()=>{db.exec('UPDATE justup_billing_accounts SET customer_id=NULL,subscription_id=NULL');f.api.pauseRestoredSubscriptions();},check=()=>checkRestoredBilling({db,client:f.client,now:f.now});
-  forget();db.prepare('UPDATE auth_accounts SET account_expires_at=? WHERE id=?').run(f.now()-1,f.owner.account.id);
+  forget();db.prepare('UPDATE auth_accounts SET created_at=?,account_expires_at=? WHERE id=?').run(f.now()-2,f.now()-1,f.owner.account.id);
   const expired=await check();assert.equal(expired.customersLinked,0);assert.equal(expired.unmatchedSubscriptions.length,1);
   db.exec('UPDATE auth_accounts SET account_expires_at=NULL');forget();
   db.prepare('UPDATE justup_billing_accounts SET closing_revision=1,termination_revision=1,termination_verified_at=?').run(f.now());
@@ -593,7 +593,7 @@ test('a closing account gets its customer back for termination, and an expired a
 });
 
 test('the comparison command reads the runner configuration and names what is missing',async t=>{
-  const f=await durableFixture(t),live=f.config.dbPath;f.start();f.api.pauseRestoredSubscriptions();await f.app.close();
+  const f=await durableFixture(t),live=f.config.dbPath;f.start();f.api.pauseRestoredSubscriptions();
   const run=(args,stripeBilling=f.queueConfig.stripeBilling)=>restoredBillingCommand({args,env:{JUSTUP_DB_PATH:live},readConfig:async()=>({dbPath:live,stripeBilling}),createClient:()=>f.client,now:f.now});
   await assert.rejects(run([]),/Usage/);await assert.rejects(run(['--check'],{enabled:false}),/no Stripe key/);
   await assert.rejects(restoredBillingCommand({args:['--check'],env:{}}),/Runner configuration is unavailable/);
