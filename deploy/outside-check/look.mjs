@@ -1,6 +1,6 @@
 // Looks at the public site and decides what the operator hears. Read before changing what counts as a problem or when
 // a mail goes out. Everything outside comes in as a function, so this file knows no Cloudflare and no account.
-import { readHealth } from '../frontend/health.mjs';
+import { readBuild, readHealth } from '../frontend/health.mjs';
 
 const MINUTE_MS = 60_000, DAY_MS = 24 * 60 * MINUTE_MS;
 export const TRIES = 4, MAX_IMPORT_AGE_MS = 6 * 60 * MINUTE_MS, MAX_DAILY = 3;
@@ -17,7 +17,8 @@ ${Object.values(PROBLEMS).map(({ text }) => `- ${text}`).join('\n')}
 `;
 const UNRECORDED = `A problem of the site is over, but the outside check cannot write that to its memory. A new outage may not be told until its memory works again.
 `;
-const EMPTY = { open: {}, waiting: null, sent: { day: null, count: 0 }, heldOn: null };
+// `builds` holds the build ID that was told last, or the first one ever seen, and those that came after it.
+const EMPTY = { open: {}, builds: [], waiting: null, sent: { day: null, count: 0 }, heldOn: null };
 
 const dayOf = at => new Date(at).toISOString().slice(0, 10);
 const minutes = at => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -51,6 +52,13 @@ async function look(origin, request, now, wait) {
   }
 }
 
+const changeOf = builds => `The build ID that the site reports changed from ${builds[0]} to ${builds.slice(1).join(', then to ')}. This repeats what the site says of itself and does not prove what runs there. If you started no deployment and no rollback, someone else may have.`;
+
+// A site that is down or names no build has not changed.
+function noteBuild(state, build) {
+  return build && build !== state.builds.at(-1) ? { ...state, builds: [...state.builds, build] } : state;
+}
+
 // Compares with what was told. Returns the same state, or a new one with the mail that tells the difference.
 function decide(state, { problems, unknown }, at) {
   const today = dayOf(at);
@@ -60,8 +68,8 @@ function decide(state, { problems, unknown }, at) {
     if (problems.includes(key)) open[key] = state.open[key] ?? at;
     else if (unknown.includes(key) && state.open[key]) open[key] = state.open[key];
   }
-  const started = Object.keys(open).filter(key => !state.open[key]), ended = Object.keys(state.open).filter(key => !open[key]);
-  if (!state.heldOn && !started.length && !ended.length) return state;
+  const started = Object.keys(open).filter(key => !state.open[key]), ended = Object.keys(state.open).filter(key => !open[key]), changed = state.builds.length > 1;
+  if (!state.heldOn && !started.length && !ended.length && !changed) return state;
 
   let subject, parts;
   if (state.heldOn) {
@@ -69,12 +77,13 @@ function decide(state, { problems, unknown }, at) {
     subject = 'mails go on';
     parts = [`No more mails were sent on ${state.heldOn}, because the daily limit was reached.`, ...wrong.length ? ['Wrong now:', ...wrong] : ['Nothing is wrong now.']];
   } else {
-    subject = started.length ? 'a problem started' : 'a problem ended';
+    subject = [started.length ? 'a problem started' : ended.length && 'a problem ended', changed && 'the build changed'].filter(Boolean).join(', ');
     parts = [...started.map(key => `${PROBLEMS[key].text} Seen at ${minutes(at)}.`), ...ended.map(key => `${PROBLEMS[key].name}: this is over. It was first seen at ${minutes(state.open[key])}.`)];
   }
+  if (changed) parts.push(`${changeOf(state.builds)} Seen at ${minutes(at)}.`);
   const last = (state.sent.day === today ? state.sent.count : 0) >= MAX_DAILY - 1;
   if (last) parts.push(`This is the last mail today: the limit of ${MAX_DAILY} a day is reached. The first look after ${minutes(midnightAfter(at))} tells what is wrong then.`);
-  return { ...state, open, heldOn: last ? today : null, waiting: { key: new Date(at).toISOString(), subject, text: `${parts.join('\n\n')}\n` } };
+  return { ...state, open, builds: state.builds.slice(-1), heldOn: last ? today : null, waiting: { key: new Date(at).toISOString(), subject, text: `${parts.join('\n\n')}\n` } };
 }
 
 async function mailId(key) {
@@ -100,15 +109,19 @@ export async function check({ origin, request, now, wait, store, send }) {
   try { state = await store.read() ?? EMPTY; } catch { remembers = false; }
   if (state.waiting) await deliver();
   const seen = await look(origin, request, now, wait);
+  const noted = noteBuild(state, seen.problems.includes('site') ? null : await readBuild(origin, request).catch(() => null));
   // While a mail waits, its text and what it told stay as they are. The next one tells what changed since.
-  if (remembers && !state.waiting) {
-    const next = decide(state, seen, now());
-    if (next !== state) { await save(next); if (remembers) await deliver(); }
+  if (remembers) {
+    const next = noted.waiting ? noted : decide(noted, seen, now()), decided = next.waiting !== state.waiting;
+    if (next !== state) { await save(next); if (remembers && decided) await deliver(); }
   }
   // Without a record of the end the problem still counts as told, so the next one like it would stay silent.
   const mayMail = !remembers && state.heldOn !== dayOf(now());
   const unrecorded = Object.keys(state.open).some(key => !seen.problems.includes(key) && !seen.unknown.includes(key));
   if (mayMail && unrecorded) await post({ key: `${dayOf(now())}/end-not-recorded`, subject: 'a problem ended', text: UNRECORDED });
+  if (mayMail && noted.builds.length > 1) {
+    await post({ key: `${dayOf(now())}/build-not-recorded`, subject: 'the build changed', text: `${changeOf(noted.builds)}\n\nThe outside check cannot write this to its memory and repeats it every day until it can.\n` });
+  }
   // Resend delivers it once under the day's key. What is known to have been told, and a day without mails left, need none.
   if (mayMail && seen.problems.some(key => !state.open[key])) {
     await post({ key: `${dayOf(now())}/without-memory`, subject: 'a problem', text: FORGETFUL });

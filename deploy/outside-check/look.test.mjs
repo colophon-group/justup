@@ -10,13 +10,15 @@ const page = () => new Response('<h1>Justup</h1>', { headers: { 'Content-Type': 
 // A world whose clock moves only when the check waits or the test says so. Resend keeps a mail's id for 24 hours.
 function world({ at = NOON } = {}) {
   const w = {
-    at, tries: 0, state: null, inbox: [], posts: [], accepts: true, reads: true, writes: true, importedAt: null,
+    at, tries: 0, state: null, inbox: [], posts: [], accepts: true, reads: true, writes: true, importedAt: null, build: 'a'.repeat(64),
     page: () => page(),
     health: more => Response.json({ ready: true, deletionJournal: { ok: true }, maintenance: { ok: true }, spend: { ok: true }, coverage: { verifiedAt: new Date(w.at).toISOString(), stale: false },
       ingest: { lastRun: null, lastSuccess: { finishedAt: new Date(w.importedAt ?? w.at - HOUR).toISOString() } }, ...more }),
     answer: () => w.health(),
+    version: () => Response.json({ buildIdentity: w.build }),
     async request(url) {
       if (url === `${origin}/`) { w.tries++; return w.page(); }
+      if (url === `${origin}/api/v1/version`) return w.version();
       assert.equal(url, `${origin}/api/v1/health`); return w.answer();
     },
     async wait(ms) { w.at += ms; },
@@ -44,7 +46,7 @@ const STARTED = 'a problem started', ENDED = 'a problem ended';
 
 test('the first run ever sends nothing for a healthy site and one mail for a missing one', async () => {
   const well = world(); await well.look();
-  assert.deepEqual([well.inbox.length, well.tries, well.state], [0, 1, null]);
+  assert.deepEqual([well.inbox.length, well.tries, well.state.builds, well.state.waiting], [0, 1, [well.build], null]);
   const missing = world(); missing.down(); await missing.look();
   assert.deepEqual([missing.subjects, missing.tries], [[STARTED], 4]);
   assert.match(missing.inbox[0].text, /^The site does not answer.* Seen at 2026-01-01 12:03 UTC\.\n$/u);
@@ -188,4 +190,49 @@ test('an end that cannot be recorded is told once a day, with the warning that a
   assert.equal(w.inbox.length, 2, 'the memory still says that this outage was told');
   w.at += 5 * MINUTE; w.writes = true; w.up(); await w.look(); w.at += 5 * MINUTE; w.down(); await w.look();
   assert.deepEqual(w.subjects, [STARTED, ENDED, ENDED, STARTED]);
+});
+
+const [A, B, C] = ['a', 'b', 'c'].map(digit => digit.repeat(64)), CHANGED = 'the build changed';
+
+test('a new build ID is told once with the old and the new one', async () => {
+  const w = world(); await w.watch(NOON + HOUR); assert.equal(w.inbox.length, 0);
+  w.build = B; await w.watch(NOON + 3 * HOUR);
+  assert.deepEqual(w.subjects, [CHANGED]);
+  assert.match(w.inbox[0].text, new RegExp(`^The build ID that the site reports changed from ${A} to ${B}\\. This repeats what the site says of itself and does not prove .* Seen at 2026-01-01 13:00 UTC\\.\n$`, 'u'));
+  w.build = A; await w.look(); assert.match(w.inbox[1].text, new RegExp(`from ${B} to ${A}\\.`, 'u'));
+});
+
+test('a site that is down or names no build has not changed, and a build that comes back with it is told', async () => {
+  const w = world(); await w.look(); w.at += 5 * MINUTE;
+  for (const version of [() => { throw new Error('unreachable'); }, () => new Response('gone', { status: 502 }), ...[null, {}, { buildIdentity: null }, { buildIdentity: '' }, { buildIdentity: 'soon' }].map(body => () => Response.json(body))]) {
+    w.version = version; await w.look(); w.at += 5 * MINUTE;
+  }
+  assert.deepEqual([w.inbox.length, w.state.builds], [0, [A]]);
+  w.version = () => Response.json({ buildIdentity: w.build });
+  w.down(); await w.look(); w.at += 5 * MINUTE;
+  w.build = B; await w.look(); w.at += 5 * MINUTE; assert.deepEqual([w.subjects, w.state.builds], [[STARTED], [A]]);
+  w.up(); await w.look();
+  assert.deepEqual(w.subjects, [STARTED, `${ENDED}, ${CHANGED}`]);
+});
+
+test('builds that change on a day without mails left, or while a mail waits, are all told later', async () => {
+  const spent = world();
+  for (const step of ['down', 'up', 'down', 'up']) { spent[step](); await spent.look(); spent.at += 5 * MINUTE; }
+  for (const build of [B, A]) { spent.build = build; await spent.look(); spent.at += 5 * MINUTE; }
+  assert.equal(spent.inbox.length, 3);
+  await spent.watch(NOON + 14 * HOUR);
+  assert.equal(spent.inbox.length, 4); assert.match(spent.inbox[3].text, new RegExp(`Nothing is wrong now\\.\n\nThe build ID .* from ${A} to ${B}, then to ${A}\\.`, 'u'));
+
+  const w = world(); await w.look(); w.at += 5 * MINUTE; w.accepts = false;
+  for (const build of [B, C]) { w.build = build; await w.look(); w.at += 5 * MINUTE; }
+  assert.deepEqual([w.posts.length, w.state.builds], [2, [B, C]]);
+  w.accepts = true; await w.look();
+  assert.deepEqual(w.inbox.map(({ text }) => /from (\w)\w+ to (\w)/u.exec(text).slice(1).join('')), ['ab', 'bc']);
+});
+
+test('a change that cannot be recorded is told once a day, and nothing is claimed without the last ID', async () => {
+  const w = world(); await w.look(); w.at += 5 * MINUTE;
+  w.writes = false; w.build = B; await w.watch(NOON + 3 * HOUR);
+  assert.deepEqual(w.subjects, [CHANGED]); assert.match(w.inbox[0].text, /cannot write this to its memory/u);
+  w.reads = false; await w.watch(NOON + 20 * HOUR); assert.equal(w.inbox.length, 1);
 });

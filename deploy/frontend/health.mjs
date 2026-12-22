@@ -23,6 +23,13 @@ export async function readHealth(origin, request = fetch) {
     changedAt, acceptedAt, failing: checks.filter(key => !answer[key].ok) };
 }
 
+// The build ID that the site reports, or null when the answer has none.
+export async function readBuild(origin, request = fetch) {
+  const response = await request(`${origin}/api/v1/version`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
+  const build = response.ok ? (await response.json())?.buildIdentity : null;
+  return /^[a-f0-9]{64}$/u.test(build) ? build : null;
+}
+
 // Whether people can request sign-in codes now, and when they can again if the API knows.
 export async function readSignInCodes(origin, request = fetch) {
   const response = await request(`${origin}/api/v1/session`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });

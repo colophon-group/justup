@@ -6,7 +6,8 @@ read_when: Deploying, proving or removing the outside check, or changing what it
 # Outside check
 
 The Worker `justup-outside-check` asks for the public page and `/api/v1/health` every five minutes. It mails the operator
-once when a problem starts and once when it is over. It uses nothing on the host, so it also speaks when the host cannot.
+once when a problem starts and once when it is over, and once when the build ID at `/api/v1/version` changes. It uses
+nothing on the host, so it also speaks when the host cannot.
 
 | Problem | When |
 | --- | --- |
@@ -15,17 +16,21 @@ once when a problem starts and once when it is over. It uses nothing on the host
 | No new listings | No import was accepted, or the last one ended more than 6 hours ago |
 | Listings are paused | `coverage.stale` is true |
 
-The first two count after four failed tries a minute apart, so a deployment sends nothing. A dead host is told 3 to 9
+The first two count after four failed tries a minute apart, so a deployment is no problem. A dead host is told 3 to 9
 minutes after it dies.
 
 - `look.mjs` holds the rules, `worker.mjs` the schedule handler and the Durable Object that keeps what was told, and
   `outside-check.mjs` the commands. [`health.mjs`](../frontend/health.mjs) reads the health answer, and
   `server/alert-mail.mjs` sends the mail.
-- It sends at most 3 mails a UTC day; the third says so, and the next day begins with the state. They count toward
-  `JUSTUP_MAIL_ALERT_RESERVE_DAILY` and `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` of the [host](../host/settings.md): 3 and 93.
+- The mail about a build names the old and the new ID. Each deployment and rollback of the host sends one; without either,
+  someone else may have changed what runs. It repeats what the site says of itself, so it does not prove what runs there.
+  A site that is down or names no build has not changed.
+- It sends at most 3 mails a UTC day; the third says so, and the next day begins with the state and every build since.
+  They count toward `JUSTUP_MAIL_ALERT_RESERVE_DAILY` and `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` of the [host](../host/settings.md): 3 and 93.
 - When its memory fails, it sends one mail a day that covers every problem, and does not tell when they end. A site that is
-  well gets no mail then. If it can read its memory but not write that a problem ended, one mail a day says so
-  while the site is well: a new outage may then stay untold. Only a memory that fails on a day that already had mails can
+  well gets no mail then, and a new build stays untold while the memory cannot be read. If it can read its memory but not
+  write that a problem ended, one mail a day says so while the site is well: a new outage may then stay untold. A new build
+  that it cannot write is told once a day. Only a memory that fails on a day that already had mails can
   bring more than three.
 - A mail that Resend does not take is sent again at the next look, and Resend delivers a repeated one once.
 - It cannot tell that Cloudflare or Resend is down, that its own schedule stopped, or that search, sign-in or payment

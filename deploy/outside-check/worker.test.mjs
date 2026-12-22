@@ -29,9 +29,10 @@ test('a run mails the operator and remembers it in the object', async () => {
 
 // The site's real handler behind an edge that fills in the client address from X-Real-IP, or does not.
 function site({ edge }) {
-  const seen = [], mails = [], state = { apiUp: true };
+  const seen = [], mails = [], state = { apiUp: true, build: 'a'.repeat(64) };
   const handle = createHandler(async (url, { headers }) => {
     if (!state.apiUp) throw new Error('unreachable');
+    if (url === 'https://api.justup.test/api/v1/version') return Response.json({ buildIdentity: state.build });
     seen.push(headers.get('X-Justup-Client-IP')); assert.equal(url, 'https://api.justup.test/api/v1/health');
     return Response.json({ ready: true, deletionJournal: { ok: true }, maintenance: { ok: true }, spend: { ok: true }, coverage: { verifiedAt: new Date(now).toISOString(), stale: false },
       ingest: { lastRun: null, lastSuccess: { finishedAt: new Date(now).toISOString() } } });
@@ -54,6 +55,16 @@ test('the real site answers the check as healthy, and an API that goes away and 
   assert.match(mails[0].text, /^The site answers, but the service behind it is not ready/u);
   state.apiUp = true; await run(env, { request, now: () => now, wait });
   assert.equal(mails.length, 2); assert.match(mails[1].text, /^Service not ready: this is over/u);
+});
+
+test('a new build of the real site is told once, by a Worker that kept only its memory object', async () => {
+  const { values, env } = environment(), { mails, state, request } = site({ edge: true });
+  await run(env, { request, now: () => now, wait });
+  const restarted = environment(); restarted.values.set('state', structuredClone(values.get('state')));
+  state.build = 'b'.repeat(64);
+  for (let looks = 0; looks < 2; looks++) await run(restarted.env, { request, now: () => now, wait });
+  assert.deepEqual(mails.map(({ subject }) => subject), ['Justup, seen from outside: the build changed']);
+  assert.match(mails[0].text, /from a{64} to b{64}\. This repeats what the site says of itself/u);
 });
 
 test('without a client address the real site refuses the check, which the guide names as a cause', async () => {
