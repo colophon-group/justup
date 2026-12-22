@@ -91,7 +91,8 @@ before ended. That can become two hours once, after a copy of the database that 
 without a new backup the operator gets a mail.
 
 - On the volume, `/srv/justup_preview/backups/<UTC time>/` holds a set, whose database is compressed, and
-  `backups/journal/` the latest journal. At most seven sets stay. Each run first deletes what would reach seven days before the next one, and what a killed run left.
+  `backups/journal/` the latest journal. At most seven sets stay. Each run first
+  deletes what is three hours short of seven days, because the next run can start two hours later, and what a killed run left.
 - In the R2 bucket `justup-backups`, objects are named `<journal>/sets/<UTC time>.tar.age` and
   `<journal>/journals/<UTC time>.tar.age`. `<journal>` is the identity of the database's deletion journal, so the
   empty database of a new host never looks like a newer copy of the lost one.
@@ -126,9 +127,19 @@ that key once and prints its public half as `backupPublicKey`.
 The owner does this once, before the first deployment. The private key and opened backups never lie on a machine or in an
 account where agents or other people work, because whoever reads them reads every account.
 
-1. Create the key pair that opens backups with `age-keygen -o justup-backup.key`. Only the printed `age1…` key goes to the
-   host, as `JUSTUP_BACKUP_RECIPIENT`. Keep the file in the password manager and a second copy offline: without it no
-   backup off the host can be read.
+1. Create the key pair that opens backups, with `age` in the version that [`runtimes.json`](../release/runtimes.json) names.
+   Make a passphrase in the password manager first and paste it when asked; an empty one makes `age` invent and show another.
+   The private key then exists on the disk only encrypted, and never on the screen:
+
+   ```sh
+   umask 077 && set -o pipefail
+   age-keygen | age --passphrase --output justup-backup.key.age
+   age --decrypt justup-backup.key.age | age-keygen -y
+   ```
+
+   Both lines print the same `age1…` key. Only that goes to the host, as `JUSTUP_BACKUP_RECIPIENT`. Keep the file and, apart
+   from it, the passphrase in the password manager, and a second copy of both offline: without them no backup off the host can
+   be read.
 2. Keep the `backupPublicKey` of the installation beside it. It is what proves later that a backup is from this host.
 3. Set both rules in the Cloudflare dashboard, under R2, the bucket `justup-backups`, Settings. Both apply to every object,
    so their prefix stays empty:
@@ -181,7 +192,7 @@ dashboard, under R2, `justup-backups`. Every step uses a new empty directory:
 
 ```sh
 umask 077 && mkdir opened opened/set
-age --decrypt --identity <private-key-file> --output opened/set.tar <downloaded-object>
+age --decrypt --identity justup-backup.key.age --output opened/set.tar <downloaded-object>
 tar -xf opened/set.tar -C opened/set
 node deploy/host/backup-set.mjs opened/set <backupPublicKey>
 ```

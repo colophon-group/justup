@@ -13,8 +13,9 @@ import { DATABASE, JOURNAL, MANIFEST, PACKED, SIGNATURE, checkDatabase, checkSet
 
 const VOLUME = '/srv/justup_preview', BUCKET = 'justup-backups';
 export const KEPT_SETS = 7;
-// A copy leaves before it is seven days old; the next run may be an hour away.
-const HOUR_MS = 3_600_000, KEPT_MS = DELETION_RETENTION_MS - 2 * HOUR_MS, SENT = 'sent', JOURNAL_DIRECTORY = 'journal';
+// A copy leaves before it is seven days old. The next run can start almost two hours later, when this one or that one waits
+// for an ingest; after three hours without a backup the operator gets a mail.
+const HOUR_MS = 3_600_000, KEPT_MS = DELETION_RETENTION_MS - 3 * HOUR_MS, SENT = 'sent', JOURNAL_DIRECTORY = 'journal';
 // The next job sweep needs room beside the new set for its temporary tables: about 1 GB for 600,000 postings.
 const RESERVE_BYTES = 256 * 1024 ** 2, SWEEP_BYTES = 1024 ** 3;
 const SET = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/u;

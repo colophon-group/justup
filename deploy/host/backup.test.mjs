@@ -58,7 +58,7 @@ const opens = async set => { await unpackDatabase(set); checkSet(set); };
 
 test('the first run of a day takes a set and every run sends the journal, each under its own name', async t => {
   const site = host(t);
-  assert.deepEqual(await site.run(), { event: 'backup', status: 'succeeded', set: '20260110T002000Z', taken: true, sets: 1, roomBeside: 6, lastSetExpiresAt: '2026-01-16T22:20:00.000Z' });
+  assert.deepEqual(await site.run(), { event: 'backup', status: 'succeeded', set: '20260110T002000Z', taken: true, sets: 1, roomBeside: 6, lastSetExpiresAt: '2026-01-16T21:20:00.000Z' });
   await opens(join(site.backups, '20260110T002000Z'));
   assert.deepEqual([...site.bucket.keys()], ['journals', 'sets'].map(folder => `${site.identity()}/${folder}/20260110T002000Z.tar.age`));
   assert.deepEqual(readManifest(site.open(site.keys('sets')[0]), { publicKey: HOST, now: site.now }), { set: '20260110T002000Z', copied: { [PACKED]: start, [JOURNAL]: start } });
@@ -204,7 +204,7 @@ test('expired sets and leftovers of a killed run go before settings are read or 
   await site.run();
   for (const name of ['.incoming', '.sealed.d']) { mkdirSync(join(site.backups, name)); writeFileSync(join(site.backups, name, DATABASE), 'left behind'); }
   writeFileSync(join(site.backups, '.sealed'), 'left behind');
-  site.settings = false; site.free = 0; site.now += 7 * DAY - 2 * HOUR;
+  site.settings = false; site.free = 0; site.now += 7 * DAY - 3 * HOUR;
   await assert.rejects(site.run(), { codes: ['invalid_settings', 'backup_no_room'], left: { sets: 0, roomBeside: 0, lastSetExpiresAt: null } });
   assert.deepEqual(readdirSync(site.backups), ['journal']);
 });
@@ -212,7 +212,7 @@ test('expired sets and leftovers of a killed run go before settings are read or 
 test('wrong settings or a wrong key stop neither the copies on the host nor what the operator is told', async t => {
   const site = host(t), copied = directory => readFileSync(join(site.backups, directory, JOURNAL), 'utf8');
   await site.run();
-  const left = { sets: 1, roomBeside: 6, lastSetExpiresAt: '2026-01-16T22:20:00.000Z' };
+  const left = { sets: 1, roomBeside: 6, lastSetExpiresAt: '2026-01-16T21:20:00.000Z' };
   site.settings = false; site.now += HOUR; site.remove('account-gone');
   await assert.rejects(site.run(), { codes: ['invalid_settings'], left });
   assert.match(copied('journal'), /account-gone/u);
@@ -241,7 +241,7 @@ test('the journal is sent whatever else fails, and the run reports every failure
   const site = host(t);
   await site.run();
   site.now += DAY; site.free = 0;
-  await assert.rejects(site.run(), { code: 'backup_no_room', codes: ['backup_no_room'], left: { sets: 1, roomBeside: 0, lastSetExpiresAt: '2026-01-16T22:20:00.000Z' } });
+  await assert.rejects(site.run(), { code: 'backup_no_room', codes: ['backup_no_room'], left: { sets: 1, roomBeside: 0, lastSetExpiresAt: '2026-01-16T21:20:00.000Z' } });
   assert.equal(site.keys('journals').length, 2);
 
   // A new journal starts while a set without any is left: that set can never be completed.
