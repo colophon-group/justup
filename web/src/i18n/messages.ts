@@ -1655,6 +1655,36 @@ export const messages = {
     "Modifica la ricerca o chiedici di aggiungere un’azienda.",
     "Cambia tu búsqueda o solicita que añadamos una empresa."
   ],
+  "Follow a company to start your edition.": [
+    "Folge einem Unternehmen für deine Ausgabe.",
+    "Suivez une entreprise pour commencer votre édition.",
+    "Segui un’azienda per iniziare la tua edizione.",
+    "Sigue una empresa para empezar tu edición."
+  ],
+  "Browse companies ↗": [
+    "Unternehmen entdecken ↗",
+    "Parcourir les entreprises ↗",
+    "Sfoglia le aziende ↗",
+    "Explorar empresas ↗"
+  ],
+  "No matches from your followed companies.": [
+    "Keine Treffer aus deinen gefolgten Unternehmen.",
+    "Aucune offre dans vos entreprises suivies.",
+    "Nessuna offerta dalle aziende che segui.",
+    "No hay coincidencias de tus empresas seguidas."
+  ],
+  "Try changing your search or turn off the followed-company limit.": [
+    "Ändere die Suche oder deaktiviere die Beschränkung auf gefolgte Unternehmen.",
+    "Modifiez la recherche ou désactivez la limite aux entreprises suivies.",
+    "Modifica la ricerca o disattiva il limite alle aziende seguite.",
+    "Cambia la búsqueda o desactiva el límite a empresas seguidas."
+  ],
+  "Reading…": [
+    "Wird gelesen…",
+    "Lecture…",
+    "Lettura…",
+    "Interpretando…"
+  ],
   "Latest matches": [
     "Neueste Treffer",
     "Dernières offres",
