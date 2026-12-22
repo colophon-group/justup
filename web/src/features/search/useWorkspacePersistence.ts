@@ -17,10 +17,11 @@ interface Props {
   current: MutableRefObject<Workspace>;
   serial: MutableRefObject<number>;
   apply: (action: Action) => void;
-  /** The workspace opens with edits that are not stored, so its first read keeps them. */
+  /** The workspace opens with edits that are not stored. Every read keeps them until one has succeeded. */
   opensUnsaved: boolean;
 }
-interface Conflict { remote: WorkspaceSnapshot; searches: Search[]; base: SavedWorkspaceState }
+/** `atSignIn`: the other copy is the account's own, from before this sign-in. */
+interface Conflict { remote: WorkspaceSnapshot; searches: Search[]; base: SavedWorkspaceState; atSignIn: boolean }
 interface RecoveredCreate { local: SavedWorkspaceState; remote: SavedWorkspaceState }
 function storedView(local: SavedWorkspaceState, recovered: RecoveredCreate | null): SavedWorkspaceState {
   if (!recovered) return local;
@@ -55,6 +56,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   const lastSaveAt = useRef(0);
   const reclaimed = useRef(false);
   const recoveredCreate = useRef<RecoveredCreate | null>(null);
+  const opening = useRef(opensUnsaved);
   const pendingDeletion = useRef<SavedWorkspaceState | null>(null), refreshingDeletion = useRef<Promise<void> | null>(null);
   const renewingVisitor = useRef(false);
   const renewVisitor = useCallback(async () => {
@@ -75,18 +77,20 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     stored.current = next; setSnapshot(next);
     setViewed(previous => new Set([...previous, ...next.viewed.map(item => item.jobId)]));
   }, []);
-  const read = useCallback(async (creation?: { id: string; submitted: string }, preserveCurrent = false, rebaseStored?: SavedWorkspaceState) => {
+  const read = useCallback(async (creation?: { id: string; submitted: string }, preserveCurrent = false, rebase?: SavedWorkspaceState) => {
     if (!scope) return;
     const generation = guard.current.generation, signal = guard.current.controller.signal;
     const started = serial.current;
-    const initialStored = rebaseStored ?? base.current;
+    const initialStored = rebase ?? base.current;
     setLoading(true); ready.current = false;
     try {
       const [searches, remote] = await Promise.all([client.listSearches(signal, scope), client.getWorkspace(scope, signal)]);
       if (!valid(generation)) return;
+      // Nothing was stored yet that the opening edits could be compared with.
+      const atSignIn = opening.current, rebaseStored = atSignIn ? undefined : rebase;
       const local = savedWorkspace(current.current);
       const projected = storedView(local, recoveredCreate.current);
-      const edited = preserveCurrent || started !== serial.current || fingerprint(local) !== fingerprint(base.current);
+      const edited = preserveCurrent || atSignIn || started !== serial.current || fingerprint(local) !== fingerprint(base.current);
       const canonical = reconcileInvalidatedSearch(current.current, searches, invalidatedSearch.current);
       const clashes = canonical.orphaned || (rebaseStored
         ? [...new Set([...Object.keys(projected.drafts), ...Object.keys(remote.state.drafts), ...Object.keys(initialStored.drafts)])]
@@ -99,10 +103,10 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       // unresolved-request footprint that is still needed for same-key retry.
       const saved = rebaseStored && !clashes
         ? mergeWorkspaceEdits(projected, local, mergeWorkspaceEdits(initialStored, projected, remote.state)) : remote.state;
-      noteSnapshot(remote); base.current = remote.state; ready.current = true;
+      noteSnapshot(remote); base.current = remote.state; ready.current = true; opening.current = false;
       apply({ type: "restored", searches: canonical.searches, saved, preserveLocal: rebaseStored ? clashes : edited, defaultSelection: remote.revision === 0, authoritative: canonical.authoritative });
       invalidatedSearch.current = null;
-      const held = clashes ? { remote, searches, base: rebaseStored ? initialStored : remote.state } : null;
+      const held = clashes ? { remote, searches, base: rebaseStored ? initialStored : remote.state, atSignIn } : null;
       heldConflict.current = held; setConflict(held); setSyncError("");
     } catch (error) {
       if (valid(generation) && !isAbortError(error)) setSyncError(`Saved workspace unavailable. ${errorText(error)}`);
@@ -118,9 +122,9 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     recoveredCreate.current = null;
     pendingDeletion.current = null; refreshingDeletion.current = null;
     pendingViewed.current.clear(); heldConflict.current = null; setConflict(null); setSnapshot(null); setViewed(new Set()); setViewError("");
-    if (scope) reading.current = read(undefined, opensUnsaved);
+    if (scope) reading.current = read();
     return () => { controller.abort(); ready.current = false; };
-  }, [scope, owner, read, opensUnsaved]);
+  }, [scope, owner, read]);
   useEffect(() => client.onSessionResumed(() => {
     if (!scope || guard.current.controller.signal.aborted || renewingVisitor.current) return;
     // Reconcile a possibly committed interrupted save, retaining newer local edits.
@@ -221,7 +225,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
           )) {
             const [remote, searches] = await Promise.all([client.getWorkspace(scope, signal), client.listSearches(signal, scope)]);
             if (!valid(generation)) throw new DOMException("Workspace changed", "AbortError");
-            const held = { remote, searches, base: base.current };
+            const held = { remote, searches, base: base.current, atSignIn: false };
             const known = new Set(searches.map(search => search.id));
             if (error.status === 409 && fingerprint(remote.state) === fingerprint(next)
               && (next.activeSearchId === null || known.has(next.activeSearchId))

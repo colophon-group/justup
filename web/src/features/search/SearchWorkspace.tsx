@@ -308,7 +308,7 @@ export function SearchWorkspace({
             {workspace.syncError ? <>{notice(workspace.syncError)}{" "}<button className="text-link" id="retry-workspace" disabled={workspace.loading || !!workspace.conflict} onClick={workspace.retry}>{t('Retry saving')}</button></> : null}
           </div>
           {workspace.conflict ? <section className="helper" id="workspace-conflict" aria-label={t('Review draft conflict')}>
-            <p>{t('This workspace changed in another tab. Your unsaved text is still in the search field.')}</p>
+            <p>{t(workspace.conflict.atSignIn ? 'Your account already has an unsent draft. The text you just typed is still in the search field.' : 'This workspace changed in another tab. Your unsaved text is still in the search field.')}</p>
             {workspace.deletedSearchDrafts.length ? <div id="deleted-search-drafts">
               <p>{t('A search was deleted in another tab. Its edits cannot be saved to that search. Copy any text you want to keep before using the saved copy.')}</p>
               {workspace.deletedSearchDrafts.map(draft => <div key={draft.id}>

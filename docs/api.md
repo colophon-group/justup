@@ -27,9 +27,13 @@ After ingress authentication, [`server/rate-limit.mjs`](../server/rate-limit.mjs
 | Requests that name no reader, one network | 3,000 | 300 | 20 for an IPv6 /64 |
 | Requests that name no reader, one site | 6,000 | 600 | |
 
-A network is an IPv4 address (IPv4-mapped spellings included) or the /64 of an IPv6 address. A site is an IPv4 address or an IPv6 /48. Accounts, visitors and requests without a reader are counted apart, so none of the three can use up another's part. Sign-in requests are mutations like any other. A network gets 10 new accounts an hour. A refused request does not count against the site.
+A network is an IPv4 address (IPv4-mapped spellings included) or the /64 of an IPv6 address. A site is an IPv4 address or an IPv6 /48. Accounts, visitors and requests without a reader are counted apart, so none of the three can use up another's part. Sign-in requests are mutations like any other.
 
-What one person can still do to others at the same site: use up the part of requests without a reader, so that people who have no visitor yet wait for up to a minute; use up the hour's 200 new visitors, so that new people there can read and sign in, but not save a draft or search, for up to an hour; and fill the part of visitors with 50 visitors, or of accounts with 50 accounts, at full speed.
+The numbers follow from what the page sends: loading it takes about 8 reads, and an AI search with unfinished hidden matches up to 30 a minute. So 120 reads serve one reader with several tabs. 6,000 are 50 readers at that ceiling, 200 readers who each watch an AI search, or 750 page loads a minute; 3,000 are 375 page loads. The API answers at least 25,000 session reads a minute from one process on a laptop, so one part of one site takes up at most about a quarter of that. 200 new visitors an hour are 4,800 in the visitor lifetime of 24 hours, below the table's 5,000.
+
+A network gets 10 new accounts an hour. A refused request does not count against the site.
+
+What one person can still do to others at the same site: use up the part of requests without a reader, so that signed-out people who have no visitor yet can neither read nor sign in for as long as the flood lasts, and up to a minute longer; use up the hour's 200 new visitors, so that new people there can read and sign in, but not save a draft or search, for up to an hour; and fill the part of visitors with 50 visitors, or of accounts with 50 accounts, at full speed.
 
 [Code limits](auth.md#limits) apply on top. Over a limit the API answers 429 `rate_limit` with `Retry-After`. Each category keeps hashed readers, networks or sites in its own table of at most 10,000; a full table forgets its oldest entry and never refuses a new one. Request identity never changes the shared socket, and application ownership still comes only from the session. With no ingress secret, generic local development/test composition uses the direct socket and ignores every supplied forwarding header.
 

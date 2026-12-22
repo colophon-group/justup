@@ -47,6 +47,7 @@ test('structured values format locally while unknown source and model text remai
   assert.equal(translateNotice('it', 'A freeform model message.'), 'A freeform model message.');
   assert.equal(translateNotice('de', 'Search saved. Your newer edits have not been applied.'), 'Suche gespeichert. Deine neueren Änderungen wurden nicht angewendet.');
   assert.equal(translateNotice('fr', 'The request timed out. Please try again. Reference: abc.'), 'La requête a expiré. Réessayez. Référence : abc.');
+  assert.equal(translateNotice('it', 'The request timed out. Please try again. Try again after 40 minutes.'), `${translateNotice('it', 'The request timed out. Please try again.')} Riprova tra 40 minuti.`);
   assert.equal(translateNotice('de', 'The request timed out. Please try again. Try again after 9 hours. Reference: abc.'), `${translateNotice('de', 'The request timed out. Please try again.')} Versuche es nach 9 Stunden erneut. Referenz: abc.`);
 });
 
