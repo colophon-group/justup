@@ -218,6 +218,9 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     CREATE TABLE IF NOT EXISTS justup_search_proposals(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,expected_revision INTEGER NOT NULL,task_id TEXT NOT NULL,proposal_json TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,position INTEGER NOT NULL,created_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_delegate_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,delegate_cursor TEXT,created_at INTEGER NOT NULL) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_search_proposals_owner ON justup_search_proposals(owner_id,search_id);
+    CREATE INDEX IF NOT EXISTS justup_search_cursors_owner ON justup_search_cursors(owner_id,search_id);
+    CREATE INDEX IF NOT EXISTS justup_search_delegate_cursors_owner ON justup_search_delegate_cursors(owner_id,search_id);
     CREATE TABLE IF NOT EXISTS justup_intent_cache(key TEXT PRIMARY KEY,output_json TEXT NOT NULL,created_at INTEGER NOT NULL,first_owner_id TEXT NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_intent_cache_owner ON justup_intent_cache(first_owner_id);`);
   const ownerOf=ctx=>ctx.viewer?.visitor?.id??ctx.accountId;
