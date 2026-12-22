@@ -6,7 +6,8 @@
 // coverage validators accept.
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { DAY_MS } from './store.mjs';
+import { DAY_MS, SOURCE_WINDOW_MS } from './store.mjs';
+import { normalizeDocument } from './ingest.mjs';
 import { createTasks } from './tasks.mjs';
 import { createEntitlements } from './entitlements.mjs';
 import { createHiringWireService } from './hiring-wire.mjs';
@@ -35,29 +36,30 @@ const REQUESTED = [['Velvetmoss Cooperative', 'queued'], ['Zephyrquill Studios',
   ['Tumblestone Bakeries', 'blocked'], ['Wickerbeam Systems', 'monitoring'], ['Glasswren Labs', 'monitoring']];
 // Jobseek's occupation IDs and names; it has none for nurses, so those postings are unlabelled.
 const ROLES = [
-  { titles: ['Software Engineer', 'Backend Engineer', 'Frontend Engineer', 'Platform Engineer'], occupation: ['1', 'Software Engineer'], band: 1.15 },
-  { titles: ['Data Analyst', 'Data Engineer', 'Data Scientist'], occupation: ['8', 'Data Scientist'], band: 1.05 },
-  { titles: ['Product Designer', 'UX Designer', 'Visual Designer'], occupation: ['13', 'Designer'], band: 0.9 },
-  { titles: ['Product Manager', 'Technical Product Manager'], occupation: ['10', 'Product Manager'], band: 1.2 },
+  { titles: ['Software Engineer', 'Backend Engineer', 'Frontend Engineer', 'Platform Engineer'], occupation: [1, 'Software Engineer'], band: 1.15 },
+  { titles: ['Data Analyst', 'Data Engineer', 'Data Scientist'], occupation: [8, 'Data Scientist'], band: 1.05 },
+  { titles: ['Product Designer', 'UX Designer', 'Visual Designer'], occupation: [13, 'Designer'], band: 0.9 },
+  { titles: ['Product Manager', 'Technical Product Manager'], occupation: [10, 'Product Manager'], band: 1.2 },
   { titles: ['Registered Nurse', 'Clinic Nurse'], occupation: null, band: 0.8 },
-  { titles: ['Accountant', 'Financial Controller'], occupation: ['96', 'Accountant'], band: 0.95 },
-  { titles: ['Sales Representative', 'Account Executive'], occupation: ['36', 'Account Executive'], band: 0.85 },
-  { titles: ['Marketing Specialist', 'Content Marketing Lead'], occupation: ['27', 'Marketing Manager'], band: 0.85 },
-  { titles: ['Customer Support Specialist', 'Support Engineer'], occupation: ['26', 'Support Engineer'], band: 0.65 },
-  { titles: ['Logistics Coordinator', 'Warehouse Supervisor'], occupation: ['97', 'Supply Chain Manager'], band: 0.7 },
+  { titles: ['Accountant', 'Financial Controller'], occupation: [96, 'Accountant'], band: 0.95 },
+  { titles: ['Sales Representative', 'Account Executive'], occupation: [36, 'Account Executive'], band: 0.85 },
+  { titles: ['Marketing Specialist', 'Content Marketing Lead'], occupation: [27, 'Marketing Manager'], band: 0.85 },
+  { titles: ['Customer Support Specialist', 'Support Engineer'], occupation: [26, 'Support Engineer'], band: 0.65 },
+  { titles: ['Logistics Coordinator', 'Warehouse Supervisor'], occupation: [97, 'Supply Chain Manager'], band: 0.7 },
 ];
-const SENIORITY = [['junior', 'Junior', 0.75], ['mid', 'Mid-level', 1], ['senior', 'Senior', 1.3], ['lead', 'Lead', 1.5]];
-// GeoNames country IDs give the company report's globe its country evidence.
+// Jobseek's seniority IDs and names, with the word a title uses; most of its postings have none.
+const SENIORITY = [[2, 'Entry Level', 'Junior ', 0.75], [null, null, '', 1], [4, 'Senior', 'Senior ', 1.3], [5, 'Lead', 'Lead ', 1.5]];
+// GeoNames IDs and English names, as the source sends them: a city comes without its country.
 const PLACES = [
-  { city: 'Zürich', country: 'Switzerland', geonames: '2658434', currency: 'CHF', yearly: 110_000, locale: 'de' },
-  { city: 'Berlin', country: 'Germany', geonames: '2921044', currency: 'EUR', yearly: 65_000, locale: 'de' },
-  { city: 'Paris', country: 'France', geonames: '3017382', currency: 'EUR', yearly: 55_000, locale: 'fr' },
-  { city: 'Milan', country: 'Italy', geonames: '3175395', currency: 'EUR', yearly: 42_000, locale: 'it' },
-  { city: 'Madrid', country: 'Spain', geonames: '2510769', currency: 'EUR', yearly: 40_000, locale: 'es' },
-  { city: 'London', country: 'United Kingdom', geonames: '2635167', currency: 'GBP', yearly: 60_000, locale: 'en' },
-  { city: 'Amsterdam', country: 'Netherlands', geonames: '2750405', currency: 'EUR', yearly: 58_000, locale: 'en' },
-  { city: 'Stockholm', country: 'Sweden', geonames: '2661886', currency: 'SEK', yearly: 550_000, locale: 'en' },
-  { city: 'New York', country: 'United States', geonames: '6252001', currency: 'USD', yearly: 120_000, locale: 'en' },
+  { city: 'Zurich', cityId: 2657896, country: 'Switzerland', countryId: 2658434, currency: 'CHF', yearly: 110_000, locale: 'de' },
+  { city: 'Berlin', cityId: 2950159, country: 'Germany', countryId: 2921044, currency: 'EUR', yearly: 65_000, locale: 'de' },
+  { city: 'Paris', cityId: 2988507, country: 'France', countryId: 3017382, currency: 'EUR', yearly: 55_000, locale: 'fr' },
+  { city: 'Milan', cityId: 3173435, country: 'Italy', countryId: 3175395, currency: 'EUR', yearly: 42_000, locale: 'it' },
+  { city: 'Madrid', cityId: 3117735, country: 'Spain', countryId: 2510769, currency: 'EUR', yearly: 40_000, locale: 'es' },
+  { city: 'London', cityId: 2643743, country: 'United Kingdom', countryId: 2635167, currency: 'GBP', yearly: 60_000, locale: 'en' },
+  { city: 'Amsterdam', cityId: 2759794, country: 'Netherlands', countryId: 2750405, currency: 'EUR', yearly: 58_000, locale: 'en' },
+  { city: 'Stockholm', cityId: 2673730, country: 'Sweden', countryId: 2661886, currency: 'SEK', yearly: 550_000, locale: 'en' },
+  { city: 'New York City', cityId: 5128581, country: 'United States', countryId: 6252001, currency: 'USD', yearly: 120_000, locale: 'en' },
 ];
 
 // Deterministic choices, so every seed has the same shape.
@@ -76,33 +78,33 @@ export function syntheticSnapshot(at) {
   const companies = IMPORTED.map((name, index) => ({ id: `local-${slug(name)}`, name, slug: slug(name), weight: 2 + (index * 7) % 5 }));
   const weighted = companies.flatMap(company => Array(company.weight).fill(company));
   const jobs = Array.from({ length: POSTINGS }, (_, index) => {
-    const company = rng.pick(weighted), role = rng.pick(ROLES), [seniorityId, seniorityName, level] = rng.pick(SENIORITY), place = rng.pick(PLACES);
+    const company = rng.pick(weighted), role = rng.pick(ROLES), [seniorityId, seniorityName, prefix, level] = rng.pick(SENIORITY), place = rng.pick(PLACES);
     const workplace = rng.next() < 0.55 ? 'onsite' : rng.next() < 0.65 ? 'hybrid' : 'remote';
     const employment = rng.next() < 0.8 ? 'full_time' : rng.next() < 0.5 ? 'part_time' : 'contract';
-    const title = `${seniorityId === 'mid' ? '' : `${seniorityName} `}${rng.pick(role.titles)}`;
+    const title = `${prefix}${rng.pick(role.titles)}`;
     // Spread over the 14-day window, with the newest two minutes before the snapshot.
     const firstObserved = snapshotAt - 2 * 60_000 - Math.floor(rng.next() * (14 * DAY_MS - HOUR_MS));
-    let salary = null;
+    // As the source sends pay: whole units a year or month, cents an hour.
+    let salary = {};
     if (rng.next() < 0.65) {
-      const yearly = place.yearly * role.band * level;
-      salary = employment === 'part_time' ? { min: round(yearly / 1900, 1), max: round(yearly / 1600, 1), currency: place.currency, period: 'hour' }
-        : place.currency === 'EUR' && rng.next() < 0.25 ? { min: round(yearly / 13, 100), max: round(yearly / 11, 100), currency: 'EUR', period: 'month' }
-        : rng.next() < 0.15 ? { min: round(yearly, 1000), max: null, currency: place.currency, period: 'year' }
-        : { min: round(yearly * 0.9, 1000), max: round(yearly * 1.15, 1000), currency: place.currency, period: 'year' };
+      const yearly = place.yearly * role.band * level, pay = (period, min, max) => ({ salary_min: min, ...(max && { salary_max: max }), salary_currency: place.currency, salary_period: period });
+      salary = employment === 'part_time' ? pay('hourly', round(yearly / 1900, 1) * 100, round(yearly / 1600, 1) * 100)
+        : place.currency === 'EUR' && rng.next() < 0.25 ? pay('monthly', round(yearly / 13, 100), round(yearly / 11, 100))
+        : rng.next() < 0.15 ? pay('yearly', round(yearly, 1000))
+        : pay('yearly', round(yearly * 0.9, 1000), round(yearly * 1.15, 1000));
     }
     const countryLevel = rng.next() < 0.6;
     const id = `local-posting-${String(index + 1).padStart(4, '0')}`;
-    return {
-      id, companyId: company.id, companyName: company.name, companySlug: company.slug, title,
-      sourceUrl: `https://jobs.${company.slug}.example.test/postings/${id}`, active: true, reserved: false, hasContent: true,
-      firstObserved: iso(firstObserved), lastObserved: iso(snapshotAt), locales: [rng.next() < 0.7 ? place.locale : 'en'],
-      locations: [countryLevel ? { id: place.geonames, name: place.country, workplace, geoType: 'country' }
-        : { id: null, name: `${place.city}, ${place.country}`, workplace, geoType: 'city' }],
-      employmentTypes: [employment], seniority: { id: seniorityId, name: seniorityName },
-      occupation: rng.next() < 0.85 && role.occupation ? { id: role.occupation[0], name: role.occupation[1] } : null,
-      salary, experience: { min: Math.round(2 * level), max: level >= 1.3 ? 99 : Math.round(2 * level) + 3 },
-      evidence: { source: 'jobseek_public', metadataFetchedAt: iso(snapshotAt) },
-    };
+    return normalizeDocument({
+      id, company_id: company.id, company_name: company.name, company_slug: company.slug, title,
+      source_url: `https://jobs.${company.slug}.example.test/postings/${id}`, is_active: true, has_content: true, tdm_reserved: false,
+      first_seen_at: Math.floor(firstObserved / 1000), last_seen_at: Math.floor(snapshotAt / 1000), locales: [rng.next() < 0.7 ? place.locale : 'en'],
+      location_direct_ids: [countryLevel ? place.countryId : place.cityId], location_names: [countryLevel ? place.country : place.city],
+      location_types: [workplace], location_geo_types: [countryLevel ? 'country' : 'city'], employment_type: employment,
+      ...(seniorityId && { seniority_id: seniorityId, seniority_name: seniorityName }),
+      ...(rng.next() < 0.85 && role.occupation && { occupation_id: role.occupation[0], occupation_name: role.occupation[1] }),
+      ...salary, experience_min_years: Math.round(2 * level), experience_max_years: level >= 1.3 ? 99 : Math.round(2 * level) + 3,
+    }, iso(snapshotAt), snapshotAt - SOURCE_WINDOW_MS, snapshotAt);
   });
   return { companies, snapshot: { schemaVersion: 1, snapshotAt: iso(snapshotAt), verifiedAt: iso(at), found: jobs.length, observations: [], jobs } };
 }

@@ -40,6 +40,10 @@ test('the local seed fills postings, catalogue, history and accounts in every ac
   const currencies = new Set(jobs.filter(job => job.salary).map(job => job.salary.currency));
   assert.deepEqual([...currencies].sort(), ['CHF', 'EUR', 'GBP', 'SEK', 'USD']);
   assert.deepEqual([...new Set(jobs.filter(job => job.salary).map(job => job.salary.period))].sort(), ['hour', 'month', 'year']);
+  // Only what the ingest can store: Jobseek's taxonomy and GeoNames IDs as decimal strings.
+  assert.deepEqual([...new Set(jobs.map(job => job.seniority?.id))].sort(), ['2', '4', '5', undefined]);
+  assert.ok(jobs.every(job => [job.occupation, ...job.locations].every(value => value === null || /^\d+$/u.test(value.id))));
+  assert.ok(jobs.every(job => job.descriptionLocale && job.employmentTypes.length === 1));
   assert.ok(new Set(jobs.map(job => job.locations[0].name.split(', ').at(-1))).size >= 8, 'several countries');
 
   const catalogue = application.feed.companies({ limit: 50 }).items;

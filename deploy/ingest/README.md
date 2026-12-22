@@ -7,8 +7,8 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 
 | File | Role |
 | --- | --- |
-| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 70 minutes (the run ends itself at its [65-minute deadline](../../docs/job-data.md#deadline)), 512 MiB, half a core at `Nice=10`. |
-| `justup-ingest.timer` | Starts the service 5 minutes after boot and then every hour, counted from the start of the previous run. Runs never overlap: one that takes longer than an hour is followed directly by the next. |
+| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 60 minutes (the run ends itself at its [55-minute deadline](../../docs/job-data.md#deadline)), 512 MiB, half a core at `Nice=10`. |
+| `justup-ingest.timer` | Starts the service at minute 30 of every hour. A start that finds a run still going is skipped, which is not a failure. |
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
 `/srv/justup_preview/state/preview.sqlite` in shared-state mode. Its `JUSTUP_INGEST_*` settings

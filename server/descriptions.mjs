@@ -1,7 +1,7 @@
 // Job descriptions, read when the AI filter checks a posting and never stored.
 // Read docs/job-data.md before changing the source, the limits or the cache.
 import { httpsOrigin, integerEnv } from './config.mjs';
-import { createSourceHost, readLimited, SourceFailure } from './source-host.mjs';
+import { createSourceHost, SourceFailure } from './source-host.mjs';
 
 export const DEFAULT_DESCRIPTION_ORIGIN = 'https://jobseek-assets.colophon-group.org';
 export const DEFAULT_DESCRIPTION_REQUESTS_PER_MINUTE = 480;
@@ -137,17 +137,16 @@ export function createDescriptionReader({ origin = DEFAULT_DESCRIPTION_ORIGIN, r
     for (const [other, entry] of cache) if (at - entry.at >= CACHE_TTL_MS) drop(other);
     for (const oldest of cache.keys()) { if (held <= cacheCharacters) break; drop(oldest); }
   }
-  async function load(url, options) {
-    const response = await host.request(url, options);
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      throw new SourceFailure(response.status === 404 || response.status === 410 ? 'missing' : 'unavailable');
-    }
-    const bytes = await readLimited(response, MAX_DESCRIPTION_BYTES, 'too_large');
+  function visibleText(bytes) {
     let text;
     try { text = htmlText(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { throw new SourceFailure('invalid'); }
     if (!text) throw new SourceFailure('missing');
     return text;
+  }
+  async function load(url, options) {
+    const { status, value } = await host.request(url, { ...options, maxBytes: MAX_DESCRIPTION_BYTES, tooLarge: 'too_large', decode: visibleText });
+    if (value == null) throw new SourceFailure(status === 404 || status === 410 ? 'missing' : 'unavailable');
+    return value;
   }
   // `until` is the time by which every request, retries included, must have started.
   async function read(job, { until = Infinity, signal } = {}) {

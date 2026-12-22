@@ -8,10 +8,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore, DAY_MS, MAX_SWEEP_JOBS } from './store.mjs';
 import { createFeed } from './feed.mjs';
-import { runIngest, createSourceClient, normalizeDocument, ingestConfigFromEnv, SOURCE_FIELDS, PAGE_SIZE, DEFAULT_SOURCE, COMMIT_MARGIN_MS } from './ingest.mjs';
+import { runIngest, createSourceClient, normalizeDocument, ingestConfigFromEnv, PAGE_SIZE, SLOW_ANSWER_MS, DEFAULT_SOURCE, COMMIT_MARGIN_MS } from './ingest.mjs';
+import { SOURCE_FIELDS } from './source-contract.mjs';
+import { intentCapabilities, primaryFilter } from './intent.mjs';
 import { SourceFailure } from './source-host.mjs';
 import { advertisedLimit, retryAfterMs } from './source-rate.mjs';
-import { createFakeSource, sourceDocument, FAKE_SOURCE } from './fixtures/job-source.mjs';
+import { createFakeSource, sourceDocument, SOURCE_DOCUMENTS, FAKE_SOURCE } from './fixtures/job-source.mjs';
 
 const AT = Date.parse('2026-11-01T12:00:00.000Z'), iso = (ms) => new Date(ms).toISOString();
 function setup(t, { count = 3, ...options } = {}) {
@@ -33,11 +35,10 @@ test('a full sweep pages the whole window, reads no description and commits one 
   const f = setup(t, { count: PAGE_SIZE * 2 + 7 });
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 507, seen: 507, new: 507,
-    updated: 0, closed: 0, withdrawn: 0, failed: 0, companiesUnread: 0, companyLookupError: null, durationMs: undefined, hosts: undefined });
+    updated: 0, closed: 0, withdrawn: 0, failed: 0, companiesUnread: 0, companyLookupError: null, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
   assert.deepEqual(f.lines, [summary]);
-  // Request counts per host are in the log line; with a frozen clock every paced start is a recorded pause.
-  // Three sweep pages and one company lookup, 500 ms apart at 120/min.
-  assert.deepEqual(summary.hosts.search, { requests: 4, rateLimited: 0, retries: 0, pausedMs: 3 * 500, advertised: null });
+  // Three sweep pages and one company lookup.
+  assert.deepEqual({ ...summary.hosts.search, pausedMs: undefined }, { requests: 4, rateLimited: 0, retries: 0, pausedMs: undefined, advertised: null });
   assert.deepEqual([Object.keys(summary.hosts), summary.hosts.key.requests], [['key', 'search'], 1]);
   const sweeps = f.source.calls.search.filter(({ search }) => search.sort_by);
   assert.deepEqual(sweeps.map(({ search }) => search.page), [1, 2, 3]);
@@ -48,7 +49,8 @@ test('a full sweep pages the whole window, reads no description and commits one 
   assert.equal(f.source.calls.key, 1);
   assert.equal(f.source.calls.body.length, 0);
   const stored = JSON.parse(f.store.db.prepare("SELECT data_json FROM justup_jobs WHERE id='job-0000'").get().data_json);
-  assert.deepEqual(stored.locations, [{ id: '2657896', name: 'Zurich', workplace: 'onsite', geoType: 'city' }]);
+  assert.deepEqual(stored.locations, [{ id: '2657896', name: 'Zurich', workplace: 'hybrid', geoType: 'city' },
+    { id: '2921044', name: 'Germany', workplace: 'remote', geoType: 'country' }]);
   assert.equal(f.store.latestSweep().found, 507);
   assert.equal(f.feed.coverage().stale, false);
   assert.equal(f.visible().length, 50);
@@ -58,31 +60,31 @@ test('a later sweep adds, updates, closes and withdraws postings', async (t) => 
   const f = setup(t, { count: 6 });
   await f.run();
   f.advance(3_600_000);
-  const [changed, closed, reserved, deleted, missedByPaging] = f.source.jobs;
+  const [changed, closed, reserved, emptied, missedByPaging] = f.source.jobs;
   changed.title = 'Principal Engineer';
-  closed.is_active = false;
+  f.source.close(closed.id);
   reserved.tdm_reserved = true;
-  f.source.jobs.splice(f.source.jobs.indexOf(deleted), 1);
+  emptied.has_content = false;
   const fresh = sourceDocument('job-new', AT + 1_800_000); f.source.jobs.push(fresh);
   // The sweep skips one open posting (a page shifted); the lookup by ID still sees it listed.
   f.source.fail = (kind, call, search) => {
     if (kind !== 'search' || !search.sort_by) return null;
-    const json = { results: [{ found: 4, page: 1, hits: f.source.jobs.filter((job) => job.is_active && !job.tdm_reserved && job !== missedByPaging)
+    const json = { results: [{ ...SOURCE_DOCUMENTS.lookupOfDeletedPosting, found: 4, hits: f.source.jobs.filter((job) => job.has_content && !job.tdm_reserved && job !== missedByPaging)
       .map((document) => ({ document })) }] };
     return new Response(JSON.stringify(json));
   };
   const runStart = f.now();
   const summary = await f.run();
   assert.deepEqual({ ...summary, durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'succeeded', found: 4, seen: 4, new: 1,
-    updated: 1, closed: 2, withdrawn: 1, failed: 0, companiesUnread: 0, companyLookupError: null, durationMs: undefined, hosts: undefined });
+    updated: 1, closed: 2, withdrawn: 1, failed: 0, companiesUnread: 0, companyLookupError: null, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
   const lookups = f.source.calls.search.filter(({ search }) => search.collection === 'job_posting' && search.filter_by.startsWith('id:='));
   assert.equal(lookups.length, 1);
-  assert.deepEqual(lookups[0].search.filter_by, 'id:=[`job-0001`,`job-0002`,`job-0003`,`job-0004`]');
+  assert.deepEqual(lookups[0].search.filter_by, 'id:=[`job-0001`,`job-0002`,`job-0003`,`job-0004`,`job-0005`,`job-0000`,`job-new`]');
   const row = (id) => f.store.db.prepare('SELECT active,reserved,closed_observed_at FROM justup_jobs WHERE id=?').get(id);
   assert.equal(row(closed.id).active, 0);
-  assert.ok(row(closed.id).closed_observed_at > runStart && row(closed.id).closed_observed_at < f.now(), 'closed when the lookup observed it');
+  assert.ok(row(closed.id).closed_observed_at > runStart && row(closed.id).closed_observed_at <= f.now(), 'closed when the lookup observed it');
   assert.equal(row(reserved.id).reserved, 1); assert.equal(row(reserved.id).closed_observed_at, null);
-  assert.equal(row(deleted.id).active, 1, 'absence is not a closure');
+  assert.equal(row(emptied.id).active, 1, 'a posting without content stays open');
   assert.deepEqual(f.visible(), ['job-new', 'job-0000', 'job-0004', 'job-0005']);
   assert.deepEqual(f.feed.list().items.map((job) => job.id), [], 'guests see nothing younger than 48 hours');
   const all = f.store.db.prepare("SELECT data_json FROM justup_jobs WHERE id='job-0000'").get();
@@ -91,7 +93,7 @@ test('a later sweep adds, updates, closes and withdraws postings', async (t) => 
 
 test('a sweep of an unchanged window writes its run and nothing else, and a changed one writes the changes', async (t) => {
   const f = setup(t, { count: PAGE_SIZE + 50 });
-  Object.assign(f.source.jobs[7], { title: 'Ingénieur « données » \u{1F680} \\ "A/B"', salary_min: 1e21, salary_max: 0.1, location_names: ['Zürich'] });
+  Object.assign(f.source.jobs[7], { title: 'Ingénieur « données » \u{1F680} \\ "A/B"', salary_min: 1051, salary_period: 'hourly', location_names: ['Zürich', '東京'] });
   await f.run();
   // Writes to the application database, as SQLite's update hook would see them: a changed row has a new image.
   const rows = () => new Map(['justup_jobs', 'justup_companies'].flatMap((table) => f.store.db.prepare(`SELECT * FROM ${table}`).all().map((row) => [`${table}:${row.id}`, JSON.stringify(row)])));
@@ -106,10 +108,10 @@ test('a sweep of an unchanged window writes its run and nothing else, and a chan
   assert.deepEqual(written(), []); assert.deepEqual(rows(), before);
   assert.equal(f.store.latestSweep().newest_source_at, f.now() - unchanged.durationMs, 'the source still moved');
   f.advance(3_600_000);
-  f.source.jobs[3].title = 'Renamed'; f.source.jobs[4].is_active = false; f.source.jobs.splice(5, 1);
+  f.source.jobs[3].title = 'Renamed'; f.source.close('job-0004'); f.source.jobs.find((job) => job.id === 'job-0005').has_content = false;
   const changed = await f.run();
   assert.deepEqual([changed.new, changed.updated, changed.closed], [0, 1, 1]);
-  // The closure is withdrawn, then closed; the vanished posting is withdrawn.
+  // The closure is withdrawn, then closed; the emptied posting is withdrawn.
   assert.deepEqual(written(), ['job-0003', 'job-0004', 'job-0004', 'job-0005']);
 });
 
@@ -122,7 +124,7 @@ test('a failure mid-sweep commits nothing, records the failure class and logs it
   f.source.fail = (kind, call, search) => kind === 'search' && search.page === 2 ? new Response('busy', { status: 503 }) : null;
   await assert.rejects(f.run(), (error) => error instanceof SourceFailure && error.code === 'source_unavailable');
   assert.deepEqual(f.store.db.prepare('SELECT * FROM justup_jobs ORDER BY id').all(), before);
-  assert.deepEqual({ ...f.lines.at(-1), durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'failed', error: 'source_unavailable', found: PAGE_SIZE + 3, durationMs: undefined, hosts: undefined });
+  assert.deepEqual({ ...f.lines.at(-1), durationMs: undefined, hosts: undefined }, { event: 'ingest', status: 'failed', error: 'source_unavailable', found: PAGE_SIZE + 3, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
   assert.equal(f.lines.at(-1).hosts.search.retries, 2);
   assert.equal(f.store.latestRun().status, 'failed'); assert.equal(f.store.latestRun().error, 'source_unavailable');
   assert.equal(f.store.latestSweep().started_at, AT);
@@ -143,21 +145,19 @@ test('a failure inside the SQLite transaction rolls the whole run back', async (
   assert.equal(f.feed.coverage().stale, true);
 });
 
-test('rate limits and timeouts retry within a bound; a renewed key replaces a rejected one', async (t) => {
+test('a timeout is retried within a bound, and a renewed key replaces a rejected one', async (t) => {
   const f = setup(t, { count: 2 });
-  f.source.fail = (kind, call) => kind === 'search' && call === 1 ? new Response('slow down', { status: 429, headers: { 'Retry-After': '2' } })
-    : kind === 'search' && call === 2 ? new Response('expired', { status: 401 })
-      : kind === 'search' && call === 4 ? new Promise(() => {}) : null;
+  f.source.fail = (kind, call) => kind === 'search' && call === 1 ? new Response('expired', { status: 401 })
+    : kind === 'search' && call === 3 ? new Promise(() => {}) : null;
   // The company lookup hangs; the request timeout aborts it and the retry succeeds.
   const fetch = (url, init) => Promise.race([f.source.fetch(url, init),
     new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))]);
   const client = createSourceClient({ ...FAKE_SOURCE, fetch, sleep: async () => {}, now: f.now, timeoutMs: 50, retryDelayMs: 10 });
   const summary = await runIngest({ store: f.store, client, now: f.now });
   assert.deepEqual([summary.status, summary.failed, summary.companyLookupError], ['succeeded', 0, null]);
-  assert.deepEqual([summary.hosts.search.rateLimited, summary.hosts.search.retries], [1, 2]);
-  assert.ok(summary.hosts.search.pausedMs >= 2000, 'the search host waited for Retry-After');
+  assert.deepEqual([summary.hosts.search.rateLimited, summary.hosts.search.retries], [0, 1]);
   assert.equal(f.source.calls.key, 2);
-  assert.notEqual(f.source.calls.search[1].key, f.source.calls.search[2].key);
+  assert.notEqual(f.source.calls.search[0].key, f.source.calls.search[1].key);
 });
 
 // A clock that only moves when the client sleeps, so request times are exact.
@@ -173,17 +173,17 @@ function pacedClient(source, options = {}) {
 }
 const QUERY = { collection: 'job_posting', q: '*', query_by: 'title', include_fields: 'id', filter_by: 'id:=[`job-0000`]', per_page: 1 };
 
-test('a 429 waits for Retry-After, then halves the request rate for the rest of the run', async () => {
+test('a host that may be asked again after a 429 waits for Retry-After, then halves its request rate', async () => {
   const source = createFakeSource({ jobs: [sourceDocument('job-0000', AT)] });
   source.fail = (kind, call) => kind === 'search' && call === 1 ? new Response('slow down', { status: 429, headers: { 'Retry-After': '3' } }) : null;
-  const { client, times } = pacedClient(source, { searchRequestsPerMinute: 120 });
+  const { client, times } = pacedClient(source, { searchRequestsPerMinute: 120, rateLimitAttempts: 2 });
   for (let index = 0; index < 3; index++) await client.query(QUERY);
   // 120/min is one start per 500 ms; after the 429 it is one per 1000 ms.
   assert.deepEqual(times.search, [0, 3000, 4000, 5000]);
   assert.deepEqual({ ...client.stats().search, pausedMs: undefined }, { requests: 4, rateLimited: 1, retries: 1, pausedMs: undefined, advertised: null });
 });
 
-test('a 429 without Retry-After backs off exponentially within a bound and then fails the run', async () => {
+test('a 429 without Retry-After backs off exponentially within a bound', async () => {
   const source = createFakeSource({ jobs: [] });
   source.fail = (kind) => kind === 'search' ? new Response('slow down', { status: 429 }) : null;
   const { client, times } = pacedClient(source, { retryDelayMs: 1000, rateLimitAttempts: 6 });
@@ -192,12 +192,12 @@ test('a 429 without Retry-After backs off exponentially within a bound and then 
   // An HTTP-date Retry-After is honoured; one beyond a minute fails at once instead of hammering.
   const dated = createFakeSource({ jobs: [] });
   dated.fail = (kind, call) => kind === 'search' && call === 1 ? new Response('', { status: 429, headers: { 'Retry-After': new Date(AT + 5000).toUTCString() } }) : null;
-  const second = pacedClient(dated);
+  const second = pacedClient(dated, { rateLimitAttempts: 2 });
   await second.client.query(QUERY);
   assert.deepEqual(second.times.search, [0, 5000]);
   const long = createFakeSource({ jobs: [] });
   long.fail = (kind) => kind === 'search' ? new Response('', { status: 429, headers: { 'Retry-After': '120' } }) : null;
-  const third = pacedClient(long);
+  const third = pacedClient(long, { rateLimitAttempts: 2 });
   await assert.rejects(third.client.query(QUERY), { code: 'source_rate_limited' });
   assert.deepEqual(third.times.search, [0]);
 });
@@ -281,6 +281,7 @@ test('a sweep that loses a large share of the listed postings fails before any l
   answer(all.slice(0, 10)); await refused({ received: 10, distinct: 10, missing: 290 });
   answer([]); await refused({ received: 0, distinct: 0, missing: 300 });
   answer(all.map(({ company_name, ...job }) => job)); await refused({ received: 300, distinct: 0, malformed: 300, missing: 300 });
+  assert.deepEqual(f.lines.at(-1).fields, { company_name: 'missing' });
   // The next normal answer is accepted without an operator.
   answer(all); f.advance(60_000);
   assert.equal((await f.run()).seen, 300); assert.equal(f.store.latestRun().status, 'succeeded');
@@ -292,7 +293,7 @@ test('a sweep that loses a large share of the listed postings fails before any l
   // A fifth may go missing in one run; the bound counts from more than that.
   answer(all.slice(0, 239)); await refused({ received: 239, distinct: 239, missing: 61 });
   answer(all.slice(0, 240)); f.advance(60_000);
-  assert.equal((await f.run()).withdrawn, 60); assert.equal(listed(), 240);
+  assert.equal((await f.run()).closed, 60); assert.equal(listed(), 240);
   // An operator accepts a genuine drop for one run; the next run is guarded again.
   answer(all.slice(0, 50)); f.advance(60_000);
   assert.equal((await f.run({ acceptDrop: true })).seen, 50); assert.equal(listed(), 50);
@@ -337,8 +338,8 @@ test('the run deadline fails a sweep that cannot finish and records it, so healt
   const f = setup(t, { count: PAGE_SIZE + 3 });
   await f.run();
   f.advance(3_600_000);
-  // Page 2 is rate limited for longer than the time left before the cutoff.
-  f.source.fail = (kind, call, search) => kind === 'search' && search.page === 2 ? new Response('', { status: 429, headers: { 'Retry-After': '30' } }) : null;
+  // Page 2 may be read again only after the cutoff.
+  f.source.fail = (kind, call, search) => kind === 'search' && search.page === 2 ? new Response('', { status: 503, headers: { 'Retry-After': '30' } }) : null;
   await assert.rejects(f.run({ deadlineMs: COMMIT_MARGIN_MS + 10_000 }), { code: 'timeout' });
   assert.deepEqual([f.store.latestRun().status, f.store.latestRun().error], ['failed', 'timeout']);
   const status = f.feed.ingestStatus();
@@ -351,7 +352,7 @@ test('every posting the source provides is admitted, whatever its host or compan
   board.source_url = 'https://www.linkedin.com/jobs/view/1';
   Object.assign(agency, { company_id: 'company-2', company_name: 'Hays', company_slug: 'hays' });
   unindexed.company_id = 'company-3';
-  f.source.companies = [{ id: 'company-1', slug: 'example' }, { id: 'company-2', slug: 'hays' }];
+  f.source.companies = [{ id: agency.company_id }];
   const summary = await f.run();
   assert.deepEqual([summary.found, summary.seen, summary.new, summary.failed], [4, 4, 4, 0]);
   assert.deepEqual(f.visible(), ['job-0000', 'job-0001', 'job-0002', 'job-0003']);
@@ -360,7 +361,7 @@ test('every posting the source provides is admitted, whatever its host or compan
 
 test('an ambiguous company row records no website; a failed company lookup leaves the hosts to the next run', async (t) => {
   const f = setup(t, { count: 2 });
-  f.source.jobs[1].company_id = 'company-2';
+  f.source.jobs[0].company_id = 'company-1'; f.source.jobs[1].company_id = 'company-2';
   f.source.companies = [{ id: 'company-1', website: 'https://employer.example/' }, { id: 'company-2', website: 'https://second.example/' }];
   // The index answers with company-2 twice and without company-1.
   f.source.page = (search, result) => (search.collection === 'company' ? { ...result, hits: [result.hits[1], result.hits[1]] } : result);
@@ -384,7 +385,7 @@ test('a window larger than the sweep cap fails the run and still records the sou
   f.source.page = (search, result) => search.sort_by ? { ...result, found: MAX_SWEEP_JOBS + 1 } : result;
   await assert.rejects(f.run(), { code: 'sweep_too_large' });
   assert.deepEqual({ ...f.lines.at(-1), durationMs: undefined, hosts: undefined },
-    { event: 'ingest', status: 'failed', error: 'sweep_too_large', found: MAX_SWEEP_JOBS + 1, durationMs: undefined, hosts: undefined });
+    { event: 'ingest', status: 'failed', error: 'sweep_too_large', found: MAX_SWEEP_JOBS + 1, answerMs: { median: 0, max: 0 }, durationMs: undefined, hosts: undefined });
   assert.deepEqual([f.store.latestRun().status, f.store.latestRun().found], ['failed', MAX_SWEEP_JOBS + 1]);
   assert.equal(f.feed.ingestStatus().lastRun.found, MAX_SWEEP_JOBS + 1);
   assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 0);
@@ -398,15 +399,13 @@ test('the sweep cap is 600,000 postings, and a window of exactly the cap is acce
   }
   const full = setup(t, { count: PAGE_SIZE * 2 });
   assert.equal((await full.run({ maxJobs: PAGE_SIZE * 2 })).seen, PAGE_SIZE * 2);
-  // One more arrives after the count.
   full.source.jobs.push(sourceDocument('one-more', AT - DAY_MS)); full.advance(60_000);
-  full.source.page = (search, result) => search.sort_by ? { ...result, found: PAGE_SIZE * 2 } : result;
   await assert.rejects(full.run({ maxJobs: PAGE_SIZE * 2 }), { code: 'sweep_too_large' });
 });
 
 test('only companies without a recorded host are looked up', async (t) => {
   const f = setup(t, { count: 2 });
-  Object.assign(f.source.jobs[1], { company_id: 'company-2', company_slug: 'second' });
+  f.source.jobs[0].company_id = 'company-1'; f.source.jobs[1].company_id = 'company-2';
   f.source.companies = [{ id: 'company-1', website: 'https://employer.example/' }, { id: 'company-2', website: 'https://second.example/' }];
   await f.run();
   const companySearches = () => f.source.calls.search.filter(({ search }) => search.collection === 'company');
@@ -422,13 +421,13 @@ test('only companies without a recorded host are looked up', async (t) => {
 
 test('documents outside the allowlist, window or eligibility are dropped and text is cleaned', () => {
   const window = [AT - 14 * DAY_MS, AT];
-  const document = sourceDocument('ok', AT - DAY_MS, { title: ' Engineer\u0007 ', secret_board_password: 'never', experience_max_years: 99,
-    location_direct_ids: ['0', '+12', 'opaque'], location_types: ['remote', 'mars', 'hybrid'], location_names: ['A', 'B', 'C'], location_geo_types: [] });
+  const document = sourceDocument('ok', AT - DAY_MS, { title: ' Engineer\u0007 ', secret_board_password: 'never', experience_min_years: -1,
+    location_direct_ids: [0, 12, 2147483648], location_types: ['remote', 'mars', 'hybrid'], location_names: ['A', '', ''], location_geo_types: ['', 'city', 'city'] });
   const job = normalizeDocument(document, iso(AT), ...window);
   assert.equal(job.title, 'Engineer'); assert.ok(!JSON.stringify(job).includes('secret_board_password'));
   assert.deepEqual(job.experience, { min: null, max: null, openEnded: true });
-  assert.deepEqual(job.locations.map((l) => [l.id, l.workplace]), [[null, 'remote'], ['12', 'unknown'], ['opaque', 'hybrid']]);
-  for (const patch of [{ is_active: false }, { tdm_reserved: true }, { tdm_reserved: undefined }, { has_content: false }, { id: 'a b' },
+  assert.deepEqual(job.locations.map((l) => [l.id, l.workplace]), [[null, 'remote'], ['12', 'unknown']]);
+  for (const patch of [{ is_active: false }, { tdm_reserved: true }, { has_content: false }, { id: 'a b' },
     { first_seen_at: (AT - 15 * DAY_MS) / 1000 }, { first_seen_at: (AT + 1000) / 1000 }, { source_url: 'javascript:alert(1)' }, { title: ' ' }]) {
     assert.equal(normalizeDocument({ ...document, ...patch }, iso(AT), ...window), null, JSON.stringify(patch));
   }
@@ -437,7 +436,7 @@ test('documents outside the allowlist, window or eligibility are dropped and tex
 test('posting-language tags pass to the store as strings, and the description keeps the source locale', (t) => {
   const window = [AT - 14 * DAY_MS, AT];
   const tags = locales => normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales }), iso(AT), ...window).locales;
-  assert.deepEqual(tags(['de_CH', 42, null, 'x'.repeat(201), 'iw']), ['de_CH', 'iw']);
+  assert.deepEqual(tags(['de_CH', 'x'.repeat(201), 'iw']), ['de_CH', 'iw']);
   assert.equal(tags(Array.from({ length: 30 }, (_, i) => `en-r${i}`)).length, 20);
   // Values the store would reject are dropped here, so the posting itself is kept.
   const job = normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['de', '', ' ', 'a\u0001b'] }), iso(AT), ...window);
@@ -449,9 +448,193 @@ test('posting-language tags pass to the store as strings, and the description ke
   assert.equal(normalizeDocument(sourceDocument('ok', AT - DAY_MS, { locales: ['_none'] }), iso(AT), ...window).descriptionLocale, 'en');
 });
 
+test('a search finds the Senior posting of the fixture and reads its hourly neighbour as 19.50', async (t) => {
+  const f = setup(t, { count: 0 });
+  f.source.jobs.push(...SOURCE_DOCUMENTS.postings.map((posting, index) => ({ ...posting, first_seen_at: AT / 1000 - 3600 * (index + 1), last_seen_at: AT / 1000 - 600 })));
+  await f.run();
+  const jobs = f.store.db.prepare('SELECT data_json FROM justup_jobs').all().map((row) => JSON.parse(row.data_json));
+  const capabilities = intentCapabilities(jobs);
+  assert.deepEqual(capabilities.values.seniority.map(({ id, name }) => [id, name]).sort(), [['1', 'Intern'], ['4', 'Senior']]);
+  const senior = jobs.filter(primaryFilter({ filters: { seniority: ['4'] } }));
+  assert.deepEqual(senior.map((job) => job.title), ['Senior Platform Engineer']);
+  assert.deepEqual(f.feed.list({ viewer: { account: { id: 'account' }, access: { fullAccess: true } } }).items.find((job) => job.title === 'Store Associate').salary,
+    { min: 19.5, max: null, currency: 'USD', period: 'hour' });
+});
+
+// A sweep that lists `count` postings, followed by one an hour later without the first `gone` of them.
+async function afterClosing(t, count, gone) {
+  const f = setup(t, { count }); await f.run(); f.advance(3_600_000);
+  const ids = f.source.jobs.slice(0, gone).map((job) => job.id);
+  f.source.close(...ids);
+  const row = (id) => f.store.db.prepare('SELECT active,listed,closed_observed_at AS closedAt FROM justup_jobs WHERE id=?').get(id);
+  const lookups = () => f.source.calls.search.filter(({ search }) => search.collection === 'job_posting' && search.filter_by.startsWith('id:='));
+  const openCount = () => f.store.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE active=1 AND listed=1').get().n;
+  // Rewrites the answer to a lookup of postings.
+  const answer = (change) => { f.source.page = (search, result) => search.collection === 'job_posting' && !search.sort_by ? change(result, search) : result; };
+  return { ...f, ids, row, lookups, openCount, answer };
+}
+
+test('a posting the lookup does not return is closed once, and reopens when a sweep returns it', async (t) => {
+  const f = await afterClosing(t, 100, 1), [id] = f.ids, start = f.now(), document = sourceDocument(id, AT - DAY_MS);
+  const summary = await f.run();
+  assert.deepEqual([summary.closed, summary.withdrawn, summary.seen], [1, 0, 99]);
+  assert.deepEqual([f.row(id).active, f.row(id).listed], [0, 0]);
+  assert.ok(f.row(id).closedAt > start && f.row(id).closedAt <= f.now(), 'closed when the lookup observed it');
+  f.advance(3_600_000);
+  assert.equal((await f.run()).closed, 0); assert.equal(f.lookups().length, 1, 'a closed posting is not asked for again');
+  f.source.jobs.push(document); f.advance(3_600_000);
+  assert.equal((await f.run()).updated, 1);
+  assert.deepEqual({ ...f.row(id) }, { active: 1, listed: 1, closedAt: null });
+});
+
+test('an empty lookup closes nothing, and one with only its control postings closes what it was asked for', async (t) => {
+  const f = await afterClosing(t, 100, 1);
+  f.answer((result) => ({ ...result, found: 0, hits: [] }));
+  await assert.rejects(f.run(), { code: 'lookup_incomplete' });
+  assert.deepEqual([f.openCount(), f.store.latestRun().error], [100, 'lookup_incomplete']);
+  // Accepting a drop does not lift the check of a lookup.
+  await assert.rejects(f.run({ acceptDrop: true }), { code: 'lookup_incomplete' });
+  assert.equal(f.openCount(), 100);
+  f.answer((result) => result); f.advance(60_000);
+  assert.equal((await f.run()).closed, 1);
+  assert.equal(f.lookups().at(-1).search.filter_by.split(',').length, 1 + 3);
+});
+
+test('an empty sweep of a small window closes nothing, because its lookup has no control posting', async (t) => {
+  const f = await afterClosing(t, 5, 5);
+  await assert.rejects(f.run(), { code: 'lookup_incomplete' });
+  assert.equal(f.openCount(), 5);
+});
+
+test('a truncated lookup closes nothing', async (t) => {
+  for (const change of [(result) => ({ ...result, found: result.found + 20 }), (result) => ({ ...result, search_cutoff: true }),
+    (result) => ({ ...result, found: undefined }), (result) => ({ ...result, hits: [...result.hits.slice(1), {}] })]) {
+    const f = await afterClosing(t, 100, 5);
+    f.answer(change);
+    await assert.rejects(f.run(), { code: 'lookup_incomplete' });
+    assert.equal(f.openCount(), 100);
+  }
+});
+
+test('a partial lookup closes nothing: two of three controls must come back, and only what was asked for', async (t) => {
+  const keep = (count) => (result) => ({ ...result, found: count, hits: result.hits.slice(0, count) });
+  const f = await afterClosing(t, 100, 5);
+  f.answer(keep(1)); await assert.rejects(f.run(), { code: 'lookup_incomplete' });
+  f.answer((result) => ({ ...result, hits: [result.hits[0], result.hits[0], result.hits[1]] }));
+  await assert.rejects(f.run(), { code: 'lookup_incomplete' }, 'a posting twice');
+  f.answer((result) => ({ ...result, found: result.found + 1, hits: [...result.hits, { document: sourceDocument('stranger', AT) }] }));
+  await assert.rejects(f.run(), { code: 'lookup_incomplete' }, 'a posting nobody asked for');
+  assert.equal(f.openCount(), 100);
+  // One control posting may have closed meanwhile.
+  f.answer(keep(2)); f.advance(60_000);
+  assert.equal((await f.run()).closed, 5);
+  // With fewer than three postings in the sweep, all of them must come back.
+  const small = await afterClosing(t, 4, 2);
+  small.answer(keep(1)); await assert.rejects(small.run(), { code: 'lookup_incomplete' });
+  assert.equal(small.openCount(), 4);
+});
+
+test('a failed lookup closes nothing', async (t) => {
+  const results = (item) => new Response(JSON.stringify({ results: [item] }));
+  for (const [response, code] of [[() => new Response('busy', { status: 503 }), 'source_unavailable'],
+    [() => results({ code: 503, error: 'Not Ready or Lagging' }), 'source_unavailable'],
+    [() => results({ code: 400, error: 'Bad filter' }), 'search_invalid'], [() => new Response('{"results":[{"fou'), 'source_invalid_json']]) {
+    const f = await afterClosing(t, 100, 5);
+    f.source.fail = (kind, call, search) => kind === 'search' && search.filter_by.startsWith('id:=') ? response() : null;
+    await assert.rejects(f.run(), { code });
+    assert.equal(f.openCount(), 100);
+  }
+});
+
+test('a failed second lookup leaves the closures of the first uncommitted', async (t) => {
+  const f = await afterClosing(t, 800, 150);
+  f.answer((result, search) => search.filter_by.includes('`job-0149`') ? { ...result, found: 0, hits: [] } : result);
+  await assert.rejects(f.run(), { code: 'lookup_incomplete' });
+  assert.deepEqual([f.lookups().length, f.openCount()], [2, 800]);
+});
+
+test('ordinary closures all commit; a large drop is refused before any lookup until it is accepted', async (t) => {
+  const under = await afterClosing(t, 100, 20);
+  assert.equal((await under.run()).closed, 20); assert.equal(under.openCount(), 80);
+  const over = await afterClosing(t, 100, 25);
+  await assert.rejects(over.run(), { code: 'sweep_incomplete' });
+  assert.deepEqual([over.lookups().length, over.openCount(), over.lines.at(-1).status], [0, 100, 'failed']);
+  over.advance(60_000);
+  assert.equal((await over.run({ acceptDrop: true })).closed, 25);
+});
+
+test('a lookup keeps open what came back without content or against the contract', async (t) => {
+  const f = await afterClosing(t, 100, 0), [emptied, broken] = f.source.jobs;
+  emptied.has_content = false; broken.tdm_reserved = false; broken.has_content = false; broken.locales = 'en';
+  const summary = await f.run();
+  assert.deepEqual([summary.closed, summary.withdrawn, summary.failed, summary.fields], [0, 2, 1, { locales: 'type' }]);
+  for (const { id } of [emptied, broken]) assert.deepEqual({ ...f.row(id) }, { active: 1, listed: 0, closedAt: null });
+  f.advance(60_000); await f.run(); assert.equal(f.lookups().length, 2, 'asked for again');
+});
+
+test('a page whose connection breaks, or that is cut short, is read again', async (t) => {
+  const f = setup(t, { count: 3 });
+  const broken = () => new Response(new ReadableStream({ start(controller) { controller.enqueue(Buffer.from('{"results":')); controller.error(new Error('reset')); } }));
+  f.source.fail = (kind, call) => kind !== 'search' ? null : call === 1 ? broken() : call === 2 ? new Response('{"results":[{"found"') : null;
+  const summary = await f.run();
+  assert.deepEqual([summary.seen, summary.hosts.search.retries], [3, 2]);
+  f.advance(60_000); f.source.fail = (kind) => kind === 'search' ? broken() : null;
+  await assert.rejects(f.run(), { code: 'source_unreachable' });
+});
+
+// A run whose search answers take `ms(call)` each, with the times at which the requests were sent.
+async function timedRun(t, { count, ms }) {
+  const store = openStore(); t.after(() => store.close());
+  const source = createFakeSource({ jobs: Array.from({ length: count }, (_, index) => sourceDocument(`job-${index}`, AT - DAY_MS - index * 1000)) });
+  let at = AT, open = 0;
+  const sent = [], fetch = async (url, init) => {
+    if (new URL(url).pathname !== '/multi_search') return source.fetch(url, init);
+    assert.equal(++open, 1, 'one request at a time');
+    sent.push(at - AT); at += ms(sent.length);
+    await new Promise((resolve) => setImmediate(resolve));
+    try { return await source.fetch(url, init); } finally { open--; }
+  };
+  const client = createSourceClient({ ...FAKE_SOURCE, fetch, now: () => at, sleep: async (wait) => { at += wait; } });
+  const summary = await runIngest({ store, client, now: () => at });
+  return { store, source, summary, sent };
+}
+
+test('pages are read one after another, and the run records how long the source took to answer', async (t) => {
+  const { store, source, summary, sent } = await timedRun(t, { count: PAGE_SIZE * 4, ms: (call) => 1000 + call * 100 });
+  assert.deepEqual(source.calls.search.filter(({ search }) => search.sort_by).map(({ search }) => search.page), [1, 2, 3, 4]);
+  // Four pages and the company lookup, each sent when the one before it was answered.
+  assert.deepEqual(sent, [0, 1100, 2300, 3600, 5000]);
+  assert.deepEqual(summary.answerMs, { median: 1300, max: 1500 });
+  assert.deepEqual([store.latestSweep().answer_ms_median, store.latestSweep().answer_ms_max], [1300, 1500]);
+});
+
+test('an answer slower than 2.5 seconds is followed by a pause of its own length, until answers are quick again', async (t) => {
+  assert.equal(SLOW_ANSWER_MS, 2500);
+  const { sent } = await timedRun(t, { count: PAGE_SIZE * 4, ms: (call) => [1200, 2500, 2600, 4000, 1200][call - 1] });
+  assert.deepEqual(sent, [0, 1200, 3700, 3700 + 2 * 2600, 3700 + 2 * 2600 + 2 * 4000]);
+});
+
+test('a source that refuses with a 403 or a 429 is not asked again in that run', async (t) => {
+  for (const [host, status, code] of [['search', 403, 'source_refused'], ['search', 429, 'source_rate_limited'], ['key', 403, 'source_refused'], ['key', 429, 'source_rate_limited']]) {
+    const f = setup(t, { count: PAGE_SIZE + 3 });
+    f.source.fail = (kind, call) => kind === host && call === (host === 'search' ? 2 : 1) ? new Response('', { status, headers: { 'Retry-After': '1' } }) : null;
+    await assert.rejects(f.run(), { code });
+    assert.deepEqual([f.source.calls.key, f.source.calls.search.length], host === 'search' ? [1, 2] : [1, 0]);
+    assert.equal(f.store.latestRun().error, code);
+  }
+});
+
+test('a key is renewed 30 seconds before it expires', async () => {
+  const source = createFakeSource({ jobs: [sourceDocument('job-0000', AT)], key: { expiresAt: AT + 90_000 } });
+  let at = AT;
+  const client = createSourceClient({ ...FAKE_SOURCE, fetch: source.fetch, now: () => at, sleep: async () => {} });
+  await client.query(QUERY); at = AT + 59_999; await client.query(QUERY); assert.equal(source.calls.key, 1);
+  at = AT + 60_000; await client.query(QUERY); assert.equal(source.calls.key, 2);
+});
+
 test('hosts are configuration with HTTPS defaults', () => {
   assert.deepEqual(ingestConfigFromEnv({ JUSTUP_DB_PATH: '/state/db.sqlite' }), { dbPath: '/state/db.sqlite', sharedState: false,
-    ...DEFAULT_SOURCE, searchRequestsPerMinute: 120, deadlineMs: 65 * 60_000 });
+    ...DEFAULT_SOURCE, searchRequestsPerMinute: 120, deadlineMs: 55 * 60_000 });
   assert.equal(ingestConfigFromEnv({ JUSTUP_INGEST_SEARCH_REQUESTS_PER_MINUTE: '30' }).searchRequestsPerMinute, 30);
   assert.equal(ingestConfigFromEnv({ JUSTUP_INGEST_SEARCH_ORIGIN: 'https://search.example/' }).searchOrigin, 'https://search.example');
   for (const [name, value] of [['INGEST_SEARCH_ORIGIN', 'http://search.example'],

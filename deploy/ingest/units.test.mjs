@@ -16,8 +16,10 @@ const read = name => {
 test('the timer starts the one-shot service that runs the ingest module', () => {
   const service = read('justup-ingest.service'), timer = read('justup-ingest.timer');
   assert.deepEqual(timer.get('Unit'), ['justup-ingest.service']);
-  // Counted from the start of a run, so a long run does not stretch the hour.
-  assert.deepEqual([timer.get('OnUnitActiveSec'), timer.get('OnUnitInactiveSec')], [['1h'], undefined]);
+  // By the clock alone: a start during a run is skipped, and no delay counted from another moment queues one behind it.
+  assert.deepEqual(timer.get('OnCalendar'), ['*:30']);
+  assert.deepEqual([...timer.keys()].filter(name => /^On[A-Z]\w+Sec$/u.test(name)), []);
+  assert.deepEqual(timer.get('Persistent'), ['false']);
   assert.deepEqual(service.get('Type'), ['oneshot']);
   const [command] = service.get('ExecStart'), [directory] = service.get('WorkingDirectory');
   assert.equal(directory, '/srv/justup_preview/current/app');
@@ -38,8 +40,7 @@ test('the run deadline ends a run before systemd stops it, and the service is co
   const service = read('justup-ingest.service'), [timeout] = service.get('TimeoutStartSec');
   const stop = Number(/^(\d+)min$/u.exec(timeout)[1]) * 60_000;
   assert.ok(DEFAULT_RUN_DEADLINE_MS < stop && stop <= DEFAULT_RUN_DEADLINE_MS + 5 * 60_000);
-  // The largest window, 2,400 pages at 1.2 seconds, fits with a tenth to spare.
-  assert.ok(DEFAULT_RUN_DEADLINE_MS - COMMIT_MARGIN_MS >= 2400 * 1200 * 1.1);
+  assert.equal(DEFAULT_RUN_DEADLINE_MS - COMMIT_MARGIN_MS, 50 * 60_000);
   for (const [name, value] of [['Slice', 'justup-preview.slice'], ['SystemCallFilter', '@system-service'], ['SystemCallArchitectures', 'native'],
     ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid'], ['CPUQuota', '50%'], ['Nice', '10']]) {
     assert.deepEqual(service.get(name), [value], name);
