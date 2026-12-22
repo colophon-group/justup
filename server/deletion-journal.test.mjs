@@ -9,17 +9,19 @@ import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createConfiguredApplication, prepareRestoredDatabase } from './main.mjs';
-import { DELETION_RETENTION_MS, deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
+import { DELETION_RETENTION_MS, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createApiServices } from './composition.mjs';
+import { deletionJournalPath } from './database.mjs';
 import { openStore } from './store.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, SIGN_IN_CONFIG, signInWithCode } from './sign-in-test-helper.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const AT = Date.parse('2026-12-01T12:00:00Z'), ORIGIN = 'https://preview.example';
 
 function storage(t) {
   const dir = mkdtempSync(join(tmpdir(), 'justup-journal-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const dbPath = join(dir, 'live.sqlite'), journalPath = deletionJournalPath(dbPath);
+  const dbPath = databaseFile(join(dir, 'live.sqlite'), { now: () => AT }), journalPath = deletionJournalPath(dbPath);
   return { dir, dbPath, journalPath, lines: () => readFileSync(journalPath, 'utf8').trimEnd().split('\n').slice(1).map(line => JSON.parse(line)) };
 }
 async function start(t, files, { now = () => AT, report, signIn = false } = {}) {
@@ -231,7 +233,7 @@ test('entries expire with the backups they protect, and a backup the journal doe
   assert.equal((await prepare(recent)).deletionsRepeated, 0);
   await assert.rejects(prepare(recent, join(files.dir, 'missing.jsonl')), { code: 'ENOENT' });
   // A journal started afresh knows nothing of the deletions before it.
-  store.db.exec('DELETE FROM justup_deletion_journal'); rmSync(files.journalPath); openDeletionJournal({ db: store.db, path: files.journalPath, now: () => clock });
+  rmSync(files.journalPath); startNewDeletionJournal({ db: store.db, path: files.journalPath, now: () => clock });
   await assert.rejects(prepare(recent), /does not cover this backup/);
   appendFileSync(files.journalPath, '{"unknown":true}\n');
   await assert.rejects(prepare(recent), /damaged/);

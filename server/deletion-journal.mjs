@@ -1,8 +1,9 @@
 // Deletions people asked for, kept in a file beside the database so that a
 // restored backup can repeat them. Read when changing deletion, backups or restore.
-import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { dirname } from 'node:path';
+import { refusal } from './database.mjs';
 import { problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
@@ -18,7 +19,6 @@ const exact = (value, keys) => value !== null && typeof value === 'object' && Ob
 
 // A service composed without a journal cannot delete account data.
 export const noDeletionJournal = () => { throw unavailable(); };
-export const deletionJournalPath = dbPath => dbPath === ':memory:' ? null : join(dirname(resolve(dbPath)), 'deletion-journal.jsonl');
 
 const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 const stored = (db, { kind, id }) => hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id));
@@ -45,12 +45,13 @@ function read(path) {
       else throw new Error();
     }
     return { journal: head.journal, since: head.since, entries, bytes: Buffer.byteLength(whole), torn: whole !== text };
-  } catch { throw new Error('The deletion journal is damaged.'); }
+  } catch { throw Object.assign(new Error('The deletion journal is damaged.'), { code: 'deletion_journal_damaged' }); }
 }
 
-function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
+export function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
 
-function replace(path, { journal, since, entries }) {
+// `put` moves the finished file to its place: a rename replaces what is there, a link fails.
+function place(path, { journal, since, entries }, put) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     const fd = openSync(temporary, 'wx', 0o600);
@@ -58,10 +59,11 @@ function replace(path, { journal, since, entries }) {
       writeFileSync(fd, [{ journal, since }, ...entries.map(({ at, kind, id }) => ({ at, kind, id }))].map(line => `${JSON.stringify(line)}\n`).join(''));
       fsyncSync(fd);
     } finally { closeSync(fd); }
-    renameSync(temporary, path);
-    syncDirectory(dirname(path));
+    put(temporary, path);
   } finally { rmSync(temporary, { force: true }); }
 }
+
+function write(path, state) { place(path, state, renameSync); syncDirectory(dirname(path)); }
 
 function exists(path) {
   try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
@@ -159,7 +161,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
       transaction(db, () => {
         const state = current(), at = currentTime(), cutoff = now() - DELETION_RETENTION_MS;
         writeNote(db, { journal: state.journal, at, last: newest(state.entries) });
-        if (state.entries.some(entry => entry.at <= cutoff)) replace(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
+        if (state.entries.some(entry => entry.at <= cutoff)) write(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
           entries: state.entries.filter(entry => entry.at > cutoff && !entry.kept) });
         end = null;
       });
@@ -168,39 +170,46 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
   }
 
   transaction(db, () => {
-    createNote(db);
-    const note = readNote(db);
-    if (!exists(path)) {
-      if (note) throw new Error('The deletion journal of this database is missing. Put its latest copy back.');
-      replace(path, { journal: randomUUID(), since: now(), entries: [] });
-    }
-    const state = read(path), last = state.entries.at(-1), problem = note ? mismatch(note, state) : null;
+    const note = hasTable(db, 'justup_deletion_journal') ? readNote(db) : null;
+    if (!note) throw refusal('database_no_journal_note');
+    if (!exists(path)) throw new Error('The deletion journal of this database is missing. Put its latest copy back.');
+    const state = read(path), last = state.entries.at(-1), problem = mismatch(note, state);
     if (problem) throw new Error(problem);
     const kept = state.entries.filter(entry => !entry.kept && stored(db, entry));
     // A crash before the SQL commit can leave only the last deletion undone, moments
     // after the database last saw the journal. Anything else is an older copy.
-    if (kept.some(entry => entry !== last || !note || entry.at > note.seen_at + SEEN_WINDOW_MS)) throw new Error('The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.');
-    if (!note) writeNote(db, { journal: state.journal, at: now(), last: null });
+    if (kept.some(entry => entry !== last || entry.at > note.seen_at + SEEN_WINDOW_MS)) throw new Error('The database holds records deleted since it was copied. Prepare it with --prepare-restored-db.');
     if (kept.length) { append({ kept: last.id }); last.kept = true; }
     writeNote(db, { journal: state.journal, at: currentTime(), last: newest(state.entries) });
   });
   return { ok: () => working, record, settle, maintain };
 }
 
-// Starts a journal for a live database whose own is lost or damaged, keeping the old
+// The journal of a new database: its note first, then its file, which fails with EEXIST when a journal is there.
+export function noteNewDeletionJournal({ db, now = Date.now }) {
+  const journal = randomUUID(), at = now();
+  createNote(db);
+  writeNote(db, { journal, at, last: null });
+  return { journal, since: at, entries: [] };
+}
+export const placeNewDeletionJournal = (path, state) => place(path, state, linkSync);
+
+// Starts a journal for a database whose own is lost or damaged, keeping the old
 // file aside. No earlier backup is covered by the new one.
 export function startNewDeletionJournal({ db, path, now = Date.now }) {
   transaction(db, () => {
     createNote(db);
     const note = readNote(db);
     if (exists(path)) {
-      let usable = false;
-      try { usable = !note || mismatch(note, read(path)) === null; } catch { /* Damaged. */ }
-      if (usable) throw new Error('The deletion journal is intact and stays in use.');
+      // Only a damaged journal is lost. One that cannot be read for another reason ends the command.
+      let state = null;
+      try { state = read(path); } catch (error) { if (error.code !== 'deletion_journal_damaged') throw error; }
+      if (state) throw new Error(note && mismatch(note, state) === null ? 'The deletion journal is intact and stays in use.'
+        : 'A readable deletion journal that does not fit this database is there and stays. It may hold deletions that a restore must repeat.');
       renameSync(path, `${path}.${randomUUID()}.old`);
     }
     const journal = randomUUID(), at = Math.max(now(), note?.seen_at ?? 0);
-    replace(path, { journal, since: at, entries: [] });
+    write(path, { journal, since: at, entries: [] });
     writeNote(db, { journal, at, last: null });
   });
 }

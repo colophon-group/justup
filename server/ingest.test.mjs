@@ -11,6 +11,7 @@ import { createFeed } from './feed.mjs';
 import { runIngest, createSourceClient, htmlText, normalizeDocument, ingestConfigFromEnv, IngestFailure, SOURCE_FIELDS, PAGE_SIZE, DEFAULT_SOURCE, COMMIT_MARGIN_MS } from './ingest.mjs';
 import { advertisedLimit, retryAfterMs } from './source-rate.mjs';
 import { createFakeSource, sourceDocument, FAKE_SOURCE } from './fixtures/job-source.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const AT = Date.parse('2026-11-01T12:00:00.000Z'), iso = (ms) => new Date(ms).toISOString();
 const describedBody = (id) => `<html><head><title>x</title></head><body><h1>${id}</h1><p>${'A documented role with ordinary duties. '.repeat(8)}</p></body></html>`;
@@ -500,7 +501,7 @@ test('hosts are configuration with HTTPS defaults', () => {
 
 test('the command exits non-zero and records the failure when the source cannot be reached', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'justup-ingest-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const dbPath = join(directory, 'state.sqlite');
+  const dbPath = databaseFile(join(directory, 'state.sqlite'));
   // A closed loopback port: the connection is refused locally, nothing leaves the machine.
   const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: dbPath, JUSTUP_INGEST_KEY_URL: 'https://127.0.0.1:9/key',
     JUSTUP_INGEST_SEARCH_ORIGIN: 'https://127.0.0.1:9', JUSTUP_INGEST_ASSET_ORIGIN: 'https://127.0.0.1:9' };
