@@ -1208,14 +1208,15 @@ on the membership page, without a code. Only when they are signed in nowhere, go
    four digits of the card. Never ask for the whole number.
 2. Find the payment in Stripe and open its customer. The last four digits have to match exactly. A bank can book a payment a few days
    later and in another currency, so a small difference in the date and a converted amount are fine. Exactly one customer may fit.
-3. Look on the host, as root, which customer belongs to the account. Type the address, then press Enter and Ctrl-D:
+3. Look on the host, as root with the [functions above](#run-a-program-of-a-release), which customer belongs to the account:
 
    ```sh
-   runuser -u justup-preview-api -- /srv/justup_preview/current/runtime/bin/node --no-warnings -e '
-     const { DatabaseSync } = require("node:sqlite"), address = require("node:fs").readFileSync(0, "utf8").trim().toLowerCase();
-     const db = new DatabaseSync("/srv/justup_preview/state/preview.sqlite", { readOnly: true });
-     console.log(db.prepare(`SELECT b.customer_id, b.account_id FROM justup_billing_accounts b
-       JOIN auth_accounts a ON a.id = b.account_id WHERE a.email = ?`).all(address));'
+   read -rp 'Address: ' address; printf '%s' "$address" |
+     run_as justup-preview-api -p SupplementaryGroups=justup-preview-state -p PrivateNetwork=yes -p ReadWritePaths=$state $node --no-warnings -e '
+       const { DatabaseSync } = require("node:sqlite"), address = require("node:fs").readFileSync(0, "utf8").trim().toLowerCase();
+       const db = new DatabaseSync("/srv/justup_preview/state/preview.sqlite", { readOnly: true });
+       console.log(db.prepare(`SELECT b.customer_id, b.account_id FROM justup_billing_accounts b
+         JOIN auth_accounts a ON a.id = b.account_id WHERE a.email = ?`).all(address));'
    ```
 
    Go on only when it prints the `customer_id` of the customer in Stripe. `[]` means that this address has no account, or one that never had a
