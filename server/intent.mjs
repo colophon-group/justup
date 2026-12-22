@@ -4,7 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
-import { languageMatcher, postingLanguageTag } from './language-tags.mjs';
+import { lastingLimit } from './store.mjs';
+import { languageMatcher, languageRanges, postingLanguageTag } from './language-tags.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
 const schema = JSON.parse(schemaBytes);
@@ -77,7 +78,8 @@ export function jobCatalogue(jobs) {
     seniority:jobs.map(j=>j.seniority).filter(Boolean) };
 }
 export const intentCapabilities = (jobs, aiAvailable = false) => capabilitiesFrom(jobCatalogue(jobs), aiAvailable);
-// Companies are listed newest first, so the newest name of a company wins.
+// Companies are listed newest first, so the newest name of a company wins. Posting languages
+// hold every range that matches a seen tag, so `de` is known when postings carry only `de-CH`.
 export function capabilitiesFrom(catalogue, aiAvailable = false) {
   const values = (items) => [...new Set(items.filter(Boolean))].sort();
   const companies = new Map(), seniors = new Map();
@@ -86,8 +88,8 @@ export function capabilitiesFrom(catalogue, aiAvailable = false) {
     if(existing)existing.aliases=[...new Set([...existing.aliases,...aliases])];else companies.set(c.companyId,{id:c.companyId,name:c.companyName,aliases});
   }
   for(const s of catalogue.seniority) if(s?.id)seniors.set(s.id,{id:s.id,name:s.name,aliases:[s.name].filter(Boolean)});
-  return { schemaVersion:1, operators:{ companyInclude:'any canonical company ID',companyExclude:'exclude every canonical company ID',titleAny:'case-insensitive substring OR',locations:'observed label or unambiguous city/country suffix OR; country suffix includes all observed labels; no remote eligibility inference',workplaces:'known workplace OR',employmentTypes:'known employment type OR',postingLanguages:'known posting language OR',seniority:'known seniority ID OR' },
-    values:{companies:[...companies.values()].sort((a,b)=>a.id.localeCompare(b.id)),locations:values(catalogue.locations.map(l=>l.name)),workplaces:values(catalogue.locations.map(l=>l.workplace)),employmentTypes:values(catalogue.employmentTypes),postingLanguages:values(catalogue.postingLanguages),seniority:[...seniors.values()].sort((a,b)=>a.id.localeCompare(b.id))},
+  return { schemaVersion:1, operators:{ companyInclude:'any canonical company ID',companyExclude:'exclude every canonical company ID',titleAny:'case-insensitive substring OR',locations:'observed label or unambiguous city/country suffix OR; country suffix includes all observed labels; no remote eligibility inference',workplaces:'known workplace OR',employmentTypes:'known employment type OR',postingLanguages:'known posting language OR; a language also matches its regional and script variants',seniority:'known seniority ID OR' },
+    values:{companies:[...companies.values()].sort((a,b)=>a.id.localeCompare(b.id)),locations:values(catalogue.locations.map(l=>l.name)),workplaces:values(catalogue.locations.map(l=>l.workplace)),employmentTypes:values(catalogue.employmentTypes),postingLanguages:values(catalogue.postingLanguages.filter(Boolean).flatMap(languageRanges)),seniority:[...seniors.values()].sort((a,b)=>a.id.localeCompare(b.id))},
     aiAvailable, unknownEvidence:'Unknown never proves a requirement; location labels do not prove cross-border remote eligibility.' };
 }
 
@@ -253,8 +255,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_jobs'").get())return jobCatalogue(feed.eligibleJobs({viewer:{account:{id:'catalogue'}}}));
     const distinct=path=>db.prepare(`SELECT DISTINCT e.value AS v FROM justup_jobs j,json_each(j.data_json,'${path}') e`).all().map(r=>r.v);
     return {
-      companies:db.prepare(`SELECT company_id AS companyId,json_extract(data_json,'$.companyName') AS companyName,json_extract(data_json,'$.companySlug') AS companySlug
-        FROM justup_jobs GROUP BY 1,2,3 ORDER BY max(first_seen_at) DESC,company_id`).all()
+      companies:db.prepare('SELECT id AS companyId,name AS companyName,slug AS companySlug FROM justup_companies ORDER BY newest_posting_at DESC,id').all()
         .map(r=>({...r,companyId:feed.canonicalCompanyId?.(r.companyId)??r.companyId,sourceCompanyId:r.companyId})),
       locations:db.prepare(`SELECT DISTINCT json_extract(e.value,'$.name') AS name,json_extract(e.value,'$.workplace') AS workplace FROM justup_jobs j,json_each(j.data_json,'$.locations') e`).all(),
       employmentTypes:distinct('$.employmentTypes'), postingLanguages:[...new Set(distinct('$.locales').map(postingLanguageTag).filter(Boolean))],
@@ -269,7 +270,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   }
   function publicSearch(r) {
     if(!r) return null;
-    const accepted=r.accepted_json?JSON.parse(r.accepted_json):{id:r.id,revision:r.revision,query:JSON.parse(r.draft_json)?.query??'',title:'New search',description:'',configuration:null,requirements:[],warnings:[],status:'pending'};
+    const accepted=r.accepted_json?JSON.parse(r.accepted_json):{id:r.id,revision:r.revision,query:JSON.parse(r.draft_json)?.query??'',title:'',description:'',configuration:null,requirements:[],warnings:[],status:'pending'};
     const proposal=db.prepare('SELECT proposal_json FROM justup_search_proposals WHERE owner_id=? AND search_id=? AND expected_revision=? AND task_id=?').get(r.owner_id,r.id,r.revision,r.task_id);
     return {...accepted,options:searchOptions(r.owner_id,r.id),...(r.draft_json?{draft:JSON.parse(r.draft_json)}:{}),...(proposal?{proposal:JSON.parse(proposal.proposal_json)}:{})};
   }
@@ -393,7 +394,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   const acceptedRows=owner=>db.prepare('SELECT * FROM justup_searches WHERE owner_id=? AND accepted_json IS NOT NULL ORDER BY id').all(owner);
   const revisionKey=rows=>JSON.stringify(rows.map(r=>[r.id,r.revision]));
   function evidenceKey(viewer){
-    const identity=jobs=>jobs.map(j=>[j.id,j.evidenceHash??null,j.verifiedAt??null,j.firstObserved,j.companyId]);
+    const identity=jobs=>jobs.map(j=>[j.id,j.evidenceHash??null,j.firstObserved,j.companyId]);
     return hash({coverage:feed.coverage(),visible:identity(feed.eligibleJobs({viewer})),hidden:viewer.access?.fullAccess===true?[]:identity(feed.restrictedLatestJobs?.()??[])});
   }
   async function snapshot({ownerId,viewer,activeSearchId,activeRevision}={}) {
@@ -411,7 +412,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   }
 
   async function route(ctx) {
-    if(ctx.path==='/search-options'&&ctx.method==='GET')return {status:200,body:{postingLanguages:catalogueCapabilities().values.postingLanguages.filter(id=>postingLanguageTag(id)===id).map(id=>({id,name:new Intl.DisplayNames(['en'],{type:'language'}).of(id)})),emptySelection:'any',selectionOperator:'or',queryCombination:'intersection'}};
+    if(ctx.path==='/search-options'&&ctx.method==='GET')return {status:200,body:{postingLanguages:[...new Set(catalogue().postingLanguages)].filter(id=>postingLanguageTag(id)===id).sort().map(id=>({id,name:new Intl.DisplayNames(['en'],{type:'language'}).of(id)})),emptySelection:'any',selectionOperator:'or',queryCombination:'intersection'}};
     if(!/^\/searches(?:\/|$)/.test(ctx.path)) return null;
     if(!ownerOf(ctx)||!ctx.viewer||!authority(ownerOf(ctx),ctx.method==='DELETE'||ctx.method==='GET'&&!ctx.path.endsWith('/results'),ctx.interfaceLocale)) throw err('unauthenticated',401,'Sign in to continue.');
     const id=ctx.path.split('/')[2],r=id?row(ownerOf(ctx),id):null;
@@ -470,7 +471,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
       if(ctx.viewer.visitor)visitorIdentity?.admit(ownerOf(ctx),{creating});
       if(!available()) throw err('dependency_unavailable',503,'Search interpretation is temporarily unavailable.');
       admitBudget(ownerOf(ctx),ctx.viewer);
-      if(creating&&db.prepare('SELECT count(*) n FROM justup_searches WHERE owner_id=?').get(ownerOf(ctx)).n>=20) throw err('task_limit',429,'The search limit has been reached.');
+      if(creating&&db.prepare('SELECT count(*) n FROM justup_searches WHERE owner_id=?').get(ownerOf(ctx)).n>=20) throw lastingLimit('The search limit has been reached.');
       const searchId=creating?randomUUID():id;
       let task;
       tx(db,()=>{
@@ -500,8 +501,8 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     const code=budgetCode(refusal);
     const error=err(code,code==='model_budget_exhausted'?503:429);
     // The rolling month has no reopening time worth a retry hint.
-    if(refusal.scope==='month')throw error;
-    // Daily limits open again at 00:00 UTC; the HTTP layer caps the hint at an hour.
+    if(refusal.scope==='month')throw Object.assign(error,{retryAfter:null});
+    // Daily limits open again at 00:00 UTC.
     throw Object.assign(error,{retryAfter:Math.max(1,Math.ceil((86_400_000-now()%86_400_000)/1000))});
   }
   function transferOwner(from,to) {

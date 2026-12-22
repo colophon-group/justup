@@ -16,7 +16,30 @@ The service reads the application from `/srv/justup_preview/current/app`, runs i
 host provides the slice, the `justup-ingest` user and the `justup-preview-state` group that owns the database
 directory; this repository does not install them.
 
+A run stages the sweep in a temporary SQLite file in the unit's private `/var/tmp`, on the host's root file system
+rather than in the state directory. It needs about 1.1 KB per posting there, plus the descriptions fetched by the run.
+
 It may reach public addresses and the local DNS stub `127.0.0.53` only: other loopback, link-local and private
 ranges are denied, so it cannot reach the API, the runner or other hosts on the private network. System calls are
 limited to `@system-service`, and it cannot create namespaces or see other processes. It needs outbound HTTPS to the three source hosts. Its
 output goes to the journal; a failed run leaves the unit failed until the next one.
+
+## Accept a genuine drop
+
+A run fails with `sweep_incomplete` when more than 20% of the listed postings are missing from the source's answer
+([incomplete answers](../../docs/job-data.md#incomplete-answers)). First check that the source really holds that many
+fewer postings, for example after a long outage of the ingest or a planned removal of boards. Then run the ingest once
+with the unit's identity and limits and the flag:
+
+```sh
+sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=justup-preview.slice \
+  -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=512M -p CPUQuota=50% -p PrivateTmp=yes \
+  -p WorkingDirectory=/srv/justup_preview/current/app -p EnvironmentFile=-/srv/justup_preview/config/ingest.env \
+  -E JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite -E JUSTUP_SHARED_STATE=true \
+  /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop
+```
+
+If the log line of the refused run shows mostly `redated` postings, do not use the flag: the source changed their first
+observation, and the flag would hide them for up to 16 days instead of relisting them.
+
+The flag applies to that run only. Do not add it to the unit.

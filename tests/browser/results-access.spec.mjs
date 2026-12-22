@@ -103,8 +103,8 @@ for (const width of [1411, 390]) {
     test('a lapsed subscriber sees that paid access ended, with no free-period copy', async ({ page }) => {
       await open(page, 'paidEnded', { hidden: { status: 'exact', count: 1 } });
       await expect(page.locator('#hidden-matches-title')).toHaveText('1 recent match hidden');
-      await expect(page.locator('.access-copy > p').first()).toHaveText('Paid access has ended.');
-      await expect(page.locator('#access-notice')).not.toContainText(/free period|Subscribe/);
+      await expect(page.locator('.access-copy > p').first()).toHaveText('Paid access has ended. Your searches and followed companies stay saved. Subscribe to see the latest matches.');
+      await expect(page.locator('#access-notice')).not.toContainText(/free period/);
       await expect(page.getByRole('link', { name: 'See Plus plans ↗', exact: true })).toHaveAttribute('href', '/#membership');
     });
 
