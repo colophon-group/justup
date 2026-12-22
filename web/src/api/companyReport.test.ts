@@ -323,13 +323,13 @@ test('malformed or inconsistent report elements are rejected', () => {
 const storedJob = (id: string, observedAt: number) => ({ id, companyId: ID, companyName: 'Sample company', companySlug: 'sample', title: 'Sample role', sourceUrl: `https://example.org/jobs/${id}`,
   firstObserved: iso(at - 3 * 86_400_000), lastObserved: iso(observedAt), active: true, reserved: false, hasContent: true, locales: [], locations: [], employmentTypes: [], seniority: null,
   salary: null, bodyText: null, evidence: { source: 'jobseek_public', metadataFetchedAt: iso(observedAt), bodyFetchedAt: null, bodyUrl: null, bodySha256: null, textSha256: null, bodyBytes: 0, normalizationVersion: 1, truncated: false } });
-test('a report dates its listings by the latest successful sweep', () => {
+test('a report dates its listings by the latest successful sweep', async () => {
   const store = openStore(), earlierAt = at - 2 * 3_600_000, sweptAt = at - 3_600_000;
   const load = (observedAt: number) => store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(observedAt), verifiedAt: iso(observedAt), jobs: [storedJob('changed-record', observedAt)], observations: [] });
   try {
     load(earlierAt); load(sweptAt);
     const feed = createFeed({ db: store.db, now: () => at });
-    const raw = createCompanyReports({ db: store.db, feed, now: () => at }).report(ID);
+    const raw = await createCompanyReports({ db: store.db, feed, now: () => at }).report(ID);
     assert.equal(raw.provenance.importVerifiedAt, '2026-11-01T11:00:00.000Z');
     assert.equal(raw.provenance.sampleObservedThrough, '2026-11-01T11:00:00.000Z');
     const value = decode(raw);
@@ -339,12 +339,12 @@ test('a report dates its listings by the latest successful sweep', () => {
     assert.equal(value.freshness?.listings, 'fresh'); assert.equal(value.hiringRoles?.state, 'available');
   } finally { store.close(); }
 });
-test('sample bounds follow the whole sweep rather than a fixed retention cap', () => {
+test('sample bounds follow the whole sweep rather than a fixed retention cap', async () => {
   const store = openStore();
   try {
     store.importSnapshot({ schemaVersion: 1, snapshotAt: iso(at), verifiedAt: iso(at), observations: [], jobs: Array.from({ length: 1001 }, (_, index) => storedJob(`swept-${index}`, at)) });
     const feed = createFeed({ db: store.db, now: () => at });
-    const decoded = decode(createCompanyReports({ db: store.db, feed, now: () => at }).report(ID));
+    const decoded = decode(await createCompanyReports({ db: store.db, feed, now: () => at }).report(ID));
     assert.ok(decoded.hiringRoles?.state === 'available' && decoded.reportedSalaries?.state === 'available');
     assert.equal(decoded.hiringRoles.sampleSize, 1001);
     assert.equal(decoded.reportedSalaries.unknownSampleSize, 1001);
