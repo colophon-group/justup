@@ -47,7 +47,7 @@ test('health/version expose fixed identity and explicitly unavailable runner', a
   const base = `http://127.0.0.1:${application.server.address().port}/api/v1`;
   const health = await (await fetch(base + '/health')).json(); assert.equal(health.ready, true); assert.equal(health.runner.ready, false);
   const version = await (await fetch(base + '/version')).json(); assert.equal(version.sourceCommit, 'a'.repeat(40));
-  assert.equal(version.buildIdentity, 'build-a'); assert.equal(version.schemaVersion,3); assert.equal(version.importGeneration, null);
+  assert.equal(version.buildIdentity, 'build-a'); assert.equal(version.schemaVersion,4); assert.equal(version.importGeneration, null);
 });
 
 test('deletion rotates and flushes recovery generation before private SQL commit; unsafe storage fails closed', async (t) => {
