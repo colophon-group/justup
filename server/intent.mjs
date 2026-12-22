@@ -220,6 +220,9 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     CREATE TABLE IF NOT EXISTS justup_search_proposals(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,expected_revision INTEGER NOT NULL,task_id TEXT NOT NULL,proposal_json TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,position INTEGER NOT NULL,created_at INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_search_delegate_cursors(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,search_id TEXT NOT NULL,revision INTEGER NOT NULL,generation TEXT,access_hash TEXT NOT NULL,delegate_cursor TEXT,created_at INTEGER NOT NULL) STRICT;
+    CREATE INDEX IF NOT EXISTS justup_search_proposals_owner ON justup_search_proposals(owner_id,search_id);
+    CREATE INDEX IF NOT EXISTS justup_search_cursors_owner ON justup_search_cursors(owner_id,search_id);
+    CREATE INDEX IF NOT EXISTS justup_search_delegate_cursors_owner ON justup_search_delegate_cursors(owner_id,search_id);
     CREATE TABLE IF NOT EXISTS justup_intent_cache(key TEXT PRIMARY KEY,output_json TEXT NOT NULL,created_at INTEGER NOT NULL,first_owner_id TEXT NOT NULL) STRICT;
     CREATE INDEX IF NOT EXISTS justup_intent_cache_owner ON justup_intent_cache(first_owner_id);`);
   const ownerOf=ctx=>ctx.viewer?.visitor?.id??ctx.accountId;
@@ -238,9 +241,11 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   }
   // Expired answers go on every store and in the runner's cleanup cycle.
   function cleanup(){db.prepare('DELETE FROM justup_intent_cache WHERE created_at<=?').run(now()-INTENT_CACHE_TTL_MS);}
-  function remember(key,output,owner){
+  // An answer that arrives after its search was deleted or handed over is not stored.
+  function remember(key,output,owner,searchId){
     cleanup();
-    db.prepare('INSERT INTO justup_intent_cache VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET output_json=excluded.output_json,created_at=excluded.created_at').run(key,JSON.stringify(output),now(),owner);
+    db.prepare(`INSERT INTO justup_intent_cache SELECT ?,?,?,owner_id FROM justup_searches WHERE owner_id=? AND id=?
+      ON CONFLICT(key) DO UPDATE SET output_json=excluded.output_json,created_at=excluded.created_at`).run(key,JSON.stringify(output),now(),owner,searchId);
   }
   const available=()=>typeof availability==='function'?availability()===true:executionAvailable();
   // The imported metadata catalogue is independent of result eligibility and
@@ -315,7 +320,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     const subject=subjectOf(task.ownerId,taskAuthority(task));
     const result=await interpretQuery({client,query:task.payload.query,prior:accepted,capabilities:caps,explicitSearchOptions:searchOptions(task.ownerId,r.id),
       presentationLocale:task.payload.presentationLocale??readingPreferences?.preferences(task.ownerId).resolvedInterfaceLocale,subject,signal,records,
-      cache:{get:input=>cached(cacheKey(input)),set:(input,raw)=>remember(cacheKey(input),raw,task.ownerId)},
+      cache:{get:input=>cached(cacheKey(input)),set:(input,raw)=>remember(cacheKey(input),raw,task.ownerId,r.id)},
       proceed:()=>!taskAuthority(task)?'processing_unavailable':!live(task)?'revision_conflict':null});
     if(result.errorCode) return {status:'failed',errorCode:result.errorCode};
     return tx(db,()=>{
