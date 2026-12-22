@@ -62,7 +62,7 @@ to run beside units of another Justup installation. Repeat steps 2 and 3 when un
 1. Create the volume image once:
 
    ```sh
-   fallocate -l 2G /var/lib/justup-preview.disk
+   fallocate -l 4G /var/lib/justup-preview.disk
    chmod 600 /var/lib/justup-preview.disk
    mkfs.ext4 -q /var/lib/justup-preview.disk
    ```
