@@ -14,12 +14,16 @@
   "953987": ["South Africa"],
   "2657895": ["Kanton Zürich", "Canton de Zurich", "Canton Zurigo", "Cantón de Zúrich"],
   "2861876": ["NRW"],
+  "3012874": ["Paris region", "Greater Paris", "Paris area", "Grand Paris", "Großraum Paris", "Regione di Parigi", "Región de París", "Gran París", "Grande Parigi", "Île-de-France"],
   "3077311": ["Czech Republic"],
   "4140963": ["DC", "Washington DC"],
   "5128581": ["NYC"],
   "5368361": ["LA"],
   "6252001": ["US", "U.S.", "U.S.A."],
   "7909807": ["South Sudan"]
+ },
+ "dropped": {
+  "934292": ["Île de France"]
  },
  "spanish": {
   "105343": "Yeda",
@@ -217,7 +221,7 @@
   {"city": 2925533, "radiusKm": 6},
   {"city": 2886242, "radiusKm": 10, "without": [2897216, 2925259]},
   {"city": 2825297, "radiusKm": 8, "without": [2885412, 2927268]},
-  {"city": 2761369, "radiusKm": 12, "without": [2773913]},
+  {"city": 2761369, "radiusKm": 12},
   {"city": 2657896, "radiusKm": 9, "without": [2660971, 2661861]},
   {"city": 3117735, "radiusKm": 12, "without": [3112989, 3118594, 3124408]},
   {"city": 3128760, "radiusKm": 8, "without": [3120619, 3122826, 3110921, 6943537, 3124569, 3109546]},
@@ -243,7 +247,6 @@
   {"id": "area:toronto", "names": {"en": "Greater Toronto Area", "de": "Großraum Toronto", "fr": "Grand Toronto", "it": "Area metropolitana di Toronto", "es": "Área metropolitana de Toronto", "other": ["GTA", "Greater Toronto", "Toronto area"]}, "center": 6167865, "radiusKm": 60},
   {"id": "area:vancouver", "names": {"en": "Greater Vancouver", "de": "Großraum Vancouver", "fr": "Grand Vancouver", "it": "Area metropolitana di Vancouver", "es": "Área metropolitana de Vancouver", "other": ["Metro Vancouver", "Lower Mainland", "Vancouver area"]}, "center": 6173331, "radiusKm": 45},
   {"id": "area:london", "names": {"en": "Greater London", "de": "Großraum London", "fr": "Grand Londres", "it": "Grande Londra", "es": "Gran Londres", "other": ["London area", "London metropolitan area"]}, "center": 2643743, "radiusKm": 40},
-  {"id": "area:paris", "names": {"en": "Paris region", "de": "Großraum Paris", "fr": "Région parisienne", "it": "Regione di Parigi", "es": "Región de París", "other": ["Greater Paris", "Paris area", "Grand Paris", "Grande Parigi", "Gran París"]}, "center": 2988507, "radiusKm": 40},
   {"id": "area:ruhr", "names": {"en": "Ruhr area", "de": "Ruhrgebiet", "fr": "Région de la Ruhr", "it": "Regione della Ruhr", "es": "Cuenca del Ruhr", "other": ["Ruhr", "Ruhr region", "Ruhrpott", "Metropole Ruhr"]}, "center": 2928810, "radiusKm": 35},
   {"id": "area:rhine-main", "names": {"en": "Rhine-Main area", "de": "Rhein-Main-Gebiet", "fr": "Région Rhin-Main", "it": "Regione Reno-Meno", "es": "Región Rin-Meno", "other": ["Rhine-Main", "Rhein-Main", "Frankfurt Rhein-Main", "Frankfurt area"]}, "center": 2925533, "radiusKm": 45},
   {"id": "area:rhine-neckar", "names": {"en": "Rhine-Neckar area", "de": "Rhein-Neckar-Raum", "fr": "Région Rhin-Neckar", "it": "Regione Reno-Neckar", "es": "Región Rin-Neckar", "other": ["Rhine-Neckar", "Rhein-Neckar", "Metropolregion Rhein-Neckar"]}, "center": 2873891, "radiusKm": 30},
@@ -260,7 +263,7 @@
   {"id": "area:milan", "names": {"en": "Milan area", "de": "Großraum Mailand", "fr": "Région de Milan", "it": "Area metropolitana di Milano", "es": "Área metropolitana de Milán", "other": ["Greater Milan", "Grande Milano", "Hinterland milanese"]}, "center": 3173435, "radiusKm": 40},
   {"id": "area:madrid", "names": {"en": "Madrid area", "de": "Großraum Madrid", "fr": "Agglomération de Madrid", "it": "Area metropolitana di Madrid", "es": "Área metropolitana de Madrid", "other": ["Greater Madrid", "Gran Madrid"]}, "center": 3117735, "radiusKm": 40},
   {"id": "area:barcelona", "names": {"en": "Barcelona area", "de": "Großraum Barcelona", "fr": "Agglomération de Barcelone", "it": "Area metropolitana di Barcellona", "es": "Área metropolitana de Barcelona", "other": ["Greater Barcelona", "Gran Barcelona"]}, "center": 3128760, "radiusKm": 35},
-  {"id": "area:delhi", "names": {"en": "Delhi NCR", "de": "Großraum Delhi", "fr": "Agglomération de Delhi", "it": "Area metropolitana di Delhi", "es": "Área metropolitana de Delhi", "other": ["Greater Delhi", "National Capital Region", "Delhi area"]}, "center": 1261481, "radiusKm": 50},
+  {"id": "area:delhi", "names": {"en": "Delhi NCR", "de": "Großraum Delhi", "fr": "Agglomération de Delhi", "it": "Area metropolitana di Delhi", "es": "Área metropolitana de Delhi", "other": ["Greater Delhi", "Delhi area"]}, "center": 1261481, "radiusKm": 50},
   {"id": "area:europe", "names": {"en": "Europe", "de": "Europa", "it": "Europa", "es": "Europa"}, "members": [4, 5, 7, 146669, 390903, 453733, 458258, 597427, 607072, 617790, 630336, 660013, 661882, 690791, 718075, 719819, 732800, 783754, 798544, 798549, 831053, 2017370, 2264397, 2411586, 2510769, 2562770, 2622320, 2623032, 2629691, 2635167, 2658434, 2661886, 2750405, 2782113, 2802361, 2921044, 2960313, 2963597, 2993457, 3017382, 3041565, 3042058, 3042142, 3042225, 3042362, 3057568, 3077311, 3144096, 3164670, 3168068, 3175395, 3190538, 3194884, 3202326, 3277605, 6290252]}
  ]
 }
