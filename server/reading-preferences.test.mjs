@@ -14,6 +14,7 @@ import { createIntentService,intentModelInput,primaryFilter } from './intent.mjs
 import { createMatchingService } from './matching.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
 import { createCompanyService } from './companies.mjs';
+import { publishRequestedCompany } from './requested-companies.mjs';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
 import { createReadingPreferencesService,resolveInterfaceLocale,applySearchOptions } from './reading-preferences.mjs';
 import { MAX_POSTING_LANGUAGES } from './language-tags.mjs';
@@ -230,12 +231,12 @@ test('follow and option changes fence late interpretation, matching pages and cl
   await assert.rejects(()=>paging,{status:409});
 });
 
-test('exact-preview acceptance publishes canonical company and follows once while explicit unfollow survives retries and other requests',async t=>{
+test('exact-preview acceptance creates one canonical company and follows once while explicit unfollow survives retries and other requests',async t=>{
   const f=fixture(t);
   const created=await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company',requestKey:'new-company'}));await f.run('company_resolution');
   const request=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0],path=`/company-requests/${request.id}/accept`,body={candidateId:request.candidate.id,previewRevision:request.previewRevision};
   await assert.rejects(()=>f.companies.route({...f.ctx('POST',path,body,'bob'),idempotencyKey:'accept'}),{status:404});
-  const accepted=(await f.companies.route({...f.ctx('POST',path,body),idempotencyKey:'accept'})).body.request,id=accepted.companyId;
+  const accepted=(await f.companies.route({...f.ctx('POST',path,body),idempotencyKey:'accept'})).body.request,id=accepted.companyId;publishRequestedCompany(f.db,id,0);
   assert(id);assert.equal(accepted.candidate.companyId,id);assert.equal(f.feed.company(id).coverage.state,'requested');assert.equal(f.reading.follows('alice').items[0].companyId,id);
   assert.equal(JSON.stringify(f.feed.company(id)).includes('alice'),false);assert(f.feed.companies({q:'New Company'}).items.some(c=>c.id===id));
   assert(f.intent.compilerCapabilities().values.companies.some(c=>c.id===id));
@@ -276,7 +277,7 @@ test('real account deletion, rollback, reopen and restored-session invalidation 
 test('official host metadata does not silently expand a requested-company follow or search to a source UUID',async t=>{
   const f=fixture(t),created=await f.companies.route(f.ctx('POST','/company-requests',{input:'New Company',requestKey:'request-before-import'}));await f.run('company_resolution');
   const candidate=(await f.companies.route(f.ctx('GET','/company-requests'))).body.items[0],acceptBody={candidateId:candidate.candidate.id,previewRevision:1},acceptPath=`/company-requests/${candidate.id}/accept`;
-  const accepted=(await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'})).body.request,publicId=accepted.companyId;
+  const accepted=(await f.companies.route({...f.ctx('POST',acceptPath,acceptBody),idempotencyKey:'accept-before-import'})).body.request,publicId=accepted.companyId;publishRequestedCompany(f.db,publicId,0);
   const search=await f.create({followedOnly:true,postingLanguages:['en']});assert.deepEqual((await f.route('GET',`/searches/${search.id}/results?revision=1`)).body.items,[]);
   const imported=snapshot([['new-role','source-uuid',['en']]]);imported.jobs[0].companyName='New Company';imported.jobs[0].companySlug='new-company';imported.companyIdentities=[{companyId:'source-uuid',officialDomain:'newcompany.com'}];f.store.importSnapshot(imported);
   assert.equal(f.feed.company(publicId).id,publicId);assert.equal(f.feed.company('source-uuid').id,'source-uuid');assert.equal(f.feed.company(publicId).websiteUrl,'https://newcompany.com/');
@@ -431,7 +432,7 @@ test('French-only policy approval admits preference, follow and automatic accept
   assert.equal((await call('/follows')).body.revision,1);assert.equal(app.feed.companies().items.length,1);
   language='fr';
   const accepted=await call(acceptPath,'POST',acceptBody,{'Idempotency-Key':'french-accept'});assert.equal(accepted.status,200,JSON.stringify(accepted.body));
-  const id=accepted.body.request.companyId;assert(id);assert.equal(app.feed.company(id).name,'New Company');
+  const id=accepted.body.request.companyId;assert(id);assert.equal(app.feed.company(id,{ownerId:owner}).name,'New Company');
   assert.deepEqual(new Set((await call('/follows')).body.items.map(item=>item.companyId)),new Set(['alpha',id]));
   assert.equal((await call(acceptPath,'POST',acceptBody,{'Idempotency-Key':'french-accept'})).status,200);
   assert.equal((await call('/follows')).body.revision,2);assert.equal(identity.processingAvailable('en'),false);
