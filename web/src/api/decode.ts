@@ -16,6 +16,7 @@ import type {
   CompanyRoleSalaries,
   CompanySkills,
   CompanyRequest,
+  CompanyRequestReason,
   CompanyPositionsPage,
   CompanySetup,
   CompanyRequestPrefill,
@@ -81,6 +82,10 @@ function list<T>(
   label: string,
 ): T[] {
   return Array.isArray(value) ? value.map(decode) : fail(label);
+}
+// An unknown reason from a newer server reads as no reason: the page then shows the general text.
+function requestReason(value: unknown): { reason?: CompanyRequestReason } {
+  return value === "research_limit_day" || value === "research_limit_month" || value === "research_unavailable" ? { reason: value } : {};
 }
 function optionalText(
   object: Record<string, unknown>,
@@ -853,7 +858,7 @@ export function decodeCompanyRequest(value: unknown): CompanyRequest {
         ? null
         : count(o.previewRevision, "preview revision"),
     ...optionalText(o, "clarification"),
-    ...optionalText(o, "reason"),
+    ...requestReason(o.reason),
     ...optionalText(o, "message"),
     ...optionalText(o, "scope"),
     ...(o.setup == null || status !== "accepted" ? {} : {setup:decodeCompanySetup(o.setup), ...requestPriority(record(o.setup, "company setup").priority)}),
