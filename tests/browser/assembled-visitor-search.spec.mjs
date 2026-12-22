@@ -44,7 +44,8 @@ async function exerciseVisitorSearch(page, read, { query, sourceUrl, companyId }
     const workspace = await read('/api/v1/visitor/workspace');
     return workspace.status === 200 && workspace.json?.state?.activeSearchId === search.id
       && workspace.json?.state?.drafts?.[search.id] === draft;
-  }).toBe(true);
+  // Drafts are saved at most every five seconds.
+  }, { timeout: 15_000 }).toBe(true);
   return { search, resultsPath };
 }
 

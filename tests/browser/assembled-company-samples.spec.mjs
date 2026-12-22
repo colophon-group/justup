@@ -32,9 +32,11 @@ async function expectSamples(page) {
   await expect(roles.locator('.report-coverage')).toHaveText(['3 labelled · 3 unlabelled', '2 specified · 4 not specified']);
   await expect(roles.locator('.report-levels li')).toHaveText(['2.5–4 years 50%', 'From 5 years 50%']);
   const metrics = page.getByRole('region', { name: 'Listing snapshot' });
-  await expect(metrics.locator('.report-metric').nth(1)).toContainText('83%');
-  await expect(metrics.locator('.report-metric').nth(1)).toContainText('5 / 6 listings report pay');
-  await expect(metrics.locator('.report-metric').nth(2)).toHaveText('REMOTE ROLES100%2 specified · 4 not specified');
+  // The API sends no daily counts, so the figure for the last 14 days is left out.
+  await expect(metrics.locator('.report-metric')).toHaveCount(3);
+  await expect(metrics.locator('.report-metric').nth(0)).toContainText('83%');
+  await expect(metrics.locator('.report-metric').nth(0)).toContainText('5 / 6 listings report pay');
+  await expect(metrics.locator('.report-metric').nth(1)).toHaveText('REMOTE ROLES100%2 specified · 4 not specified');
   const listings = page.getByRole('region', { name: 'Worth a closer look.' });
   await expect(listings.locator('.report-workplace-key li')).toHaveText(['Remote 100%', 'Hybrid 50%', 'On-site 0%']);
   await expect(listings).toContainText('A listing can report more than one workplace mode.');
