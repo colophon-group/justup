@@ -152,8 +152,9 @@ for range in localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0
   public+=(-p IPAddressDeny=$range)
 done
 stopped() {   # whether nothing of Justup can write to state/
-  [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service justup-ingest.service |
-    grep -cE '^(inactive|failed)$')" = 3 ] || { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
+  [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
+    justup-ingest.service justup-backup.service |
+    grep -cE '^(inactive|failed)$')" = 4 ] || { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
 }
 hand_over() {   # copies for the API's user, which as_api shows it as /var/tmp
   rm -rf $aside/work && install -d -o justup-preview-api -g justup-preview-api -m 700 $aside/work &&
@@ -297,14 +298,15 @@ set, its copies and the replaced database. Work as root in one shell with the
 3. Bring the set to `restore/`. On the same host, take it from the volume:
 
    ```sh
-   : ${aside:?} && install -d -m 700 $aside && [ ! -e $aside/set ] && cp -RP /srv/justup_preview/backups/<UTC time> $aside/set
+   : ${aside:?} && install -d -m 700 $aside && rm -f $aside/checked && [ ! -e $aside/set ] &&
+     cp -RP /srv/justup_preview/backups/<UTC time> $aside/set
    ```
 
    When this fails and `$aside/set` is there, it is the set of an earlier restore: delete it with `rm -r $aside/set` and repeat
    the command. After losing the host, copy the opened files instead:
 
    ```sh
-   ssh root@<host> install -d -m 700 /srv/justup_preview/restore
+   ssh root@<host> 'install -d -m 700 /srv/justup_preview/restore && rm -f /srv/justup_preview/restore/checked'
    scp -r opened/set opened/journal root@<host>:/srv/justup_preview/restore/
    ```
 
@@ -332,7 +334,13 @@ set, its copies and the replaced database. Work as root in one shell with the
    ```sh
    : ${state:?} ${aside:?} && stopped && case $(cat $aside/checked) in
      live) as_api /usr/bin/cmp $state/deletion-journal.jsonl /var/tmp/journal/deletion-journal.jsonl;;
-     bucket) ;;
+     bucket) as_api /bin/sh -c '
+       id() { sed -n "1s/^{\"journal\":\"\([0-9a-f-]\{36\}\)\",\"since\":[0-9]*}\$/\1/p" "$1"; }
+       live=/srv/justup_preview/state/deletion-journal.jsonl used=$(id /var/tmp/journal/deletion-journal.jsonl)
+       [ -n "$used" ] || { echo "Refused: the copy of the journal cannot be read."; exit 1; }
+       [ -e $live ] || exit 0
+       [ -n "$(id $live)" ] || { echo "Refused: the journal of this host is damaged."; exit 1; }
+       [ "$(id $live)" != "$used" ] || { echo "Refused: this host has the newer journal of this database: use the check for the same host."; exit 1; }';;
      *) false;;
    esac && rm $aside/checked && mv -T $state $aside/old && install -d -g justup-preview-state -m 2770 $state && as_api /bin/sh -euc '
      cp /var/tmp/journal/deletion-journal.jsonl /srv/justup_preview/state/deletion-journal.jsonl
@@ -345,8 +353,11 @@ set, its copies and the replaced database. Work as root in one shell with the
    ```
 
    It begins only while Justup is stopped, after a check that succeeded, and on the same host only while the live journal is still
-   the one that was checked. Go on only when all of it succeeds. Otherwise [undo it](#undo-an-unfinished-restore) before you
-   try again or start Justup.
+   the one that was checked. With the journal from the bucket it refuses on a host that was restored before: that host's own
+   journal also has what was deleted since. When that one is damaged, even if its first line can still be read,
+   [recover it](../../server/README.md#recover-the-journal) first.
+
+   Go on only when all of it succeeds. Otherwise [undo it](#undo-an-unfinished-restore) before you try again or start Justup.
 5. Compare the database with Stripe, as the runner's user with its settings. The API does not start before this has
    completed. While `restore/old` is there, the restore before it is unfinished, and both commands of this step end at once without
    an answer. Handle everything it lists as [Operate backups](../../server/README.md#operate-backups) says:
@@ -395,8 +406,9 @@ deletes no database and no journal of the host. The unfinished directory stays a
 rm -rf /srv/justup_preview/restore/checked /srv/justup_preview/restore/work/set /srv/justup_preview/restore/work/journal
 if [ ! -d /srv/justup_preview/restore/old ]; then
   echo 'Nothing to put back: state/ is untouched, or its restore was completed.'
-elif [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service justup-ingest.service |
-    grep -cE '^(inactive|failed)$')" != 3 ]; then
+elif [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
+    justup-ingest.service justup-backup.service |
+    grep -cE '^(inactive|failed)$')" != 4 ]; then
   echo 'Refused: Justup runs. Stop it first.' >&2; false
 else
   { [ ! -e /srv/justup_preview/state ] ||

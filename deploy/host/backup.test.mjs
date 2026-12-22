@@ -506,7 +506,8 @@ test('the guide restores a set with the live journal, and the old state director
   writeFileSync(secret, 'root');
   // What a service that was broken into can leave there.
   symlinkSync(secret, join(site.state, 'restored.sqlite'));
-  works(bring);
+  writeFileSync(join(site.volume, 'restore/checked'), 'live\n');
+  works(bring); assert.ok(!existsSync(join(site.volume, 'restore/checked')), 'a check counts only for its own set');
   assert.ok(works(check).includes(`"set": "${name}"`));
   assert.match(works(prepare), /"deletionsRepeated":1/u);
   assert.deepEqual([accounts(), readFileSync(secret, 'utf8'), statSync(site.state).mode & 0o7777], [['stays'], 'root', 0o2770]);
@@ -540,7 +541,9 @@ test('an unfinished restore is undone without deleting a database, and the next 
   assert.deepEqual([aside(site, 'old'), existsSync(join(site.state, DATABASE))], [['old'], false]);
   const skip = run(block('Restore', '--skip')); assert.deepEqual([skip.status, skip.stdout], [1, ''], 'the comparison waits for the end of the restore');
   // Again without the undo: `mv` refuses and changes nothing.
-  writeFileSync(join(site.volume, 'restore/checked'), 'bucket\n'); assert.notEqual(run(prepare).status, 0);
+  renameSync(join(site.volume, 'restore/work/journal'), join(site.volume, 'restore/work/kept')); mkdirSync(join(site.volume, 'restore/work/journal'));
+  writeFileSync(join(site.volume, 'restore/work/journal', JOURNAL), `${JSON.stringify({ journal: '00000000-0000-4000-8000-000000000000', since: 1 })}\n`);
+  writeFileSync(join(site.volume, 'restore/checked'), 'bucket\n'); assert.match(run(prepare).stderr, /not empty|ENOTEMPTY/u);
   assert.equal(readFileSync(join(site.volume, 'restore/old', JOURNAL), 'utf8'), original);
   // Not under running services, and in a new shell without the functions.
   writeFileSync(join(site.volume, 'running'), '');
@@ -590,12 +593,38 @@ test('in a new shell without the functions, no step of a restore changes anythin
   }
 });
 
-test('after losing the host, the guide checks the set together with the journal from the bucket', async t => {
-  const { block, works, site, accounts } = await restorable(t, ['gone', 'stays']);
+test('after losing the host, the guide takes the journal from the bucket, but never on a host that has a newer one of the same database', async t => {
+  const { block, run, works, site, accounts } = await restorable(t, ['gone', 'later', 'stays']), { check, prepare, undo } = restore({ block, site }), checkBoth = block('Restore', '<backupPublicKey> /var/tmp/journal');
   site.remove('gone'); site.now = Date.now(); await site.run();
   renameSync(site.open(site.keys('sets')[0]), join(site.volume, 'restore/set')); renameSync(site.open(site.keys('journals').at(-1)), join(site.volume, 'restore/journal'));
-  assert.match(works(block('Restore', '<backupPublicKey> /var/tmp/journal')), /"set": "/u);
-  assert.match(works(block('Restore', '--prepare-restored-db')), /"deletionsRepeated":1/u);
+  // The new host with the empty database of its first deployment.
+  renameSync(site.state, join(site.volume, 'lost')); mkdirSync(site.state); chmodSync(site.state, 0o2770);
+  const mask = process.umask(0o007);
+  try {
+    const store = openStore(join(site.state, DATABASE), { sharedState: true });
+    openDeletionJournal({ db: store.db, path: site.journalPath }); store.close();
+  } finally { process.umask(mask); }
+  const fresh = readFileSync(site.journalPath, 'utf8'), refused = message => {
+    works(checkBoth); const done = run(prepare);
+    assert.notEqual(done.status, 0); assert.match(done.stdout, message); assert.deepEqual(aside(site, 'old'), []);
+  };
+  assert.notEqual(fresh.split('\n')[0], readFileSync(join(site.volume, 'restore/journal', JOURNAL), 'utf8').split('\n')[0]);
+  // Nothing tells whose journal these are.
+  for (const damaged of ['', fresh.slice(0, 30), `{}\n${fresh}`]) { writeFileSync(site.journalPath, damaged); refused(/journal of this host is damaged/u); }
+  // Without a journal there is no newer one: the state directory goes aside, and only the missing set stops the rest.
+  rmSync(site.journalPath); works(checkBoth); rmSync(join(site.volume, 'restore/work/set', DATABASE));
+  assert.notEqual(run(prepare).status, 0); assert.deepEqual(aside(site, 'old'), ['old']); works(undo, '');
+  writeFileSync(site.journalPath, fresh);
+  works(checkBoth); writeFileSync(join(site.volume, 'restore/work/journal', JOURNAL), '');
+  assert.match(run(prepare).stdout, /copy of the journal cannot be read/u); assert.deepEqual(aside(site, 'old'), []);
+  works(checkBoth);
+  assert.match(works(prepare), /"deletionsRepeated":1/u);
+  assert.deepEqual(accounts(), ['later', 'stays']);
+  // The site is open again and somebody deletes an account. The copy from the bucket does not know that.
+  writeFileSync(site.journalPath, `${JSON.stringify({ at: Date.now(), kind: 'account', id: 'later' })}\n`, { flag: 'a' });
+  refused(/use the check for the same host/u);
+  works(undo, ''); works(check);
+  assert.match(works(prepare.replace('replaced-$(', 'replaced-again-$(')), /"deletionsRepeated":2/u);
   assert.deepEqual(accounts(), ['stays']);
 });
 
