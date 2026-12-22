@@ -264,7 +264,7 @@ for (const viewport of [DESKTOP, PHONE]) {
       await expect(block.locator('table tbody tr').last()).toContainText('Incomplete coverage');
       await expect(metric(page, 0)).toContainText('—');
       const record = page.getByRole('region', { name: 'Check the sources.' });
-      await expect(record.locator('.report-coverage-warning')).toHaveText('Updates are delayed. Comparisons resume when coverage returns.');
+      await expect(record.locator('.report-coverage-warning')).toHaveText('Updates are delayed. Figures return when listings are up to date again.');
       await expect(record.locator('.last-check')).toHaveText('Last checked 28 Oct 2026');
       expect(await noOverflow(page)).toBe(true);
       await capture(page, `report-paused-uncovered-${width}`);
