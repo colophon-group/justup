@@ -1,5 +1,6 @@
 // Company catalogue: views, count, status rows, follow, priority, empty states and tail at desktop and 390px.
 import { expect, test } from '@playwright/test';
+import { enterSignInCode, requestSignInCode, signInWithCode } from './sign-in.mjs';
 import { access, company, companyRequest, mockApi, session, task } from './api-fixture.mjs';
 
 const now = new Date().toISOString();
@@ -275,6 +276,105 @@ for (const width of [1411, 390]) {
     });
   });
 }
+
+/** The catalogue for a signed-out reader whose sign-in leads to `next`. */
+async function visitorApi(page, { next = reader(), ...overrides } = {}) {
+  let current = session({ user: null, serverTime: now, capabilities });
+  const calls = await readerApi(page, { 'GET /session': () => current,
+    'POST /auth/session': () => { current = { ...next, csrfToken: 'account-csrf' }; return {}; }, ...overrides });
+  await page.goto('/companies'); await revealAll(page, 3);
+  return { calls, changes: () => calls.filter(call => call.key.startsWith('PATCH /follows') || call.key.endsWith('/priority')) };
+}
+const confirmation = page => page.locator('#confirmation[role=status]');
+const followButton = (page, id, name) => row(page, id).getByRole('button', { name, exact: true });
+const plainSignIn = 'You’re signed in. Your edition is ready.';
+
+test('Follow pressed signed out is carried out once after the sign-in, for that company, and said', async ({ page }) => {
+  const { calls, changes } = await visitorApi(page);
+  await followButton(page, 'library', 'Follow Test Library').click();
+  await signInWithCode(page);
+  await expect(confirmation(page)).toHaveText('You’re signed in. You’re following Test Library.');
+  const followed = followButton(page, 'library', 'Unfollow Test Library');
+  await expect(followed).toHaveAttribute('aria-pressed', 'true'); await expect(followed).toBeFocused();
+  await expect(followButton(page, 'meridian', 'Follow Meridian')).toBeVisible();
+  expect(changes().map(call => [call.key, call.body.followed])).toEqual([['PATCH /follows/library', true]]);
+  // Another read of the session does not repeat it, also after the reader has taken it back.
+  await followed.click(); await expect(followButton(page, 'library', 'Follow Test Library')).toBeEnabled();
+  const reads = () => calls.filter(call => call.key === 'GET /session').length, before = reads();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect.poll(reads).toBe(before + 1); await expect(followButton(page, 'library', 'Follow Test Library')).not.toHaveAttribute('aria-disabled', 'true');
+  expect(changes()).toHaveLength(2);
+});
+
+test('a company the account already follows stays followed', async ({ page }) => {
+  const { changes } = await visitorApi(page);
+  await followButton(page, 'northline', 'Follow Northline').click();
+  await signInWithCode(page);
+  await expect(confirmation(page)).toHaveText('You’re signed in. You’re following Northline.');
+  await expect(followButton(page, 'northline', 'Unfollow Northline')).toBeVisible();
+  expect(changes()).toHaveLength(0);
+});
+
+test('Prioritize pressed signed out is carried out once after the sign-in and said', async ({ page }) => {
+  const { changes } = await visitorApi(page);
+  await followButton(page, 'meridian', 'Request higher priority for Meridian').click();
+  await signInWithCode(page);
+  await expect(confirmation(page)).toHaveText('You’re signed in. Priority requested for Meridian.');
+  await expect(followButton(page, 'meridian', 'Priority already requested for Meridian')).toBeFocused();
+  expect(changes().map(call => call.key)).toEqual(['POST /account/companies/meridian/priority']);
+});
+
+test('Prioritize pressed signed out by an account without that access says so and asks for nothing', async ({ page }) => {
+  const { changes } = await visitorApi(page, { next: reader({ access: access.freePeriodEnded }) });
+  await followButton(page, 'meridian', 'Request higher priority for Meridian').click();
+  await signInWithCode(page);
+  await expect(confirmation(page)).toHaveText('You’re signed in. Your access does not include priority for companies.');
+  await expect(page).toHaveURL(/\/companies$/);
+  expect(changes()).toHaveLength(0);
+});
+
+test('a follow the server refuses after the sign-in is not said to be done and is not repeated', async ({ page }) => {
+  const { changes } = await visitorApi(page, { 'PATCH /follows/library': { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } } });
+  await followButton(page, 'library', 'Follow Test Library').click();
+  await signInWithCode(page);
+  await expect(page.locator('.follow-notice')).toContainText('The follow change could not be confirmed.');
+  await expect(confirmation(page)).toHaveText(plainSignIn);
+  await page.getByRole('button', { name: 'Reload follows' }).click();
+  await expect(page.locator('.follow-notice')).toHaveCount(0); await expect(followButton(page, 'library', 'Follow Test Library')).toBeEnabled();
+  expect(changes()).toHaveLength(1);
+});
+
+for (const [name, leave] of [
+  ['closed the dialog', async page => {
+    await page.keyboard.press('Escape'); await expect(page.locator('#sign-in-dialog')).toBeHidden();
+    await page.locator('#header-sign-in').click(); await enterSignInCode(page);
+  }],
+  ['left the page', async page => {
+    await page.evaluate(() => { history.pushState(null, '', '/companies/library'); dispatchEvent(new PopStateEvent('popstate')); });
+    await expect(page.locator('#company-page')).toBeAttached(); await enterSignInCode(page);
+  }],
+]) test(`a Follow pressed signed out is forgotten once the reader ${name}`, async ({ page }) => {
+  const { calls, changes } = await visitorApi(page);
+  await followButton(page, 'library', 'Follow Test Library').click();
+  await requestSignInCode(page);
+  await leave(page);
+  await expect(confirmation(page)).toHaveText(plainSignIn);
+  await expect.poll(() => calls.some(call => call.key === 'GET /follows')).toBe(true);
+  await expect(page.getByRole('button', { name: 'Follow Test Library', exact: true })).not.toHaveAttribute('aria-disabled', 'true');
+  expect(changes()).toHaveLength(0);
+});
+
+test('a Follow pressed signed out is never carried out for another account', async ({ page }) => {
+  const other = { id: 'other', email: 'other@example.test' };
+  const { calls, changes } = await visitorApi(page, { next: reader({ user: other }), 'GET /follows': { accountId: 'other', revision: 0, items: [], invalidatedSearchIds: [] } });
+  await followButton(page, 'library', 'Follow Test Library').click();
+  await signInWithCode(page);
+  await expect(page.locator('#account-open .account-initials')).toHaveText('OT');
+  await expect.poll(() => calls.some(call => call.key === 'GET /follows')).toBe(true);
+  await expect(followButton(page, 'library', 'Follow Test Library')).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(confirmation(page)).toBeEmpty();
+  expect(changes()).toHaveLength(0);
+});
 
 const lookUp = async page => {
   await page.goto('/#request');

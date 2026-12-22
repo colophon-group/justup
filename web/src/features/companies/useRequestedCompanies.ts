@@ -4,11 +4,13 @@ import { type ApiClient, errorText, isAbortError } from '../../api/client.ts';
 import type { CompanyRequest, Session } from '../../api/types.ts';
 
 export type RequestedCompany = Pick<CompanyRequest, 'priority' | 'createdAt'>;
+/** What pressing "Prioritize" does: ask to sign in, open the plans, or ask the server for priority. */
+export type PriorityMode = 'sign-in' | 'plans' | 'request';
 export interface RequestedCompanies {
   /** Signed in with company requests: the Requested view and its count can be shown. */
   available: boolean;
-  /** The server accepts a new priority request only with full access. */
-  canPrioritize: boolean;
+  /** The server accepts a new priority request only with full access. Null where pressing would do nothing real. */
+  mode: PriorityMode | null;
   items: ReadonlyMap<string, RequestedCompany>;
   /** False until the account's request list has been read; then `items` is the whole list. */
   loaded: boolean;
@@ -19,7 +21,8 @@ export interface RequestedCompanies {
   /** The company whose priority request is in flight. */
   pending: string | null;
   error: string;
-  prioritize: (companyId: string) => Promise<void>;
+  /** Resolves true only when the server recorded the priority request. */
+  prioritize: (companyId: string) => Promise<boolean>;
 }
 
 function accepted(items: readonly CompanyRequest[]): Map<string, RequestedCompany> {
@@ -35,8 +38,11 @@ function accepted(items: readonly CompanyRequest[]): Map<string, RequestedCompan
   return result;
 }
 
-/** `onAccepted` runs after a confirmed priority request: the server follows the company as it accepts it. */
-export function useRequestedCompanies(client: ApiClient, session: Session | null, active: boolean, onAccepted?: () => void): RequestedCompanies {
+/**
+ * `view` names the page that shows the requests, null when none does; each new one reads the list again.
+ * `onAccepted` runs after a confirmed priority request: the server follows the company as it accepts it.
+ */
+export function useRequestedCompanies(client: ApiClient, session: Session | null, view: string | null, onAccepted?: () => void): RequestedCompanies {
   const owner = session?.user?.id ?? null;
   const available = !!owner && session?.capabilities.companyRequests === true;
   const [state, setState] = useState<{ owner: string; items: Map<string, RequestedCompany>; listed: boolean; generation: number } | null>(null);
@@ -47,7 +53,7 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => {
     inFlight.current?.abort(); setPending(null); setError('');
-    if (!available || !owner || !active) { setRefreshing(false); return; }
+    if (!available || !owner || view === null) { setRefreshing(false); return; }
     const controller = new AbortController();
     setRefreshing(true);
     client.listCompanyRequests(controller.signal).then(items => {
@@ -56,15 +62,15 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
       if (!controller.signal.aborted && !isAbortError(failure)) setError('Company requests are unavailable right now. Please try again later.');
     }).finally(() => { if (!controller.signal.aborted) setRefreshing(false); });
     return () => controller.abort();
-  }, [active, available, client, owner]);
+  }, [view, available, client, owner]);
   useEffect(() => () => inFlight.current?.abort(), []);
-  const prioritize = useCallback(async (companyId: string) => {
-    if (!available || !owner || inFlight.current) return;
+  const prioritize = useCallback(async (companyId: string): Promise<boolean> => {
+    if (!available || !owner || inFlight.current) return false;
     const controller = new AbortController(); inFlight.current = controller;
     setPending(companyId); setError('');
     try {
       const request = await client.prioritizeCompany(companyId, `priority-${crypto.randomUUID()}`, controller.signal);
-      if (controller.signal.aborted || currentOwner.current !== owner) return;
+      if (controller.signal.aborted || currentOwner.current !== owner) return false;
       setState(previous => {
         const mine = previous?.owner === owner ? previous : null;
         const items = new Map(mine?.items ?? []);
@@ -72,8 +78,10 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
         return { owner, items, listed: mine?.listed ?? false, generation: (previous?.generation ?? 0) + 1 };
       });
       onAccepted?.();
+      return true;
     } catch (failure) {
       if (!controller.signal.aborted && !isAbortError(failure)) setError(errorText(failure));
+      return false;
     } finally {
       if (inFlight.current === controller) { inFlight.current = null; setPending(null); }
     }
@@ -81,7 +89,7 @@ export function useRequestedCompanies(client: ApiClient, session: Session | null
   const mine = state?.owner === owner ? state : null;
   return {
     available,
-    canPrioritize: available && session?.access.fullAccess === true,
+    mode: !owner ? 'sign-in' : !session?.access.fullAccess ? 'plans' : available ? 'request' : null,
     items: mine?.items ?? new Map(), loaded: mine?.listed === true, generation: mine?.generation ?? 0, refreshing,
     pending, error, prioritize,
   };

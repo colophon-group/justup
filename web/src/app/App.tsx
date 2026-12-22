@@ -1,4 +1,5 @@
 import { useFollows } from "../features/companies/useFollows.ts";
+import { useRequestedCompanies } from "../features/companies/useRequestedCompanies.ts";
 import { policyDocument } from "../i18n/policies.ts";
 import { useAccountLocale } from "../i18n/useAccountLocale.ts";
 import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
@@ -22,7 +23,7 @@ import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
-import { useSignedIn } from './useSignedIn.ts';
+import { useSignedIn, type AskedAction, type SignInAction } from './useSignedIn.ts';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
 import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
@@ -101,7 +102,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const topLink = useRef<HTMLAnchorElement>(null),
     mainRef = useRef<HTMLElement>(null);
   const focusMain = useCallback(() => mainRef.current?.focus({ preventScroll: true }), []);
-  const openSignIn = useCallback((reason = DEFAULT_SIGN_IN_REASON) => {
+  const askedAction = useRef<AskedAction | null>(null);
+  const openSignIn = useCallback((reason = DEFAULT_SIGN_IN_REASON, action?: SignInAction) => {
+    askedAction.current = action ? { action, button: document.activeElement } : null;
     setSignInReason(reason);
     setDialog("sign-in");
   }, []);
@@ -221,16 +224,6 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
   }, [client, openSignIn]);
-  const proveAddress = useSignedIn(session);
-  const signedIn = useCallback(async (email: string) => {
-    proveAddress(email);
-    setDialog(null);
-    await refreshSession();
-  }, [proveAddress, refreshSession]);
-  const recoverAuthentication = useCallback(async (email: string) => {
-    proveAddress(email);
-    await refreshSession(false, email);
-  }, [proveAddress, refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   // The next session read compares against these. Nothing on screen depends on them, so the page is not rendered again.
   guestTokenRenewed.current = renewed => { if (sessionRef.current) sessionRef.current = { ...sessionRef.current, ...renewed }; };
@@ -335,6 +328,18 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   }, [route, focusMain]);
   const interfaceLanguage = useAccountLocale(client, session);
   const follows = useFollows(client, session);
+  // The server follows a company when it accepts a priority request for it.
+  const requests = useRequestedCompanies(client, session, route.page === 'companies' ? route.page : null, follows.retry);
+  const proveAddress = useSignedIn({ session, asked: askedAction, signInOpen: dialog === 'sign-in', place: route.page === 'company' ? `company/${route.id}` : route.page, follows, requests });
+  const signedIn = useCallback(async (email: string) => {
+    proveAddress(email);
+    setDialog(null);
+    await refreshSession();
+  }, [proveAddress, refreshSession]);
+  const recoverAuthentication = useCallback(async (email: string) => {
+    proveAddress(email);
+    await refreshSession(false, email);
+  }, [proveAddress, refreshSession]);
   const previousLocale = useRef({ locale, explicitRequestLocale });
   useEffect(() => {
     if (previousLocale.current.locale === locale && previousLocale.current.explicitRequestLocale === explicitRequestLocale) return;
@@ -426,6 +431,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
           {interactive || route.page === "companies" ? <CompaniesPage
             key={`companies-${epoch}`}
             follows={follows}
+            requests={requests}
             client={client}
             session={session}
             onSignIn={openSignIn}

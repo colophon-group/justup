@@ -97,6 +97,8 @@ searches, drafts and viewed postings into the account.
   Public, server rendered, and paged. Besides All companies, the reader can switch to the companies they
   follow or have requested; these views read again when a follow or request is added, and an unfollowed
   company leaves the Followed view at once. Signed out, both views are empty and Follow asks to sign in.
+  Follow and Prioritize pressed signed out are carried out once after that sign-in, for that company, and a
+  short message says so. Closing the dialog, leaving the page or signing in to another account drops them.
   The company count and the "monitoring" figure appear once the whole list is loaded; a partial list shows
   neither. A company that is being set up offers "Prioritize ↑": with full access it records a priority
   request (which also follows the company), without it opens the membership page, and signed out it asks to

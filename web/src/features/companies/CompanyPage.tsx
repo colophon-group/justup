@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { FollowButton, FollowNotice } from "./FollowButton.tsx";
 import type { FollowControl } from "./useFollows.ts";
+import type { AskToSignIn } from '../../app/useSignedIn.ts';
 import { pageHref, replaceLocation } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { ApiError, type ApiClient, errorText, isAbortError } from '../../api/client';
@@ -55,7 +56,7 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
 
 export interface CompanyPageProps { follows?: FollowControl | undefined; client: ApiClient; id: string; fullAccess?: boolean; positionsReady?: boolean; monitoringClock?: MonitoringClock | null; initialCompany?: Company | undefined; initialReport?: CompanyReport | undefined; onDocumentState?: ((id: string, state: PublicDocumentState) => void) | undefined;
   /** Signed out, Follow is shown and opens sign-in. */
-  onSignIn?: ((reason?: string) => void) | undefined; signedIn?: boolean }
+  onSignIn?: AskToSignIn | undefined; signedIn?: boolean }
 export function CompanyPage({ client, id, fullAccess = false, positionsReady = false, monitoringClock = null, initialCompany, initialReport, onDocumentState, follows, onSignIn, signedIn = false }: CompanyPageProps) {
   const { t, locale, notice } = useInterfaceLocale();
   const [company, setCompany] = useState<Company | null>(initialCompany ?? null);
@@ -111,7 +112,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         {companyReport?.fileNumber ? <span className="report-edition">{t('Company file')} / {String(companyReport.fileNumber).padStart(3, '0')}</span> : null}
         <div className="report-header-actions">
           <FollowButton companyId={company.id} name={company.name} follows={follows}
-            onSignIn={!signedIn && onSignIn ? () => onSignIn('Follow companies and keep them in your edition.') : undefined} />
+            onSignIn={signedIn ? undefined : onSignIn} />
           {positionsReady && !pending ? <a className="button dark" href="#positions">{t('See positions')} <span aria-hidden="true">↗</span></a> : null}
         </div>
         {pending ? <span className="report-since">{t('First report incoming')}</span>
