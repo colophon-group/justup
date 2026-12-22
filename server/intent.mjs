@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { validateModelData } from './model-output.mjs';
 import { DEFAULT_SEARCH_OPTIONS, SUPPORTED_INTERFACE_LOCALES } from './reading-preferences.mjs';
+import { lastingLimit } from './store.mjs';
 import { languageMatcher, languageRanges, postingLanguageTag } from './language-tags.mjs';
 
 const schemaBytes = readFileSync(new URL('./model-schemas/intent.schema.json', import.meta.url));
@@ -466,7 +467,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
       if(ctx.viewer.visitor)visitorIdentity?.admit(ownerOf(ctx),{creating});
       if(!available()) throw err('dependency_unavailable',503,'Search interpretation is temporarily unavailable.');
       admitBudget(ownerOf(ctx),ctx.viewer);
-      if(creating&&db.prepare('SELECT count(*) n FROM justup_searches WHERE owner_id=?').get(ownerOf(ctx)).n>=20) throw err('task_limit',429,'The search limit has been reached.');
+      if(creating&&db.prepare('SELECT count(*) n FROM justup_searches WHERE owner_id=?').get(ownerOf(ctx)).n>=20) throw lastingLimit('The search limit has been reached.');
       const searchId=creating?randomUUID():id;
       let task;
       tx(db,()=>{
@@ -496,7 +497,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
     const code=budgetCode(refusal);
     const error=err(code,code==='model_budget_exhausted'?503:429);
     // The rolling month has no reopening time worth a retry hint.
-    if(refusal.scope==='month')throw error;
+    if(refusal.scope==='month')throw Object.assign(error,{retryAfter:null});
     // Daily limits open again at 00:00 UTC.
     throw Object.assign(error,{retryAfter:Math.max(1,Math.ceil((86_400_000-now()%86_400_000)/1000))});
   }

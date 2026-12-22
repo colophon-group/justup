@@ -259,7 +259,7 @@ test('a search the budget cannot cover is refused at submission without a task',
   await f.route('POST','/searches',{query:'backend',requestKey:'one'});assert.deepEqual(asked,[{subject:{scope:'account',id:'owner'}}]);
   for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted',503],['workload','model_budget_exhausted',503],['visitor_pool','model_budget_exhausted',503],['account','search_limit',429],['visitor','task_limit',429]]){
     refusal={code:'budget_exhausted',scope};
-    await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&(scope==='month'?e.retryAfter===undefined:e.retryAfter>0),scope);
+    await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&(scope==='month'?e.retryAfter===null:e.retryAfter>0),scope);
   }
   refusal={code:'budget_halted',scope:'halt'};
   await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:'halted'}),{code:'dependency_unavailable',status:503});

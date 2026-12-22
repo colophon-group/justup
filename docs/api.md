@@ -31,7 +31,7 @@ Errors use the following shape, with safe messages and no provider output or sec
 {"error":{"code":"revision_conflict","message":"This search changed. Reload it and try again.","requestId":"request-id"}}
 ```
 
-Use 400 for malformed input, 401 for a missing/expired session, 403 for denied access, 409 for stale revisions/previews, 422 for unsupported requirements, 429 for a usage limit and 503 for an unavailable dependency. Include `Retry-After` where a retry is appropriate, in seconds and at most a day.
+Use 400 for malformed input, 401 for a missing/expired session, 403 for denied access, 409 for stale revisions/previews, 422 for unsupported requirements, 429 for a usage limit and 503 for an unavailable dependency. A 429 or 503 carries `Retry-After` in seconds: the known wait up to a day, or 60 when the length is unknown. It is omitted when no wait helps: the monthly model budget and the caps on saved searches, visitor searches, drafts and company requests.
 
 ## Accounts, admission and sessions
 
