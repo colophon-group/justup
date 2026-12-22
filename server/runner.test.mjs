@@ -62,7 +62,7 @@ test('a lookup and a paid search run side by side, and the lookup is not interru
   assert.deepEqual(order,['search','company']);assert.equal(tasks.get('owner',company.id).status,'succeeded');
 });
 test('a timed-out background task holds its place until its cancelled request settles',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db});
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=Date.now();const tasks=createTasks({db,now:()=>at++});
   const wire=tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
   tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'next',payload:{}});
   let cleaning,releaseCleanup;const cancelling=new Promise(resolve=>cleaning=resolve);

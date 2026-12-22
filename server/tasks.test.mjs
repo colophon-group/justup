@@ -163,7 +163,39 @@ test('paid work is claimed first, other lanes take turns from a stored position,
   add('t3','trial');add('m2','open',{kind:'ai_match'});
   db.prepare("DELETE FROM justup_tasks WHERE status<>'pending'").run();
   assert.equal(tasks.claim({workerId:'worker'}).ownerId,'m2','after the open lane comes the background lane');
-  assert.deepEqual({...db.prepare("SELECT position,paid_run FROM justup_task_turn WHERE place='reader'").get()},{position:5,paid_run:0});
+  assert.equal(db.prepare("SELECT position FROM justup_task_turn WHERE place='reader'").get().position,5);
+});
+test('paid searches go before paid AI filter batches, which still get one claim in every six', (t) => {
+  const {tasks,advance}=setup(t,{maxPendingPerOwner:16});
+  const claimAll=()=>{const order=[];for(let lease;(lease=tasks.claim({workerId:'worker'}));){order.push(lease.kind==='ai_match'?'batch':'search');tasks.complete(lease.id,lease.leaseToken,{status:'succeeded'});}return order;};
+  for (let i=0;i<8;i++) { advance(1);tasks.enqueue(input({ownerId:`batcher-${i%4}`,kind:'ai_match',requestKey:`b${i}`,admission:{networkKey:'b',access:'paid'}})); }
+  for (let i=0;i<4;i++) { advance(1);tasks.enqueue(input({ownerId:`payer-${i}`,requestKey:'s',admission:{networkKey:'p',access:'paid'}})); }
+  // Searches that arrived after eight batches still go first, two at a time; a batch has a turn in between.
+  assert.deepEqual(claimAll(),['search','search','batch','search','search','batch','batch','batch','batch','batch','batch','batch']);
+  // A steady stream of paid searches does not starve batches.
+  const order=[];
+  for (let i=0;i<4;i++) { advance(1);tasks.enqueue(input({ownerId:`batcher-${i}`,kind:'ai_match',requestKey:`late${i}`,admission:{networkKey:'b',access:'paid'}})); }
+  for (let i=0;i<12;i++) {
+    advance(1);tasks.enqueue(input({ownerId:`stream-${i}`,requestKey:'s',admission:{networkKey:'p',access:'paid'}}));
+    const lease=tasks.claim({workerId:'worker'});order.push(lease.kind==='ai_match'?'batch':'search');tasks.complete(lease.id,lease.leaseToken,{status:'succeeded'});
+  }
+  assert.ok(order.filter(kind=>kind==='batch').length>=2,'a batch in every six claims while searches keep coming');
+  assert.ok(!order.join(',').includes(Array(6).fill('search').join(',')),'never six searches in a row while a batch waits');
+});
+test('a paid search waits for at most the running reader task and one other', (t) => {
+  const {tasks,advance}=setup(t,{maxPendingPerOwner:16});
+  for (let i=0;i<6;i++) { advance(1);tasks.enqueue(input({ownerId:`batcher-${i%4}`,kind:'ai_match',requestKey:`b${i}`,admission:{networkKey:'b',access:'paid'}})); }
+  for (let i=0;i<6;i++) { advance(1);tasks.enqueue(input({ownerId:`o${i}`,requestKey:'k',admission:{networkKey:`n${i}`,access:'open'}})); }
+  for (let arrival=0;arrival<12;arrival++) {
+    const running=tasks.claim({workerId:'worker'});
+    advance(1);const paid=tasks.enqueue(input({ownerId:`payer-${arrival}`,requestKey:'s',admission:{networkKey:'p',access:'paid'}}));
+    tasks.complete(running.id,running.leaseToken,{status:'succeeded'});
+    let claims=0;
+    for (let lease;(lease=tasks.claim({workerId:'worker'}));) { claims++;tasks.complete(lease.id,lease.leaseToken,{status:'succeeded'});if(lease.id===paid.id)break; }
+    assert.ok(claims<=2,`arrival ${arrival}: claimed after ${claims} claims`);
+    advance(1);tasks.enqueue(input({ownerId:`refill-b-${arrival}`,kind:'ai_match',requestKey:'b',admission:{networkKey:`rb${arrival}`,access:'paid'}}));
+    advance(1);tasks.enqueue(input({ownerId:`refill-o-${arrival}`,requestKey:'k',admission:{networkKey:`ro${arrival}`,access:'open'}}));
+  }
 });
 test('a paid task arriving while the paid lane is idle waits only for the running reader task', (t) => {
   const {tasks,advance}=setup(t);

@@ -57,13 +57,23 @@ const NETWORK_LANES = new Set(['billing', 'background', 'trial', 'open']);
 const DISPLACING_LANES = new Set(['background', 'trial', 'open']);
 const READER_BACKGROUND_KINDS = new Set(['company_resolution', 'ai_match']);
 const KEPT_KINDS = new Set([CLEANUP_KIND, WIRE_KIND]);
-// In each place, a waiting paid task is claimed first, until PAID_RUN paid claims
-// in a row have passed over other waiting work; then the other lanes get one
-// claim. The other lanes take turns in TURNS order, oldest task first within a
-// lane, skipping empty lanes; the Wire has its own turn. Each place keeps its
-// position and its count of paid claims in a row in its own stored row.
-const PAID_RUN = 4;
-const PAID_SQL = "access='paid' AND lane IN ('paid','background')";
+// Each place claims in a fixed cycle of slots, skipping a slot with nothing
+// waiting. In the reader place two of every three slots are paid reader work,
+// and the third alternates between a paid reader's AI filter batch and the other
+// lanes, so a paid search waits for at most one other task besides the running
+// one, and neither batches nor other lanes wait behind a run of paid searches. In the background place
+// four of five slots are a paid reader's company research. The other lanes take
+// turns in TURNS order, oldest task first within a lane, skipping empty lanes;
+// the Wire has its own turn. Each place keeps its position in the cycle and in
+// TURNS in its own stored row.
+const CYCLES = Object.freeze({
+  reader: Object.freeze(['paid', 'paid', 'batch', 'paid', 'paid', 'other']),
+  background: Object.freeze(['paid', 'paid', 'paid', 'paid', 'other']),
+});
+const SLOT_SQL = {
+  reader: { paid: "lane='paid'", batch: "lane='background' AND access='paid'" },
+  background: { paid: "lane='background' AND access='paid'" },
+};
 const TURNS = Object.freeze(['system', 'billing', 'trial', 'open', 'background', 'wire']);
 const TURN_FILTER = { system: "lane='system' AND kind<>'hiring_wire'", background: "lane='background' AND access IS NOT 'paid'", wire: "kind='hiring_wire'" };
 const ownLimit = () => Object.assign(problem('task_limit', 429, 'The task limit has been reached.'), { retryAfter: 60 });
@@ -104,10 +114,10 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
   const columns = new Set(db.prepare('PRAGMA table_info(justup_tasks)').all().map((column) => column.name));
   for (const [column, definition] of [['lane', "TEXT NOT NULL DEFAULT 'system'"], ['network_key', 'TEXT'], ['access', 'TEXT']])
     if (!columns.has(column)) db.exec(`ALTER TABLE justup_tasks ADD COLUMN ${column} ${definition}`);
-  // Per place: the next other-lane turn and the paid claims in a row that passed
-  // over other work. Kept apart from task rows, which owners can delete.
+  // Per place: the next slot of its cycle and the next other-lane turn. Kept
+  // apart from task rows, which owners can delete.
   db.exec(`CREATE TABLE IF NOT EXISTS justup_task_turn (place TEXT PRIMARY KEY CHECK(place IN ('reader','background')),
-    position INTEGER NOT NULL CHECK(position >= 0), paid_run INTEGER NOT NULL CHECK(paid_run >= 0)) STRICT`);
+    slot INTEGER NOT NULL CHECK(slot >= 0), position INTEGER NOT NULL CHECK(position >= 0)) STRICT`);
   // Called in the same transaction as each terminal failure of their kind, with
   // {id, ownerId, kind, errorCode}, however the task failed: by its handler, by
   // the runner, or by recovery of an expired lease.
@@ -225,21 +235,21 @@ export function createTasks({ db, now = Date.now, lanes = DEFAULT_LANES, maxRece
       const filter = `AND ${within} ${kinds == null ? '' : kinds.length ? `AND kind IN (${kinds.map(() => '?').join(',')})` : 'AND 0'}`;
       const oldest = (where, ...values) => db.prepare(`SELECT id FROM justup_tasks WHERE status='pending' AND ${where} ${filter} ORDER BY created_at,id LIMIT 1`)
         .get(...values, ...(kinds ?? []));
-      const state = db.prepare('SELECT position, paid_run AS paidRun FROM justup_task_turn WHERE place=?').get(place) ?? { position: 0, paidRun: 0 };
-      const paid = oldest(PAID_SQL);
-      let row = null, { position, paidRun } = state;
-      if (!paid || paidRun >= PAID_RUN) for (let step = 0; step < TURNS.length && !row; step++) {
-        const turn = TURNS[(state.position + step) % TURNS.length];
-        row = TURN_FILTER[turn] ? oldest(TURN_FILTER[turn]) : oldest('lane=?', turn);
-        if (row) { position = (state.position + step + 1) % TURNS.length; paidRun = 0; }
-      }
-      if (!row && paid) {
-        row = paid;
-        const others = db.prepare(`SELECT 1 FROM justup_tasks WHERE status='pending' AND NOT (${PAID_SQL}) ${filter} LIMIT 1`).get(...(kinds ?? []));
-        paidRun = others ? Math.min(paidRun + 1, PAID_RUN) : 0;
+      const state = db.prepare('SELECT slot, position FROM justup_task_turn WHERE place=?').get(place) ?? { slot: 0, position: 0 };
+      const cycle = CYCLES[place];
+      let row = null, { slot, position } = state;
+      for (let step = 0; step < cycle.length && !row; step++) {
+        const kind = cycle[(state.slot + step) % cycle.length];
+        if (kind === 'other') for (let turn = 0; turn < TURNS.length && !row; turn++) {
+          const lane = TURNS[(state.position + turn) % TURNS.length];
+          row = TURN_FILTER[lane] ? oldest(TURN_FILTER[lane]) : oldest('lane=?', lane);
+          if (row) position = (state.position + turn + 1) % TURNS.length;
+        }
+        else row = oldest(SLOT_SQL[place][kind]);
+        if (row) slot = (state.slot + step + 1) % cycle.length;
       }
       if (!row) return null;
-      db.prepare('INSERT INTO justup_task_turn VALUES(?,?,?) ON CONFLICT(place) DO UPDATE SET position=excluded.position,paid_run=excluded.paid_run').run(place, position, paidRun);
+      db.prepare('INSERT INTO justup_task_turn VALUES(?,?,?) ON CONFLICT(place) DO UPDATE SET slot=excluded.slot,position=excluded.position').run(place, slot, position);
       db.prepare("UPDATE justup_tasks SET status='running',worker_id=?,lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE id=?")
         .run(workerId, randomUUID(), now() + leaseMs, now(), row.id);
       return byId(row.id);
