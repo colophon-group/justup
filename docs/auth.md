@@ -132,6 +132,8 @@ Before it sends, the runner looks up the domain of the address ([`server/mail-se
 
 The runner logs JSON events without addresses: `sign_in_mail_limit_near` when 80% of the sign-in codes for new browsers are used, `sign_in_mail_limit_reached` when all of them are, `sign_in_mail_unused` when at least ten sign-in codes of a day, and a third of the code mails or more, ended without being used, `sign_in_mail_quota_exhausted` when Resend refuses for its quota, `sign_in_mail_server_unknown` when DNS gave no answer, and `sign_in_mail_failed` for a mail that was given up, with the reason `no_mail_server` when the domain has none. The limit events follow the state, so a lowered limit or a restart reports it again.
 
+The [mail about the opening of Plus](account-billing.md#the-mail-about-the-opening) uses the same client, pace and count, up to 70% of the code mails.
+
 Mail is plain text from Justup in the request's language, with one fixed template per purpose. Its sender is `mailSender` in [`site.json`](../deploy/frontend/README.md#address). `npm run local` prints the code instead of sending it.
 
 ## Sessions

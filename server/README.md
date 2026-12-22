@@ -107,7 +107,7 @@ The [host files](../deploy/host/README.md#backups) take, check, sign and expire 
 - Delete each backup, on and off the host, seven days after it was taken.
 - Copy the journal off the host more often than the backups, and always right after taking a backup: a journal copy older than the newest deletion in a backup cannot prepare that backup. A restore after losing the host repeats only the deletions in the latest copy.
 
-The host's [`restore`](../deploy/host/README.md#restore) command puts a backup in place, after a loss of the host too. It stops everything that writes, prepares a copy, moves the old database away with its `-wal`, `-shm` and `-journal` files, because an old `-wal` or `-journal` beside a new database corrupts it, and compares the new one with Stripe before anything starts. A cancellation of a renewal that was not confirmed when the backup was taken is sent to Stripe again after the start, even if the reader has resumed since. Afterwards, look up each account named in a `billing_check_unresolved` line in Stripe. `check_failures` in `justup_billing_accounts` counts the failures since its last successful check. Its paid access stays paused until a check succeeds.
+The host's [`restore`](../deploy/host/README.md#restore) command puts a backup in place, after a loss of the host too. It stops everything that writes, prepares a copy, moves the old database away with its `-wal`, `-shm` and `-journal` files, because an old `-wal` or `-journal` beside a new database corrupts it, and compares the new one with Stripe before anything starts. A cancellation of a renewal that was not confirmed when the backup was taken is sent to Stripe again after the start, even if the reader has resumed since. Afterwards, look up each account named in a `billing_check_unresolved` line in Stripe. `check_failures` in `justup_billing_accounts` counts the failures since its last successful check. Its paid access stays paused until a check succeeds. Within seven days after Plus opened, [continue the mail about it](#continue-the-mail-about-the-opening).
 
 The comparison changes one thing at Stripe: it expires every open checkout, so that nobody can pay for a checkout this database does not know. It never charges, cancels or refunds. It then links a customer, and its one live subscription, to the account that holds the same `justup_reference`, and the check that the queue runner makes after its start settles paid access. It prints `{restoredBilling:"checked",customersLinked,subscriptionsLinked,unmatchedSubscriptions:[{subscription,customer}],unmatchedCustomers}` with Stripe IDs only:
 
@@ -132,6 +132,15 @@ While billing is closed, a reader's cancellation is stored and waits, and Stripe
 ### Delete an account on request by mail
 
 Follow [Delete an account by mail](../docs/auth.md#delete-an-account-by-mail).
+
+### Continue the mail about the opening
+
+A database prepared within seven days after Plus opened holds the [mail about it](../docs/account-billing.md#the-mail-about-the-opening), because a backup does not know who was sent it later. Nothing is sent until one of these commands has run as the API user, with `JUSTUP_DB_PATH` set and `JUSTUP_SHARED_STATE` as in the API's settings:
+
+- `node server/opening-mail.mjs --sent-to <file>`: the file names every address to which Resend shows this mail as sent, one per line. Take all of them since the opening, not only those since the backup. Their accounts count as told, and the runner continues with the others.
+- `node server/opening-mail.mjs --sent-to-nobody`: Resend shows no such mail.
+
+The command prints counts only: `told` accounts, and addresses that are `unknown` because their account is gone or younger than the backup. It deletes the file and says so (`addressFile: "deleted"`). When it refuses a line it names its number, changes nothing and keeps the file. Create the file with mode `0600` in a directory in which the API user may delete it, and delete every other copy.
 
 ### Recover the journal
 
