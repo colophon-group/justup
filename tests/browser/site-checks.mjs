@@ -8,7 +8,7 @@ const PREFIXES = ['', '/de', '/fr', '/it', '/es'];
 export const PAGES = [...PREFIXES.map(prefix => `${prefix}/`), ...PREFIXES.map(prefix => `${prefix}/companies`), ...policyDocuments().keys()];
 // The site reads as a finished product in every language. Italian "prova" and Spanish "prueba" also mean "evidence" and
 // "try", so they count only in phrases that speak of a trial.
-const UNFINISHED = new RegExp(`(?<![\\p{L}])(?:${[
+export const UNFINISHED = new RegExp(`(?<![\\p{L}])(?:${[
   'preview', 'beta', 'prototype', 'illustrative', 'coming soon', 'not open yet', 'trial', 'invite code', 'invitation code',
   'Vorschauversion', 'Testversion', 'Testzeitraum', 'demnächst', 'Einladungscode',
   'essai', 'bientôt disponible', 'code d’invitation',

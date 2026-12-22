@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { messages, translate } from '../../web/src/i18n/messages.ts';
 import { signInWithCode } from './sign-in.mjs';
+import { UNFINISHED } from './site-checks.mjs';
 import { mockApi, session, search, job, completed, access, capture } from './api-fixture.mjs';
 
 const now = new Date('2026-12-10T12:00:00.000Z');
@@ -85,16 +86,42 @@ for (const [state, current] of [['visitor', 'See what just came in.'], ['freePer
 // Every text of the interface that names Plus, a price, a subscription or the free week, in the reader's language.
 // The badge "PLUS" has its own check: in French the word also means "more".
 const offers = locale => Object.keys(messages).filter(key => key !== 'PLUS' && /Plus|USD|Subscribe|free week|first week|free period|card required|\/week|\/month/i.test(key)).map(key => translate(locale, key));
-for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
-  test(`while Plus is not on sale no page offers it in ${locale}`, async ({ page }) => {
-    const prefix = locale === 'en' ? '' : `/${locale}`, forbidden = offers(locale);
-    expect(forbidden.length).toBeGreaterThan(20);
+async function offersNothing(page, locale, where) {
+  const forbidden = offers(locale); expect(forbidden.length).toBeGreaterThan(20);
+  const text = await page.locator('body').innerText();
+  expect(forbidden.filter(offer => text.toLowerCase().includes(offer.toLowerCase())), where).toEqual([]);
+  expect(text, where).not.toMatch(/USD|Stripe|Justup Plus/);
+  await expect(page.locator('#account-open .account-plan'), where).toHaveCount(0);
+  return text;
+}
+const LOCALES = ['en', 'de', 'fr', 'it', 'es'];
+test('while sign-in and search are closed and Plus is not on sale, no page offers Plus or a free week or calls the site unfinished', async ({ page }) => {
+  test.setTimeout(90_000);
+  let locale = 'en';
+  const closed = () => session({ user: null, plusOnSale: false,
+    capabilities: { search: false, visitorSearch: false, companyRequests: false, follows: false, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false, billing: false },
+    authentication: { method: 'email_code', loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable', pendingCode: null, codesResumeAt: null },
+    policies: { locale, reviewedLocale: null, fallback: false, reviewed: false, version: null, privacyUrl: null, usageUrl: null } });
+  await mockApi(page, { 'GET /session': closed });
+  for (locale of LOCALES) {
+    const show = async path => { await page.goto('about:blank'); await page.goto(`${locale === 'en' ? '' : `/${locale}`}${path}`); };
     const clean = async where => {
-      const text = await page.locator('body').innerText();
-      expect(forbidden.filter(offer => text.toLowerCase().includes(offer.toLowerCase())), where).toEqual([]);
-      expect(text, where).not.toMatch(/USD|Stripe|Justup Plus/);
-      await expect(page.locator('#account-open .account-plan'), where).toHaveCount(0);
+      const text = await offersNothing(page, locale, `${locale}: ${where}`);
+      expect(text.match(UNFINISHED) ?? [], `${locale}: ${where}`).toEqual([]); expect(text, `${locale}: ${where}`).not.toMatch(/(?<!\p{L})tests?(?!\p{L})/iu);
     };
+    await show('/'); await page.locator('#header-sign-in').click();
+    await expect(page.locator('#sign-in-unavailable')).toHaveText(translate(locale, 'Sign-in is unavailable right now. Try again later.'));
+    await expect(page.locator('#sign-in-reason')).not.toBeEmpty(); await clean('sign-in dialog');
+    await page.keyboard.press('Escape'); await page.locator('#account-open').click();
+    await expect(page.locator('#account-access')).toHaveText(translate(locale, 'Sign in to see the newest matches.')); await clean('Settings');
+    await show('/#membership'); await expect(page.locator('#settings-dialog')).toBeVisible();
+    await expect(page.locator('#membership-page')).toHaveCount(0); await clean('membership page');
+    await show('/#request'); await expect(page.locator('#request-page')).toBeVisible(); await expect(page.locator('#header-sign-in')).toBeVisible(); await clean('request page');
+  }
+});
+for (const locale of LOCALES) {
+  test(`while Plus is not on sale no page offers it in ${locale}`, async ({ page }) => {
+    const prefix = locale === 'en' ? '' : `/${locale}`, clean = where => offersNothing(page, locale, where);
     await page.clock.setFixedTime(now);
     const results = () => ({ ...completed([row(0), row(1)]), hiddenMatches: { status: 'exact', count: 2 } });
     // Each reader starts with a workspace of their own.
