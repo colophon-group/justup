@@ -41,7 +41,7 @@ same when a checkout fails with `billing_reconcile_required`: the reader has alr
 An account has at most one payable checkout session. A new request for the same plan returns the open one while
 it has more than five minutes left. Any other new checkout replaces it: the queue expires the open session at
 Stripe before it creates the next, and fails with `billing_reconcile_required` if the session turns out to be
-completed.
+completed. From the moment the queue asks for the expiry, the old URL is not given out again.
 
 An operation is `{id,kind,status,url,expiresAt,retryAfterMs,error}`. Kinds are
 `checkout`, `portal`, `reconcile` and `terminate`; status is `pending`, `ready` or
@@ -53,11 +53,11 @@ payment, completed cancellation or account deletion. A hosted URL deadline alone
 does not resolve a checkout: its outcome is recorded by a reconciliation or by the queue when it replaces the
 session, never assumed. The current checkout reference remains private ownership evidence
 through ordinary cleanup and restart. Recovery can resolve a conclusively
-unstarted checkout without a mutation. A request Stripe
-rejects creates nothing, so the next checkout can start. A lost hosted-session response remains
-paused unless the original bounded task recovers its exact resource; after its
-deadline it requires operator reconciliation. A known customer's current complete
-provider lists can still establish safe account termination.
+unstarted checkout without a mutation. A request Stripe rejects creates nothing. When the response to a
+session creation is lost, nobody has the session's URL, so it cannot have been paid; the next checkout expires
+the customer's open sessions first. When the response to a customer creation is lost, the next checkout repeats
+it with its original key. An operation whose task ended without recording an outcome (the runner stopped) comes
+back `failed`, and the next request can start.
 
 `/session.capabilities.billing` and `access.billingEnabled` require enabled API
 configuration, current locale policy and a fresh exact-build queue heartbeat.
@@ -158,10 +158,12 @@ ordinary receipt eviction or a new queue, service or outbox.
 Provider bindings and operation reservations exist **before** the first external
 mutation. Their foreign keys use `ON DELETE RESTRICT`, so an older or unaware
 epoch-2 API cannot erase ownership while leaving a possible renewal. Closure
-fences queued and in-flight checkout. The queue expires open hosted sessions,
-cancels owned subscriptions and verifies complete current lists against the
-same closure revision. Incomplete bounded lists require reconciliation rather
-than a false completion.
+fences queued and in-flight checkout. The queue first cancels the recorded
+subscription and every other live one, each on its own, so that no failing list
+keeps a subscription running. It then expires the open hosted sessions, cancels
+any subscription one of them started meanwhile, and verifies against the same
+closure revision that the customer has no open session and no live subscription.
+Lists are read in pages, up to 200 entries; a longer list is not a proof.
 
 An unknown customer-creation outcome is replayed with its original provider
 idempotency key only within a conservative 23-hour window. This applies to

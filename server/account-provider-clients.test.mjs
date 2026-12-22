@@ -82,6 +82,21 @@ test('only a rejected Stripe request counts as refused, never one whose outcome 
   assert.deepEqual(await outcome(()=>{throw new Error('synthetic lost response');}),['provider_unavailable',false]);
 });
 
+test('lists are read page by page, bounded, and hold only what can still charge',async()=>{
+  const urls=[];let total=25;
+  const client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async url=>{
+    if(url.endsWith('/account'))return new Response('{"id":"acct_Sandbox","object":"account"}');
+    urls.push(url);const after=/starting_after=\w+?(\d+)$/.exec(url),from=after?Number(after[1])+1:0;
+    const data=Array.from({length:Math.min(10,total-from)},(_,index)=>({id:`${url.includes('sessions')?'cs_test_':'sub_'}${from+index}`,livemode:false,status:from+index===3?'incomplete_expired':'open',padding:'x'.repeat(5000)}));
+    return new Response(JSON.stringify({object:'list',has_more:from+data.length<total,data}));
+  }});
+  const sessions=await client.listOpenCheckouts('cus_Owner');
+  assert.equal(sessions.data.length,25);assert.equal(sessions.has_more,false);
+  assert.deepEqual(urls,['','&starting_after=cs_test_9','&starting_after=cs_test_19'].map(tail=>`https://api.stripe.com/v1/checkout/sessions?customer=cus_Owner&status=open&limit=10${tail}`));
+  assert.equal((await client.listLiveSubscriptions('cus_Owner')).data.length,24);
+  total=1000;assert.equal((await client.listOpenCheckouts('cus_Owner')).has_more,true);
+});
+
 test('Stripe mutations preserve stable keys and fixed form fields while invoice evidence requests payments',async()=>{
   const requests=[],reference='b'.repeat(43),client=createStripeTestClient({apiKey:'rk_test_Synthetic',accountId:'acct_Sandbox',fetchImpl:async(url,options)=>{
     requests.push({url,options});let result;
@@ -102,7 +117,7 @@ test('Stripe mutations preserve stable keys and fixed form fields while invoice 
   await client.retrieveInvoice('in_Owner');assert.equal(requests.at(-1).url,'https://api.stripe.com/v1/invoices/in_Owner?expand%5B%5D=payments');
   await client.cancelSubscription('sub_Owner',{idempotencyKey:'justup/synthetic-operation/cancel'});
   assert.equal(requests.at(-1).options.method,'DELETE');assert.equal(requests.at(-1).options.body,'invoice_now=false&prorate=false');
-  await client.listSubscriptions('cus_Owner');assert.equal(requests.at(-1).url,'https://api.stripe.com/v1/subscriptions?customer=cus_Owner&status=all&limit=32');
+  await client.listLiveSubscriptions('cus_Owner');assert.equal(requests.at(-1).url,'https://api.stripe.com/v1/subscriptions?customer=cus_Owner&limit=10');
   const before=requests.length;
   await assert.rejects(client.retrieveInvoice('in_../Other'),{code:'invalid_input'});assert.equal(requests.length,before);
   const controller=new AbortController();controller.abort();

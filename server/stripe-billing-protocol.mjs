@@ -125,6 +125,8 @@ export function stripeCheckoutFields({plan, prices, customerId, billingReference
     'line_items[0][price]':prices[plan], 'line_items[0][quantity]':'1',
     'allowed_payment_method_types[0]':'card', allow_promotion_codes:'false',
     'managed_payments[enabled]':'false',
+    // The price is charged in its own currency, never converted to the reader's.
+    'adaptive_pricing[enabled]':'false',
     'automatic_tax[enabled]':'false', success_url:returnUrl(returnTo), cancel_url:returnUrl(returnTo),
     expires_at:String(expiresAt),
   };
@@ -216,22 +218,17 @@ export function stripeEntitlementSnapshot({subscription,settledPeriods=[],bindin
     paidThroughAt:status === 'ended' ? null : paidThroughAt};
 }
 
+// Nothing can charge the customer any more: no checkout can be paid and no subscription is live.
 // A caller must compare closure revision and session again in its final SQL
 // transaction. This pure predicate is not an authorization or deletion receipt.
 export function stripeTerminationReady({closingRevision,proof,binding,now=Date.now()} = {}) {
-  const completeList = value => plain(value) && value.object === 'list' && value.has_more === false
-    && Array.isArray(value.data) && value.data.length <= 32;
-  if (!integer(closingRevision) || closingRevision < 1 || !plain(proof) || !plain(binding)
-      || proof.closureRevision !== closingRevision || proof.unresolvedOperations !== 0
-      || !integer(now) || !integer(proof.verifiedAt) || proof.verifiedAt > now || now-proof.verifiedAt > 30_000
-      || !id(binding.customerId,'cus') || !ref(binding.billingReference)
-      || !plain(proof.customer) || proof.customer.object !== 'customer' || proof.customer.livemode !== false
-      || proof.customer.id !== binding.customerId || proof.customer.metadata?.justup_reference !== binding.billingReference
-      || !completeList(proof.checkouts) || !completeList(proof.subscriptions)) return false;
-  if (proof.checkouts.data.some(value => !plain(value) || value.object !== 'checkout.session'
-      || value.livemode !== false || objectId(value.customer) !== binding.customerId
-      || !id(value.id,'cs_test') || !['expired','complete'].includes(value.status))) return false;
-  return proof.subscriptions.data.every(value => plain(value) && value.object === 'subscription'
-    && value.livemode === false && objectId(value.customer) === binding.customerId
-    && id(value.id,'sub') && value.status === 'canceled');
+  const empty = value => plain(value) && value.object === 'list' && value.has_more === false
+    && Array.isArray(value.data) && value.data.length === 0;
+  return integer(closingRevision) && closingRevision >= 1 && plain(proof) && plain(binding)
+    && proof.closureRevision === closingRevision && proof.unresolvedOperations === 0
+    && integer(now) && integer(proof.verifiedAt) && proof.verifiedAt <= now && now-proof.verifiedAt <= 30_000
+    && id(binding.customerId,'cus') && ref(binding.billingReference)
+    && plain(proof.customer) && proof.customer.object === 'customer' && proof.customer.livemode === false
+    && proof.customer.id === binding.customerId && proof.customer.metadata?.justup_reference === binding.billingReference
+    && empty(proof.openCheckouts) && empty(proof.liveSubscriptions);
 }

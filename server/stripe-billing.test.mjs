@@ -42,8 +42,8 @@ async function fixture(t,{storage={},hooks={}}={}) {
     async retrieveInvoice(identifier){called('invoice-read');if(identifier==='in_Unpaid')return {id:identifier,object:'invoice',livemode:false,customer:'cus_Owner',status:'open'};return structuredClone(state.invoice);},
     async retrievePaymentIntent(){called('intent-read');return structuredClone(state.intent);},
     async retrieveCharge(){called('charge-read');const charge=structuredClone(state.charge);await hooks.charge?.();return charge;},
-    async listCheckouts(){called('checkout-list');return list(structuredClone(state.checkouts));},
-    async listSubscriptions(){called('subscription-list');return list(state.subscription?[structuredClone(state.subscription)]:[]);},
+    async listOpenCheckouts(){called('checkout-list');await hooks.checkoutList?.();return list(structuredClone(state.checkouts.filter(value=>value.status==='open')));},
+    async listLiveSubscriptions(){called('subscription-list');await hooks.subscriptionList?.();return list(state.subscription&&state.subscription.status!=='canceled'?[structuredClone(state.subscription)]:[]);},
     async expireCheckout(identifier,options){called('checkout-expire');state.terminationKeys.push(options.idempotencyKey);await hooks.expire?.();const value=state.checkouts.find(value=>value.id===identifier);if(value.status!=='open')throw Object.assign(new Error('synthetic refusal'),{code:'provider_unavailable'});value.status='expired';return structuredClone(value);},
     async cancelSubscription(){called('subscription-cancel');state.subscription.status='canceled';return structuredClone(state.subscription);},
   };
@@ -427,11 +427,65 @@ test('an abandoned checkout is returned for the same plan and expired at Stripe 
   assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.checkouts.filter(value=>value.status==='open').length,1);
 });
 
-test('a checkout Stripe refuses to create does not block the next one, and a lost response still does',async t=>{
+test('neither a checkout Stripe refuses to create nor one whose response was lost blocks the next one',async t=>{
   let refused=true;const f=await fixture(t,{hooks:{checkout:()=>{throw Object.assign(new Error('synthetic refusal'),{code:'provider_unavailable',refused});}}});
   f.start();assert.equal((await f.work()).result.status,'failed');
   assert.equal(f.start('after-refusal','monthly').status,202);refused=false;assert.equal((await f.work()).result.status,'failed');
-  assert.throws(()=>f.start('after-lost-response'),{code:'billing_pending'});
+  // The lost request did create a session. Nobody has its URL; it is expired before the next one exists.
+  f.state.checkouts.unshift({id:'cs_test_Lost',object:'checkout.session',livemode:false,status:'open',customer:'cus_Owner'});
+  const next=f.start('after-lost-response').body.operation;refused=true;await f.work();
+  assert.equal(f.state.checkouts.find(value=>value.id==='cs_test_Lost').status,'expired');
+  assert.equal(f.api.handleBilling(f.ctx(undefined,`/account/billing/operations/${next.id}`,'GET')).body.operation.status,'failed');
+});
+
+test('a lost customer creation is repeated with its own key by the next checkout',async t=>{
+  let first=true;const f=await fixture(t,{hooks:{customer:()=>{if(first){first=false;throw new Error('synthetic lost response');}}}});
+  f.start();assert.equal((await f.work()).result.status,'failed');
+  f.start('again');assert.equal((await f.work()).result.status,'succeeded');
+  assert.equal(f.state.customerKeys.length,2);assert.equal(f.state.customerKeys[0],f.state.customerKeys[1]);
+});
+
+for(const begun of [false,true])test(`a replacement whose task was lost ${begun?'after':'before'} it reached Stripe does not hold the account`,async t=>{
+  const f=await fixture(t);f.start();await f.work();
+  const replacement=f.start('other-plan','monthly').body.operation.id;
+  if(begun)f.app.store.db.prepare("UPDATE justup_billing_operations SET status='running' WHERE id=?").run(replacement);
+  for(let attempt=0;attempt<3;attempt++){assert.ok(f.app.tasks.claim({workerId:'stopped',kinds:f.queue.kinds,leaseMs:90_000}));
+    assert.throws(()=>f.start(`while-running-${attempt}`),{code:'billing_pending'});f.advance(90_001);}
+  f.app.tasks.recover();
+  assert.equal(f.api.handleBilling(f.ctx(undefined,`/account/billing/operations/${replacement}`,'GET')).body.operation.status,'failed');
+  assert.equal(f.start('next','monthly').status,202);assert.equal((await f.work()).result.status,'succeeded');
+  assert.equal(f.state.checkouts.filter(value=>value.status==='open').length,1);
+});
+
+test('an expiry whose response is lost never gives out the dead link again',async t=>{
+  let lose='response';const f=await fixture(t,{hooks:{expire:()=>{if(!lose)return;f.state.checkouts[0].status='expired';if(lose==='everything')f.state.unavailable=true;throw new Error('synthetic lost response');}}});
+  f.start();await f.work();
+  // The session itself shows that it is expired, so the replacement goes on.
+  f.start('monthly','monthly');assert.equal((await f.work()).result.status,'succeeded');
+  // Nothing can be read any more: the old plan gets a new session, not the old URL.
+  lose='everything';f.start('weekly-again');assert.equal((await f.work()).result.status,'failed');lose=null;f.state.unavailable=false;
+  const same=f.start('monthly','monthly').body.operation;assert.equal(same.status,'failed');assert.equal(same.url,null);
+  const fresh=f.start('monthly-fresh','monthly').body.operation;assert.equal(fresh.status,'pending');assert.equal((await f.work()).result.status,'succeeded');
+  assert.equal(f.state.checkouts.filter(value=>value.status==='open').length,1);
+});
+
+test('deletion cancels the subscription even when Stripe cannot list anything, and ignores expired sessions',async t=>{
+  const outage={checkoutList:false,subscriptionList:false};
+  const f=await fixture(t,{hooks:{checkoutList:()=>{if(outage.checkoutList)throw new Error('synthetic');},subscriptionList:()=>{if(outage.subscriptionList)throw new Error('synthetic');}}});
+  f.start();await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();
+  for(let index=0;index<60;index++)f.state.checkouts.push({id:`cs_test_Old${index}`,object:'checkout.session',livemode:false,status:'expired',customer:'cus_Owner'});
+  outage.checkoutList=outage.subscriptionList=true;
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
+  assert.equal((await f.work()).result.status,'failed');assert.equal(f.state.subscription.status,'canceled');
+  outage.checkoutList=outage.subscriptionList=false;f.advance(5001);
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
+  assert.equal((await f.work()).result.status,'succeeded');assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
+});
+
+test('deletion cancels a subscription no event has reported yet while checkout sessions cannot be listed',async t=>{
+  const f=await fixture(t,{hooks:{checkoutList:()=>{throw new Error('synthetic');}}});f.start();await f.work();f.paid();
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
+  assert.equal((await f.work()).result.status,'failed');assert.equal(f.state.subscription.status,'canceled');
 });
 
 test('a checkout that was paid is never replaced, and a check on return grants the access it bought',async t=>{
@@ -447,7 +501,7 @@ test('a checkout that was paid is never replaced, and a check on return grants t
 
 test('a reader who pays while the replacement is being prepared keeps the purchase',async t=>{
   let f;f=await fixture(t,{hooks:{expire:()=>f.paid()}});f.start();await f.work();
-  f.start('other-plan','monthly');assert.equal((await f.work()).result.status,'failed');
+  f.start('other-plan','monthly');assert.equal((await f.work()).result.errorCode,'billing_reconcile_required');
   assert.equal(f.state.checkouts.length,1);
   f.api.handleBilling(f.ctx({requestKey:'returned'},'/account/billing/reconcile'));assert.equal((await f.work()).result.status,'succeeded');
   assert.equal(f.app.auth.session(f.owner.token).access.kind,'paid');

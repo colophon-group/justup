@@ -5,7 +5,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 export const STRIPE_API_VERSION='2026-10-28.endive';
 // A full or restricted key of a sandbox. Live keys never match.
 export const STRIPE_TEST_KEY=/^[rs]k_test_[A-Za-z0-9_]{1,256}$/;
-const MAX_RESPONSE=32_768, TIMEOUT_MS=5_000;
+const MAX_RESPONSE=32_768, MAX_LIST_RESPONSE=262_144, TIMEOUT_MS=5_000;
+// A complete list is read in pages of 10, up to 200 entries.
+const LIST_PAGE=10, LIST_PAGES=20;
 const failure=(code='provider_unavailable',status=503)=>Object.assign(new Error('Account provider is unavailable.'),{code,status});
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const identifier=(value,prefix)=>typeof value==='string'&&new RegExp(`^${prefix}_[A-Za-z0-9]{1,128}$`).test(value);
@@ -24,7 +26,7 @@ export function normalizedEmail(value) {
   // Do not collapse plus addressing, dots, aliases or provider-specific domains.
   return `${local.toLowerCase()}@${domain.toLowerCase()}`;
 }
-async function requestJson(fetchImpl,url,options,{signal}={}) {
+async function requestJson(fetchImpl,url,options,{signal,maxResponse=MAX_RESPONSE}={}) {
   const controller=new AbortController(),abort=()=>controller.abort();
   const timer=setTimeout(abort,TIMEOUT_MS);timer.unref?.();
   signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
@@ -36,9 +38,9 @@ async function requestJson(fetchImpl,url,options,{signal}={}) {
     // timeouts and server errors leave the outcome unknown.
     if(!response?.ok||!response.body)throw Object.assign(failure(response?.status===429?'provider_rate_limit':'provider_unavailable'),{refused:response?.status>=400&&response.status<500&&![408,409,429].includes(response.status)});
     const length=response.headers.get('content-length');
-    if(length!==null&&(!/^\d+$/.test(length)||Number(length)>MAX_RESPONSE))throw failure();
+    if(length!==null&&(!/^\d+$/.test(length)||Number(length)>maxResponse))throw failure();
     const chunks=[];let bytes=0;
-    for await(const chunk of response.body){bytes+=chunk.byteLength;if(bytes>MAX_RESPONSE){controller.abort();throw failure();}chunks.push(Buffer.from(chunk));}
+    for await(const chunk of response.body){bytes+=chunk.byteLength;if(bytes>maxResponse){controller.abort();throw failure();}chunks.push(Buffer.from(chunk));}
     const result=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
     if(!plain(result))throw failure();
     return result;
@@ -87,7 +89,7 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
   if(typeof apiKey!=='string'||!STRIPE_TEST_KEY.test(apiKey))throw failure('provider_mode_mismatch',503);
   if(!identifier(accountId,'acct')||typeof fetchImpl!=='function')throw failure();
   const headers={Authorization:`Bearer ${apiKey}`,'Stripe-Version':STRIPE_API_VERSION};
-  async function request(path,{method='GET',fields,idempotencyKey,signal}={}){
+  async function request(path,{method='GET',fields,idempotencyKey,signal,maxResponse}={}){
     const account=await requestJson(fetchImpl,'https://api.stripe.com/v1/account',{method:'GET',headers},{signal});
     if(account.object!=='account'||account.id!==accountId)throw failure('provider_account_mismatch');
     const supplied={...headers};let body;
@@ -96,11 +98,21 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
       supplied['Idempotency-Key']=idempotencyKey;supplied['Content-Type']='application/x-www-form-urlencoded';
       body=new URLSearchParams(fields??{}).toString();
     }
-    const result=await requestJson(fetchImpl,`https://api.stripe.com/v1/${path}`,{method,headers:supplied,...(body===undefined?{}:{body})},{signal});
+    const result=await requestJson(fetchImpl,`https://api.stripe.com/v1/${path}`,{method,headers:supplied,...(body===undefined?{}:{body})},{signal,maxResponse});
     if(result.object==='list'){
       if(!Array.isArray(result.data)||result.data.length>32||typeof result.has_more!=='boolean'||result.data.some(value=>value?.livemode!==false))throw failure('provider_mode_mismatch');
     }else if(result.livemode!==false)throw failure('provider_mode_mismatch');
     return result;
+  }
+  // `has_more` stays true when the bound was reached, so a caller never takes a partial list for a complete one.
+  async function listAll(path,options){
+    const data=[];
+    for(let page=0;page<LIST_PAGES;page++){
+      const last=data.at(-1)?.id,value=await request(`${path}&limit=${LIST_PAGE}${last?`&starting_after=${last}`:''}`,{...options,maxResponse:MAX_LIST_RESPONSE});
+      if(value.object!=='list'||value.has_more&&!value.data.length||value.data.some(item=>typeof item.id!=='string'||!/^[A-Za-z0-9_]{1,140}$/.test(item.id)))throw failure();
+      data.push(...value.data);if(!value.has_more)return {object:'list',has_more:false,data};
+    }
+    return {object:'list',has_more:true,data};
   }
   const optionsFor=(options,fields)=>({...options,fields});
   const owned=(result,object,id)=>{if(result.object!==object||result.id!==id)throw failure();return result;};
@@ -123,7 +135,9 @@ export function createStripeTestClient({apiKey,accountId,fetchImpl=fetch}={}) {
     async createPortal(fields,options){const result=await request('billing_portal/sessions',{...optionsFor(options,fields),method:'POST'});if(result.object!=='billing_portal.session'||!identifier(result.id,'bps'))throw failure();return result;},
     async expireCheckout(id,options){requireId(id,'cs_test');return owned(await request(`checkout/sessions/${id}/expire`,{...options,method:'POST'}),'checkout.session',id);},
     async cancelSubscription(id,options){requireId(id,'sub');return owned(await request(`subscriptions/${id}`,{...options,method:'DELETE',fields:{invoice_now:'false',prorate:'false'}}),'subscription',id);},
-    async listSubscriptions(customerId,options){requireId(customerId,'cus');return request(`subscriptions?customer=${customerId}&status=all&limit=32`,options);},
-    async listCheckouts(customerId,options){requireId(customerId,'cus');return request(`checkout/sessions?customer=${customerId}&limit=32`,options);},
+    /** Subscriptions that can still charge. Stripe leaves cancelled ones out of this list, but not expired ones. */
+    async listLiveSubscriptions(customerId,options){requireId(customerId,'cus');const value=await listAll(`subscriptions?customer=${customerId}`,options);return {...value,data:value.data.filter(item=>!['canceled','incomplete_expired'].includes(item.status))};},
+    /** Checkout sessions that can still be paid. */
+    async listOpenCheckouts(customerId,options){requireId(customerId,'cus');return listAll(`checkout/sessions?customer=${customerId}&status=open`,options);},
   };
 }
