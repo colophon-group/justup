@@ -13,7 +13,7 @@ function world({ at = NOON } = {}) {
     at, tries: 0, state: null, inbox: [], posts: [], accepts: true, reads: true, writes: true, importedAt: null, build: 'a'.repeat(64), address: 'first',
     page: () => page(),
     health: more => Response.json({ ready: true, ...Object.fromEntries(Object.keys(CHECKS).map(part => [part, { ok: true }])), coverage: { verifiedAt: new Date(w.at).toISOString(), stale: false },
-      watchers: { outside: new Date(w.at).toISOString(), host: new Date(w.hostSeenAt ?? w.at).toISOString() },
+      watchers: { since: new Date(w.apiSince ?? 0).toISOString(), outside: new Date(w.at).toISOString(), host: w.hostSeenAt === 'never' ? null : new Date(w.hostSeenAt ?? w.at).toISOString() },
       ingest: { lastRun: null, lastSuccess: { finishedAt: new Date(w.importedAt ?? w.at - HOUR).toISOString() } }, ...more }),
     answer: () => w.health(),
     version: () => Response.json({ buildIdentity: w.build }),
@@ -286,6 +286,16 @@ test('a host that gives no sign for an hour is told once, and an outage or a new
   w.hostSeenAt = null; await w.look(); assert.equal(w.subjects.at(-1), 'Over: The mail of the host');
   const away = world(); await away.look(); away.at += 5 * MINUTE; away.down(); await away.watch(NOON + 3 * HOUR); away.up(); away.hostSeenAt = NOON; await away.look(); away.at += 5 * MINUTE;
   away.hostSeenAt = null; await away.watch(NOON + 5 * HOUR); assert.deepEqual(away.subjects, [STARTED, ENDED]);
+});
+
+test('a restart of the API during a silence neither ends it nor starts it again', async () => {
+  const w = world(); w.hostSeenAt = NOON; await w.watch(NOON + 2 * HOUR); assert.deepEqual(w.subjects, ['New: The mail of the host']);
+  for (const start of [w.at, w.at + 40 * MINUTE]) { w.hostSeenAt = 'never'; w.apiSince = start; await w.watch(start + 40 * MINUTE); }
+  await w.watch(w.at + 3 * HOUR); assert.equal(w.inbox.length, 1);
+  w.hostSeenAt = null; await w.look(); assert.deepEqual(w.subjects.slice(1), ['Over: The mail of the host']);
+  // A host that never comes back after a start is told an hour later.
+  const late = world(); late.hostSeenAt = 'never'; late.apiSince = NOON; await late.watch(NOON + HOUR); assert.equal(late.inbox.length, 0);
+  await late.watch(NOON + HOUR + 15 * MINUTE); assert.deepEqual(late.subjects, ['New: The mail of the host']);
 });
 
 test('the check names itself only while no mail of its own waits', async () => {

@@ -52,6 +52,10 @@ minutes after it dies.
   or the account's daily Workers limit is used up, the operator mail of the host tells it after an hour. It names itself in
   the health request for that, but not while a mail of its own waits.
 
+A mail that its provider accepted but never delivered counts as sent, here and in the operator mail of the host, so neither
+tells it of the other. On the first day of each month, look in the activity log of Email Sending and in the mail log of Resend
+that the last operator mail of each was delivered, and that both are in the mailbox and not in spam.
+
 Run `npm run test:node -- deploy/outside-check/*.test.mjs`. The tests use no network.
 
 ## Deploy
@@ -78,7 +82,7 @@ It reads these from the environment and uploads code, schedule, memory and addre
 - `JUSTUP_ALERT_EMAIL`, the operator's verified address. It is a secret of this Worker. Deploy again after it changes.
 
 Deploy the check again with every release that changes `deploy/frontend/health.mjs`, after the API of that release runs:
-the check requires every part that its `CHECKS` names. When the API is rolled back behind a release that added a part,
+the check requires `watchers` and every part that its `CHECKS` names. When the API is rolled back behind a release that added a part,
 deploy the check again from the commit the API then runs; until then it says that the service is not ready.
 
 ## Prove
@@ -98,5 +102,5 @@ deploy the check again from the commit the API then runs; until then it says tha
 node deploy/outside-check/outside-check.mjs remove
 ```
 
-It deletes the Worker with its schedule, memory and address. The operator mail of the host tells after an hour that the check gives no sign. Look in the dashboard that the Worker and its Durable Object are
-gone. The sender domain and the verified address stay in Email Service.
+It deletes the Worker with its schedule, memory and address. The operator mail of the host tells after an hour that
+the check gives no sign. Look in the dashboard that the Worker and its Durable Object are gone. The sender domain and the verified address stay in Email Service.

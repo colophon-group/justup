@@ -47,7 +47,7 @@ function site({ edge }) {
     if (!state.apiUp) throw new Error('unreachable');
     if (url === 'https://api.justup.test/api/v1/version') return Response.json({ buildIdentity: state.build });
     assert.equal(headers.get('X-Justup-Check'), 'outside'); seen.push(headers.get('X-Justup-Client-IP')); assert.equal(url, 'https://api.justup.test/api/v1/health');
-    return Response.json({ ready: true, deletionJournal: { ok: true }, maintenance: { ok: true }, spend: { ok: true }, storage: { ok: true }, watchers: { outside: new Date(now).toISOString(), host: new Date(now).toISOString() }, coverage: { verifiedAt: new Date(now).toISOString(), stale: false },
+    return Response.json({ ready: true, deletionJournal: { ok: true }, maintenance: { ok: true }, spend: { ok: true }, storage: { ok: true }, watchers: { since: new Date(now).toISOString(), outside: new Date(now).toISOString(), host: new Date(now).toISOString() }, coverage: { verifiedAt: new Date(now).toISOString(), stale: false },
       ingest: { lastRun: null, lastSuccess: { finishedAt: new Date(now).toISOString() } } });
   }, async () => new Response('<h1>Justup</h1>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
   const settings = { DEPLOYMENT_MODE: 'preview', PUBLIC_ORIGIN: 'https://preview.justup.work', API_ORIGIN: 'https://api.justup.test', API_INGRESS_SECRET: 'A'.repeat(43),

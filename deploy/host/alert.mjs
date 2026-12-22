@@ -141,7 +141,7 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   if (!health) for (const name of Object.keys(previous.problems)) if (name.startsWith(UNNAMED) || Object.values(CHECKS).some(part => part.name === name)) leave(name);
 
   // The outside check cannot tell itself that its mails stopped.
-  const silent = health ? isSilent(health.watchers.outside, previous.answeredSince ?? now, now) : null;
+  const silent = health ? isSilent(health.watchers, 'outside', previous.answeredSince ?? now, now) : null;
   if (silent) found[OUTSIDE] = 'has given no sign for more than an hour: it does not run, or its mails are refused. Look at the cron events of the Worker justup-outside-check in the Cloudflare dashboard';
   else if (silent === null) leave(OUTSIDE);
 

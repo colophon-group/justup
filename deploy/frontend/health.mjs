@@ -12,19 +12,24 @@ export const CHECKS = {
 // A newer API can send a part that this list does not name.
 export const UNNAMED = 'unnamed part ';
 // Whether the other program has been silent for an hour: yes, no, or null while that cannot be told. While the site was away
-// nobody was seen, so the hour counts only from when it answered again, `answeredSince`.
+// nobody was seen, and an API that started forgot whom it saw, so the hour counts from the later of the two. Only a sighting is a no.
 const SILENT_MS = 3_600_000;
-export const isSilent = (lastSeen, answeredSince, now) => now - lastSeen <= SILENT_MS ? false : now - answeredSince > SILENT_MS ? true : null;
+export function isSilent(watchers, name, answeredSince, now) {
+  const { since, [name]: seenAt } = watchers;
+  if (seenAt !== null && now - seenAt <= SILENT_MS) return false;
+  return now - Math.max(since, answeredSince) > SILENT_MS ? true : null;
+}
 export const describePart = part => CHECKS[part] ?? { name: `${UNNAMED}${part}`, failure: 'reports a problem that this version has no words for; the API is newer, so ask from the release that runs' };
 
 // An API that is up but not ready answers 503 with the same body. JSON without the API's fields, as the site's Worker
 // gives while the API is away, has the error code `not_from_api`. The outside check (`outside`) and the operator mail (`host`)
-// name themselves as `watcher` while their mails go out; the answer says when each last did.
+// name themselves as `watcher` while their mails go out; the answer says when each last did, null when not since the API
+// started, `since`.
 export async function readHealth(origin, request = fetch, watcher = null) {
   const response = await request(`${origin}/api/v1/health`, { redirect: 'error', cache: 'no-store', headers: watcher ? { 'X-Justup-Check': watcher } : {}, signal: AbortSignal.timeout(15_000) });
   if (![200, 503].includes(response.status) || !/^application\/json\b/u.test(response.headers.get('Content-Type') ?? '')) throw new Error(`The health request was answered with ${response.status}`);
   const answer = await response.json() ?? {}, { ready, coverage, ingest } = answer;
-  const watchers = Object.fromEntries(['outside', 'host'].map(name => [name, Date.parse(answer.watchers?.[name] ?? '')]));
+  const watchers = Object.fromEntries(['since', 'outside', 'host'].map(name => { const at = answer.watchers?.[name]; return [name, at === null && name !== 'since' ? null : Date.parse(at ?? '')]; }));
   // Without an accepted sweep there is no time; beside one, a missing or broken time must not pass as healthy.
   const acceptedAt = ingest?.lastSuccess ? Date.parse(ingest.lastSuccess.finishedAt ?? '') : null;
   // The source's last change that sweep read. An empty sweep has none.

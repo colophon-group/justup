@@ -60,7 +60,7 @@ async function tryOnce(origin, request, now, watcher) {
   const age = now() - (health.acceptedAt ?? -Infinity);
   if (age > MAX_IMPORT_AGE_MS || age < -MAX_AHEAD_MS) problems.push('imports');
   if (health.paused) problems.push('paused');
-  return { problems, unknown: [], hostSeenAt: health.watchers.host };
+  return { problems, unknown: [], watchers: health.watchers };
 }
 
 // A site that fails is asked again within the same look, so that a deployment sends nothing. One good try is enough. The
@@ -75,9 +75,9 @@ async function look(origin, request, now, wait, watcher) {
 const changeOf = ({ told, newest, changes }) => `The build ID that the site reports changed from ${told} to ${newest}${changes > 1 ? `, with ${changes - 1} other${changes > 2 ? 's' : ''} between` : ''}. This repeats what the site says of itself and does not prove what runs there. If you started no deployment and no rollback, someone else may have: compare it with ${STATUS}.`;
 
 // Adds the host's silence to a look. How long the site has answered is in the state.
-function noteHost(state, { hostSeenAt, ...seen }, at) {
-  if (hostSeenAt === undefined) return [state.answeredSince === null ? state : { ...state, answeredSince: null }, seen];
-  const next = state.answeredSince === null ? { ...state, answeredSince: at } : state, silent = isSilent(hostSeenAt, next.answeredSince, at);
+function noteHost(state, { watchers, ...seen }, at) {
+  if (!watchers) return [state.answeredSince === null ? state : { ...state, answeredSince: null }, seen];
+  const next = state.answeredSince === null ? { ...state, answeredSince: at } : state, silent = isSilent(watchers, 'host', next.answeredSince, at);
   return [next, silent === null ? { ...seen, unknown: [...seen.unknown, 'host'] } : silent ? { ...seen, problems: [...seen.problems, 'host'] } : seen];
 }
 

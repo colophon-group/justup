@@ -56,7 +56,8 @@ operator through Resend, from the same address as account mail.
   that is off until an operator clears it. The log names the part.
 - For the [outside check](../outside-check/README.md): when it gave no sign for an hour, because it does not run or its mails are
   refused. Both ask the health address and name themselves there, but not while a mail of their own was refused, so each
-  sees when the other cannot mail. The hour counts from when the site answers. Anyone can send that name, which can hide
+  sees when the other cannot mail. The hour counts from when the site answers and the API
+  started. Anyone can send that name, which can hide
   a silence and never causes a false mail.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB, and when the database has used
   [three quarters of its allowed size](../ingest/README.md#when-the-database-is-nearly-full).

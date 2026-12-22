@@ -16,7 +16,7 @@ const judge = async (body, status = 200) => describeHealth(await readHealth('htt
   return Response.json(body, { status });
 }), now);
 // The parts that the API checks itself are well unless a test says otherwise.
-const check = (body, status) => judge({ ...Object.fromEntries(Object.keys(CHECKS).map(part => [part, { ok: true }])), watchers: { outside: verifiedAt, host: verifiedAt }, ...body }, status);
+const check = (body, status) => judge({ ...Object.fromEntries(Object.keys(CHECKS).map(part => [part, { ok: true }])), watchers: { since: verifiedAt, outside: verifiedAt, host: null }, ...body }, status);
 
 test('a healthy site reports the age of the last accepted sweep and of its listings', async () => {
   assert.deepEqual(await check({ ready: true, coverage: { verifiedAt, current: true, stale: false }, ingest: { lastRun: recent, lastSuccess: recent } }), { healthy: true, lastSweepAgeMinutes: 42, listingsAgeMinutes: 57, problems: [] });
@@ -109,10 +109,14 @@ test('an API without any sweep or readiness names each problem', async () => {
 });
 
 test('a watcher names itself, and is silent after an hour in which the site answered', async () => {
-  const seen = [], answer = { ready: true, coverage: { verifiedAt, stale: false }, ingest: { lastRun: recent, lastSuccess: recent }, ...Object.fromEntries(Object.keys(CHECKS).map(part => [part, { ok: true }])), watchers: { outside: verifiedAt, host: verifiedAt } };
+  const seen = [], answer = { ready: true, coverage: { verifiedAt, stale: false }, ingest: { lastRun: recent, lastSuccess: recent }, ...Object.fromEntries(Object.keys(CHECKS).map(part => [part, { ok: true }])), watchers: { since: verifiedAt, outside: verifiedAt, host: null } };
   const read = watcher => readHealth('https://preview.justup.work', async (_url, { headers }) => { seen.push(headers['X-Justup-Check']); return Response.json(answer); }, watcher);
-  assert.deepEqual((await read('host')).watchers, { outside: Date.parse(verifiedAt), host: Date.parse(verifiedAt) }); await read(); assert.deepEqual(seen, ['host', undefined]);
-  const HOUR = 3_600_000; assert.deepEqual([[now - HOUR, 0], [now - HOUR - 1, now - HOUR], [now - HOUR - 1, now - HOUR - 1]].map(([last, since]) => isSilent(last, since, now)), [false, null, true]);
+  assert.deepEqual((await read('host')).watchers, { since: Date.parse(verifiedAt), outside: Date.parse(verifiedAt), host: null }); await read(); assert.deepEqual(seen, ['host', undefined]);
+  for (const name of ['since', 'outside', 'host']) { const kept = answer.watchers; answer.watchers = { ...kept, [name]: undefined }; await assert.rejects(read(), { code: 'not_from_api' }, name); answer.watchers = kept; }
+  answer.watchers.since = null; await assert.rejects(read(), { code: 'not_from_api' });
+  // The last sighting, the start of the API and since when the site answers.
+  const HOUR = 3_600_000, over = now - HOUR - 1, within = now - HOUR, told = (host, since, answeredSince) => isSilent({ since, outside: now, host }, 'host', answeredSince, now);
+  assert.deepEqual([told(within, 0, 0), told(over, 0, within), told(over, 0, over), told(null, within, 0), told(null, over, within), told(null, over, over)], [false, null, true, null, null, true]);
 });
 
 test('an answer that is not from the API is an error', async () => {
