@@ -697,6 +697,7 @@ function decodePendingCode(value: Record<string, unknown>) {
   const purpose = value.purpose === 'sign_in' ? 'sign_in' as const : value.purpose === 'delete_account' ? 'delete_account' as const : fail("code purpose");
   return { purpose, email: text(value.email, "code address"), expiresAt: date(value.expiresAt) };
 }
+export const decodeOthersLoggedOut = (value: unknown): boolean => flag(record(value, "sign-out").othersLoggedOut, "sign-out");
 export function decodeSession(value: unknown): Session {
   const o = record(value, "session"),
     access = record(o.access, "access"),
