@@ -116,7 +116,10 @@ searches, drafts and viewed postings into the account.
   Hiring Wire edition, and for everyone else its address is "Page not found". Someone who requests the same
   company joins the request and is not told of an earlier one. The company joins the catalogue for everyone
   when monitoring of its career pages is first recorded, under the name and website the operator reviewed ([company requests](../scripts/company-requests/README.md)).
-  Deleting a request or an account removes the request, and an unmonitored company goes with its last request.
+  A confirmed request is deleted under "Your company requests" on the request page, after a question that says
+  what stays. Deleting a request or an account removes the request. While the company is being added, the
+  requester then no longer sees or follows it, and it goes with its last request. A company in the catalogue
+  stays, and so does the requester's follow of it.
 
 ## Hiring Wire
 
