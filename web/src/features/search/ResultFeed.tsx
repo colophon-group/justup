@@ -85,10 +85,11 @@ export function ResultFeed({
   // Without a stream the reader checks by hand, and a check replaces the list.
   const streams = session?.capabilities.sse === true && stream.status !== "full";
   // From the server: once listings are not current, the page says when they were updated and calls nothing live or new.
-  const current = feed.coverage?.current !== false, live = current && stream.status === "live";
+  const current = feed.coverage?.current !== false, live = current && streams && (stream.supply === "steady" || stream.supply === "back");
   const updated = !current && feed.coverage?.verifiedAt
     ? t("Listings updated {time}", { time: new Intl.DateTimeFormat(formattingLocale(locale), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(feed.coverage.verifiedAt)) }) : null;
-  let status;
+  // `ended`: a second line follows. Its part on live updates changes with the connection and is not announced.
+  let status, ended = false;
   if (feed.error)
     status = (
       <>
@@ -126,11 +127,10 @@ export function ResultFeed({
       status = t("Some positions lacked enough evidence to confirm a match.");
     else if (feed.jobs.length && limitedAccess)
       status = <>{t("No more older matches.")}<span className="end-note">{t("The latest matches stay hidden until you have full access.")}</span></>;
-    else if (feed.jobs.length)
-      status = <>
-        <span className="end-mark" aria-hidden="true">—</span>{t("You’ve reached the back page.")}
-        <span className="end-note">{t(live ? "No more matches in the last 14 days. Live updates stay on." : "No more matches in the last 14 days.")}</span>
-      </>;
+    else if (feed.jobs.length) {
+      status = <><span className="end-mark" aria-hidden="true">—</span>{t("You’ve reached the back page.")}</>;
+      ended = true;
+    }
     else if (followedOnly && followsNothing)
       status = <>{t("Follow a company to start your edition.")}<span className="end-note"><a className="text-link" href={pageHref("companies", locale)}>{t("Browse companies ↗")}</a></span></>;
     else if (followedOnly && !limitedAccess)
@@ -145,12 +145,26 @@ export function ResultFeed({
         <button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button>
       </>
     );
+  // Counts of finished checks. While checks are pending they change with every read, outside the announced part.
+  const outcome = <>
+    {feed.ai.failed ? (
+      <span className="end-note">
+        {translateCount(locale, feed.ai.failed, {one: "{count} check failed. This position is not included.", other: "{count} checks failed. These positions are not included."})}
+      </span>
+    ) : null}
+    {feed.ai.insufficientEvidence ? (
+      <span className="end-note">
+        {translateCount(locale, feed.ai.insufficientEvidence, {one: "{count} position lacks enough evidence to confirm a match.", other: "{count} positions lack enough evidence to confirm a match."})}
+      </span>
+    ) : null}
+  </>;
   return (
     <>
-      <p id="live-status" className="small-print" role="status">
+      <p id="live-status" className="small-print">
         {!current ? updated : streams ? t(stream.status === "live" ? "Live results connected." : stream.status === "connecting" ? "Connecting live results…" : "Live results paused. Check again to reconnect.") : t("Check the latest results without changing your search.")}{" "}
         <button className="text-link" id="refresh-results" disabled={feed.loading || paused} onClick={() => { capture(); refresh(!streams); stream.reconnect(); }}>{t("Check for new positions")}</button>
       </p>
+      <p id="live-supply" className="sr-only" role="status">{!current ? "" : stream.supply === "lost" ? t("Live results paused. Check again to reconnect.") : stream.supply === "back" ? t("Live results connected.") : ""}</p>
       <p id="live-arrivals" className="sr-only" role="status" aria-live="polite">{feed.arrivalBatch ? <span key={feed.arrivalBatch.sequence}>{[feed.arrivalBatch.count ? translateCount(locale, feed.arrivalBatch.count, { one: "{count} new matching position added.", other: "{count} new matching positions added." }) : "",
         feed.arrivalBatch.joined ? translateCount(locale, feed.arrivalBatch.joined, { one: "{count} more matching position added.", other: "{count} more matching positions added." }) : ""].filter(Boolean).join(" ")}</span> : ''}</p>
       <div className="new-results-slot">{newJobs.length ? <button id="new-results" className="text-link" onClick={() => {
@@ -170,7 +184,7 @@ export function ResultFeed({
           <span>{t("Employer / source")}</span>
           <span>{t("Open")}</span>
         </div>
-        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} current={current} asking={feed.continuation.state === "exhausted" && !feed.hiddenRested} onSignIn={() => onSignIn()} /> : null}
+        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} current={current} asking={feed.continuation.state === "exhausted" && !feed.hiddenRested} checking={feed.continuation.state === "pending" || !!feed.ai.pending} onSignIn={() => onSignIn()} /> : null}
         {feed.ai.newerUnchecked ? <p id="newer-unchecked" className="small-print" role="status">
           {t(feed.ai.status === "budget_exhausted" ? "These are the matches so far. Newer positions are not all checked yet. Checking continues tomorrow."
             : feed.ai.status === "matching" ? "These are the matches so far. Newer positions are still being checked."
@@ -190,23 +204,16 @@ export function ResultFeed({
           ))}
         </div>
         <div id="feed-tail" ref={tailRef}>
-          <div id="feed-status" ref={statusRef} tabIndex={-1} role="status" aria-live="polite">
-            {status}
+          <div id="feed-status" ref={statusRef} tabIndex={-1}>
+            <div role="status">{status}</div>
+            <div className={ended ? "end-note" : undefined}><span role="status">{ended ? t("No more matches in the last 14 days.") : null}</span>{ended && live ? ` ${t("Live updates stay on.")}` : null}</div>
+            <div role="status">{feed.ai.pending ? null : outcome}</div>
             {feed.ai.pending ? (
               <span className="end-note">
                 {translateCount(locale, feed.ai.pending, {one: "{count} position still awaiting requirement checks.", other: "{count} positions still awaiting requirement checks."})}
               </span>
             ) : null}
-            {feed.ai.failed ? (
-              <span className="end-note">
-                {translateCount(locale, feed.ai.failed, {one: "{count} check failed. This position is not included.", other: "{count} checks failed. These positions are not included."})}
-              </span>
-            ) : null}
-            {feed.ai.insufficientEvidence ? (
-              <span className="end-note">
-                {translateCount(locale, feed.ai.insufficientEvidence, {one: "{count} position lacks enough evidence to confirm a match.", other: "{count} positions lack enough evidence to confirm a match."})}
-              </span>
-            ) : null}
+            {feed.ai.pending ? outcome : null}
           </div>
         </div>
       </div>
