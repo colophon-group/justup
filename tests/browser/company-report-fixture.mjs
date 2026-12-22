@@ -6,7 +6,7 @@ export function companyReportSample(companyId) {
     scope: { kind: 'eligible_public_listing_sample', firstObservedFrom: '2026-10-18T12:00:00.000Z', firstObservedThrough: '2026-10-30T12:00:00.000Z', completeCompanyCoverage: false },
     freshness: { listings: 'fresh' },
     hiringRoles: { state: 'available', sampleSize: 6, labelledSampleSize: 3, unknownSampleSize: 3, items: [
-      { id: 'developer', name: 'Software developers', count: 2 }, { id: 'archivist', name: 'Archivists & curators', count: 1 },
+      { id: 'software-engineering', name: 'Software Engineering', count: 2 }, { id: 'data-ai', name: 'Data & AI', count: 1 },
     ] },
     reportedSalaries: { state: 'available', sampleSize: 6, reportedSampleSize: 5, groupedSampleSize: 4, incompleteSampleSize: 1, unknownSampleSize: 1, groups: [
       { currency: 'EUR', period: 'hour', sampleSize: 1, min: null, max: 45 },
@@ -50,7 +50,7 @@ export function fullCompanyReport(companyId) {
       provenance: 'employer-careers', approvedAt: trackedSince }, trackedSince, lastVerifiedAt: '2026-11-01T06:00:00.000Z' }] },
     monitoringSince: trackedSince,
     hiringRoles: { state: 'available', sampleSize: 6, labelledSampleSize: 5, unknownSampleSize: 1, items: [
-      { id: 'developer', name: 'Software developers', count: 3 }, { id: 'archivist', name: 'Archivists & curators', count: 2 },
+      { id: 'software-engineering', name: 'Software Engineering', count: 3 }, { id: 'data-ai', name: 'Data & AI', count: 2 },
     ] },
     reportedSalaries: { state: 'available', sampleSize: 6, reportedSampleSize: 5, groupedSampleSize: 5, incompleteSampleSize: 0, unknownSampleSize: 1, groups: [
       { currency: 'CHF', period: 'year', sampleSize: 2, min: 120000, max: 160000 },
@@ -68,8 +68,8 @@ export function fullCompanyReport(companyId) {
     // 400 days of coverage: the series holds the last 371.
     listingActivity: listingActivity(400),
     roleSalaries: { state: 'available', period: 'year', currencies: [
-      { currency: 'USD', sampleSize: 3, roles: [{ id: 'developer', sampleSize: 2, min: 110000, max: 150000 }, { id: 'archivist', sampleSize: 1, min: 90000, max: 105000 }] },
-      { currency: 'CHF', sampleSize: 2, roles: [{ id: 'developer', sampleSize: 1, min: 140000, max: 160000 }, { id: 'archivist', sampleSize: 1, min: 120000, max: 130000 }] },
+      { currency: 'USD', sampleSize: 3, roles: [{ id: 'software-engineering', sampleSize: 2, min: 110000, max: 150000 }, { id: 'data-ai', sampleSize: 1, min: 90000, max: 105000 }] },
+      { currency: 'CHF', sampleSize: 2, roles: [{ id: 'software-engineering', sampleSize: 1, min: 140000, max: 160000 }, { id: 'data-ai', sampleSize: 1, min: 120000, max: 130000 }] },
     ] },
     skills: { state: 'available', sampleSize: 6, items: [
       { id: 'typescript', name: 'TypeScript', count: 3 }, { id: 'cataloguing', name: 'Cataloguing', count: 2 },
@@ -127,9 +127,10 @@ export function noAnnualSalaryCompanyReport(companyId) {
 // Nine roles with pay in two currencies and seven countries: more than the seven salary rows and five countries shown.
 export function manyRolesCompanyReport(companyId) {
   const report = fullCompanyReport(companyId);
-  const roles = [['developer', 'Software developers', 4], ['archivist', 'Archivists & curators', 3], ['librarian', 'Librarians', 2],
-    ['analyst', 'Data analysts', 2], ['designer', 'Graphic designers', 2], ['editor', 'Editors', 2], ['translator', 'Translators', 1],
-    ['teacher', 'Teachers', 1], ['conservator', 'Conservators', 1]];
+  const roles = [['software-engineering', 'Software Engineering', 4], ['data-ai', 'Data & AI', 3], ['product-design', 'Product & Design', 2],
+    ['infrastructure-security', 'Infrastructure & Security', 2], ['management-consulting', 'Management & Consulting', 2],
+    ['sales-customer', 'Sales & Customer', 2], ['corporate-functions', 'Corporate Functions', 1],
+    ['operations-facilities', 'Operations & Facilities', 1], ['healthcare', 'Healthcare', 1]];
   const pay = [[2, 150000, 200000], [2, 70000, 90000], [1, 60000, 75000], [1, 95000, 120000], [1, 65000, 85000], [1, 70000, 80000],
     [1, 62000, 70000], [1, 60000, 66000], [1, 80000, 95000]];
   return { ...report,
@@ -149,7 +150,7 @@ export function manyRolesCompanyReport(companyId) {
       countries: [['US', 8], ['CA', 4], ['GB', 2], ['DE', 1], ['FR', 1], ['JP', 1], ['AU', 1]].map(([code, count]) => ({ code, count })) },
     roleSalaries: { state: 'available', period: 'year', currencies: [
       { currency: 'USD', sampleSize: 11, roles: roles.map(([id], index) => ({ id, sampleSize: pay[index][0], min: pay[index][1], max: pay[index][2] })) },
-      { currency: 'EUR', sampleSize: 2, roles: [{ id: 'librarian', sampleSize: 1, min: 55000, max: 60000 }, { id: 'analyst', sampleSize: 1, min: 58000, max: 70000 }] },
+      { currency: 'EUR', sampleSize: 2, roles: [{ id: 'product-design', sampleSize: 1, min: 55000, max: 60000 }, { id: 'infrastructure-security', sampleSize: 1, min: 58000, max: 70000 }] },
     ] },
     skills: { state: 'available', sampleSize: 20, items: [
       { id: 'cataloguing', name: 'Cataloguing', count: 9 }, { id: 'typescript', name: 'TypeScript', count: 6 }, { id: 'sql', name: 'SQL', count: 5 },

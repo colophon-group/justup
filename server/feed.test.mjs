@@ -33,13 +33,25 @@ test('independent age expiry and sweep age never invent closure', (t) => {
   advance(1); assert.equal(feed.list().items.length, 0); assert.equal(feed.coverage().stale, true);
   assert.equal(s.db.prepare("SELECT active FROM justup_jobs WHERE id='valid'").get().active, 1);
 });
+test('the feed ends at 14 days although the store keeps older postings and their company', (t) => {
+  const { s, feed, add, advance } = setup(t); add([['aged', 13.9], ['kept', 3]]);
+  advance(DAY_MS);
+  add([['kept', 3]], AT + DAY_MS);
+  // A posting can pass the limit between two sweeps, while it is still listed.
+  s.db.exec("UPDATE justup_jobs SET listed=1 WHERE id='aged'");
+  assert.deepEqual(feed.list({ viewer }).items.map((job) => job.id), ['kept']);
+  assert.deepEqual(feed.companyPositions('company', { viewer }).items.map((job) => job.id), ['kept']);
+  advance(20 * DAY_MS); add([], AT + 21 * DAY_MS);
+  assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n, 0);
+  assert.equal(feed.company('company').name, 'Example'); assert.equal(feed.companies().items.length, 1);
+});
 test('missing evidence pauses the feed while a fresh eligible zero completes', (t) => {
   const { feed, add } = setup(t);
   const unavailable = feed.list();
   assert.deepEqual(unavailable.items, []);
   assert.deepEqual(unavailable.continuation, { cursor: null, state: 'paused', retryAfterMs: 5000 });
   assert.deepEqual(unavailable.coverage, { kind: 'imported_snapshot', verifiedAt: null, stale: true,
-    state: 'import_unavailable', description: 'Imported listings need verification.' });
+    state: 'import_unavailable', description: 'Listings are out of date. Results return with the next update.' });
   assert.equal(unavailable.ai.status, 'not_required');
   add([['too-recent-for-guest', 1]]);
   const completed = feed.list();
@@ -80,15 +92,12 @@ test('thresholds are configuration and stay bounded', (t) => {
 });
 test('a listing missing from the latest sweep loses visibility without a closure and returns when seen again', (t) => {
   const { s, feed, add, advance } = setup(t);
-  const source = () => s.db.prepare("SELECT first_seen_at,active,reserved FROM job_source_identities WHERE id='omitted'").get();
   add([['omitted', 3], ['kept', 4]]);
-  const original = source();
   assert.deepEqual(feed.list().items.map(row => row.id), ['omitted', 'kept']);
   advance(60_000); add([['kept', 4]], AT + 60_000);
   assert.deepEqual(feed.list({ viewer }).items.map(row => row.id), ['kept']);
-  assert.deepEqual(source(), original);
-  const listing = s.db.prepare("SELECT active,closed_observed_at FROM justup_jobs WHERE id='omitted'").get();
-  assert.deepEqual({ ...listing }, { active: 1, closed_observed_at: null });
+  const listing = s.db.prepare("SELECT first_seen_at,active,listed,closed_observed_at FROM justup_jobs WHERE id='omitted'").get();
+  assert.deepEqual({ ...listing }, { first_seen_at: AT - 3 * DAY_MS, active: 1, listed: 0, closed_observed_at: null });
   advance(60_000); add([['omitted', 3], ['kept', 4]], AT + 120_000);
   assert.deepEqual(feed.list().items.map(row => row.id), ['omitted', 'kept']);
 });
@@ -192,8 +201,8 @@ test('signed-in accounts without full access receive only the guest slice', (t) 
 test('private latest cohort shares source gates and excludes the exact visible cutoff',t=>{
   const {s,feed,add,advance}=setup(t);add([['new',1],['boundary',2],['older',3]]);
   assert.deepEqual(feed.restrictedLatestJobs().map(j=>j.id),['new']);
-  s.db.prepare("UPDATE justup_jobs SET reserved=1 WHERE id='new'").run();assert.deepEqual(feed.restrictedLatestJobs(),[]);
-  s.db.prepare("UPDATE justup_jobs SET reserved=0 WHERE id='new'").run();advance(DAY_MS);assert.deepEqual(feed.restrictedLatestJobs(),[]);assert.equal(feed.coverage().stale,true);
+  s.db.prepare("UPDATE justup_jobs SET reserved=1,listed=0 WHERE id='new'").run();assert.deepEqual(feed.restrictedLatestJobs(),[]);
+  s.db.prepare("UPDATE justup_jobs SET reserved=0,listed=1 WHERE id='new'").run();advance(DAY_MS);assert.deepEqual(feed.restrictedLatestJobs(),[]);assert.equal(feed.coverage().stale,true);
 });
 
 test('company positions preserve access, continuation scope and stale feed behavior', t => {

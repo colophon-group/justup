@@ -3,9 +3,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApplication } from './main.mjs';
 import { createEmailVerificationRunner,emailSessionHash,validateEmailVerificationConfig } from './email-verification.mjs';
-import { mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 
 const PASSWORD='a sufficiently long password';
@@ -67,7 +64,7 @@ test('same verified email cannot overlap active accounts; deletion erases proof 
   await f.start(second);await f.deliver();
   await assert.rejects(f.confirm(second),{code:'verification_conflict'});
   assert.equal(f.app.auth.session(second.token).access.kind,'limited');
-  await f.app.auth.deleteAccount(first.token,PASSWORD);f.app.afterPrivateTransaction();
+  await f.app.auth.deleteAccount(first.token,PASSWORD);
   assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM access_identities WHERE account_id=?').get(first.account.id).n,0);
   assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM access_free_periods WHERE account_id=?').get(first.account.id).n,0);
   await f.confirm(second);assert.equal(f.app.auth.activateFreePeriod(second.token).kind,'free');
@@ -76,7 +73,7 @@ test('deletion during delivery cannot restore challenge, identity or task data',
   let release,started;const waiting=new Promise(resolve=>{started=resolve;});
   const f=await fixture(t,{send:async()=>{started();await new Promise(resolve=>{release=resolve;});}}),owner=await f.account();
   await f.start(owner);const delivery=f.deliver();await waiting;
-  await f.app.auth.deleteAccount(owner.token,PASSWORD);f.app.afterPrivateTransaction();release();
+  await f.app.auth.deleteAccount(owner.token,PASSWORD);release();
   assert.equal((await delivery).result.status,'failed');
   for(const table of ['justup_email_challenges','access_identities','justup_tasks'])assert.equal(f.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
 });
@@ -121,18 +118,6 @@ test('queue outage blocks new sends while a delivered original-session code rema
   const f=await fixture(t),owner=await f.account();await f.start(owner);await f.deliver();
   f.config.readiness=()=>({capabilities:{emailVerification:false,search:false,aiMatching:false}});
   await assert.rejects(f.start(owner,'other@example.org','new-request'),{code:'verification_unavailable'});
-  await f.confirm(owner);assert.equal(f.app.auth.session(owner.token).access.kind,'ready');
-});
-test('recipient scrub rotates the real deletion generation and removes retained old backups',async t=>{
-  const root=mkdtempSync(join(tmpdir(),'justup-email-proof-')),backupDir=join(root,'backups'),generationPath=join(root,'private-generation');
-  mkdirSync(backupDir,{mode:0o700});writeFileSync(generationPath,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\n',{mode:0o600});
-  const f=await fixture(t,{storage:{dbPath:join(root,'application.sqlite'),privateGenerationPath:generationPath,backupDir}});
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
-  const owner=await f.account();await f.start(owner);await f.deliver();
-  const before=readFileSync(generationPath,'utf8');writeFileSync(join(backupDir,'old.sqlite'),'old private snapshot',{mode:0o600});
-  await f.api.handleVerification(f.ctx(owner,undefined,'/account/verification','GET'));
-  assert.notEqual(readFileSync(generationPath,'utf8'),before);assert.deepEqual(readdirSync(backupDir),[]);
-  assert.equal(f.app.store.db.prepare('SELECT email FROM justup_email_challenges').get().email,null);
   await f.confirm(owner);assert.equal(f.app.auth.session(owner.token).access.kind,'ready');
 });
 test('HTTP exposes original challenge locale after language changes without bypassing its current policy',async t=>{

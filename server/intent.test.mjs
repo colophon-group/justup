@@ -32,7 +32,7 @@ function fixture(answers={search_intent:async()=>output({titleAny:['backend']})}
   const jobs=[job('a'),job('b',{title:'Designer',companyId:'other',companyName:'Other',companySlug:'other'})];
   const feed={eligibleJobs:({viewer})=>viewer?.account?.id?jobs:jobs.filter(j=>j.id==='b'),generation:()=>generation,coverage:()=>({verifiedAt:new Date(at).toISOString(),stale:false}),publicJob:j=>({id:j.id,title:j.title,firstObserved:j.firstObserved})};
   let deletions=0;
-  const service=createIntentService({db,feed,tasks,now:()=>clock,beforePrivateDelete:()=>{deletions++;},client,ownerAuthority:id=>({account:{id},access:currentAccess}),...config});
+  const service=createIntentService({db,feed,tasks,now:()=>clock,recordDeletion:()=>{deletions++;},client,ownerAuthority:id=>({account:{id},access:currentAccess}),...config});
   const ctx=(method,path,body,owner='owner')=>({method,path:path.split('?')[0],url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:owner?{account:{id:owner},access:{kind:'free'}}:null});
   const route=(method,path,body,owner)=>service.route(ctx(method,path,body,owner));
   async function run(id) { const t=records.get(id);Object.assign(t,{status:'running',leaseToken:`lease-${id}`,leaseUntil:clock+60000});const result=await service.runTask({...t});if(!result.committed)tasks.complete(id,t.leaseToken,result);return {result,task:t,projection:service.taskResult(t,{accountId:t.ownerId})}; }
@@ -88,9 +88,9 @@ test('warned company prefill survives explicit confirmation without creating a c
 });
 test('known imported company without eligible jobs compiles to a fresh zero result and never a missing-company hint',async t=>{
   let sent;const f=fixture({search_intent:async input=>{sent=input;return output({companyInclude:['known-old']});}});t.after(()=>f.db.close());
-  f.db.exec('CREATE TABLE justup_jobs(company_id TEXT,first_seen_at INTEGER,data_json TEXT)');
+  f.db.exec('CREATE TABLE justup_jobs(company_id TEXT,first_seen_at INTEGER,data_json TEXT);CREATE TABLE justup_companies(id TEXT,name TEXT,slug TEXT,newest_posting_at INTEGER)');
   const metadata={companyId:'known-old',companyName:'Known Old',companySlug:'known-old',locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],employmentTypes:['full_time'],locales:['en'],seniority:null,id:'must-not-enter-capabilities',title:'must-not-enter-capabilities',bodyText:'must-not-enter-capabilities'};
-  f.db.prepare('INSERT INTO justup_jobs VALUES(?,?,?)').run('known-old',at-20*86400000,JSON.stringify(metadata));f.feed.eligibleJobs=()=>[];
+  f.db.prepare('INSERT INTO justup_jobs VALUES(?,?,?)').run('known-old',at-20*86400000,JSON.stringify(metadata));f.db.prepare('INSERT INTO justup_companies VALUES(?,?,?,?)').run('known-old','Known Old','known-old',at-20*86400000);f.feed.eligibleJobs=()=>[];
   const caps=f.service.compilerCapabilities();assert.equal(caps.values.companies[0].id,'known-old');assert.equal(JSON.stringify(caps).includes('must-not-enter-capabilities'),false);
   const reference=output({},[{id:'company',text:'Company known-old',handling:'unsatisfied',reason:'No current jobs.',bindings:[],companyReference:{input:'known-old',scope:null}}]);assert.equal(compileIntent(reference,caps,{query:'Jobs at known-old'}).value.warnings.some(w=>w.companyRequestPrefill),false);
   const created=await f.route('POST','/searches',{query:'Jobs at known-old',requestKey:'known'}),done=await f.run(created.body.task.id);assert.equal(done.task.status,'succeeded');assert.equal(JSON.stringify(sent).includes('must-not-enter-capabilities'),false);
@@ -194,7 +194,7 @@ test('an import change during primary matching invalidates the result before pub
 test('stale or unverified source pauses before eligibility work and resumes without claiming exhaustion',async t=>{
   const f=fixture();t.after(()=>f.db.close());const created=await f.route('POST','/searches',{query:'backend',requestKey:'one'});await f.run(created.body.task.id);
   const original=f.feed.eligibleJobs;let calls=0;f.feed.eligibleJobs=(args)=>{calls++;return original(args);};const path=`/searches/${created.body.search.id}/results?revision=1`;
-  for(const coverage of [{stale:true,verifiedAt:new Date(at).toISOString()},{stale:false,verifiedAt:null}]){f.feed.coverage=()=>coverage;const page=(await f.route('GET',path)).body;assert.equal(page.continuation.state,'paused');assert.equal(page.continuation.retryAfterMs,5000);assert.equal(page.coverage.state,'import_unavailable');assert.equal(page.coverage.description,'Imported listings need verification.');assert.equal(page.ai.status,'not_required');assert.deepEqual(page.items,[]);assert.equal(calls,0);
+  for(const coverage of [{stale:true,verifiedAt:new Date(at).toISOString()},{stale:false,verifiedAt:null}]){f.feed.coverage=()=>coverage;const page=(await f.route('GET',path)).body;assert.equal(page.continuation.state,'paused');assert.equal(page.continuation.retryAfterMs,5000);assert.equal(page.coverage.state,'import_unavailable');assert.equal(page.coverage.description,'Listings are out of date. Results return with the next update.');assert.equal(page.ai.status,'not_required');assert.deepEqual(page.items,[]);assert.equal(calls,0);
     f.feed.coverage=()=>({stale:false,verifiedAt:new Date(at).toISOString()});const resumed=(await f.route('GET',`${path}&cursor=${page.continuation.cursor}`)).body;assert.equal(resumed.items[0].id,'a');calls=0;
     f.setGeneration('new-generation');await assert.rejects(()=>f.route('GET',`${path}&cursor=${page.continuation.cursor}`),{code:'stale_cursor'});f.setGeneration('g1');}
 });
@@ -220,16 +220,21 @@ test('injected matching owns its opaque continuation and receives only eligible 
   };
   await assert.rejects(()=>f.route('GET',`${path}&cursor=${first.continuation.cursor}`),{code:'stale_cursor',status:409});
 });
-test('account deletion composes synchronously and backup-barrier failure preserves private data',async t=>{
+test('account deletion composes synchronously and a missing deletion journal preserves private data',async t=>{
   const f=fixture();t.after(()=>f.db.close());const a=await f.route('POST','/searches',{query:'backend',requestKey:'one'});
   const noDelete=createIntentService({db:f.db,feed:f.feed,tasks:f.tasks,ownerAuthority:id=>({account:{id},access:{kind:'free'}})});
   await assert.rejects(()=>noDelete.route(f.ctx('DELETE',`/searches/${a.body.search.id}`)),{status:503});assert.equal(f.records.size,1);
   f.db.exec('BEGIN');f.service.deleteAccountData('owner');f.db.exec('COMMIT');assert.equal(f.records.size,0);assert.deepEqual((await f.route('GET','/searches')).body.items,[]);
 });
-test('direct deletion holds the core private transaction through the barrier and SQL commit',async t=>{
-  const f=fixture();t.after(()=>f.db.close());const created=await f.route('POST','/searches',{query:'backend',requestKey:'one'});let barriers=0,released=0;
-  const service=createIntentService({db:f.db,feed:f.feed,tasks:f.tasks,ownerAuthority:id=>({account:{id},access:{kind:'free'}}),beforePrivateDelete:()=>{assert.equal(f.db.isTransaction,true);barriers++;},withPrivateTransaction:fn=>{f.db.exec('BEGIN');try{const result=fn();f.db.exec('COMMIT');return result;}catch(error){f.db.exec('ROLLBACK');throw error;}finally{assert.equal(f.db.isTransaction,false);released++;}}});
-  assert.equal((await service.route(f.ctx('DELETE',`/searches/${created.body.search.id}`))).status,200);assert.equal(barriers,1);assert.equal(released,1);
+test('an account search is recorded in the transaction that deletes it; a visitor search is not',async t=>{
+  const f=fixture();t.after(()=>f.db.close());const recorded=[];
+  const service=createIntentService({db:f.db,feed:f.feed,tasks:f.tasks,ownerAuthority:id=>id==='visitor'?{visitor:{id},access:{kind:'guest'}}:{account:{id},access:{kind:'free'}},
+    recordDeletion:(kind,id)=>{assert.equal(f.db.isTransaction,true);assert.ok(f.db.prepare('SELECT 1 FROM justup_searches WHERE id=?').get(id));recorded.push([kind,id]);}});
+  const first=(await f.route('POST','/searches',{query:'backend',requestKey:'one'})).body.search.id,second=(await f.route('POST','/searches',{query:'frontend',requestKey:'two'})).body.search.id;
+  assert.equal((await service.route(f.ctx('DELETE',`/searches/${first}`))).status,200);assert.deepEqual(recorded,[['search',first]]);
+  f.db.prepare('UPDATE justup_searches SET owner_id=? WHERE id=?').run('visitor',second);
+  assert.equal((await service.route({...f.ctx('DELETE',`/searches/${second}`),accountId:null,viewer:{visitor:{id:'visitor'}}})).status,200);assert.equal(recorded.length,1);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_searches').get().n,0);
 });
 test('held-out compiler fixtures enforce acceptance, warning and unsafe-output rejection',()=>{
   const fixtures=JSON.parse(readFileSync(new URL('./evals/intent-heldout.json',import.meta.url)));
