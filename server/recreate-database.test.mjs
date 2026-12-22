@@ -209,6 +209,13 @@ test('a call that is cut off at any step is finished by the next one, and by not
   }
 });
 
+test('the note about the folder is on the disk before it gets its name', async t => {
+  const site = await closedSite(t), { fsyncSync, linkSync } = fs, synced = new Set(), named = [];
+  Object.assign(fs, { fsyncSync: fd => { fsyncSync(fd); synced.add(fs.fstatSync(fd).ino); }, linkSync: (from, to) => { if (to.endsWith('.recreating')) named.push(synced.has(lstatSync(from).ino)); linkSync(from, to); } }); syncBuiltinESMExports();
+  try { recreate(site); } finally { Object.assign(fs, { fsyncSync, linkSync }); syncBuiltinESMExports(); }
+  assert.deepEqual(named, [true]);
+});
+
 test('a database that another call has made meanwhile stays', async t => {
   const site = await closedSite(t), prototype = DatabaseSync.prototype, { exec } = prototype; let fresh;
   // This call has set the mark and waits for the lock while another one does all the work.

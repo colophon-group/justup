@@ -146,7 +146,8 @@ export function recreateDatabase({ dbPath, openedPath, folder: given, sharedStat
     } else built ??= build();
     if (begun === null) {
       const temporary = `${target}.${randomUUID()}.new`;
-      writeFileSync(temporary, `${folder}\n`, { flag: 'wx', mode: 0o600 });
+      // On the disk before it gets its name: an empty note after a power loss would make every later call refuse.
+      writeFileSync(temporary, `${folder}\n`, { flag: 'wx', mode: 0o600, flush: true });
       linkSync(temporary, begunNote(target));
       rmSync(temporary);
       syncDirectory(dirname(target));
