@@ -195,14 +195,16 @@ test('small losses add up over a day and over a longer gap, whatever part of the
   // Each run: the hours since the one before, the postings left, and the result or the options of a run that ends early.
   for (const [size, ...runs] of [
     [2000, [1, 1800, { ends: 1 }], [1, 1620, 1620], [1, 1480, REFUSED]],
-    [2000, [1, 1620, CUT], [1, 1313, CUT], [1, 1064, 1064], [1, 1064, REFUSED], [1, 1064, 1064, { acceptedDrop: 936 }], [1, 1050, 1050]],
+    [2000, [1, 1620, CUT], [1, 1313, REFUSED], [1, 1064, REFUSED], [1, 1064, 1064, { acceptedDrop: 936 }], [1, 1050, 1050]],
     // A cut run and a complete one in turn.
     [2000, [1, 1620, CUT], [1, 1620, 1620], [1, 1313, REFUSED], [1, 1064, REFUSED]],
     // The run before the last one counts, however long ago it was.
     [2000, [26, 1620, 1620], [1, 1313, REFUSED]],
-    [1900, [26, 1620, CUT], [1, 1313, CUT], [1, 1064, 1064], [1, 1064, REFUSED]],
-    // The hourly run completes an accepted one that ended early: the operator accepts once more.
-    [1000, [1, 600, { ends: 2, acceptedDrop: 400 }], [1, 600, 600], [1, 600, REFUSED], [1, 600, 600, { acceptedDrop: 400 }], [1, 590, 590]],
+    [1900, [26, 1620, CUT], [1, 1313, REFUSED], [1, 1064, REFUSED]],
+    // An accepted run ended early. The hourly run does not complete it when the loss is large: the operator repeats the flag.
+    [1000, [1, 600, { ends: 2, acceptedDrop: 400 }], [1, 600, REFUSED], [1, 600, 600, { acceptedDrop: 400 }], [1, 590, 590]],
+    // It does when the loss is within the limit of a day.
+    [1000, [1, 780, { ends: 1, acceptedDrop: 220 }], [1, 780, 780], [1, 770, 770]],
   ]) {
     const f = importer(t, Array.from({ length: size }, (_, index) => sourceDocument(`job-${index}`, start - DAY_MS - index * 1000)), start);
     assert.equal((await f.run()).result, size);

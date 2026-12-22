@@ -257,9 +257,9 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // withdraw without a closure: `missing` are not staged, `redated` are staged
     // with another discovery time and therefore withheld. `expected` is the most that any accepted
     // run of the 24 hours up to the last one, or the run before that, listed, less those of its postings that have grown too old or
-    // that a sweep since the last one found closed, before it ended early. It does
-    // not fade while runs are refused. `large` tells whether a sweep needs an operator: against the last run, or
-    // against `expected`, which a slow loss cannot lower. Closures staged by a lookup explain a loss, and so do the
+    // that a sweep since the last one found closed, before it ended early. It is only for the log line. `large` tells
+    // whether a sweep needs an operator: against the last run, or against that most before such closures (`before`), which
+    // neither a slow loss nor a sweep that ended early can lower and which does not fade while runs are refused. Closures staged by a lookup explain a loss, and so do the
     // `accepted` postings an operator lets go: they count neither as lost nor in the total. That number is measured
     // from the state before a sweep that ended early, so that repeating it lets no more go: it includes `closedBefore`,
     // what such sweeps closed since the last accepted run.
@@ -292,7 +292,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         || largeShare(from - (staged - counts.redated) - closed - accepted, from - accepted, DAY_LOSS_SHARE);
       // Remembered for the run record, without the accepted number: after the lookups, their closures may explain the whole loss.
       dropNeeded ||= tooMany(before, closedBefore, 0);
-      return { ...counts, expected, closedBefore, large: accepted ? tooMany(before, closedBefore, accepted) : tooMany(expected, 0, 0) };
+      return { ...counts, expected, closedBefore, large: accepted ? tooMany(before, closedBefore, accepted) : tooMany(before, 0, 0) };
     }
     // The IDs of the staged companies without a recorded official host.
     const unidentifiedCompanies = () => db.prepare(`SELECT DISTINCT company_id AS id FROM swept_jobs s

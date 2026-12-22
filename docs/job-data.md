@@ -70,7 +70,7 @@ page, one of these is at least 25 and above its limit:
 - the listed postings of the window that the sweep did not return, or returned with another first observation (such a
   posting is withheld, see [Store](#store)), out of all listed ones: 20%;
 - how far the sweep stays below what the last day leads to expect: 25%. That is the most postings any accepted run listed in the 24 hours
-  up to the last accepted one, or the run before it if that is longer ago, without those of them that have grown too old since or that a later, unfinished run found closed. Once a run succeeds, those closures count like any other loss. Losses that each stay under 20% add up here. The limit
+  up to the last accepted one, or the run before it if that is longer ago, without those of them that have grown too old since. What a run that ended early has closed counts as lost. Losses that each stay under 20% add up here. The limit
   leaves room for one such loss and for the closures of a day. New postings make up for lost ones, so a loss of about 1% an hour, or
   a little more while postings arrive, is not noticed;
 - the hits that are malformed, out of all hits received: 20%. That is, against the [contract](#source-contract), or without a usable title, company name, address or
@@ -82,9 +82,9 @@ A changed source has codes of its own, because only a changed contract helps ([w
   seniority or pay, so a changed type there would stay under the rule for malformed hits.
 - `source_field_missing`: more than 20%, and at least 25, of the hits lack an always-sent field, or none of at least 1,000 hits has a value for one of the others.
 
-The log line of a refused run has `refused`: the listed postings `stored`, the number `expected` from the last day, the hits `received`, the `distinct` usable postings among them, how many hits were
-`malformed`, and the listed postings that were `missing` or `redated` (returned with another first observation), and `closedBefore`: how many postings of the last day runs that ended early have already closed since the last accepted one. The unit fails. The next run with a normal answer
-is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
+The log line of a refused run has `refused`: the listed postings `stored`, the number `expected` from the last day (less what `closedBefore` counts), the hits `received`, the `distinct` usable postings among them, how many postings were
+`malformed`, each counted once, and the listed postings that were `missing` or `redated` (returned with another first observation), and `closedBefore`: how many postings of the last day runs that ended early have already closed since the last accepted one. The unit fails. The next run with a normal answer
+is accepted without an operator, unless what runs that ended early have closed is itself above the second limit; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
 The first two rules are checked before the lookups, so postings that really closed count as missing there; they are checked
 again before the first write. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop <postings>`
