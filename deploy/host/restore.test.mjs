@@ -110,6 +110,22 @@ test('a copy that lacks a deletion the present database knows is refused', async
   assert.equal((await site.restore(start + 2 * HOUR)).journal, 'copy');
 });
 
+test('an older copy that was put in place of the live journal is refused when the present database knows more', async t => {
+  const site = host(t);
+  site.running(start, () => {});
+  await site.backUp(start);
+  const older = readFileSync(site.journalPath);
+  site.running(start + HOUR, ({ remove }) => remove('account-gone'));
+  assert.equal((await site.restore(start + 2 * HOUR)).journal, 'live');
+  site.running(start + 3 * HOUR, ({ remove }) => remove('account-gone-later'));
+  const live = readFileSync(site.journalPath), known = readFileSync(join(site.state, DATABASE));
+  writeFileSync(site.journalPath, older);
+  await assert.rejects(site.restore(start + 4 * HOUR), { code: 'journal_copy_lacks_known_deletions' });
+  assert.deepEqual([readFileSync(site.journalPath), readFileSync(join(site.state, DATABASE))], [older, known]);
+  writeFileSync(site.journalPath, live);
+  assert.equal((await site.restore(start + 4 * HOUR)).journal, 'live');
+});
+
 test('a damaged live journal and one of another database are never replaced by a copy', async t => {
   const site = host(t);
   site.running(start, () => {});

@@ -56,10 +56,14 @@ export async function restore({ state, live, work, name, publicKey, now = Date.n
   // The live journal knows every deletion, also when its database is damaged or gone, so nothing replaces it. A copy counts only
   // when there is none.
   let journal = live, copiedAt = null;
+  // The present database may know a deletion that the journal lacks, also a live one when somebody put an older copy there. The
+  // restore would bring that record back.
+  const present = join(state, DATABASE), lacksKnown = path => presentIdentity(present) === wanted && !covers(present, path);
   if (lstatSync(live, { throwIfNoEntry: false })) {
     const error = gap(database, live), owner = identityOf(live);
     if (error?.code === 'deletion_journal_damaged' || error && owner === null) refuse('live_journal_damaged');
     if (error) refuse(owner === wanted ? 'live_journal_does_not_cover_set' : 'live_journal_of_another_database');
+    if (lacksKnown(live)) refuse('journal_copy_lacks_known_deletions');
   } else {
     const copies = [];
     if (existsSync(latest)) copies.push([join(latest, JOURNAL), readManifest(latest, { publicKey, now }).copied[JOURNAL]]);
@@ -67,8 +71,7 @@ export async function restore({ state, live, work, name, publicKey, now = Date.n
     // What was deleted while the set's database was copied is missing in an older journal, and the database cannot tell.
     const later = copies.filter(([, at]) => at >= manifest.copied[PACKED]), usable = later.filter(([path]) => covers(database, path)).sort(([, a], [, b]) => b - a)[0];
     if (!usable) refuse(later.length ? 'journal_does_not_cover_set' : copies.length ? 'journal_older_than_database' : 'journal_missing');
-    // The present database may know a deletion that the copy lacks; the restore would bring that record back.
-    if (presentIdentity(join(state, DATABASE)) === wanted && !covers(join(state, DATABASE), usable[0])) refuse('journal_copy_lacks_known_deletions');
+    if (lacksKnown(usable[0])) refuse('journal_copy_lacks_known_deletions');
     [journal, copiedAt] = usable;
   }
 

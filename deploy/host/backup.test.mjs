@@ -514,8 +514,14 @@ function guide(site) {
       command install "\${kept[@]}"
     }
     run_as() (
-      set -o pipefail; [ "$1" = justup-preview-api ] || exit 9; shift; environment=(); umask 007; cd '${checkout}'
-      while [ $# -gt 0 ]; do case "$1" in -p) shift 2;; -E) environment+=("$2"); shift 2;; *) break;; esac; done
+      set -o pipefail; [ "$1" = justup-preview-api ] || exit 9; shift
+      # What only root may read.
+      if [ -f '${site.volume}/root-only' ]; then chmod 0 '${site.volume}/root-only'; trap "chmod 600 '${site.volume}/root-only'" EXIT; fi
+      environment=(); umask 007; cd '${checkout}'
+      # Like systemd, which starts nothing when a directory of the unit is missing.
+      while [ $# -gt 0 ]; do case "$1" in -p) case "$2" in
+        BindPaths=*) directory="\${2#*=}"; [ -d "\${directory%%:*}" ] || { echo "no \$directory" >&2; exit 226; };;
+        ReadWritePaths=*) for directory in \${2#*=}; do [ -d "\$directory" ] || { echo "no \$directory" >&2; exit 226; }; done;; esac; shift 2;; -E) environment+=("$2"); shift 2;; *) break;; esac; done
       env "\${environment[@]}" "$@" 2>&1 | cat -v
     )`;
   // `shell` is what the root shell knows: without the functions it is a new one.
@@ -567,7 +573,10 @@ test('the guide restores a set without any journal, keeps what only the log hold
   assert.match(run(start).stdout, /preview.sqlite-wal is there already/u);
   rmSync(join(site.state, `${DATABASE}-wal`));
   assert.match(works(start), /"deletionJournal":"new"/u);
+  // On a new host the restore has deleted its directory.
+  rmSync(join(site.volume, 'restore/work'), { recursive: true });
   works(found('gone'));
+  assert.equal(statSync(join(site.volume, 'restore/work')).mode & 0o777, 0o700);
   // A process that is killed leaves its last writes in the -wal alone.
   spawnSync(process.execPath, ['--no-warnings', '-e', `const db = new (require('node:sqlite').DatabaseSync)(${JSON.stringify(join(site.state, DATABASE))});
     db.exec("PRAGMA journal_mode=WAL; INSERT INTO auth_accounts VALUES('late','late@example.test',1)"); process.kill(process.pid, 'SIGKILL');`]);
@@ -633,7 +642,15 @@ test('an unfinished restore without any journal is undone without deleting a dat
   const refused = run(start);
   assert.notEqual(refused.status, 0); assert.match(refused.stdout, /does not fit this database is there and stays/u);
   works(undoing('mv -T /srv/justup_preview/journal/')); rmSync(join(site.state, DATABASE)); works(start);
-  works(undoing('tail -n +2').replace('begun-<UTC time>.jsonl', aside('begun-')[0]));
+  // An earlier attempt left the same deletion, and a line that was cut off is none.
+  const again = undoing('begun-*.jsonl'), begun = join(site.volume, 'restore', aside('begun-')[0]), secret = join(site.volume, 'root-only');
+  writeFileSync(join(site.volume, 'restore/begun-20260101T000000Z.jsonl'), readFileSync(begun, 'utf8') + '{"at":1,"ki');
+  // A service could have left a link to what only root may read.
+  writeFileSync(secret, '{"at":1,"kind":"account","id":"secret"}\n'); const link = join(site.volume, 'restore/begun-20260101T000001Z.jsonl'), before = readFileSync(site.journalPath, 'utf8');
+  symlinkSync(secret, link);
+  assert.notEqual(run(again).status, 0); assert.equal(readFileSync(site.journalPath, 'utf8'), before);
+  rmSync(link);
+  assert.equal(works(again).trim(), '1');
   assert.match(works(prepare), /"deletionsRepeated":1/u);
   works(finish);
   assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['stays'], [], 1]);

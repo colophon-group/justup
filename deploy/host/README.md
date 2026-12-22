@@ -214,6 +214,7 @@ run_as() (   # run_as <user> [<option of systemd-run>]... <program> [<argument>]
     -p WorkingDirectory=/srv/justup_preview/current/app "$@" 2>&1 | cat -v
 )
 as_api() {
+  install -d -m 700 $aside && install -d -o justup-preview-api -g justup-preview-api -m 700 $aside/work &&
   run_as justup-preview-api -p SupplementaryGroups=justup-preview-state -p PrivateNetwork=yes \
     -p ReadWritePaths="$state /srv/justup_preview/journal" -p BindPaths=$aside/work:/var/tmp \
     -E JUSTUP_DB_PATH=$state/preview.sqlite -E JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl -E JUSTUP_SHARED_STATE=true "$@"
@@ -224,8 +225,9 @@ for range in localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0
   public+=(-p IPAddressDeny=$range)
 done
 stopped() {   # whether nothing of Justup can write to state/
-  [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service justup-ingest.service |
-    grep -cE '^(inactive|failed)$')" = 3 ] || { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
+  [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
+    justup-ingest.service justup-backup.service |
+    grep -cE '^(inactive|failed)$')" = 4 ] || { echo 'Refused: Justup runs. Stop it first.' >&2; false; }
 }
 hand_over() {   # copies for the API's user, which as_api shows it as /var/tmp
   rm -rf $aside/work && install -d -o justup-preview-api -g justup-preview-api -m 700 $aside/work &&
@@ -378,21 +380,26 @@ A refused restore ends with one of these words:
 | `too_old_or_from_the_future` | It is older than the deletions that a journal keeps | Restore a newer set |
 | `database_other_release` | It has the schema of another release | [Deploy](#deploy) a release with that schema, then restore |
 | `journal_missing`, `journal_older_than_database`, `journal_does_not_cover_set` | This host has no journal, and no signed copy of it covers the set | Put the latest copy from the bucket into `backups/journal`, or restore another set |
-| `journal_copy_lacks_known_deletions` | The present database knows a deletion that the copy lacks | Bring a later copy of the journal |
-| `live_journal_damaged` | The journal on this host cannot be read, so every set is refused | Put its latest copy back, or follow [this section](#when-the-journal-is-lost-everywhere) |
-| `live_journal_does_not_cover_set` | The journal on this host is older than the set | Put its latest copy back, or restore an earlier set |
+| `journal_copy_lacks_known_deletions` | The present database knows a deletion that the copy lacks, or that the journal on this host lacks because it is an older copy | Move the one on this host out, if there is one, and bring a later copy |
+| `live_journal_damaged` | The journal on this host cannot be read, so every set is refused | Move it out and bring its latest copy, or follow [this section](#when-the-journal-is-lost-everywhere) |
+| `live_journal_does_not_cover_set` | The journal on this host is older than the set | Move it out and bring its latest copy, or restore an earlier set |
 | `live_journal_of_another_database` | The journal on this host began after the set, or belongs to another installation. It repeats deletions that the set does not know | Restore a set taken after the time that the answer names. Without one, the owner decides what is given up; only then move the journal out of `journal/` as root, keep it, and send the request again |
 
-Services can write in `journal/` and `backups/`, so root puts a journal there only with these commands, which follow no
-link, after Justup was [stopped](#stop-justup); the restore starts it again. The first moves the present one out, the second places a copy, and the third
-gives the restore a signed copy with its manifest:
+Services can write in `journal/` and `backups/`, so root brings a journal only with these commands, which follow no
+link, after Justup was [stopped](#stop-justup); the restore starts it again. The first moves the present one out, and the second
+gives the restore a signed copy with its manifest. Never put a copy into `journal/` yourself: there it counts as the live
+one, and nothing checks its signature or its time:
 
 ```sh
-mv -T /srv/justup_preview/journal/deletion-journal.jsonl /srv/justup_preview/restore/deletion-journal.jsonl
-install -T -o justup-preview-api -g justup-backup -m 640 <copy> /srv/justup_preview/journal/deletion-journal.jsonl
+install -d -m 700 /srv/justup_preview/restore &&
+  mv -T /srv/justup_preview/journal/deletion-journal.jsonl /srv/justup_preview/restore/journal-$(date -u +%Y%m%dT%H%M%SZ).jsonl
 rm -rf /srv/justup_preview/backups/journal && cp -RPT <opened copy> /srv/justup_preview/backups/journal &&
   chown -RP justup-backup: /srv/justup_preview/backups/journal
 ```
+
+The restore refuses a copy that lacks the newest deletion the present database knows. When that database cannot be read, nothing
+compares them. Then only `journalCopiedAt` in the answer shows how old the copy is: what was deleted after that time is back
+until you [repeat it](#make-up-for-what-came-after-the-last-copies).
 
 When the database file is gone while the API or the runner still runs, the first request stops nothing and says so. The same
 request again gives the deleted file up.
@@ -442,8 +449,8 @@ After losing the host:
    [schema epoch](../../docs/schema.md) of the set, which is the release that wrote it if the epoch has changed since. Do
    steps 1, 2, 4 and 5: do not run `create-database`, and keep `/root/justup-release` for now. Do not deploy yet.
 2. Copy the opened files to the host and restore them with the `backupPublicKey` of the lost host, as root. The extracted
-   release does the work, because none is active, and no service starts. It is refused when a deletion journal is
-   on the new host already. It deletes the two directories once the database is in place:
+   release does the work, because none is active, and no service starts. When a deletion journal
+   is on the new host already, it is used if it covers the set; otherwise the restore is refused. It deletes the two directories once the database is in place:
 
    ```sh
    ssh root@<host> install -d -m 700 /srv/justup_preview/restore
@@ -500,11 +507,21 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
 2. Bring the set to `restore/`. On the same host, take it from the volume:
 
    ```sh
-   : ${aside:?} && install -d -m 700 $aside && [ ! -e $aside/set ] && cp -RP /srv/justup_preview/backups/<UTC time> $aside/set
+   : ${aside:?} && install -d -m 700 $aside && rm -f $aside/checked && [ ! -e $aside/set ] &&
+     cp -RP /srv/justup_preview/backups/<UTC time> $aside/set
    ```
 
    When this fails and `$aside/set` is there, it is the set of an earlier restore: delete it with `rm -r $aside/set` and repeat
-   the command. After losing the host, copy the opened set there instead, as in step 2 [above](#restore).
+   the command.
+
+   A new host has no `current`, which the functions need. There, first [create a database](#install-as-root), deploy the closed
+   configuration and [stop Justup](#stop-justup) again. Move the journal of that empty database out, or step 3 refuses it, and
+   copy the opened set to `restore/set` with `scp -r` as [above](#restore):
+
+   ```sh
+   install -d -m 700 /srv/justup_preview/restore && rm -f /srv/justup_preview/restore/checked &&
+     mv -T /srv/justup_preview/journal/deletion-journal.jsonl /srv/justup_preview/restore/empty-journal.jsonl
+   ```
 
    Check it, as the API's user on a copy. Go on only when the `set` it prints is the one you chose:
 
@@ -629,7 +646,8 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
 
    Then start the API and the runner with `systemctl enable --now`.
 7. Delete the earlier sets in `backups/`, which the new journal does not cover, and take a new one with
-   `systemctl start justup-backup.service`.
+   `systemctl start justup-backup.service`. Never restore a set or a journal from before the new journal: it brings back accounts
+   deleted since. The bucket keeps such copies for up to five days.
 8. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
    `justup-deploy start-backups restored`, and clear the halts of both model providers as after every [restore](#restore).
    Then open the site as in [First deployment](#first-deployment), step 5.
@@ -649,8 +667,9 @@ deletes no database and no journal of the host. The unfinished directory stays a
 rm -rf /srv/justup_preview/restore/checked /srv/justup_preview/restore/work/set /srv/justup_preview/restore/work/journal
 if [ ! -d /srv/justup_preview/restore/old ]; then
   echo 'Nothing to put back: state/ is untouched, or its restore was completed.'
-elif [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service justup-ingest.service |
-    grep -cE '^(inactive|failed)$')" != 3 ]; then
+elif [ "$(systemctl show --property=ActiveState --value justup-preview-api.service justup-preview-runner.service \
+    justup-ingest.service justup-backup.service |
+    grep -cE '^(inactive|failed)$')" != 4 ]; then
   echo 'Refused: Justup runs. Stop it first.' >&2; false
 else
   { [ ! -e /srv/justup_preview/state ] ||
@@ -668,13 +687,17 @@ When step 3 had already printed `"deletionJournal":"new"`, the next attempt refu
 from step 4. Only then, move it out before the next attempt:
 
 ```sh
-stopped && mv -T /srv/justup_preview/journal/deletion-journal.jsonl ${aside:?}/begun-$(date -u +%Y%m%dT%H%M%SZ).jsonl
+: ${aside:?} && stopped && mv -T /srv/justup_preview/journal/deletion-journal.jsonl $aside/begun-$(date -u +%Y%m%dT%H%M%SZ).jsonl
 ```
 
-After step 3 of the next attempt, add its deletions to the new journal, and do not look for them again:
+After step 3 of the next attempt, add the deletions of all these files to the new journal once, and do not look for them again. The
+command prints how many lines it added; they count as added in step 4. The files are read as the API's user, who could have put
+a link in their place:
 
 ```sh
-tail -n +2 ${aside:?}/begun-<UTC time>.jsonl | as_api /bin/sh -c 'cat >> "$JUSTUP_DELETION_JOURNAL_PATH"'
+: ${aside:?} && stopped && hand_over $aside/begun-*.jsonl && as_api /bin/sh -euc '
+  grep -hE "^\{\"(at|kept)\":.*\}$" /var/tmp/begun-*.jsonl > /var/tmp/found || [ $? = 1 ]
+  sort -u /var/tmp/found | tee -a "$JUSTUP_DELETION_JOURNAL_PATH" | wc -l'
 ```
 
 ## justup-deploy
@@ -1123,12 +1146,17 @@ the backup's program could exchange files while root copies them. The restore st
 
 ```sh
 install -d -m 700 /srv/justup_preview/restore
-[ ! -e /srv/justup_preview/restore/set ] && cp -RPT /srv/justup_preview/backups/<set> /srv/justup_preview/restore/set &&
-  justup-deploy restore-opened <old backupPublicKey>
+if [ -e /srv/justup_preview/restore/set ]; then
+  echo 'Refused: restore/set is there from an earlier restore.' >&2
+else
+  cp -RPT /srv/justup_preview/backups/<set> /srv/justup_preview/restore/set && justup-deploy restore-opened <old backupPublicKey>
+fi
 ```
 
-When the old key has leaked, its signature proves nothing by itself: use only a set that never left the host, or an object that the bucket shows as stored
-before the leak.
+When it refuses for that reason, delete the old set with `rm -r /srv/justup_preview/restore/set` and repeat the command.
+
+When the old key has leaked, its signature proves nothing by itself: use only a set that never left the host, or an object that
+the bucket shows as stored before the leak.
 
 **Ingress secret.** The API and the site's Worker each know one value, so the site has no search and no sign-in from the moment the
 host has the new one until the Worker has it. Have both commands ready. Deploy the host first, because it can return to the
