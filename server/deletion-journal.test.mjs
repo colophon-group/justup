@@ -23,7 +23,8 @@ const AT = Date.parse('2026-12-01T12:00:00Z'), ORIGIN = 'https://preview.example
 function storage(t) {
   const dir = mkdtempSync(join(tmpdir(), 'justup-journal-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dbPath = databaseFile(join(dir, 'live.sqlite'), { now: () => AT }), journalPath = deletionJournalPath(dbPath);
-  return { dir, dbPath, journalPath, lines: () => readFileSync(journalPath, 'utf8').trimEnd().split('\n').slice(1).map(line => JSON.parse(line)) };
+  // The deletions, without the line that says that the site was open.
+  return { dir, dbPath, journalPath, lines: () => readFileSync(journalPath, 'utf8').trimEnd().split('\n').slice(1).map(line => JSON.parse(line)).filter(line => line.opened === undefined) };
 }
 async function start(t, files, { now = () => AT, report, signIn = false } = {}) {
   const sourceCommit = 'a'.repeat(40);
