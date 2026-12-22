@@ -56,10 +56,10 @@ export const messages = {
   "{count} new ↑": ["{count} neu ↑", "Nouveautés : {count} ↑", "Novità: {count} ↑", "Novedades: {count} ↑"],
   "Last checked": ["Zuletzt geprüft", "Dernière vérification", "Ultima verifica", "Última comprobación"],
   "A listing can report more than one workplace mode.": ["Eine Anzeige kann mehrere Arbeitsmodelle nennen.", "Une offre peut indiquer plusieurs modes de travail.", "Un annuncio può indicare più modalità di lavoro.", "Una oferta puede indicar varias modalidades de trabajo."],
-  "{stated} specified · {unknown} not specified": ["{stated} mit Angabe · {unknown} ohne Angabe", "{stated} renseignées · {unknown} non renseignées", "{stated} con indicazione · {unknown} senza indicazione", "{stated} con datos · {unknown} sin datos"],
-  "{labelled} labelled · {unknown} unlabelled": ["{labelled} zugeordnet · {unknown} ohne Zuordnung", "{labelled} catégorisées · {unknown} sans catégorie", "{labelled} con categoria · {unknown} senza categoria", "{labelled} con categoría · {unknown} sin categoría"],
+  "{stated} specified · {unknown} not specified": ["{stated} mit Angabe · {unknown} ohne Angabe", "Renseignées : {stated} · non renseignées : {unknown}", "{stated} con indicazione · {unknown} senza indicazione", "{stated} con datos · {unknown} sin datos"],
+  "{labelled} labelled · {unknown} unlabelled": ["{labelled} zugeordnet · {unknown} ohne Zuordnung", "Catégorisées : {labelled} · sans catégorie : {unknown}", "{labelled} con categoria · {unknown} senza categoria", "{labelled} con categoría · {unknown} sin categoría"],
   "Your visitor search session expired. Reconnect to start a new search.": ["Deine Besuchersitzung ist abgelaufen. Verbinde dich erneut, um eine neue Suche zu starten.", "Votre session de recherche visiteur a expiré. Rétablissez la connexion au service pour lancer une nouvelle recherche.", "La sessione di ricerca visitatore è scaduta. Riconnettiti per iniziare una nuova ricerca.", "Tu sesión de búsqueda de visitante ha caducado. Vuelve a conectarte para iniciar una nueva búsqueda."],
-  "Your earlier check was interrupted. Submit this text when you want to try again.": ["Deine vorige Prüfung wurde unterbrochen. Sende diesen Text, wenn du es erneut versuchen möchtest.", "La vérification précédente a été interrompue. Envoyez ce texte quand vous souhaitez réessayer.", "La verifica precedente è stata interrotta. Invia questo testo quando vuoi riprovare.", "La comprobación anterior se interrumpió. Envía este texto cuando quieras volver a intentarlo."],
+  "Your earlier check was interrupted. Submit this text when you want to try again.": ["Die vorige Prüfung deiner Suche wurde unterbrochen. Sende diesen Text, wenn du es erneut versuchen möchtest.", "La vérification précédente a été interrompue. Envoyez ce texte quand vous souhaitez réessayer.", "La verifica precedente è stata interrotta. Invia questo testo quando vuoi riprovare.", "La comprobación anterior se interrumpió. Envía este texto cuando quieras volver a intentarlo."],
   "Sign in to keep your searches and continue.": ["Melde dich an, um deine Suchen zu behalten und fortzufahren.", "Connectez-vous pour conserver vos recherches et continuer.", "Accedi per conservare le tue ricerche e continuare.", "Inicia sesión para conservar tus búsquedas y continuar."],
   "Sign in to continue": ["Anmelden und fortfahren", "Se connecter pour continuer", "Accedi per continuare", "Inicia sesión para continuar"],
   "Viewed": [
@@ -672,9 +672,9 @@ export const messages = {
   ],
   "Before signing in, read our": [
     "Lies vor der Anmeldung unsere",
-    "Avant de vous connecter, lisez notre",
+    "Avant de vous connecter, lisez :",
     "Prima di accedere, leggi:",
-    "Antes de iniciar sesión, lee nuestro"
+    "Antes de iniciar sesión, lee:"
   ],
   "See monitored companies": [
     "Überwachte Unternehmen ansehen",
@@ -1352,9 +1352,9 @@ export const messages = {
   ],
   "Search interpretation is unavailable right now. Your accepted searches remain available.": [
     "Die Suchauswertung ist gerade nicht verfügbar. Deine bestätigten Suchen bleiben verfügbar.",
-    "L’interprétation des recherches est indisponible. Vos recherches validées restent accessibles.",
-    "L’interpretazione della ricerca non è disponibile. Le ricerche confermate restano accessibili.",
-    "La interpretación de búsquedas no está disponible. Tus búsquedas aceptadas siguen disponibles."
+    "L’interprétation des recherches est momentanément indisponible. Vos recherches validées restent accessibles.",
+    "L’interpretazione della ricerca non è disponibile al momento. Le ricerche confermate restano accessibili.",
+    "La interpretación de búsquedas no está disponible en este momento. Tus búsquedas aceptadas siguen disponibles."
   ],
   "Some requirements cannot be applied.": [
     "Einige Anforderungen lassen sich nicht anwenden.",
@@ -1663,7 +1663,7 @@ export const messages = {
     "Erstmals gesehen: {date}",
     "Repérée le {date}",
     "Prima rilevazione: {date}",
-    "Visto por primera vez el {date}"
+    "Primera detección: {date}"
   ],
   "The company catalogue is unavailable until the service reconnects.": [
     "Der Unternehmenskatalog ist bis zur Wiederverbindung nicht verfügbar.",
@@ -1880,10 +1880,10 @@ export const messages = {
     "Sin ofertas patrocinadas."
   ],
   "Employers can’t pay to move a job up. Matching results are always ordered newest first.": [
-    "Arbeitgeber können keine bessere Platzierung kaufen. Passende Stellen stehen immer nach Aktualität sortiert.",
+    "Arbeitgeber können keine bessere Platzierung kaufen. Bei passenden Stellen stehen die neuesten immer oben.",
     "Les employeurs ne peuvent pas payer pour remonter une offre. Les résultats correspondants sont toujours classés du plus récent au plus ancien.",
     "I datori di lavoro non possono pagare per far salire un’offerta. Le offerte corrispondenti sono sempre ordinate dalla più recente.",
-    "Las empresas no pueden pagar para subir una oferta. Los resultados siempre se ordenan del más reciente al más antiguo."
+    "Las empresas no pueden pagar para que una oferta aparezca antes. Los resultados siempre se ordenan del más reciente al más antiguo."
   ],
   "Last 14 days. Always.": [
     "Letzte 14 Tage. Immer.",
@@ -1933,7 +1933,7 @@ export const messages = {
   "No previous-week baseline": ["Noch keine Vorwochenbasis", "Pas encore de semaine de référence", "Nessuna settimana precedente di riferimento", "Sin semana anterior de referencia"],
   "Updates delayed": ["Aktualisierung verzögert", "Mises à jour retardées", "Aggiornamenti in ritardo", "Actualizaciones retrasadas"],
   "New at the source.": ["Neu an der Quelle.", "Du nouveau à la source.", "Novità alla fonte.", "Nuevas en la fuente."],
-  "History range": ["Zeitraum", "Période historique", "Periodo storico", "Periodo histórico"],
+  "History range": ["Zeitraum", "Période affichée", "Periodo storico", "Periodo histórico"],
   "new / 7 days": ["neu / 7 Tage", "nouvelles / 7 jours", "nuovi / 7 giorni", "nuevas / 7 días"],
   "Line: 7-day listing volume": ["Linie: Stellen der letzten 7 Tage", "Courbe : volume sur 7 jours", "Linea: annunci degli ultimi 7 giorni", "Línea: volumen de ofertas en 7 días"],
   "Bars: new listings per day": ["Balken: neue Stellen pro Tag", "Barres : nouvelles offres par jour", "Barre: nuovi annunci al giorno", "Barras: nuevas ofertas por día"],
@@ -1995,7 +1995,7 @@ export const messages = {
   "ON OUR RADAR": ["AUF UNSEREM RADAR", "SUR NOTRE RADAR", "SUL NOSTRO RADAR", "EN NUESTRO RADAR"],
   "Its hiring history starts when we begin checking the career pages.": ["Der Verlauf beginnt mit der Prüfung der Karriereseiten.", "L’historique commence avec le suivi des pages carrière.", "Lo storico delle offerte inizia quando cominciamo a controllare le pagine carriere.", "El historial empezará cuando monitoricemos sus páginas de empleo."],
   "Every company we monitor. On the record.": ["Alle Unternehmen, die wir überwachen. Offen dokumentiert.", "Toutes les entreprises que nous suivons. En toute transparence.", "Tutte le aziende che monitoriamo. Nero su bianco.", "Todas las empresas que monitorizamos. A la vista."],
-  "monitoring": ["Wird überwacht", "Suivi actif", "in monitoraggio", "en monitorización"],
+  "monitoring": ["überwacht", "Suivi actif", "in monitoraggio", "en monitorización"],
   "Company filters": ["Unternehmensfilter", "Filtres des entreprises", "Filtri aziende", "Filtros de empresas"],
   "Followed": ["Folge ich", "Suivies", "Seguite", "Seguidas"],
   "Requested": ["Angefragt", "Demandées", "Richieste", "Solicitadas"],
@@ -2070,7 +2070,7 @@ export const messages = {
   "The email comes from Justup. The code expires in 10 minutes.": ["Die E-Mail kommt von Justup. Der Code läuft in 10 Minuten ab.", "L’e-mail vient de Justup. Le code expire dans 10 minutes.", "L’email arriva da Justup. Il codice scade tra 10 minuti.", "El correo viene de Justup. El código caduca en 10 minutos."],
   "Check the email address.": ["Prüfe die E-Mail-Adresse.", "Vérifiez l’adresse e-mail.", "Controlla l’indirizzo email.", "Revisa la dirección de correo."],
   "We can’t send more codes right now.": ["Wir können gerade keine weiteren Codes senden.", "Nous ne pouvons plus envoyer de codes pour le moment.", "Al momento non possiamo inviare altri codici.", "Ahora mismo no podemos enviar más códigos."],
-  "We can’t send more codes right now. Codes are sent again from {time}.": ["Wir können gerade keine weiteren Codes senden. Ab {time} senden wir wieder Codes.", "Nous ne pouvons plus envoyer de codes pour le moment. L’envoi reprend le {time}.", "Al momento non possiamo inviare altri codici. L’invio riprende il giorno {time}.", "Ahora mismo no podemos enviar más códigos. Volveremos a enviarlos a partir del {time}."],
+  "We can’t send more codes right now. Codes are sent again from {time}.": ["Wir können gerade keine weiteren Codes senden. Der Versand beginnt wieder am {time}.", "Nous ne pouvons plus envoyer de codes pour le moment. L’envoi reprend le {time}.", "Al momento non possiamo inviare altri codici. L’invio riprende il giorno {time}.", "Ahora mismo no podemos enviar más códigos. Volveremos a enviarlos a partir del {time}."],
   "Too many tries. Try again in {minutes} min.": ["Zu viele Versuche. Versuche es in {minutes} Min. erneut.", "Trop de tentatives. Réessayez dans {minutes} min.", "Troppi tentativi. Riprova tra {minutes} min.", "Demasiados intentos. Vuelve a intentarlo en {minutes} min."],
   "We sent a sign-in code to {email}.": ["Wir haben einen Anmeldecode an {email} geschickt.", "Nous avons envoyé un code de connexion à {email}.", "Abbiamo inviato un codice di accesso a {email}.", "Hemos enviado un código de acceso a {email}."],
   "Sign-in code": ["Anmeldecode", "Code de connexion", "Codice di accesso", "Código de acceso"],

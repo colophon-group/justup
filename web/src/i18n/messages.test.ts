@@ -145,6 +145,8 @@ const departures: Partial<Record<MessageKey, Partial<Record<Translated, string>>
   'New at the source.': { es: correction },
   'Before we started watching': { es: correction },
   'No coverage': { es: correction },
+  'History range': { fr: correction },
+  'Employers can’t pay to move a job up. Matching results are always ordered newest first.': { de: correction, es: correction },
   'new listings observed': { de: correction },
   'listings report pay': { fr: correction, es: correction },
   'Where the demand is.': { de: correction },

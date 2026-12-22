@@ -1,5 +1,5 @@
 // The company hiring report. Every section renders only from facts the company and its report supply.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FollowButton, FollowNotice } from "./FollowButton.tsx";
 import type { FollowControl } from "./useFollows.ts";
 import { pageHref, replaceLocation } from '../../app/useRoute.ts';
@@ -8,6 +8,7 @@ import { ApiError, type ApiClient, errorText, isAbortError } from '../../api/cli
 import type { PublicDocumentState } from '../../public/metadata.ts';
 import type { Company, CompanyReport } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
+import { useFocusAfterRemoval } from '../../shared/useFocusAfterRemoval.ts';
 import { coverageLabel, isBeingAdded, listingsUpdated, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
 import { HiringOverTime } from './HiringOverTime.tsx';
 import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics } from './ReportFigures.tsx';
@@ -28,10 +29,12 @@ function ReportPending({ beingAdded }: { beingAdded: boolean }) {
 
 function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyReport | null; pending: boolean; failed: boolean; onRetry: () => void }) {
   const { t, locale } = useInterfaceLocale();
+  const keepFocus = useFocusAfterRemoval();
+  const section = useRef<HTMLElement>(null);
   const items = report?.sourceChecks.items ?? [];
   const links = items.flatMap(item => item.publicLink ? [item.publicLink.url] : []);
   const checked = items.reduce<string | null>((latest, item) => item.lastVerifiedAt && (!latest || Date.parse(item.lastVerifiedAt) > Date.parse(latest)) ? item.lastVerifiedAt : latest, null);
-  return <section className="report-record" aria-labelledby="report-record-title">
+  return <section className="report-record" ref={section} tabIndex={-1} aria-labelledby="report-record-title">
     <div>
       <span className="eyebrow">{t('ON THE RECORD')}</span>
       <h2 id="report-record-title">{t('Check the sources.')}</h2>
@@ -46,7 +49,7 @@ function ReportRecord({ report, pending, failed, onRetry }: { report: CompanyRep
         })}</ul>
       </div> : pending && !checked ? <p className="last-check">{t('Not checked yet')}</p> : null}
       {failed ? <><p role="status">{t('Report unavailable.')}</p>
-        <button className="button outline" onClick={onRetry}>{t('Try again')}</button></> : null}
+        <button className="button outline" onClick={event => { keepFocus(event, () => section.current); onRetry(); }}>{t('Try again')}</button></> : null}
       {report?.reportState === 'stale' ? <p className="report-coverage-warning">{t('Updates are delayed. Comparisons resume when coverage returns.')}</p> : null}
       <a className="report-request" href={pageHref('request', locale)}>{t('Missing a company?')} <b>{t('Send us a lead')} ↗</b></a>
     </div>
@@ -74,6 +77,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
     }).catch(failure => { if (!isAbortError(failure) && !controller.signal.aborted) setReportRead('failed'); });
     return () => controller.abort();
   }, [client, id, initialReport, reportRetry]);
+  const keepFocus = useFocusAfterRemoval();
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (initialCompany?.id === id && retry === 0) return;
@@ -89,7 +93,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
     onDocumentState?.(id, { outcome: error ? error.missing ? 'not-found' : 'unavailable' : company ? 'ready' : 'pending', company: company ?? undefined });
   }, [id, company, error, onDocumentState]);
   const monitoringTime = useMonitoringClock([company?.setup], monitoringClock);
-  if (error) return <section id="company-page" className="page empty-state"><a className="back" href={pageHref("jobs", locale)}>{t("← Back to search")}</a><h1>{t(error.missing ? 'Page not found.' : 'Report unavailable.')}</h1>{!error.missing ? <p role="status">{notice(error.message)}</p> : null}{!error.missing ? <button className="button outline" onClick={() => setRetry(value => value + 1)}>{t("Try again")}</button> : null}</section>;
+  if (error) return <section id="company-page" className="page empty-state"><a className="back" href={pageHref("jobs", locale)}>{t("← Back to search")}</a><h1>{t(error.missing ? 'Page not found.' : 'Report unavailable.')}</h1>{!error.missing ? <p role="status">{notice(error.message)}</p> : null}{!error.missing ? <button className="button outline" onClick={event => { keepFocus(event, () => document.getElementById('main')); setRetry(value => value + 1); }}>{t("Try again")}</button> : null}</section>;
   if (!company) return <section id="company-page" className="page empty-state"><p role="status">{t("Opening the company report…")}</p></section>;
   const companyReport = report?.companyId === id ? report : null;
   // The public report and positions do not know a company that is still being added.

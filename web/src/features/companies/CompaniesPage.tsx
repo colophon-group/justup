@@ -8,6 +8,7 @@ import type { PublicBootstrap } from '../../public/bootstrap.ts';
 import { openPage, pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { CompanyMark } from '../../shared/CompanyMark.tsx';
+import { useFocusAfterRemoval } from '../../shared/useFocusAfterRemoval.ts';
 import { useViewportReveal } from '../../shared/useViewportReveal.ts';
 import {
   canPrioritize, catalogueCount, catalogueEmptyState, catalogueEndLine, catalogueStatus, companyCountText, monitoringCount,
@@ -50,6 +51,8 @@ export function CompaniesPage({ client, active, connected = true, session = null
   const [nextCursor, setNextCursor] = useState(initialCatalogue?.nextCursor ?? null);
   // A document opened at a continuation link starts mid-list, so its rows are not the whole list.
   const [fromStart, setFromStart] = useState(!initialCatalogue?.cursor);
+  const keepFocus = useFocusAfterRemoval();
+  const heading = useRef<HTMLHeadingElement>(null);
   const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'failed'>(initialCompanies ? 'ready' : 'idle');
   const [paging, setPaging] = useState(false);
   const [error, setError] = useState('');
@@ -156,7 +159,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
       <label htmlFor="company-query">{t('Find a company')}</label>
       <div className="query-field"><input ref={queryInput} id="company-query" name="q" maxLength={100} type="search" placeholder={t("Company name")} autoComplete="off" value={query} onChange={event => setQuery(event.target.value)} /><button className="search-submit" type="submit">{t("Search")} <span aria-hidden="true">↵</span></button></div>
     </form>
-    <div className="section-heading"><h1>{t('The sources.')}</h1><a className="button dark" href={requestHref}>{t('Request a company +')}</a></div>
+    <div className="section-heading"><h1 ref={heading} tabIndex={-1}>{t('The sources.')}</h1><a className="button dark" href={requestHref}>{t('Request a company +')}</a></div>
     <div className="catalogue-toolbar">
       <div className="status-filters" role="group" aria-label={t('Company filters')}>{views.map(option => <button key={option} ref={option === 'followed' ? followedFilter : undefined} type="button" data-status={option} aria-pressed={option === view} onClick={() => setView(option)}>
         {t(option === 'all' ? 'All companies' : option === 'followed' ? 'Followed' : 'Requested')}{option === 'requested' && requests.loaded && !requests.refreshing && requests.items.size ? ` (${requests.items.size.toLocaleString(locale)})` : null}
@@ -187,7 +190,7 @@ export function CompaniesPage({ client, active, connected = true, session = null
       </article>;
     })}</div>
     <div id="company-tail" ref={tail} hidden={!!empty}><div id="company-scroll-status" role="status" aria-live="polite">
-      {!connected ? <p>{t('The company catalogue is unavailable until the service reconnects.')}</p> : error ? <p>{notice(error)} <button className="text-link" onClick={() => reload()}>{t('Reload directory')}</button></p>
+      {!connected ? <p>{t('The company catalogue is unavailable until the service reconnects.')}</p> : error ? <p>{notice(error)} <button className="text-link" onClick={event => { keepFocus(event, () => heading.current); reload(); }}>{t('Reload directory')}</button></p>
         : status === 'loading' || paging ? <span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t('Loading more companies…')}</span>
           : status === 'idle' ? <p>{t('The company catalogue is unavailable until the service reconnects.')}</p>
             : visible.length < rows.length || revealing || nextCursor ? null
