@@ -7,7 +7,7 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 
 | File | Role |
 | --- | --- |
-| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 60 minutes (the run ends itself at its [55-minute deadline](../../docs/job-data.md#deadline)), 512 MiB, half a core at `Nice=10`. |
+| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 60 minutes (the run ends itself at its [55-minute deadline](../../docs/job-data.md#deadline)), 256 MiB, half a core at `Nice=10`. |
 | `justup-ingest.timer` | Starts the service at minute 30 of every hour. A start that finds a run still going is skipped, which is not a failure. |
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
@@ -41,10 +41,10 @@ with the unit's identity and limits and the flag:
 
 ```sh
 sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=justup-preview.slice \
-  -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=512M -p CPUQuota=50% -p BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp \
+  -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=256M -p CPUQuota=50% -p BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp \
   -p WorkingDirectory=/srv/justup_preview/current/app -p EnvironmentFile=/srv/justup_preview/current/config/ingest.env \
   -E JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite -E JUSTUP_SHARED_STATE=true \
-  /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop
+  /srv/justup_preview/current/runtime/bin/node --max-semi-space-size=4 server/ingest.mjs --accept-drop
 ```
 
 If the log line of the refused run shows mostly `redated` postings, do not use the flag: the source changed their first
