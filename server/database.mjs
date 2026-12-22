@@ -67,8 +67,11 @@ export function checkDatabase(path, { state = 'live' } = {}) {
   // SQLite writes a log or a journal that lies beside a file into it, also one that another database left. A copy has none of
   // its own. A new or a prepared database has no log before its first opening, which changes the header before it makes one;
   // a -journal can be its own, from a write that was cut off, and SQLite needs it then.
+  // A set that was put in place without its preparation is not live, and the first program that opens it leaves a log of its own:
+  // under `any` that is allowed once the header says so. A -journal beside it stays foreign.
   // These files may be the last way to the other database's newest rows, so nothing here moves or deletes them.
-  if (isLive && state !== 'copy' ? isThere(`${path}-wal`) && !usesLog && !readHeader(path).usesLog : hasSideFile(path)) throw refusal('database_has_old_wal');
+  const own = isLive ? state !== 'copy' : state === 'any' && !isThere(`${path}-journal`) && usesLog;
+  if (own ? isThere(`${path}-wal`) && !usesLog && !readHeader(path).usesLog : hasSideFile(path)) throw refusal('database_has_old_wal');
   return mark;
 }
 function open(location, options = {}) {

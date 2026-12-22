@@ -557,6 +557,17 @@ class Host:
             raise Refused(f"Not a Justup unit: {', '.join(foreign) or 'none given'}")
         return self._run("systemctl", verb, *(() if wait else ("--no-block",)), *units)
 
+    def runs(self, unit: str) -> bool:
+        """Whether this unit, or any that fits the pattern, has a process. `is-active` fails also for a one-shot unit at work, which
+        is `activating`, so its words count. For a pattern without a loaded unit it fails and prints none."""
+        try:
+            states = self.systemctl("is-active", unit)
+        except subprocess.CalledProcessError as error:
+            if error.returncode not in (3, 4):
+                raise Refused(f"The service manager does not say whether {unit} runs") from None
+            states = error.stdout or ""
+        return not {"inactive", "failed", "unknown"}.issuperset(states.split())
+
     def write(self, path: Path, content: bytes, mode: int, group: int = 0) -> None:
         temporary = path.with_name(f".{path.name}.new")
         temporary.unlink(missing_ok=True)
@@ -1413,6 +1424,7 @@ class Host:
             return {"restoredBilling": "not_restored"}
         if not slot:
             raise Refused("There is no release")
+        self.return_logs(mark)
         self.check_database(slot)
         if not mark:
             print("Note: no restore is open; this only compares again", file=sys.stderr, flush=True)
@@ -1431,6 +1443,7 @@ class Host:
             raise Refused("Nothing has to be skipped here; send check-billing")
         if mark["billing"] != "unknown":
             raise Refused("This site had a Stripe key when it was restored, so people may have paid. Deploy a configuration with the key, and send check-billing")
+        self.return_logs(mark)
         self.check_database(slot)
         if self.application("stripe-customers")["stripe"] != "none":
             raise Refused("The database has customers of Stripe. Deploy a configuration with the key, and send check-billing")
@@ -1446,6 +1459,24 @@ class Host:
             if self.failure_code(error) != "not_restored":
                 raise Refused("That nobody ever paid could not be recorded. What was stopped stays stopped") from None
             return {"restoredBilling": "not_restored"}
+
+    def return_logs(self, mark: dict) -> None:
+        """A restore that was cut off in the middle of the swap can leave the old database in place and its log beside the backups.
+        Without the log its last changes are lost, so it goes back before anything opens that database. Nothing runs then."""
+        state = self.volume / "state"
+        for aside in (self.volume / "backups" / entry["aside"] for entry in mark.get("restored", [])):
+            try:
+                same = os.path.samestat((aside / DATABASE).lstat(), (state / DATABASE).lstat())
+            except FileNotFoundError:
+                continue
+            logs = [name for name in LOGS_OF_DATABASE if os.path.lexists(aside / name)] if same else []
+            for name in logs:
+                os.replace(aside / name, state / name)
+                # Two names of one file stay both. A log that is still there later would go beside a database that went on.
+                (aside / name).unlink(missing_ok=True)
+            if logs:
+                self.sync(state)
+                self.sync(aside)
 
     def finish_restore(self) -> None:
         """Start what a restore stopped. A release that was only switched to meanwhile has to prove itself like any other.
@@ -1567,9 +1598,8 @@ class Host:
         self.check_mounted()
         if not self.link("current"):
             raise Refused("There is no release")
-        for unit in (*SERVICES[:2], INGEST[1], ACCEPT_DROP, BACKUP[1]):
-            with contextlib.suppress(subprocess.CalledProcessError):
-                self.systemctl("is-active", unit)
+        for unit in (*SERVICES[:2], INGEST[1], ACCEPTED_DROPS, BACKUP[1]):
+            if self.runs(unit):
                 raise Refused(f"{unit} runs. Stop Justup first; nothing was recorded")
         return self.application("record-deletion", account, writes=f"{VOLUME}/state {VOLUME}/journal")
 
@@ -1623,13 +1653,17 @@ class Host:
     def create_database(self, directory: str, expected: str) -> dict:
         """The first database of a new installation, made once by the API's user. Nothing else ever makes one."""
         self.check_mounted()
-        if self.link("current") or self.restoring():
+        if self.link("current") or self.restore_mark().get("restored"):
             raise Refused("This host is not new: a release is active or a restore is open. A lost database comes back with a restore")
         state, journal = self.volume / "state", self.volume / "journal" / JOURNAL
         if any(os.path.lexists(state / name) for name in (DATABASE, *LOGS_OF_DATABASE)):
             raise Refused("A database or its log is there already (database_exists); nothing was changed")
         if os.path.lexists(journal):
             raise Refused(f"Only the deletion journal of a database is there (database_journal_left); nothing was changed. {JOURNAL_LEFT}")
+        # A restore that was cut off before it put anything in place is given up.
+        shutil.rmtree(self.volume / "restore/work", ignore_errors=True)
+        if self.restore_unfinished():
+            self.end_restore()
         with self.unpacked_release(directory, expected) as slot:
             try:
                 result = json.loads(self.transient(("server/main.mjs", "--create-database"), user="justup-preview-api", temporary=f"{VOLUME}/tmp/api", seconds=120, release=f"{VOLUME}/releases/{slot.name}", more={
@@ -1656,12 +1690,15 @@ class Host:
             raise Refused(f"The running release has other versions of {', '.join(different)}, so it may not start again; deploy first")
         if not chosen.is_dir() or chosen.is_symlink():
             raise Refused("There is no such backup; status lists those of this host")
+        # Without an entry nothing was put in place, so the present database is still the one from before.
+        proven, earlier = mark["proven"] if mark else good.name if good else "", bool(mark.get("restored"))
         self.replaced, result = False, {}
         root, work = self.volume / "restore", self.volume / "restore/work"
         self.make_directory(root, 0o700, 0, 0)
         if not program:
             self.check_held_database()
         shutil.rmtree(work, ignore_errors=True)
+        self.return_logs(mark)
         try:
             if not mark:
                 # Before the first copy, so that check-billing also deletes what is left when this is cut off early.
@@ -1684,10 +1721,10 @@ class Host:
             # While a restore is open the present database can be a restored one, which knows nobody who paid since. Then, and
             # when it cannot be read, a release before this one that had a key means that people may have paid.
             previous = self.link("previous")
-            sold = (mark or stripe == "unknown") and previous is not None and self.sells(previous)
-            billing = "compare" if sells or sold or stripe == "found" or mark.get("billing") == "compare" else "unknown" if mark or program or stripe == "unknown" else "none"
+            sold = (earlier or stripe == "unknown") and previous is not None and self.sells(previous)
+            billing = "compare" if sells or sold or stripe == "found" or mark.get("billing") == "compare" else "unknown" if earlier or program or stripe == "unknown" else "none"
             try:
-                self.write(self.volume / RESTORING, json.dumps({**mark, "stopping": True, "proven": mark["proven"] if mark else good.name if good else "", "billing": billing}).encode(), 0o600)
+                self.write(self.volume / RESTORING, json.dumps({**mark, "stopping": True, "proven": proven, "billing": billing}).encode(), 0o600)
                 self.sync(self.volume)
                 self.stop_all()
                 result = self.application("restore", name, key, **place)
@@ -1701,8 +1738,8 @@ class Host:
             except BaseException as error:
                 # Once the database is replaced it stays closed until it was compared, whatever ended this. So does an earlier
                 # restored database that was never compared.
-                if not self.replaced and not mark:
-                    if good:
+                if not self.replaced and not earlier:
+                    if proven:
                         self.start_old_database(error)
                     else:
                         self.end_restore()
@@ -1796,7 +1833,7 @@ class Host:
             self.own(name, os.O_RDONLY | os.O_NONBLOCK, mode, self.account("justup-preview-api")[0], self.group(group), prepared)
         # Noted first: if this is cut off after the swap, the same request must not take away what was written since.
         mark = self.restore_mark()
-        self.write(self.volume / RESTORING, json.dumps({**mark, "restored": [*mark.get("restored", []), {**restored, "file": os.stat(DATABASE, dir_fd=prepared, follow_symlinks=False).st_ino}]}).encode(), 0o600)
+        self.write(self.volume / RESTORING, json.dumps({**mark, "restored": [*mark.get("restored", []), {**restored, "aside": aside.name, "file": os.stat(DATABASE, dir_fd=prepared, follow_symlinks=False).st_ino}]}).encode(), 0o600)
         self.sync(self.volume)
         waiting = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
         old = [name for name in (*new, *LOGS_OF_DATABASE) if not name.endswith("-shm") and live[name].exists()]

@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import datetime
+import fnmatch
 import gzip
 import hashlib
 import http.client
@@ -92,6 +93,8 @@ class DeployTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root)
         self.commands, self.broken, self.free, self.ticks = [], set(), 20 * 1000**3, 0
         self.old_logs, self.dead_units, self.version_error, self.mounted, self.accepted = "", set(), None, False, None
+        # The state of each loaded unit, for a test that asks for more than whether one is dead.
+        self.unit_states = None
         self.ingest_log, self.answer, self.billing, self.ready = "", {"event": "restore", "status": "succeeded"}, {"restoredBilling": "checked"}, ("preview.sqlite",)
         # As on a server: a public address of each kind beside addresses that every unit denies already.
         self.addresses = {"lo": ["127.0.0.1", "::1"], "eth0": ["203.0.113.7", "2001:db8::7", "fe80::1"], "docker0": ["172.17.0.1"], "empty": []}
@@ -178,6 +181,11 @@ class DeployTest(unittest.TestCase):
                 self.api_open = None
             elif command[1] == "restart":
                 self.api_open = self.api_opened_by()
+        if command[1] == "is-active" and self.unit_states is not None:
+            states = [state for unit, state in self.unit_states.items() if any(fnmatch.fnmatchcase(unit, word) for word in command[2:])]
+            if "active" not in states:
+                raise subprocess.CalledProcessError(3 if states else 4, command, output="".join(f"{state}\n" for state in states))
+            return "".join(f"{state}\n" for state in states)
         # Like the real one: several units are active when any one of them is.
         if command[1] == "is-active" and self.dead_units.issuperset(command[2:]):
             raise subprocess.CalledProcessError(3, command, output="inactive\n")
@@ -876,8 +884,8 @@ class DeployTest(unittest.TestCase):
         for change, opens in ((lambda: None, True), (lambda: self.ask("close"), False), (lambda: self.deploy_kind("changed", config=approving("changed")), False)):
             self.ask(f"open {RELEASES[0][1]}")
             self.billing = self.failure("stripe_refused")
-            with self.assertRaises(tool.Refused):
-                self.ask(f"restore {SET} {SET}")
+            with self.assertRaisesRegex(tool.Refused, "comparison with Stripe failed"):
+                self.ask(f"restore {SET} {SET} {self.ask('status')['lastRestore']['endedAt']}")
             self.billing = {"restoredBilling": "checked"}
             self.commands.clear()
             change()
@@ -1752,13 +1760,17 @@ class DeployTest(unittest.TestCase):
         self.commands.clear()
         with self.assertRaisesRegex(tool.Refused, "Stop Justup first; nothing was recorded"):
             record()
-        units = {*tool.SERVICES[:2], tool.INGEST[1], tool.ACCEPT_DROP, tool.BACKUP[1]}
-        for unit in units:
-            self.dead_units = units - {unit}
-            with self.subTest(unit), self.assertRaisesRegex(tool.Refused, f"{unit} runs"):
+        # A one-shot unit is `activating` while it works, and a pattern finds only the instances that are loaded.
+        drop = "justup-ingest-accept-drop@305.service"
+        for unit, state in (*((unit, "active") for unit in tool.SERVICES[:2]), *((unit, "activating") for unit in (tool.INGEST[1], drop, tool.BACKUP[1])), (drop, "deactivating")):
+            self.unit_states = {**dict.fromkeys((*tool.SERVICES[:2], tool.INGEST[1], tool.BACKUP[1]), "inactive"), unit: state}
+            with self.subTest(unit), self.assertRaisesRegex(tool.Refused, f"{re.escape(tool.ACCEPTED_DROPS if unit == drop else unit)} runs"):
+                record()
+        with mock.patch.object(self.host, "systemctl", side_effect=subprocess.CalledProcessError(1, ("systemctl",), output="")):
+            with self.assertRaisesRegex(tool.Refused, "does not say whether"):
                 record()
         self.assertFalse([command for command in self.commands if command[0] == "systemd-run"])
-        self.dead_units, self.answer = units, {"event": "record_deletion", "deletionsToRepeat": 3}
+        self.unit_states[drop], self.answer = "failed", {"event": "record_deletion", "deletionsToRepeat": 3}
         self.assertEqual(record(), self.answer)
         self.assertEqual(self.commands[-1][-3:], ("deploy/host/operator.mjs", "record-deletion", "acc_1"))
         self.assertIn(f"--property=ReadWritePaths={tool.VOLUME}/state {tool.VOLUME}/journal", self.commands[-1])
@@ -1779,10 +1791,10 @@ class DeployTest(unittest.TestCase):
         beside.write_bytes(journal)
         swap = os.replace
 
-        def fail(source, target):
-            if Path(target) == live and Path(source).parent.name == "ready":
+        def fail(source, target, **options):
+            if Path(target) == live and options:
                 raise OSError("cut off")
-            swap(source, target)
+            swap(source, target, **options)
 
         with mock.patch.object(tool.os, "replace", fail), self.assertRaises(OSError):
             self.ask(f"restore {SET} {SET}")
@@ -2133,7 +2145,7 @@ class DeployTest(unittest.TestCase):
         """Killed when the file `name` would be put in place."""
         def prepare(kill):
             replace = os.replace
-            tool.os.replace = lambda source, target: kill() if Path(target).name == name and Path(source).parent.name == "ready" else replace(source, target)
+            tool.os.replace = lambda source, target, **options: kill() if Path(target).name == name and options else replace(source, target, **options)
         return prepare
 
     def cut_after_swap(self, kill):
@@ -2210,16 +2222,6 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((self.started(), self.ask("status")["restoreUnfinished"], self.ask("status")["lastRestore"]), ([], False, None))
         self.assertEqual(list((self.volume / "restore").iterdir()), [])
 
-    def test_a_restore_after_one_that_was_cut_off_while_copying_is_a_first_one(self):
-        self.with_backup()
-        self.cut_off(f"restore {SET} {SET}", self.cut_while_copying)
-        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
-        application = self.host.application
-        self.host.application = lambda *words, **options: {"stripe": "none"} if words[0] == "find-stripe" else application(*words, **options)
-        with self.assertRaisesRegex(tool.Refused, "set_damaged"):
-            self.ask(f"restore {SET} {SET}")
-        self.assertEqual((self.state()["preview.sqlite"], self.started()[-1], self.ask("status")["restoreUnfinished"]), ("live", tool.SERVICES, False))
-
     def test_an_end_of_a_restore_that_fails_before_the_start_stops_everything_again(self):
         for name in ("write", "rmtree"):
             with self.subTest(name):
@@ -2244,6 +2246,59 @@ class DeployTest(unittest.TestCase):
                 self.assertTrue(self.ask("status")["restoreUnfinished"])
                 self.ask("check-billing")
                 self.assertEqual((self.started()[-1], self.ask("status")["restoreUnfinished"]), (tool.SERVICES, False))
+
+    def test_a_swap_that_was_cut_off_before_the_new_database_gives_the_old_one_its_log_back(self):
+        # Also after a second restore that was cut off at another place, whose own directory has no log.
+        for log, again in (("-wal", False), ("-journal", False), ("-wal", True)):
+            with self.subTest(log=log, again=again):
+                self.setUp()
+                self.with_backup()
+                state = self.volume / "state"
+                (state / "preview.sqlite-wal").rename(state / f"preview.sqlite{log}")
+                self.cut_off(f"restore {SET} {SET}", self.cut_at_replace("preview.sqlite"))
+                self.assertEqual([path.name for path in state.iterdir()], ["preview.sqlite"])
+                if again:
+                    self.cut_off(f"restore {SET} {SET}", self.cut_while_copying)
+                self.billing = self.failure("not_restored")
+                seen = []
+                systemctl = self.host.systemctl
+                self.host.systemctl = lambda verb, *units, **options: (seen.append(dict(self.state())) if verb in ("start", "restart") else None, systemctl(verb, *units, **options))[1]
+                self.ask("check-billing")
+                self.assertEqual((seen[0]["preview.sqlite"], seen[0][f"preview.sqlite{log}"]), ("live", "live log"))
+                self.assertEqual([path for path in (self.volume / "backups").glob("replaced-*/preview.sqlite-*")], [])
+
+    def test_a_log_whose_two_names_are_both_left_is_given_back_once(self):
+        self.with_backup()
+        def cut_at_removal(kill):
+            unlink = Path.unlink
+            tool.Path.unlink = lambda path, **options: kill() if path.name == "preview.sqlite-wal" else unlink(path, **options)
+        self.cut_off(f"restore {SET} {SET}", cut_at_removal)
+        self.billing, self.version_error = self.failure("not_restored"), ConnectionRefusedError()
+        with self.assertRaisesRegex(tool.Refused, "did not become healthy"):
+            self.ask("check-billing")
+        # The old database ran, and closed its log.
+        (self.volume / "state/preview.sqlite-wal").unlink()
+        self.version_error = None
+        self.ask("check-billing")
+        self.assertNotIn("preview.sqlite-wal", self.state())
+
+    def test_a_new_host_gets_a_database_after_a_restore_that_put_nothing_in_place(self):
+        self.creates = False
+        self.install()
+        self.host.write(self.volume / tool.RESTORING, b'{"proven": "", "billing": "none"}', 0o600)
+        (self.volume / "restore/work").mkdir(parents=True)
+        self.assertEqual(tool.handle(self.host, ["create-database", *self.extracted], "", None), {"database": "created"})
+        self.assertEqual((self.host.restoring(), (self.volume / "restore/work").exists()), (False, False))
+
+    def test_a_restore_after_one_that_put_nothing_in_place_is_a_first_one(self):
+        self.with_backup()
+        self.cut_off(f"restore {SET} {SET}", self.cut_while_copying)
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
+        application = self.host.application
+        self.host.application = lambda *words, **options: {"stripe": "none"} if words[0] == "find-stripe" else application(*words, **options)
+        with self.assertRaisesRegex(tool.Refused, "set_damaged"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.state()["preview.sqlite"], self.started()[-1], self.ask("status")["restoreUnfinished"]), ("live", tool.SERVICES, False))
 
     def test_a_restore_that_was_cut_off_after_the_swap_is_known_and_leaves_no_copy(self):
         for opened in (False, True):
