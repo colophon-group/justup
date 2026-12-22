@@ -4,7 +4,7 @@ import type { Session } from '../../api/types.ts';
 import { feedAccess, ghostRows } from './access.ts';
 
 const session = (user: boolean, access: Partial<Session['access']>): Session => ({
-  user: user ? { id: 'a', email: 'reader@example.test' } : null, visitor: user ? null : { expiresAt: '2026-12-31T00:00:00.000Z' }, csrfToken: 'c',
+  user: user ? { id: 'a', email: 'reader@example.test' } : null, visitor: user ? null : { id: 'visitor-1', expiresAt: '2026-12-31T00:00:00.000Z' }, csrfToken: 'c',
   access: { kind: 'guest', fullAccess: false, legacy: false, billingEnabled: false, ...access }, capabilities: {},
   authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null },
   policies: { reviewed: true, version: null, privacyUrl: null, usageUrl: null, locale: 'en', reviewedLocale: null, fallback: false },
