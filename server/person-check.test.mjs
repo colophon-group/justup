@@ -63,7 +63,9 @@ test('without keys at the Worker nobody new passes, and health says so while sig
   assert.equal(s.check.page(null, undefined), null); assert.throws(() => s.check.admit({ check: null, email: 'reader@example.test', token: 'token' }), unavailable);
   assert.deepEqual(s.events, [{ event: 'person_check_unavailable', reason: 'not_configured' }]);
   assert.deepEqual(s.check.health(null, true), { ok: false, reason: 'not_configured' }); assert.deepEqual(s.check.health(null, false), { ok: true, reason: 'not_configured' });
-  s.check.admit({ check: null, email: 'reader@example.test', knownToken: s.check.known.issue('reader@example.test').token, codesLeft: () => true });
+  const knownToken = s.check.known.issue('reader@example.test').token, owner = more => s.check.admit({ check: null, email: 'reader@example.test', codesLeft: () => true, ...more });
+  assert.deepEqual(owner({ knownToken }), { known: true, unchecked: true }); assert.deepEqual(owner({ signedIn: true }), { known: false, unchecked: true });
+  for (const more of [{ knownToken }, { signedIn: true }]) assert.throws(() => owner({ ...more, codesLeft: () => false }), unavailable);
 });
 
 test('an API without an ingress secret believes no header', () => {
@@ -154,10 +156,12 @@ test('after a sign-in the browser needs no check for that address, also signed o
   // One sign-in does not open the way to other people's addresses.
   assert.equal((await s.request('stranger@example.test')).code, 'person_check_required'); assert.equal(s.waiting(), 0);
   await s.signIn('reader@example.test'); await s.session();
-  // Deleting the account asks for no check, and its browser is unknown afterwards.
-  assert.equal((await s.call('POST', '/account/deletion-code', {})).status, 202);
+  // Deleting the account asks for no check while the owner has codes left, and the browser is unknown afterwards.
+  const deletion = async body => { const { status, code } = await s.call('POST', '/account/deletion-code', body); return code ?? status; };
+  for (let i = 0; i < 5; i++) assert.equal(await deletion({}), 202); assert.equal(await deletion({}), 'person_check_required'); assert.equal(s.asked.length, 1);
+  assert.equal(await deletion({ personCheck: 'token-2' }), 202); assert.equal(await deletion({ personCheck: 'token-2', email: 'other@example.test' }), 'invalid_input');
   assert.equal((await s.call('DELETE', '/account', { code: await s.mailbox.codeFor() })).status, 200);
-  assert.equal(s.jar.has('__Host-justup_known'), false); assert.equal((await s.session()).personCheck.required, true); assert.equal(s.asked.length, 1);
+  assert.equal(s.jar.has('__Host-justup_known'), false); assert.equal((await s.session()).personCheck.required, true);
 });
 
 test('once an account forgets its browsers, each needs the check again until it signs in anew; other accounts keep theirs', async t => {

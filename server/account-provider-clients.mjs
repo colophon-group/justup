@@ -44,6 +44,9 @@ export function normalizedEmail(value) {
 const MAILBOX_RULES=[
   {domains:['gmail.com','googlemail.com'],ignored:/\./g},
   {domains:['proton.me','protonmail.com','protonmail.ch','pm.me'],ignored:/[._-]/g},
+  // One account has its name at each of the domains.
+  {domains:['icloud.com','me.com','mac.com']},
+  {domains:['yandex.ru','ya.ru','yandex.com','yandex.by','yandex.kz','yandex.ua','yandex.com.tr']},
 ];
 // Anything at <name>.fastmail.com reaches <name>@fastmail.com
 // (https://www.fastmail.help/hc/en-us/articles/360060591053). Its other domains and customers' own are not known here.
@@ -55,7 +58,7 @@ export function mailboxOf(email) {
   local=local.replace(/^([^+]+)\+.*$/,'$1');
   const subdomain=SUBDOMAIN_MAILBOX.exec(domain);if(subdomain)[,local,domain]=subdomain;
   const rule=MAILBOX_RULES.find(({domains})=>domains.includes(domain));
-  if(rule){local=local.replace(rule.ignored,'')||local;domain=rule.domains[0];}
+  if(rule){if(rule.ignored)local=local.replace(rule.ignored,'')||local;domain=rule.domains[0];}
   return `${local}@${domain}`;
 }
 async function boundedText(response,maxResponse) {

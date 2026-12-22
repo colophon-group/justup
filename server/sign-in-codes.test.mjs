@@ -42,6 +42,8 @@ async function setup(t, { config = {}, mailbox: mailboxOptions = {} } = {}) {
     const self = { jar, call, session: () => call('GET', '/session'),
       request: (email = EMAIL, acceptance = { usageVersion: 'v1', locale: 'en', adultAndCapable: true }) => { const token = randomUUID(); return call('POST', '/auth/code', { email, acceptance, personCheck: token }, token); },
       requestUnchecked: (email = EMAIL) => call('POST', '/auth/code', { email, acceptance: { usageVersion: 'v1', locale: 'en', adultAndCapable: true } }),
+      requestDeletion: () => { const token = randomUUID(); return call('POST', '/account/deletion-code', { personCheck: token }, token); },
+      requestDeletionUnchecked: () => call('POST', '/account/deletion-code', {}),
       confirm: code => call('POST', '/auth/session', { code }),
       async signIn(email = EMAIL) { await self.session(); assert.equal((await self.request(email)).status, 202); return self.confirm(await mailbox.codeFor(email)); } };
     return self;
@@ -186,6 +188,7 @@ test('a known browser still gets a code when the twenty of its mailbox are used 
 
 test('spellings that a provider delivers to one mailbox count as one', () => {
   for (const [mailbox, ...others] of [['anna@gmail.com', 'an.na+x@googlemail.com'], ['annabell@proton.me', 'anna.bell@proton.me', 'anna-bell@protonmail.com', 'a_n.n-abell+x@pm.me', 'Annabell@protonmail.ch'],
+    ['anna@icloud.com', 'anna@me.com', 'anna+x@mac.com'], ['anna@yandex.ru', 'anna@ya.ru', 'anna+x@yandex.com', 'anna@yandex.kz'],
     ['anna@fastmail.com', 'anything@anna.fastmail.com', 'anna+x@fastmail.com'], ['anna.bell@example.test', 'anna.bell+x@example.test']]) for (const email of [mailbox, ...others]) assert.equal(mailboxOf(email), mailbox, email);
   for (const email of ['anna-bell@gmail.com', 'anna.bell@outlook.com', 'x@anna.example.test', 'x@anna.fastmail.com.example.test', '---@proton.me']) assert.equal(mailboxOf(email), email);
 });
@@ -237,6 +240,54 @@ test('a known browser whose own codes are used up goes on as an unknown one, and
   for (const own of [phone, laptop]) assert.deepEqual(await seen(own.request()), refused);
   // Five entries for each code.
   assert.equal(codes * 5, 150);
+});
+
+// Asks as often as it is answered, an hour after the other, and sends every mail. Returns how many codes went out.
+async function useUp(s, asks, hours = 4) {
+  let codes = 0;
+  for (let hour = 0; hour < hours; hour++) {
+    for (const ask of asks) while ((await ask()).status === 202) { codes++; await s.mailbox.mailer.sendPending(); }
+    s.advance(HOUR);
+  }
+  return codes;
+}
+
+test('one person with five accounts in one mailbox cannot use up the codes of the day', async t => {
+  const s = await setup(t, { mailbox: { maxDaily: 100, maxMonthly: 3000, alertReserveDaily: 10, alertReserveMonthly: 300 } });
+  const owner = s.browser('203.0.113.1'), leaving = s.browser('203.0.113.2'); await owner.signIn(); await leaving.signIn('leaving@example.test');
+  const accounts = Array.from({ length: 5 }, () => s.browser());
+  for (const [i, account] of accounts.entries()) assert.equal((await account.signIn(`me+${i}@example.test`)).status, 201);
+  const own = accounts.map((account, i) => () => account.requestUnchecked(`me+${i}@example.test`)), deletions = accounts.map(account => account.requestDeletionUnchecked);
+  assert.deepEqual([await useUp(s, own), await useUp(s, deletions)], [10, 5], 'all spellings of the mailbox together');
+  // What is left needs a check and is the site's part of the mailbox: ten, five of them for the sign-ins.
+  assert.equal(await useUp(s, [...accounts.map((account, i) => () => account.request(`me+${i}@example.test`)), ...accounts.map(account => account.requestDeletion)]), 5);
+  assert.equal((await owner.requestUnchecked()).status, 202); assert.equal((await owner.confirm(await s.mailbox.codeFor(EMAIL))).status, 200);
+  assert.equal((await s.browser('198.51.100.1').signIn('new@example.test')).status, 201);
+  assert.equal((await leaving.requestDeletionUnchecked()).status, 202); assert.equal((await leaving.call('DELETE', '/account', { code: await s.mailbox.codeFor('leaving@example.test') })).status, 200);
+});
+
+test('codes without a check end at half of the day; then the owner passes the check and still has the quarter that new browsers leave', async t => {
+  const s = await setup(t, { mailbox: SMALL_PLAN }), owner = s.browser('203.0.113.1'); await owner.signIn(); const asks = [];
+  for (const [i, email] of ['one@example.test', 'two@example.test'].entries()) { const other = s.browser(`198.51.100.${i + 1}`); await other.signIn(email); asks.push(() => other.requestUnchecked(email), other.requestDeletionUnchecked); }
+  assert.equal(await useUp(s, asks), 20, 'half of the 40 code mails');
+  const stranger = s.browser('198.51.100.9'); await stranger.session();
+  const answer = async reply => { const { status, code, body, cookies, retryAfter } = await reply; return { status, code, message: body.error?.message, cookies, retryAfter }; };
+  const unchecked = await answer(owner.requestUnchecked()); assert.equal(unchecked.code, 'person_check_required');
+  assert.deepEqual(unchecked, await answer(stranger.requestUnchecked())); assert.deepEqual(unchecked, await answer(owner.requestDeletionUnchecked()));
+  assert.equal((await stranger.signIn('new@example.test')).status, 201);
+  used(s, 29); assert.equal((await stranger.request('late@example.test')).code, 'codes_paused');
+  assert.equal((await owner.request()).status, 202); assert.equal((await owner.confirm(await s.mailbox.codeFor(EMAIL))).status, 200);
+  used(s, 38); assert.equal((await owner.request()).code, 'codes_paused');
+  assert.equal((await owner.requestDeletion()).status, 202); assert.equal((await owner.call('DELETE', '/account', { code: await s.mailbox.codeFor(EMAIL) })).status, 200);
+});
+
+test('a sixth deletion code needs the check, counts with the unknown browsers and says when it is possible again', async t => {
+  const s = await setup(t), reader = s.browser('203.0.113.1'); await reader.signIn();
+  assert.equal(await useUp(s, [reader.requestDeletionUnchecked], 2), 5); assert.equal((await reader.requestDeletionUnchecked()).code, 'person_check_required');
+  // The sign-in was the first of the ten that one site can request, five an hour.
+  assert.equal(await useUp(s, [reader.requestDeletion], 2), 9);
+  const refused = await reader.requestDeletion(); assert.deepEqual([refused.status, refused.code, refused.retryAfter], [429, 'rate_limit', 11 * 3600]);
+  s.advance(11 * HOUR); assert.equal((await reader.requestDeletionUnchecked()).status, 202, 'the stated wait is the true one');
 });
 
 test('wrong entries of others leave the code of a reader on the same network working', async t => {

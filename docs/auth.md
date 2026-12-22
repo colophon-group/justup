@@ -11,7 +11,7 @@ A person signs in with an email address and a one-time code sent to it. The firs
 | --- | --- |
 | [`server/sign-in-codes.mjs`](../server/sign-in-codes.mjs) | Code requests and checks in the API; the code generator and mail loop in the runner. |
 | [`server/mail-server.mjs`](../server/mail-server.mjs) | Whether a domain can receive mail. |
-| [`server/person-check.mjs`](../server/person-check.mjs) | What the API accepts as the check that a person asks for a sign-in code. |
+| [`server/person-check.mjs`](../server/person-check.mjs) | What the API accepts as the check that a person asks for a code. |
 | [`deploy/frontend/person-check.mjs`](../deploy/frontend/person-check.mjs) | The question to Cloudflare, in the frontend Worker. |
 | [`server/known-browser.mjs`](../server/known-browser.mjs) | The cookie of a browser that has signed in before. |
 | [`server/auth.mjs`](../server/auth.mjs) | Accounts, policy acceptance, sessions and deletion. |
@@ -43,7 +43,7 @@ Addresses are compared after `normalizedEmail`: ASCII syntax check and lower cas
 
 ## Check that a person asks
 
-Before a sign-in code goes to an address nobody has signed in with on this browser, [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) checks that a person is asking. Mails to made-up addresses come back, and a few of them a day are enough for the mail provider to stop all mail. Codes for deleting an account need no check.
+Before a sign-in code goes to an address nobody has signed in with on this browser, [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) checks that a person is asking. Mails to made-up addresses come back, and a few of them a day are enough for the mail provider to stop all mail. The owner of an address, in a [known](#limits) browser or deleting the account, needs the check only when the [codes without one](#limits) are used up.
 
 1. `/session` reports `authentication.personCheck`: null when no keys are set, else `{siteKey,action,required}`. `required` is false when the browser holds a `__Host-justup_known` cookie that is still valid by its date.
 2. When the sign-in dialog opens and the check is required, the page loads Turnstile's script from `https://challenges.cloudflare.com`, the only foreign origin the [security headers](../deploy/frontend/worker.mjs) allow for scripts and frames. Each request, "Send a new code" included, runs a new check. Most readers see nothing; some are asked to tick a box, which the dialog's status line announces and the next Tab reaches. A check goes on while the page reads the session again, for example after a change of tabs, and its token is sent once the session is confirmed.
@@ -67,27 +67,30 @@ Every sign-in sets `__Host-justup_known` for 180 days. It holds its end and a ha
 
 ## Limits
 
-Code requests count in one of two ways. A **site** is an IPv4 address or an IPv6 /48, a **network** an IPv4 address or an IPv6 /64. A **mailbox** is where the mail for an address arrives. What follows `+` does not matter, nor do dots at Gmail and dots, hyphens and underscores at Proton. The domains of Gmail count as one, those of Proton too, and `x@name.fastmail.com` counts as `name@fastmail.com`. The mailbox is used for counting only and never finds an account. Spellings that only a customer's own domain knows count apart.
+Code requests count in one of two ways. A **site** is an IPv4 address or an IPv6 /48, a **network** an IPv4 address or an IPv6 /64. A **mailbox** is where the mail for an address arrives. What follows `+` does not matter, nor do dots at Gmail and dots, hyphens and underscores at Proton. The domains of Gmail count as one, as do those of Proton, of iCloud and of Yandex, and `x@name.fastmail.com` counts as `name@fastmail.com`. The mailbox is used for counting only and never finds an account. Spellings that only a customer's own domain knows count apart.
 
 | Who asks | Limit | An hour | A UTC day |
 | --- | --- | --- | --- |
-| A browser that is not known for the address | All such browsers together, to one mailbox | 10 | 20 |
+| Anyone, with a person check | All together, to one mailbox | 10 | 20 |
 | | One site, to one mailbox | 5 | 10 |
 | | One network an hour and one site a day, all addresses | 30 | a [share of the day's codes](#configure-mail) |
-| A browser [known](#check-that-a-person-asks) for the address | All such browsers together, to that address | 5 | 10 |
-| A signed-in reader who deletes the account | The account | 5 | 10 |
+| A browser [known](#check-that-a-person-asks) for the address, without a check | All together, to one mailbox | 5 | 10 |
+| A signed-in reader who deletes the account, without a check | All together, to one mailbox | 5 | 5 |
+| | Both of these together, to all mailboxes | | [half of the day's codes](#configure-mail) |
 
 A used-up limit answers `429 rate_limit` with the longest wait of all that are used up in `Retry-After`, and the page says when to try again. A refused request counts nowhere. The answer depends only on earlier requests. It is the same with and without an account and says nothing about known browsers.
 
-When the codes of the known browsers are used up, in the hour or the day, such a browser is treated like an unknown one: it needs the check, counts in the unknown share with its limits, and gets the same answers. So a lost phone that is still known does not keep its owner's laptop from signing in. The wait in a refusal is then that of the unknown share, although codes of the known browsers may come back earlier.
+When the codes without a check are used up, for the mailbox or for the site, a known browser and a reader who deletes the account go on like an unknown browser: they need the check, count with the unknown browsers, and get the same answers. So a lost phone that is still known does not keep its owner's laptop from signing in. The wait in a refusal is then that of the limits with a check, although codes without one may come back earlier. What the [mail settings](#configure-mail) keep for known browsers and for deletion stays open to them.
 
-What others ask for with somebody's address therefore holds up neither a browser that has signed in with that address nor the deletion of the account. One limit is accepted: strangers can use up the twenty codes of a mailbox, so its owner cannot sign in on a new browser until the next day, nor on a known one whose own codes are used up. The owner's neighbours can do the same for a new browser with the share of their site. A quarter of all sign-in codes is kept for known browsers, so strangers who use up the rest close sign-in for new browsers only.
+All accounts in one mailbox share these limits, so more accounts give a person no more codes. Half of the day is the most that accounts can use up without a check.
 
-Guesses need no limit of their own. A code allows five entries, so the limits above leave at most 150 sign-in guesses a UTC day at one address, 100 of them with the twenty codes of the unknown share and 50 with the ten of the known browsers. The codes for deleting an account are apart.
+What others ask for with somebody's address therefore holds up neither a browser that has signed in with that address nor the deletion of the account. One limit is accepted: strangers can use up the twenty codes of a mailbox. Until the next day its owner then cannot sign in on a new browser, nor get a code on a known one or for deletion once those without a check are used up. The owner's neighbours can do the same for a new browser with the share of their site. A quarter of all sign-in codes is kept for known browsers, so strangers who use up the rest close sign-in for new browsers only.
+
+Guesses need no limit of their own. A code allows five entries, so the limits above leave at most 150 sign-in guesses a UTC day at one mailbox, 100 of them with its twenty codes after a check and 50 with the ten of its known browsers. The codes for deleting an account are apart.
 
 Two more limits: 10 new accounts an hour per network, and the total of the [mail settings](#configure-mail). When that is used up, `codesEnabled` is false until the next UTC day or month.
 
-The daily counts are stored in `justup_sign_in_day_usage`, so a restart does not renew them. Each row has the day, a number and a hash of the site, mailbox, address or account, keyed with the code key and the day; it holds no address. Cleanup deletes it after the UTC day ends. The hourly counts are kept in the API process ([`server/rate-limit.mjs`](../server/rate-limit.mjs)) and reset with it.
+The daily counts are stored in `justup_sign_in_day_usage`, so a restart does not renew them. Each row has the day, a number and a hash of what is counted, such as a site or a mailbox, keyed with the code key and the day; it holds no address. Cleanup deletes it after the UTC day ends. The hourly counts are kept in the API process ([`server/rate-limit.mjs`](../server/rate-limit.mjs)) and reset with it.
 
 ## Configure mail
 
@@ -103,14 +106,15 @@ Each is a positive whole number, no daily number exceeds its monthly one, and ea
 - Code mails are the limits without the reserves. One day uses at most a tenth of the month's.
 - The last twentieth of the code mails is only for deletion codes, so an account can be deleted when sign-in codes have stopped.
 - A quarter of the sign-in codes is only for browsers known for their address. New browsers stop before it.
-- One network can request a twentieth of a day's sign-in codes, but at least ten, and never more than a quarter. Codes for known browsers and for deleting an account do not count towards it.
+- Half of the day's code mails can be requested without a person check, by known browsers and for deletion together.
+- One network can request a twentieth of a day's sign-in codes, but at least ten, and never more than a quarter. Codes without a person check do not count towards it.
 
 What this gives for two plan sizes:
 
-| Plan | Reserve, day and month | Code mails a day | Sign-in codes a day | Of these for new browsers | One network a day |
-| --- | --- | --- | --- | --- | --- |
-| 100 a day, 3,000 a month | 10 and 300 | 90 | 86 | 65 | 10 |
-| 50,000 a month, no daily limit | 100 and 1,000 | 4,900 | 4,655 | 3,492 | 232 |
+| Plan | Reserve, day and month | Code mails a day | Sign-in codes a day | Of these for new browsers | Without a check | One network a day |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100 a day, 3,000 a month | 10 and 300 | 90 | 86 | 65 | 45 | 10 |
+| 50,000 a month, no daily limit | 100 and 1,000 | 4,900 | 4,655 | 3,492 | 2,450 | 232 |
 
 The runner stores the result at its start and the API reads it from there. When the sign-in codes are used up, nobody can request one until the next UTC day or month. If Resend reports a used-up quota, which mail outside this service can cause, all code requests close until the next UTC day and are then tried again; restarting the runner tries at once. `apiKey` is the Resend sending key; the API never holds it. `codeKey` is a random printable ASCII secret of 32 to 512 bytes. The API reads the same value from `JUSTUP_SIGN_IN_CODE_KEY`. The runner stores the key's SHA-256; if the API's key differs, `codesEnabled` stays false.
 
@@ -132,7 +136,7 @@ Signing out revokes one session. The reply also sets a fresh guest CSRF seed and
 
 ## Delete an account
 
-`POST /account/deletion-code` with `{}` sends a code to the account's address (`202`). `DELETE /account` with exactly `{code}` uses it. A sign-in code cannot delete an account, and a deletion code cannot sign in. Both routes work while processing is closed.
+`POST /account/deletion-code` with `{}` sends a code to the account's address (`202`). When the [codes without a check](#limits) are used up, it answers `person_check_required` and the page repeats it with `personCheck`. `DELETE /account` with exactly `{code}` uses it. A sign-in code cannot delete an account, and a deletion code cannot sign in. Both routes work while processing is closed.
 
 Billing must stop first. While Stripe termination is pending the request answers `billing_termination_pending`, and the account and the code stay valid for a retry. Then one transaction rechecks the session, spends the code, revokes all sessions and outstanding codes for the address, runs every feature's synchronous deletion hook, and removes the acceptances and the account. The deletion is written to the [deletion journal](../server/README.md#private-deletion-and-recovery) in that transaction, before the private rows go. If the journal or any hook fails, everything rolls back, the code included.
 

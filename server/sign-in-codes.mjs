@@ -20,16 +20,17 @@ const SEND_INTERVAL_MS = 200, WORKERS = 4;
 const CLAIMED = 24;
 // One day uses at most a tenth of the month. The last twentieth of the code mails
 // is kept for deletion codes, and a quarter of the others for browsers known for their address: strangers can close
-// sign-in for new browsers only.
-const DAY_OF_MONTH = 10, SMALL_PART = 20, KNOWN_PART = 4, NEAR = 0.8;
+// sign-in for new browsers only. Known browsers and deletions together get at most half of the day without a person
+// check, so nobody can use up the day with accounts of their own.
+const DAY_OF_MONTH = 10, SMALL_PART = 20, KNOWN_PART = 4, UNCHECKED_PART = 2, NEAR = 0.8;
 const smallPart = count => Math.max(1, Math.floor(count / SMALL_PART));
 // The codes one network can request a day: a twentieth of the day's sign-in codes. On a
 // small mail plan ten, so that an office or a family can sign in, but never over a quarter.
 const NETWORK_FLOOR = 10, NETWORK_CEILING = 4;
 const networkPart = codes => Math.max(1, Math.min(Math.floor(codes / NETWORK_CEILING), Math.max(NETWORK_FLOOR, smallPart(codes))));
-// Code mails a day: to one mailbox for all browsers that are not known together, the part of it that one site can
-// request, and to the owner, from known browsers or for deleting the account. The hourly limits are in rate-limit.mjs.
-const MAILBOX_DAY = 20, SITE_DAY = 10, OWNER_DAY = 10;
+// Code mails to one mailbox a day: those that need a person check, the part of them that one site can request, and those
+// that its owner gets without a check, by purpose. The hourly limits are in rate-limit.mjs.
+const MAILBOX_DAY = 20, SITE_DAY = 10, OWNER_DAY = { sign_in: 10, delete_account: 5 };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const codeHash = (key, mailId, code) => createHmac('sha256', key).update(`sign-in-code:${mailId}:${code}`).digest();
 const validKey = value => typeof value === 'string' && /^[\x21-\x7e]{32,512}$/.test(value);
@@ -112,17 +113,19 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   // For this browser: `known` is whether it holds the cookie of a known one.
   const audienceOf = known => known ? 'known' : 'new';
   const available = ({ known }) => configured() && paused(audienceOf(known)) === null;
-  // What a request counts against, each an hour and a day. The owner's requests have their own count, so that nobody
-  // else can use it up: a browser known for the address, or a signed-in reader who deletes the account.
-  function allowances({ purpose, email, accountId, network, known }) {
-    if (known || purpose === 'delete_account') return [{ category: 'codeOwner', subject: accountId ?? email, perDay: OWNER_DAY }];
-    const site = clientSite(network), mailbox = mailboxOf(email), [{ limit: codes }] = mailLimits(db, now(), 'known');
+  // What a request counts against, each a day and, with a category, an hour. A request without a person check comes from
+  // the owner of the address and has counts of its own, so that nobody else can use them up.
+  function allowances({ purpose, email, network, unchecked }) {
+    const mailbox = mailboxOf(email), dayLimit = audience => mailLimits(db, now(), audience)[0].limit;
+    if (unchecked) return [{ category: 'codeOwner', subject: `${purpose} ${mailbox}`, perDay: OWNER_DAY[purpose] },
+      { subject: 'unchecked', perDay: Math.floor(dayLimit('deletion') / UNCHECKED_PART) }];
+    const site = clientSite(network), codes = dayLimit('known');
     return [{ category: 'code', subject: network, daySubject: site, perDay: networkPart(codes) },
       { category: 'codeSite', subject: `${mailbox} ${site}`, perDay: SITE_DAY }, { category: 'codeMailbox', subject: mailbox, perDay: MAILBOX_DAY }];
   }
   // The daily counts are stored, so a restart does not renew them. The keyed hash holds the day too, so nobody can be
   // followed from one day to the next.
-  function daily({ category, subject, daySubject = subject, perDay }) {
+  function daily({ category = 'site', subject, daySubject = subject, perDay }) {
     const { day } = periods(now()), hash = createHmac('sha256', key).update(`sign-in-day:${category}:${day}:${daySubject}`).digest();
     return { check() {
       if ((db.prepare('SELECT requests FROM justup_sign_in_day_usage WHERE day=? AND subject_hash=?').get(day, hash)?.requests ?? 0) >= perDay)
@@ -132,29 +135,30 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
   // The counts of a request, and a refusal for each that is used up.
   function counted(request, limit) {
     const counts = allowances(request).map(allowance => ({ ...allowance, today: daily(allowance) })), refusals = [];
-    for (const { category, subject, today } of counts) for (const check of [() => limit.check(subject, category), today.check])
+    for (const { category, subject, today } of counts) for (const check of [() => category && limit.check(subject, category), today.check])
       try { check(); } catch (error) { if (error.code !== 'rate_limit') throw error; refusals.push(error); }
     return { counts, refusals };
   }
-  // Whether the browsers known for this address have codes of their own left. Without them, one goes on as if unknown.
-  const knownCodesLeft = (email, limit) => !counted({ purpose: 'sign_in', email: normalizedEmail(email), known: true }, limit).refusals.length;
+  // Whether the owner of this address can get a code without a person check. While no code can be sent, `request` says so.
+  const uncheckedCodesLeft = ({ purpose, email }, limit) => !configured() || !counted({ purpose, email: normalizedEmail(email), unchecked: true }, limit).refusals.length;
   // Refuses with the longest wait of all used-up counts, so that the wait it names is the true one. A refusal counts nowhere.
   function countRequest(request, limit) {
     const { counts, refusals } = counted(request, limit);
     if (refusals.length) throw refusals.reduce((longest, error) => error.retryAfter > longest.retryAfter ? error : longest);
-    for (const { category, subject, today } of counts) { limit(subject, category); today.count(); }
+    for (const { category, subject, today } of counts) { if (category) limit(subject, category); today.count(); }
   }
   // Nothing here looks up an account, so the answer never says whether one exists.
   // A refused request leaves the browser's previous code as it is.
-  // `known` is true for a browser that has signed in with this address before, while `knownCodesLeft`.
-  function request({ purpose, email, accountId = null, locale, acceptance = null, previousToken, network, known = false, limit }) {
+  // `known` is true for a browser that has signed in with this address before. `unchecked` is true for a request of the
+  // owner, from such a browser or to delete the account, that passed without a person check, while `uncheckedCodesLeft`.
+  function request({ purpose, email, accountId = null, locale, acceptance = null, previousToken, network, known = false, unchecked = false, limit }) {
     try { email = normalizedEmail(email); } catch { throw problem('email_invalid', 400); }
     if (!configured()) throw problem('dependency_unavailable', 503);
     const pause = paused(purpose === 'delete_account' ? 'deletion' : audienceOf(known));
     if (pause) throw Object.assign(problem('codes_paused', 503), { retryAfter: pause.at === null ? null : Math.ceil((pause.at - now()) / 1000) });
     const token = randomBytes(32).toString('base64url'), at = now();
     transaction(db, () => {
-      countRequest({ purpose, email, accountId, network, known }, limit);
+      countRequest({ purpose, email, network, unchecked }, limit);
       if (previousToken) remove.run(sha256(previousToken));
       db.prepare(`INSERT INTO justup_sign_in_challenges(token_hash,mail_id,purpose,account_id,email,locale,acceptance_json,state,created_at,expires_at)
         VALUES(?,?,?,?,?,?,?,'queued',?,?)`).run(sha256(token), randomUUID(), purpose, accountId, email, locale, acceptance, at, at + CODE_TTL_MS);
@@ -188,7 +192,7 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
     if (!row || row.account_id !== accountId) return null;
     return { purpose: row.purpose, email: `${row.email[0]}…${row.email.slice(row.email.indexOf('@'))}`, expiresAt: new Date(row.expires_at).toISOString() };
   }
-  return { name: 'sign_in_codes', signInCodes: true, available, resumesAt: ({ known }) => configured() ? paused(audienceOf(known))?.at ?? null : null, knownCodesLeft, request, confirm, pending,
+  return { name: 'sign_in_codes', signInCodes: true, available, resumesAt: ({ known }) => configured() ? paused(audienceOf(known))?.at ?? null : null, uncheckedCodesLeft, request, confirm, pending,
     cleanup() {
       db.prepare('DELETE FROM justup_sign_in_challenges WHERE expires_at<=?').run(now());
       db.prepare('DELETE FROM justup_sign_in_day_usage WHERE day<>?').run(periods(now()).day);

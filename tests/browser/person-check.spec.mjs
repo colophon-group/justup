@@ -1,7 +1,7 @@
 // The check that a person asks for a sign-in code, as a reader meets it. Cloudflare's script is a stand-in.
 import { expect, test } from '@playwright/test';
 import { mockApi, session } from './api-fixture.mjs';
-import { answerPersonCheck, PERSON_TOKEN, requestSignInCode } from './sign-in.mjs';
+import { answerPersonCheck, PERSON_TOKEN, requestDeletionCode, requestSignInCode } from './sign-in.mjs';
 
 const links = locale => { const suffix = locale === 'en' ? '' : `.${locale}`; return { privacyUrl: `/privacy${suffix}.html`, usageUrl: `/usage${suffix}.html` }; };
 const visitor = (required, locale) => session({ user: null, policies: { ...session().policies, locale, reviewedLocale: locale, ...links(locale) }, authentication: { ...session().authentication, personCheck: { siteKey: '1x00000000000000000000AA', action: 'sign_in_code', required } } });
@@ -114,4 +114,15 @@ test('a refused token leaves the address and offers another try', async ({ page 
   await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click();
   await expect(page.locator('#auth-status')).toHaveText('We couldn’t confirm that you’re a person. Try again.'); expect(requests(calls)).toEqual([fresh]);
   refuse = false; await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
+});
+
+test('a deletion code runs the check only when the server asks for it, and a box to tick is announced', async ({ page }) => {
+  let ask = false; await answerPersonCheck(page, 'question');
+  const member = { ...session(), authentication: { ...session().authentication, personCheck: { siteKey: '1x00000000000000000000AA', action: 'sign_in_code', required: false } } };
+  const calls = await mockApi(page, { 'GET /session': member, 'POST /account/deletion-code': call => ask && !call.body.personCheck ? refusal('person_check_required', 'Synthetic.') : { requested: true } });
+  await page.goto('/'); await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click();
+  await requestDeletionCode(page); ask = true; await page.locator('#delete-resend').click();
+  await expect(page.locator('#delete-account-status')).toHaveText('Tick the box to get your code.'); await page.locator('#person-box').check();
+  await expect(page.locator('#delete-account-status')).toHaveText('New code sent.');
+  expect(calls.filter(call => call.key === 'POST /account/deletion-code').map(call => call.body)).toEqual([{}, {}, { personCheck: fresh }]);
 });
