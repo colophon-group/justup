@@ -215,7 +215,7 @@ export function SearchWorkspace({
                       workspace.beginEditing();
                       setFocused(true);
                     }}
-                    onBlur={() => { setFocused(false); void workspace.flush().catch(() => {}); }}
+                    onBlur={() => { setFocused(false); workspace.saveOnLeave(); }}
                     onKeyDown={(event) => {
                       if (
                         event.key === "Enter" &&
@@ -314,7 +314,7 @@ export function SearchWorkspace({
               </div>)}
             </div> : null}
             <details><summary>{t('Review the saved copy')}</summary>{Object.entries(workspace.conflict.remote.state.drafts).map(([id, text]) => <p key={id} style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{text || t("Empty draft")}</p>)}</details>
-            <div className="dialog-actions"><button className="button outline" id="keep-local-drafts" disabled={workspace.deletedSearchDrafts.length > 0} onClick={() => workspace.resolveConflict("local")}>{t('Keep my edits')}</button><button className="text-link" id="use-saved-drafts" onClick={() => workspace.resolveConflict("saved")}>{t('Use saved copy and discard these edits')}</button></div>
+            <div className="dialog-actions"><button className="button outline" id="keep-local-drafts" disabled={workspace.loading || workspace.deletedSearchDrafts.length > 0} onClick={() => workspace.resolveConflict("local")}>{t('Keep my edits')}</button><button className="text-link" id="use-saved-drafts" disabled={workspace.loading} onClick={() => workspace.resolveConflict("saved")}>{t('Use saved copy and discard these edits')}</button></div>
           </section> : null}
           {workspace.recoveredDrafts.length ? <details className="helper" id="recovered-drafts"><summary>{t(workspace.recoveredDrafts.length === 1 ? "{count} saved draft" : "{count} saved drafts", { count: workspace.recoveredDrafts.length.toLocaleString(locale) })}</summary>
             {workspace.recoveredDrafts.map(draft => <div key={draft.id} data-recovered-draft={draft.id}>
