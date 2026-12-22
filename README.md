@@ -22,7 +22,7 @@ Justup is in development and has not been released.
 
 ## Run it locally
 
-You need Node.js 24 (CI uses 24.22.2) and Git. From a fresh clone:
+You need Node.js 24 (CI uses 24.24.0) and Git. From a fresh clone:
 
 ```sh
 npm ci

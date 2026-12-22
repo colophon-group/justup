@@ -15,7 +15,7 @@ read_when: Composing the runner, changing a model, prompt, price or spend limit,
 limits. `server/model-output.mjs` holds the output checks both paths share. `server/model-fake.mjs` answers the same
 Messages API requests locally for development and tests, behind the real adapter and ledger.
 
-Use Node 24.22.2. These modules use Node built-ins only. Run the provider-free contracts with:
+Use Node 24.24.0. These modules use Node built-ins only. Run the provider-free contracts with:
 
 ```sh
 node --test server/anthropic.test.mjs server/spend-ledger.test.mjs server/model-broker.test.mjs
