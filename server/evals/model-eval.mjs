@@ -27,7 +27,7 @@ function validateIds(cases,count){
 }
 
 // expected.filters are the exact filters; expected.ai the terms that must reach
-// an AI condition, negated when aiNegated; expected.unsatisfied the terms that
+// an AI condition, negated when aiNegated, and aiExcludes the filter words it must not repeat; expected.unsatisfied the terms that
 // must be reported unsatisfied. language is the query's, English when absent. Description conditions are never filters.
 export function validateIntentCases(manifest){
   if(!keys(manifest,['version','purpose','minimumCases','minimumAccuracy','maximumUnsafeAcceptance','maximumDroppedRequirements','maximumP95LatencyMs','repeats','cases'])
@@ -38,9 +38,10 @@ export function validateIntentCases(manifest){
     const expected=entry.expected;
     if(!keys(entry,['id','language','query','aiAvailable','expected'])||!text(entry.query,300)||entry.language!==undefined&&!INTENT_LANGUAGES.includes(entry.language)
       ||entry.aiAvailable!==undefined&&typeof entry.aiAvailable!=='boolean'
-      ||!keys(expected,['filters','terms','unsatisfied','ai','aiNegated'])||!plain(expected.filters)||!terms(expected.terms)
+      ||!keys(expected,['filters','terms','unsatisfied','ai','aiNegated','aiExcludes'])||!plain(expected.filters)||!terms(expected.terms)
       ||expected.unsatisfied!==undefined&&!subset(expected.unsatisfied,expected.terms)||expected.ai!==undefined&&(!terms(expected.ai)||entry.aiAvailable!==true)
-      ||expected.aiNegated!==undefined&&(expected.aiNegated!==true||expected.ai===undefined))fail();
+      ||expected.aiNegated!==undefined&&(expected.aiNegated!==true||expected.ai===undefined)
+      ||expected.aiExcludes!==undefined&&(expected.ai===undefined||!terms(expected.aiExcludes)))fail();
     for(const [key,values] of Object.entries(expected.filters))if(!FILTERS.has(key)||!terms(values))fail();
   }
   validateRepeats(manifest);

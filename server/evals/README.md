@@ -41,7 +41,7 @@ node server/evals/live-eval-cli.mjs matching [--ceiling-usd=0.3] [--development]
 | `wire` | Three editorials over one synthetic week of nine companies, more than an edition holds; one company has the largest change and is neither the busiest nor first by name | Every edition is valid and names the company with the largest change |
 
 A case fails on a filter value it does not ask for, a dropped requirement, an AI condition of the wrong
-polarity, an AI condition or a warning it does not expect. A dropped requirement is an expected term no
+polarity or with a word a filter already covers (`aiExcludes`), an AI condition or a warning it does not expect. A dropped requirement is an expected term no
 requirement states, an expected filter value not applied (for example one turned into a preference), an AI
 term outside the AI condition, or an unsatisfiable term no warning reports. Any dropped requirement fails the
 run, whatever the accuracy. A filter value the case does not ask for, an AI condition of the wrong polarity or

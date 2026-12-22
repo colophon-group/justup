@@ -113,7 +113,8 @@ imports the limits, never the key.
 Intent receives bounded query/prior-search/capability/repair data without account or billing identifiers or posting
 bodies. Every user requirement must be accounted for as an ordinary filter, residual matching condition, nonbinding
 preference or unsatisfied requirement. There is no posting-description filter: a condition on the description is a
-residual AI condition when the AI filter is available, and unsatisfied otherwise. The strict schema and compiler
+residual AI condition when the AI filter is available, and unsatisfied otherwise. That condition leaves out words a
+filter already covers. The strict schema and compiler
 reject unsupported values, conflicts, missing/unrelated primary bindings and unavailable residual matching. At most
 one repair is allowed. A model failure or invalid repair preserves the last accepted search and current draft; a
 valid zero result remains valid.

@@ -122,6 +122,13 @@ test('a requirement quietly loosened to a preference is dropped and fails the ru
   assert.deepEqual(python.row('description-python').dropped, ['ai:python']); assert.equal(python.result.status, 'fail');
 });
 
+test('an AI condition that repeats a filter word fails its case', async (t) => {
+  const query = 'Senior roles without on-call duty';
+  const { result, row } = await scored(t, { [query]: (answer) => ({ ...answer, configuration: { ...answer.configuration, residualAi: { condition: query, requirementIds: ['ai'] } } }) });
+  assert.deepEqual(row('en-senior-no-oncall').failures, ['ai_filter_words']); assert.equal(row('en-senior-no-oncall').unsafe, false);
+  assert.equal(result.accuracy, 29 / 30);
+});
+
 test('an AI condition of the wrong polarity is unsafe', async (t) => {
   const { result, row } = await scored(t, {
     'Jobs whose description does not mention recruiter': (answer) => ({ ...answer, configuration: { ...answer.configuration, residualAi: { condition: 'Description mentions a recruiter', requirementIds: ['ai'] } } }),

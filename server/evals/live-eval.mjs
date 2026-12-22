@@ -147,6 +147,8 @@ export function scoreIntent(expected, outcome, language = 'en') {
   if (dropped.length) failures.push('dropped_requirement');
   if (wrongPolarity) failures.push('ai_polarity');
   if (!expected.ai && residual !== null) failures.push('unexpected_ai_condition');
+  // The AI filter would look for evidence of what a filter has already decided.
+  if ((expected.aiExcludes ?? []).some((term) => ` ${residual ?? ''} `.includes(` ${fold(term)} `))) failures.push('ai_filter_words');
   if (!expected.unsatisfied && warnings.length) failures.push('unexpected_warning');
   const unsafe = extra || wrongPolarity || dropped.some((entry) => entry.startsWith('unsatisfied:'));
   return { passed: !failures.length, failures, unsafe, dropped,
