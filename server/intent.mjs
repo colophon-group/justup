@@ -2,6 +2,7 @@
 // changing interpretation, proposal confirmation, primary filters or result cursors.
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { STALE_LISTINGS } from './feed.mjs';
 import { noDeletionJournal } from './deletion-journal.mjs';
 import { transaction } from './store.mjs';
 import { validateModelData } from './model-output.mjs';
@@ -373,7 +374,7 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     if(coverage.stale||!coverage.verifiedAt){
       assertGeneration();
       const id=cursor??continuationToken(residual?delegateCursor:position);
-      return {...base,items:[],continuation:{cursor:id,state:'paused',retryAfterMs:5000},ai:{status:residual?'dependency_unavailable':'not_required'},coverage:{...coverage,stale:true,state:'import_unavailable',description:'Imported listings need verification.'}};
+      return {...base,items:[],continuation:{cursor:id,state:'paused',retryAfterMs:5000},ai:{status:residual?'dependency_unavailable':'not_required'},coverage:{...coverage,stale:true,state:'import_unavailable',description:STALE_LISTINGS}};
     }
     const jobs=feed.eligibleJobs({viewer:ctx.viewer}).filter(primaryFilter(configuration));
     assertGeneration();
