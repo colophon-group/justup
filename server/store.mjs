@@ -125,6 +125,8 @@ function applyStorageMode(path, mode, allowMissing = false) {
 const RUN_ERROR = /^[a-z][a-z0-9_]{0,63}$/u;
 // Whether `part` of `total` is too large to be ordinary change: at least 25 and more than `share`, by default a fifth.
 export const largeShare = (part, total, share = 0.2) => part >= 25 && part > total * share;
+/** Whether the last accepted run could use nearly every posting it was sent. Below a fifth the unusable ones do not refuse a run. */
+export const sweepOk = (run) => !run || !largeShare(run.failed, run.found ?? 0, 0.025);
 // The most a window may lose within a day of accepted runs, postings that grew too old aside: the
 // fifth of one run and a twentieth for a day of closures without a new posting.
 const DAY_LOSS_SHARE = 0.25;
@@ -291,10 +293,11 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // leaves its finished steps, and the next one writes what is still different.
     // A source that answers with a fraction of its postings must not hide the rest, so a large absence is refused
     // before the first write unless `acceptDrop` is set.
-    function* write({ verifiedAt, found = null, answerMs = null, companyIdentities: identities = [], companiesUnread = 0, acceptDrop = false }) {
+    function* write({ verifiedAt, found = null, answerMs = null, companyIdentities: identities = [], companiesUnread = 0, malformed = 0, acceptDrop = false }) {
       if (!Number.isSafeInteger(verifiedAt) || verifiedAt < observedThrough || verifiedAt > Date.now() + 60_000
           || (found != null && (!Number.isSafeInteger(found) || found < 0))
-          || !Number.isSafeInteger(companiesUnread) || companiesUnread < 0) throw problem('invalid_import');
+          || !Number.isSafeInteger(companiesUnread) || companiesUnread < 0
+          || !Number.isSafeInteger(malformed) || malformed < 0) throw problem('invalid_import');
       const companyIdentities = validateCompanyIdentities(identities);
       const { missing, redated, large } = absence(), withdrawn = missing + redated;
       if (!acceptDrop && large) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
@@ -332,7 +335,7 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       const changes = one('SELECT count(*) FILTER (WHERE added) AS added, count(*) FILTER (WHERE updated) AS updated FROM sweep_changes');
       const counts = { seen: staged - conflicts, new: changes.added, updated: changes.updated,
         closed: one('SELECT count(*) AS n FROM swept_closures c JOIN justup_jobs j ON j.id=c.id WHERE j.active=1 AND j.reserved=0').n,
-        failed: conflicts };
+        failed: conflicts + malformed };
       const writeSearchRows = stageAll(() => stageSearchRows(db));
       const owner = db.prepare('SELECT token FROM justup_ingest_writer');
       function step(work) {

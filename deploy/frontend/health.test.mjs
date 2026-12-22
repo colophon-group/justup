@@ -9,7 +9,7 @@ const now = Date.parse('2026-01-01T12:00:00Z');
 const accepted = finishedAt => ({ status: 'succeeded', finishedAt, error: null }), verifiedAt = '2026-01-01T11:03:00.000Z', recent = accepted('2026-01-01T11:18:00.000Z');
 const check = async (body, status = 200) => describeHealth(await readHealth('https://preview.justup.work', async url => {
   assert.equal(url, 'https://preview.justup.work/api/v1/health');
-  return Response.json({ deletionJournal: { ok: true }, maintenance: { ok: true }, spend: { ok: true }, storage: { ok: true }, ...body }, { status });
+  return Response.json({ deletionJournal: { ok: true }, maintenance: { ok: true }, spend: { ok: true }, storage: { ok: true }, sweep: { ok: true }, ...body }, { status });
 }), now);
 
 test('a healthy site reports the age of the last accepted sweep and of its listings', async () => {
@@ -35,6 +35,12 @@ test('a source that stands still is a problem however recent the last sweep is',
 test('an accepted sweep that read no source time pauses the listings and has no listings age', async () => {
   const health = await check({ ready: true, coverage: { verifiedAt: null, current: false, stale: true }, ingest: { lastRun: recent, lastSuccess: recent } });
   assert.deepEqual(health, { healthy: false, lastSweepAgeMinutes: 42, listingsAgeMinutes: null, problems: ['Listings are paused.'] });
+});
+
+test('an accepted sweep that left out many postings is named with its counts', async () => {
+  const lossy = { ...recent, found: 2000, failed: 380 };
+  const health = await check({ ready: true, coverage: { verifiedAt, current: true, stale: false }, ingest: { lastRun: lossy, lastSuccess: lossy }, sweep: { ok: false } });
+  assert.deepEqual(health.problems, ['The last accepted sweep left out 380 of 2000 postings as unusable.']);
 });
 
 test('the journal, the maintenance, the model providers and the storage are required and named', async () => {
@@ -70,7 +76,7 @@ test('the reader understands the answer of the real API, also while maintenance 
     await new Promise(resolve => application.server.listen(0, '127.0.0.1', resolve));
     t.after(async () => { application.server.closeAllConnections(); await application.close(); });
     if (failing) createSpendLedger({ db: application.store.db }).halt('anthropic', 'provider_limit');
-    const { ready, paused, acceptedAt, journalOk, maintenanceOk, spendOk, storageOk } = await readHealth(`http://127.0.0.1:${application.server.address().port}`);
-    assert.deepEqual({ ready, paused, acceptedAt, journalOk, maintenanceOk, spendOk, storageOk }, { ready: true, paused: true, acceptedAt: null, journalOk: true, maintenanceOk: !failing, spendOk: !failing, storageOk: true });
+    const { ready, paused, acceptedAt, journalOk, maintenanceOk, spendOk, storageOk, sweepOk } = await readHealth(`http://127.0.0.1:${application.server.address().port}`);
+    assert.deepEqual({ ready, paused, acceptedAt, journalOk, maintenanceOk, spendOk, storageOk, sweepOk }, { ready: true, paused: true, acceptedAt: null, journalOk: true, maintenanceOk: !failing, spendOk: !failing, storageOk: true, sweepOk: true });
   }
 });

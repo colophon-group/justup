@@ -22,7 +22,7 @@ export const COMMIT_MARGIN_MS = 5 * 60_000;
 // one page at a time. The 5 minutes after that are for the commit, which nothing here interrupts;
 // the unit stops the process at 60 minutes.
 export const DEFAULT_RUN_DEADLINE_MS = 50 * 60_000 + COMMIT_MARGIN_MS;
-// The source answers a page in about 1.2 seconds. An answer slower than this is followed by a
+// The source answers a page in about 1.75 seconds. An answer slower than this is followed by a
 // pause as long as the answer took, so a source under load works for us at most half the time.
 export const SLOW_ANSWER_MS = 2500;
 // Each posting that closes while a sweep runs can hide one other posting at a page border.
@@ -340,12 +340,12 @@ export async function runIngest({ store, client, now = Date.now, deadlineMs = DE
       companyLookupError = error.code;
     }
     const answerMs = client.answerMs();
-    const result = await paced(sweep.write({ verifiedAt: now(), found, answerMs, companyIdentities, companiesUnread, acceptDrop }), sleep);
+    const result = await paced(sweep.write({ verifiedAt: now(), found, answerMs, companyIdentities, companiesUnread, malformed, acceptDrop }), sleep);
     // The sweep is stored: a title index left unmerged only slows searches.
     let compacted;
     try { compacted = await paced(store.compactSearch(), sleep); } catch { compacted = 'failed'; }
     const summary = { event: 'ingest', status: 'succeeded', found, seen: result.seen, new: result.new, updated: result.updated,
-      closed: result.closed, withdrawn: result.withdrawn, failed: result.failed + malformed, companiesUnread, companyLookupError, compacted, ...findings(), answerMs, durationMs: now() - startedAt,
+      closed: result.closed, withdrawn: result.withdrawn, failed: result.failed, companiesUnread, companyLookupError, compacted, ...findings(), answerMs, durationMs: now() - startedAt,
       hosts: client.stats() };
     log(summary);
     return summary;

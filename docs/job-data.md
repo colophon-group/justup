@@ -131,7 +131,7 @@ search host each. The runner paces the description host the same way ([descripti
 - **Advertised limits.** Every response is read for `RateLimit` and `RateLimit-Policy` (IETF drafts),
   `RateLimit-Limit`/`-Remaining`/`-Reset` and `X-RateLimit-Limit`/`-Remaining`/`-Reset`. A limit with a window
   lowers the host's rate to that limit. When the remaining allowance is 0, the next request waits for the reset.
-- **Slow answers.** An answer that takes longer than 2.5 seconds, about twice the usual 1.2, is followed by a pause as long as the answer took.
+- **Slow answers.** An answer that takes longer than 2.5 seconds, against the usual 1.75, is followed by a pause as long as the answer took.
   The source then works for the ingest at most half the time, until its answers are quick again. The same pause follows a failed attempt that took
   that long, such as a timeout.
 - **Refusals.** A 429 or a 403 ends the run at once, with `source_rate_limited` or `source_refused`. The next run is the next
@@ -155,11 +155,15 @@ A run sends requests for at most 50 minutes: until 5 minutes before `JUSTUP_INGE
 The 5 minutes are room for the [writes](#staging-and-writing). Nothing in the run interrupts them. The unit stops the process after 60 minutes; the
 finished steps stay, the run leaves no record of itself, and the next one writes the rest.
 
-| Postings | Pages | Sweep at 1.2 s a page | Slowest page that still fits |
+| Postings | Pages | Sweep at 1.75 s a page | Slowest page that still fits |
 | --- | --- | --- | --- |
-| 309,234 | 1,237 | 25 minutes | 2.4 s |
-| 367,092 | 1,469 | 29 minutes | 2.0 s |
-| 600,000 | 2,400 | 48 minutes | 1.25 s |
+| 309,234 | 1,237 | 36 minutes | 2.4 s |
+| 367,092 | 1,469 | 43 minutes | 2.0 s |
+| 600,000 | 2,400 | 70 minutes: does not fit | 1.25 s |
+
+1.75 seconds is the average over a window of 309,000 postings, worked out from ten requests for five pages between the
+first and the last. Later pages take longer, up to 2 seconds. At the average pace a run reads at most about 428,000
+postings; a larger window fails with `timeout`, although the store accepts 600,000.
 
 The lookups take one request per 100 closed postings from the same time.
 
@@ -201,7 +205,8 @@ readers, who could not sign in with a full database. Both leave the steps finish
 again without help once enough postings have grown too old.
 
 `GET /api/v1/health` reports the last run and the last successful run under `ingest`, and `storage:{ok}`, which is false
-from 1.5 GiB in use. Pages that deletions freed do not count: they are filled again.
+from 1.5 GiB in use. Pages that deletions freed do not count: they are filled again. `sweep:{ok}` is false when `failed` of the last
+successful run is at least 25 and above 2.5% of `found`: the run was accepted, but those postings are missing from the listings.
 
 ## Sources
 
