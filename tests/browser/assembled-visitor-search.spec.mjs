@@ -110,6 +110,7 @@ function importCohorts(at) {
   // The store holds postings a little longer than the feed shows them: this one is past the 14-day window.
   runtime.app.store.db.prepare(`UPDATE justup_jobs SET first_seen_at=?,data_json=json_set(data_json,'$.firstObserved',?) WHERE id='too-old'`)
     .run(at - 15 * DAY, new Date(at - 15 * DAY).toISOString());
+  runtime.app.store.db.prepare(`UPDATE justup_job_feed SET first_seen_at=? WHERE id='too-old'`).run(at - 15 * DAY);
 }
 async function submit(page, text = 'Engineer') {
   await page.locator('#query').fill(text); await page.locator('#job-search button[type=submit]').click();

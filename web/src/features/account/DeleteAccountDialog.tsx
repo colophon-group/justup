@@ -33,7 +33,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
   const email = session?.user?.email ?? '';
   const step = useCodeStep(session, 'delete_account', () => { setCode(''); setStatus(progress('That code has expired. Send a new one to continue.')); });
   const codeSent = step.address !== null, ending = deletionEndsSubscription(session, locale);
-  const sendButton = useRef<HTMLButtonElement>(null);
+  const keepButton = useRef<HTMLButtonElement>(null), sendButton = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => { if (suspended) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel]);
   useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); }, [open, cancel]);
@@ -76,7 +76,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
     } finally { action.finish(); }
   }
 
-  return <Dialog id="delete-account-dialog" open={open} onClose={onClose} labelledBy="delete-account-title">
+  return <Dialog id="delete-account-dialog" open={open} onClose={onClose} labelledBy="delete-account-title" initialFocus={keepButton}>
     <div className="dialog-heading"><span className="eyebrow">{t("Your account")}</span><button className="icon-close" aria-label={t("Keep account")} onClick={onClose}>×</button></div>
     <h2 id="delete-account-title">{t("Delete your account?")}</h2>
     <p>{t("This deletes your account and saved data. Read the")}{" "}<a href={reviewedPolicyLinks(session?.policies, locale, window.location.origin)?.privacy ?? policyDocument(locale, "privacy")} target="_blank" rel="noopener">{t("Privacy notice")}</a>{" "}{t("for retention details.")}</p>
@@ -84,7 +84,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted,
     <form id="delete-account-form" onSubmit={event => void submit(event)}>
       <p id="delete-account-code-sent">{codeSent ? t("We sent a code to {email}. Enter it to delete your account.", { email }) : t("To confirm, we’ll send a code to {email}.", { email })}</p>
       {codeSent ? <CodeField id="delete-code" label={t("Deletion code")} describedBy="delete-account-code-sent delete-account-status" value={code} open={open} busy={busy} refused={status.refused} onChange={setCode} /> : null}
-      <div className="dialog-actions"><button type="button" className="button outline" disabled={busy} onClick={onClose}>{t("Keep account")}</button><button ref={sendButton} className="button dark" id="confirm-delete-account" type="submit" disabled={busy}>{codeSent ? t("Delete account") : t("Send the code")}</button></div>
+      <div className="dialog-actions"><button ref={keepButton} type="button" className="button outline" disabled={busy} onClick={onClose}>{t("Keep account")}</button><button ref={sendButton} className="button dark" id="confirm-delete-account" type="submit" disabled={busy}>{codeSent ? t("Delete account") : t("Send the code")}</button></div>
       {codeSent ? <button type="button" id="delete-resend" className="text-link" disabled={busy} onClick={() => void requestCode('New code sent.')}>{t("Send a new code")}</button> : null}
     </form>
     <p id="delete-account-status" role="status">{notice(status.text)}</p>
