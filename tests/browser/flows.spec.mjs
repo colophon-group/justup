@@ -318,6 +318,24 @@ for (const [language, prefix, search, signIn] of [['en', '', 'Search is unavaila
   await expect(page.locator('#request-form button')).toBeDisabled();
 });
 
+test('a lead typed before sign-in closes stays readable and can be sent once sign-in is open again', async ({ page }) => {
+  let open = true; const { authentication } = session();
+  const calls = await mockApi(page, { 'GET /session': () => session({ user: null, authentication: { ...authentication, loginEnabled: open, codesEnabled: open, reason: open ? null : 'policy_unavailable' } }) });
+  // The reader comes back to the tab, and the page reads the session again.
+  const comeBack = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  const query = page.locator('#request-query'), scope = page.locator('#request-scope'), send = page.getByRole('button', { name: 'Find company' });
+  await page.goto('/#request'); await query.fill('A local museum'); await scope.fill('Its archive');
+  await expect(page.locator('#request-closed')).toBeHidden(); await expect(send).toBeEnabled();
+  open = false; await comeBack(); await expect(page.locator('#request-closed')).toHaveText('Sign-in is unavailable right now. Try again later.');
+  for (const [field, text] of [[query, 'A local museum'], [scope, 'Its archive']]) { await expect(field).toHaveValue(text); await expect(field).toHaveJSProperty('readOnly', true); }
+  await expect(send).toBeDisabled();
+  open = true; await comeBack(); await expect(page.locator('#request-closed')).toBeHidden(); await expect(query).toHaveJSProperty('readOnly', false);
+  await expect(query).toHaveValue('A local museum'); await expect(scope).toHaveValue('Its archive');
+  // Sending asks a signed-out reader to sign in first, and the lead waits.
+  await send.click(); await expect(page.locator('#sign-in-dialog')).toBeVisible(); await expect(page.locator('#sign-in-form')).toBeVisible();
+  await expect(query).toHaveValue('A local museum'); expect(calls.some(call => call.key === 'POST /company-requests')).toBe(false);
+});
+
 test('while search is unavailable a reader with accepted searches is told that they remain', async ({ page }) => {
   const base = session(); await mockApi(page, { 'GET /session': { ...base, capabilities: { ...base.capabilities, search: false } }, 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() });
   await page.goto('/'); await expect(page.locator('#search-status')).toHaveText('Search interpretation is unavailable right now. Your accepted searches remain available.');
