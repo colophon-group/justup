@@ -187,6 +187,7 @@ cp opened/journal/deletion-journal.jsonl opened/drill/
 cp opened/set/preview.sqlite opened/drill/restored.sqlite
 node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite
 mv opened/drill/restored.sqlite opened/drill/preview.sqlite
+node server/restored-billing.mjs --skip
 node server/main.mjs &
 curl -H "X-Justup-Ingress: $JUSTUP_TRUSTED_INGRESS_SECRET" -H 'X-Justup-Client-IP: 127.0.0.1' http://127.0.0.1:8787/api/v1/health
 kill %1 && rm -r opened
@@ -506,13 +507,19 @@ systemctl list-units --all --no-legend 'justup*'
 ```
 
 Go on when the last command shows no active service, then copy what is to be kept from `/srv/justup_preview` off the
-host and compare the checksums. Every line below runs only when the one before it has succeeded:
+host and compare the checksums. This deletes the volume, and stops at the first command that fails, also when a check
+itself cannot run:
 
 ```sh
-systemctl disable --now srv-justup_preview.mount &&
-  ! mountpoint -q /srv/justup_preview &&
-  test -z "$(losetup -j /var/lib/justup-preview.disk)" &&
-  rm /var/lib/justup-preview.disk
+bash -eu -c '
+  image=/var/lib/justup-preview.disk volume=/srv/justup_preview
+  systemctl disable --now srv-justup_preview.mount
+  mounts="$(findmnt --noheadings --list --output TARGET)"
+  loops="$(losetup --list --noheadings --output BACK-FILE)"
+  test -n "$mounts"
+  case "$mounts" in *"$volume"*) echo "$volume is still mounted; nothing was deleted" >&2; exit 1;; esac
+  case "$loops" in *"$image"*) echo "$image is still in use; nothing was deleted" >&2; exit 1;; esac
+  rm "$image"'
 ```
 
 Delete its unit files, which the installer names when it refuses, and their `.d` directories from
