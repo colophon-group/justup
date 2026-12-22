@@ -165,14 +165,15 @@ test('the build ships what an entry point reaches and refuses references it cann
   const build = async (name, source) => {
     await writeFile(join(repository, 'server/main.mjs'), source);
     run('add', '-A'); run('commit', '-qm', name);
-    return buildRelease(run('rev-parse', 'HEAD'), join(temporary, `reach-${name}`), { ...options, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs'] });
+    return buildRelease(run('rev-parse', 'HEAD'), join(temporary, `reach-${name}`), { ...options, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs', 'server/schema.mjs'] });
   };
+  await writeFile(join(repository, 'server/schema.mjs'), 'export const SCHEMA_VERSION = 42;');
   await writeFile(join(repository, 'server/lazy.mjs'), 'export const data = new URL("./data.json", import.meta.url);');
   await writeFile(join(repository, 'server/data.json'), '{}');
   await writeFile(join(repository, 'server/unreached.mjs'), '');
   const { archive } = await build('dynamic', "export const load = () => import('./lazy.mjs');");
   const { files } = await verifyRelease(await extract(archive));
-  assert.deepEqual(files.map(file => file.path).filter(path => path.startsWith('app/')), ['app/server/data.json', 'app/server/lazy.mjs', 'app/server/main.mjs']);
+  assert.deepEqual(files.map(file => file.path).filter(path => path.startsWith('app/')), ['app/server/data.json', 'app/server/lazy.mjs', 'app/server/main.mjs', 'app/server/schema.mjs']);
   await assert.rejects(build('missing', "export const load = () => import('./absent.mjs');"), /absent\.mjs, named by server\/main\.mjs/u);
   await assert.rejects(build('missing-data', "export const data = new URL('./absent.json', import.meta.url);"), /absent\.json, named by server\/main\.mjs/u);
   await assert.rejects(build('computed', 'export const load = name => import(name);'), /Computed module or data path/u);
