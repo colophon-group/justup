@@ -13,7 +13,7 @@ import { CompanyPage } from "../features/companies/CompanyPage.tsx";
 import type { CatalogueView } from "../features/companies/presentation.ts";
 import { CompanyRequestPage } from "../features/companies/CompanyRequestPage.tsx";
 import { MembershipPage } from "../features/account/MembershipPage.tsx";
-import { SearchWorkspace } from "../features/search/SearchWorkspace.tsx";
+import { SearchWorkspace, type WorkspaceBridge } from "../features/search/SearchWorkspace.tsx";
 import { useRoute, pageHref, navigate } from "./useRoute.ts";
 import { applyPublicMetadata, publicMetadata, type PublicDocumentState } from '../public/metadata.ts';
 import type { PublicBootstrap } from "../public/bootstrap.ts";
@@ -23,7 +23,7 @@ import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
-import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
+import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, retiredVisitor, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
 export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap | undefined }) {
   const { t, locale, explicitRequestLocale, notice: localizeNotice } = useInterfaceLocale();
@@ -33,18 +33,18 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const visitorExpiryHandler = useRef<() => void>(() => {});
   const authenticationChanged = useRef<() => void>(() => {});
   const guestTokenRenewed = useRef<(renewed: Pick<Session, 'csrfToken' | 'visitor'>) => void>(() => {});
-  const readerChanged = useRef<() => void>(() => {});
+  const readerChanged = useRef<(next: Session) => void>(() => {});
   const ownAuthentication = useRef(false);
   const signalBus = useRef<ReturnType<typeof openSessionSignals> | null>(null);
   const [client] = useState(
     () => new ApiClient({ onSessionExpired: () => expiryHandler.current(), onVisitorExpired: () => visitorExpiryHandler.current(), onAuthenticationChanged: () => authenticationChanged.current(),
-      onGuestTokenRenewed: renewed => guestTokenRenewed.current(renewed), onReaderChanged: () => readerChanged.current() }),
+      onGuestTokenRenewed: renewed => guestTokenRenewed.current(renewed), onReaderChanged: next => readerChanged.current(next) }),
   );
   useLayoutEffect(() => {
     client.setExplicitRequestLocale(explicitRequestLocale);
   }, [client, explicitRequestLocale]);
-  const workspaceBridge = useRef<{ flush: (signal?: AbortSignal) => Promise<void> } | null>(null);
-  const persistenceReady = useCallback((bridge: typeof workspaceBridge.current) => { workspaceBridge.current = bridge; }, []);
+  const workspaceBridge = useRef<WorkspaceBridge | null>(null);
+  const persistenceReady = useCallback((bridge: WorkspaceBridge | null) => { workspaceBridge.current = bridge; }, []);
   const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { await workspaceBridge.current?.flush(signal); }, []);
   const [session, setSession] = useState<Session | null>(null),
     [notice, setNotice] = useState("Connecting to the edition…"),
@@ -123,7 +123,14 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     refusedSession.current = refused;
     void refreshSession();
   };
+  /** Whether this page's own deletion can be why the server no longer knows its visitor. If someone else may have used the browser since, it is not. */
+  const mayHaveRetiredVisitor = useCallback(() => {
+    const previous = sessionRef.current;
+    return previous !== null && !ownerInDoubt.current && !expiredSessionSnapshot(previous, sessionStartedRef.current)
+      && workspaceBridge.current?.mayRetireVisitor() === true;
+  }, []);
   visitorExpiryHandler.current = () => {
+    if (mayHaveRetiredVisitor()) { void refreshSession(); return; }
     requestGeneration.current++;
     sessionRequest.current?.abort();
     clearPrivate();
@@ -180,7 +187,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       const keepsReader = sameReader(previous, next, ownerInDoubt.current);
       // A retired owned visitor intentionally receives a new unallocated hint
       // and CSRF seed. Preserve that local editor only for this owned renewal.
-      const reclaimedVisitor = keepVisitorEditor && previous && !previous.user && !next.user && next.visitor === null;
+      // A check that runs by itself, or after one that failed, can be the first to see it after a deletion here.
+      const reclaimedVisitor = (keepVisitorEditor || mayHaveRetiredVisitor()) && retiredVisitor(previous, next);
       const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryEmail, previous);
       if (previous && !previous.user && next.user && (localAuthentication || recoveredAuthentication)) {
         heldFocus.current = null;
@@ -206,6 +214,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       ownershipUncertain.current = false;
       ownerInDoubt.current = false;
       setNotice("");
+      // For a reader who is still the same, the client resumes the workspace itself.
+      if (reclaimedVisitor && !expectedReclamation && !keepsReader) workspaceBridge.current?.visitorRetired();
       if (recoveredAuthentication) signalBus.current?.notify();
       return next;
     } catch (error) {
@@ -219,12 +229,16 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
-  }, [client, openSignIn]);
+  }, [client, mayHaveRetiredVisitor, openSignIn]);
   const recoverAuthentication = useCallback(async (email: string) => { await refreshSession(false, email); }, [refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   // The next session read compares against these. Nothing on screen depends on them, so the page is not rendered again.
   guestTokenRenewed.current = renewed => { if (sessionRef.current) sessionRef.current = { ...sessionRef.current, ...renewed }; };
-  readerChanged.current = () => { ownerInDoubt.current = true; void refreshSession(); };
+  readerChanged.current = next => {
+    // A visitor retired by a deletion here is not another reader. The check that follows decides again.
+    if (!(mayHaveRetiredVisitor() && retiredVisitor(sessionRef.current, next))) ownerInDoubt.current = true;
+    void refreshSession();
+  };
   useLayoutEffect(() => {
     if (quarantined || !heldFocus.current) return;
     const held = heldFocus.current, generation = requestGeneration.current;
@@ -411,7 +425,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onCompanyRequest={requestCompany}
             onPersistenceReady={persistenceReady}
             onVisitorRebootstrap={rebootstrapVisitor}
-            onLiveInvalidated={reason => { if (reason === 'authority_lost') ownerInDoubt.current = true; void refreshSession(); }}
+            onLiveInvalidated={reason => { if (reason === 'authority_lost' && !mayHaveRetiredVisitor()) ownerInDoubt.current = true; void refreshSession(); }}
           /> : null}
           {interactive || route.page === "companies" ? <CompaniesPage
             key={`companies-${epoch}`}

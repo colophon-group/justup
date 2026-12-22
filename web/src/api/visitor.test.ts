@@ -77,6 +77,19 @@ test("expired visitor authority never opens account sign-in or revokes a newer a
   await assert.rejects(visitor.listSearches(undefined, "visitor"));
   assert.equal(visitors, 1); assert.equal(accounts, 0);
 });
+test("a refused visitor request leaves ending or checking the session to its handler, and a check of the same visitor resumes the page", async () => {
+  let check = false, resumed = 0;
+  const client: ApiClient = new ApiClient({ onVisitorExpired: () => { if (check) client.suspendSession(); else client.setSession(null); },
+    fetch: async () => new Response(JSON.stringify({ error: { code: "unauthenticated", message: "Expired." } }), { status: 401 }) });
+  client.onSessionResumed(() => resumed++);
+  client.setSession(session());
+  await assert.rejects(client.listSearches(undefined, "visitor"));
+  client.setSession(session()); await Promise.resolve(); assert.equal(resumed, 0);
+  check = true;
+  await assert.rejects(client.listSearches(undefined, "visitor"));
+  assert.equal(client.isSessionSuspended(), true);
+  client.setSession(session()); await Promise.resolve(); assert.equal(resumed, 1);
+});
 test("workspace snapshots keep durable recovery records separate from editable drafts", () => {
   const snapshot = {
     revision: 3, state: { activeSearchId: null, drafts: { new: "Current draft" } },

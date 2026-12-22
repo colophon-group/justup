@@ -151,3 +151,136 @@ test('arrow keys, Home and End move across saved and unsaved tabs', async ({ pag
   await page.keyboard.press('Home');
   await at(library, fresh, 'Remote library jobs');
 });
+
+test('a deletion ended by a session check shows no error, and one that fails is asked again', async ({ page }) => {
+  let saved = [search()], attempts = 0;
+  const failing = hold();
+  const calls = await mockApi(page, {
+    'GET /searches': () => ({ items: saved }),
+    'GET /searches/search-1/results': completed(),
+    'DELETE /searches/search-1': async () => {
+      attempts++;
+      if (attempts === 1) return new Promise(() => {});
+      if (attempts === 2) { await failing.held; return { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } }; }
+      saved = [];
+      return {};
+    },
+  });
+  const sessions = () => calls.filter(call => call.key === 'GET /session').length;
+  const dialog = page.locator('#delete-search-dialog'), confirm = page.locator('#confirm-delete-search');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete Library desk' }).click();
+  await confirm.click();
+  await expect.poll(() => attempts).toBe(1);
+  await expect(confirm).toHaveAttribute('aria-busy', 'true');
+  const before = sessions();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(sessions).toBeGreaterThan(before);
+  await expect(confirm).toHaveAttribute('aria-busy', 'false');
+  await expect(page.locator('#delete-search-description')).toContainText('will be removed from your searches.');
+  await expect(dialog).toBeVisible();
+
+  // The browser may close a dialog whatever the page wants, as on a second Escape.
+  await confirm.click();
+  await expect.poll(() => attempts).toBe(2);
+  await dialog.evaluate(node => new Promise(resolve => { node.addEventListener('close', resolve, { once: true }); node.close(); }));
+  await expect(dialog).toBeHidden();
+  failing.release();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('alert')).not.toBeEmpty();
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
+  await expect(page.locator('#query')).toBeFocused();
+});
+
+test('a search the server deleted without answering leaves with the next session check, and nothing about it is saved', async ({ page }) => {
+  let saved = [search()], sent = 0;
+  const calls = await mockApi(page, {
+    'GET /searches': () => ({ items: saved }),
+    'GET /searches/search-1/results': completed(),
+    'DELETE /searches/search-1': () => { sent++; saved = []; return new Promise(() => {}); },
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete Library desk' }).click();
+  const dialog = page.locator('#delete-search-dialog');
+  await page.locator('#confirm-delete-search').click();
+  await expect.poll(() => sent).toBe(1);
+  await expect(dialog.getByRole('button', { name: 'Keep search' })).toHaveAttribute('aria-disabled', 'true');
+  await dialog.getByRole('button', { name: 'Keep search' }).click({ force: true });
+  await expect(dialog).toBeVisible();
+  const before = calls.length;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
+  await expect(page.locator('#query')).toBeFocused();
+  await expect(page.locator('#workspace-sync-status')).toBeEmpty();
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+  expect(sent).toBe(1);
+  for (const call of calls.slice(before).filter(item => item.key === 'PATCH /workspace')) expect(JSON.stringify(call.body)).not.toContain('search-1');
+});
+
+test('the question closes when the deletion is confirmed, not after the workspace is read again', async ({ page }) => {
+  let saved = [search(), museum];
+  const reread = hold();
+  await mockApi(page, {
+    'GET /searches': async () => { if (saved.length === 1) await reread.held; return { items: saved }; },
+    'GET /searches/search-1/results': completed(),
+    'GET /searches/search-2/results': completed([job(2)], 1, 'search-2'),
+    'DELETE /searches/search-1': () => { saved = [museum]; return {}; },
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete Library desk' }).click();
+  await page.locator('#confirm-delete-search').click();
+  await expect(page.locator('#delete-search-dialog')).toBeHidden();
+  await expect(page.locator('#search-tabs [role=tab]')).toHaveText(['Museum desk']);
+  reread.release();
+  await expect(page.locator('#workspace-sync-status')).toBeEmpty();
+});
+
+test('a search that is already deleted on the server counts as deleted', async ({ page }) => {
+  let saved = [search()];
+  await mockApi(page, {
+    'GET /searches': () => ({ items: saved }),
+    'GET /searches/search-1/results': completed(),
+    'DELETE /searches/search-1': () => { saved = []; return { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } }; },
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete Library desk' }).click();
+  await page.locator('#confirm-delete-search').click();
+  await expect(page.locator('#delete-search-dialog')).toBeHidden();
+  await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
+  await expect(page.locator('#workspace-sync-status')).toBeEmpty();
+});
+
+test('text written after a deletion without an answer is kept for review when the search turns out to be deleted', async ({ page }) => {
+  let saved = [search()], sent = 0;
+  const calls = await mockApi(page, {
+    'GET /searches': () => ({ items: saved }),
+    'GET /searches/search-1/results': completed(),
+    'DELETE /searches/search-1': () => { sent++; saved = []; return { abort: true }; },
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete Library desk' }).click();
+  const dialog = page.locator('#delete-search-dialog');
+  await page.locator('#confirm-delete-search').click();
+  await expect(dialog.getByRole('alert')).not.toBeEmpty();
+  await dialog.getByRole('button', { name: 'Keep search' }).click();
+  await page.locator('#query').fill('Library jobs in Lugano');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('#deleted-search-drafts')).toContainText('Library jobs in Lugano');
+  await expect(page.getByRole('button', { name: 'Copy text from Library desk' })).toBeVisible();
+  await expect(page.locator('#query')).toHaveValue('Library jobs in Lugano');
+  await expect(page.getByRole('tab', { name: 'Library desk', exact: true })).toBeVisible();
+  // Another session check reads the workspace again and keeps the review.
+  const reads = () => calls.filter(call => call.key === 'GET /workspace').length, before = reads();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(page.locator('#use-saved-drafts')).toBeEnabled();
+  await expect(page.locator('#deleted-search-drafts')).toContainText('Library jobs in Lugano');
+  await page.locator('#use-saved-drafts').click();
+  await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
+  await expect(page.locator('#workspace-conflict')).toHaveCount(0);
+  expect(sent).toBe(1);
+  expect(calls.filter(call => call.key === 'PATCH /workspace').some(call => JSON.stringify(call.body).includes('Lugano'))).toBe(false);
+});
