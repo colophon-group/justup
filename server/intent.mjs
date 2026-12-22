@@ -259,7 +259,15 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,before
   function catalogueCapabilities(){
     const aiAvailable=Boolean(matching?.available?.()??config.aiMatchingAvailable);
     const caps=capabilitiesFrom(catalogue(),aiAvailable);
-    for(const c of feed.requestedCompanies?.()??[]){const existing=caps.values.companies.find(v=>v.id===c.id);if(existing)existing.aliases=[...new Set([...existing.aliases,c.name])];else caps.values.companies.push({id:c.id,name:c.name,aliases:[c.name]});}
+    // A company from a request never takes a name that another listed company answers to, so that company's filter stays unambiguous.
+    const holders=new Map();
+    for(const v of caps.values.companies)for(const name of [v.id,v.name,...v.aliases].filter(Boolean))holders.set(words(name),v.id);
+    for(const c of feed.publishedRequests?.()??[]){
+      const name=words(c.name);if(holders.has(name))continue;
+      holders.set(name,c.id);
+      const existing=caps.values.companies.find(v=>v.id===c.id);
+      if(existing)existing.aliases=[...existing.aliases,c.name];else caps.values.companies.push({id:c.id,name:c.name,aliases:[c.name]});
+    }
     caps.values.companies.sort((a,b)=>a.id.localeCompare(b.id));return caps;
   }
   function publicSearch(r) {

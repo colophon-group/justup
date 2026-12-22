@@ -74,6 +74,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const publicPage = initialPublicPage?.route.locale === route.locale && initialPublicPage.route.page === route.page && (route.page !== "company" || (initialPublicPage.route.page === "company" && initialPublicPage.route.id === route.id)) ? initialPublicPage : undefined;
   const [companyDocument, setCompanyDocument] = useState<{ id: string; state: PublicDocumentState } | null>(null);
   const companyDocumentChanged = useCallback((id: string, state: PublicDocumentState) => setCompanyDocument({ id, state }), []);
+  // Public HTML does not know a company that is still being added for the reader; signed in, the page asks again.
+  const notFound = route.page === "invalid" || publicPage?.outcome === "not-found" && !(route.page === "company" && session?.user);
   const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
   const topLink = useRef<HTMLAnchorElement>(null),
     mainRef = useRef<HTMLElement>(null);
@@ -361,7 +363,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             initialCatalogue={publicPage?.catalogue}
             monitoringClock={monitoringClock}
           /> : null}
-          {route.page === "company" && publicPage?.outcome !== "unavailable" && publicPage?.outcome !== "not-found" ? (
+          {route.page === "company" && publicPage?.outcome !== "unavailable" && !notFound ? (
             <CompanyPage
               key={`${epoch}:${route.id}`}
               follows={follows}
@@ -398,7 +400,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onSessionRefresh={refreshSession}
           /> : null}
           {publicPage?.outcome === "unavailable" ? <section className="page empty-state"><h1>{t('Coverage temporarily unavailable')}</h1><p>{t('The company directory could not be verified. Please try again shortly.')}</p><a className="button outline" href={pageHref(route.page === "company" ? "company" : "companies", locale, route.page === "company" ? route.id : undefined)}>{t('Try again')}</a><a href={pageHref("jobs", locale)}>{t("← Back to search")}</a></section> : null}
-          {route.page === "invalid" || publicPage?.outcome === "not-found" ? (
+          {notFound ? (
             <section className="page empty-state">
               <h1>{t("Page not found.")}</h1>
               <a className="button dark" href={pageHref("jobs", locale)}>{t("Back to search ↗")}</a>

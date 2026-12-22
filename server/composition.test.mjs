@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApiServices,createApiReadiness,readRunnerObservation,readRunnerStatus } from './composition.mjs';
 import { writeRunnerStatus,readRunnerConfig } from './runner-adapter.mjs';
+import { listRequestedCompany } from './company-test-fixtures.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 const AT=Date.parse('2026-10-31T16:00:00Z'),sourceCommit='a'.repeat(40),buildIdentity='sha256:immutable';
 function fixture(t){const dir=mkdtempSync(join(tmpdir(),'justup-composition-')),path=join(dir,'runner-status.json');t.after(()=>rmSync(dir,{recursive:true,force:true}));return {dir,path,config:{sourceCommit,buildIdentity,runnerStatusPath:path},write(extra={}){const value={schemaVersion:1,identity:'queue-build',sourceCommit,buildIdentity,ready:true,updatedAt:new Date(AT).toISOString(),capabilities:{search:true,companyRequests:true,aiMatching:false},...extra};writeFileSync(path,JSON.stringify(value),{mode:0o640});return value;}};}
@@ -110,7 +111,7 @@ test('composed public reads allocate no visitors and localized first-search retr
   t.after(async()=>{app.server.closeAllConnections();await app.close();});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
   const endpoint=`http://127.0.0.1:${app.server.address().port}/api/v1`;
-  const companyId=app.feed.publishCompany({name:'Example',domain:'example.org',websiteUrl:'https://example.org/',evidenceUrls:[]});
+  const companyId=listRequestedCompany({db:app.store.db,feed:app.feed},{name:'Example',domain:'example.org',websiteUrl:'https://example.org/',evidenceUrls:[]});
   const counts=()=>['justup_visitors','justup_searches','justup_tasks'].map(table=>app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n);
   for(const path of ['/hiring-wire','/companies?limit=1',`/companies/${companyId}/report`]){
     const response=await fetch(endpoint+path);assert.equal(response.status,200);await response.json();

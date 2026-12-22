@@ -36,11 +36,12 @@ test('the local seed fills postings, catalogue, history and accounts in every ac
   assert.ok(new Set(jobs.map(job => job.locations[0].name.split(', ').at(-1))).size >= 8, 'several countries');
 
   const catalogue = application.feed.companies({ limit: 50 }).items;
-  assert.equal(catalogue.length, 36);
+  assert.equal(catalogue.length, 32, 'imported companies and the two requested ones that are monitored');
   const setupState = company => company.setup?.state;
   assert.equal(catalogue.filter(company => company.coverage.state === 'imported_snapshot').length, 30);
   const requested = catalogue.filter(company => company.coverage.state === 'requested');
-  assert.deepEqual(requested.map(setupState).sort(), ['blocked', 'in_progress', 'monitoring', 'monitoring', 'queued', 'queued']);
+  assert.deepEqual(requested.map(setupState).sort(), ['monitoring', 'monitoring']);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM justup_requested_companies WHERE published_at IS NULL').get().n, 4);
 
   await new Promise(resolve => application.server.listen(0, '127.0.0.1', resolve));
   const get = async path => (await fetch(`http://127.0.0.1:${application.server.address().port}/api/v1${path}`)).json();

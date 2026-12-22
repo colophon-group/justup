@@ -1,5 +1,6 @@
 // Shared company setup milestones and the bounded private operator handoff.
 import {initializeCompanyMonitoring, monitoringStatus} from './company-monitoring.mjs';
+import {publishRequestedCompany} from './requested-companies.mjs';
 
 const problem=(code,status=400)=>Object.assign(new Error('Company setup could not be updated.'),{code,status});
 const iso=value=>value==null?null:new Date(value).toISOString();
@@ -47,6 +48,8 @@ export function createCompanyProgress({db,canonicalCompanyId=id=>id,now=Date.now
     const names = new Set(db.prepare('PRAGMA table_info(justup_company_requests)').all().map(column => column.name));
     const priorityColumn = names.has('acceptance_priority') ? 'acceptance_priority' : "'standard' AS acceptance_priority";
     const boardsColumn = names.has('monitoring_boards_json') ? ',monitoring_boards_json' : '';
+    // The operator reviews the name and website that recording monitoring puts into the catalogue.
+    const entry=exists('justup_requested_companies')?db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?'):null;
     const access=new Map();
     for(const request of db.prepare(`SELECT owner_id,scope,created_at,candidate_json,${priorityColumn}${boardsColumn}
       FROM justup_company_requests WHERE status='accepted' AND candidate_json IS NOT NULL ORDER BY created_at,id`).all()) {
@@ -58,8 +61,11 @@ export function createCompanyProgress({db,canonicalCompanyId=id=>id,now=Date.now
       if(previous) {
         if(request.acceptance_priority==='premium')previous.priority='premium';
         if(request.scope!==null)previous.requestedScopes.add(request.scope);
-      } else groups.set(id,{companyId:id,name:candidate.name,websiteUrl:candidate.websiteUrl,
+      } else {
+        const stored=entry?.get(id),company=stored?JSON.parse(stored.data_json):candidate;
+        groups.set(id,{companyId:id,name:company.name,websiteUrl:company.websiteUrl,
         priority:request.acceptance_priority==='premium'?'premium':'standard',firstRequestedAt:iso(request.created_at),requestedScopes:new Set(request.scope===null?[]:[request.scope])});
+      }
     }
     return groups;
   }
@@ -158,6 +164,7 @@ export function createCompanyProgress({db,canonicalCompanyId=id=>id,now=Date.now
       observed_at=excluded.observed_at, verified_at=excluded.verified_at, expires_at=excluded.expires_at`);
     for (const receipt of changed) save.run(receipt.boardId,companyId,sourceCompanyId,receipt.revision,receipt.sha256,
       receipt.observedAt,receipt.verifiedAt,receipt.expiresAt);
+    if (receipts.some(receipt => receipt.verifiedAt !== null)) publishRequestedCompany(db,companyId,at);
     if (newBindings.length) {
       const attach = db.prepare(`UPDATE justup_company_requests SET monitoring_boards_json=?,
         monitoring_started_at=coalesce(monitoring_started_at,?) WHERE id=?`);

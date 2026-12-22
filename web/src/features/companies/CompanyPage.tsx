@@ -8,7 +8,7 @@ import { ApiError, type ApiClient, errorText, isAbortError } from '../../api/cli
 import type { PublicDocumentState } from '../../public/metadata.ts';
 import type { Company, CompanyReport } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
-import { companyCoverageLabel, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
+import { companyCoverageLabel, isBeingAdded, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation';
 import { HiringOverTime } from './HiringOverTime.tsx';
 import { ListingNotes, ReportMetrics, ReportSalaries, RoleMix, hasListingNotes, hasMetrics } from './ReportFigures.tsx';
 import { CompanyGlobe } from './CompanyGlobe';
@@ -84,7 +84,9 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
   if (error) return <section id="company-page" className="page empty-state"><a className="back" href={pageHref("jobs", locale)}>{t("← Back to search")}</a><h1>{t(error.missing ? 'Page not found.' : 'Report unavailable.')}</h1>{!error.missing ? <p role="status">{notice(error.message)}</p> : null}{!error.missing ? <button className="button outline" onClick={() => setRetry(value => value + 1)}>{t("Try again")}</button> : null}</section>;
   if (!company) return <section id="company-page" className="page empty-state"><p role="status">{t("Opening the company report…")}</p></section>;
   const companyReport = report?.companyId === id ? report : null;
-  const pending = companyReport?.reportState === 'pending';
+  // The public report and positions do not know a company that is still being added.
+  const beingAdded = isBeingAdded(company);
+  const pending = beingAdded || companyReport?.reportState === 'pending';
   const coveredFrom = companyReport?.listingActivity?.coveredFrom;
   return <section id="company-page" className="page">
     <a className="back" href={pageHref("jobs", locale)}>{t("← Back to search")}</a>
@@ -121,7 +123,7 @@ export function CompanyPage({ client, id, fullAccess = false, positionsReady = f
         {hasListingNotes(companyReport) ? <ListingNotes report={companyReport} /> : null}
       </div> : null}
     </>}
-    {positionsReady ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} /> : null}
-    <ReportRecord report={companyReport} pending={pending} failed={reportError} onRetry={() => setReportRetry(value => value + 1)} />
+    {positionsReady && !beingAdded ? <CompanyPositions key={`${id}:${fullAccess}`} client={client} companyId={id} /> : null}
+    <ReportRecord report={companyReport} pending={pending} failed={reportError && !beingAdded} onRetry={() => setReportRetry(value => value + 1)} />
   </section>;
 }

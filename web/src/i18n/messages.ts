@@ -2084,6 +2084,7 @@ export const messages = {
   "{count} company": ["{count} Unternehmen", "{count} entreprise", "{count} azienda", "{count} empresa"],
   "{count} companies": ["{count} Unternehmen", "{count} entreprises", "{count} aziende", "{count} empresas"],
   "Company career pages": ["Karriereseiten der Unternehmen", "Sites carrière des entreprises", "Pagine carriere delle aziende", "Páginas de empleo de empresas"],
+  "Being added": ["Wird hinzugefügt", "Ajout en cours", "In fase di aggiunta", "En proceso de alta"],
   "Jobs not available yet": ["Stellen noch nicht verfügbar", "Offres pas encore disponibles", "Offerte non ancora disponibili", "Ofertas aún no disponibles"],
   "Updates paused": ["Aktualisierungen pausiert", "Mises à jour suspendues", "Aggiornamenti in pausa", "Actualizaciones pausadas"],
   "Following": ["Gefolgt", "Suivie", "Seguita", "Siguiendo"],

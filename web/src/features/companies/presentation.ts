@@ -8,6 +8,7 @@ export function coverageLabel(state: string | undefined, locale: InterfaceLocale
   if (state === 'imported_snapshot') return translate(locale, 'Imported snapshot');
   if (state === 'requested') return translate(locale, 'Identity requested · collection not confirmed');
   if (state === 'monitoring') return translate(locale, 'Monitoring');
+  if (state === 'being_added') return translate(locale, 'Being added');
   return translate(locale, 'Coverage not reported');
 }
 export function monitoringLabel(setup: CompanySetup, locale: InterfaceLocale, at: number | null): string {
@@ -24,6 +25,8 @@ export function companyCoverageLabel(company: Company, locale: InterfaceLocale, 
       && at !== null && Date.parse(company.setup.expiresAt) > at) return translate(locale, 'In the company catalogue');
   return coverageLabel(company.coverage?.state, locale);
 }
+/** Requested, not monitored yet: only its requesters see it, and the server says nothing else about it. */
+export const isBeingAdded = (company: Company | null | undefined): boolean => company?.coverage?.state === 'being_added';
 /** Which list the catalogue shows: every company, or the signed-in account's own. */
 export type CatalogueView = 'all' | AccountCatalogueView;
 /** The mockup's three status shapes; `recorded` is a catalogue entry with no monitoring claim. */
@@ -38,6 +41,7 @@ export function catalogueStatus(company: Company, locale: InterfaceLocale, at: n
   const requested = company.coverage?.state === 'requested';
   const status = (tone: StatusTone, label: MessageKey, note: MessageKey | null): CatalogueStatus =>
     ({ tone, label: translate(locale, label), note: note === null ? null : translate(locale, note) });
+  if (isBeingAdded(company)) return status('configuring', 'Being added', 'Jobs not available yet');
   const setup = company.setup;
   if (setup?.updatedAt) {
     const current = setup.state === 'monitoring' && at !== null && Date.parse(setup.expiresAt) > at;

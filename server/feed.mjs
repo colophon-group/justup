@@ -1,9 +1,10 @@
 // Public projections and time/access filtering for the swept job feed.
 // Search implementations must use eligibleJobs, then project with publicJob.
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { DAY_MS, problem } from './store.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId } from './company-identities.mjs';
 import {initializeCompanyProgress,createCompanyProgress} from './company-progress.mjs';
+import {initializeRequestedCompanies,createRequestedCompanies} from './requested-companies.mjs';
 
 export function publicJob(job) {
   return {
@@ -32,10 +33,11 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
   if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS) || !window(cursorTtlMs, DAY_MS)
       || Buffer.byteLength(cursorSecret) < 32) throw new TypeError('Invalid feed configuration.');
-  db.exec('CREATE TABLE IF NOT EXISTS justup_requested_companies(id TEXT PRIMARY KEY,domain TEXT NOT NULL UNIQUE,data_json TEXT NOT NULL) STRICT');
   initializeCompanyIdentities(db);
   const canonicalId=id=>canonicalCompanyId(db,id);
   initializeCompanyProgress(db);
+  initializeRequestedCompanies(db);
+  const requests=createRequestedCompanies({db});
   const setup=createCompanyProgress({db,canonicalCompanyId:canonicalId,now});
   const latest = () => db.prepare("SELECT * FROM justup_ingest_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").get() ?? null;
   const generation = () => latest()?.generation ?? null;
@@ -110,30 +112,29 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return db.prepare('SELECT company_id, data_json FROM justup_jobs ORDER BY first_seen_at DESC, id ASC').all();
   }
   function companyDto(job,readSetup=setup.publicSnapshot) {
-    const id=canonicalId(job.companyId),requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
-    const known=requested?JSON.parse(requested.data_json):null;
+    const id=canonicalId(job.companyId),known=requests.published(id);
     return { id, name:known?.name??job.companyName, slug: job.companySlug, logoUrl: null,
       websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot' }, setup:readSetup(id), history: null,
       evidence: [...(known?.evidence??[]),{ source: 'jobseek_public', url: typeof job.companySlug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(job.companySlug)
         ? `https://jseek.co/en/company/${job.companySlug}` : 'https://jseek.co/' }] };
   }
-  function catalogue() {
+  // privateCompanies: unpublished companies of the one account that reads this page.
+  function catalogue(privateCompanies=[]) {
     const found = new Map(),readSetup=setup.publicReader();
     for (const row of companyRows()) {
       const j = JSON.parse(row.data_json);
       const id=canonicalId(j.companyId),dto=companyDto(j,readSetup);
       if (!found.has(id)) found.set(id,dto);
     }
-    for(const row of db.prepare('SELECT data_json FROM justup_requested_companies').all()) {
-      const company=JSON.parse(row.data_json);
-      if(!found.has(company.id))found.set(company.id,{...company,setup:readSetup(company.id)});
-    }
+    for(const company of requests.allPublished())if(!found.has(company.id))found.set(company.id,{...company,setup:readSetup(company.id)});
+    for(const company of privateCompanies)if(!found.has(company.id))found.set(company.id,company);
     return [...found.values()].sort((a, b) => a.name.localeCompare(b.name, 'en') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
   function companyPage({ q = '', cursor = null, limit = 20, privateScope = null } = {}) {
     if (typeof q !== 'string' || q.length > 100 || /[\u0000-\u001f\u007f]/u.test(q)) throw problem('invalid_query');
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
-    const needle = q.trim().toLocaleLowerCase('en'), all = catalogue(), at = now();
+    const needle = q.trim().toLocaleLowerCase('en'), at = now();
+    const all = catalogue(privateScope?.companyIds.map(id => requests.privateTo(privateScope.ownerId, canonicalId(id))).filter(Boolean));
     // Accepted public identities can change between imports. Bind the cursor to
     // both the import and the allowlisted catalogue, never to account state.
     const generation = createHash('sha256').update(JSON.stringify([latest()?.generation ?? null, all])).digest('hex');
@@ -168,29 +169,32 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     if(typeof ownerId!=='string'||!ownerId||!['followed','requested'].includes(view)||!Array.isArray(companyIds))throw problem('invalid_input');
     return companyPage({...options,privateScope:{ownerId,view,companyIds}});
   }
-  function company(id) {
+  const companyJob=id=>db.prepare('SELECT data_json FROM justup_jobs WHERE company_id=? OR company_id IN (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) ORDER BY first_seen_at DESC, id ASC LIMIT 1').get(id,id);
+  // A company being added answers its requesters only (ownerId). Everyone else gets the answer for a company that does not exist.
+  function company(id,{ownerId=null}={}) {
     id=canonicalId(id);
-    const row = db.prepare('SELECT data_json FROM justup_jobs WHERE company_id=? OR company_id IN (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) ORDER BY first_seen_at DESC, id ASC LIMIT 1').get(id,id);
+    const row=companyJob(id);
     if(row)return companyDto(JSON.parse(row.data_json));
-    const requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
-    if(!requested)throw problem('not_found',404,'Not found.');
-    return {...JSON.parse(requested.data_json),setup:setup.publicSnapshot(id)};
+    const published=requests.published(id);
+    if(published)return {...published,setup:setup.publicSnapshot(id)};
+    const own=requests.privateTo(ownerId,id);
+    if(!own)throw problem('not_found',404,'Not found.');
+    return own;
   }
-  function publishCompany(candidate) {
-    if(candidate.companyId)return company(candidate.companyId).id;
-    // A confirmed catalogue ID establishes reuse. Names and official hosts do
-    // not bind a newly researched request to any imported source identity.
+  const beingAdded=id=>{id=canonicalId(id);return requests.unpublished(id)&&!companyJob(id);};
+  // After a request is deleted: whether its account lost sight of a company being added, which goes with its last request.
+  function withdrawRequest(ownerId,id) {
+    id=canonicalId(id);
+    if(!beingAdded(id)||requests.privateTo(ownerId,id))return false;
+    requests.dropUnrequested(id);return true;
+  }
+  // The company a confirmed candidate stands for. A confirmed catalogue ID establishes reuse. Names and
+  // official hosts do not bind a newly researched request to any imported source identity.
+  function requestCompany(candidate,ownerId) {
+    if(candidate.companyId)return company(candidate.companyId,{ownerId}).id;
     if(!candidate.domain)throw problem('preview_conflict',409);
-    const prior=db.prepare('SELECT id,data_json FROM justup_requested_companies WHERE domain=?').get(candidate.domain);
-    if(prior){
-      const known=JSON.parse(prior.data_json),fold=value=>value.normalize('NFKC').trim().toLocaleLowerCase('en');
-      if(fold(known.name)!==fold(candidate.name)||known.websiteUrl!==candidate.websiteUrl)throw problem('preview_conflict',409);
-      return prior.id;
-    }
-    const id=randomUUID(),value={id,name:candidate.name,slug:null,logoUrl:null,websiteUrl:candidate.websiteUrl,
-      coverage:{state:'requested'},history:null,evidence:candidate.evidenceUrls.map(url=>({source:'company_request',url}))};
-    db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?)').run(id,candidate.domain,JSON.stringify(value));return id;
+    return requests.join(candidate);
   }
   const companyPositions = (id, options) => list(options,company(id));
-  return { list, companies, accountCompanies, company, companyPositions, publishCompany,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, requestedCompanies:()=>db.prepare('SELECT data_json FROM justup_requested_companies ORDER BY id').all().map(r=>JSON.parse(r.data_json)), coverage, ingestStatus, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { list, companies, accountCompanies, company, companyPositions, requestCompany,beingAdded,withdrawRequest,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }
