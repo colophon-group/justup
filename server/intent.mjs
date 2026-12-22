@@ -367,9 +367,11 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     return r.revision===task.output?.revision&&r.accepted_json?{search:publicSearch(r)}:undefined;
   }
   const taskAuthority=task=>{const current=authority(task.ownerId,false,task.payload.presentationLocale);return current&&(!current.processingPolicy||current.processingPolicy.key===task.payload.policyKey)?current:null;};
+  // After an update a waiting search has an outdated key: it ends, and the same text can be sent again at once.
+  const refusal=task=>authority(task.ownerId,false,task.payload.presentationLocale)?'task_interrupted':'processing_unavailable';
   async function runTask(task,{signal}={}) {
     if(task.kind!=='search_intent') throw new TypeError('Wrong task kind.');
-    if(!taskAuthority(task))return {status:'failed',errorCode:'processing_unavailable'};
+    if(!taskAuthority(task))return {status:'failed',errorCode:refusal(task)};
     const r=row(task.ownerId,task.payload.searchId);
     if(!r||r.task_id!==task.id||r.revision!==task.payload.expectedRevision||!live(task)) return {status:'failed',errorCode:'revision_conflict'};
     const source=feed.coverage();if(source.stale||!source.verifiedAt)return {status:'failed',errorCode:'dependency_unavailable'};
@@ -380,11 +382,11 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     const result=await interpretQuery({client,query:task.payload.query,prior:accepted,capabilities:caps,explicitSearchOptions:searchOptions(task.ownerId,r.id),
       presentationLocale:task.payload.presentationLocale??readingPreferences?.preferences(task.ownerId).resolvedInterfaceLocale,subject,signal,records,
       cache:{get:input=>cached(cacheKey(input)),set:(input,raw)=>remember(cacheKey(input),raw,task.ownerId,r.id)},
-      proceed:()=>!taskAuthority(task)?'processing_unavailable':!live(task)?'revision_conflict':null});
+      proceed:()=>!taskAuthority(task)?refusal(task):!live(task)?'revision_conflict':null});
     if(result.errorCode) return {status:'failed',errorCode:result.errorCode};
     return tx(db,()=>{
       const current=row(task.ownerId,r.id);
-      if(!taskAuthority(task))return {status:'failed',errorCode:'processing_unavailable'};
+      if(!taskAuthority(task))return {status:'failed',errorCode:refusal(task)};
       if(!current||current.task_id!==task.id||current.revision!==r.revision||!live(task)) return {status:'failed',errorCode:'revision_conflict'};
       const complete=(result)=>{if(!tasks.complete(task.id,task.leaseToken,result)) throw err('revision_conflict',409,'This search changed. Reload it and try again.');return {...result,committed:true};};
       if(result.value.warnings.length) {

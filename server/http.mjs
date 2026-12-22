@@ -79,7 +79,7 @@ async function readProviderBody(req) {
 // The fixed words of the API's paths. Anything else in a path is written as ':id' to the log.
 const PATH_WORDS = new Set(['access', 'activate', 'account', 'billing', 'checkout', 'manage', 'reconcile', 'operations', 'companies', 'priority', 'deletion-code', 'confirm',
   'auth', 'code', 'stripe', 'webhook', 'positions', 'report', 'company-requests', 'accept', 'follows', 'health', 'version', 'hiring-wire', 'editions', 'jobs',
-  'preferences', 'search-options', 'searches', 'results', 'options', 'session', 'logout', 'tasks', 'viewed', 'visitor', 'workspace', 'events', 'recovered-drafts']);
+  'preferences', 'search-options', 'searches', 'results', 'shown', 'options', 'session', 'logout', 'tasks', 'viewed', 'visitor', 'workspace', 'events', 'recovered-drafts']);
 const routePattern = (method, path) => `${method} /${path.split('/').slice(1, 7).map((part) => PATH_WORDS.has(part) ? part : ':id').join('/')}`;
 
 export function createHandler({ auth, feed, tasks, db, services = [], config = {}, policyConfig=config, now = Date.now, logger = () => {} }) {

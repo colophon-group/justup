@@ -728,6 +728,12 @@ export const messages = {
     "Nome o sito dell’azienda",
     "Nombre o web de la empresa"
   ],
+  "The search for this company was interrupted. You can try again now.": [
+    "Die Suche nach diesem Unternehmen wurde unterbrochen. Du kannst es jetzt erneut versuchen.",
+    "La recherche de cette entreprise a été interrompue. Vous pouvez réessayer dès maintenant.",
+    "La ricerca di questa azienda è stata interrotta. Puoi riprovare subito.",
+    "La búsqueda de esta empresa se ha interrumpido. Puedes volver a intentarlo ahora.",
+  ],
   "Company requests are unavailable right now. Please try again later.": [
     "Unternehmensanfragen sind gerade nicht verfügbar. Bitte versuche es später erneut.",
     "Les demandes d’entreprise sont momentanément indisponibles. Réessayez plus tard.",
@@ -1997,6 +2003,7 @@ export const messages = {
   "Requested": ["Angefragt", "Demandées", "Richieste", "Solicitadas"],
   "{count} company": ["{count} Unternehmen", "{count} entreprise", "{count} azienda", "{count} empresa"],
   "{count} companies": ["{count} Unternehmen", "{count} entreprises", "{count} aziende", "{count} empresas"],
+  "More than {count} companies": ["Mehr als {count} Unternehmen", "Plus de {count} entreprises", "Più di {count} aziende", "Más de {count} empresas"],
   "Company career pages": ["Karriereseiten der Unternehmen", "Sites carrière des entreprises", "Pagine carriere delle aziende", "Páginas de empleo de empresas"],
   "Already in our catalogue": ["Bereits in unserem Katalog", "Déjà dans notre catalogue", "Già nel nostro catalogo", "Ya está en el catálogo"],
   "Company found": ["Unternehmen gefunden", "Entreprise trouvée", "Azienda trovata", "Empresa encontrada"],

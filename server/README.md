@@ -139,7 +139,7 @@ Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUS
 
 ## Maintenance
 
-`maintenance.mjs` runs once a minute and at startup: the `cleanup()` of the accounts, then of each service, then the deletions that waited for the end of a subscription, each on its own. A cleanup that fails stops nothing but itself, with one exception: while the accounts' cleanup fails, expired sessions stay stored, so sign-in and private processing answer 503 until it works again. Requests that tidy up on their way, such as a visitor's, go on when that fails.
+`maintenance.mjs` runs once a minute and at startup: the `cleanup()` of the accounts, then of each service, then the deletions that waited for the end of a subscription, each on its own. Its last step empties the write-ahead log ([private deletion](#private-deletion-and-recovery)); a pass that meets a locked database ends early and skips it. A cleanup that fails stops nothing but itself, with one exception: while the accounts' cleanup fails, expired sessions stay stored, so sign-in and private processing answer 503 until it works again. Requests that tidy up on their way, such as a visitor's, go on when that fails.
 
 `GET /health` is public, so it reports only `maintenance: {ok}` and `spend: {ok}`; neither changes `ready` or the status. The names are in the API's log on stderr:
 
