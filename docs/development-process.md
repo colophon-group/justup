@@ -119,8 +119,8 @@ changing a PR's base branch to `main`, close and reopen the PR to start CI.
 
 `CI / full suite`, from `.github/workflows/full-suite.yml`, runs every suite weekly on `main` and on manual
 dispatch from any branch. It does not appear on PRs.
-`.github/workflows/frontend-artifact.yml` builds and retains the frontend artifact on PRs and pushes to
-`main`.
+`.github/workflows/release-build.yml` builds and verifies the [release](../deploy/release/README.md) on PRs
+and pushes to `main`. It uploads and deploys nothing.
 
 Run `python3 scripts/ci.py selftest` after changing the selector; it covers branch names, selection,
 the browser jobs, the decision, the checklist, Markdown links and the guidebook check.

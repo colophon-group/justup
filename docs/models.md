@@ -16,7 +16,7 @@ limits. `server/model-output.mjs` holds the output checks both paths share. `ser
 Messages API requests locally for development and tests, behind the real adapter and ledger. `server/harness-fake.mjs`
 does the same for company research.
 
-Use Node 24.22.2. These modules use Node built-ins only. Run the provider-free contracts with:
+Use Node 24.24.0. These modules use Node built-ins only. Run the provider-free contracts with:
 
 ```sh
 node --test server/anthropic.test.mjs server/spend-ledger.test.mjs server/harness-claude-code.test.mjs server/company-resolution.test.mjs
@@ -91,8 +91,8 @@ a search is submitted, using a typical search reservation, and refuses early:
 | A visitor's daily limit | `task_limit` (429) | The task limit has been reached. |
 | Halted provider | `dependency_unavailable` (503) | This feature is temporarily unavailable. |
 
-A daily refusal carries `Retry-After` until the next UTC day, capped at an hour; a monthly refusal carries none. The browser translates these messages in
-all five languages.
+A daily refusal carries `Retry-After` until the next UTC day; a monthly refusal carries none. The browser translates these messages in
+all five languages and states a wait of more than an hour in hours.
 
 ## Configure the runner
 
