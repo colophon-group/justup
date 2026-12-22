@@ -39,8 +39,8 @@ test('the service cannot reach loopback or private networks, except the local DN
 test('the run deadline ends a run before systemd stops it, and the service is confined', () => {
   const service = read('justup-ingest.service'), [timeout] = service.get('TimeoutStartSec');
   assert.ok(DEFAULT_RUN_DEADLINE_MS < Number(/^(\d+)min$/u.exec(timeout)[1]) * 60_000);
-  for (const [name, value] of [['Slice', 'justup-preview.slice'], ['SystemCallFilter', '@system-service'], ['SystemCallArchitectures', 'native'],
-    ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid'], ['CPUWeight', '10'], ['CPUQuota', '40%']]) {
+  for (const [name, value] of [['Slice', 'justup-preview-background.slice'], ['SystemCallFilter', '@system-service'], ['SystemCallArchitectures', 'native'],
+    ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid']]) {
     assert.deepEqual(service.get(name), [value], name);
   }
 });
@@ -61,4 +61,12 @@ test('unit and guide name one configuration file, and the ingest does not start 
   const named = guide.match(/[^\s`=]*ingest\.env/gu);
   assert.ok(named.length > 0);
   assert.deepEqual([...new Set(named)], [path]);
+});
+
+test('the run that accepts a drop equals the ingest but for its names, its order and the flag', () => {
+  const lines = name => readFileSync(new URL(name, import.meta.url), 'utf8').split('\n').filter(line => !line.startsWith('#'));
+  const ingest = lines('justup-ingest.service'), accepting = lines('justup-ingest-accept-drop.service');
+  assert.equal(accepting.length, ingest.length);
+  assert.deepEqual(accepting.filter((line, index) => line !== ingest[index]), ['Description=Justup job ingest that accepts a drop', 'After=network-online.target justup-ingest.service',
+    'ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop']);
 });

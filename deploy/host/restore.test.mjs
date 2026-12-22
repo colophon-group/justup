@@ -1,106 +1,146 @@
-// Restores of real SQLite files and journals in a temporary volume.
+// Restores of real SQLite files and journals: the signed copies that justup-deploy makes, and the files it then puts in place.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDeletionJournal } from '../../server/deletion-journal.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
-import { DATABASE, JOURNAL, backUp } from './backup.mjs';
+import { DATABASE, JOURNAL } from './backup-set.mjs';
+import { backUp } from './backup.mjs';
 import { clearHalt } from './operator.mjs';
-import { restore, unpackSet } from './restore.mjs';
+import { restore } from './restore.mjs';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, start = Date.parse('2026-01-10T00:20:00Z'), SET = '20260110T002000Z';
+const hex = key => key.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
 
 // A volume whose application runs only inside `running`, as on the host during a restore.
 function host(t) {
-  const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-restore-test-'))), state = join(volume, 'state');
-  mkdirSync(state); mkdirSync(join(volume, 'backups'));
+  const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-restore-test-'))), state = join(volume, 'state'), backups = join(volume, 'backups');
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519'), work = join(volume, 'work');
+  mkdirSync(state); mkdirSync(backups);
   t.after(() => rmSync(volume, { recursive: true, force: true }));
-  return {
-    volume, state, journalPath: join(state, JOURNAL),
-    running(now, work) {
+  const self = {
+    volume, state, backups, publicKey: hex(publicKey), journalPath: join(state, JOURNAL), ready: join(work, 'ready'),
+    running(now, act) {
       const store = openStore(join(state, DATABASE)), journal = openDeletionJournal({ db: store.db, path: join(state, JOURNAL), now: () => now });
-      try { return work({ db: store.db, remove: id => transaction(store.db, () => journal.record('account', id)) }); } finally { store.close(); }
+      try { return act({ db: store.db, remove: id => transaction(store.db, () => journal.record('account', id)) }); } finally { store.close(); }
     },
-    backUp: now => backUp({ volume, now, seal: async (directory, names, output) => writeFileSync(output, ''), put: async () => {} }),
-    restore: (now, source = SET, options = {}) => restore({ volume, source, now, ...options }),
+    backUp: now => backUp({ volume, clock: () => now, free: () => 2 ** 40, signer: () => privateKey, connect: () => ({ seal: async (directory, names, output) => writeFileSync(output, ''), put: async () => {} }) }),
+    // As justup-deploy does: copies, the program, and the files it left in place of the live ones.
+    async restore(now, { name = SET, from = self } = {}) {
+      rmSync(work, { recursive: true, force: true }); mkdirSync(work);
+      cpSync(join(from.backups, SET), join(work, 'set'), { recursive: true });
+      if (existsSync(join(from.backups, 'journal'))) cpSync(join(from.backups, 'journal'), join(work, 'journal'), { recursive: true });
+      const result = await restore({ state, work, name, publicKey: from.publicKey, now });
+      for (const suffix of ['-wal', '-shm']) rmSync(join(state, DATABASE + suffix), { force: true });
+      for (const file of readdirSync(self.ready)) cpSync(join(self.ready, file), join(state, file));
+      return result;
+    },
     halts() { const db = new DatabaseSync(join(state, DATABASE)); try { return db.prepare('SELECT reason FROM justup_model_spend_halts ORDER BY provider').all().map(row => row.reason); } finally { db.close(); } },
   };
+  return self;
 }
 const mark = (db, value) => { db.exec('CREATE TABLE IF NOT EXISTS mark(value TEXT)'); db.prepare('INSERT INTO mark VALUES(?)').run(value); };
 const marks = db => db.prepare('SELECT value FROM mark').all().map(row => row.value);
 
-test('a set takes the place of the live database, which is kept for less than seven days', async t => {
+test('a set is prepared with the live journal, which stays where it is', async t => {
   const site = host(t);
   site.running(start, ({ db }) => mark(db, 'before'));
   await site.backUp(start);
   site.running(start + HOUR, ({ db, remove }) => { mark(db, 'after'); remove('account-gone'); });
   const done = await site.restore(start + 2 * HOUR);
-  assert.deepEqual([done.journal, done.journalLastEntryAt], ['live', new Date(start + HOUR).toISOString()]);
-  assert.equal(statSync(join(site.state, DATABASE)).mode & 0o777, 0o660);
+  assert.deepEqual([done.set, done.journal, done.journalCopiedAt, done.journalLastEntryAt], [SET, 'live', null, new Date(start + HOUR).toISOString()]);
+  assert.deepEqual(readdirSync(site.ready), [DATABASE]);
   assert.deepEqual(site.halts(), ['restored_database', 'restored_database']);
   site.running(start + 2 * HOUR, ({ db }) => assert.deepEqual(marks(db), ['before']));
-  const replaced = join(site.state, 'replaced-20260110T022000Z');
-  assert.deepEqual(readdirSync(replaced).filter(name => !/-(?:wal|shm)$/u.test(name)).sort(), [JOURNAL, DATABASE]);
-  assert.deepEqual(readdirSync(site.state).filter(name => name.startsWith('restored')), []);
-  await site.backUp(start + 6 * DAY); assert.ok(existsSync(replaced));
-  await site.backUp(start + 7 * DAY); assert.ok(!existsSync(replaced));
 });
 
-test('without the live journal the latest copy is used, and one that lacks known deletions is refused', async t => {
+test('without the live journal the newest signed copy that covers the set is used', async t => {
   const site = host(t);
   site.running(start, () => {});
-  const empty = readFileSync(site.journalPath);
-  site.running(start, ({ remove }) => remove('account-gone'));
   await site.backUp(start);
-  const live = readFileSync(join(site.state, DATABASE));
+  site.running(start + HOUR, ({ remove }) => remove('account-gone'));
+  await site.backUp(start + HOUR);
   rmSync(site.journalPath);
-  writeFileSync(join(site.volume, 'backups', JOURNAL), empty);
-  await assert.rejects(site.restore(start + HOUR), { code: 'journal_does_not_cover_set' });
-  assert.deepEqual(readFileSync(join(site.state, DATABASE)), live, 'the live database stays');
-  copyFileSync(join(site.volume, 'backups', SET, JOURNAL), join(site.volume, 'backups', JOURNAL));
-  assert.equal((await site.restore(start + HOUR)).journal, 'copy');
-  assert.equal(statSync(site.journalPath).mode & 0o777, 0o600);
+  const done = await site.restore(start + 2 * HOUR);
+  assert.deepEqual([done.journal, done.journalCopiedAt, done.journalLastEntryAt], ['copy', new Date(start + HOUR).toISOString(), new Date(start + HOUR).toISOString()]);
+  site.running(start + 2 * HOUR, () => {});
 });
 
-test('a damaged journal, one of another database and a set without any are refused', async t => {
+test('a copy that lacks a deletion the present database knows is refused', async t => {
   const site = host(t);
   site.running(start, () => {});
   await site.backUp(start);
-  const good = readFileSync(site.journalPath);
-  writeFileSync(site.journalPath, 'damaged\n');
-  await assert.rejects(site.restore(start + HOUR), { code: 'journal_damaged' });
-  writeFileSync(site.journalPath, `${JSON.stringify({ journal: 'another', since: start })}\n`);
-  await assert.rejects(site.restore(start + HOUR), { code: 'journal_of_another_database' });
-  rmSync(site.journalPath); rmSync(join(site.volume, 'backups', JOURNAL)); rmSync(join(site.volume, 'backups', SET, JOURNAL));
+  site.running(start + HOUR, ({ remove }) => remove('account-gone'));
+  rmSync(site.journalPath);
+  await assert.rejects(site.restore(start + 2 * HOUR), { code: 'journal_copy_lacks_known_deletions' });
+  // Without a database that still opens, nothing knows more than the copy.
+  writeFileSync(join(site.state, DATABASE), 'damaged');
+  assert.equal((await site.restore(start + 2 * HOUR)).journal, 'copy');
+});
+
+test('a damaged live journal and one of another database are never replaced by a copy', async t => {
+  const site = host(t);
+  site.running(start, () => {});
+  await site.backUp(start);
+  for (const content of ['damaged\n', `${JSON.stringify({ journal: 'another', since: start })}\n`]) {
+    writeFileSync(site.journalPath, content);
+    await assert.rejects(site.restore(start + HOUR), { code: 'journal_does_not_cover_set' });
+    assert.equal(readFileSync(site.journalPath, 'utf8'), content);
+  }
+});
+
+test('a set without any journal, a changed one, one under another name and one of another host are refused', async t => {
+  const site = host(t), another = host(t);
+  site.running(start, () => {});
+  const live = readFileSync(site.journalPath);
+  await site.backUp(start);
+  await assert.rejects(site.restore(start + HOUR, { name: '20260111T002000Z' }), { code: 'another_set' });
+  await assert.rejects(site.restore(start + HOUR, { from: { ...site, publicKey: another.publicKey } }), { code: 'signature_invalid' });
+  await assert.rejects(site.restore(start + 7 * DAY), { code: 'too_old_or_from_the_future' });
+  writeFileSync(join(site.backups, SET, JOURNAL), 'changed\n');
+  await assert.rejects(site.restore(start + HOUR), { code: 'files_differ' });
+  rmSync(join(site.backups, SET), { recursive: true }); rmSync(join(site.backups, 'journal'), { recursive: true });
+
+  // This set is taken while the journal is away.
+  rmSync(site.journalPath);
+  await assert.rejects(site.backUp(start), { codes: ['journal_copy_failed'] });
   await assert.rejects(site.restore(start + HOUR), { code: 'journal_missing' });
-  writeFileSync(site.journalPath, good);
-  await assert.rejects(site.restore(start + HOUR, '20260111T002000Z'), { code: 'set_not_found' });
-  await assert.rejects(site.restore(start + HOUR, SET, { free: () => 0 }), { code: 'backup_no_room' });
+  writeFileSync(site.journalPath, live);
   assert.equal((await site.restore(start + HOUR)).journal, 'live');
 });
 
-test('a new host takes an uploaded set with its own journal', async t => {
-  const lost = host(t), site = host(t), archive = join(lost.volume, 'set.tar.gz');
+test('a new host takes the opened backup of the lost one with its journal', async t => {
+  const lost = host(t), site = host(t);
   lost.running(start, ({ db }) => mark(db, 'kept'));
   await lost.backUp(start);
-  const directory = join(lost.volume, 'backups', SET);
-  writeFileSync(join(directory, 'other'), 'not part of a set');
-  execFileSync('tar', ['--format=ustar', '-C', directory, '-czf', archive, DATABASE, JOURNAL, 'other']);
   site.running(start + DAY, () => {});
-  const input = openSync(archive, 'r'); t.after(() => closeSync(input));
-  const names = [], done = await site.restore(start + DAY, 'upload', { unpack: async target => { await unpackSet(input, target); names.push(...readdirSync(target).sort()); } });
-  assert.deepEqual(names, [JOURNAL, DATABASE]);
-  assert.equal(done.journal, 'copy');
+  await assert.rejects(site.restore(start + DAY, { from: lost }), { code: 'journal_does_not_cover_set' }, 'Only an opened backup may replace the journal of another database');
+  const done = await site.restore(start + DAY, { name: 'opened', from: lost });
+  assert.deepEqual([done.set, done.journal], [SET, 'copy']);
+  assert.deepEqual(readdirSync(site.ready).sort(), [JOURNAL, DATABASE]);
   site.running(start + DAY, ({ db }) => assert.deepEqual(marks(db), ['kept']));
-  assert.ok(!existsSync(join(site.volume, 'backups/.upload')));
-  const rubbish = join(lost.volume, 'rubbish'); writeFileSync(rubbish, 'rubbish');
-  const other = openSync(rubbish, 'r'); t.after(() => closeSync(other));
-  await assert.rejects(site.restore(start + DAY, 'upload', { unpack: target => unpackSet(other, target) }), { code: 'archive_invalid' });
+});
+
+test('an opened backup of this very host still needs its live journal', async t => {
+  const site = host(t);
+  site.running(start, () => {});
+  await site.backUp(start);
+  site.running(start + HOUR, ({ remove }) => remove('account-gone'));
+  const done = await site.restore(start + 2 * HOUR, { name: 'opened' });
+  assert.deepEqual([done.journal, done.journalLastEntryAt], ['live', new Date(start + HOUR).toISOString()]);
+});
+
+test('the replaced database leaves with the backups', async t => {
+  const site = host(t), replaced = join(site.backups, 'replaced-20260110T022000Z');
+  site.running(start, () => {});
+  mkdirSync(replaced); writeFileSync(join(replaced, DATABASE), 'old');
+  await site.backUp(start + 6 * DAY); assert.ok(existsSync(replaced));
+  await site.backUp(start + 7 * DAY); assert.ok(!existsSync(replaced));
 });
 
 test('a halt is cleared by its reason only', t => {

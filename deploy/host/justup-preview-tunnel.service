@@ -5,8 +5,6 @@ After=network-online.target
 Wants=network-online.target
 RequiresMountsFor=/srv/justup_preview
 ConditionPathExists=/srv/justup_preview/current
-# justup-deploy close makes this file.
-ConditionPathExists=!/srv/justup_preview/.closed
 OnFailure=justup-alert.service
 
 [Service]

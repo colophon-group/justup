@@ -13,7 +13,7 @@ Type=oneshot
 User=justup-ingest
 Group=justup-ingest
 SupplementaryGroups=justup-preview-state
-Slice=justup-preview.slice
+Slice=justup-preview-background.slice
 WorkingDirectory=/srv/justup_preview/current/app
 Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
 Environment=JUSTUP_SHARED_STATE=true
@@ -26,10 +26,6 @@ TimeoutStartSec=45min
 MemoryHigh=448M
 MemoryMax=512M
 OOMScoreAdjust=1000
-# The API and the runner come first when the CPU is short. The quota is below the slice's half core, so a run cannot use up
-# the slice's time and stop everyone; much less would hold the database's write lock for longer.
-CPUWeight=10
-CPUQuota=40%
 UMask=0007
 NoNewPrivileges=yes
 CapabilityBoundingSet=

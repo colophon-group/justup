@@ -1,6 +1,6 @@
 // Backs up the application database together with its deletion journal, on the volume and encrypted in R2. Read before
-// changing when a backup is taken or how long it is kept. systemd starts it every hour as its own user. Each run copies the
-// journal; the first run of a UTC day also copies the database. backup-set.mjs has the format.
+// changing when a backup is taken or how long it is kept. systemd starts it every hour as its own user. Each run first copies
+// and sends the journal; the first run of a UTC day then copies the database. backup-set.mjs has the format.
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, createPrivateKey } from 'node:crypto';
 import { once } from 'node:events';
@@ -15,8 +15,8 @@ const VOLUME = '/srv/justup_preview', BUCKET = 'justup-backups';
 export const KEPT_SETS = 7;
 // A copy leaves before it is seven days old; the next run may be an hour away.
 const HOUR_MS = 3_600_000, KEPT_MS = DELETION_RETENTION_MS - 2 * HOUR_MS, SENT = 'sent', JOURNAL_DIRECTORY = 'journal';
-// A run can meet a job sweep, whose temporary tables take about 400 MB of the same volume.
-const RESERVE_BYTES = 256 * 1024 ** 2, SWEEP_BYTES = 512 * 1024 ** 2;
+// A run can meet a job sweep, whose temporary tables are on the same volume: about 1 GB for 600,000 postings.
+const RESERVE_BYTES = 256 * 1024 ** 2, SWEEP_BYTES = 1024 ** 3;
 // justup-deploy names them.
 const REPLACED = 'replaced-';
 const SET = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/u;
@@ -135,7 +135,17 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
       await remote.put(`${identity}/${folder}/${setName(clock())}.tar.age`, sealed);
     } finally { rmSync(sealed, { force: true }); }
   };
-  const identity = () => journalIdentity(join(state, DATABASE));
+  const identity = () => {
+    const id = journalIdentity(join(state, DATABASE));
+    // It becomes part of an address, and the copy that would have checked it may have failed.
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(id)) throw new Error('The journal has no usable identity.');
+    return id;
+  };
+
+  // Before the database, so that a run that is killed while it copies that has already sent the journal.
+  const copy = async () => await attempt('journal_copy_failed', () => copyJournal({ state, backups, clock, privateKey })) && privateKey !== null;
+  let copied = await copy();
+  if (copied && remote) await attempt('journal_upload_failed', () => send(join(backups, JOURNAL_DIRECTORY), [JOURNAL], 'journals', identity()));
 
   let newest = listSets(backups).find(set => day(set) === day(name)), taken = false;
   if (!newest && privateKey) {
@@ -143,13 +153,13 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
       makeRoom({ state, backups, free });
       await copyDatabase({ state, backups, name, clock, privateKey });
     });
-    if (taken) newest = name;
+    if (taken) {
+      newest = name;
+      // The first copy could lack a deletion that the copied database knows. The set carries the second one.
+      copied = await copy();
+    }
   }
-
-  // After the database: an earlier copy could lack a deletion that the copied database knows. A database copy is kept and
-  // sent without a good journal too; a later run adds the journal.
-  const copied = await attempt('journal_copy_failed', () => copyJournal({ state, backups, clock, privateKey })) && privateKey !== null;
-  if (copied && remote) await attempt('journal_upload_failed', () => send(join(backups, JOURNAL_DIRECTORY), [JOURNAL], 'journals', identity()));
+  // A database copy is kept and sent without a good journal too; a later run adds the journal.
   if (newest) {
     const set = join(backups, newest);
     if (copied && !existsSync(join(set, JOURNAL))) await attempt('journal_copy_failed', () => addJournal({ backups, name: newest, privateKey }));

@@ -3,8 +3,8 @@
 Description=Run the Justup job ingest hourly
 
 [Timer]
-# By the clock, so that starting this timer again, as every deployment does, starts no run. A run ends at least ten minutes
-# before the hourly backup at minute 20.
+# By the clock, so that starting this timer again, as every deployment does, starts no run. A long run is still going when
+# the hourly backup starts at minute 20. Both share the background slice, and the backup sets aside the space for a sweep.
 OnCalendar=*:30
 AccuracySec=1min
 RandomizedDelaySec=2min
