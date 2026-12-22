@@ -55,18 +55,21 @@ the public site. It mails the operator through Resend, from the same address as 
 - Whatever is still wrong a day after it was told is told again, every day until it ends. That mail lists everything that
   is wrong, with the time each problem was first seen and the latest log line, so there is one such mail a day. A mail that
   was not accepted counts as not sent, and the next look tries again.
-- The subject says `New`, `Over` or `Still wrong`, the most serious problem of that kind and how many more are wrong.
+- The subject says `New`, `Over` or `Still wrong`, the most serious problem of that kind and how many more are wrong. Those
+  that a mail does not describe are named in one line.
   Each problem comes with what readers notice and what to do. `PROBLEMS` in `alert.mjs` holds these texts, in the order of
   seriousness.
 - For the ingest: a failed, refused or overdue sweep, until a newer one is accepted, and a host whose timer has run for two
-  hours without any run ever starting. The mail says whether listings are
-  paused. Listings that grow old while a run is in progress are judged when it ends.
+  hours without any run ever starting. When the listings are then paused, that is another mail. Listings that grow old while a run is in progress are judged when it ends.
 - For the ingest, an accepted sweep of a source that stands still counts as none once the API calls the listings
   out of date.
 - For sign-in: when the site stops offering codes, when 80% and when all of the code mails of a day or month are used,
   when Resend refuses mail for its quota, and when the runner gave up a code mail.
+- For the check of a person at sign-in: missing keys while sign-in is open and a secret key that Cloudflare does not accept,
+  at once, and an answer that does not come, when it is still missing an hour later. New readers then get no code. The log does not say when the check works
+  again, so this counts as over a day after the last failure.
 - For made-up addresses: when a day has at least ten sign-in codes that nobody used, and they are a third of the code mails or
-  more. Justup cannot see returned mail, because its key can only send, so a few returned mails among many good ones show
+  more, until the end of the next day. Justup cannot see returned mail, because its key can only send, so a few returned mails among many good ones show
   only on the [Metrics page](https://resend.com/metrics) of Resend, which allows less than 4%.
 - For Stripe: what only an operator can settle there, such as a payment that arrived while the account was being deleted
   and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them, each once however

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BILLING_EVENTS, PROBLEMS, UNSTARTED_MS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
+import { BILLING_EVENTS, FOOT, PROBLEMS, UNSTARTED_MS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
 const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, missing: 290, redated: 10 }, durationMs: 1200, hosts: { 'example.org': 1 } };
@@ -78,12 +78,13 @@ test('refused sweeps are told at once, every day with the latest numbers and at 
     site.health.paused = site.now >= start + 3 * HOUR;
     sent.push(...(await site.look()).map(mail => ({ ...mail, at: site.now - start })));
   }
-  assert.deepEqual(sent.map(({ subject, at }) => [subject, at]), [24, 48].map(hours => ['Justup: Still wrong: the listings are not renewed', hours * HOUR + 10 * MINUTE]));
-  assert.match(sent[0].text, /^Still wrong:\n\n[^]* Listings are paused: readers see none\.[^]*First seen at 2026-01-01 00:10 UTC\.\nLog: .*"error":"timeout"/u);
-  assert.notEqual(sent[0].id, sent[1].id, 'Resend delivers one mail for an id');
+  assert.deepEqual(sent.map(({ subject, at }) => [subject, at]), [['New', 3], ['Still wrong', 27], ['Still wrong', 51]].map(([word, hours]) => [`Justup: ${word}: readers see no listings`, hours * HOUR + 5 * MINUTE]));
+  assert.match(sent[0].text, /stands still; listings are paused\. Readers see no listings\.\n/u);
+  assert.match(sent[1].text, /^Still wrong:\n\n[^]*First seen at 2026-01-01 00:10 UTC\.\nLog: .*"error":"timeout"/u);
+  assert.notEqual(sent[1].id, sent[2].id, 'Resend delivers one mail for an id');
 
   site.health.paused = false; site.sweep(true);
-  assert.deepEqual((await site.ends()).map(mail => [mail.subject, mail.text]), [['Justup: Over: the listings are not renewed', 'justup-ingest.service is well again since 2026-01-03 12:05 UTC. The problem was first seen at 2026-01-01 00:10 UTC.\n']]);
+  assert.deepEqual((await site.ends()).map(mail => [mail.subject, mail.text]), [['Justup: Over: readers see no listings', 'justup-ingest.service is well again since 2026-01-03 12:05 UTC. The problem was first seen at 2026-01-01 00:10 UTC.\n']]);
   assert.deepEqual(await site.look(), []);
   site.sweep(false);
   assert.equal((await site.look()).length, 1, 'A later refusal is a new problem');
@@ -94,7 +95,7 @@ test('problems that last share one mail a day, which a failed attempt or a resta
   site.fresh = true; site.maxDaily = 6;
   site.health.maintenanceOk = false; assert.equal((await site.look()).length, 1);
   await site.look(5 * 60); tunnel.active = 'inactive';
-  assert.equal((await site.look())[0].subject, 'Justup: New: the tunnel to the site is down');
+  assert.equal((await site.look())[0].subject, 'Justup: New: the tunnel to the site is down (1 more wrong)');
   // The older one is due first and takes the other with it. The most serious one names the mail.
   site.broken = true;
   await assert.rejects(site.look(19 * 60));
@@ -126,24 +127,29 @@ test('a problem that is away for a moment stays in the daily mail and starts non
   assert.equal(mail.subject, 'Justup: Still wrong: expired data is not deleted');
 });
 
-test('every problem says what readers notice and what to do, and all of them fit into one mail', async t => {
-  const site = await host(t), told = new Set();
-  const look = async () => { for (const { text } of await site.look()) for (const name of Object.keys(PROBLEMS)) if (text.includes(`${name} `)) told.add(name); };
+test('every problem says what readers notice and what to do, and a mail that gets too long says so', async t => {
+  const site = await host(t);
   for (const [name, { title, effect, todo }] of Object.entries(PROBLEMS)) {
     assert.match(title, /^[\x20-\x7e]{1,45}$/u, name); assert.match(effect, /\.$/u, name); assert.match(todo, /\.$/u, name);
   }
   for (const unit of Object.values(site.units)) unit.active = 'failed';
   site.free = { [site.volume]: 1, '/': 1 }; site.unreadable = true; site.signIn = { enabled: false, resumesAt: null };
-  site.runnerLog = '{"event":"sign_in_mail_quota_exhausted"}\n{"event":"sign_in_mail_failed"}\n{"event":"sign_in_mail_unused"}';
-  site.log = '{"event":"backup","status":"failed","error":"backup_no_room","roomBeside":1}';
+  site.runnerLog = '{"event":"sign_in_mail_quota_exhausted"}\n{"event":"sign_in_mail_failed"}\n{"event":"sign_in_mail_unused","period":"2026-01-01"}';
+  site.log = '{"event":"backup","status":"failed","error":"backup_no_room","roomBeside":1}'; site.events.push({ event: 'person_check_unavailable', reason: 'invalid-input-secret' });
   Object.assign(site.health, { ready: false, journalOk: false, maintenanceOk: false, spendOk: false, journalSetAsideUntil: start + 24 * HOUR });
-  await look();
-  site.silent = true; site.health = null; await look();
+  await site.look();
+  site.silent = true; site.health = null; await site.look();
   const mark = join(site.volume, '.activating');
   await writeFile(mark, ''); await utimes(mark, start / 1000 - 3600, start / 1000 - 3600);
-  site.silent = false; await look();
+  site.silent = site.unreadable = false; await site.look();
   const { problems } = JSON.parse(await readFile(join(site.volume, 'alert/state.json'), 'utf8'));
   assert.deepEqual(Object.keys(problems).sort(), Object.keys(PROBLEMS).sort(), 'Name the effect and the command of each problem in PROBLEMS');
+  site.unreadable = true;
+  // What was over in between is told first.
+  for (let step = 0; step < 24; step++) await site.look();
+  const [mail] = await site.look(25 * 60);
+  assert.match(mail.subject, /^Justup: Still wrong: readers cannot use the site \(\d+ more wrong\)$/u);
+  assert.ok(mail.text.length < 8000 && mail.text.endsWith(`${FOOT}\n`) || mail.text.endsWith('The rest does not fit into this mail. Send `status`.\n'));
 });
 
 test('a problem that only another release knows still ends', async t => {
@@ -257,7 +263,7 @@ test('a run that was stopped is told as stopped, not with the line of an earlier
   const [mail] = await site.look();
   assert.match(mail.text, /a backup \(the run was stopped: oom-kill\)\. No set on the host can be restored\.[^]*\nLog: the run was stopped: oom-kill\n\nSend/u);
   site.sweep(false); site.units['justup-ingest.service'].result = 'timeout';
-  assert.match((await site.look())[0].text, /\nLog: the run was stopped: timeout\n\nSend/u);
+  assert.match((await site.look())[0].text, /\nLog: the run was stopped: timeout\n\n/u);
 });
 
 test('a service that crashes again and again gives one mail, and one when it stays up', async t => {
@@ -306,7 +312,7 @@ test('a damaged journal that was set aside is told with the time it is deleted',
   assert.equal((await site.ends())[0].subject, 'Justup: Over: a damaged deletion journal lies aside');
   // What could not be read needs the operator, who is reminded every day.
   Object.assign(site.health, { journalSetAsideUntil: site.now + 72 * HOUR, journalUnreadable: 2 });
-  assert.match((await site.look())[0].text, /but not 2 unreadable lines: look at them and delete the file/u);
+  assert.match((await site.look())[0].text, /but not 2 unreadable lines\. [^]*look at them in \/srv\/justup_preview\/journal\/deletion-journal\.jsonl\.\*\.old and delete that file\./u);
   assert.deepEqual(await site.look(), []);
   site.health.changedAt = site.health.acceptedAt = site.now += 24 * HOUR;
   assert.match((await site.look())[0].text, /^Still wrong:\n\ndamaged deletion journal lies aside/u);
@@ -384,7 +390,7 @@ test('a source that stands still is a problem although its sweeps are accepted',
   site.health.acceptedAt = site.now;
   assert.deepEqual(await site.look(), []);
   site.health.paused = false; site.sweep(true);
-  assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: Over: the listings are not renewed']);
+  assert.deepEqual((await site.ends()).map(({ subject }) => subject), ['Justup: Over: readers see no listings']);
 });
 
 test('used-up sign-in mail is told, at the warning, at the end and until the day is over', async t => {
@@ -497,6 +503,68 @@ test('one thing to settle is mailed once however often it is written, until its 
   assert.equal((await site.look()).length, 1);
 });
 
+test('a check of a person that refuses new readers is told with what to do, and a short disturbance is not', async t => {
+  const site = await host(t), line = reason => ({ event: 'person_check_unavailable', reason, effect: 'reader@example.org' });
+  site.fresh = true;
+  // A closed site starts without keys, and a reason that is not known here is not repeated in a mail.
+  site.events.push(line('not_configured'), line('something new'), line('no_answer'));
+  assert.deepEqual(await site.look(), []);
+  // Another disturbance hours later is not the same one.
+  await site.look(5 * 60); site.events.push(line('no_answer')); assert.deepEqual(await site.look(), []);
+  await site.look(60); site.events.push(line('no_answer'));
+  const [mail] = await site.look();
+  assert.equal(mail.subject, 'Justup: New: new readers cannot sign in');
+  assert.match(mail.text, /^check of a person at sign-in fails: Cloudflare gives no usable answer\. New readers get no sign-in code\. Browsers that signed in before still can\.\nWhat to do: Look at https:\/\/www\.cloudflarestatus\.com/u);
+  // A key that is not accepted does not pass by itself.
+  site.events.push(line('invalid-input-secret'));
+  const [key] = await site.look();
+  assert.match(key.text, /does not accept the secret key/u); assert.match(key.text, /Take TURNSTILE_SECRET_KEY from the Turnstile page [^\n]*deploy the site again\./u);
+  assert.ok(site.mails.every(({ text }) => !/reader@/u.test(text)));
+  assert.match((await site.look(26 * 60)).concat(await site.look(95)).map(({ subject }) => subject).join(), /Over: new readers cannot sign in/u);
+});
+
+test('keys of the check that are missing while sign-in is open are told until they are there', async t => {
+  const site = await host(t); site.fresh = true; site.health.personCheckFault = 'not_configured';
+  assert.match((await site.look())[0].text, /^check of a person at sign-in fails: the site has no keys for it\.[^]*Take TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY from .* set them as deploy\/frontend\/README\.md says/u);
+  site.health.personCheckFault = null;
+  assert.equal((await site.ends())[0].subject, 'Justup: Over: new readers cannot sign in');
+});
+
+test('every subject counts all that is wrong, and what a mail does not describe is named', async t => {
+  const site = await host(t); site.fresh = true;
+  site.health.maintenanceOk = false; await site.look();
+  site.units['justup-preview-tunnel.service'].active = 'inactive';
+  const [mail] = await site.look();
+  assert.equal(mail.subject, 'Justup: New: the tunnel to the site is down (1 more wrong)');
+  assert.match(mail.text, /\n\nAlso still wrong: expired data is not deleted\. Send `status`/u);
+  site.units['justup-preview-tunnel.service'].active = 'active';
+  const [end] = await site.ends();
+  assert.equal(end.subject, 'Justup: Over: the tunnel to the site is down (1 more wrong)'); assert.match(end.text, /Also still wrong: expired data is not deleted/u);
+  site.events.push({ event: 'payment_during_deletion', subscriptionId: 'sub_One' });
+  assert.equal((await site.look())[0].subject, 'Justup: New: a refund is owed (1 more wrong)');
+});
+
+test('a clock that was ahead delays neither the daily mail nor the end of a problem', async t => {
+  const site = await host(t); site.fresh = true;
+  site.runnerLog = '{"event":"sign_in_mail_limit_near","period":"2026-03"}\n{"event":"sign_in_mail_unused","period":"2026-03-01"}';
+  site.health.maintenanceOk = false; site.now += 60 * 24 * HOUR; assert.equal((await site.look()).length, 1);
+  site.runnerLog = ''; site.now -= 60 * 24 * HOUR; await site.look();
+  const state = JSON.parse(await readFile(join(site.volume, 'alert/state.json'), 'utf8'));
+  assert.ok(state.problems.maintenance.toldAt <= site.now && state.codeMail.unusedUntil <= site.now + 48 * HOUR && state.codeMail.limits['2026-03'].until <= site.now + 31 * 24 * HOUR);
+  assert.match((await site.look(24 * 60)).map(({ subject }) => subject).join(), /Still wrong/u);
+  site.health.maintenanceOk = true;
+  assert.match((await site.ends()).map(({ subject }) => subject).join(), /Over/u);
+});
+
+test('unused codes are told until the end of the day after theirs', async t => {
+  const site = await host(t); site.fresh = true;
+  site.runnerLog = '{"event":"sign_in_mail_unused","period":"2026-01-01"}';
+  assert.equal((await site.look())[0].subject, 'Justup: New: many sign-in codes are not used');
+  site.runnerLog = ''; const over = [];
+  while (!over.length) over.push(...(await site.look(30)).filter(({ subject }) => /Over/u.test(subject)));
+  assert.equal(new Date(site.now).toISOString().slice(0, 10), '2026-01-03'); assert.match(over[0].text, /well again since 2026-01-03 00:/u);
+});
+
 test('a second fault of the same kind is told, with its name', async t => {
   const site = await host(t), failed = service => ({ event: 'maintenance_failed', service, error: 'reader@example.org' }), halted = (provider, reason) => ({ event: 'provider_halted', provider, reason, since: 1 });
   site.fresh = true; site.health.maintenanceOk = site.health.spendOk = false;
@@ -523,8 +591,8 @@ test('a host whose timer runs but that never started an ingest is told, and a fi
   ingest.active = 'inactive'; assert.deepEqual(await site.look(), []);
   assert.deepEqual((await site.look(UNSTARTED_MS / MINUTE - 5)).map(({ subject }) => subject), ['Justup: Over: imports are switched off']);
   assert.match((await site.look()).map(({ text }) => text).join(), /justup-ingest\.service has no accepted sweep: .*did not start/u);
-  site.now += MINUTE; site.sweep(true);
-  assert.match((await site.ends())[0].subject, /^Justup: Over: the listings are not renewed/u);
+  site.now += MINUTE; site.sweep(true); Object.assign(site.health, { outdated: false, paused: false });
+  assert.match((await site.ends())[0].subject, /^Justup: Over: readers see no listings/u);
 });
 
 test('a refund that is owed is told on a day without mails left, on the next one', async t => {
