@@ -1,7 +1,8 @@
 // Public projections and time/access filtering for the swept job feed.
 // Pages, companies and single postings are read by index; every read applies the
 // source window, the reader's access and the freshness gate, then publicJob.
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { createCursors } from './cursors.mjs';
 import { DAY_MS, SOURCE_WINDOW_MS, problem, transaction } from './store.mjs';
 import { accountCataloguePage, cataloguePage } from './catalogue.mjs';
 import { initializeCompanyIdentities,canonicalCompanyId,sourceCompanyIds } from './company-identities.mjs';
@@ -36,10 +37,10 @@ export function sweepCoverage(run, at, { sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs 
   // Coverage is complete when the sweep shows every posting the source found in the window.
   return run.found != null && run.seen >= run.found ? coverage : { ...coverage, state: 'limited_coverage' };
 }
-export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS, cursorTtlMs = 10 * 60_000 }) {
+export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32), sweepTtlMs = SWEEP_TTL_MS, sourceTtlMs = SOURCE_TTL_MS }) {
   const window = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
-  if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS) || !window(cursorTtlMs, DAY_MS)
-      || Buffer.byteLength(cursorSecret) < 32) throw new TypeError('Invalid feed configuration.');
+  if (!db || !window(sweepTtlMs, DAY_MS) || !window(sourceTtlMs, 7 * DAY_MS)) throw new TypeError('Invalid feed configuration.');
+  const cursors = createCursors({ secret: cursorSecret });
   initializeCompanyIdentities(db);
   initializeCompanyProgress(db);
   initializeRequestedCompanies(db);
@@ -104,36 +105,14 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
       .map((r) => ({ ...JSON.parse(r.data_json), companyId:canonicalId(r.company_id),bodyText: r.body_text, evidenceHash: r.evidence_hash }));
   }
   const eligibleJobs = ({ viewer = null } = {}) => eligibleAt(viewer, now());
-  function sign(value) { return createHmac('sha256', cursorSecret).update(value).digest('base64url'); }
-  function encode(value) {
-    const data = Buffer.from(JSON.stringify(value)).toString('base64url');
-    return `${data}.${sign(data)}`;
-  }
-  // Keyset cursors on (first observed, id) survive sweeps: a page continues
-  // after the last row served, whatever the sweep added or withdrew since.
-  function decode(cursor, viewer, companyId, companyScope) {
-    if (typeof cursor !== 'string' || cursor.length > 2048) throw problem('invalid_cursor');
-    const [data, signature, extra] = cursor.split('.');
-    if (!data || !signature || extra) throw problem('invalid_cursor');
-    const expected = Buffer.from(sign(data)), actual = Buffer.from(signature);
-    if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw problem('invalid_cursor');
-    let parsed;
-    try { parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')); } catch { throw problem('invalid_cursor'); }
-    if (parsed.v !== 2 || typeof parsed.id !== 'string' || !Number.isSafeInteger(parsed.first)
-        || !Number.isSafeInteger(parsed.createdAt)) throw problem('invalid_cursor');
-    if ((parsed.companyId ?? null) !== companyId || (parsed.companyScope ?? null) !== companyScope
-        || parsed.access !== access(viewer) || now() - parsed.createdAt >= cursorTtlMs || parsed.createdAt > now()) {
-      throw problem('stale_cursor', 409, 'This feed changed. Reload it and try again.');
-    }
-    return parsed;
-  }
   function list({ viewer = null, cursor = null, limit = 12 } = {}, company = null) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
     const at = now(), currentCoverage = coverageAt(at);
     const companyId = company?.id ?? null;
     const sourceIds = company ? setup.positionSources(companyId, at) : [];
     const companyScope = company ? createHash('sha256').update(JSON.stringify(sourceIds)).digest('hex') : null;
-    const position = cursor == null ? null : decode(cursor, viewer, companyId, companyScope);
+    // The position is the last row served, whatever a sweep added or withdrew since.
+    const scope = { access: access(viewer), companyId, companyScope }, position = cursor == null ? null : cursors.read(cursor, 'jobs', scope);
     if (currentCoverage.stale) return { asOf: new Date(at).toISOString(), items: [],
       continuation: { cursor, state: 'paused', retryAfterMs: 5000 }, ai: { status: 'not_required' }, coverage: currentCoverage };
     const matches = pageRows(viewer, at, { position, limit: limit + 1, sources: company && sourceCompanyIds(db, [companyId, ...sourceIds]) });
@@ -141,8 +120,7 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const items = page.map(job => publicJob(company && job.companyId !== companyId
       ? {...job, companyId, companyName:company.name} : job));
     return { asOf: new Date(at).toISOString(), items, continuation: {
-      cursor: more ? encode({ v: 2, access: access(viewer), ...(company ? {companyId,companyScope} : {}),
-        createdAt: position?.createdAt ?? at, first: Date.parse(last.firstObserved), id: last.id }) : null,
+      cursor: more ? cursors.issue('jobs', scope, { first: Date.parse(last.firstObserved), id: last.id }) : null,
       state: more ? 'open' : 'exhausted', retryAfterMs: null,
     }, ai: { status: 'not_required' }, coverage: currentCoverage };
   }
@@ -164,33 +142,20 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     if (typeof q !== 'string' || q.length > 100 || /[\u0000-\u001f\u007f]/u.test(q)) throw problem('invalid_query');
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw problem('invalid_limit');
     const text = q.trim().toLocaleLowerCase('en'), at = now();
-    const scope = privateScope ? 'account_companies' : 'public_companies';
-    const owner = privateScope ? sign(`account_companies:${privateScope.ownerId}`) : null;
-    // The cursor holds the last company served, so a page continues after its
-    // place in the order whatever changed in the catalogue since.
-    let position = null;
-    if (cursor != null) {
-      if (typeof cursor !== 'string' || cursor.length > 2048) throw problem('invalid_cursor');
-      const [data, signature, extra] = cursor.split('.');
-      if (!data || !signature || extra) throw problem('invalid_cursor');
-      const actual = Buffer.from(signature), expected = Buffer.from(sign(data));
-      if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) throw problem('invalid_cursor');
-      try { position = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')); } catch { throw problem('invalid_cursor'); }
-      if (position?.v !== 2 || position.scope !== scope || typeof position.id !== 'string' || typeof position.name !== 'string'
-          || typeof position.q !== 'string' || !Number.isSafeInteger(position.createdAt)) throw problem('invalid_cursor');
-      if (privateScope && (position.owner !== owner || position.view !== privateScope.view)) throw problem('invalid_cursor');
-      if (position.q !== text || at - position.createdAt >= cursorTtlMs || position.createdAt > at) throw problem('stale_cursor', 409);
-    }
-    const criteria = { text, last: position, limit: limit + 1 }, ownerId = privateScope?.ownerId ?? null;
+    // The position is the last company served: the next page continues after its
+    // place in the order, whatever changed in the catalogue since.
+    const kind = privateScope ? `companies:${privateScope.view}:${privateScope.ownerId}` : 'companies', scope = { q: text };
+    const criteria = { text, last: cursor == null ? null : cursors.read(cursor, kind, scope), limit: limit + 1 }, ownerId = privateScope?.ownerId ?? null;
     let rows;
     if (privateScope) {
       const ids = [...new Set(privateScope.companyIds.map(canonicalId))];
-      rows = accountCataloguePage(db, { ...criteria, ids, own: ids.map(id => requests.privateTo(ownerId, id)).filter(Boolean) });
+      // Companies being added are in the pages of their requester only.
+      const privateCompanies = ids.map(id => requests.privateTo(ownerId, id)).filter(Boolean);
+      rows = accountCataloguePage(db, { ...criteria, ids, privateCompanies });
     } else rows = transaction(db, () => cataloguePage(db, criteria), 'DEFERRED');
-    const page = rows.slice(0, limit), last = page.at(-1);
-    return { items: page.map(({ id }) => company(id, { ownerId })), coverage: coverageAt(at), nextCursor: rows.length > limit ? encode({ v: 2, scope,
-      ...(privateScope ? {owner,view:privateScope.view} : {}),
-      q: text, createdAt: position?.createdAt ?? at, name: last.name, id: last.id }) : null };
+    const page = rows.slice(0, limit), { id, name } = page.at(-1) ?? {};
+    return { items: page.map(row => company(row.id, { ownerId })), coverage: coverageAt(at),
+      nextCursor: rows.length > limit ? cursors.issue(kind, scope, { id, name }) : null };
   }
   const companies = ({q='',cursor=null,limit=20}={}) => companyPage({q,cursor,limit});
   function accountCompanies({ownerId,view,companyIds,...options}) {
@@ -216,5 +181,5 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     return requests.join(candidate,ownerId);
   }
   const companyPositions = (id, options) => list(options,company(id));
-  return { list, companies, accountCompanies, company, companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
+  return { cursors, list, companies, accountCompanies, company, companyPositions, requestCompany,beingAdded:requests.isPrivate,withdrawRequest:requests.withdraw,companySetup:setup.snapshot,ensureCompanySetup:setup.ensure,canonicalCompanyId:canonicalId, publishedRequests:requests.allPublished, coverage, ingestStatus, companyJobs, visibleIds, eligibleJobs, restrictedLatestJobs:()=>eligibleAt(null,now(),true), publicJob, generation };
 }

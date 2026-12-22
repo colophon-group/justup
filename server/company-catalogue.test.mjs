@@ -61,7 +61,7 @@ test('requested pages contain only accepted canonical relationships and deletion
   assert.equal(f.feed.company(f.ids[40]).id,f.ids[40]);assert.equal((await f.page('view=requested','bob')).body.items[0].id,f.ids[59]);
 });
 
-test('private continuations bind scope and normalized filter, and continue after a new follow and a sweep',async t=>{
+test('private continuations bind scope and normalized filter, and continue after a new follow, a sweep and a day',async t=>{
   const f=fixture(t);f.follow(40);f.follow(41);
   const first=(await f.page('view=followed&q=company&limit=1')).body,cursor=first.nextCursor;
   await assert.rejects(f.page(`view=followed&cursor=${cursor}x`),{code:'invalid_cursor'});
@@ -72,8 +72,8 @@ test('private continuations bind scope and normalized filter, and continue after
   assert.deepEqual(next.items.map(c=>c.id),[f.ids[41]]);
   f.store.importSnapshot({schemaVersion:1,snapshotAt:new Date(AT).toISOString(),verifiedAt:new Date(AT).toISOString(),jobs:[],observations:[]});
   f.follow(41,false);assert.deepEqual((await f.page(`view=followed&q=company&cursor=${next.nextCursor}`)).body.items.map(c=>c.id),[f.ids[59]]);
-  const expires=(await f.page('view=followed&limit=1')).body.nextCursor;f.advance(600_000);
-  await assert.rejects(f.page(`view=followed&cursor=${expires}`),{code:'stale_cursor'});
+  const later=(await f.page('view=followed&limit=1')).body.nextCursor;f.advance(86_400_000);
+  assert.deepEqual((await f.page(`view=followed&cursor=${later}`)).body.items.map(c=>c.id),[f.ids[40],f.ids[59]]);
   for(const query of ['','view=all','view=followed&view=requested','view=followed&ownerId=bob','view=followed&q=a&q=b',`view=followed&q=${'a'.repeat(101)}`])await assert.rejects(f.page(query),{code:'invalid_query'});
   for(const limit of ['0','51','01','1.5',''])await assert.rejects(f.page(`view=followed&limit=${limit}`),{code:'invalid_limit'});
 });

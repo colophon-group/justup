@@ -235,8 +235,8 @@ own transaction, because replaced titles slow title searches.
 Each successful run deletes postings first observed before that midnight and run records older than 30 days.
 
 Each successful run gets a new generation ID. Feed cursors (`GET /jobs`, company positions) are keyset cursors on
-`(first observed, id)`, so a run does not invalidate them; they still expire after 10 minutes and are bound to the
-access mode and company scope. Search result cursors and live snapshots follow the generation.
+`(first observed, id)`, so a run does not invalidate them; they are bound to the
+access mode and company scope and have no age limit. Search result cursors and live snapshots follow the generation.
 
 ## Tests
 
