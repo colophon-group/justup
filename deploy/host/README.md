@@ -1192,3 +1192,53 @@ df -h /srv/justup_preview
 The file grows, and then the file system in it. When that was cut off, also by a restart of the host, run the same command again.
 From then on every installation has to name the size: without it, `install` refuses and prints the size to give. After losing
 the host, name it for the new one too, so that the backup fits.
+
+## End a subscription for somebody who has lost the mailbox
+
+The address of an account cannot be changed, so without its mailbox nobody can sign in again or delete the account. Deleting
+it by letter needs an answer from that mailbox: see "Delete an account by mail" in [accounts](../../docs/auth.md#delete-an-account-by-mail). When that answer
+cannot come, the account stays, but the subscription can end.
+
+**Ask first whether the person is still signed in on any device,** such as a phone or another browser. There they can cancel in Justup themselves,
+on the membership page, without a code. Only when they are signed in nowhere, go on.
+
+**Make sure that the person who writes is the one who pays:**
+
+1. Ask for the address of the account, for the date and the amount of the last payment as the bank statement shows them, and for the brand and the last
+   four digits of the card. Never ask for the whole number.
+2. Find the payment in Stripe and open its customer. The last four digits have to match exactly. A bank can book a payment a few days
+   later and in another currency, so a small difference in the date and a converted amount are fine. Exactly one customer may fit.
+3. Look on the host, as root, which customer belongs to the account. Type the address, then press Enter and Ctrl-D:
+
+   ```sh
+   runuser -u justup-preview-api -- /srv/justup_preview/current/runtime/bin/node --no-warnings -e '
+     const { DatabaseSync } = require("node:sqlite"), address = require("node:fs").readFileSync(0, "utf8").trim().toLowerCase();
+     const db = new DatabaseSync("/srv/justup_preview/state/preview.sqlite", { readOnly: true });
+     console.log(db.prepare(`SELECT b.customer_id, b.account_id FROM justup_billing_accounts b
+       JOIN auth_accounts a ON a.id = b.account_id WHERE a.email = ?`).all(address));'
+   ```
+
+   Go on only when it prints the `customer_id` of the customer in Stripe. `[]` means that this address has no account, or one that never had a
+   subscription. The address in Stripe is the one typed when paying. It proves nothing.
+4. When something does not agree, say only that you could not confirm the payment, not what was wrong. The person can try once more.
+   After the second attempt stop, and say that their bank can stop the payments.
+
+Until everything agrees, do not say whether the address has an account or a subscription. When the account has another address than the
+one the person wrote, never name it, also not later.
+
+**End it at the end of the paid period:**
+
+1. In Stripe, open the subscription of that customer, choose **Cancel subscription** in its menu, and then the end of the period.
+2. At the same time write to the address of the account, in a new message: the subscription ends on this date; whoever did not
+   ask for that can turn the renewal back on in Justup, with **Resume renewal** on the membership page.
+3. When the last renewal payment failed, there is no paid period left. Justup then ends the subscription and voids its open invoices at
+   its next check. Look a few minutes later, and void in Stripe an invoice that is still open.
+4. See in Stripe that the subscription shows the end date or is canceled.
+
+**To end it at once, or to refund the last payment in full,** which ends the access at once too, write to the address of the account first: what
+will happen, on which date, and that an answer stops it. Wait seven days. Do it only when no objection came, and refund only when
+the [terms](../../web/policies/content.ts) say so or you decide to.
+
+Justup learns the change from Stripe at once, or with its [daily check](../../docs/account-billing.md#when-the-state-is-checked); do not change
+the database. Do not delete the customer in Stripe: the account still belongs to it. Answer the person that nothing more will be
+charged, and until when the access lasts. Say also that the account and its data stay, because you cannot be sure enough to delete them.
