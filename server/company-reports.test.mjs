@@ -102,6 +102,8 @@ test('experience and workplace summaries count only structured labels on eligibl
     items: [{ min: 5, max: null, count: 2 }, { min: null, max: 2, count: 1 }, { min: 2.5, max: 4, count: 1 }] });
   assert.deepEqual(report.workplaceMix, { state: 'available', sampleSize: 6, labelledSampleSize: 3, unknownSampleSize: 3,
     items: [{ mode: 'hybrid', count: 1 }, { mode: 'onsite', count: 1 }, { mode: 'remote', count: 2 }] });
+  f.setNow(AT + DAY_MS - 1);
+  assert.equal((await f.reports.report('company-1')).experienceMix.state, 'available');
   f.setNow(AT + DAY_MS);
   const stale = await f.reports.report('company-1');
   assert.deepEqual(stale.experienceMix, { state: 'unavailable' });
