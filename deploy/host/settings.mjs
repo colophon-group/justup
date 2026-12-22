@@ -58,7 +58,7 @@ export const SETTINGS = [
   { name: 'JUSTUP_CLAUDE_ENABLED', in: ['runner.json:anthropic'], type: 'boolean', on: { client: 'live' }, example: 'true', about: 'Whether Claude reads searches. Without it search is closed.' },
   { name: 'JUSTUP_COMPANY_RESEARCH_ENABLED', in: ['runner.json:harness'], type: 'boolean', on: { client: 'claude-code', executable: '/srv/justup_preview/claude/claude' }, example: 'true', about: 'Whether Claude Code looks up requested companies.' },
   { name: 'JUSTUP_HIRING_WIRE_ENABLED', in: ['runner.json:hiringWire.enabled'], type: 'boolean', needs: 'JUSTUP_CLAUDE_ENABLED', example: 'true', about: 'Whether the weekly Hiring Wire is written.' },
-  { name: 'JUSTUP_AI_FILTER_ENABLED', in: ['runner.json:jev'], type: 'boolean', on: { client: 'live' }, example: 'true', about: 'Whether JEV filters results.' },
+  { name: 'JUSTUP_AI_FILTER_ENABLED', in: ['runner.json:jev'], type: 'boolean', on: { client: 'live' }, example: 'true', about: 'Whether JEV filters results. The release needs a recorded [evaluation pass](../../docs/matching.md).' },
   { name: 'ANTHROPIC_API_KEY', in: ['runner.env'], secret: true, when: ['JUSTUP_CLAUDE_ENABLED', 'JUSTUP_COMPANY_RESEARCH_ENABLED'], pattern: /^[\x21-\x7e]{20,}$/u, example: 'example-claude-key-value', about: 'The Claude API key.' },
   { name: 'TYPESAFE_API_KEY', in: ['runner.env'], secret: true, when: ['JUSTUP_AI_FILTER_ENABLED'], pattern: /^[\x21-\x7e]{8,}$/u, example: 'example-filter-key', about: 'The JEV key.' },
   // Spending, in billionths of a US dollar

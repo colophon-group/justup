@@ -39,7 +39,7 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_CLAUDE_ENABLED` | runner.json | Yes |  | Whether Claude reads searches. Without it search is closed. |
 | `JUSTUP_COMPANY_RESEARCH_ENABLED` | runner.json | Yes |  | Whether Claude Code looks up requested companies. |
 | `JUSTUP_HIRING_WIRE_ENABLED` | runner.json | Yes |  | Whether the weekly Hiring Wire is written. |
-| `JUSTUP_AI_FILTER_ENABLED` | runner.json | Yes |  | Whether JEV filters results. |
+| `JUSTUP_AI_FILTER_ENABLED` | runner.json | Yes |  | Whether JEV filters results. The release needs a recorded [evaluation pass](../../docs/matching.md). |
 | `ANTHROPIC_API_KEY` | runner.env | With `JUSTUP_CLAUDE_ENABLED` or `JUSTUP_COMPANY_RESEARCH_ENABLED` | Secret | The Claude API key. |
 | `TYPESAFE_API_KEY` | runner.env | With `JUSTUP_AI_FILTER_ENABLED` | Secret | The JEV key. |
 | `JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS` | api.env, runner.env | No: 40000000000 |  | Claude, a month. At most 45 USD. |

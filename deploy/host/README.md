@@ -207,8 +207,7 @@ refuses them in `config/`. It also refuses a release without a proof, with the p
 notices other than the approved ones. Each release keeps its proof beside its configuration, so a rollback returns
 both. Without a proof the API keeps sign-in and search closed ([admission](../../docs/processing-admission.md)).
 
-Configuration goes first in the
-stream, which is a plain `ustar` archive; extended headers are refused:
+Configuration goes first in the stream, which is a plain `ustar` archive; extended headers are refused:
 
 ```sh
 COPYFILE_DISABLE=1 tar --format=ustar -cf - config justup-release.tar.gz | ssh justup-deploy@<host> deploy <build-id>

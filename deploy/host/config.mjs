@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { readAnthropicApiKey, readModelChoice, readModelLimits } from '../../server/anthropic.mjs';
 import { ingestConfigFromEnv } from '../../server/ingest.mjs';
-import { assertJevQualified, JEV_QUALIFICATION } from '../../server/jev-qualification.mjs';
+import { assertJevQualified } from '../../server/jev-qualification.mjs';
 import { readJevApiKey, readJevLimits } from '../../server/jev.mjs';
 import { configFromEnv, createConfiguredApplication } from '../../server/main.mjs';
 import { POLICY_LOCALES, policyState } from '../../server/policies.mjs';
@@ -120,10 +120,7 @@ async function refusedFile(values, unit, release) {
       if (runner.ANTHROPIC_API_KEY !== undefined) readAnthropicApiKey(runner);
       if (runner.TYPESAFE_API_KEY !== undefined) readJevApiKey(runner);
     },
-    [RUNNER]: () => {
-      const { jev } = bindRunnerConfig(JSON.parse(files.get(RUNNER)), { JUSTUP_SOURCE_COMMIT: release.sourceSha, JUSTUP_BUILD_ID: release.buildId });
-      if (jev) assertJevQualified(JEV_QUALIFICATION);
-    },
+    [RUNNER]: () => bindRunnerConfig(JSON.parse(files.get(RUNNER)), { JUSTUP_SOURCE_COMMIT: release.sourceSha, JUSTUP_BUILD_ID: release.buildId }),
     'ingest.env': () => ingestConfigFromEnv(environment(files.get('ingest.env'))),
   };
   for (const [file, start] of Object.entries(starts)) try { await start(); } catch { return file; }
@@ -132,7 +129,7 @@ async function refusedFile(values, unit, release) {
 
 // Each setting is tried alone beside the examples, so that a refusal has a name. Settings that are fine alone but
 // not together are found by exchanging one after the other for its example.
-async function serverProblems(values, release) {
+async function serverProblems(values, release, qualify) {
   const unit = await unitEnvironment('justup-preview-api.service'), { proof } = release, problems = [];
   const examples = exampleSettings(values.get('JUSTUP_ORIGIN'), proof), names = SETTINGS.filter(setting => values.has(setting.name) && used(setting, values));
   for (const { name, about } of names) {
@@ -148,6 +145,8 @@ async function serverProblems(values, release) {
     }
     problems.push(`${file} is refused by the server: these settings do not fit together: ${involved.join(', ') || 'more than one'}`);
   }
+  // The runner does not start with the filter on and no pass for its version. No setting can change that.
+  if (on(values, 'JUSTUP_AI_FILTER_ENABLED')) try { qualify(); } catch { problems.push('JUSTUP_AI_FILTER_ENABLED is on, but this release has no recorded evaluation pass of the AI filter'); }
   if (values.get('JUSTUP_NOTICES_SHA256') !== proof.noticesSha256) {
     problems.push(`JUSTUP_NOTICES_SHA256 is not the text of this release, which is ${proof.noticesSha256}. Set it after the notices are approved`);
   }
@@ -158,10 +157,10 @@ async function serverProblems(values, release) {
   return problems;
 }
 
-async function checked(values, release) {
+async function checked(values, release, qualify) {
   const problems = settingProblems(values);
   if (problems.length) throw new Unfit(problems);
-  const refused = await serverProblems(values, release);
+  const refused = await serverProblems(values, release, qualify);
   if (refused.length) throw new Unfit(refused);
   return render(values);
 }
@@ -174,7 +173,7 @@ function report(values) {
     default: names(setting => !given(setting) && used(setting, values)), notUsed: names(setting => given(setting) && !used(setting, values)) };
 }
 
-export async function writeConfig(releaseDirectory, output, { env = process.env, commit } = {}) {
+export async function writeConfig(releaseDirectory, output, { env = process.env, commit, qualify = assertJevQualified } = {}) {
   const parent = await realpath(dirname(resolve(output))), directory = join(parent, basename(output));
   // justup-deploy accepts the files only below this name.
   if (basename(directory) !== 'config') throw new Unfit(['Name the new directory config']);
@@ -184,7 +183,7 @@ export async function writeConfig(releaseDirectory, output, { env = process.env,
   const values = new Map(SETTINGS.filter(({ name }) => env[name]).map(({ name }) => [name, env[name]]));
   const unknown = Object.keys(env).filter(name => name.startsWith('JUSTUP_') && !byName.has(name));
   if (unknown.length) throw new Unfit(unknown.map(name => `${name} is not a setting of a host${NOT_ON_A_HOST[name] ? `: ${NOT_ON_A_HOST[name]}` : ''}`));
-  const files = await checked(values, release);
+  const files = await checked(values, release, qualify);
   await mkdir(directory, { mode: 0o700 });
   try {
     for (const [file, content] of files) await writeFile(join(directory, file), content, { flag: 'wx', mode: 0o600 });
@@ -193,7 +192,7 @@ export async function writeConfig(releaseDirectory, output, { env = process.env,
 }
 
 // Existing files must be private, and exactly what their own settings would write.
-export async function checkConfig(releaseDirectory, input, { commit } = {}) {
+export async function checkConfig(releaseDirectory, input, { commit, qualify = assertJevQualified } = {}) {
   const directory = resolve(input), release = await readRelease(releaseDirectory, commit), problems = [], files = new Map();
   const isPrivate = (info, label) => { if (info.uid !== process.getuid() || info.mode & 0o077) problems.push(`${label} must belong to you, without access for others`); };
   const info = await lstat(directory);
@@ -209,7 +208,7 @@ export async function checkConfig(releaseDirectory, input, { commit } = {}) {
   if (problems.length) throw new Unfit(problems);
   const values = collect(files, problems);
   if (problems.length) throw new Unfit(problems);
-  const expected = await checked(values, release);
+  const expected = await checked(values, release, qualify);
   for (const [file, content] of files) {
     const same = file === RUNNER ? isDeepStrictEqual(JSON.parse(content), JSON.parse(expected.get(file))) : isDeepStrictEqual(environment(content), environment(expected.get(file)));
     if (!same) problems.push(`${file} does not hold exactly what its settings give; write the files again`);

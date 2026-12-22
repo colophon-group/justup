@@ -28,7 +28,8 @@ const proof = { sourceCommit: COMMIT, assetsSha256: 'b'.repeat(64), ...notices }
 const FULL = Object.fromEntries(exampleSettings(ORIGIN, proof));
 const OFF = Object.fromEntries(Object.entries(FULL).map(([name, value]) => [name, value === 'true' && name !== 'JUSTUP_POLICIES_REVIEWED' ? 'false' : value]));
 let temporary, release, count = 0;
-const options = { commit: COMMIT };
+// The recorded evaluation pass of the AI filter belongs to the repository, not to these settings.
+const options = { commit: COMMIT, qualify: () => {} };
 const place = async () => { const parent = join(temporary, `case-${++count}`); await mkdir(parent); return join(parent, 'config'); };
 const write = async env => { const directory = await place(); return { directory, report: await writeConfig(release, directory, { env, ...options }) }; };
 const problemsOf = async promise => { try { await promise; } catch (error) { assert.ok(error instanceof Unfit, error.stack); return error.problems; } return []; };
@@ -162,6 +163,13 @@ test('a value the services refuse is refused by the name of its setting', async 
   // The largest values the services take.
   await write({ ...FULL, JUSTUP_SWEEP_TTL_MS: String(day), JUSTUP_SOURCE_TTL_MS: String(7 * day), JUSTUP_EMAIL_MAX_DAILY: '10', JUSTUP_EMAIL_MAX_MONTHLY: '100', JUSTUP_MAX_ACCOUNTS: 'none' });
   assert.equal((await problemsOf(writeConfig(release, await place(), { env: { ...FULL, JUSTUP_MAX_ACCOUNTS: '0', JUSTUP_EMAIL_MAX_DAILY: '11' }, ...options }))).length, 2);
+});
+
+test('the AI filter needs a recorded evaluation pass, and only when it is on', async () => {
+  const unqualified = { ...options, qualify: () => { throw new Error('no pass'); } };
+  assert.deepEqual(await problemsOf(writeConfig(release, await place(), { env: FULL, ...unqualified })), ['JUSTUP_AI_FILTER_ENABLED is on, but this release has no recorded evaluation pass of the AI filter']);
+  assert.deepEqual(await problemsOf(checkConfig(release, (await write(FULL)).directory, unqualified)), ['JUSTUP_AI_FILTER_ENABLED is on, but this release has no recorded evaluation pass of the AI filter']);
+  await writeConfig(release, await place(), { env: { ...FULL, JUSTUP_AI_FILTER_ENABLED: 'false' }, ...unqualified });
 });
 
 test('a value of the wrong form is refused by name and not printed', async () => {
