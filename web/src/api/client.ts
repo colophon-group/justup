@@ -258,7 +258,7 @@ export class ApiClient {
           "The request timed out. Please try again.",
         );
       const commit = response.headers.get(RELEASE_HEADER);
-      this.release.answered(commit);
+      this.release.answered();
       let value: unknown;
       try {
         value = response.status === 204 ? undefined : await Promise.race([response.json(), cancellation]);
@@ -347,7 +347,7 @@ export class ApiClient {
       });
       clearTimeout(headersDeadline);
       const commit = response.headers.get(RELEASE_HEADER);
-      this.release.answered(commit);
+      this.release.answered();
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
         throw new ApiError(response.status, 'live_unavailable', 'Live results are unavailable. Check again to reconnect.');

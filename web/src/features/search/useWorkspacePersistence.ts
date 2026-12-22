@@ -279,7 +279,8 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) throw new Error("Your latest edits are still being saved. Please try again.");
   }, [save, sendViewed, project, refreshOwnedDeletion]);
-  const unsavedText = useCallback(() => hasUnsavedText(savedWorkspace(current.current), base.current), [current]);
+  // During a conflict the server holds the other tab's copy, whatever was saved from here before.
+  const unsavedText = useCallback(() => hasUnsavedText(current.current.drafts, heldConflict.current?.remote.state ?? base.current), [current]);
   const retry = () => {
     const known = knownBase();
     if (pendingDeletion.current || ready.current) void flush().catch(() => {});

@@ -14,9 +14,11 @@ const search = (id = "s", revision = 1, query = "Library jobs"): Search => ({
 });
 test("text counts as unsaved until the stored copy holds it", () => {
   const stored = { activeSearchId: "s", drafts: { s: "Library jobs" } };
-  assert.equal(hasUnsavedText({ activeSearchId: null, drafts: { s: "Library jobs", new: " " } }, stored), false);
-  assert.equal(hasUnsavedText({ activeSearchId: "s", drafts: { s: "Library jobs in Bern" } }, stored), true);
-  assert.equal(hasUnsavedText({ activeSearchId: null, drafts: { new: "Nurse" } }, { activeSearchId: null, drafts: {} }), true);
+  assert.equal(hasUnsavedText({ s: "Library jobs", new: " " }, stored), false);
+  assert.equal(hasUnsavedText({ s: "Library jobs in Bern" }, stored), true);
+  assert.equal(hasUnsavedText({ new: "Nurse" }, { activeSearchId: null, drafts: {} }), true);
+  // Another tab deleted the search, or replaced its draft.
+  for (const drafts of [{}, { s: "Museum jobs" }]) assert.equal(hasUnsavedText({ s: "Library jobs" }, { activeSearchId: null, drafts }), true);
 });
 test("initial hydration respects an empty editor already chosen by the user", () => {
   for (const action of [

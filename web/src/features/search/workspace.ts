@@ -46,9 +46,9 @@ export function savedWorkspace(state: Workspace, omitEmptyNew = false): SavedWor
     drafts: Object.fromEntries(Object.entries(state.drafts).filter(([id, text]) => id === "new" ? !omitEmptyNew || text.length > 0 : ids.has(id)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
   };
 }
-/** Whether some text typed here differs from the stored copy. */
-export const hasUnsavedText = (local: SavedWorkspaceState, stored: SavedWorkspaceState) =>
-  Object.entries(local.drafts).some(([id, text]) => text.trim() !== '' && text !== stored.drafts[id]);
+/** Whether some text on this page is missing from the stored copy. */
+export const hasUnsavedText = (drafts: Record<string, string>, stored: SavedWorkspaceState) =>
+  Object.entries(drafts).some(([id, text]) => text.trim() !== '' && text !== stored.drafts[id]);
 // Only this browser's changes replace a newer stored copy after explicit review.
 export function mergeWorkspaceEdits(base: SavedWorkspaceState, local: SavedWorkspaceState, remote: SavedWorkspaceState): SavedWorkspaceState {
   const drafts = { ...remote.drafts };

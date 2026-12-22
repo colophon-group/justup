@@ -14,16 +14,17 @@ const missing = (watch: ReleaseWatch) => assert.rejects(watch.load(async () => {
 
 test('another release alone says nothing', async () => {
   const { state, watch } = open(); state.served = NEW;
-  watch.answered(NEW); await settle();
+  watch.answered(); await settle();
   assert.deepEqual([watch.outdated, state.checks], [false, 0]);
 });
 test('a failure within one release says nothing, and neither does an answer without a commit', async () => {
   const { state, watch } = open();
-  watch.answered(OLD); watch.unreadable(OLD); watch.unreadable(null); watch.unreadable('not a commit'); await missing(watch); await settle();
+  watch.unreadable(OLD); watch.unreadable(null); watch.unreadable('not a commit'); await settle();
   assert.deepEqual([watch.outdated, state.checks], [false, 0]);
+  await missing(watch); await settle(); assert.deepEqual([watch.outdated, state.checks], [false, 1]);
 });
 test('an unreadable answer or a missing file of another release offers the reload once', async () => {
-  for (const fail of [async (watch: ReleaseWatch) => watch.unreadable(NEW), async (watch: ReleaseWatch) => { watch.answered(NEW); await missing(watch); }]) {
+  for (const fail of [async (watch: ReleaseWatch) => watch.unreadable(NEW), async (watch: ReleaseWatch) => { watch.answered(); await missing(watch); }]) {
     const { state, watch } = open(); state.served = NEW;
     await fail(watch); await settle(); watch.unreadable(NEW); await settle();
     assert.deepEqual([watch.outdated, state.told, state.checks], [true, 1, 1]);
@@ -32,13 +33,18 @@ test('an unreadable answer or a missing file of another release offers the reloa
 test('while the site still serves this page a reload is not offered; it is once the site follows', async () => {
   const { state, watch } = open();
   watch.unreadable(NEW); await settle(); assert.equal(watch.outdated, false);
-  state.now = 30_000; state.served = NEW; watch.answered(NEW); await settle(); assert.deepEqual([watch.outdated, state.checks], [false, 1]);
-  state.now = 60_000; watch.answered(NEW); await settle(); assert.equal(watch.outdated, true);
+  state.now = 30_000; state.served = NEW; watch.answered(); await settle(); assert.deepEqual([watch.outdated, state.checks], [false, 1]);
+  state.now = 60_000; watch.answered(); await settle(); assert.equal(watch.outdated, true);
 });
-test('when the site goes first, a missing file is explained once the service follows', async () => {
+test('when the site goes first, a missing file is explained at once', async () => {
   const { state, watch } = open(); state.served = NEW;
-  watch.answered(OLD); await missing(watch); await settle(); assert.equal(watch.outdated, false);
-  watch.answered(NEW); await settle(); assert.equal(watch.outdated, true);
+  await missing(watch); await settle(); assert.equal(watch.outdated, true);
+});
+test('a file that loads after all ends the failure', async () => {
+  const { state, watch } = open();
+  await missing(watch); await settle(); assert.equal(await watch.load(async () => 'file'), 'file');
+  state.now = 60_000; state.served = NEW; watch.answered(); await settle();
+  assert.deepEqual([watch.outdated, state.checks], [false, 1]);
 });
 test('a rollback counts as another release', async () => {
   const { state, watch } = open(NEW);

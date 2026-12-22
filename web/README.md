@@ -69,15 +69,15 @@ Company requests use stable request keys and server task identities. A network i
 
 ## Open pages and releases
 
-`src/shared/release.ts` decides when an open page offers to reload, and `src/app/ReleaseNotice.tsx` shows the offer. The page knows its commit from `justup-source` in its document, and the API names its own in `X-Justup-Release`. The offer appears when three things hold: an answer of another commit could not be read or a file loaded on first use is missing, the API's commit differs from the page's, and the site serves another commit at `/__release/version`. Different commits alone show nothing. A local page has no commit and never offers a reload.
+`src/shared/release.ts` decides when an open page offers to reload, and `src/app/ReleaseNotice.tsx` shows the offer. The page knows its commit from `justup-source` in its document, and the API names its own in `X-Justup-Release`. The offer appears when an answer of another commit could not be read, or a file loaded on first use is missing, and the site serves another commit at `/__release/version`. Different commits alone show nothing. In the language dialog the offer takes the place of the load error. A local page has no commit and never offers a reload.
 
 | Situation | What an open page shows |
 |---|---|
 | The API is deployed first | The ordinary error. A reload would return the same page, so none is offered. While the failure stands, the next answer after a minute looks at the site again. |
-| The site is deployed first | A missing file shows its ordinary error until the API follows. The next answer then brings the offer. |
+| The site is deployed first | A missing file brings the offer at once. |
 | Both are rolled back | The same as a deployment: the older commit is another commit. |
 
-The page never reloads by itself. "Reload" first saves the drafts. When a draft cannot be saved within five seconds, or the company request form holds text, the notice asks the reader to copy it, and a second press reloads.
+The page never reloads by itself. "Reload" first saves the drafts. When a draft cannot be saved within five seconds, another tab has changed the saved copy, or the company request form holds text, the notice asks the reader to copy it, and a second press reloads.
 
 ## Interface copy
 

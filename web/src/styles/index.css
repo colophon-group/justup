@@ -85,10 +85,8 @@ a:hover, button:hover:not(:disabled) { text-decoration: underline; text-underlin
 .eyebrow { font-size: 10px; font-weight: 600; line-height: 1.6; letter-spacing: .8px; text-transform: uppercase; }
 .service-notice { padding: 18px; border: 1px solid; margin: 24px 0; background: var(--cream); font-size: 12px; line-height: 1.7; }
 .service-notice p { margin-top: 0; }
-/* It answers a failure anywhere on the page, so it stays in view. */
-.release-notice { position: sticky; top: 12px; z-index: 6; }
-/* Over content that is kept but cannot be used, the notice stays in view with its Reconnect button. */
-.service-notice:has(+ [inert]) { position: sticky; top: 12px; z-index: 6; }
+/* The notices stay in view together: Reconnect over content that is kept but cannot be used, and the offer to reload, which can answer a failure anywhere on the page. */
+.page-notices:has(+ [inert]), .page-notices:has(#release-notice > *) { position: sticky; top: 12px; z-index: 6; }
 .search-workspace { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 42px; margin-bottom: 28px; }
 .search-sidebar { border-right: 1px solid var(--rule); padding-right: 23px; }
 #search-tabs { display: grid; gap: 13px; margin: 12px 0; }

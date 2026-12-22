@@ -11,6 +11,7 @@ import {
   type LanguageRecord,
 } from "./postingLanguageList.ts";
 import { release } from "../../shared/release.ts";
+import { ReleaseOffer, useOutdated } from "../../shared/ReleaseOffer.tsx";
 
 // The language catalogue is a separate browser chunk, fetched once on the first "Show more" or search.
 // The server renderer never loads it, so the Worker bundle leaves it out.
@@ -33,7 +34,7 @@ interface Props {
   onSave: (languages: string[], revision?: number) => Promise<boolean>;
 }
 export function PostingLanguages({ client, scope, selected, revision, supported, disabled, saving, active, onSave }: Props) {
-  const { t, locale } = useInterfaceLocale();
+  const { t, locale } = useInterfaceLocale(), outdated = useOutdated();
   const [catalogue, setCatalogue] = useState<SearchOptionsCatalogue | null>(null);
   const [attempt, setAttempt] = useState(0), [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false), [filter, setFilter] = useState("");
@@ -143,9 +144,10 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
         </fieldset>
         {!ordered.length && languagesState !== "loading" ? <p id="posting-language-empty">{t("No languages found. Try another name or code.")}</p> : null}
         {languagesState === "loading" ? <p className="posting-language-load-state" role="status">{t("Loading languages…")}</p> : null}
-        {languagesState === "failed" ? <p className="posting-language-load-state" role="status">
-          {t("Could not load languages.")} <button type="button" className="text-link" onClick={wantLanguages}>{t("Try again")}</button>
-        </p> : null}
+        {/* The dialog covers the page's own notice. */}
+        {languagesState === "failed" ? <div className="posting-language-load-state" role="status">
+          {outdated ? <ReleaseOffer /> : <>{t("Could not load languages.")} <button type="button" className="text-link" onClick={wantLanguages}>{t("Try again")}</button></>}
+        </div> : null}
         {showMore ? <button type="button" id="posting-language-more" onClick={() => {
           setFocusIndex(visible.length);
           setLimit(visible.length + LANGUAGE_PAGE);

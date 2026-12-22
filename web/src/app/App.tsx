@@ -21,7 +21,7 @@ import wordmarkUrl from "./justup-wordmark.svg?inline";
 import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
-import { ReleaseNotice } from './ReleaseNotice.tsx';
+import { KeepText, ReleaseOffer, useOutdated } from '../shared/ReleaseOffer.tsx';
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
 import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
@@ -47,7 +47,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const workspaceBridge = useRef<{ flush: (signal?: AbortSignal) => Promise<void>; unsavedText: () => boolean } | null>(null);
   const persistenceReady = useCallback((bridge: typeof workspaceBridge.current) => { workspaceBridge.current = bridge; }, []);
   const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { await workspaceBridge.current?.flush(signal); }, []);
-  const unsentRequest = useRef(false);
+  const outdated = useOutdated(), unsentRequest = useRef(false);
   const keepText = useCallback(async () => {
     await workspaceBridge.current?.flush().catch(() => {});
     return !workspaceBridge.current?.unsavedText() && !unsentRequest.current;
@@ -338,7 +338,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     void refreshSession();
   }, [locale, explicitRequestLocale, refreshSession]);
   return (
-    <DialogSuspension.Provider value={quarantined}>
+    <DialogSuspension.Provider value={quarantined}><KeepText.Provider value={keepText}>
       <a
         className="skip"
         href="#main"
@@ -388,7 +388,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         </div>
         <HiringWire client={client} connected={!!session} reducedMotion={reducedMotion} dialogOpen={dialog !== null} onFocusExit={focusMain} />
         <main ref={mainRef} id="main" tabIndex={-1}>
-          <ReleaseNotice keep={keepText} />
+          <div className="page-notices">
+          <div id="release-notice" role="status">{outdated ? <div className="service-notice"><ReleaseOffer /></div> : null}</div>
           <div
             id="service-notice"
             className="service-notice"
@@ -403,6 +404,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
                 onClick={() => void refreshSession()}
               >{t("Reconnect")}</button>
             ) : null}
+          </div>
           </div>
           <div id="session-private-surfaces" style={{ visibility: barrier === 'hidden' ? 'hidden' : undefined }} inert={quarantined || undefined} aria-busy={quarantined && connecting}>
           {interactive || route.page === "jobs" ? <SearchWorkspace
@@ -520,6 +522,6 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       >
         <span aria-hidden="true">↑</span>
       </button>
-    </DialogSuspension.Provider>
+    </KeepText.Provider></DialogSuspension.Provider>
   );
 }
