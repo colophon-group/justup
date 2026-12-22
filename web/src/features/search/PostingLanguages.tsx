@@ -11,13 +11,15 @@ import {
   LANGUAGE_PAGE, MAX_POSTING_LANGUAGES, browserLanguageNames, languageRows, localLanguageName, orderLanguageRows, otherLanguageNames, selectLanguage,
   type LanguageRecord,
 } from "./postingLanguageList.ts";
+import { release } from "../../shared/release.ts";
+import { useUnsavedChoices } from "../../shared/ReleaseNotice.tsx";
 
 // The language catalogue is a separate browser chunk, fetched once on the first "Show more" or search.
 // The server renderer never loads it, so the Worker bundle leaves it out.
 let catalogueLoad: Promise<readonly LanguageRecord[]> | null = null;
 function loadLanguageCatalogue(): Promise<readonly LanguageRecord[]> {
   if (import.meta.env.SSR) return Promise.reject(new Error("The language catalogue loads only in the browser."));
-  catalogueLoad ??= import("./language-catalogue").then(module => module.languageCatalogue, error => { catalogueLoad = null; throw error; });
+  catalogueLoad ??= release.load("language-catalogue", () => import("./language-catalogue")).then(module => module.languageCatalogue, error => { catalogueLoad = null; throw error; });
   return catalogueLoad;
 }
 
@@ -45,6 +47,7 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
   const [languages, setLanguages] = useState<readonly LanguageRecord[] | null>(null);
   const [languagesState, setLanguagesState] = useState<"idle" | "loading" | "failed">("idle");
   const [limit, setLimit] = useState(LANGUAGE_PAGE), [focusIndex, setFocusIndex] = useState<number | null>(null);
+  useUnsavedChoices(open && active && [...draft].sort().join() !== [...selected].sort().join());
   const trigger = useRef<HTMLButtonElement>(null), find = useRef<HTMLInputElement>(null), choices = useRef<HTMLFieldSetElement>(null);
   useEffect(() => client.onSessionResumed(() => setAttempt(value => value + 1)), [client]);
   useEffect(() => {
