@@ -62,5 +62,9 @@ export function createConsoleMailClient({ write = line => console.log(line) } = 
       write(`[local mail] To ${email} (${locale}): your Justup ${purpose === 'sign_in' ? 'sign-in' : 'account deletion'} code is ${code}`);
       return { sent: true };
     },
+    async sendNotice({ email, subject, text }) {
+      write(`[local mail] To ${email}: ${subject}\n${text}`);
+      return { sent: true };
+    },
   };
 }

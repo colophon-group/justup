@@ -108,7 +108,7 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, plusOpenedA
   if (typeof dbPath !== 'string' || dbPath === ':memory:' || !lstatSync(dbPath).isFile() || lstatSync(dbPath).isSymbolicLink()) throw new Error('Use an existing restored application database file.');
   const store = openStore(dbPath);
   try {
-    const plusOpening = statePlusOpening({ db: store.db, plusOpenedAt });
+    const plusOpening = statePlusOpening({ db: store.db, plusOpenedAt, now });
     const { deletions, lastEntryAt } = deletionsToReplay({ db: store.db, path: journalPath });
     const { createApiServices } = await import('./composition.mjs');
     // The live account's subscription was ended before its deletion was recorded.

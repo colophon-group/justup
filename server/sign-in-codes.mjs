@@ -212,15 +212,19 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
       reported.set(period, level);
     }
   }
+  function countMail() {
+    const { day, month } = periods(now());
+    for (const period of [day, month]) db.prepare('INSERT INTO justup_sign_in_mail_usage VALUES(?,1) ON CONFLICT(period) DO UPDATE SET sends=sends+1').run(period);
+    db.prepare('DELETE FROM justup_sign_in_mail_usage WHERE period<?').run(periods(now() - 62 * 86_400_000).month);
+  }
   // Claims the oldest queued request that may be sent, or returns null. The code
   // exists only in this process and in the mail; the store gets its hash.
   const candidate = () => pausedMail(db, now(), 'delete_account') ? undefined : next.get(now(), pausedMail(db, now(), 'sign_in') ? 0 : 1);
   const claim = () => candidate() ? transaction(db, () => {
     const row = candidate(); if (!row) return null;
-    const code = String(randomInt(100_000_000)).padStart(8, '0'), { day, month } = periods(now());
+    const code = String(randomInt(100_000_000)).padStart(8, '0');
     db.prepare("UPDATE justup_sign_in_challenges SET state='sending',code_hash=? WHERE mail_id=?").run(codeHash(config.codeKey, row.mail_id, code), row.mail_id);
-    for (const period of [day, month]) db.prepare('INSERT INTO justup_sign_in_mail_usage VALUES(?,1) ON CONFLICT(period) DO UPDATE SET sends=sends+1').run(period);
-    db.prepare('DELETE FROM justup_sign_in_mail_usage WHERE period<?').run(periods(now() - 62 * 86_400_000).month);
+    countMail();
     return { ...row, code };
   }) : null;
   // Starts requests one interval apart, and none while the provider asks to wait.
@@ -267,8 +271,24 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
       active.add(work);
     }
   }
+  // Sends one mail that is no code, while no code waits and up to `share` of each limit. `claim` runs in a transaction and
+  // returns the mail or null; `first` is false for one that was counted before. Null means that nothing was tried.
+  async function sendOther({ share, claim: claimOther, compose }) {
+    if (!config || active.size || candidate() || pausedMail(db, now(), 'sign_in')
+        || mailLimits(db, now(), 'delete_account').some(({ period, limit }) => sends(db, period) >= Math.floor(limit * share))) return null;
+    const mail = transaction(db, () => { const claimed = claimOther(); if (claimed?.first) countMail(); return claimed; });
+    if (!mail) return null;
+    await pace();
+    try { await client.sendNotice(compose(mail)); return { mail, sent: true, unsent: false }; }
+    catch (error) {
+      if (error?.code === 'provider_quota') closeQuota(error.period);
+      if (error?.code === 'provider_rate_limit') nextStart = Math.max(nextStart, clock() + (error.retryAfterMs ?? 1000));
+      return { mail, sent: false, unsent: ['provider_quota', 'provider_rate_limit'].includes(error?.code) };
+    }
+  }
   return {
     available: () => config !== undefined,
+    sendOther,
     // Starts what is queued. Settles when everything claimed so far, and what followed it, is done.
     async sendPending() { if (!config) return; try { fill(); } finally { while (active.size) await Promise.all(active); } },
   };

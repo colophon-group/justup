@@ -2,7 +2,9 @@
 // what a restore does with them.
 import { problem, transaction } from './store.mjs';
 
-const DAY_MS = 86_400_000, WEEK_MS = 7 * DAY_MS;
+const DAY_MS = 86_400_000;
+// Free access lasts at least this long from the opening on, and the mail about it goes out only within this time.
+export const OPENING_WEEK_MS = 7 * DAY_MS;
 const iso = at => at === null ? null : new Date(at).toISOString().replace('.000Z', 'Z');
 
 // An opening date as a time, or null for none.
@@ -27,16 +29,19 @@ export function createOpeningReader(db) {
 
 // When the free access of an account ends: with its own free week, but not before a week after the opening. Null is never.
 export function freeAccessEnd(ownWeekEndsAt, openedAt) {
-  return openedAt === null ? null : Math.max(ownWeekEndsAt ?? 0, openedAt + WEEK_MS);
+  return openedAt === null ? null : Math.max(ownWeekEndsAt ?? 0, openedAt + OPENING_WEEK_MS);
 }
 
-// `on_sale` says whether Plus was put on sale for this date, or is only planned to be.
+// `on_sale` says whether Plus was put on sale for this date, or is only planned to be. `selling` is the switch as the API
+// last started with it. `mail_held` stops the mail about the opening, because a restored database may not know who has it.
 const createTable = db => db.exec(`CREATE TABLE IF NOT EXISTS justup_plus_opening (id INTEGER PRIMARY KEY CHECK(id=1),
-  opens_at INTEGER NOT NULL, on_sale INTEGER NOT NULL CHECK(on_sale IN (0,1))) STRICT;`);
+  opens_at INTEGER NOT NULL, on_sale INTEGER NOT NULL CHECK(on_sale IN (0,1)),
+  selling INTEGER NOT NULL DEFAULT 0 CHECK(selling IN (0,1)), mail_held INTEGER NOT NULL DEFAULT 0 CHECK(mail_held IN (0,1))) STRICT;`);
 const storedOpening = db => db.prepare('SELECT opens_at,on_sale FROM justup_plus_opening').get();
-function store(db, opensAt, onSale) {
+function store(db, opensAt, onSale, selling) {
   if (opensAt === null) db.exec('DELETE FROM justup_plus_opening');
-  else db.prepare('INSERT INTO justup_plus_opening VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET opens_at=excluded.opens_at,on_sale=excluded.on_sale').run(opensAt, Number(onSale));
+  else db.prepare(`INSERT INTO justup_plus_opening(id,opens_at,on_sale,selling) VALUES(1,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET opens_at=excluded.opens_at,on_sale=excluded.on_sale,selling=excluded.selling`).run(opensAt, Number(onSale), Number(selling));
 }
 // A billing account exists only after a purchase was started.
 const sold = db => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_billing_accounts'").get() !== undefined
@@ -65,7 +70,7 @@ export function settlePlusSale({ db, config, now, report = () => {} }) {
     // Everybody has a week from the opening on, so the sale cannot begin with a date that passed without it.
     if (onSale && !opened && past(opening) && !stated) throw new Error('Plus is put on sale, but its opening date passed without a sale. Set a later one.');
     const ends = opened || onSale || stated && past(opening);
-    store(db, opening, ends);
+    store(db, opening, ends, onSale);
     return { opening, missed: !ends && past(opening) };
   });
   if (configured !== null && configured !== opening) report({ event: 'plus_opening_differs', configured: iso(configured), stored: iso(opening) });
@@ -74,16 +79,30 @@ export function settlePlusSale({ db, config, now, report = () => {} }) {
 
 // What an operator states about a restored database: when Plus opened, or null for never. The backup can be older than the
 // opening or than its last change, so this decides and the difference is returned.
-export function statePlusOpening({ db, plusOpenedAt }) {
+export function statePlusOpening({ db, plusOpenedAt, now = Date.now }) {
   if (plusOpenedAt === undefined) throw new Error('State when Plus opened.');
   const stated = openingTime(plusOpenedAt);
   createTable(db);
   return transaction(db, () => {
     const backup = storedOpening(db)?.opens_at ?? null;
     if (stated === null && sold(db)) throw new Error('The backup holds billing accounts, so Plus has opened. State when.');
-    store(db, stated, true);
+    store(db, stated, true, false);
+    // Mails sent since the backup are not in it, so somebody could get the mail twice.
+    if (stated !== null && now() >= stated && now() < stated + OPENING_WEEK_MS) db.exec('UPDATE justup_plus_opening SET mail_held=1');
     return { backup: iso(backup), stated: iso(stated) };
   });
+}
+
+// For the runner's mail about the opening: since when free access ends, whether Plus can be bought now, and whether the mail
+// waits for the operator. Null while Plus was never put on sale.
+export function readPlusSale(db) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='justup_plus_opening'").get()) return null;
+  const row = db.prepare('SELECT * FROM justup_plus_opening WHERE on_sale=1').get();
+  return row ? { opensAt: row.opens_at, onSale: row.selling === 1, held: row.mail_held === 1 } : null;
+}
+export function releaseOpeningMail(db) {
+  if (readPlusSale(db)?.held !== true) throw new Error('The mail about the opening of Plus is not held.');
+  db.exec('UPDATE justup_plus_opening SET mail_held=0');
 }
 
 export function refuseUnlessOnSale(config) {

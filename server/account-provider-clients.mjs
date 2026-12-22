@@ -13,6 +13,7 @@ const canCharge=subscription=>!['canceled','incomplete_expired'].includes(subscr
 const failure=(code='provider_unavailable',status=503)=>Object.assign(new Error('Account provider is unavailable.'),{code,status});
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const identifier=(value,prefix)=>typeof value==='string'&&new RegExp(`^${prefix}_[A-Za-z0-9]{1,128}$`).test(value);
+const MAIL_ID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const MAIL_COPY={
   sign_in:{
     en:{subject:'Your Justup sign-in code',text:code=>`Your Justup sign-in code is ${code}. It expires in 10 minutes. If you did not request it, you can ignore this email.`},
@@ -82,7 +83,7 @@ export function createResendClient({apiKey,fetchImpl=fetch}={}) {
   return {
     async sendCode({email,code,purpose,mailId,locale,signal}={}) {
       email=normalizedEmail(email);
-      if(typeof code!=='string'||!/^\d{8}$/.test(code)||typeof mailId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(mailId)||!Object.hasOwn(MAIL_COPY,purpose)||!Object.hasOwn(MAIL_COPY[purpose],locale))throw failure('invalid_input',400);
+      if(typeof code!=='string'||!/^\d{8}$/.test(code)||!MAIL_ID.test(mailId??'')||!Object.hasOwn(MAIL_COPY,purpose)||!Object.hasOwn(MAIL_COPY[purpose],locale))throw failure('invalid_input',400);
       const copy=MAIL_COPY[purpose][locale];
       const value=await requestJson(fetchImpl,'https://api.resend.com/emails',{
         method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-code/${mailId}`},
@@ -90,6 +91,17 @@ export function createResendClient({apiKey,fetchImpl=fetch}={}) {
       },{signal});
       if(typeof value.id!=='string'||!value.id||value.id.length>128)throw failure();
       return {sent:true}; // Provider message IDs are unnecessary local identity data.
+    },
+    // A mail that is not a code. The caller owns the text and keeps it the same for a repeated ID.
+    async sendNotice({email,subject,text,mailId,signal}={}) {
+      email=normalizedEmail(email);
+      if(![subject,text].every(value=>typeof value==='string'&&value.length>0&&value.length<=4000)||/[\r\n]/.test(subject)||!MAIL_ID.test(mailId??''))throw failure('invalid_input',400);
+      const value=await requestJson(fetchImpl,'https://api.resend.com/emails',{
+        method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json','Idempotency-Key':`justup-notice/${mailId}`},
+        body:JSON.stringify({from:'Justup <accounts@notify.justup.work>',to:[email],subject,text}),
+      },{signal});
+      if(typeof value.id!=='string'||!value.id||value.id.length>128)throw failure();
+      return {sent:true};
     },
   };
 }
