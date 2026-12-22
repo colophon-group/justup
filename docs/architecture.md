@@ -113,7 +113,7 @@ a lookup task whose candidate the user must confirm.
   centrally in `server/http.mjs`.
 - **Tasks** are idempotent by request key, leased with time limits, and recover interrupted work without
   committing twice.
-- **Private deletion** goes through one barrier that rotates a generation file so old backups cannot restore
+- **Account data deletion** goes through one barrier that rotates a generation file so old backups cannot restore
   deleted rows ([server](../server/README.md#private-deletion-and-recovery)).
 - **Processing admission** gates every private write and model call on reviewed policy metadata for the
   request language ([processing admission](processing-admission.md)).
