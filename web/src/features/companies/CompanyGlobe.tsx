@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import type { CompanyHiringFootprint } from '../../api/types';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider';
+import { useWithheld } from './ReportFigures.tsx';
 import { countryPainter, globePaths, hiringCentre, home, rotate, wheelRotation, type CountryBoundary, type Orientation } from './globe';
 
 /** Countries named beside the globe; the rest of the list stays readable to screen readers. */
@@ -11,7 +12,7 @@ const LISTED_COUNTRIES = 5;
 /** Degrees per arrow key press. */
 const KEY_STEP = 8;
 
-export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint | undefined }) {
+export function CompanyGlobe({ footprint, limited }: { footprint?: CompanyHiringFootprint | undefined; limited: boolean }) {
   const { locale, t } = useInterfaceLocale();
   const id = useId();
   const sphere = useRef<HTMLDivElement>(null);
@@ -19,7 +20,7 @@ export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint
   const moved = useRef(false);
   const drag = useRef<{ id: number; x: number; y: number; touch: boolean; locked: boolean } | null>(null);
   const touchObserver = useRef<{ document: Document; listener: (event: globalThis.PointerEvent) => void } | null>(null);
-  const observed = footprint?.state === 'observed';
+  const observed = footprint?.state === 'observed', withheld = useWithheld()(footprint, limited);
   const [boundaries, setBoundaries] = useState<Readonly<Record<string, CountryBoundary>> | null>(null);
   useEffect(() => {
     if (import.meta.env.SSR || boundaries) return;
@@ -135,10 +136,10 @@ export function CompanyGlobe({ footprint }: { footprint?: CompanyHiringFootprint
           {ranked.map(({ code, count }, index) => <li key={code} className={index < LISTED_COUNTRIES ? undefined : 'sr-only'}>
             <span>{names.of(code) ?? code}</span> <b>{count.toLocaleString(locale)}</b>
           </li>)}
-        </ul> : <span className="eyebrow">{t('UNKNOWN')}</span>}
+        </ul> : withheld ? null : <span className="eyebrow">{t('UNKNOWN')}</span>}
         <p id={`${id}-evidence`}>{observed ? t('Country locations identified for {known} of {total} recent listings.', {
           known: footprint.knownSampleSize.toLocaleString(locale), total: footprint.sampleSize.toLocaleString(locale),
-        }) : t('Hiring countries are unknown.')}</p>
+        }) : withheld ?? t('Hiring countries are unknown.')}</p>
         <p className="globe-hint">{t('Drag or scroll to rotate.')}</p>
         <p className="sr-only" id={`${id}-instructions`}>{t('Use arrow keys to rotate and Home to reset. On touch screens, drag horizontally to rotate or vertically to scroll the page. Scrolling over the globe also scrolls the page. Browser zoom stays available.')}</p>
         <button type="button" className="text-link globe-reset" onClick={() => update(0, 0, true)}>{t('Reset view')}</button>

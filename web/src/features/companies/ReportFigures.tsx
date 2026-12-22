@@ -1,7 +1,7 @@
 // The report's figures from the current listing sample: metrics, role mix, pay per role, workplace and skills.
 // Each renders only from data the report carries; an unavailable or empty sample reads "No recent data".
 import { useState, type ReactNode } from 'react';
-import type { CompanyReport } from '../../api/types.ts';
+import type { CompanyReport, CompanyTooFewListings } from '../../api/types.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import type { InterfaceLocale } from '../../i18n/locales.ts';
 import { translateCount } from '../../i18n/messages.ts';
@@ -17,13 +17,25 @@ export const ROLE_ROWS = 7;
 const SKILL_CHIPS = 5;
 const WORKPLACES = ['remote', 'hybrid', 'onsite'] as const;
 
+type Breakdown = { state: 'unavailable' } | CompanyTooFewListings | { state: 'available'; sampleSize: number };
 /** The sample when it is available and holds at least one listing. */
-function available<T extends { state: 'unavailable' } | { state: 'available'; sampleSize: number }>(value: T | undefined): Extract<T, { state: 'available' }> | null {
+function available<T extends Breakdown>(value: T | undefined): Extract<T, { state: 'available' }> | null {
   return value?.state === 'available' && (value as { sampleSize: number }).sampleSize > 0 ? value as Extract<T, { state: 'available' }> : null;
 }
 const share = (count: number, total: number) => Math.round(count / total * 100);
 /** A missing figure. Set in the text face: an Impact em dash reads as a heavy bar. */
 export const NO_FIGURE = <span className="report-none">—</span>;
+
+/** Whether the server left a breakdown out of this report. */
+export const hasWithheld = (report: CompanyReport) =>
+  [report.hiringRoles, report.experienceMix, report.workplaceMix, report.hiringFootprint, report.reportedSalaries].some(sample => sample?.state === 'too_few');
+/** Why the server left a breakdown out, or null when it did not. `limited`: the reader is known to lack the full access that shows it. */
+export function useWithheld() {
+  const { t, locale } = useInterfaceLocale();
+  return (sample: { state: string } | undefined, limited = false): string | null => sample?.state === 'too_few'
+    ? t(limited ? 'Fewer than {minimum} recent listings. Full access shows this breakdown.' : 'Fewer than {minimum} recent listings.',
+      { minimum: (sample as CompanyTooFewListings).minimum.toLocaleString(locale) }) : null;
+}
 
 /** How many listings of a sample state a workplace or an experience. Shares count only those. */
 function useStatedLine() {
@@ -43,13 +55,13 @@ export function hasMetrics(report: CompanyReport): boolean {
 export function ReportMetrics({ report }: { report: CompanyReport }) {
   const { t, locale } = useInterfaceLocale();
   const number = (value: number) => value.toLocaleString(locale);
-  const statedLine = useStatedLine();
+  const statedLine = useStatedLine(), withheld = useWithheld();
   const percent = (value: number) => <>{number(value)}<small>%</small></>;
   const comparison = report.listingActivity ? sevenDayComparison(report.listingActivity) : null;
   // A stale report has stopped counting, so its last 14 days are not a current figure even when covered.
   const fortnight = report.reportState !== 'stale' && comparison && comparison.lastSevenDays !== null && comparison.previousSevenDays !== null
     ? comparison.lastSevenDays + comparison.previousSevenDays : null;
-  const salaries = available(report.reportedSalaries), workplace = available(report.workplaceMix);
+  const salaries = report.reportedSalaries?.state === 'too_few' ? report.reportedSalaries : available(report.reportedSalaries), workplace = available(report.workplaceMix);
   const remote = workplace?.items.find(item => item.mode === 'remote')?.count ?? 0;
   const footprint = report.hiringFootprint?.state === 'observed' ? report.hiringFootprint : null;
   return <section className="report-metrics" aria-label={t('Listing snapshot')}>
@@ -58,9 +70,9 @@ export function ReportMetrics({ report }: { report: CompanyReport }) {
     <Metric label={t('SALARY DISCLOSURE')} value={salaries ? percent(share(salaries.reportedSampleSize, salaries.sampleSize)) : NO_FIGURE}
       note={salaries ? `${number(salaries.reportedSampleSize)} / ${number(salaries.sampleSize)} ${translateCount(locale, salaries.sampleSize, { one: 'listing reports pay', other: 'listings report pay' })}` : t('No recent data')} />
     <Metric label={t('REMOTE ROLES')} value={workplace?.labelledSampleSize ? percent(share(remote, workplace.labelledSampleSize)) : NO_FIGURE}
-      note={statedLine(workplace) ?? t('of recent listings')} />
+      note={withheld(report.workplaceMix) ?? statedLine(workplace) ?? t('of recent listings')} />
     <Metric label={t('HIRING IN')} value={footprint ? number(footprint.countries.length) : NO_FIGURE}
-      note={footprint ? translateCount(locale, footprint.countries.length, { one: 'country in job listings', other: 'countries in job listings' }) : t('countries in job listings')} />
+      note={footprint ? translateCount(locale, footprint.countries.length, { one: 'country in job listings', other: 'countries in job listings' }) : withheld(report.hiringFootprint) ?? t('countries in job listings')} />
   </section>;
 }
 
@@ -78,13 +90,13 @@ function roleName(role: { id: string; name: string }, t: ReturnType<typeof useIn
   return label ? t(label) : role.name;
 }
 
-export function RoleMix({ report }: { report: CompanyReport }) {
+export function RoleMix({ report, limited }: { report: CompanyReport; limited: boolean }) {
   const { t, locale } = useInterfaceLocale();
   const number = (value: number) => value.toLocaleString(locale);
   const roles = available(report.hiringRoles), experience = available(report.experienceMix);
   const ranked = roles ? [...roles.items].sort((a, b) => b.count - a.count) : [];
   const highest = ranked[0]?.count ?? 1;
-  const experienceLine = useStatedLine()(experience);
+  const experienceLine = useStatedLine()(experience), withheld = useWithheld();
   return <section className="report-roles report-section" aria-labelledby="report-roles-title">
     <div className="report-section-heading"><span className="eyebrow">{t('THE ROLE MIX')}</span><span className="report-period">{t('First seen 2–14 days ago')}</span></div>
     <h2 id="report-roles-title">{t('Where the demand is.')}</h2>
@@ -92,13 +104,13 @@ export function RoleMix({ report }: { report: CompanyReport }) {
       <span className="report-rank" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
       <div><span>{roleName(role, t)}</span><i style={{ width: `${role.count / highest * 100}%` }} aria-hidden="true" /></div>
       <b>{number(role.count)}</b>
-    </li>)}</ol> : <p className="report-empty">{t('No recent data')}</p>}
+    </li>)}</ol> : <p className="report-empty">{withheld(report.hiringRoles, limited) ?? t('No recent data')}</p>}
     {roles && roles.unknownSampleSize ? <p className="report-coverage">{t('{labelled} labelled · {unknown} unlabelled', { labelled: number(roles.labelledSampleSize), unknown: number(roles.unknownSampleSize) })}</p> : null}
     {report.experienceMix ? <div className="report-levels">
       <span className="eyebrow">{t('EXPERIENCE MIX')}</span>
       <ul>{experience?.items.length ? [...experience.items].sort((a, b) => b.count - a.count).map(item => <li key={JSON.stringify([item.min, item.max])}>
         <b>{experienceLabel(item.min, item.max, locale, t)}</b> {number(share(item.count, experience.labelledSampleSize))}%
-      </li>) : <li>{experience ? NO_FIGURE : t('No recent data')}</li>}</ul>
+      </li>) : <li>{experience ? NO_FIGURE : withheld(report.experienceMix, limited && report.hiringRoles?.state !== 'too_few') ?? t('No recent data')}</li>}</ul>
       {experienceLine ? <p className="report-coverage">{experienceLine}</p> : null}
     </div> : null}
   </section>;
@@ -138,12 +150,12 @@ export function hasListingNotes(report: CompanyReport): boolean {
   return Boolean(report.workplaceMix || report.skills);
 }
 
-export function ListingNotes({ report }: { report: CompanyReport }) {
+export function ListingNotes({ report, limited }: { report: CompanyReport; limited: boolean }) {
   const { t, locale } = useInterfaceLocale();
   const number = (value: number) => value.toLocaleString(locale);
   const workplace = available(report.workplaceMix), skills = available(report.skills);
   const counts = new Map(workplace?.items.map(item => [item.mode, item.count] as const));
-  const workplaceLine = useStatedLine()(workplace);
+  const workplaceLine = useStatedLine()(workplace), withheld = useWithheld();
   const topSkills = skills ? [...skills.items].sort((a, b) => b.count - a.count).slice(0, SKILL_CHIPS) : [];
   return <section className="report-notebook report-section" aria-labelledby="report-notebook-title">
     <span className="eyebrow">{t('FROM THE LISTINGS')}</span>
@@ -155,7 +167,7 @@ export function ListingNotes({ report }: { report: CompanyReport }) {
         <ul className="report-workplace-key">{WORKPLACES.map(mode => <li key={mode}><i data-workplace={mode} aria-hidden="true" />
           {metadataText(mode, locale)} <b>{number(share(counts.get(mode) ?? 0, workplace.labelledSampleSize))}%</b></li>)}</ul>
         <p className="report-coverage">{t('A listing can report more than one workplace mode.')}</p>
-      </> : <p>{workplace ? NO_FIGURE : t('No recent data')}</p>}
+      </> : <p>{workplace ? NO_FIGURE : withheld(report.workplaceMix, limited) ?? t('No recent data')}</p>}
       {workplaceLine ? <p className="report-coverage">{workplaceLine}</p> : null}
     </div> : null}
     {report.skills ? <div className="report-notebook-row">
