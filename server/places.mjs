@@ -23,6 +23,9 @@ const ORDINARY_WORDS=new Set(JSON.parse(readFileSync(new URL('./data/ordinary-wo
 const REGION={en:'region',de:'Region',fr:'région',it:'regione',es:'región'};
 const REGION_WORDS=new Set(('region state province canton county department prefecture governorate bundesstaat staat provinz kanton bundesland land departement '
   +'prafektur praefektur gouvernement etat gouvernorat regione stato provincia cantone dipartimento prefettura governatorato estado departamento prefectura gobernacion').split(' '));
+// "State Zurich" is no English name of a region, and "Berlin land" or "Zurich department" begins another word.
+const LINKED_REGION_WORDS=new Set(['state','county','department']);
+const TRAILING_REGION_WORDS=new Set('region state province canton county prefecture governorate'.split(' '));
 const LINKING_WORDS=new Set('of the de du des d del della di la le l von der'.split(' '));
 
 /** A name as it is compared: without case, accents and punctuation. */
@@ -33,6 +36,7 @@ export function foldPlaceName(text) {
 const german=name=>name.normalize('NFC').replace(/[äöüÄÖÜ]/g,letter=>({ä:'ae',ö:'oe',ü:'ue'})[letter.toLowerCase()]);
 /** Every form a name is found by. German also writes "Köln" as "Koeln". */
 const forms=name=>/[äöüÄÖÜ\u0308]/.test(name)?[foldPlaceName(name),foldPlaceName(german(name))]:[foldPlaceName(name)];
+const written=text=>text.normalize('NFC').toLowerCase().trim();
 function hash(text) {
   let value=0x811c9dc5;for(let index=0;index<text.length;index++)value=Math.imul(value^text.charCodeAt(index),0x01000193);return value>>>0;
 }
@@ -86,13 +90,16 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     for(;index[low]<wanted+ROW_LIMIT;low++){const row=index[low]-wanted;if(namesOf(row).some(name=>forms(name).includes(form)))rows.push(row);}
     return rows;
   }
-  /** The regions of a name with the word for one: "Province of Quebec", "Lagos State", "Kanton Zürich". */
+  /** The regions of a name with the word for one: "Province of Quebec", "Lagos State", "Kanton Zürich", "Zurich (canton)". */
   function regionsOf(text) {
-    let words=foldPlaceName(text).split(' ');
-    if(REGION_WORDS.has(words[0])){words=words.slice(1);while(LINKING_WORDS.has(words[0])&&words.length>1)words=words.slice(1);}
-    else if(REGION_WORDS.has(words.at(-1)))words=words.slice(0,-1);
-    else return [];
-    return rowsOf(words.join(' ')).filter(row=>types[row]===REGION_TYPE);
+    const words=[...text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)],folded=words.map(([word])=>foldPlaceName(word)),last=words.length-1;
+    const end=at=>words[at].index+words[at][0].length,gap=at=>text.slice(end(at),words[at+1].index);
+    let name=null;
+    if(last>0&&REGION_WORDS.has(folded[0])){
+      let first=1;while(first<last&&LINKING_WORDS.has(folded[first]))first++;
+      if((first>1||!LINKED_REGION_WORDS.has(folded[0]))&&words.slice(0,first).every((_,at)=>/^[\s'’]+$/u.test(gap(at))))name=text.slice(words[first].index);
+    }else if(last>0&&(/^\s*\($/u.test(gap(last-1))?REGION_WORDS:TRAILING_REGION_WORDS).has(folded[last])&&/^\s*[\s(]$/u.test(gap(last-1)))name=text.slice(0,end(last-1));
+    return name===null?[]:rowsOf(foldPlaceName(name)).filter(row=>types[row]===REGION_TYPE);
   }
   /** The rows of a name, or the regions if it holds the word for one. */
   const namedRows=text=>{const rows=rowsOf(foldPlaceName(text));return rows.length?rows:regionsOf(text);};
@@ -102,7 +109,7 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     const names=(row,part)=>codesOf(row).includes(part.toUpperCase())||namesOf(row).some(value=>forms(value).includes(foldPlaceName(part)));
     for(const {index} of [...text.matchAll(/[,(]/g)].reverse()){
       const name=text.slice(0,index).trim(),rest=text.slice(index+1).replace(/\)\s*$/,'').trim(),parts=rest.split(/[,()]/).map(part=>part.trim()).filter(Boolean);
-      const rows=parts.length?namedRows(name).filter(row=>{const outer=ancestors(row);
+      const rows=parts.length?[...new Set([...rowsOf(foldPlaceName(name)),...regionsOf(name)])].filter(row=>{const outer=ancestors(row);
         return [[rest],parts].some(around=>around.every(part=>outer.some(place=>names(place,part))));}):[];
       if(rows.length)return {name,rows};
     }
@@ -127,11 +134,21 @@ export function openPlaces(bytes=readFileSync(new URL('./data/places.tsv',import
     return (left.length<2?left:rows.filter(row=>left.includes(row)||types[row]===CITY&&main.has(row)))
       .sort((one,other)=>populations[other]-populations[one]||one-other);
   }
+  /** The places that have this label in one of `locales`. */
+  const labelled=(rows,text,locales)=>rows.filter(row=>locales.some(locale=>written(label(idOf(row),locale))===written(text)));
   function meanings(text) {
-    const whole=namedRows(text),{name,rows}=whole.length?{name:text,rows:whole}:qualified(text),left=settle(rows,foldPlaceName(name));
+    const whole=namedRows(text),{name,rows}=whole.length?{name:text,rows:whole}:qualified(text),settled=settle(rows,foldPlaceName(name));
+    let left=settled;
+    if(/[,(]/.test(text)){
+      // A label means the place that has it, so that a place survives being shown and read back. In another language than
+      // English it is also how a reader writes, and leaves out no region: "Quebec, Kanada" is the province too.
+      const exact=labelled(rows,text,['en']);
+      if(!exact.length&&!settled.some(row=>types[row]===REGION_TYPE&&settled.some(other=>types[other]===CITY)))exact.push(...labelled(rows,text,LANGUAGES));
+      if(exact.length)left=exact;
+    }
     if(left.length<2||/^[\x00-\x7f]*$/.test(name))return left;
     // A name written with its accents means first the places written the same: "Münster" is not Munster in Ireland.
-    const written=value=>value.normalize('NFC').toLowerCase().trim(),same=row=>namesOf(row).some(value=>written(value)===written(name));
+    const same=row=>namesOf(row).some(value=>written(value)===written(name));
     return [...left.filter(same),...left.filter(row=>!same(row))];
   }
 
