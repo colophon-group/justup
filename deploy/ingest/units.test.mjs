@@ -39,8 +39,8 @@ test('the service cannot reach loopback or private networks, except the local DN
 test('the run deadline ends a run before systemd stops it, and the service is confined', () => {
   const service = read('justup-ingest.service'), [timeout] = service.get('TimeoutStartSec');
   assert.ok(DEFAULT_RUN_DEADLINE_MS < Number(/^(\d+)min$/u.exec(timeout)[1]) * 60_000);
-  for (const [name, value] of [['Slice', 'justup-preview.slice'], ['SystemCallFilter', '@system-service'], ['SystemCallArchitectures', 'native'],
-    ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid'], ['CPUWeight', '10'], ['CPUQuota', '40%']]) {
+  for (const [name, value] of [['Slice', 'justup-preview-background.slice'], ['SystemCallFilter', '@system-service'], ['SystemCallArchitectures', 'native'],
+    ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid']]) {
     assert.deepEqual(service.get(name), [value], name);
   }
 });

@@ -26,10 +26,11 @@ test('every service has its own user, a memory limit, the shared slice and the s
   const users = services.map(([, text]) => /^User=(.+)$/mu.exec(text)[1]);
   assert.equal(new Set(users).size, services.length);
   for (const [name, text] of services) {
-    for (const line of ['Slice=justup-preview.slice', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateDevices=yes',
+    for (const line of ['NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateDevices=yes',
       'LogNamespace=justup', 'ProtectProc=invisible', 'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes', 'SystemCallFilter=@system-service', 'LimitCORE=0']) {
       assert.ok(text.split('\n').includes(line), `${name}: ${line}`);
     }
+    assert.match(text, /^Slice=justup-preview(?:-background)?\.slice$/mu, name);
     assert.match(text, /^MemoryMax=\d+M$/mu, name);
     assert.match(text, /^TemporaryFileSystem=\/tmp:size=\d+M/mu, name);
     assert.match(text, /\/var\/tmp:size=\d+M|^BindPaths=\/srv\/justup_preview\/tmp\/[a-z]+:\/var\/tmp$/mu, name);
@@ -50,12 +51,12 @@ test('services wait for a release, and repeated failures are retried ever more r
     ['justup-ingest.service', 'justup-backup.service', 'justup-alert.service', 'justup-preview-runner.service']);
   for (const name of ['justup-preview-api.service', 'justup-preview-tunnel.service']) assert.equal(adjust(name), 0, name);
   assert.doesNotMatch(units.get('justup-preview.slice'), /^MemoryHigh=/mu);
-  // Units of one slice share its half core by weight; the default is 100.
-  const quota = text => Number(/^CPUQuota=(\d+)%$/mu.exec(text)[1]);
-  for (const name of ['justup-ingest.service', 'justup-backup.service']) {
-    assert.match(units.get(name), /^CPUWeight=10$/mu, name);
-    assert.ok(quota(units.get(name)) < quota(units.get('justup-preview.slice')), name);
-  }
+  // The ingest and the backup share one quota below that of the parent slice, so even together they cannot use all of it.
+  const quota = name => Number(/^CPUQuota=(\d+)%$/mu.exec(units.get(name))?.[1]), background = 'justup-preview-background.slice';
+  assert.deepEqual(services.filter(([, text]) => text.includes(`\nSlice=${background}\n`)).map(([name]) => name).sort(), ['justup-backup.service', 'justup-ingest.service']);
+  assert.ok(quota(background) < quota('justup-preview.slice'));
+  assert.match(units.get(background), /^CPUWeight=10$/mu);
+  for (const [name, text] of services) assert.doesNotMatch(text, /^CPU(?:Quota|Weight)=/mu, name);
   // A dash makes justup.slice the parent, and siblings compete by the parent's weight.
   assert.match(units.get('justup.slice'), /^CPUWeight=10$/mu);
   assert.match(units.get('justup.slice'), /^IOWeight=10$/mu);

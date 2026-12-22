@@ -48,7 +48,8 @@ BACKUP = ("justup-backup.timer", "justup-backup.service")
 # Timers that run only after root has started them once, and the file on the volume that remembers it.
 STARTED = {INGEST[0]: ".ingest-started", BACKUP[0]: ".backups-started"}
 MOUNT = "srv-justup_preview.mount"
-UNITS = frozenset((*SERVICES, *INGEST, *ALERT, *BACKUP, "justup.slice", "justup-preview.slice", MOUNT))
+SLICES = ("justup-preview.slice", "justup-preview-background.slice")
+UNITS = frozenset((*SERVICES, *INGEST, *ALERT, *BACKUP, "justup.slice", *SLICES, MOUNT))
 # The logging service of the Justup log namespace; the host's own logging is systemd-journald.service.
 LOGGING = "systemd-journald@justup.service"
 MANAGED = UNITS | {LOGGING}
@@ -166,8 +167,8 @@ def check_unit(name: str, text: str) -> None:
                 raise Refused(f"{name} names another unit: {word}")
     if name.endswith(".service"):
         users = [line for line in lines if line.startswith("User=")]
-        if len(users) != 1 or not re.fullmatch(r"User=justup-[a-z-]+", users[0]) or "Slice=justup-preview.slice" not in lines or "LogNamespace=justup" not in lines:
-            raise Refused(f"{name} needs its own Justup user, the Justup slice and the Justup log namespace")
+        if len(users) != 1 or not re.fullmatch(r"User=justup-[a-z-]+", users[0]) or [line for line in lines if line.startswith("Slice=")] not in [[f"Slice={name}"] for name in SLICES] or "LogNamespace=justup" not in lines:
+            raise Refused(f"{name} needs its own Justup user, a Justup slice and the Justup log namespace")
 
 
 def build_id(release: dict) -> str:
@@ -388,17 +389,19 @@ class Host:
 
     @staticmethod
     def check_alert_share(alert: bytes, runner: bytes) -> None:
-        """Alert mails and sign-in codes share one mail plan, so alerts stay below the part kept for them."""
+        """Alert mails and sign-in codes share one mail plan, so the alerts get exactly the part that the codes leave them."""
         daily = re.findall(rb"^JUSTUP_ALERT_MAX_DAILY=([1-9][0-9]{0,4})$", alert, re.MULTILINE)
-        if len(daily) != 1:
-            raise Refused("config/alert.env needs JUSTUP_ALERT_MAX_DAILY, a whole number")
+        if len(daily) != 1 or int(daily[0]) < 2:
+            raise Refused("config/alert.env needs JUSTUP_ALERT_MAX_DAILY, a whole number of at least 2")
         try:
             sign_in = json.loads(runner).get("signInMail")
-            reserve = None if sign_in is None else int(sign_in["alertReserve"])
+            reserves = None if sign_in is None else (int(sign_in["alertReserveDaily"]), int(sign_in["alertReserveMonthly"]))
         except (ValueError, KeyError, TypeError, AttributeError):
-            raise Refused("config/runner.json is not a configuration with signInMail.alertReserve") from None
-        if reserve is not None and int(daily[0]) >= reserve:
-            raise Refused("JUSTUP_ALERT_MAX_DAILY in config/alert.env must be below signInMail.alertReserve in config/runner.json")
+            raise Refused("config/runner.json is not a configuration with signInMail.alertReserveDaily and signInMail.alertReserveMonthly") from None
+        if reserves and reserves[0] != int(daily[0]):
+            raise Refused("JUSTUP_ALERT_MAX_DAILY in config/alert.env must equal signInMail.alertReserveDaily in config/runner.json")
+        if reserves and reserves[1] < 31 * reserves[0]:
+            raise Refused("signInMail.alertReserveMonthly in config/runner.json must be at least 31 times alertReserveDaily")
 
     @staticmethod
     def group(name: str) -> int:
