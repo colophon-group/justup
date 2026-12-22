@@ -12,12 +12,13 @@
 // fallback  What applies when it is not given. An entry without one is required.
 // when      The switches that make it required and used, if any of them is true.
 // needs     Another switch that must be true for this one to be true.
+// group     Settings of one group depend on each other. config.mjs tries them together.
 // pattern   The form of a valid value.
 // example   A valid value, for the entries without a fallback. config.mjs tries every other setting beside these.
 const LONG_SECRET = /^[\x21-\x7e]{32,512}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
 const HTTPS_ORIGIN = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u;
-const EMAIL = ['JUSTUP_EMAIL_VERIFICATION_ENABLED'], STRIPE = ['JUSTUP_STRIPE_TEST_BILLING_ENABLED'];
+const STRIPE = ['JUSTUP_STRIPE_TEST_BILLING_ENABLED'];
 
 const limit = (name, fallback, about, files) => ({ name: `JUSTUP_${name}_LIMIT_NANODOLLARS`, in: files, type: 'integer', fallback, about });
 const claude = (name, fallback, about) => limit(`ANTHROPIC_${name}`, fallback, about, ['api.env', 'runner.env']);
@@ -35,18 +36,14 @@ export const SETTINGS = [
   { name: 'JUSTUP_TRUSTED_INGRESS_SECRET', in: ['api.env'], secret: true, pattern: /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u, example: 'A'.repeat(43), about: '32 random bytes as base64url. The Worker has the same value as `API_INGRESS_SECRET`.' },
   { name: 'JUSTUP_CSRF_SECRET', in: ['api.env'], secret: true, pattern: LONG_SECRET, example: 'example-csrf-'.repeat(3), about: 'At least 32 random characters that protect form requests.' },
   { name: 'JUSTUP_CURSOR_SECRET', in: ['api.env'], secret: true, pattern: LONG_SECRET, example: 'example-cursor-'.repeat(3), about: 'At least 32 random characters that sign list positions.' },
-  // Accounts
-  { name: 'JUSTUP_REQUIRES_INVITATION', in: ['api.env'], type: 'boolean', example: 'true', about: 'Whether registration needs the invitation code.' },
-  { name: 'JUSTUP_INVITE_CODE', in: ['api.env'], secret: true, when: ['JUSTUP_REQUIRES_INVITATION'], example: 'example-invitation', about: 'The invitation code, up to 256 characters.' },
-  { name: 'JUSTUP_MAX_ACCOUNTS', in: ['api.env'], fallback: '30', about: 'The largest number of accounts, or `none`.' },
+  // Sign-in and its mail
   { name: 'JUSTUP_SESSION_TTL_MS', in: ['api.env'], type: 'integer', fallback: '604800000', about: 'How long a session lasts, in milliseconds.' },
-  { name: 'JUSTUP_ACCOUNT_TTL_MS', in: ['api.env'], fallback: 'none', about: 'How long a new account lasts, in milliseconds, or `none`.' },
-  { name: 'JUSTUP_ACCOUNT_EXPIRES_AT', in: ['api.env'], fallback: 'none', about: 'When new accounts end, in milliseconds since 1970, or `none`.' },
-  { name: 'JUSTUP_EMAIL_VERIFICATION_ENABLED', in: ['api.env', 'runner.json:emailVerification.enabled'], type: 'boolean', example: 'true', about: 'Whether codes confirm email addresses.' },
-  { name: 'JUSTUP_EMAIL_VERIFICATION_KEY', in: ['runner.json:emailVerification.verificationKey'], secret: true, when: EMAIL, pattern: LONG_SECRET, example: 'example-code-key-'.repeat(3), about: 'At least 32 random characters that sign the codes. The database is bound to the first value.' },
-  { name: 'JUSTUP_EMAIL_RESEND_API_KEY', in: ['runner.json:emailVerification.apiKey'], secret: true, when: EMAIL, pattern: /^[\x21-\x7e]{8,512}$/u, example: 'example-mail-key', about: 'The Resend sending key.' },
-  { name: 'JUSTUP_EMAIL_MAX_DAILY', in: ['runner.json:emailVerification.maxDaily'], type: 'integer', when: EMAIL, example: '5', about: 'The most code mails a day, up to 10.' },
-  { name: 'JUSTUP_EMAIL_MAX_MONTHLY', in: ['runner.json:emailVerification.maxMonthly'], type: 'integer', when: EMAIL, example: '50', about: 'The most code mails a month, up to 100.' },
+  { name: 'JUSTUP_SIGN_IN_CODE_KEY', in: ['api.env', 'runner.json:signInMail.codeKey'], secret: true, pattern: LONG_SECRET, example: 'example-code-key-'.repeat(3), about: 'At least 32 random characters that protect the stored sign-in codes.' },
+  { name: 'JUSTUP_SIGN_IN_RESEND_API_KEY', in: ['runner.json:signInMail.apiKey'], secret: true, pattern: /^[\x21-\x7e]{8,512}$/u, example: 'example-mail-key', about: 'The Resend sending key.' },
+  { name: 'JUSTUP_MAIL_MAX_DAILY', in: ['runner.json:signInMail.maxDaily'], type: 'integer', group: 'mail limits', example: '100', about: 'The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number.' },
+  { name: 'JUSTUP_MAIL_MAX_MONTHLY', in: ['runner.json:signInMail.maxMonthly'], type: 'integer', group: 'mail limits', example: '3000', about: 'The mails a month that the Resend plan allows.' },
+  { name: 'JUSTUP_MAIL_ALERT_RESERVE_DAILY', in: ['runner.json:signInMail.alertReserveDaily'], type: 'integer', group: 'mail limits', example: '10', about: 'How many mails of a day are kept for operator alerts.' },
+  { name: 'JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', in: ['runner.json:signInMail.alertReserveMonthly'], type: 'integer', group: 'mail limits', example: '300', about: 'How many mails of a month are kept for operator alerts.' },
   // Billing
   { name: 'JUSTUP_STRIPE_TEST_BILLING_ENABLED', in: ['api.env', 'runner.json:stripeBilling.enabled'], type: 'boolean', example: 'true', about: 'Whether Stripe test billing is on.' },
   { name: 'JUSTUP_STRIPE_TEST_ACCOUNT_ID', in: ['api.env', 'runner.json:stripeBilling.accountId'], when: STRIPE, pattern: /^acct_[A-Za-z0-9]{1,128}$/u, example: 'acct_example', about: 'The Stripe account (`acct_…`).' },

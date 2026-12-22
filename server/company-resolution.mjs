@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { validateModelData } from './model-output.mjs';
 import { HARNESS_INPUT_MAX_BYTES } from './harness.mjs';
-import { COMPANY_EVIDENCE_MAX_BYTES, requestParts, requestWebsites, sameOfficialHost, validateCompanyUrl } from './companies.mjs';
+import { COMPANY_EVIDENCE_MAX_BYTES, sameOfficialHost, validateCompanyUrl } from './companies.mjs';
 
 const SAFE=new Set(['dependency_unavailable','provider_unavailable','invalid_input','invalid_output','task_timeout','output_limit','tool_limit','tool_not_allowed',
   'budget_exhausted','budget_halted','budget_unavailable','provider_auth','provider_limit','provider_rate_limited','usage_overrun']);
@@ -43,9 +43,12 @@ const emptySpend=()=>({model:null,usage:{inputTokens:0,outputTokens:0,cacheReadT
 const noIdentity=(clarification,status='clarification')=>({status,candidate:null,clarification});
 // A question of the server's own is a code, which the page words in the reader's language.
 const ask=reason=>({...noIdentity(null),reason});
-// Whether a website the reader typed is on the official domain.
-function typedSite(website,root){
-  try{const host=new URL(validateCompanyUrl(website.address,{official:true})).hostname;return sameOfficialHost(host,root)||host.endsWith(`.${root}`);}catch{return false;}
+function inputWebsite(value){
+  // The normal browser form sends only input/scope. Recognize a whole URL or
+  // bare host, never extract a website from an ambiguous company-name sentence.
+  const urlShape=/^[a-z][a-z0-9+.-]*:\/\//iu.test(value),hostShape=/^[^\s/:@?#]+\.[^\s/:@?#]+$/u.test(value);
+  if(!urlShape&&!hostShape)return null;
+  return {url:validateCompanyUrl(urlShape?value:`https://${value}/`,{official:true})};
 }
 function numericEntity(_match,value){
   const hexadecimal=value[0].toLowerCase()==='x',digits=hexadecimal?value.slice(1):value;
@@ -226,56 +229,42 @@ export async function resolveCompanyIdentity(task,{harness,fetchPage=fetchCompan
     if(validateModelData(result.data,schema).length)throw problem('invalid_output');
     return result.data;
   }
-  const {lead,answer}=requestParts(input.input),{alone,earlier}=requestWebsites(input.input);
-  let root=null,urls=[],site=null;
-  if(alone){try{site=validateCompanyUrl(alone.address,{official:true});}catch{return finish(ask('official_website_needed'));}}
+  let root=null,urls=[],websiteHint=null;
+  try{websiteHint=inputWebsite(input.input);}catch{return finish(ask('official_website_needed'));}
   if(input.domain!==null)root=officialDomain(input.domain);
-  if(site){
-    const host=new URL(site).hostname;
+  if(websiteHint){
+    const host=new URL(websiteHint.url).hostname;
     if(root&&!sameOfficialHost(host,root)&&!host.endsWith(`.${root}`))return finish(ask('websites_conflict'));
-    root??=host;urls.push(site);
+    root??=host;urls.push(websiteHint.url);
   }
   if(input.careerUrl!==null){
     let url;try{url=validateCompanyUrl(input.careerUrl,{official:true});}catch{
       if(!root)return finish(ask('official_website_needed'));
     }
-    if(url){const career=new URL(url);if(root&&!sameOfficialHost(career.hostname,root)&&!career.hostname.endsWith(`.${root}`))return finish(ask('websites_conflict'));root??=career.hostname;urls.push(url);}
+    if(url){const site=new URL(url);if(root&&!sameOfficialHost(site.hostname,root)&&!site.hostname.endsWith(`.${root}`))return finish(ask('websites_conflict'));root??=site.hostname;urls.push(url);}
   }
-  // Sets root and urls from one search on the whole text, or returns the question or refusal that ends the lookup.
-  async function discover(){
+  if(!root){
     const discovery=await infer('web_discovery',input);
     if(discovery.status!=='discovered_domain'){
       if(discovery.domain!==null||discovery.sourceUrls.length!==0||typeof discovery.clarification!=='string'||!discovery.clarification.trim())throw problem('invalid_output');
-      return noIdentity(discovery.clarification,discovery.status);
+      return finish(noIdentity(discovery.clarification,discovery.status));
     }
     if(discovery.clarification!==null||toolCalls<1||discovery.sourceUrls.length<1)throw problem('invalid_output');
-    try{root=officialDomain(discovery.domain);for(const source of discovery.sourceUrls){const host=new URL(validateCompanyUrl(source,{official:true})).hostname;if(!sameOfficialHost(host,root)&&!host.endsWith(`.${root}`))throw problem('invalid_output');}urls=discovery.sourceUrls.map(source=>validateCompanyUrl(source,{official:true}));}catch{return noIdentity('Please provide the official company website so its identity can be verified.','unresolved');}
-    return null;
+    try{root=officialDomain(discovery.domain);for(const source of discovery.sourceUrls){const host=new URL(validateCompanyUrl(source,{official:true})).hostname;if(!sameOfficialHost(host,root)&&!host.endsWith(`.${root}`))throw problem('invalid_output');}urls.push(...discovery.sourceUrls.map(source=>validateCompanyUrl(source,{official:true})));}catch{return finish(noIdentity('Please provide the official company website so its identity can be verified.','unresolved'));}
   }
-  async function readPages(){
-    const pages=[];urls=[...new Set([...urls,`https://${root}/`])].slice(0,2);
-    for(let index=0;index<urls.length&&index<2;index++){
-      if(combined.aborted)throw problem('task_timeout');
-      try{pages.push(pageData(await abortable(fetchPage(urls[index],{signal:combined}),combined),urls[index]));}catch(error){if(combined.aborted||error.code==='task_timeout')throw problem('task_timeout');}
-      if(index===0&&urls.length===1&&pages.length){const next=secondOfficialPage(pages[0]);if(next)urls.push(next);}
-    }
-    return pages;
-  }
-  let pages=root?await readPages():[];
-  // A bare host that cannot be read may be a name with a dot in it, such as J.Crew.
-  const named=alone?.bare===true&&!pages.length&&input.domain===null&&input.careerUrl===null;
-  if(!root||named){
-    const ended=await discover();if(ended)return finish(ended);
-    pages=await readPages();
+  urls.push(`https://${root}/`);urls=[...new Set(urls)].slice(0,2);
+  const pages=[];
+  for(let index=0;index<urls.length&&index<2;index++){
+    if(combined.aborted)throw problem('task_timeout');
+    try{pages.push(pageData(await abortable(fetchPage(urls[index],{signal:combined}),combined),urls[index]));}catch(error){if(combined.aborted||error.code==='task_timeout')throw problem('task_timeout');}
+    if(index===0&&urls.length===1&&pages.length){const next=secondOfficialPage(pages[0]);if(next)urls.push(next);}
   }
   if(!pages.length)return finish(noIdentity('The official company website could not be verified. Please check the website or provide another official page.','unresolved'));
-  // A website typed alone gives the name; the model then sees no other text.
-  const websiteOnly=site!==null&&!named,asked=websiteOnly?{...input,input:answer??lead}:input;
   // Retain at most 12 KiB of visible evidence, with explicit truncation. Raw HTML
   // and model-selected URLs never enter a later fetch or a public response.
   const allowedUrls=[...new Set(pages.flatMap(page=>[page.url,page.finalUrl]))];
   const excerpts=pages.map(page=>({url:page.url,finalUrl:page.finalUrl,sha256:page.sha256,bytes:page.bytes,identityText:'',text:'',truncated:true}));
-  const payload={task:asked,websiteOnlyInput:websiteOnly,officialDomain:root,allowedUrls,pages:excerpts};
+  const payload={task:input,websiteOnlyInput:websiteHint!==null,officialDomain:root,allowedUrls,pages:excerpts};
   const textBudget=Math.min(12_288,HARNESS_INPUT_MAX_BYTES-Buffer.byteLength(systemFor('grounded_decision'))-Buffer.byteLength(JSON.stringify(payload))-256);
   if(textBudget<512)return finish(noIdentity('The supplied URLs leave too little bounded evidence to verify this company. Please provide a shorter official website URL.','unresolved'));
   const perPage=Math.floor(textBudget/pages.length);
@@ -287,10 +276,8 @@ export async function resolveCompanyIdentity(task,{harness,fetchPage=fetchCompan
   }
   const candidate=result.candidate;
   if(result.clarification!==null||!candidate||candidate.domain!==root||!allowedUrls.includes(candidate.websiteUrl)||candidate.evidenceUrls.some(url=>!allowedUrls.includes(url))||new Set(candidate.evidenceUrls).size!==candidate.evidenceUrls.length)throw problem('invalid_output');
-  const name=identity(candidate.name),visible=excerpts.map(page=>page.text).join(' '),markers=excerpts.map(page=>page.identityText).join(' ');
-  // The site is one the reader typed, or they typed the found name, or it extends their first text. An answer such as
-  // an industry need not be part of it.
-  const related=websiteOnly||typedSite(named?alone:earlier,root)||containsIdentity(input.input,name)||containsIdentity(name,lead);
+  const name=identity(candidate.name),requested=identity(input.input),visible=excerpts.map(page=>page.text).join(' '),markers=excerpts.map(page=>page.identityText).join(' ');
+  const related=websiteHint!==null||name===requested||containsIdentity(name,requested)||containsIdentity(requested,name);
   if(name.length<2||!related||!containsIdentity(visible,candidate.name)||!containsIdentity(markers,candidate.name))throw problem('invalid_output');
   const provenance=candidate.evidenceUrls.map(url=>{
     const page=pages.find(value=>url===value.url||url===value.finalUrl);

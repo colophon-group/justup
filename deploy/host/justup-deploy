@@ -228,11 +228,12 @@ def check_config(shipped: dict, config: dict) -> None:
             keys = content if isinstance(content, dict) and any(path.startswith(f"{section}.") for path in paths) else [None]
             problems += [f"{section if key is None else f'{section}.{key}'} is not a setting of runner.json" for key in keys if key is None or f"{section}.{key}" not in paths]
     problems += [f"{name} is missing in runner.json" for name in shipped["runner"] if name not in runner]
+    switched = {path.partition(".")[0] for entry, _, path in known if entry["switch"]}
     for entry, file, path in known:
         name, section = entry["name"], path.partition(".")[0]
         needed = entry["required"] and ("when" not in entry or any(is_on(other) for other in entry["when"]))
-        # In runner.json a switch that is off is absent, and so is its section.
-        if path and (not is_on(name) if entry["switch"] else "." in path and section not in runner):
+        # In runner.json a switch that is off is absent, and so is the section it belongs to.
+        if path and (not is_on(name) if entry["switch"] else section in switched and section not in runner):
             needed = False
         if needed and value(name, file, path) in (None, ""):
             problems.append(f"{name} is missing in {file}")

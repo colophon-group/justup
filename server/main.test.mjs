@@ -107,6 +107,9 @@ test('disk restore preparation invalidates sessions while preserving durable ide
   assert.match(run({},cli).stderr,/JUSTUP_DB_PATH/);
   assert.match(run({JUSTUP_DB_PATH:path},path).stderr,/separate restored/);
   clock+=365*86400000;
+  await assert.rejects(createApplication({config:{dbPath:restored,allowedOrigin:'https://preview.example'},now:()=>clock}),/restored-billing\.mjs --check/);
+  const billing=file=>spawnSync(process.execPath,[new URL('./restored-billing.mjs',import.meta.url).pathname,'--skip'],{env:{PATH:process.env.PATH,JUSTUP_DB_PATH:file},encoding:'utf8',timeout:30_000});
+  assert.match(billing(path).stderr,/was not restored/);assert.deepEqual(JSON.parse(billing(restored).stdout),{restoredBilling:'skipped'});
   const reopened=await createApplication({config:{dbPath:restored,allowedOrigin:'https://preview.example'},now:()=>clock});t.after(()=>reopened.close());
   assert.equal(reopened.auth.session(signedUp.token),null);
   const signedIn=reopened.auth.signIn({email:'durable@example.test'});

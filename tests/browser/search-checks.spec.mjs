@@ -76,8 +76,13 @@ test('a check that was given up is read again when its tab is opened again', asy
   await page.clock.install(); let down = true;
   const calls = await twoSearches(page, () => down ? { status: 503, body: { error: { code: 'unavailable', message: 'The service could not complete this request.' } } }
     : task('check', 'succeeded', { search: search(2, EDITED) }));
-  await page.goto('/'); await submit(page);
-  await expect.poll(async () => { await page.clock.runFor(31_000); return reads(calls); }).toBe(7);
+  // The page's own request limit runs on the same clock, so time moves on only while no read is unanswered.
+  await page.addInitScript(() => { const send = window.fetch; window.unanswered = 0;
+    window.fetch = async (...request) => { const read = String(request[0]).endsWith('/tasks/check'); if (read) window.unanswered++; try { return await send(...request); } finally { if (read) window.unanswered--; } }; });
+  const answered = () => expect.poll(() => page.evaluate(() => window.unanswered)).toBe(0);
+  await page.goto('/'); await submit(page); await expect.poll(() => reads(calls)).toBe(1); await answered();
+  for (let step = 0; step < 30 && reads(calls) < 7; step++) { await page.clock.fastForward(31_000); await answered(); }
+  expect(reads(calls)).toBe(7);
   await expect(status(page)).toContainText('could not complete this request');
   down = false; await tab(page, 'Garden desk').click(); await tab(page, 'Library desk').click();
   await expect(status(page)).toContainText('Search saved.'); expect(calls.filter(call => call.key === 'PATCH /searches/search-1')).toHaveLength(1);

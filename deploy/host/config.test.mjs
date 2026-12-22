@@ -121,7 +121,10 @@ test('a complete set opens the site in every language, in private files that pas
 
 test('what is switched off is not written, and its values are not needed', async () => {
   const { directory, report } = await write(OFF);
-  assert.deepEqual(JSON.parse(await readFile(join(directory, 'runner.json'), 'utf8')), RUNNER_BASE);
+  // Sign-in has no switch, so its mail stays.
+  const { signInMail, ...rest } = JSON.parse(await readFile(join(directory, 'runner.json'), 'utf8'));
+  assert.deepEqual(rest, RUNNER_BASE);
+  assert.equal(signInMail.codeKey, OFF.JUSTUP_SIGN_IN_CODE_KEY);
   assert.equal(await readFile(join(directory, 'runner.env'), 'utf8'), '');
   assert.ok(report.notUsed.includes('ANTHROPIC_API_KEY'));
   const switched = SETTINGS.filter(({ when }) => when).map(({ name }) => name);
@@ -150,7 +153,7 @@ test('a contradictory, unknown or malformed setting is refused by name', async (
     [{ JUSTUP_ALLOW_LOCAL_HTTP: 'true' }, /^JUSTUP_ALLOW_LOCAL_HTTP is not a setting of a host/u],
     [{ JUSTUP_ORIGN: ORIGIN }, /^JUSTUP_ORIGN is not a setting of a host/u],
     [{ JUSTUP_CLAUDE_ENABLED: 'yes' }, /^JUSTUP_CLAUDE_ENABLED must be true or false/u],
-    [{ JUSTUP_EMAIL_MAX_DAILY: '0' }, /^JUSTUP_EMAIL_MAX_DAILY must be a whole number/u],
+    [{ JUSTUP_MAIL_MAX_DAILY: '0' }, /^JUSTUP_MAIL_MAX_DAILY must be a whole number/u],
     [{ JUSTUP_POLICY_LOCALES: FULL.JUSTUP_POLICY_LOCALES.replace('"it"', '"xx"') }, /^JUSTUP_POLICY_LOCALES is refused/u],
     // Fine alone, but the fallback goes to a language without an approval.
     [{ JUSTUP_POLICY_LOCALES: FULL.JUSTUP_POLICY_LOCALES.replace('"reviewed":true', '"reviewed":false'), JUSTUP_POLICY_FALLBACKS: '{"it":"en"}' }, /do not fit together: JUSTUP_POLICY_LOCALES, JUSTUP_POLICY_FALLBACKS$/u],
@@ -165,9 +168,7 @@ test('a value the services refuse is refused by the name of its setting', async 
   const day = 86_400_000, offers = change => JSON.stringify({ ...JSON.parse(FULL.JUSTUP_STRIPE_TEST_OFFERS), ...change });
   const wrong = {
     // The bounds of createFeed and createAuth.
-    JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_SOURCE_TTL_MS: String(7 * day + 1), JUSTUP_SESSION_TTL_MS: '9007199254740991', JUSTUP_MAX_ACCOUNTS: '0',
-    JUSTUP_ACCOUNT_TTL_MS: '9007199254740991', JUSTUP_ACCOUNT_EXPIRES_AT: 'never', JUSTUP_INVITE_CODE: 'x'.repeat(257),
-    JUSTUP_EMAIL_MAX_DAILY: '11', JUSTUP_EMAIL_MAX_MONTHLY: '101',
+    JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_SOURCE_TTL_MS: String(7 * day + 1), JUSTUP_SESSION_TTL_MS: '9007199254740991',
     JUSTUP_STRIPE_TEST_OFFERS: offers({ weekly: { priceId: 'price_week', currency: 'USD', amount: 300 } }),
     JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS: '46000000000', JUSTUP_ANTHROPIC_SEARCH_MODEL: 'another-model', JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: '5000000000',
     JUSTUP_INGEST_KEY_URL: 'http://source.example.test', JUSTUP_INGEST_DEADLINE_MS: '300000',
@@ -178,8 +179,20 @@ test('a value the services refuse is refused by the name of its setting', async 
     assert.ok(problems[0].startsWith(`${name} is refused by the server: `), `${name}: ${problems}`);
   }
   // The largest values the services take.
-  await write({ ...FULL, JUSTUP_SWEEP_TTL_MS: String(day), JUSTUP_SOURCE_TTL_MS: String(7 * day), JUSTUP_EMAIL_MAX_DAILY: '10', JUSTUP_EMAIL_MAX_MONTHLY: '100', JUSTUP_MAX_ACCOUNTS: 'none' });
-  assert.equal((await problemsOf(writeConfig(release, await place(), { env: { ...FULL, JUSTUP_MAX_ACCOUNTS: '0', JUSTUP_EMAIL_MAX_DAILY: '11' }, ...options }))).length, 2);
+  await write({ ...FULL, JUSTUP_SWEEP_TTL_MS: String(day), JUSTUP_SOURCE_TTL_MS: String(7 * day) });
+  assert.equal((await problemsOf(writeConfig(release, await place(), { env: { ...FULL, JUSTUP_SESSION_TTL_MS: '9007199254740991', JUSTUP_SWEEP_TTL_MS: String(day + 1) }, ...options }))).length, 2);
+});
+
+test('the mail limits are judged together, so any plan fits', async () => {
+  const limits = (daily, monthly, reserveDaily, reserveMonthly) => ({ ...FULL, JUSTUP_MAIL_MAX_DAILY: daily, JUSTUP_MAIL_MAX_MONTHLY: monthly, JUSTUP_MAIL_ALERT_RESERVE_DAILY: reserveDaily, JUSTUP_MAIL_ALERT_RESERVE_MONTHLY: reserveMonthly });
+  // More a day than the example has a month.
+  const { directory } = await write(limits('50000', '50000', '100', '1000'));
+  const { codeKey, apiKey, ...written } = JSON.parse(await readFile(join(directory, 'runner.json'), 'utf8')).signInMail;
+  assert.deepEqual(written, { maxDaily: 50_000, maxMonthly: 50_000, alertReserveDaily: 100, alertReserveMonthly: 1000 });
+  for (const wrong of [limits('3001', '3000', '10', '300'), limits('100', '3000', '99', '300'), limits('100', '3000', '10', '9')]) {
+    assert.deepEqual(await problemsOf(writeConfig(release, await place(), { env: wrong, ...options })),
+      ['JUSTUP_MAIL_MAX_DAILY, JUSTUP_MAIL_MAX_MONTHLY, JUSTUP_MAIL_ALERT_RESERVE_DAILY, JUSTUP_MAIL_ALERT_RESERVE_MONTHLY are refused by the server: they do not fit each other']);
+  }
 });
 
 test('the AI filter needs a recorded evaluation pass, and only when it is on', async () => {
@@ -193,7 +206,7 @@ test('a value of the wrong form is refused by name and not printed', async () =>
   const wrong = {
     JUSTUP_ORIGIN: ['https://site.example.test/', 'http://site.example.test'], JUSTUP_NOTICES_SHA256: ['ABCDEF'.repeat(11)],
     JUSTUP_TRUSTED_INGRESS_SECRET: ['A'.repeat(42), `${'A'.repeat(42)}B`], JUSTUP_CSRF_SECRET: ['short-value'], JUSTUP_CURSOR_SECRET: ['short-value'],
-    JUSTUP_EMAIL_VERIFICATION_KEY: ['short-value'], JUSTUP_EMAIL_RESEND_API_KEY: ['short'],
+    JUSTUP_SIGN_IN_CODE_KEY: ['short-value'], JUSTUP_SIGN_IN_RESEND_API_KEY: ['short'],
     JUSTUP_STRIPE_TEST_ACCOUNT_ID: ['cus_wrongkind'], JUSTUP_STRIPE_TEST_PORTAL_CONFIGURATION_ID: ['prod_wrongkind'],
     JUSTUP_STRIPE_TEST_WEBHOOK_SECRET: ['whsec_short'], JUSTUP_STRIPE_TEST_API_KEY: ['rk_live_wrongmode', 'sk_test_wrongkind'],
     ANTHROPIC_API_KEY: ['short-claude-key'], TYPESAFE_API_KEY: ['seven77'], TUNNEL_TOKEN: ['short-token'],

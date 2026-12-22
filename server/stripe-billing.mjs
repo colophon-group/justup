@@ -64,7 +64,10 @@ function initialize(db) {
     status TEXT NOT NULL,resource_kind TEXT,resource_id TEXT,event_id TEXT,url TEXT,error_code TEXT,
     task_id TEXT,attempt INTEGER NOT NULL DEFAULT 0,UNIQUE(account_id,kind,request_key)) STRICT;
     CREATE TABLE IF NOT EXISTS justup_billing_restored(account_id TEXT PRIMARY KEY REFERENCES auth_accounts(id) ON DELETE CASCADE,
-    failures INTEGER NOT NULL DEFAULT 0,failure TEXT,retry_at INTEGER NOT NULL DEFAULT 0) STRICT;`);
+    failures INTEGER NOT NULL DEFAULT 0,failure TEXT,retry_at INTEGER NOT NULL DEFAULT 0) STRICT;
+    CREATE TABLE IF NOT EXISTS justup_billing_restore(id INTEGER PRIMARY KEY CHECK(id=1),
+    state TEXT NOT NULL CHECK(state IN ('pending','checked','skipped')),updated_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS justup_billing_unknown_customers(customer_id TEXT PRIMARY KEY,reported_at INTEGER NOT NULL) STRICT;`);
   const anchored=()=>db.prepare('PRAGMA table_info(justup_billing_accounts)').all().some(column=>column.name==='current_checkout_operation_id');
   // Older rows have no durable generation pointer. One checkout can be
   // provider-confirmed; competing or missing history requires reconciliation.
@@ -153,6 +156,11 @@ const RESTORED="kind='reconcile' AND session_hash IS NULL AND event_id IS NULL A
 // Trying again cannot change these; the operator has to look at the account in Stripe.
 const RESTORED_UNRESOLVED=['billing_evidence_invalid','billing_operator_reconciliation_required'];
 
+// A customer without an account is reported again after this long, if Stripe still sends events for it.
+const UNKNOWN_CUSTOMER_MS=30*86_400_000;
+// These can follow a deletion or an operator's refund and charge nobody.
+const CLOSING_EVENTS=['customer.subscription.deleted','checkout.session.expired','invoice.voided','invoice.marked_uncollectible','charge.refunded'];
+
 export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,availability=()=>false,processingAvailability,report=()=>{}}={}) {
   initialize(db);const settings=validateStripeBillingConfig(config.stripeBilling,{role:'api'}),configured=settings?.enabled===true;
   if(configured&&settings.origin!==config.allowedOrigin)fail();
@@ -199,11 +207,19 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
       for(const row of expired)db.prepare('UPDATE justup_billing_operations SET url=NULL WHERE id=?').run(row.id);
       for(const row of old){const operation=db.prepare('SELECT * FROM justup_billing_operations WHERE id=?').get(row.id);if(operation.task_id)tasks.delete(operation.account_id,operation.task_id);db.prepare('DELETE FROM justup_billing_operations WHERE id=?').run(row.id);}});
   }
+  // Someone may be charged without an account here: bought after the backup, or a deletion that missed a subscription.
+  function reportUnknownCustomer(customerId) {
+    const added=db.prepare(`INSERT INTO justup_billing_unknown_customers VALUES(?,?) ON CONFLICT(customer_id)
+      DO UPDATE SET reported_at=excluded.reported_at WHERE reported_at<=?`).run(customerId,now(),now()-UNKNOWN_CUSTOMER_MS).changes;
+    if(added)try{report({event:'stripe_customer_unknown',customerId});}catch{ /* Reporting cannot reject a verified event. */ }
+  }
   // A backup can hold a subscription that has since ended or been refunded. Its access
   // waits until the provider's current state is read; the serving API queues that.
   function pauseRestoredSubscriptions() {
     return transaction(db,()=>{
       const paused=db.prepare("UPDATE access_subscriptions SET state_version=state_version+1,reconcile_pending=1 WHERE status<>'ended'").run().changes;
+      // Subscriptions bought since the backup are missing here; restored-billing.mjs compares with Stripe before the API opens.
+      db.prepare("INSERT OR REPLACE INTO justup_billing_restore VALUES(1,'pending',?)").run(now());
       db.exec("INSERT OR IGNORE INTO justup_billing_restored(account_id) SELECT account_id FROM access_subscriptions WHERE status<>'ended'");
       return paused;
     });
@@ -307,7 +323,10 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
     const reference=stripeEventReference(event,{accountId:settings.accountId});if(!reference)return {status:200,body:{received:true}};
     const binding=reference.customerId?db.prepare('SELECT * FROM justup_billing_accounts WHERE customer_id=?').get(reference.customerId)
       :db.prepare('SELECT * FROM justup_billing_accounts WHERE settled_charge_id=?').get(reference.resourceId);
-    if(!binding||!liveOwner(db,binding.account_id))return {status:200,body:{received:true}};
+    if(!binding||!liveOwner(db,binding.account_id)){
+      if(!binding&&reference.customerId&&!CLOSING_EVENTS.includes(event.type))reportUnknownCustomer(reference.customerId);
+      return {status:200,body:{received:true}};
+    }
     if(!enabled())fail();
     transaction(db,()=>{
       if(!liveOwner(db,binding.account_id))return;
@@ -346,7 +365,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
     if(ctx.method==='POST'&&ctx.path==='/account/billing/reconcile')return {status:202,body:{operation:view(start(ctx,'reconcile'))}};
     fail('not_found',404);
   }
-  return {name:'billing',stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,deleteAccountData,pauseRestoredSubscriptions,cleanup:()=>{cleanup();reconcileRestored();},
+  return {name:'billing',stripeBilling:true,handleBilling,handleWebhook,prepareDeletion,assertDeletionReady,deleteAccountData,pauseRestoredSubscriptions,cleanup:()=>{cleanup();db.prepare('DELETE FROM justup_billing_unknown_customers WHERE reported_at<=?').run(now()-UNKNOWN_CUSTOMER_MS);reconcileRestored();},
     capabilities:()=>({billing:enabled()}),refreshAvailability:admission.refreshAvailability};
 }
 
@@ -507,6 +526,7 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
         }else if(session.status!=='complete')fail('billing_evidence_invalid');
       }
     }
+    else if(binding.subscription_id){/* The recorded subscription decides access, whichever one the event names. */}
     else if(operation.resource_kind==='subscription')subscriptionId=operation.resource_id;
     else if(operation.resource_kind==='invoice'){const invoice=await client.retrieveInvoice(operation.resource_id,{signal});if(ref(invoice.customer)!==binding.customer_id)fail('billing_evidence_invalid');subscriptionId=ref(invoice.parent?.subscription_details?.subscription);}
     else if(operation.resource_kind==='checkout'){const session=await client.retrieveCheckout(operation.resource_id,{signal});if(ref(session.customer)!==binding.customer_id||session.client_reference_id!==binding.billing_reference)fail('billing_evidence_invalid');subscriptionId=ref(session.subscription);if(!subscriptionId)return {status:'succeeded',output:null};}

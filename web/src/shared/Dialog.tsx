@@ -7,8 +7,7 @@ export const useDialogSuspended = () => useContext(DialogSuspension);
 
 interface Props {
   open: boolean;
-  /** The reader asks to close, or, when `closed` is true, the browser already has: a second Escape cannot be refused. */
-  onClose: (closed: boolean) => void;
+  onClose: () => void;
   labelledBy: string;
   describedBy?: string;
   id?: string;
@@ -45,11 +44,11 @@ export function Dialog({
       aria-describedby={describedBy}
       onCancel={(event) => {
         event.preventDefault();
-        if (!suspended) onClose(false);
+        if (!suspended) onClose();
       }}
       onClose={() => {
         if (programmaticCloses.current) { programmaticCloses.current--; return; }
-        if (open && !suspended && !ref.current?.open) onClose(true);
+        if (open && !suspended && !ref.current?.open) onClose();
       }}
       onClick={(event) => {
         if (suspended || event.target !== event.currentTarget) return;
@@ -60,7 +59,7 @@ export function Dialog({
           event.clientY < box.top ||
           event.clientY > box.bottom
         )
-          onClose(false);
+          onClose();
       }}
     >
       {children}

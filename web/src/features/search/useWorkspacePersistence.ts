@@ -75,11 +75,14 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     stored.current = next; setSnapshot(next);
     setViewed(previous => new Set([...previous, ...next.viewed.map(item => item.jobId)]));
   }, []);
+  // The stored state that this tab's edits started from. Reading again keeps it while a question is
+  // open, so that a draft this tab never touched follows the other tab. The first read has none.
+  const knownBase = () => stored.current ? heldConflict.current?.base ?? base.current : null;
   const read = useCallback(async (creation?: { id: string; submitted: string }, preserveCurrent = false, rebaseStored?: SavedWorkspaceState) => {
     if (!scope) return;
     const generation = guard.current.generation, signal = guard.current.controller.signal;
     const started = serial.current;
-    const initialStored = rebaseStored ?? base.current;
+    const initialStored = rebaseStored ?? base.current, questionBase = rebaseStored ?? knownBase();
     setLoading(true); ready.current = false;
     try {
       const [searches, remote] = await Promise.all([client.listSearches(signal, scope), client.getWorkspace(scope, signal)]);
@@ -105,7 +108,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       noteSnapshot(remote); base.current = remote.state; ready.current = true;
       apply({ type: "restored", searches: canonical.searches, saved, preserveLocal: rebaseStored ? clashes : edited, defaultSelection: remote.revision === 0, authoritative: canonical.authoritative });
       invalidatedSearch.current = null;
-      const held = clashes ? { remote, searches, base: rebaseStored ? initialStored : remote.state } : null;
+      const held = clashes ? { remote, searches, base: questionBase ?? remote.state } : null;
       heldConflict.current = held; setConflict(held); setSyncError("");
     } catch (error) {
       if (valid(generation) && !isAbortError(error)) setSyncError(`Saved workspace unavailable. ${errorText(error)}`);
@@ -127,7 +130,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   useEffect(() => client.onSessionResumed(() => {
     if (!scope || guard.current.controller.signal.aborted || renewingVisitor.current) return;
     // Reconcile a possibly committed interrupted save, retaining newer local edits.
-    reading.current = read(undefined, true, heldConflict.current?.base ?? base.current);
+    reading.current = read(undefined, true, knownBase() ?? base.current);
   }), [client, scope, read]);
   const refreshOwnedDeletion = useCallback(async (): Promise<void> => {
     const transition = pendingDeletion.current;
@@ -279,6 +282,12 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) throw new Error("Your latest edits are still being saved. Please try again.");
   }, [save, sendViewed, project, refreshOwnedDeletion]);
+  // The reader leaves the text field. An open question or a failed read keeps its own message: another
+  // one would move its buttons away from the pointer that is pressing them, and the click would be lost.
+  const saveOnLeave = () => {
+    if (heldConflict.current || !ready.current && !loading && !pendingDeletion.current) return;
+    void flush().catch(() => {});
+  };
   const deleteOwnedSearch = async (id: string, onDeleted: () => void) => {
     if (!scope) throw new Error("Reconnect before changing saved searches.");
     const generation = guard.current.generation;
@@ -364,7 +373,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     const generation = guard.current.generation;
     await saving.current?.catch(() => {});
     if (!valid(generation) || !ready.current) return;
-    reading.current = read(undefined, true, heldConflict.current?.base ?? base.current); await reading.current;
+    reading.current = read(undefined, true, knownBase() ?? base.current); await reading.current;
   }, [read]);
   const refreshAfterCreate = async (creation?: { id: string; submitted: string }, unresolvedSubmitted?: string) => {
     const generation = guard.current.generation;
@@ -380,6 +389,6 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       recoveredCreate.current = { local: { ...local, drafts: { ...local.drafts, new: unresolvedSubmitted } }, remote: base.current };
     }
   };
-  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, deleteOwnedSearch, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
-    retry: () => { if (pendingDeletion.current) void flush().catch(() => {}); else if (!ready.current) reading.current = read(); else void flush().catch(() => {}); } };
+  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, saveOnLeave, deleteOwnedSearch, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
+    retry: () => { if (pendingDeletion.current) void flush().catch(() => {}); else if (!ready.current) { const known = knownBase(); reading.current = known ? read(undefined, true, known) : read(); } else void flush().catch(() => {}); } };
 }
