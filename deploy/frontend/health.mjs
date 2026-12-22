@@ -32,7 +32,7 @@ export function describeHealth({ ready, paused, outdated, lastRun, changedAt, ac
   if (paused) problems.push('Listings are paused.');
   else if (outdated) problems.push('Listings are no longer current: no sweep was accepted in time, or the source stands still.');
   if (!journalOk) problems.push('The deletion journal cannot be written, so nobody can delete an account or a search.');
-  if (!maintenanceOk) problems.push('Maintenance fails, so expired data stays stored. The log of the API names the part.');
+  if (!maintenanceOk) problems.push('Maintenance fails, so expired data or deleted accounts can stay stored. The log of the API names the part.');
   if (!spendOk) problems.push('A model provider is off until an operator clears it.');
   return { healthy: !problems.length, lastSweepAgeMinutes: minutes(acceptedAt), listingsAgeMinutes: minutes(changedAt), problems };
 }

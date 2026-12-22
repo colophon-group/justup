@@ -2,9 +2,9 @@
 // without a network and without settings. It prints one JSON line; nothing else about a failure leaves it.
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { connectDatabase } from '../../server/database.mjs';
 import { ANTHROPIC_PROVIDER } from '../../server/anthropic.mjs';
 import { JEV_PROVIDER } from '../../server/jev.mjs';
-import { connectDatabase } from '../../server/database.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { findStripe, restore, soldIn } from './restore.mjs';
 

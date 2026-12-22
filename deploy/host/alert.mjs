@@ -154,7 +154,7 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   for (const [name, free] of Object.entries(disks)) if (free === null || free < DISKS[name].least) found[name] = free === null ? 'does not say how much space is free' : 'is almost full';
 
   const checks = { 'deletion journal': ['journalOk', 'cannot be written, so nobody can delete an account or a search'],
-    maintenance: ['maintenanceOk', 'fails, so expired data stays stored; the lines maintenance_failed in the log of the API name the part'],
+    maintenance: ['maintenanceOk', 'fails, so expired data or deleted accounts can stay stored; the lines maintenance_failed in the log of the API name the part'],
     'model providers': ['spendOk', 'are not all in use: one is off until an operator clears it, and the log of the runner or the API names it with the reason'] };
   if (!health) found.site = 'does not answer';
   else if (!health.ready) found.site = 'is not ready';

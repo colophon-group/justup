@@ -15,6 +15,7 @@ import { createHandler } from './http.mjs';
 import { validatePolicyConfig,policyJson,policyScopes } from './policies.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { validateTrustedIngressConfig } from './ingress.mjs';
+import { createMaintenance } from './maintenance.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { JEV_PROVIDER } from './jev.mjs';
 import { ANTHROPIC_PROVIDER, readModelChoice, readModelLimits } from './anthropic.mjs';
@@ -63,44 +64,24 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   try {
     assertRestoredBillingSettled(store.db);
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path, { path: config.deletionJournalPath, sharedState: config.sharedState === true }), now, report });
-    let maintenanceReady=false, logKeptSince=null, logReported=false;
+    let maintenance = null;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
-      recordDeletion: journal.record, available: () => maintenanceReady, report });
-    function maintainAuth() {
-      try {
-        if (typeof auth.cleanup !== 'function') return;
-        const result = auth.cleanup();
-        if (result && typeof result.then === 'function') throw new TypeError('Authentication cleanup must be synchronous.');
-        for(const service of services)service.cleanup?.();
-        maintenanceReady = true;
-      } catch { maintenanceReady = false; }
-      finally { for(const service of services)try{service.refreshAvailability?.();}catch{maintenanceReady=false;} }
-      // An unusable journal is reported and shown by /health; it stops only deletions while the API runs.
-      journal.maintain();
-      for (const service of services) try {
-        for (const id of service.terminatedAccounts?.() ?? []) try { auth.finishDeletion(id); } catch { /* This one is tried again; the others go on. */ }
-      } catch { /* The next maintenance tries again. */ }
-      // Last, so that a deletion finished just now leaves the log too.
-      cutLog();
-    }
-    // Another process in the way is normal for minutes. After an hour the operator is told, once until it works again.
-    function cutLog() {
-      const reason = store.truncateLog(), kept = reason !== null, at = now();
-      logKeptSince = kept ? logKeptSince ?? at : null;
-      if (kept ? logReported || at - logKeptSince < 3_600_000 : !logReported) return;
-      logReported = kept;
-      try { report?.(kept ? { event: 'database_log_not_cut', since: new Date(logKeptSince).toISOString(), reason } : { event: 'database_log_cut' }); } catch { /* Reporting cannot stop maintenance. */ }
-    }
-    maintainAuth();
-    const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();
+      recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
+    const ledger = createSpendLedger({ db: store.db, now });
+    maintenance = createMaintenance({ auth, services, journal, db: store.db, halts: ledger.halts, truncateLog: store.truncateLog, now, report });
+    maintenance.start();
+    // A halt of a provider that the runner does not use stops nothing.
+    const spendOk = () => { const used = config.paidProviders?.() ?? null; return !ledger.halts().some((halt) => used === null || used.includes(halt.provider)); };
     const handler = createHandler({ auth, feed, tasks, db: store.db, services,
       policyConfig:config,
-      config: { ...config, authMaintenanceReady: () => maintenanceReady, deletionJournalState: journal.state }, now, logger });
+      config: { ...config, authMaintenanceReady: maintenance.accountsClean,
+        // Public, so it says only whether to look; the names are in the log. The journal also says how long a damaged one stays.
+        operations: () => ({ deletionJournal: journal.state(), maintenance: { ok: maintenance.state().ok }, spend: { ok: spendOk() } }) }, now, logger });
     const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 16_384 }, handler);
     server.keepAliveTimeout = 5000;
     server.maxRequestsPerSocket = 100;
     return { server, store, feed, tasks, auth, services, close: async () => {
-      clearInterval(maintenanceTimer);
+      maintenance.stop();
       for (const service of services) await service.close?.();
       if (server.listening) await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()));
       try { journal.settle(); } catch { /* The next startup settles it. */ }
@@ -112,8 +93,9 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
 export async function createConfiguredApplication({ config = {}, ...options } = {}) {
   if (!config.servicesEnabled) return createApplication({ ...options, config });
   const configured = { ...config, runnerStatusPath: config.runnerStatusPath ?? resolve(dirname(config.dbPath), 'runner-status.json') };
-  const { createApiServices, createApiReadiness } = await import('./composition.mjs');
-  return createApplication({ ...options, config: { ...configured, readiness: createApiReadiness({ config: configured, now: options.now ?? Date.now }) },
+  const { createApiServices, createApiReadiness, readRunnerStatus } = await import('./composition.mjs');
+  return createApplication({ ...options, config: { ...configured, readiness: createApiReadiness({ config: configured, now: options.now ?? Date.now }),
+    paidProviders: () => readRunnerStatus({ config: configured, now: options.now ?? Date.now }).paidProviders },
     serviceFactories: [createApiServices] });
 }
 // Makes a restored backup safe to serve: repeats the deletions made since it was
@@ -141,12 +123,12 @@ export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.
     expireRestoredVisitors(store.db);
     const subscriptionsPaused = services.reduce((sum, service) => sum + (service.pauseRestoredSubscriptions?.() ?? 0), 0);
     store.transaction(() => { for (const { kind, id } of deletions) replay[kind](id); });
-    for (const service of services) service.cleanup?.();
     // The spend ledger is now as old as the backup. Paid providers stay off until an
     // operator has compared each provider's console with the ledger and cleared the halt.
     // A halt inside the backup must not hide that.
     const ledger = createSpendLedger({ db: store.db });
     for (const provider of PAID_PROVIDERS) ledger.halt(provider, 'restored_database', { replace: true });
+    for (const service of services) service.cleanup?.();
     setMark(store.db, LIVE_MARK);
     return { schemaVersion: SCHEMA_VERSION, deletionsRepeated: deletions.length, journalLastEntryAt: lastEntryAt === null ? null : new Date(lastEntryAt).toISOString(), subscriptionsPaused, sessionsInvalidated: true, remainingSessions: 0, sessionsDeleted,
       spendHalted: [...PAID_PROVIDERS] };

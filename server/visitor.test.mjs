@@ -420,6 +420,33 @@ test('a full recovery stash rejects the whole handoff and preserves both owners 
   assert.equal((await c.request('/visitor/workspace')).body.state.drafts.new,'Visitor draft');const still=(await member.request('/workspace')).body;assert.equal(still.state.drafts.new,'Member draft');assert.equal(still.recoveredDrafts.length,100);
 });
 
+test('a full list of viewed positions gives up its oldest mark for a new one and at sign-in',async t=>{
+  const s=await setup(t),member=s.client(),db=s.app.store.db;await member.session();await member.login('one');
+  for(let i=0;i<1000;i++)db.prepare('INSERT INTO justup_viewed VALUES(?,?,?)').run('one',`old-${i}`,START-2000+i);
+  const marks=()=>db.prepare("SELECT job_id AS id FROM justup_viewed WHERE owner_id='one' ORDER BY first_viewed_at").all().map(row=>row.id);
+  const view=(c,path,jobId)=>c.request(path,{method:'POST',body:{jobId}});
+  assert.equal((await view(member,'/viewed','visible-accepted')).status,200);assert.equal(marks().length,1000);assert.equal(marks()[0],'old-1');assert.equal(marks().at(-1),'visible-accepted');
+  assert.equal((await view(member,'/viewed','visible-accepted')).status,200);assert.equal(marks()[0],'old-1','a known position removes nothing');
+  const c=s.client();await c.session();await s.create(c);s.advance(1);assert.equal((await view(c,'/visitor/viewed','visible-rejected')).status,200);
+  assert.equal((await c.login('one')).status,200);assert.equal(marks().length,1000);assert.equal(marks()[0],'old-2');assert.equal(marks().at(-1),'visible-rejected');
+});
+
+test('a failing visitor cleanup never fails a visitor request',async t=>{
+  const s=await setup(t),c=s.client();await c.session();await s.create(c);s.app.store.db.prepare("INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES('visitor:expired','expired',1,2)").run();
+  s.app.store.db.exec("CREATE TRIGGER keep_expired BEFORE DELETE ON justup_visitors BEGIN SELECT raise(ABORT,'synthetic damage'); END");
+  assert.throws(()=>s.visitor.cleanup(),/synthetic damage/);const read=await c.session();assert.equal(read.status,200);assert(read.body.visitor);
+  const other=s.client();await other.session();await s.create(other);
+});
+
+test('an expired visitor that cannot be deleted keeps neither the others nor a new visitor',async t=>{
+  const s=await setup(t,{visitor:{maxVisitors:3}}),db=s.app.store.db,add=(id,expires)=>db.prepare('INSERT INTO justup_visitors(id,token_hash,created_at,expires_at) VALUES(?,?,1,?)').run(`visitor:${id}`,id,expires);
+  for(const [id,expires] of [['first',2],['stuck',3],['last',4]])add(id,expires);
+  db.exec("CREATE TRIGGER keep_stuck BEFORE DELETE ON justup_visitors WHEN OLD.id='visitor:stuck' BEGIN SELECT raise(ABORT,'synthetic damage'); END");
+  assert.throws(()=>s.visitor.cleanup(),/synthetic damage/);const left=()=>db.prepare('SELECT id FROM justup_visitors ORDER BY created_at,id').all().map(row=>row.id);assert.deepEqual(left(),['visitor:stuck']);
+  add('live',START+DAY);add('later',START+DAY);
+  const c=s.client();await c.session();await s.create(c);assert.equal(left().length,3);assert(left().includes('visitor:stuck'));
+});
+
 test('discarding more than the durable visitor cap worth of session cookies allocates nothing and a protected first search still works',async t=>{
   const s=await setup(t,{runtime:{rateLimits:{read:1000}}});
   for(let i=0;i<205;i++){const read=await s.client().session();assert.equal(read.status,200);assert.equal(read.body.visitor,null);assert.equal(read.res.headers.getSetCookie().some(c=>c.startsWith('__Host-justup_visitor=')),true);}
