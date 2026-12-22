@@ -50,14 +50,14 @@ class DeployTest(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="justup-host-"))
         self.addCleanup(shutil.rmtree, self.root)
         self.commands, self.broken, self.free, self.ticks = [], set(), 20 * 1000**3, 0
-        self.old_logs, self.dead_units, self.version_error = "", set(), None
+        self.old_logs, self.dead_units, self.version_error, self.mounted, self.accepted = "", set(), None, False, None
         (self.root / "etc/systemd/system").mkdir(parents=True)
         (self.root / "var/lib").mkdir(parents=True)
         self.host = self.make_host()
 
     def make_host(self, **options):
-        host = tool.Host(root=self.root, run=self.run_command, version=self.version, free=lambda path: self.free,
-                         chown=lambda *args: None, mounted=lambda path: True, clock=self.clock, health_seconds=0, **options)
+        host = tool.Host(root=self.root, run=self.run_command, version=self.version, health=lambda slot: {"ingest": {"lastSuccess": self.accepted}}, free=lambda path: self.free,
+                         chown=lambda *args: None, mounted=lambda path: self.mounted or (self.root / "var/lib/justup-preview.disk").exists(), clock=self.clock, health_seconds=0, **options)
         host.group = lambda name: os.getgid()
         host.account = lambda name: (os.getuid(), os.getgid())
         return host
@@ -114,7 +114,10 @@ class DeployTest(unittest.TestCase):
         self.assertEqual([command[2:] for command in self.commands if command[:2] == ("systemctl", "start")], [(tool.MOUNT,)])
 
     def test_the_volume_is_created_once_and_only_when_the_disk_has_room(self):
-        self.free = 13 * 1000**3
+        self.mounted = True
+        with self.assertRaisesRegex(tool.Refused, "Something else is mounted"):
+            self.install()
+        self.mounted, self.free = False, 13 * 1000**3
         with self.assertRaisesRegex(tool.Refused, "13.0 GB free; the Justup volume needs 13.6 GB"):
             self.install()
         self.assertEqual((self.commands, list((self.root / "var/lib").iterdir()), list((self.root / "etc/systemd/system").iterdir())), ([], [], []))
@@ -141,7 +144,10 @@ class DeployTest(unittest.TestCase):
             tool.handle(self.host, ["start-backups", "new-installation"], "", None)
         started = lambda: [command for command in self.commands if command[1] in ("start", "enable") and tool.BACKUP[0] in command]
         self.deploy(0)
+        with self.assertRaisesRegex(tool.Refused, "first ingest run is accepted"):
+            tool.handle(self.host, ["start-backups", "new-installation"], "", None)
         self.assertEqual(started(), [])
+        self.accepted = {"status": "succeeded"}
         with self.assertRaisesRegex(tool.Refused, "Usage"):
             tool.handle(self.host, ["start-backups", "yes"], "", None)
         with self.assertRaisesRegex(tool.Refused, "Send one of"):
@@ -152,6 +158,22 @@ class DeployTest(unittest.TestCase):
         self.deploy(1)
         self.install(1)
         self.assertEqual([command[1] for command in started()], ["start", "enable"])
+
+    def test_the_first_ingest_waits_for_root_and_an_activation_starts_no_run(self):
+        self.install()
+        with self.assertRaisesRegex(tool.Refused, "Deploy a release"):
+            tool.handle(self.host, ["start-ingest"], "", None)
+        started = lambda: [command for command in self.commands if command[1] in ("start", "enable") and set(tool.INGEST) & set(command)]
+        self.deploy(0)
+        self.assertEqual(started(), [])
+        with self.assertRaisesRegex(tool.Refused, "Send one of"):
+            tool.handle(self.host, [], "start-ingest", None)
+        tool.handle(self.host, ["start-ingest"], "", None)
+        self.assertEqual(started(), [("systemctl", "enable", tool.INGEST[0]), ("systemctl", "start", tool.INGEST[0]), ("systemctl", "start", "--no-block", tool.INGEST[1])])
+        self.commands.clear()
+        self.deploy(1)
+        tool.handle(self.host, [], "rollback", None)
+        self.assertEqual(started(), [("systemctl", "start", tool.ALERT[0], tool.INGEST[0])] * 2)
 
     def test_install_refuses_an_earlier_installation_and_leaves_it(self):
         old = self.root / "etc/systemd/system/justup-preview-model.service"
@@ -419,7 +441,7 @@ class DeployTest(unittest.TestCase):
         host = tool.Host(root=self.root, api=f"http://127.0.0.1:{server.server_port}", request_seconds=0.3)
         started = time.monotonic()
         with self.assertRaises(TimeoutError):
-            host.request_version(slot)
+            host.request(slot, "version")
         self.assertLess(time.monotonic() - started, 3)
 
     def test_an_earlier_failure_does_not_hold_back_a_start(self):

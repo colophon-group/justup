@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
-import { KEPT_SETS, backUp, backupSettings, createPut, createSeal, setName, signRequest } from './backup.mjs';
-import { DATABASE, JOURNAL, checkSet, readManifest, writeManifest } from './backup-set.mjs';
+import { KEPT_SETS, backUp, backupSettings, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
+import { DATABASE, JOURNAL, PACKED, checkSet, readManifest, unpackDatabase, writeManifest } from './backup-set.mjs';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, start = Date.parse('2026-01-10T00:20:00Z');
 const RECIPIENT = `age1${'q'.repeat(58)}`, ENDPOINT = `https://${'a'.repeat(32)}.r2.cloudflarestorage.com`;
@@ -29,11 +29,11 @@ function host(t) {
   const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE));
   const self = {
     store,
-    volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, free: 2 ** 40, settings: true,
+    volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, free: 2 ** 40, settings: true, key: privateKey,
     remove: id => transaction(store.db, () => self.journal.record('account', id)),
-    run: () => backUp({ volume, clock: () => self.now, free: () => self.free, connect: () => {
-      if (!self.settings) backupSettings({}, () => '');
-      return { privateKey, seal: async (directory, names, output) => writeFileSync(output, JSON.stringify(Object.fromEntries(names.map(name => [name, readFileSync(join(directory, name)).toString('base64')])))),
+    run: () => backUp({ volume, clock: () => self.now, free: () => self.free, signer: () => self.key ?? readSigningKey('not a key'), connect: () => {
+      if (!self.settings) backupSettings({});
+      return { seal: async (directory, names, output) => writeFileSync(output, JSON.stringify(Object.fromEntries(names.map(name => [name, readFileSync(join(directory, name)).toString('base64')])))),
         put: async (key, file) => { if (self.offline) throw new Error('offline'); assert.ok(!self.bucket.has(key), key); self.bucket.set(key, JSON.parse(readFileSync(file, 'utf8'))); } };
     } }),
     sets: () => readdirSync(backups).filter(name => name.endsWith('Z')).sort(),
@@ -52,16 +52,19 @@ function host(t) {
   return self;
 }
 
+// What a restore does first with a set.
+const opens = async set => { await unpackDatabase(set); checkSet(set); };
+
 test('the first run of a day takes a set and every run sends the journal, each under its own name', async t => {
   const site = host(t);
-  assert.deepEqual(await site.run(), { event: 'backup', status: 'succeeded', set: '20260110T002000Z', taken: true, lastSetExpiresAt: '2026-01-16T22:20:00.000Z', roomLow: false });
-  checkSet(join(site.backups, '20260110T002000Z'));
-  assert.deepEqual([...site.bucket.keys()], ['sets', 'journals'].map(folder => `${site.identity()}/${folder}/20260110T002000Z.tar.gz.age`));
-  assert.deepEqual(readManifest(site.open(site.keys('sets')[0]), { publicKey: HOST, now: site.now }), { set: '20260110T002000Z', copied: { [DATABASE]: start, [JOURNAL]: start } });
+  assert.deepEqual(await site.run(), { event: 'backup', status: 'succeeded', set: '20260110T002000Z', taken: true, sets: 1, roomBeside: 6, lastSetExpiresAt: '2026-01-16T22:20:00.000Z' });
+  await opens(join(site.backups, '20260110T002000Z'));
+  assert.deepEqual([...site.bucket.keys()], ['journals', 'sets'].map(folder => `${site.identity()}/${folder}/20260110T002000Z.tar.age`));
+  assert.deepEqual(readManifest(site.open(site.keys('sets')[0]), { publicKey: HOST, now: site.now }), { set: '20260110T002000Z', copied: { [PACKED]: start, [JOURNAL]: start } });
   site.now += HOUR; site.remove('account-gone');
   assert.equal((await site.run()).taken, false);
   assert.equal(site.bucket.size, 3);
-  const latest = site.open(`${site.identity()}/journals/20260110T012000Z.tar.gz.age`);
+  const latest = site.open(`${site.identity()}/journals/20260110T012000Z.tar.age`);
   assert.deepEqual(readManifest(latest, { publicKey: HOST, now: site.now }), { set: null, copied: { [JOURNAL]: start + HOUR } });
   assert.match(readFileSync(join(latest, JOURNAL), 'utf8'), /account-gone/u);
   assert.deepEqual(readdirSync(site.backups).filter(name => name.startsWith('.')), []);
@@ -73,6 +76,8 @@ test('a set can be restored with a later journal, and is refused with one older 
   site.remove('account-gone');
   await site.run();
   const set = join(site.backups, site.sets()[0]), restored = join(site.volume, 'restored.sqlite');
+  assert.deepEqual(readdirSync(set).sort(), [JOURNAL, 'manifest.json', 'manifest.sig', PACKED, 'sent'].sort(), 'The volume holds the database compressed');
+  await opens(set);
   copyFileSync(join(set, DATABASE), restored);
   site.now += HOUR; site.remove('account-later');
   assert.equal((await prepareRestoredDatabase({ dbPath: restored, journalPath: site.journalPath, now: () => site.now })).journalLastEntryAt, new Date(site.now).toISOString());
@@ -98,18 +103,19 @@ test('an opened backup is refused when it was signed by another key, changed, ex
   assert.throws(() => read(unsigned), { code: 'manifest_missing' });
 
   // No deletion lies between these copies, so the database alone cannot tell that this journal is the older one.
-  const exchanged = site.open(key); site.now += HOUR;
-  writeManifest(exchanged, { set: '20260110T012000Z', copied: { [DATABASE]: site.now, [JOURNAL]: start }, privateKey });
+  const exchanged = site.open(key); await opens(exchanged); site.now += HOUR;
+  writeManifest(exchanged, { set: '20260110T012000Z', copied: { [PACKED]: site.now, [JOURNAL]: start }, privateKey });
   checkSet(exchanged);
   assert.throws(() => read(exchanged), { code: 'journal_older_than_database' });
 });
 
-test('the check prints when each file was copied', async t => {
+test('the check prints when each file was copied and unpacks the database', async t => {
   const site = host(t), check = fileURLToPath(new URL('./backup-set.mjs', import.meta.url));
   site.now = Date.now();
   await site.run();
   const directory = site.open(site.keys('sets')[0]), run = (...args) => spawnSync(process.execPath, [check, ...args], { encoding: 'utf8' });
-  assert.deepEqual(JSON.parse(run(directory, HOST).stdout), { set: site.sets()[0], copiedAt: { [DATABASE]: new Date(site.now).toISOString(), [JOURNAL]: new Date(site.now).toISOString() } });
+  assert.deepEqual(JSON.parse(run(directory, HOST).stdout), { set: site.sets()[0], copiedAt: { [PACKED]: new Date(site.now).toISOString(), [JOURNAL]: new Date(site.now).toISOString() } });
+  checkSet(directory);
   const refused = run(directory, hex(other.publicKey));
   assert.deepEqual([refused.status, refused.stderr], [1, 'Refused: signature_invalid\n']);
   assert.equal(run(directory).status, 1);
@@ -121,15 +127,15 @@ test('a database copy is kept and sent when the journal is lost, and gets the jo
   await assert.rejects(site.run(), { code: 'journal_copy_failed' });
   const [name] = site.sets(), set = join(site.backups, name);
   assert.deepEqual(site.bucket.size, 1);
-  assert.deepEqual(readManifest(site.open(site.keys('sets')[0]), { publicKey: HOST, now: site.now }).copied, { [DATABASE]: start });
+  assert.deepEqual(readManifest(site.open(site.keys('sets')[0]), { publicKey: HOST, now: site.now }).copied, { [PACKED]: start });
   site.now += HOUR;
   await assert.rejects(site.run(), { code: 'journal_copy_failed' });
   assert.deepEqual(site.sets(), [name]);
   assert.equal(site.bucket.size, 1);
   renameSync(aside, site.journalPath);
   site.now += HOUR; await site.run();
-  checkSet(set);
-  assert.deepEqual(readManifest(site.open(site.keys('sets')[1]), { publicKey: HOST, now: site.now }).copied, { [DATABASE]: start, [JOURNAL]: site.now });
+  await opens(set);
+  assert.deepEqual(readManifest(site.open(site.keys('sets')[1]), { publicKey: HOST, now: site.now }).copied, { [PACKED]: start, [JOURNAL]: site.now });
 });
 
 test('a damaged journal is not copied over the last good one', async t => {
@@ -161,8 +167,24 @@ test('expired sets and leftovers of a killed run go before settings are read or 
   for (const name of ['.incoming', '.sealed.d']) { mkdirSync(join(site.backups, name)); writeFileSync(join(site.backups, name, DATABASE), 'left behind'); }
   writeFileSync(join(site.backups, '.sealed'), 'left behind');
   site.settings = false; site.free = 0; site.now += 7 * DAY - 2 * HOUR;
-  await assert.rejects(site.run(), { code: 'invalid_settings' });
+  await assert.rejects(site.run(), { codes: ['invalid_settings', 'backup_no_room'], left: { sets: 0, roomBeside: 0, lastSetExpiresAt: null } });
   assert.deepEqual(readdirSync(site.backups), ['journal']);
+});
+
+test('wrong settings or a wrong key stop neither the copies on the host nor what the operator is told', async t => {
+  const site = host(t), copied = directory => readFileSync(join(site.backups, directory, JOURNAL), 'utf8');
+  await site.run();
+  const left = { sets: 1, roomBeside: 6, lastSetExpiresAt: '2026-01-16T22:20:00.000Z' };
+  site.settings = false; site.now += HOUR; site.remove('account-gone');
+  await assert.rejects(site.run(), { codes: ['invalid_settings'], left });
+  assert.match(copied('journal'), /account-gone/u);
+  site.settings = true; site.key = null; site.now += DAY; site.remove('account-later');
+  await assert.rejects(site.run(), { codes: ['invalid_signing_key'], left });
+  assert.match(copied('journal-unsigned'), /account-later/u);
+  readManifest(join(site.backups, 'journal'), { publicKey: HOST, now: site.now });
+  assert.equal(site.bucket.size, 2, 'Nothing unsigned leaves the host');
+  site.key = privateKey; site.now += HOUR; await site.run();
+  assert.deepEqual(readdirSync(site.backups).filter(name => name.startsWith('journal')), ['journal']);
 });
 
 test('the copies of a new, empty database stand beside those of the lost one', async t => {
@@ -181,7 +203,7 @@ test('the journal is sent whatever else fails, and the run reports every failure
   const site = host(t);
   await site.run();
   site.now += DAY; site.free = 0;
-  await assert.rejects(site.run(), { code: 'backup_no_room', codes: ['backup_no_room'], lastSetExpiresAt: '2026-01-16T22:20:00.000Z' });
+  await assert.rejects(site.run(), { code: 'backup_no_room', codes: ['backup_no_room'], left: { sets: 1, roomBeside: 0, lastSetExpiresAt: '2026-01-16T22:20:00.000Z' } });
   assert.equal(site.keys('journals').length, 2);
 
   // A new journal starts while a set without any is left: that set can never be completed.
@@ -194,19 +216,34 @@ test('the journal is sent whatever else fails, and the run reports every failure
   assert.equal(site.keys('journals').at(-1).split('/')[0], site.identity());
 
   site.now += DAY; site.offline = true;
-  await assert.rejects(site.run(), { codes: ['backup_upload_failed', 'journal_upload_failed'] });
+  await assert.rejects(site.run(), { codes: ['journal_upload_failed', 'backup_upload_failed'] });
 });
 
-test('room that runs out is told while backups still fit, and a set that does not fit is never begun', async t => {
-  const site = host(t), bytes = () => statSync(join(site.state, DATABASE)).size + (statSync(join(site.state, `${DATABASE}-wal`), { throwIfNoEntry: false })?.size ?? 0), reserve = 256 * 1024 ** 2;
-  site.free = reserve + 5 * bytes();
-  assert.equal((await site.run()).roomLow, true);
-  site.now += DAY; site.free = reserve + 3 * bytes() - 1;
-  const before = readFileSync(join(site.state, DATABASE)), sets = site.sets();
-  await assert.rejects(site.run(), { code: 'backup_no_room', roomLow: true });
-  assert.deepEqual([site.sets(), readFileSync(join(site.state, DATABASE))], [sets, before]);
-  site.free = reserve + 100 * bytes();
-  assert.equal((await site.run()).roomLow, false);
+test('old sets make room for a new one, but the newest that can be restored stays', async t => {
+  const site = host(t), aside = join(site.volume, 'aside'), database = join(site.state, DATABASE);
+  const size = path => statSync(path, { throwIfNoEntry: false })?.size ?? 0, stored = name => size(join(site.backups, name, PACKED)) + size(join(site.backups, name, JOURNAL));
+  const needed = () => 2 * (size(database) + size(`${database}-wal`)) + 768 * 1024 ** 2;
+  for (let day = 0; day < 4; day++, site.now += DAY) await site.run();
+  const [first, , third, fourth] = site.sets();
+  // One byte more than the oldest set gives: the two oldest go.
+  site.free = needed() - stored(first) - 1;
+  const { sets, roomBeside } = await site.run();
+  assert.deepEqual(site.sets(), [third, fourth, setName(site.now)]);
+  assert.equal(sets, 3); assert.ok(roomBeside < 3);
+
+  // The fifth set gets no journal, so the fourth is the newest that can be restored.
+  site.now += DAY; site.free = 2 ** 40; renameSync(site.journalPath, aside);
+  await assert.rejects(site.run(), { codes: ['journal_copy_failed'] });
+  const [oldest, , good, bare] = site.sets();
+  site.now += DAY; site.free = needed() - [oldest, fourth, bare].reduce((sum, name) => sum + stored(name), 0);
+  await assert.rejects(site.run(), { codes: ['journal_copy_failed'] });
+  assert.deepEqual(site.sets(), [good, setName(site.now)]);
+  renameSync(aside, site.journalPath);
+
+  site.now += DAY; site.free = 0;
+  const before = site.sets(), live = readFileSync(database);
+  await assert.rejects(site.run(), { code: 'backup_no_room' });
+  assert.deepEqual([site.sets(), readFileSync(database)], [before, live], 'Nothing is given up when that would not be enough');
 });
 
 test('after the clock jumped, the set just taken is the one that is sent', async t => {
@@ -221,6 +258,7 @@ test('the drill of the guide starts the API on an opened backup', async t => {
   const site = host(t), drill = join(site.volume, 'drill'), port = 20_000 + process.pid % 20_000;
   site.now = Date.now(); await site.run();
   const set = site.open(site.keys('sets')[0]), journal = site.open(site.keys('journals')[0]);
+  await opens(set);
   mkdirSync(drill, { mode: 0o700 });
   const env = { PATH: process.env.PATH, JUSTUP_DB_PATH: join(drill, DATABASE), JUSTUP_ORIGIN: `http://127.0.0.1:${port}`, JUSTUP_ALLOW_LOCAL_HTTP: 'true',
     JUSTUP_PORT: String(port), JUSTUP_TRUSTED_INGRESS_SECRET: 'A'.repeat(43) }, main = fileURLToPath(new URL('../../server/main.mjs', import.meta.url));
@@ -242,7 +280,7 @@ test('the drill of the guide starts the API on an opened backup', async t => {
 test('a failed upload fails the run, and the next one sends the same set', async t => {
   const site = host(t);
   site.offline = true;
-  await assert.rejects(site.run(), { code: 'backup_upload_failed' });
+  await assert.rejects(site.run(), { codes: ['journal_upload_failed', 'backup_upload_failed'] });
   const sets = site.sets();
   site.offline = false; site.now += HOUR;
   assert.equal((await site.run()).taken, false);
@@ -289,7 +327,7 @@ test('files are packed and handed to age with the public key only', async t => {
   await seal(directory, ['one', 'two'], output);
   assert.equal(readFileSync(`${output}.secret`, 'utf8'), '', 'age gets no environment');
   assert.equal(readFileSync(`${output}.arguments`, 'utf8'), `--encrypt --recipient ${RECIPIENT} --output ${output}\n`);
-  assert.equal(execFileSync('tar', ['-xzOf', output, 'two'], { encoding: 'utf8' }), 'second');
+  assert.equal(execFileSync('tar', ['-xOf', output, 'two'], { encoding: 'utf8' }), 'second');
   await assert.rejects(seal(directory, ['missing'], output));
   writeFileSync(age, '#!/bin/sh\nexit 1\n');
   await assert.rejects(seal(directory, ['one'], output));
@@ -306,22 +344,23 @@ test('an object is stored under its key, and a refusal is an error', async t => 
   writeFileSync(file, 'sealed');
   let sent, status = 200;
   const put = createPut({ endpoint: ENDPOINT, accessKeyId: 'synthetic', secretAccessKey: 'synthetic', request: async (url, options) => { sent = { url, ...options }; return new Response(null, { status }); } });
-  await put('set-odd.tar.gz.age', file);
-  assert.equal(sent.url, `${ENDPOINT}/justup-backups/set-odd.tar.gz.age`);
+  await put('object.tar.age', file);
+  assert.equal(sent.url, `${ENDPOINT}/justup-backups/object.tar.age`);
   assert.equal(sent.headers['x-amz-content-sha256'], createHash('sha256').update('sealed').digest('hex'));
   assert.equal(await sent.body.text(), 'sealed');
   status = 403;
-  await assert.rejects(put('set-odd.tar.gz.age', file), /403/u);
+  await assert.rejects(put('object.tar.age', file), /403/u);
   assert.ok(existsSync(file));
 });
 
 test('settings are complete, name R2 and never hold a private key', () => {
   const env = { JUSTUP_BACKUP_RECIPIENT: RECIPIENT, JUSTUP_BACKUP_ENDPOINT: ENDPOINT, JUSTUP_BACKUP_ACCESS_KEY_ID: 'synthetic', JUSTUP_BACKUP_SECRET_ACCESS_KEY: 'synthetic' };
   const pem = privateKey.export({ format: 'pem', type: 'pkcs8' });
-  assert.equal(backupSettings(env, () => pem).storage.endpoint, ENDPOINT);
-  assert.throws(() => backupSettings(env, () => 'not a key'), { code: 'invalid_settings' });
-  assert.throws(() => backupSettings(env, () => { throw new Error('missing'); }), { code: 'invalid_settings' });
+  assert.equal(backupSettings(env).storage.endpoint, ENDPOINT);
+  assert.equal(hex(createPublicKey(readSigningKey(pem))), HOST);
+  assert.throws(() => readSigningKey('not a key'));
+  assert.throws(() => readSigningKey(generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'pem', type: 'pkcs8' })), /another kind/u);
   for (const wrong of [{ JUSTUP_BACKUP_RECIPIENT: 'AGE-SECRET-KEY-1SYNTHETIC' }, { JUSTUP_BACKUP_ENDPOINT: 'https://example.org' }, { JUSTUP_BACKUP_SECRET_ACCESS_KEY: '' }]) {
-    assert.throws(() => backupSettings({ ...env, ...wrong }, () => pem), { code: 'invalid_settings' });
+    assert.throws(() => backupSettings({ ...env, ...wrong }), /four JUSTUP_BACKUP settings/u);
   }
 });

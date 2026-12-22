@@ -127,7 +127,6 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
   // that the copies of another database, such as the empty one of a new host, never look like newer ones of this.
   const send = async (directory, files, folder, identity) => {
     try {
-      if (free(backups) < files.reduce((sum, file) => sum + size(join(directory, file)), RESERVE_BYTES)) throw noRoom();
       await remote.seal(directory, [...files, MANIFEST, SIGNATURE], sealed);
       await remote.put(`${identity}/${folder}/${setName(clock())}.tar.age`, sealed);
     } finally { rmSync(sealed, { force: true }); }
@@ -152,6 +151,7 @@ export async function backUp({ volume = VOLUME, clock = Date.now, connect, signe
     if (copied && !existsSync(join(set, JOURNAL))) await attempt('journal_copy_failed', () => addJournal({ backups, name: newest, privateKey }));
     if (remote && !existsSync(join(set, SENT))) {
       await attempt('backup_upload_failed', async () => {
+        if (free(backups) < setBytes(backups, newest) + RESERVE_BYTES) throw noRoom();
         await send(set, [PACKED, JOURNAL].filter(file => existsSync(join(set, file))), 'sets', identity());
         writeFileSync(join(set, SENT), '', { mode: 0o600 });
       });

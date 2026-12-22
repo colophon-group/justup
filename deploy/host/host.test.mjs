@@ -43,6 +43,12 @@ test('services wait for a release, and repeated failures are retried ever more r
   for (const [name, text] of services.filter(([, body]) => /^Restart=/mu.test(body))) {
     for (const line of ['RestartSec=5s', 'RestartSteps=6', 'RestartMaxDelaySec=10min']) assert.ok(text.split('\n').includes(line), `${name}: ${line}`);
   }
+  // Units of one slice share its half core by weight; the default is 100.
+  const quota = text => Number(/^CPUQuota=(\d+)%$/mu.exec(text)[1]);
+  for (const name of ['justup-ingest.service', 'justup-backup.service']) {
+    assert.match(units.get(name), /^CPUWeight=10$/mu, name);
+    assert.ok(quota(units.get(name)) < quota(units.get('justup-preview.slice')), name);
+  }
   // A dash makes justup.slice the parent, and siblings compete by the parent's weight.
   assert.match(units.get('justup.slice'), /^CPUWeight=10$/mu);
   assert.match(units.get('justup.slice'), /^IOWeight=10$/mu);

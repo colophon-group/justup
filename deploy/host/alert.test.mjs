@@ -83,7 +83,7 @@ test('a failed backup gives one mail until a run succeeds, across attempts and a
   site.log = '{"event":"backup","status":"failed","error":"journal_copy_failed"}';
   assert.deepEqual(await site.look(), []);
   Object.assign(backup, { active: 'failed', sub: 'failed', result: 'exit-code', ended: 5 });
-  assert.match((await site.look())[0].text, /^justup-backup\.service could not make, check or send a backup \(journal_copy_failed\)\.\n.*\nLog: \{"event":"backup","status":"failed","error":"journal_copy_failed"\}\n$/u);
+  assert.match((await site.look())[0].text, /^justup-backup\.service could not make, check or send a backup \(journal_copy_failed\)\. When the last set that can be restored is deleted is unknown\.\n.*\nLog: \{"event":"backup","status":"failed","error":"journal_copy_failed"\}\n$/u);
   Object.assign(backup, { active: 'activating', sub: 'start', result: 'success', ended: 0 });
   assert.deepEqual(await site.look(), [], 'The next attempt runs');
   Object.assign(backup, { active: 'inactive', sub: 'dead' });
@@ -95,14 +95,16 @@ test('a failed backup gives one mail until a run succeeds, across attempts and a
 });
 
 test('room for backups that runs out is told once while they still work', async t => {
-  const site = await host(t), backup = site.units['justup-backup.service'], done = roomLow => JSON.stringify({ event: 'backup', status: 'succeeded', roomLow });
-  site.log = done(false); backup.ended = 5;
+  const site = await host(t), backup = site.units['justup-backup.service'], done = roomBeside => JSON.stringify({ event: 'backup', status: 'succeeded', roomBeside });
+  site.log = done(3); backup.ended = 5;
   assert.deepEqual(await site.look(), []);
-  site.log = done(true);
-  assert.match((await site.look())[0].text, /^room for backups is running out/u);
+  site.log = done(2);
+  assert.match((await site.look())[0].text, /^room for backups is running out: only 2 earlier sets can stay/u);
   site.log = '';
   assert.deepEqual(await site.look(), []);
-  site.log = done(false);
+  site.log = done(1);
+  assert.match((await site.look())[0].text, /only 1 earlier set can stay/u);
+  site.log = done(6);
   assert.deepEqual((await site.look()).map(({ subject }) => subject), ['Justup: a problem ended']);
 });
 
@@ -112,13 +114,15 @@ test('another backup failure is told, and a lasting one every day with the time 
   await site.look();
   Object.assign(backup, { active: 'failed', sub: 'failed', result: 'exit-code', ended: 5 });
   site.log = failed(['journal_upload_failed'], '2026-01-06T22:20:00.000Z');
-  assert.equal((await site.look()).length, 1);
+  assert.match((await site.look())[0].text, /\(journal_upload_failed\)\. The last set that can be restored is deleted from the host at 2026-01-06 22:20 UTC\./u);
   assert.deepEqual(await site.look(), []);
-  site.log = failed(['journal_upload_failed', 'backup_no_room'], '2026-01-06T22:20:00.000Z');
-  assert.match((await site.look())[0].text, /\(journal_upload_failed, backup_no_room\)/u);
+  site.log = failed(['journal_upload_failed', 'backup_no_room'], null);
+  assert.match((await site.look())[0].text, /\(journal_upload_failed, backup_no_room\)\. No set on the host can be restored\./u);
+  site.log = failed(['journal_upload_failed'], '2026-01-06T22:20:00.000Z');
+  assert.equal((await site.look()).length, 1);
   const sent = [];
   // The ingest goes on, so that only the backup is told.
-  for (let step = 0; step < 50; step++) { site.health.lastAcceptedAt = site.now; sent.push(...await site.look(60)); }
+  for (let step = 0; step < 50; step++) { site.health.verifiedAt = site.now; sent.push(...await site.look(60)); }
   assert.deepEqual(sent.map(({ subject }) => subject), ['Justup: a problem goes on', 'Justup: a problem goes on']);
   assert.match(sent[0].text, /still could not make.*deleted from the host at 2026-01-06 22:20 UTC\.\n$/u);
   site.log = failed(['reader@example.org'], 'reader@example.org');

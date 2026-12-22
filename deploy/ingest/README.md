@@ -7,8 +7,8 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 
 | File | Role |
 | --- | --- |
-| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 45 minutes (the run ends itself at its 40-minute deadline), 512 MiB, half a core at `Nice=10`. |
-| `justup-ingest.timer` | Starts the service 5 minutes after boot and then 1 hour after the previous run ended, so runs never overlap. |
+| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 45 minutes (the run ends itself at its 40-minute deadline), 512 MiB. It gets CPU time after the API and the runner, and at most 40% of a core. |
+| `justup-ingest.timer` | Starts the service at minute 30 of every hour. A run that is still going is not started again, and a deployment, which stops a run, starts none. |
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
 `/srv/justup_preview/state/preview.sqlite` in shared-state mode. Its `JUSTUP_INGEST_*` settings
@@ -25,6 +25,19 @@ ranges are denied, so it cannot reach the API, the runner or other hosts on the 
 limited to `@system-service`, and it cannot create namespaces or see other processes. It needs outbound HTTPS to the three source hosts. Its
 output goes to the `justup` [log namespace](../host/README.md#logs); a failed run leaves the unit failed until the next one.
 
+## Start the first run
+
+A new installation has no listings, and its first run reads the whole source: about 1,500 requests in up to 40 minutes.
+The timer therefore stays off until root starts it, after the first deployment:
+
+```sh
+justup-deploy start-ingest
+journalctl --namespace=justup -u justup-ingest.service -o cat -f
+```
+
+The run is accepted when its last line says `"status":"succeeded"`. Do not deploy before that: a deployment stops the
+run. From then on the timer runs, also after a deployment and a restart of the host.
+
 ## Accept a genuine drop
 
 A run fails with `sweep_incomplete` when more than 20% of the listed postings are missing from the source's answer
@@ -34,7 +47,7 @@ with the unit's identity and limits and the flag:
 
 ```sh
 sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=justup-preview.slice \
-  -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=512M -p CPUQuota=50% -p BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp \
+  -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=512M -p CPUWeight=10 -p CPUQuota=40% -p BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp \
   -p WorkingDirectory=/srv/justup_preview/current/app -p EnvironmentFile=/srv/justup_preview/current/config/ingest.env \
   -E JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite -E JUSTUP_SHARED_STATE=true \
   /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop

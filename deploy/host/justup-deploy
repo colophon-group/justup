@@ -45,6 +45,8 @@ SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "just
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
 ALERT = ("justup-alert.timer", "justup-alert.service")
 BACKUP = ("justup-backup.timer", "justup-backup.service")
+# Timers that run only after root has started them once, and the file on the volume that remembers it.
+STARTED = {INGEST[0]: ".ingest-started", BACKUP[0]: ".backups-started"}
 MOUNT = "srv-justup_preview.mount"
 UNITS = frozenset((*SERVICES, *INGEST, *ALERT, *BACKUP, "justup.slice", "justup-preview.slice", MOUNT))
 # The logging service of the Justup log namespace; the host's own logging is systemd-journald.service.
@@ -190,11 +192,12 @@ def read_manifest(raw: bytes, expected: str) -> dict:
 class Host:
     """The host's file system and service manager. Tests give it a temporary root and a recording runner."""
 
-    def __init__(self, root="/", run=None, version=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90,
+    def __init__(self, root="/", run=None, version=None, health=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90,
                  api="http://127.0.0.1:8787", request_seconds=5):
         self.root = Path(root)
         self._run = run or (lambda *command, stdin="": subprocess.run(command, check=True, capture_output=True, text=True, timeout=180, input=stdin).stdout)
-        self.version = version or self.request_version
+        self.version = version or (lambda slot: self.request(slot, "version"))
+        self.health = health or (lambda slot: self.request(slot, "health"))
         self.free = free or (lambda path: (lambda s: s.f_bavail * s.f_frsize)(os.statvfs(path)))
         self.chown = chown
         self.mounted = mounted
@@ -212,12 +215,12 @@ class Host:
             raise Refused(f"Not a Justup path: {absolute}")
         return self.root / absolute.lstrip("/")
 
-    def systemctl(self, verb: str, *units: str) -> str:
-        """The only way this program reaches the service manager."""
+    def systemctl(self, verb: str, *units: str, wait: bool = True) -> str:
+        """The only way this program reaches the service manager. A start waits until a one-shot unit has ended."""
         foreign = [unit for unit in units if unit not in MANAGED]
         if foreign or not units and verb != "daemon-reload":
             raise Refused(f"Not a Justup unit: {', '.join(foreign) or 'none given'}")
-        return self._run("systemctl", verb, *units)
+        return self._run("systemctl", verb, *(() if wait else ("--no-block",)), *units)
 
     def write(self, path: Path, content: bytes, mode: int, group: int = 0) -> None:
         temporary = path.with_name(f".{path.name}.new")
@@ -403,9 +406,10 @@ class Host:
 
     # Activation
 
-    def request_version(self, slot: Path) -> dict:
+    def request(self, slot: Path, name: str) -> dict:
+        """Ask the running API, with the secret of the given release."""
         settings = dict(line.split("=", 1) for line in (slot / "config/api.env").read_text().splitlines() if re.match(r"[A-Z]", line))
-        request = urllib.request.Request(f"{self.api}/api/v1/version", headers={
+        request = urllib.request.Request(f"{self.api}/api/v1/{name}", headers={
             "X-Justup-Ingress": settings.get("JUSTUP_TRUSTED_INGRESS_SECRET", "").strip("\"'"), "X-Justup-Client-IP": "127.0.0.1"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         def expire(number, frame):
@@ -452,23 +456,44 @@ class Host:
             self.systemctl("restart", *SERVICES)
             if not self.healthy(slot):
                 return False
-            self.systemctl("start", INGEST[0], ALERT[0], *self.backup_timer())
+            self.systemctl("start", ALERT[0], *self.started_timers())
             return True
         except Exception:
             return False
 
-    def backup_timer(self) -> tuple:
-        """The backup timer, once root has said that the database here is the one to back up."""
-        return BACKUP[:1] if (self.volume / ".backups-started").exists() else ()
+    def started_timers(self) -> tuple:
+        return tuple(timer for timer, mark in STARTED.items() if (self.volume / mark).exists())
+
+    def start_timer(self, timer: str, note: str) -> None:
+        self.write(self.volume / STARTED[timer], f"{note}\n".encode(), 0o600)
+        self.systemctl("enable", timer)
+        self.systemctl("start", timer)
+
+    def running_release(self) -> Path:
+        self.check_mounted()
+        current = self.link("current")
+        if not current or self.activating():
+            raise Refused("Deploy a release that proves healthy first")
+        return current
+
+    def start_ingest(self) -> dict:
+        """The first sweep reads the whole source, so an operator chooses its moment. The timer goes on from there."""
+        self.running_release()
+        self.start_timer(INGEST[0], "started")
+        self.systemctl("start", INGEST[1], wait=False)
+        return {"started": INGEST}
 
     def start_backups(self, reason: str) -> dict:
         """A new host starts with an empty database. Its copies must not run beside those of the database it replaces."""
-        self.check_mounted()
-        if not self.link("current") or self.activating():
-            raise Refused("Deploy a release that proves healthy first")
-        self.write(self.volume / ".backups-started", f"{reason}\n".encode(), 0o600)
-        self.systemctl("enable", BACKUP[0])
-        self.systemctl("start", BACKUP[0])
+        slot = self.running_release()
+        try:
+            accepted = self.health(slot)["ingest"]["lastSuccess"]
+        except Exception:  # Whatever goes wrong while asking, nothing shows an accepted run.
+            raise Refused("The API does not say whether an ingest run was accepted") from None
+        if not accepted:
+            # Otherwise the only set of this day would hold no listings.
+            raise Refused("Wait until the first ingest run is accepted")
+        self.start_timer(BACKUP[0], reason)
         return {"started": BACKUP[0], "database": reason}
 
     def check_mounted(self) -> None:
@@ -596,7 +621,7 @@ class Host:
         if not self.mounted(self.volume):
             raise Refused(f"{VOLUME} is not mounted")
         self.prepare_volume()
-        self.systemctl("enable", MOUNT, *SERVICES, INGEST[0], ALERT[0], *self.backup_timer())
+        self.systemctl("enable", MOUNT, *SERVICES, ALERT[0], *self.started_timers())
         return {"installed": sorted(target for target, _ in wanted.values()), "backupPublicKey": self.signing_key()}
 
     def check_image(self) -> None:
@@ -606,6 +631,8 @@ class Host:
             if image.stat().st_size != IMAGE_BYTES:
                 raise Refused(f"{IMAGE} is not {IMAGE_BYTES // 1024**3} GiB; it belongs to an earlier installation, so an operator decides about it")
             return
+        if self.mounted(self.volume):
+            raise Refused(f"Something else is mounted at {VOLUME}; unmount the earlier installation first")
         free = self.free(self.root)
         if free < IMAGE_BYTES + ROOT_DISK_FLOOR:
             raise Refused(f"The root disk has {free / 1000**3:.1f} GB free; the Justup volume needs {(IMAGE_BYTES + ROOT_DISK_FLOOR) / 1000**3:.1f} GB")
@@ -691,9 +718,11 @@ def handle(host: Host, arguments: list, request: str, stream) -> dict:
             return host.install(arguments[1], arguments[2])
         if len(arguments) == 2 and arguments[0] == "install-claude":
             return host.install_claude(arguments[1])
+        if arguments == ["start-ingest"]:
+            return host.start_ingest()
         if len(arguments) == 2 and arguments[0] == "start-backups" and arguments[1] in ("new-installation", "restored"):
             return host.start_backups(arguments[1])
-        raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program> | start-backups new-installation|restored")
+        raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program> | start-ingest | start-backups new-installation|restored")
     words = request.split(" ")
     if len(words) == 2 and words[0] == "deploy" and re.fullmatch(r"[a-f0-9]{64}", words[1]):
         return host.deploy(words[1], stream)
