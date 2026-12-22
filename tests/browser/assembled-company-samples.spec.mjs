@@ -29,14 +29,14 @@ async function expectSamples(page) {
   await expect(roles.locator('.report-role-row')).toHaveCount(2);
   await expect(roles.locator('.report-role-row').first()).toContainText('Software Engineering');
   await expect(roles.locator('.report-role-row').last()).toContainText('Data & AI');
-  await expect(roles.locator('.report-coverage')).toHaveText('3 labelled · 3 unlabelled');
-  await expect(roles.locator('.report-levels li')).toHaveText(['2.5–4 years 17%', 'From 5 years 17%']);
+  await expect(roles.locator('.report-coverage')).toHaveText(['3 labelled · 3 unlabelled', '2 labelled · 4 unlabelled']);
+  await expect(roles.locator('.report-levels li')).toHaveText(['2.5–4 years 50%', 'From 5 years 50%']);
   const metrics = page.getByRole('region', { name: 'Listing snapshot' });
   await expect(metrics.locator('.report-metric').nth(1)).toContainText('83%');
   await expect(metrics.locator('.report-metric').nth(1)).toContainText('5 / 6 listings report pay');
-  await expect(metrics.locator('.report-metric').nth(2)).toContainText('33%');
+  await expect(metrics.locator('.report-metric').nth(2)).toHaveText('REMOTE ROLES100%2 labelled · 4 unlabelled');
   const listings = page.getByRole('region', { name: 'Worth a closer look.' });
-  await expect(listings.locator('.report-workplace-key li')).toHaveText(['Remote 33%', 'Hybrid 17%', 'On-site 0%']);
+  await expect(listings.locator('.report-workplace-key li')).toHaveText(['Remote 100%', 'Hybrid 50%', 'On-site 0%']);
   await expect(listings).toContainText('A listing can report more than one workplace mode.');
   // The API sends no annual ranges per role yet, so the pay panel is absent rather than empty.
   await expect(page.getByRole('region', { name: 'The pay on paper.' })).toHaveCount(0);

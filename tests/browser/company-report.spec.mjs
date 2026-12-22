@@ -96,8 +96,8 @@ for (const viewport of [DESKTOP, PHONE]) {
 
       const roles = page.getByRole('region', { name: 'Where the demand is.' });
       await expect(roles.locator('.report-role-row')).toHaveText(['01Software Engineering3', '02Data & AI2']);
-      await expect(roles.locator('.report-coverage')).toHaveText('5 labelled · 1 unlabelled');
-      await expect(roles.locator('.report-levels li')).toHaveText(['2–4 years 50%', 'From 5 years 17%']);
+      await expect(roles.locator('.report-coverage')).toHaveText(['5 labelled · 1 unlabelled', '4 labelled · 2 unlabelled']);
+      await expect(roles.locator('.report-levels li')).toHaveText(['2–4 years 75%', 'From 5 years 25%']);
 
       const pay = page.getByRole('region', { name: 'The pay on paper.' });
       await expect(pay).toContainText('Annual pay ranges');
@@ -238,6 +238,19 @@ for (const viewport of [DESKTOP, PHONE]) {
     });
   });
 }
+
+test('listings that state no workplace or experience are counted apart, never as a share', async ({ page }) => {
+  const report = fullCompanyReport('library'), silent = { state: 'available', sampleSize: 6, labelledSampleSize: 0, unknownSampleSize: 6, items: [] };
+  const errors = await openReport(page, { ...report, workplaceMix: { ...silent, labelledSampleSize: 1, unknownSampleSize: 5, items: [{ mode: 'remote', count: 1 }] } });
+  const notes = page.getByRole('region', { name: 'Worth a closer look.' });
+  await expect(metric(page, 2)).toHaveText('REMOTE ROLES100%1 labelled · 5 unlabelled');
+  await expect(notes.locator('.report-workplace-key li')).toHaveText(['Remote 100%', 'Hybrid 0%', 'On-site 0%']); await expect(notes).toContainText('1 labelled · 5 unlabelled');
+  await openReport(page, { ...report, workplaceMix: silent, experienceMix: silent });
+  await expect(metric(page, 2)).toHaveText('REMOTE ROLES—0 labelled · 6 unlabelled');
+  await expect(notes.locator('.report-workplace-key')).toHaveCount(0); await expect(notes.locator('.report-notebook-row').first()).toHaveText('Workplace mix—0 labelled · 6 unlabelled');
+  await expect(page.locator('.report-levels')).toHaveText('EXPERIENCE MIX—0 labelled · 6 unlabelled');
+  expect(errors).toEqual([]);
+});
 
 test('an available sample without listings reads "No recent sample"', async ({ page }) => {
   const errors = await openReport(page, emptySampleCompanyReport('library'));

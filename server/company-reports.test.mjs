@@ -300,6 +300,21 @@ test('interrupted and new scopes retain observed activity with unknown full coun
   assert(report.hiringHistory.points[1].reasons.includes('interrupted_scope'));
 });
 
+test('a kept report shows a published edition at once and drops a removed one', async t => {
+  const f = fixture(t), history = async () => (await f.reports.report('company-1')).provenance.history?.sha256 ?? null;
+  assert.equal(await history(), null); await publish(f); assert.equal(await history(), digest(snapshot()));
+  const kept = await f.reports.report('company-1'); assert.equal(await f.reports.report('company-1'), kept, 'served from memory meanwhile');
+  f.db.exec('DELETE FROM hiring_wire_editions'); assert.equal(await history(), null);
+  assert.equal((await f.reports.report('company-1')).sourceChecks.state, 'unavailable');
+});
+
+test('an edition that changes while a report is computed discards that report', async t => {
+  const f = fixture(t); await publish(f); let reads = 0;
+  const feed = { ...f.feed, companyJobs: (...args) => { if (++reads === 1) f.db.exec('DELETE FROM hiring_wire_editions'); return f.feed.companyJobs(...args); } };
+  const report = await createCompanyReports({ db: f.db, feed, now: f.now }).report('company-1');
+  assert.equal(reads, 2); assert.equal(report.provenance.history, null);
+});
+
 test('source hash, publication order, pending state and future observations fail closed without losing current facts', async t => {
   for (const column of ['hash', 'period', 'publication', 'pending', 'future']) await t.test(column, async t => {
     const f = fixture(t); await publish(f);
