@@ -454,3 +454,42 @@ test('a manual check shows new rows after the stream was lost', async ({ page })
   await expect(page.locator('[data-job="job-87"]')).toHaveCount(1);
   await expect(page.locator('#live-status')).toContainText('Live results paused.');
 });
+test('without a free place for a stream the page is an ordinary list with a manual check', async ({ page }) => {
+  fixture.rejectStreams(429, Infinity); await page.goto(fixture.origin);
+  await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+  const status = page.locator('#live-status'), text = 'Check the latest results without changing your search. Check for new positions';
+  await expect(status).toHaveText(text);
+  // The retries behind it change nothing that a screen reader would announce.
+  await status.evaluate(element => { window.statusChanges = 0; new MutationObserver(records => { window.statusChanges += records.length; }).observe(element, { childList: true, subtree: true, characterData: true }); });
+  const attempts = () => fixture.calls.filter(call => call.path.endsWith('/workspace/events')).length, before = attempts();
+  await expect.poll(attempts).toBeGreaterThan(before); await expect(status).toHaveText(text);
+  expect(await page.evaluate(() => window.statusChanges)).toBe(0);
+  await expect(page.locator('#feed-status')).not.toContainText('Live');
+  fixture.setJobs([{ ...job(86), firstObserved: '2026-11-02T11:00:00Z' }, ...fixture.jobs.filter(item => item.id !== 'job-2')]);
+  await page.locator('#refresh-results').click();
+  await expect(page.locator('[data-job="job-86"]')).toHaveCount(1); await expect(page.locator('[data-job="job-2"]')).toHaveCount(0);
+  await expect(status).toHaveText(text);
+  // A place becomes free.
+  fixture.rejectStreams(null); await page.locator('#refresh-results').click();
+  await expect.poll(() => fixture.streams.length).toBe(1); fixture.snapshot({ reason: 'initial' });
+  await expect(status).toContainText('Live results connected.');
+});
+test('two tabs at different depths each ask about their own rows and keep the rest', async ({ page, context }) => {
+  const many = Array.from({ length: 36 }, (_, index) => ({ ...job(index + 1), firstObserved: new Date(Date.UTC(2026, 10, 1, 12, 0, -index)).toISOString() }));
+  fixture.setJobs(many); await open(page); await reveal(page, 14);
+  const other = await context.newPage(); await other.setViewportSize({ width: 1280, height: 900 }); await other.goto(fixture.origin);
+  await expect(other.locator('[data-job="job-1"]')).toBeVisible(); await expect.poll(() => fixture.streams.length).toBe(2);
+  // The first tab holds every row, the second only its first page.
+  fixture.snapshot({ items: many.slice(0, 12), reason: 'initial' }); await expect(other.locator('#live-status')).toContainText('Live results connected.');
+  await reveal(other, 6); await expect.poll(() => fixture.questions().length).toBe(1);
+  const settled = 1;
+  fixture.setJobs(many.filter(item => !['job-6', 'job-14'].includes(item.id))); fixture.snapshot({ items: many.slice(0, 2) });
+  await expect.poll(() => fixture.questions().length).toBe(settled + 2);
+  const [shallow, deep] = fixture.questions().slice(settled).sort((a, b) => a.length - b.length);
+  expect(deep).toContain('job-14'); expect(shallow).toContain('job-6'); expect(shallow).not.toContain('job-14');
+  await expect(page.locator('[data-job="job-6"], [data-job="job-14"]')).toHaveCount(0); await expect(other.locator('[data-job="job-6"]')).toHaveCount(0);
+  for (const id of [1, 5, 7, 13]) await expect(page.locator(`[data-job="job-${id}"]`)).toHaveCount(1);
+  for (const id of [1, 5]) await expect(other.locator(`[data-job="job-${id}"]`)).toHaveCount(1);
+  for (const tab of [page, other]) await expect(tab.locator('.is-new')).toHaveCount(0);
+  await other.close();
+});

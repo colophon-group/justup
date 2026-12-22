@@ -9,7 +9,7 @@ export async function liveFixture() {
   let activeSession = session({ capabilities: { ...session().capabilities, sse: true, viewed: true } }), searches = [search()], sequence = 0;
   const jobs = Array.from({ length: 24 }, (_, i) => ({ ...job(i + 1), firstObserved: new Date(Date.UTC(2026, 10, 1, 12, 0, -i)).toISOString() }));
   let preference = { accountId: 'reader', revision: 0, interfaceLocale: null, supportedInterfaceLocales: ['en', 'de', 'fr', 'it', 'es'], defaultInterfaceLocale: 'en', resolvedInterfaceLocale: 'en' };
-  let streamFailure = null;
+  let streamFailure = null, failures = 0;
   let current = jobs, settledAi = 'not_required', generation = 1, answerShown = null, workspace = { revision: 0, state: { activeSearchId: 'search-1', drafts: {} }, viewed: [], recoveredDrafts: [] }, staleCursor = false;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -17,7 +17,7 @@ export async function liveFixture() {
     const call = { path: url.pathname, query: Object.fromEntries(url.searchParams), headers: req.headers, method: req.method, body: body.length ? JSON.parse(Buffer.concat(body)) : null }; calls.push(call);
     const json = (value, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
     if (url.pathname.endsWith('/workspace/events')) {
-      if (streamFailure) { const status = streamFailure; streamFailure = null; return json({ error: { code: 'live_unavailable' } }, status); }
+      if (streamFailure) { const status = streamFailure; if (--failures <= 0) streamFailure = null; return json({ error: { code: 'live_unavailable' } }, status); }
       const stream = { res, call, closed: false }; streams.push(stream); connections.add(stream);
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' }); res.write('retry: 1000\n\n');
       res.on('close', () => { stream.closed = true; connections.delete(stream); }); return;
@@ -67,7 +67,7 @@ export async function liveFixture() {
     unavailable(reason) { for (const stream of connections) { stream.res.write(`event: unavailable\ndata: ${JSON.stringify({ schemaVersion: 1, reason, retryAfterMs: 1000 })}\n\n`); stream.res.end(); } },
     answerShown(answer) { answerShown = answer; }, questions: () => calls.filter(call => call.path.endsWith('/results/shown')).map(call => call.body.ids),
     changedSearches: () => calls.filter(call => ['POST', 'PATCH'].includes(call.method) && /\/searches/.test(call.path) && !call.path.endsWith('/results/shown')),
-    rejectStreams(status) { streamFailure = status; },
+    rejectStreams(status, times = 1) { streamFailure = status; failures = times; },
     disconnect() { for (const stream of connections) stream.res.destroy(); },
     async close() { for (const stream of connections) stream.res.destroy(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); },
   };

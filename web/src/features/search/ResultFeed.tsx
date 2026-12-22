@@ -73,6 +73,8 @@ export function ResultFeed({
   });
   const buffered = feed.jobs.length > visible.length;
   const followedOnly = search.options?.followedOnly === true;
+  // Without a stream the reader checks by hand, and a check replaces the list.
+  const streams = session?.capabilities.sse === true && stream.status !== "full";
   const limitedCoverage = feed.coverage?.state === "limited_coverage" && feed.coverage.stale === false;
   let status;
   if (feed.error)
@@ -134,8 +136,8 @@ export function ResultFeed({
   return (
     <>
       <p id="live-status" className="small-print" role="status">
-        {session?.capabilities.sse ? t(stream.status === "live" ? "Live results connected." : stream.status === "connecting" ? "Connecting live results…" : "Live results paused. Check again to reconnect.") : t("Check the latest results without changing your search.")}{" "}
-        <button className="text-link" id="refresh-results" disabled={feed.loading || paused} onClick={() => { capture(); refresh(!session?.capabilities.sse); stream.reconnect(); }}>{t("Check for new positions")}</button>
+        {streams ? t(stream.status === "live" ? "Live results connected." : stream.status === "connecting" ? "Connecting live results…" : "Live results paused. Check again to reconnect.") : t("Check the latest results without changing your search.")}{" "}
+        <button className="text-link" id="refresh-results" disabled={feed.loading || paused} onClick={() => { capture(); refresh(!streams); stream.reconnect(); }}>{t("Check for new positions")}</button>
       </p>
       <p id="live-arrivals" className="sr-only" role="status" aria-live="polite">{feed.arrivalBatch ? <span key={feed.arrivalBatch.sequence}>{[feed.arrivalBatch.count ? translateCount(locale, feed.arrivalBatch.count, { one: "{count} new matching position added.", other: "{count} new matching positions added." }) : "",
         feed.arrivalBatch.joined ? translateCount(locale, feed.arrivalBatch.joined, { one: "{count} more matching position added.", other: "{count} more matching positions added." }) : ""].filter(Boolean).join(" ")}</span> : ''}</p>

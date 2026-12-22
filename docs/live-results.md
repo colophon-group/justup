@@ -64,6 +64,19 @@ The HTTP boundary reloads the actual session or visitor cookie before each poll 
 
 ## Bounds, shutdown and verification
 
-The process polls once a second and keeps one current snapshot per connected owner, search and revision. It computes a snapshot again when the import, coverage, access, AI availability or the search's own AI scan changes, at the retry time of a paused search, and otherwise every 60 seconds, because time alone moves postings past the access and age limits. Other database writes recompute nothing. Other requests run between two streams. Heartbeat comments run every 15 seconds. Defaults allow 128 connections, of which 96 for signed-out readers, 16 per client network and two per owner, five minutes per connection and at most 1 MiB per event. Oversize projections fail closed with `dependency_unavailable`. A blocked response queues no additional frame and is destroyed if it has not drained within five seconds. Disconnects release state; resume metadata is limited to 1,024 opaque identities for ten minutes and contains no posting payload. Application shutdown closes services and their timers before closing HTTP and SQLite. No transaction is held for the duration of a connection.
+The process polls once a second and keeps one current snapshot per connected owner, search and revision. It computes a snapshot again when the import, coverage, access, AI availability or the search's own AI scan changes, at the retry time of a paused search, and otherwise every 60 seconds, because time alone moves postings past the access and age limits. Other database writes recompute nothing. Other requests run between two streams. Heartbeat comments run every 15 seconds. A connection lasts at most five minutes and an event is at most 1 MiB.
+
+The settings in `config.liveResults` limit how many streams are open at once:
+
+| Setting | Default | Counts |
+|---|---|---|
+| `maxConnections` | 128 | All streams |
+| `maxVisitorConnections` | 96 | Streams of signed-out readers |
+| `maxConnectionsPerNetwork` | 16 | Streams from one client network |
+| `maxConnectionsPerOwner` | 2 | Streams of one account or visitor |
+
+A stream over a limit is refused with 429. The reader then sees the ordinary list with "Check for new positions" and no error. That check reads the list again, so withdrawn positions leave and new ones appear without the New mark, and it tries the stream again. The page also retries by itself up to eight times without changing the text, and turns live when a place is free.
+
+Oversize projections fail closed with `dependency_unavailable`. A blocked response queues no additional frame and is destroyed if it has not drained within five seconds. Disconnects release state; resume metadata is limited to 1,024 opaque identities for ten minutes and contains no posting payload. Application shutdown closes services and their timers before closing HTTP and SQLite. No transaction is held for the duration of a connection.
 
 `node --test server/live-results.test.mjs` checks incremental localhost HTTP chunks, reconnect identities, current SQLite imports, late accepted decisions, access and revision changes, closure/expiry, visitor protection, bounded connections and slow-reader cleanup. Browser contracts in `tests/browser/live-results.spec.mjs` exercise real incremental local HTTP frames, reconnect headers, reader anchors, node identity, selection, focus, duplicate/revision rejection, questions about shown rows and document/dialog pause. The assembled `tests/browser/assembled-live-results.spec.mjs` journey runs retained browser/Worker bytes through actual local HTTP and SQLite imports, covering visitor arrival/reconnect and account closure, withheld rows and stale-source pause. Its adapter streams chunks with backpressure and disconnect cancellation. See the [assembled test guide](../tests/assembled/README.md).
