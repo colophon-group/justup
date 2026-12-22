@@ -33,7 +33,8 @@ function findProblems(previous, { units, health, activatingSince, backup }, now)
   }
   for (const timer of [INGEST_TIMER, BACKUP_TIMER]) if (units[timer]?.active !== 'active') found[timer] = 'is not running';
   // Backups still work then. While the log does not say, it stays as it was.
-  if (backup?.roomLow ?? Boolean(previous.problems[ROOM])) found[ROOM] = 'is running out: soon a backup will not fit any more';
+  const room = backup?.roomBeside ?? null;
+  if (room === null ? previous.problems[ROOM] : room < 3) found[ROOM] = room === null ? previous.problems[ROOM].summary : `is running out: only ${room} earlier ${room === 1 ? 'set' : 'sets'} can stay when the next one is taken`;
   // Only a run that succeeded ends this problem: neither the next attempt nor a restarted host does.
   // Between two attempts it stays as it was, and another failure is a changed problem.
   if (backup?.failed) found[BACKUP] = `could not make, check or send a backup (${backup.codes.join(', ')})`;
@@ -50,6 +51,10 @@ function findProblems(previous, { units, health, activatingSince, backup }, now)
   return found;
 }
 
+// While no backup is made, time runs out: the sets that are left are deleted one after the other.
+const lastSet = at => at === undefined ? ' When the last set that can be restored is deleted is unknown.' : at === null ? ' No set on the host can be restored.'
+  : ` The last set that can be restored is deleted from the host at ${minutes(Date.parse(at))}.`;
+
 // Compares with the last look. Returns the next state and at most one mail; `logLine(unit)` is asked only for new problems.
 export function decide(previous, seen, now, logLine) {
   const found = findProblems(previous, seen, now), problems = {}, started = [], reminded = [], ended = [];
@@ -57,7 +62,7 @@ export function decide(previous, seen, now, logLine) {
     const known = previous.problems[name];
     if (known?.summary === summary) { problems[name] = { ...known }; continue; }
     problems[name] = { summary, since: now };
-    started.push(`${name} ${summary}.\nSeen at ${minutes(now)}.${name.endsWith('.service') ? `\nLog: ${logLine(name) ?? 'no structured line; read the journal'}` : ''}`);
+    started.push(`${name} ${summary}.${name === BACKUP && seen.backup ? lastSet(seen.backup.lastSetExpiresAt) : ''}\nSeen at ${minutes(now)}.${name.endsWith('.service') ? `\nLog: ${logLine(name) ?? 'no structured line; read the journal'}` : ''}`);
   }
   const ingest = problems[INGEST];
   if (ingest && !ingest.reminded && now - (seen.health?.lastAcceptedAt ?? ingest.since) >= REMINDER_AGE_MS) {
@@ -65,7 +70,6 @@ export function decide(previous, seen, now, logLine) {
     ingest.reminded = true;
     if (previous.problems[INGEST]) reminded.push(`${INGEST} still has no accepted sweep after 12 hours.`);
   }
-  // While no backup is made, time runs out: the sets that are left are deleted one after the other.
   for (const name of [BACKUP, BACKUP_TIMER]) {
     const problem = problems[name];
     if (!problem) continue;
@@ -73,8 +77,7 @@ export function decide(previous, seen, now, logLine) {
     if (!previous.problems[name] || previous.problems[name].summary !== problem.summary) problem.told = now;
     else if (now - problem.told >= DAY_MS) {
       problem.told = now;
-      const left = name !== BACKUP ? '' : problem.lastSetExpiresAt ? ` The last set that can be restored is deleted from the host at ${minutes(Date.parse(problem.lastSetExpiresAt))}.` : ' No set on the host can be restored.';
-      reminded.push(`${name} still ${problem.summary}.${left}`);
+      reminded.push(`${name} still ${problem.summary}.${name === BACKUP ? lastSet(problem.lastSetExpiresAt) : ''}`);
     }
   }
   for (const [name, { since }] of Object.entries(previous.problems)) if (!found[name]) ended.push(`${name} is well again. The problem was first seen at ${minutes(since)}.`);
@@ -91,7 +94,7 @@ export function readBackup(output, failed) {
   if (!line && !failed) return null;
   let value = {}; try { value = JSON.parse(line); } catch { /* Told as unknown. */ }
   const codes = (Array.isArray(value.errors) ? value.errors : [value.error]).filter(code => typeof code === 'string' && /^[a-z_]{1,64}$/u.test(code)).slice(0, 8);
-  return { failed, roomLow: typeof value.roomLow === 'boolean' ? value.roomLow : null, codes: codes.length ? codes : ['unknown'], lastSetExpiresAt: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(value.lastSetExpiresAt) ? value.lastSetExpiresAt : null };
+  return { failed, roomBeside: Number.isSafeInteger(value.roomBeside) && value.roomBeside >= 0 ? value.roomBeside : null, codes: codes.length ? codes : ['unknown'], lastSetExpiresAt: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(value.lastSetExpiresAt) ? value.lastSetExpiresAt : value.lastSetExpiresAt === null ? null : undefined };
 }
 
 // The last JSON line of a unit, reduced to fields that hold codes and counts. Anything else could hold personal data.
