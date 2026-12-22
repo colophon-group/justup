@@ -11,7 +11,8 @@ export const DELETION_RETENTION_MS = 7 * 86_400_000;
 // later than that note was not made against this copy of the database.
 const SEEN_WINDOW_MS = 3 * 60_000;
 // What an entry can name. Each table has a random `id` that stands for one record for good.
-const TABLES = { account: 'auth_accounts', search: 'justup_searches', company_request: 'justup_company_requests', recovered_draft: 'justup_recovered_drafts' };
+// `account_closing` is an account whose confirmed deletion still waits for its billing to end.
+const TABLES = { account: 'auth_accounts', account_closing: 'auth_accounts', search: 'justup_searches', company_request: 'justup_company_requests', recovered_draft: 'justup_recovered_drafts' };
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const unavailable = () => problem('deletion_unavailable', 503, 'Deletion is temporarily unavailable.');
 const exact = (value, keys) => value !== null && typeof value === 'object' && Object.keys(value).join() === keys;
@@ -21,7 +22,9 @@ export const noDeletionJournal = () => { throw unavailable(); };
 export const deletionJournalPath = dbPath => dbPath === ':memory:' ? null : join(dirname(resolve(dbPath)), 'deletion-journal.jsonl');
 
 const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-const stored = (db, { kind, id }) => hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id));
+const closing = (db, id) => hasTable(db, 'justup_billing_accounts') && Boolean(db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=? AND closing_revision>0').get(id));
+// Whether the database does not reflect the entry yet: the record is there, and an account to close is open.
+const stored = (db, { kind, id }) => hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id)) && !(kind === 'account_closing' && closing(db, id));
 
 // The first line is {journal,since}: the journal's identity and the time from
 // which it is complete. Then {at,kind,id} per deletion, and {kept} for a
@@ -40,7 +43,7 @@ function read(path) {
     const [head, ...lines] = whole.split('\n').slice(0, -1).map(line => JSON.parse(line));
     if (!exact(head, 'journal,since') || !ID.test(head.journal) || !Number.isSafeInteger(head.since)) throw new Error();
     for (const line of lines) {
-      if (exact(line, 'kept')) { for (const entry of entries) if (entry.id === line.kept) entry.kept = true; }
+      if (exact(line, 'kept')) { const entry = entries.findLast(({ id, kept }) => id === line.kept && !kept); if (entry) entry.kept = true; }
       else if (exact(line, 'at,kind,id') && Number.isSafeInteger(line.at) && Object.hasOwn(TABLES, line.kind) && ID.test(line.id)) entries.push({ ...line, kept: false });
       else throw new Error();
     }
@@ -136,7 +139,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     unsettled = null;
   }
 
-  // Call once per SQL transaction, inside it and before deleting the record.
+  // Call once per SQL transaction, inside it and before deleting the record or closing the account.
   function record(kind, id) {
     if (!db.isTransaction) throw new TypeError('A deletion is recorded inside its SQL transaction.');
     if (!Object.hasOwn(TABLES, kind) || !ID.test(id)) throw new TypeError('Unknown deletion.');
@@ -212,5 +215,6 @@ export function deletionsToReplay({ db, path }) {
   if (!note || note.journal_id !== state.journal || note.seen_at < state.since) throw new Error('The deletion journal does not cover this backup.');
   const problem = mismatch(note, state);
   if (problem) throw new Error(problem);
-  return { deletions: state.entries.filter(entry => !entry.kept && stored(db, entry)), lastEntryAt: newest(state.entries)?.at ?? null };
+  const deleted = new Set(state.entries.filter(({ kind, kept }) => kind === 'account' && !kept).map(({ id }) => id));
+  return { deletions: state.entries.filter(entry => !entry.kept && stored(db, entry) && !(entry.kind === 'account_closing' && deleted.has(entry.id))), lastEntryAt: newest(state.entries)?.at ?? null };
 }

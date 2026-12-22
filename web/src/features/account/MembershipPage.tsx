@@ -204,7 +204,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
   const action = unconfirmed && view.action === 'checkout' ? null : view.action, hint = unconfirmed ? null : view.hint;
   const box = view.box, current = membershipPlans.find(option => option.plan === view.current);
   // Said instead of the error of the attempt: the reader's cancellation stands, and the server repeats it.
-  const cancelling = busy === null && view.renewal?.change === 'resume' && view.renewal.unconfirmed === true;
+  const cancelling = busy === null && session?.access.cancelling === true;
   const shownStatus = cancelling ? t('Your cancellation is not confirmed yet. We keep trying until it is.') : changed === 'resume' ? t('Renewal resumed.')
     : changed === 'cancel' ? t(session && accountPlan(session.access) === 'plus' ? 'Renewal cancelled. Your current access stays open.' : 'Subscription ended. You won’t be charged again.') : notice(status) || (unconfirmed ? t('We couldn’t check yet whether a payment was made. This page keeps trying.') : '');
   return <section id="membership-page" className="page">

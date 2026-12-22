@@ -9,7 +9,7 @@ const checkoutUrl = 'https://checkout.stripe.com/c/pay/cs_test_fixture';
 const portalUrl = 'https://billing.stripe.com/p/session/test_fixture';
 // Billing is on: visitors read it from capabilities, accounts from access.
 const visitor = session({ user: null, access: access.visitor, capabilities: { search: true, visitorSearch: true, billing: true } });
-const account = accessState => session({ access: { ...accessState, billingEnabled: true }, capabilities: { search: true, billing: true } });
+const account = accessState => session({ access: { ...accessState, billingEnabled: true }, capabilities: { search: true, billing: true, cancelRenewal: true } });
 const billingOff = current => ({ ...current, access: { ...current.access, billingEnabled: false }, capabilities: { ...current.capabilities, billing: false } });
 const ready = { kind: 'ready', fullAccess: false, legacy: false, billingEnabled: true, canActivateFreePeriod: true, description: 'Your free period is ready to start.' };
 const limited = { kind: 'limited', fullAccess: false, legacy: false, billingEnabled: true, canActivateFreePeriod: false, description: 'Verify your account to start your free period.' };
@@ -358,6 +358,18 @@ for (const width of [1411, 390]) {
       await expect(membership.locator('#membership-status')).toHaveText('Renewal cancelled. Your current access stays open.');
       await expect(membership.locator('.membership-status')).toHaveText('Plus activeAccess continues until 10 January 2027.');
       await expect(membership.locator('#membership-renewal')).toHaveText('Resume renewal');
+    });
+
+    test('a renewal can be cancelled while billing is closed, and the page says that this is not confirmed yet', async ({ page }) => {
+      let current = billingOff(account(access.plus));
+      const { membership } = await openMembership(page, () => current, {
+        'POST /account/billing/cancel-renewal': () => { current = billingOff(account({ ...access.plus, cancelling: true })); return { status: 202, body: operation('6c7d8e9f-0a1b-4c2d-8e3f-5a6b7c8d9e0f', 'failed', { kind: 'cancel_renewal', error: { code: 'processing_unavailable', retryable: true } }) }; },
+      });
+      await expect(membership.locator('#membership-submit')).toHaveCount(0);
+      await membership.locator('#membership-renewal').click();
+      await page.locator('#confirm-cancel-plan').click();
+      await expect(membership.locator('#membership-status')).toHaveText('Your cancellation is not confirmed yet. We keep trying until it is.');
+      await expect(membership.locator('#membership-renewal')).toHaveCount(0);
     });
 
     // Coming back to the tab has the session read again, which drops the page's requests.

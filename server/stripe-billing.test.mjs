@@ -561,6 +561,23 @@ test('the same plan pressed again after paying has the payment checked instead o
   f.api.handleBilling(f.ctx({requestKey:'check'},'/account/billing/reconcile'));await f.settle();assert.equal(f.access().kind,'paid');
 });
 
+for(const wait of [90_000,600_000])test(`a purchase that waits ${wait/1000} seconds in the queue still opens a session that runs 31 minutes`,async t=>{
+  const f=await fixture(t),{id}=f.start().body.operation;f.advance(wait);assert.equal(f.start().body.operation.id,id);
+  assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.checkouts[0].expires_at,Math.floor((f.now()+31*60_000)/1000));
+  const {operation}=f.api.handleBilling(f.ctx(undefined,`/account/billing/operations/${id}`,'GET')).body;assert.ok(operation.url);assert.equal(Date.parse(operation.expiresAt),f.state.checkouts[0].expires_at*1000);
+});
+
+test('a checkout that is run again after its answer was lost asks for the same session',async t=>{
+  const asked=[],stored=new Map();let stop=true;const f=await fixture(t),{createCheckout}=f.client;f.start();f.advance(120_000);f.api.refreshAvailability();
+  // Stripe answers a repeated key with the first session; the runner stops before it hears of that one.
+  f.client.createCheckout=async(fields,options)=>{asked.push([options.idempotencyKey,fields]);
+    if(!stored.has(options.idempotencyKey))stored.set(options.idempotencyKey,await createCheckout(fields,options));
+    if(stop){stop=false;f.advance(90_001);f.app.tasks.recover();throw new Error('synthetic lost response');}return structuredClone(stored.get(options.idempotencyKey));};
+  const task=f.app.tasks.claim({workerId:'stopped',kinds:f.queue.kinds,leaseMs:90_000});await f.queue.runTask(task);f.api.refreshAvailability();
+  assert.equal((await f.work()).result.status,'succeeded');assert.equal(asked.length,2);assert.deepEqual(asked[1],asked[0]);
+  assert.equal(f.state.checkouts.length,1);assert.ok(f.start().body.operation.url);
+});
+
 test('neither a checkout Stripe refuses to create nor one whose response was lost blocks the next one',async t=>{
   let refused=true;const f=await fixture(t,{hooks:{checkout:()=>{throw Object.assign(new Error('synthetic refusal'),{code:'provider_unavailable',refused});}}});
   f.start();assert.equal((await f.work()).result.status,'failed');
@@ -938,6 +955,19 @@ test('an account deleted while its renewal is a draft leaves nothing that can be
   assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.subscription.status,'canceled');assert.equal(f.state.invoice.auto_advance,false);
 });
 
+for(const known of [true,false])test(`a deletion that waited for Stripe goes on after a restore of a backup ${known?'with':'without'} the subscription`,async t=>{
+  const f=known?await subscriber(t):await durableFixture(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');f.app.store.db.prepare('VACUUM INTO ?').run(restored);
+  if(!known){f.start();await f.work();f.paid();f.api.handleBilling(f.ctx({requestKey:'paid'},'/account/billing/reconcile'));await f.settle();}
+  f.state.unavailable=true;await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});await f.work();
+  assert.deepEqual(readFileSync(deletionJournalPath(live),'utf8').trimEnd().split('\n').slice(1).map(line=>JSON.parse(line).kind),['account_closing']);
+  assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).deletionsRepeated,1);
+  settleRestored(restored);f.config.dbPath=restored;f.state.unavailable=false;await f.reopen();
+  assert.equal(f.app.store.db.prepare('SELECT closing_revision FROM justup_billing_accounts').get().closing_revision,1);
+  f.advance(120_000);await f.settle();f.advance(60_000);await f.reopen();assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM auth_accounts').get().n,0);
+  // A subscription the backup does not know is listed for the operator by the comparison with Stripe.
+  assert.equal(f.state.subscription.status,known?'canceled':'active');
+});
+
 test('a restore repeats the deletion of an account the backup knows as a subscriber',async t=>{
   const f=await subscriber(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');f.app.store.db.prepare('VACUUM INTO ?').run(restored);
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});await f.work();assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
@@ -1253,6 +1283,21 @@ test('a subscription that waits for a payment in a free week can be cancelled th
   const operation=f.press('cancel');assert.equal(f.access().paymentDue,true);assert.equal(f.access().cancelling,true);
   await f.settle();assert.equal(f.read(operation).status,'ready');assert.equal(f.state.subscription.status,'canceled');
   assert.equal(f.access().kind,'free');assert.equal(f.access().paymentDue,undefined);assert.equal(f.access().cancelling,undefined);
+});
+
+test('a cancellation is accepted while the queue is not running, and nothing else is',async t=>{
+  let running=true;const f=await changing(t,{storage:{readiness:()=>({capabilities:{stripeBilling:running}})}});
+  running=false;assert.deepEqual(f.api.capabilities(),{billing:false,cancelRenewal:true});
+  const operation=f.press('cancel');assert.equal(f.access().cancelling,true);
+  assert.throws(()=>f.press('resume'),{code:'billing_unavailable'});assert.throws(()=>f.start('another'),{code:'billing_unavailable'});
+  running=true;f.advance(3_600_000);f.api.refreshAvailability();await f.settle();assert.equal(f.read(operation).status,'ready');assert.equal(f.access().kind,'cancelled');
+});
+
+test('a cancellation pressed before another release is carried out by it',async t=>{
+  const f=await changing(t),operation=f.press('cancel'),sourceCommit='d'.repeat(40),next={sourceCommit,buildIdentity:'e'.repeat(64),policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit,version:'test-v1'})};
+  Object.assign(f.config,next);Object.assign(f.queueConfig,next);await f.reopen();f.api.refreshAvailability();
+  await f.settle();f.advance(120_000);f.api.refreshAvailability();await f.settle();
+  assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.access().kind,'cancelled');assert.ok(['ready','failed'].includes(f.read(operation).status));
 });
 
 test('a cancellation that finds no place in the queue is still accepted',async t=>{

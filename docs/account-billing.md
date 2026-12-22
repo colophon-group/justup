@@ -99,8 +99,9 @@ cancellation and has the account checked at once.
 
 ### When billing is closed
 
-Without current policy approval for the reader's language, or without a fresh signal from the queue, the page offers neither
-button. No checks run either, so cancellations Stripe does not have yet also wait, while Stripe goes on charging. The
+Without current policy approval for the reader's language, or without a fresh signal from the queue, nothing that can lead to a
+charge is accepted. A cancellation is accepted and stored as long as billing is configured (`capabilities.cancelRenewal`), and the
+page goes on offering it. No checks run meanwhile, so cancellations Stripe does not have yet wait, while Stripe goes on charging. The
 operator then cancels by hand:
 
 1. Find who is waiting. `SELECT account_id,subscription_id,customer_id FROM justup_billing_accounts WHERE cancel_requested=1`
@@ -134,8 +135,9 @@ All provider requests use the fixed Stripe API origin, pinned API version,
 five-second request bounds, a 32 KiB response ceiling and rejected redirects.
 The client checks the exact sandbox account before resource access. Mutations
 use private idempotency keys, one per attempt of an operation and step, because Stripe repeats
-a stored failure for the same key. Hosted checkout expires after
-30–31 minutes, uses the membership page for both return paths and
+a stored failure for the same key. Hosted checkout expires
+30–31 minutes after the queue asks Stripe for it, however long the request waited (up to 31 minutes); a repeated attempt sends the
+same end and gets the same session. It uses the membership page for both return paths and
 explicitly disables Managed Payments.
 
 ## Receive and reconcile provider events

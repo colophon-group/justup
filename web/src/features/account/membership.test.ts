@@ -6,7 +6,7 @@ import { DEFAULT_PLAN, membershipPlans, membershipView, planPrice } from './memb
 const reader = { id: 'reader', username: 'reader' };
 // Billing is on unless a test says otherwise; the page reads it from the session's capabilities.
 const session = (access: Partial<Session['access']>, user: Session['user'] = reader, billing = true) =>
-  ({ user, access: { kind: 'free', fullAccess: false, legacy: false, billingEnabled: billing && !!user, ...access }, capabilities: { billing } }) as unknown as Session;
+  ({ user, access: { kind: 'free', fullAccess: false, legacy: false, billingEnabled: billing && !!user, ...access }, capabilities: { billing, cancelRenewal: billing } }) as unknown as Session;
 const freeHint = 'No automatic charge at the end of your free period.';
 
 test('a visitor is offered the free week and signs in to buy', () => {
@@ -116,4 +116,13 @@ test('the plans are USD 3 a week and USD 10 a month in every language, monthly f
   assert.deepEqual(membershipPlans.map(plan => [plan.plan, planPrice(plan, 'en'), plan.per]), [['weekly', 'USD 3', '/week'], ['monthly', 'USD 10', '/month']]);
   for (const locale of ['de', 'fr', 'it', 'es'] as const) assert.deepEqual(membershipPlans.map(plan => planPrice(plan, locale)), ['USD 3', 'USD 10']);
   assert.equal(DEFAULT_PLAN, 'monthly');
+});
+
+test('while billing is closed the renewal can be cancelled but not resumed', () => {
+  const closed = (access: Partial<Session['access']>) => {
+    const current = session({ kind: 'paid', fullAccess: true, plan: 'monthly', until: '2027-01-05T12:00:00.000Z', ...access }, undefined, false);
+    return membershipView({ ...current, capabilities: { billing: false, cancelRenewal: true } }, 'en');
+  };
+  assert.deepEqual([closed({}).action, closed({}).renewal?.change], [null, 'cancel']);
+  assert.equal(closed({ cancelling: true }).renewal, null); assert.equal(closed({ kind: 'cancelled', renewalStopped: true }).renewal, null);
 });

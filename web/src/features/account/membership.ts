@@ -41,7 +41,7 @@ export interface MembershipView {
    */
   action: 'sign-in' | 'checkout' | 'manage' | null;
   /**
-   * With Plus or a payment due, while the server can bill: "Cancel renewal" or "Resume renewal". `confirm` is
+   * With Plus or a payment due: "Cancel renewal" or, while the server can bill, "Resume renewal". `confirm` is
    * what the dialog says before cancelling. `unconfirmed`: the reader has cancelled, Stripe does not have it yet,
    * and the reader can take it back.
    */
@@ -67,11 +67,17 @@ function cancelText(session: Session | null, locale: InterfaceLocale): string {
     : translate(locale, 'Your next period has started and its payment is already being taken. If you cancel now, you still pay for it and your access runs until it ends. Your searches and followed companies stay saved.');
 }
 
+/** What the reader can do about the renewal. Cancelling waits for Stripe on the server, so it is offered while billing is closed too. */
+function renewalChange(session: Session | null, stopped: boolean, confirm: string): MembershipView['renewal'] {
+  const open = session?.capabilities.billing === true;
+  if (session?.access.cancelling) return open ? { change: 'resume', unconfirmed: true } : null;
+  if (stopped) return open ? { change: 'resume' } : null;
+  return session?.capabilities.cancelRenewal === true ? { change: 'cancel', confirm } : null;
+}
+
 /** The renewal of a subscription that waits for a payment. */
 function unpaidRenewal(session: Session | null, locale: InterfaceLocale): MembershipView['renewal'] {
-  if (session?.capabilities.billing !== true) return null;
-  if (session.access.cancelling) return { change: 'resume', unconfirmed: true };
-  return { change: 'cancel', confirm: translate(locale, 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.') };
+  return renewalChange(session, false, translate(locale, 'Your last payment failed, so your subscription ends now and no further payment is taken. Your searches and followed companies stay saved.'));
 }
 
 export function membershipView(session: Session | null, locale: InterfaceLocale): MembershipView {
@@ -84,7 +90,7 @@ export function membershipView(session: Session | null, locale: InterfaceLocale)
       return {
         heading: 'Your Plus edition.', box: { kind: 'status', eyebrow: 'Plus active', line: accessText(state, locale).body },
         plans: false, current: session?.access.plan ?? null, action: billing ? 'manage' : null,
-        renewal: billing ? session?.access.cancelling ? { change: 'resume', unconfirmed: true } : session?.access.renewalStopped ? { change: 'resume' } : { change: 'cancel', confirm: cancelText(session, locale) } : null,
+        renewal: renewalChange(session, session?.access.renewalStopped === true, cancelText(session, locale)),
         hint: translate(locale, 'Cancelling renewal keeps access open through your paid period.'),
       };
     case 'payment-due':
