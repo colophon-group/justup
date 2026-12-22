@@ -40,25 +40,31 @@ export function createRequestedCompanies({db}) {
   const published=id=>{const found=entry(id);return found&&found.published_at!==null?JSON.parse(found.data_json):null;};
   const privateEntry=handle=>{const id=requestedCompanyId(db,handle);return id!==handle&&entry(id)?.published_at===null?id:null;};
   const allPublished=()=>db.prepare('SELECT data_json FROM justup_requested_companies WHERE published_at IS NOT NULL ORDER BY id').all().map(row=>JSON.parse(row.data_json));
-  // An account's ID for the company follows from its own requests alone: were it matched against the entry, whose
+  // Requests for one company share an entry, whoever made them: the same official domain, and the same name or website address.
+  const matching=candidate=>db.prepare('SELECT * FROM justup_requested_companies WHERE domain=? ORDER BY published_at IS NULL,id').all(hostOf(candidate.domain))
+    .find(row=>sameCompany(JSON.parse(row.data_json),candidate));
+  // The account's IDs for the company, from its own requests alone: were a private entry matched instead, whose
   // wording comes from the oldest request, equal or different IDs would tell the account that someone else asked.
-  function ownHandle(candidate,ownerId) {
-    if(ownerId===null)return null;
+  function ownIds(candidate,ownerId) {
+    if(ownerId===null)return [];
     return db.prepare("SELECT candidate_json FROM justup_company_requests WHERE owner_id=? AND status='accepted' AND candidate_json IS NOT NULL ORDER BY created_at,id").all(ownerId)
       .map(row=>JSON.parse(row.candidate_json))
-      .find(own=>own.companyId&&privateEntry(own.companyId)&&hostOf(own.domain)===hostOf(candidate.domain)&&sameCompany(own,candidate))?.companyId??null;
+      .filter(own=>own.companyId&&(published(catalogueId(own.companyId))||privateEntry(own.companyId))
+        &&hostOf(own.domain)===hostOf(candidate.domain)&&sameCompany(own,candidate))
+      .map(own=>catalogueId(own.companyId));
   }
-  // Requests for one company share an entry, whoever made them: the same official domain, and the same name or website address.
+  // The catalogue entry a researched candidate stands for, also when only this account's own wording leads to it.
+  // A match that is still private is not mentioned.
+  function publishedMatch(candidate,ownerId=null) {
+    const known=matching(candidate);
+    return known&&known.published_at!==null?known.id:ownIds(candidate,ownerId).find(published)??null;
+  }
   // Returns the catalogue ID of a published entry, and otherwise a handle of this account. Several of its handles may lead to one entry.
   function join(candidate,ownerId=null) {
-    const domain=hostOf(candidate.domain);
-    const known=db.prepare('SELECT * FROM justup_requested_companies WHERE domain=? ORDER BY published_at IS NULL,id').all(domain)
-      .find(row=>sameCompany(JSON.parse(row.data_json),candidate));
-    if(known&&known.published_at!==null)return known.id;
-    const own=ownHandle(candidate,ownerId);
+    const own=publishedMatch(candidate,ownerId)??ownIds(candidate,ownerId)[0];
     if(own)return own;
-    const id=known?.id??randomUUID(),handle=randomUUID();
-    if(!known)db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?,NULL)').run(id,domain,JSON.stringify(entryOf(id,candidate)));
+    const known=matching(candidate),id=known?.id??randomUUID(),handle=randomUUID();
+    if(!known)db.prepare('INSERT INTO justup_requested_companies VALUES(?,?,?,NULL)').run(id,hostOf(candidate.domain),JSON.stringify(entryOf(id,candidate)));
     db.prepare('INSERT INTO justup_requested_company_handles VALUES(?,?)').run(handle,id);
     return handle;
   }
@@ -92,5 +98,5 @@ export function createRequestedCompanies({db}) {
       db.prepare('UPDATE justup_company_setups SET revision=revision+1 WHERE company_id=?').run(id);
     return gone;
   }
-  return {catalogueId,published,allPublished,join,privateTo,withdraw,isPrivate:handle=>privateEntry(handle)!==null};
+  return {catalogueId,published,allPublished,publishedMatch,join,privateTo,withdraw,isPrivate:handle=>privateEntry(handle)!==null};
 }

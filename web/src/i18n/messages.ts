@@ -647,12 +647,6 @@ export const messages = {
     "Qualche dettaglio in più.",
     "Un poco más de información."
   ],
-  "A name. We’ll check the facts.": [
-    "Ein Name. Wir prüfen die Fakten.",
-    "Un nom. Nous vérifierons les faits.",
-    "Un nome. Verifichiamo i fatti.",
-    "Un nombre. Comprobaremos los datos."
-  ],
   "A particular division or career page": [
     "Eine bestimmte Sparte oder Karriereseite",
     "Une filiale ou une page carrières précise",
@@ -731,12 +725,6 @@ export const messages = {
     "Controlla le nuove posizioni",
     "Comprobar nuevas ofertas"
   ],
-  "Checking the lead.": [
-    "Wir prüfen den Hinweis.",
-    "Vérification de la piste.",
-    "Verifica della segnalazione.",
-    "Comprobando la pista."
-  ],
   "Clear sources.": [
     "Klare Quellen.",
     "Des sources claires.",
@@ -760,18 +748,6 @@ export const messages = {
     "Entreprises",
     "Aziende",
     "Empresas"
-  ],
-  "Company catalogue ↗": [
-    "Unternehmenskatalog ↗",
-    "Catalogue des entreprises ↗",
-    "Catalogo delle aziende ↗",
-    "Catálogo de empresas ↗"
-  ],
-  "Company found · please confirm": [
-    "Unternehmen gefunden · bitte bestätigen",
-    "Entreprise trouvée · à confirmer",
-    "Azienda trovata · da confermare",
-    "Empresa encontrada · confirma"
   ],
   "Company name or website": [
     "Unternehmensname oder Website",
@@ -845,23 +821,11 @@ export const messages = {
     "Trova un’azienda",
     "Buscar una empresa"
   ],
-  "Find company ↗": [
-    "Unternehmen finden ↗",
-    "Trouver l’entreprise ↗",
-    "Trova l’azienda ↗",
-    "Buscar empresa ↗"
-  ],
   "First seen": [
     "Zuerst gesehen",
     "Première détection",
     "Prima rilevazione",
     "Primera detección"
-  ],
-  "Following your lead…": [
-    "Wir gehen deinem Hinweis nach…",
-    "Nous suivons votre piste…",
-    "Seguiamo la tua segnalazione…",
-    "Siguiendo tu pista…"
   ],
   "Fresh jobs.": [
     "Frische Jobs.",
@@ -880,12 +844,6 @@ export const messages = {
     "Des postes récents.",
     "Offerte recenti.",
     "Empleos recientes."
-  ],
-  "Give us a lead. You’ll confirm the company before we record your request.": [
-    "Gib uns einen Hinweis. Du bestätigst das Unternehmen, bevor wir deine Anfrage speichern.",
-    "Donnez-nous une piste. Vous confirmerez l’entreprise avant l’enregistrement de votre demande.",
-    "Lasciaci una segnalazione. Confermerai l’azienda prima che registriamo la richiesta.",
-    "Danos una pista. Confirmarás la empresa antes de que registremos tu solicitud."
   ],
   "Good coverage starts with being clear about it.": [
     "Gute Abdeckung beginnt mit Transparenz.",
@@ -1013,18 +971,6 @@ export const messages = {
     "Non è questa azienda",
     "No es esta empresa"
   ],
-  "On the record.": [
-    "Festgehalten.",
-    "C’est enregistré.",
-    "Agli atti.",
-    "Queda registrado."
-  ],
-  "One good lead at a time.": [
-    "Ein guter Hinweis nach dem anderen.",
-    "Une bonne piste à la fois.",
-    "Una buona segnalazione alla volta.",
-    "Una buena pista cada vez."
-  ],
   "Open": [
     "Öffnen",
     "Ouvrir",
@@ -1103,12 +1049,6 @@ export const messages = {
     "Proposer une entreprise +",
     "Proponi un’azienda +",
     "Solicitar una empresa +"
-  ],
-  "Request recorded": [
-    "Anfrage gespeichert",
-    "Demande enregistrée",
-    "Richiesta registrata",
-    "Solicitud registrada"
   ],
   "Request this company ↗": [
     "Dieses Unternehmen vorschlagen ↗",
@@ -1228,12 +1168,6 @@ export const messages = {
     "Nome utente",
     "Nombre de usuario"
   ],
-  "View company ↗": [
-    "Unternehmen ansehen ↗",
-    "Voir l’entreprise ↗",
-    "Visualizza l’azienda ↗",
-    "Ver empresa ↗"
-  ],
   "WANTED": [
     "GESUCHT",
     "RECHERCHÉES",
@@ -1245,12 +1179,6 @@ export const messages = {
     "Site, secteur ou nom complet",
     "Sito, settore o nome completo",
     "Web, sector o nombre completo"
-  ],
-  "We’re looking for the right company. You’ll confirm the match before we record it.": [
-    "Wir suchen das richtige Unternehmen. Du bestätigst den Treffer, bevor wir ihn speichern.",
-    "Nous recherchons la bonne entreprise. Vous la confirmerez avant son enregistrement.",
-    "Cerchiamo l’azienda giusta. Confermerai la corrispondenza prima che venga registrata.",
-    "Buscamos la empresa correcta. Confirmarás la coincidencia antes de que la registremos."
   ],
   "What to include": [
     "Was soll erfasst werden?",
@@ -1816,17 +1744,11 @@ export const messages = {
     "Non siamo riusciti a identificare l’azienda con certezza. Prova il sito o il nome completo.",
     "No pudimos identificar esta empresa con seguridad. Prueba con su web o nombre completo."
   ],
-  "Your company request is recorded. Career-page collection is not confirmed.": [
-    "Deine Unternehmensanfrage ist erfasst. Die Erfassung der Karriereseite ist nicht bestätigt.",
-    "Votre demande est enregistrée. La collecte de la page carrière n’est pas confirmée.",
-    "La tua richiesta è registrata. La raccolta della pagina carriere non è confermata.",
-    "Tu solicitud está registrada. La recopilación de la página de empleo no está confirmada."
-  ],
   "Identity requested · collection not confirmed": [
     "Identität angefragt · Erfassung nicht bestätigt",
     "Identité demandée · collecte non confirmée",
-    "Identità richiesta · raccolta non confermata",
-    "Identidad solicitada · recopilación no confirmada"
+    "In fase di aggiunta",
+    "En proceso de alta"
   ],
   "Monitoring": [
     "Wird überwacht",
@@ -2102,6 +2024,29 @@ export const messages = {
   "{count} company": ["{count} Unternehmen", "{count} entreprise", "{count} azienda", "{count} empresa"],
   "{count} companies": ["{count} Unternehmen", "{count} entreprises", "{count} aziende", "{count} empresas"],
   "Company career pages": ["Karriereseiten der Unternehmen", "Sites carrière des entreprises", "Pagine carriere delle aziende", "Páginas de empleo de empresas"],
+  "Already in our catalogue": ["Bereits in unserem Katalog", "Déjà dans notre catalogue", "Già nel nostro catalogo", "Ya está en el catálogo"],
+  "Company found": ["Unternehmen gefunden", "Entreprise trouvée", "Azienda trovata", "Empresa encontrada"],
+  "Find company": ["Unternehmen finden", "Trouver l’entreprise", "Trova l’azienda", "Buscar empresa"],
+  "Finding the company…": ["Unternehmen wird gesucht…", "Recherche de l’entreprise…", "Ricerca dell’azienda…", "Buscando la empresa…"],
+  "Its company profile is ready. Next, we’ll start checking its career page for jobs.": ["Das Unternehmensprofil ist bereit. Als Nächstes prüfen wir die Karriereseite auf Stellen.", "Son profil est prêt. Nous allons ensuite rechercher des offres sur sa page carrière.", "Il suo profilo è pronto. Ora inizieremo a controllare le offerte sulla sua pagina carriere.", "Su perfil está listo. A continuación empezaremos a monitorizar su página de empleo en busca de ofertas."],
+  "Jobs will appear once we start checking the company’s career page.": ["Stellen erscheinen, sobald wir die Karriereseite des Unternehmens prüfen.", "Les offres apparaîtront dès que nous vérifierons la page carrière de l’entreprise.", "Le offerte appariranno quando inizieremo a controllare la pagina carriere dell’azienda.", "Las ofertas aparecerán cuando empecemos a monitorizar la página de empleo de la empresa."],
+  "Enter the company’s official website, with https://. Links to application portals don’t work here.": ["Gib die offizielle Website des Unternehmens mit https:// ein. Links zu Bewerbungsportalen funktionieren hier nicht.", "Indiquez le site officiel de l’entreprise, avec https://. Les liens vers des portails de candidature ne fonctionnent pas ici.", "Inserisci il sito ufficiale dell’azienda, con https://. I link a portali di candidatura non bastano.", "Escribe la web oficial de la empresa, con https://. No sirven los enlaces a portales de candidaturas."],
+  "These links lead to different websites. Which one is the company’s official website?": ["Diese Links führen zu verschiedenen Websites. Welche ist die offizielle Website des Unternehmens?", "Ces liens mènent à des sites différents. Lequel est le site officiel de l’entreprise ?", "Questi link portano a siti diversi. Qual è il sito ufficiale dell’azienda?", "Estos enlaces llevan a webs distintas. ¿Cuál es la web oficial de la empresa?"],
+  "Company research is temporarily unavailable.": ["Die Unternehmenssuche ist vorübergehend nicht verfügbar.", "La recherche d’entreprises est momentanément indisponible.", "La ricerca di aziende non è al momento disponibile.", "La búsqueda de empresas no está disponible en este momento."],
+  "Company research has reached its spending limit.": ["Die Unternehmenssuche hat ihr Limit erreicht.", "La recherche d’entreprises a atteint sa limite.", "La ricerca di aziende ha raggiunto il suo limite.", "La búsqueda de empresas ha alcanzado su límite."],
+  "The request limit has been reached.": ["Das Limit für Anfragen ist erreicht.", "La limite de demandes est atteinte.", "Il limite di richieste è stato raggiunto.", "Se ha alcanzado el límite de solicitudes."],
+  "This company was already confirmed.": ["Dieses Unternehmen wurde bereits bestätigt.", "Cette entreprise a déjà été confirmée.", "Questa azienda è già stata confermata.", "Esta empresa ya se ha confirmado."],
+  "Name or website": ["Name oder Website", "Nom ou site web", "Nome o sito web", "Nombre o web"],
+  "On the list.": ["Auf der Liste.", "Sur la liste.", "In lista.", "En la lista."],
+  "Plus members get priority.": ["Plus-Mitglieder haben Vorrang.", "Les membres Plus sont prioritaires.", "I membri Plus hanno la priorità.", "Los miembros Plus tienen prioridad."],
+  "See company coverage ↗": ["Abdeckung ansehen ↗", "Voir la couverture ↗", "Vedi la copertura ↗", "Ver cobertura ↗"],
+  "See the company ↗": ["Unternehmen ansehen ↗", "Voir l’entreprise ↗", "Vedi l’azienda ↗", "Ver la empresa ↗"],
+  "Track your request": ["Anfrage verfolgen", "Suivre votre demande", "Segui la tua richiesta", "Seguir tu solicitud"],
+  "We start adding it": ["Wir beginnen mit der Aufnahme", "Nous commençons l’ajout", "Iniziamo ad aggiungerla", "Empezamos a añadirla"],
+  "We’ll find the company first. You confirm it before we add it.": ["Wir finden zuerst das Unternehmen. Du bestätigst es, bevor wir es aufnehmen.", "Nous trouvons d’abord l’entreprise. Vous confirmez son identité avant l’ajout.", "Prima troviamo l’azienda. La confermi tu prima che la aggiungiamo.", "Primero encontramos la empresa. Tú la confirmas antes de añadirla."],
+  "Yes, request priority ↗": ["Ja, Priorität anfragen ↗", "Oui, demander la priorité ↗", "Sì, richiedi la priorità ↗", "Sí, solicitar prioridad ↗"],
+  "Your request gets priority.": ["Deine Anfrage hat Priorität.", "Votre demande est prioritaire.", "La tua richiesta ha la priorità.", "Tu solicitud tiene prioridad."],
+  "{company} is in the catalogue.": ["{company} ist im Katalog.", "{company} est au catalogue.", "{company} è nel catalogo.", "{company} está en el catálogo."],
   "Being added": ["Wird hinzugefügt", "Ajout en cours", "In fase di aggiunta", "En proceso de alta"],
   "Jobs not available yet": ["Stellen noch nicht verfügbar", "Offres pas encore disponibles", "Offerte non ancora disponibili", "Ofertas aún no disponibles"],
   "Updates paused": ["Aktualisierungen pausiert", "Mises à jour suspendues", "Aggiornamenti in pausa", "Actualizaciones pausadas"],
