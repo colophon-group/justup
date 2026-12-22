@@ -250,6 +250,8 @@ class DeployTest(unittest.TestCase):
 
                     for name in ("set_link", "set_activating", "systemctl"):
                         setattr(self.host, name, dying(getattr(self.host, name)))
+                    # The report after a finished activation is not one of its steps.
+                    self.host.status = lambda: None
                     crashed = False
                     try:
                         self.deploy(1) if action == "deploy" else self.host.rollback()
@@ -266,7 +268,7 @@ class DeployTest(unittest.TestCase):
                         self.deploy(1 - [build for _, build in RELEASES].index(good))
                     self.assertEqual(self.host.status()["current"]["buildId"], good)
             self.assertFalse(crashed)
-            self.assertGreater(step, 5)
+            self.assertGreater(step, 10)
 
     def test_a_signal_during_activation_returns_to_the_release_before(self):
         self.install()
