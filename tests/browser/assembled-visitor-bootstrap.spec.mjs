@@ -290,7 +290,8 @@ test('a session check finishes an acknowledged deletion whose renewal was lost a
   const text = 'Written while the renewal is missing';
   await page.locator('#query').fill(text);
   await checkSession(page);
-  await expect.poll(() => runtime.workspaces()[0]?.drafts.new).toBe(text);
+  // Saves in the background keep five seconds between them.
+  await expect.poll(() => runtime.workspaces()[0]?.drafts.new, { timeout: 10_000 }).toBe(text);
   await expect(page.locator('#query')).toHaveValue(text);
   await expect(page.locator('#workspace-sync-status')).toBeEmpty();
   await expect(page.locator('#workspace-conflict')).toHaveCount(0);

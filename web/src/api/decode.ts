@@ -699,6 +699,7 @@ export function decodeSession(value: unknown): Session {
       legacy: access.legacy === undefined ? false : flag(access.legacy, "welcome period"),
       billingEnabled: flag(access.billingEnabled, "billing status"),
       ...(access.until === undefined ? {} : { until: access.until === null ? null : date(access.until) }),
+      ...(access.paymentDue === undefined ? {} : { paymentDue: flag(access.paymentDue, "payment status") }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),
       ...(access.subscribed === undefined ? {} : { subscribed: flag(access.subscribed, "subscription status") }),
