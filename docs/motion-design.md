@@ -74,7 +74,7 @@ With reduced motion, a ready job appears without a wipe, translation, or fade, a
 
 New matching positions are added automatically in first-observed order. The count is a navigation shortcut to positions already inserted; it is never an “apply updates” gate.
 
-When results are the reader’s current context, retain the visible position’s offset from the viewport. Preserve the same browser page elements (DOM nodes), focus, text selection and pointer targets. While someone edits the search or reads the header, keep that field or header stable instead of scrolling the document to maintain a result below it. Do not auto-scroll to the newest position.
+When results are the reader’s current context, retain the visible position’s offset from the viewport. Preserve the same browser page elements (DOM nodes), focus, text selection and pointer targets. While someone edits the search or reads the header, keep that field or header stable instead of scrolling the document to maintain a result below it. A field that keeps the focus after the reader has scrolled it off the screen no longer counts. Do not auto-scroll to the newest position.
 
 Avoid changing the list during an active drag, touch scroll, or text selection. Coalesce events during the gesture and apply them once it settles, with the same reading anchor. Do not wait for a button click. Events for a superseded search revision cannot appear in the edited search.
 
