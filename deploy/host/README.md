@@ -200,8 +200,22 @@ node deploy/host/backup-set.mjs opened/set <backupPublicKey>
 The last command refuses a backup of another host, a changed or exchanged file, one that is seven days old, and a
 journal copied before its database. It prints when each file was copied and unpacks
 the database beside its compressed file. Deletions after the time of the journal are not
-in it, and nothing else shows them: compare that time with the moment the host was lost. A set holds a journal too: use
-the newer one of that and the latest journal.
+in it, and nothing else shows them: compare that time with the moment the host was lost. For a set of another schema
+epoch it names both numbers: use the release that wrote it.
+
+A set is restored with the newest journal. That can be older than the set, because the first run of a day sends a journal
+before it copies the database. Such a journal lacks what was deleted meanwhile, and those accounts would come back. So check
+the two together, once the journal is opened into `opened/journal` in the same way:
+
+```sh
+node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
+```
+
+When it refuses with `journal_older_than_database`, use the journal of the set itself, and run the command again:
+
+```sh
+rm -r opened/journal && cp -R opened/set opened/journal
+```
 
 ### Drill
 
@@ -213,6 +227,7 @@ synthetic data:
 mkdir opened/drill
 export JUSTUP_DB_PATH=$PWD/opened/drill/preview.sqlite JUSTUP_ORIGIN=http://127.0.0.1:8787 JUSTUP_ALLOW_LOCAL_HTTP=true
 export JUSTUP_TRUSTED_INGRESS_SECRET=$(printf 'A%.0s' $(seq 43))
+node deploy/host/backup-set.mjs opened/set <backupPublicKey> opened/journal
 cp opened/journal/deletion-journal.jsonl opened/drill/
 cp opened/set/preview.sqlite opened/drill/restored.sqlite
 node server/main.mjs --prepare-restored-db opened/drill/restored.sqlite
@@ -245,14 +260,14 @@ set, its copies and the replaced database. Work as root.
    ```
 
 3. [Stop Justup](#stop-justup), if it is not stopped yet.
-4. Check the set, put the present database aside, and prepare the set with the journal. On the same host leave out the three
-   lines that name `deletion-journal.jsonl` or `$aside/journal`:
+4. Check the set together with the journal, put the present database aside, and prepare the set. On the same host leave out
+   `$aside/journal` in the check and the two lines that name `deletion-journal.jsonl`. When the check refuses with
+   `journal_older_than_database`, use the journal of the set itself, as [above](#open-a-backup):
 
    ```sh
    cd /srv/justup_preview/current/app
    state=/srv/justup_preview/state aside=/srv/justup_preview/restore
-   ../runtime/bin/node deploy/host/backup-set.mjs $aside/set <backupPublicKey>
-   ../runtime/bin/node deploy/host/backup-set.mjs $aside/journal <backupPublicKey>
+   ../runtime/bin/node deploy/host/backup-set.mjs $aside/set <backupPublicKey> $aside/journal
    install -d -m 700 $aside/old
    mv $state/deletion-journal.jsonl $aside/old/
    install -o justup-preview-api -g justup-preview-state -m 640 $aside/journal/deletion-journal.jsonl $state/deletion-journal.jsonl
@@ -287,7 +302,9 @@ set, its copies and the replaced database. Work as root.
    ```
 
    Then run `systemctl enable --now` for the API, the runner and, last, the tunnel, and `justup-deploy start-ingest`.
-6. Run `justup-deploy start-backups restored`, and `systemctl start justup-backup.service` to see it succeed.
+6. On the same host, move the set of the day from `backups/` to `restore/` first: while it is there, the restored database is
+   copied only on the next UTC day. Then run `justup-deploy start-backups restored`, and
+   `systemctl start justup-backup.service` to see it succeed.
 7. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and `opened` and the downloaded
    objects on the owner's machine.
 
