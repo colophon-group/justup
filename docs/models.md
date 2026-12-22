@@ -80,26 +80,37 @@ default below.
 | `COMPANY_DAILY_LIMIT_NANODOLLARS` | 0.60 USD | Company resolution, per UTC day. |
 | `ACCOUNT_DAILY_LIMIT_NANODOLLARS` | 0.25 USD | One account, per UTC day. |
 
-Readers share each daily limit by their current access (`spendSubject`). This holds for the day without the part held
-back for the Wire, for each workload's daily limit, and for the [AI filter](matching.md)'s day:
+Readers share each limit by their current access (`spendSubject`). This holds for the rolling month and the day, both
+without the part held back for the Wire (0.15 USD a day, 4.80 USD in 32 days), for each workload's daily limit, and for
+the [AI filter](matching.md)'s month and day:
 
-| Readers | Most they may use together | Day (1.15 USD) | Search (1.00 USD) | Company resolution (0.60 USD) | AI filter (0.50 USD) |
-| --- | --- | --- | --- | --- | --- |
-| Without full access: visitors and accounts without a free week or paid access | 40 % | 0.46 USD | 0.40 USD | 0.24 USD | 0.20 USD |
-| The above and readers in a free week | 70 % | 0.805 USD | 0.70 USD | 0.42 USD | 0.35 USD |
-| Everyone, with paid access and former-Jobseek welcome months | 100 % | 1.15 USD | 1.00 USD | 0.60 USD | 0.50 USD |
+| Readers | Most they may use together | Month (35.20 USD) | Day (1.15 USD) | Search (1.00 USD) | Company resolution (0.60 USD) | AI filter, month (4.50 USD) | AI filter, day (0.50 USD) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Without full access: visitors and accounts without a free week or paid access | 40 % | 14.08 USD | 0.46 USD | 0.40 USD | 0.24 USD | 1.80 USD | 0.20 USD |
+| The above and readers in a free week | 70 % | 24.64 USD | 0.805 USD | 0.70 USD | 0.42 USD | 3.15 USD | 0.35 USD |
+| Everyone, with paid access and former-Jobseek welcome months | 100 % | 35.20 USD | 1.15 USD | 1.00 USD | 0.60 USD | 4.50 USD | 0.50 USD |
 
-A subject without a tier counts as a reader without full access. Work for no reader (`subject:null`) counts against
-the day and its workload only. The runner and the API refuse to start when 40 % of the daily or search limit is
-smaller than one typical search reservation.
+What the Wire spends beyond its part comes off the month or day before the shares are taken, so the shares of readers
+without paid access shrink and the 30 % for paid readers stays 30 % of the rest. Once readers without paid access have
+used more than the smaller shares would allow, the Wire gets its own part and no more.
 
-A reservation is refused at the first limit it would cross, in this order: halt, month, day, workload, reader share,
-subject. For a reader without paid access, a full day, workload or share is one refusal, `share`. The runner enforces the limits when it dispatches a request. The API checks the same limits read-only when
+A subject without a tier counts as a reader without full access. A paying reader whose payment is being checked keeps
+the paid tier here, though not full access. Work for no reader (`subject:null`) counts against the month, the day and
+its workload only. The runner and the API refuse to start when some reader could not run one typical search: when it
+does not fit the visitor or account limit, or 40 % of the search limit, of the month, or of a day on which the Wire
+spends its whole limit. The runner checks the largest company resolution reservation the same way, without the visitor
+limit, because company requests need an account.
+
+A reservation is refused at the first limit it would cross, in this order: halt, month, reader share of the month, day,
+workload, reader share of the day, subject. For a reader without paid access, a full day, workload or daily share is one
+refusal, `share`; a full share of the month is `share_month`. A reservation for a task first checks, in the same
+transaction, that the task is still running, so a deleted reader gets no new rows. The runner enforces the limits when it dispatches a request. The API checks the same limits read-only when
 a search is submitted, using a typical search reservation, and refuses early:
 
 | Refusal | Code | Message |
 | --- | --- | --- |
 | Share of readers without paid access | `free_searches_used` (429) | Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work. |
+| Share of the month for readers without paid access | `free_searches_used_month` (429) | Free searches have reached their limit for the last 32 days. Try again later. Your saved searches and their results still work. |
 | Month, or the day or workload for a paid reader | `model_budget_exhausted` (503) | Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work. |
 | An account's daily limit | `search_limit` (429) | You have reached today's limit for new searches. Your saved searches and their results still work. |
 | A visitor's daily limit | `task_limit` (429) | The task limit has been reached. |
@@ -135,7 +146,7 @@ valid zero result remains valid.
 
 The prompt version is a hash of the instructions and the schema. An identical model input (query, prior search,
 capabilities and repair) with the same model and prompt version is answered from a ten-minute cache and compiled
-again against the current catalogue. A cached answer costs nothing and counts against no limit. Each row belongs to the owner who first asked; a
+again against the current catalogue. A cached answer costs nothing and counts against no limit. Only an answer the compiler accepts is cached. Each row belongs to the owner who first asked; a
 visitor's rows move to the account at sign-in, and they are deleted with that owner. The runner's cleanup cycle
 removes expired rows every minute.
 

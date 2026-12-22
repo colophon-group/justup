@@ -5,8 +5,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { createIntentService,compileIntent,intentCapabilities,primaryFilter,intentModelInput,INTENT_CACHE_TTL_MS } from './intent.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { ANTHROPIC_PROVIDER,readModelLimits } from './anthropic.mjs';
+import { ANTHROPIC_PROVIDER,createModelClient,readModelLimits } from './anthropic.mjs';
 import { createFakeModelClient,FAKE_MODEL,providerError } from './model-fake.mjs';
+import { createRunner } from './runner.mjs';
+import { createTasks } from './tasks.mjs';
 
 const at=Date.parse('2026-10-31T16:00:00Z');
 const FIELDS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
@@ -38,6 +40,21 @@ function fixture(answers={search_intent:async()=>output({titleAny:['backend']})}
   async function run(id) { const t=records.get(id);Object.assign(t,{status:'running',leaseToken:`lease-${id}`,leaseUntil:clock+60000});const result=await service.runTask({...t});if(!result.committed)tasks.complete(id,t.leaseToken,result);return {result,task:t,projection:service.taskResult(t,{accountId:t.ownerId})}; }
   return {db,ledger,tasks,records,jobs,feed,service,ctx,route,run,get deletions(){return deletions;},setGeneration:v=>generation=v,setClock:v=>clock=v,setAccess:v=>currentAccess=v};
 }
+
+test('a reader deleted while a provider call waits to retry gets no new spend rows and no second request',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const tasks=createTasks({db}),ledger=createSpendLedger({db,limits:{[ANTHROPIC_PROVIDER]:readModelLimits({})}});
+  let requests=0,paused,resume;const pausing=new Promise(resolve=>paused=resolve);
+  const client=createModelClient({ledger,apiKey:'synthetic-anthropic-key-value',fetch:async()=>{requests++;return Response.json({type:'error',error:{type:'rate_limit_error',message:'Slow down.'}},{status:429});},
+    sleep:()=>{paused();return new Promise(resolve=>resume=resolve);}});
+  const feed={eligibleJobs:()=>[job('a')],generation:()=>'g1',coverage:()=>({verifiedAt:new Date().toISOString(),stale:false}),publicJob:j=>({id:j.id,title:j.title})};
+  const service=createIntentService({db,feed,tasks,client,recordDeletion:()=>{},ownerAuthority:id=>({account:{id},access:{kind:'free'}})});
+  await service.route({method:'POST',path:'/searches',url:new URL('https://preview.example/api/v1/searches'),body:{query:'backend',requestKey:'one'},accountId:'owner',viewer:{account:{id:'owner'},access:{kind:'free'}}});
+  const running=createRunner({tasks,handlers:{search_intent:(task,options)=>service.runTask(task,options)}}).runOnce();
+  await pausing;const rows=()=>db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope_key='owner'").get().n;
+  assert.equal(rows(),1);tasks.deleteOwner('owner');ledger.deleteOwner('owner');resume();await running;
+  assert.equal(rows(),0);assert.equal(requests,1);
+});
 
 test('compiler normalizes dataset aliases and rejects unavailable values with exact paths',()=>{
   const caps=intentCapabilities([job('a')]);
@@ -268,6 +285,14 @@ test('held-out compiler fixtures enforce acceptance, warning and unsafe-output r
     if(result.ok)assert.equal(result.value.warnings.length>0,item.expected==='warning',item.id);
   }
 });
+test('an answer the compiler rejects is not cached, so the same text is asked again',async t=>{
+  let calls=0,companies=['nowhere'];const f=fixture({search_intent:async()=>{calls++;return output({companyInclude:companies});}});t.after(()=>f.db.close());
+  const first=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'one'});
+  assert.equal((await f.run(first.body.task.id)).task.errorCode,'invalid_output');assert.equal(calls,2,'the answer and its repair');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM justup_intent_cache').get().n,0);
+  companies=['acme'];const second=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'two'},'someone-else');
+  assert.equal((await f.run(second.body.task.id)).task.status,'succeeded');assert.equal(calls,3);
+});
 test('identical model input is answered from the cache for ten minutes and compiled again each time',async t=>{
   let calls=0;const f=fixture({search_intent:async()=>{calls++;return output({companyInclude:['acme']});}});t.after(()=>f.db.close());
   const first=await f.route('POST','/searches',{query:'Acme jobs',requestKey:'one'});assert.equal((await f.run(first.body.task.id)).task.status,'succeeded');
@@ -286,9 +311,9 @@ test('identical model input is answered from the cache for ten minutes and compi
 test('a search the budget cannot cover is refused at submission without a task',async t=>{
   let refusal=null;const asked=[];const f=fixture(undefined,{budget:input=>{asked.push(input);return refusal;}});t.after(()=>f.db.close());
   await f.route('POST','/searches',{query:'backend',requestKey:'one'});assert.deepEqual(asked,[{subject:{scope:'account',id:'owner',tier:'open'}}]);
-  for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted',503],['workload','model_budget_exhausted',503],['share','free_searches_used',429],['account','search_limit',429],['visitor','task_limit',429]]){
+  for(const [scope,code,status] of [['day','model_budget_exhausted',503],['month','model_budget_exhausted',503],['workload','model_budget_exhausted',503],['share','free_searches_used',429],['share_month','free_searches_used_month',429],['account','search_limit',429],['visitor','task_limit',429]]){
     refusal={code:'budget_exhausted',scope};
-    await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&(scope==='month'?e.retryAfter===null:e.retryAfter>0),scope);
+    await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:`k-${scope}`}),e=>e.code===code&&e.status===status&&(scope.endsWith('month')?e.retryAfter===null:e.retryAfter>0),scope);
   }
   refusal={code:'budget_halted',scope:'halt'};
   await assert.rejects(f.route('POST','/searches',{query:'backend',requestKey:'halted'}),{code:'dependency_unavailable',status:503});

@@ -280,6 +280,7 @@ for (const width of [1411, 390]) {
 test.describe('spend limits', () => {
   test.use({ timezoneId: 'America/Phoenix' });
   for (const [reason, text] of [['research_limit_free', 'Today’s free company requests are used up. They are back at 17:00.'],
+    ['research_limit_free_month', 'Free company requests have reached their limit for the last 32 days. Try again later.'],
     ['research_limit_day', 'Company research has reached today’s limit. Try again after 17:00.'],
     ['research_limit_month', 'Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.']]) {
     test(`a lookup stopped by the ${reason} spend limit says when research resumes`, async ({ page }) => {

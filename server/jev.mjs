@@ -68,9 +68,9 @@ export function readJevLimits(env = process.env) {
     accountDailyNanodollars: integerEnv(env, 'JEV_ACCOUNT_DAILY_LIMIT_NANODOLLARS') ?? DEFAULT_LIMITS.accountDailyNanodollars,
   };
   if (limits.monthlyNanodollars > JEV_MAX_MONTHLY_LIMIT_NANODOLLARS) throw new Error('The JEV monthly limit must stay one full-context request below 5 USD.');
-  // A share below one batch would shut those readers out all day.
-  if (readerShare(limits.dailyNanodollars, 'open') < JEV_MAX_RESERVATION_NANODOLLARS) {
-    throw new Error('The JEV daily limit is too small: readers without full access could not check one batch.');
+  // A share or a per-reader limit below one batch would shut readers out all day.
+  if (Math.min(readerShare(limits.dailyNanodollars, 'open'), limits.visitorDailyNanodollars, limits.accountDailyNanodollars) < JEV_MAX_RESERVATION_NANODOLLARS) {
+    throw new Error('The JEV daily limits are too small: some readers could not check one batch.');
   }
   return limits;
 }
@@ -250,7 +250,9 @@ export function createJevClient({ ledger, apiKey, fetch: fetchImpl = globalThis.
               if (Number.isFinite(delay)) backoffMs = Math.max(backoffMs, delay);
             }
             await response.body?.cancel().catch(() => {});
-            // A rejected key stays rejected: halt instead of retrying and paying each time.
+            // An error status answers no question and reports no billable tokens, so it costs nothing.
+            settle(0);
+            // A rejected key stays rejected: halt instead of retrying on every task.
             if ([401, 403].includes(response.status)) ledger.halt(JEV_PROVIDER, 'provider_auth');
             throw new JevError([401, 403].includes(response.status) ? 'provider_auth'
               : RETRYABLE.has(response.status) && backoffMs <= 5000 ? 'provider_unavailable' : 'provider_rejected');
@@ -270,7 +272,7 @@ export function createJevClient({ ledger, apiKey, fetch: fetchImpl = globalThis.
           latencyMs: Math.max(0, now() - started), requestBytes: plan.requestBytes,
           reservedInputTokens: plan.reservation.inputTokens, reservedNanodollars, costNanodollars };
       } catch (error) {
-        // No usable reply: the provider may have billed it, so the reservation is spent.
+        // No reply, or one that cannot be read: the provider may have billed it, so the reservation is spent.
         if (!settled) { settle(null); ambiguousAttempts++; }
         const code = signal?.aborted ? 'cancelled' : error instanceof JevError ? error.code : 'provider_unavailable';
         if (retry >= maxRetries || !['provider_unavailable', 'provider_timeout'].includes(code)) throw new JevError(code, { attempts, ambiguousAttempts });

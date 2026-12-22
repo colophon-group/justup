@@ -10,8 +10,8 @@ const SUBJECT_SCOPES = ['visitor', 'account'];
 const LIMIT_KEYS = ['monthlyNanodollars', 'dailyNanodollars', 'visitorDailyNanodollars', 'accountDailyNanodollars'];
 // Optional: per-workload daily limits, and the part of the day kept for one workload.
 const OPTIONAL_KEYS = ['workloadDailyNanodollars', 'heldBackDailyNanodollars'];
-// The most of each daily limit, in percent, that readers of a tier may use
-// together with every tier before it. Paid readers may use all of it.
+// The most of the month and of each daily limit, in percent, that readers of a tier
+// may use together with every tier before it. Paid readers may use all of it.
 const TIERS = ['open', 'trial', 'paid'];
 const SHARE_PERCENT = Object.freeze({ open: 40, trial: 70 });
 const WORKLOAD = /^[a-z][a-z0-9_]{0,31}$/u;
@@ -31,7 +31,9 @@ export const MONTH_WINDOW_DAYS = 32;
 
 export const readerShare = (limitNanodollars, tier) => Math.floor(limitNanodollars * SHARE_PERCENT[tier] / 100);
 // The subject a reader's spend counts against, from the reader's current access.
-export const spendSubject = (id, viewer) => ({ scope: viewer?.visitor ? 'visitor' : 'account', id, tier: accessTier(viewer?.access) });
+// live: whether the task that spends still runs. reserve asks it inside its own
+// transaction, so a reader deleted meanwhile gets no new rows.
+export const spendSubject = (id, viewer, live) => ({ scope: viewer?.visitor ? 'visitor' : 'account', id, tier: accessTier(viewer?.access), ...(live ? { live } : {}) });
 // A visitor, or an account whose tier is missing, counts as 'open'.
 const tierOf = (subject) => subject.scope === 'visitor' ? 'open' : subject.tier ?? 'open';
 
@@ -56,7 +58,8 @@ function checkedLimits(provider, limits) {
 // A process that only deletes owner rows passes none. Spend of 'open' and 'trial'
 // readers is also counted in anonymous rows of those scopes, which survive owner
 // deletion. heldBackDailyNanodollars names the part of the day that only that
-// workload may use; the reader shares apply to what is left.
+// workload may use. What the workload spends beyond it comes off the rest before
+// the reader shares are taken, and never out of the part left to paid readers.
 export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
   if (!db || typeof now !== 'function' || !limits || typeof limits !== 'object') throw new TypeError('A database is required.');
   const configured = new Map(Object.entries(limits).map(([provider, value]) => [provider, checkedLimits(provider, value)]));
@@ -106,26 +109,42 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
   }
   // The first limit a new reservation would pass, or null. scope names it:
   // month, day, workload, or the subject's own 'visitor' or 'account'. For an
-  // 'open' or 'trial' reader every daily limit of the app is the 'share' it leaves them.
+  // 'open' or 'trial' reader every daily limit of the app is the 'share' it
+  // leaves them, and 'share_month' is their part of the rolling month.
   function refusal(provider, value, { workload, subject, amountNanodollars }) {
     if (halted(provider)) return { code: 'budget_halted', scope: 'halt' };
     const today = utcDay(now()), exceeds = (used, limit) => used + amountNanodollars > limit;
     if (exceeds(spent(provider, 'app', '', monthStart(today)), value.monthlyNanodollars)) return { code: 'budget_exhausted', scope: 'month' };
     const heldBack = value.heldBackDailyNanodollars, workloadLimit = value.workloadDailyNanodollars[workload];
+    const spentBy = (tiers, fromDay) => tiers.reduce((sum, tier) => sum + spent(provider, tier, '', fromDay), 0);
+    // The two windows with reader shares, and what the shares of one are taken from: its
+    // limit without the held-back parts, or without what those workloads have spent (with
+    // extra, for this workload) where that is more.
+    const month = { limit: value.monthlyNanodollars, days: MONTH_WINDOW_DAYS, from: monthStart(today) };
+    const day = { limit: value.dailyNanodollars, days: 1, from: today };
+    const heldBackSpend = (name, { from }, extra) => spentOn(provider, 'app', name, from) + (name === workload ? extra : 0);
+    const sharedBase = (window, extra = 0) => Object.entries(heldBack)
+      .reduce((left, [name, part]) => left - Math.max(part * window.days, heldBackSpend(name, window, extra)), window.limit);
     // What the day leaves for work nothing is held back for, and what that work has used of it.
     const sharedDay = value.dailyNanodollars - total(heldBack);
     const sharedDaySpent = () => spent(provider, 'app', '', today) - Object.keys(heldBack).reduce((sum, name) => sum + spentOn(provider, 'app', name, today), 0);
     const limited = subject && tierOf(subject) !== 'paid' ? tierOf(subject) : null;
+    // An 'open' reader needs room in both shares: 'open' spend counts in both, 'trial' spend only in the wider one.
+    const shares = [['open', ['open']], ['trial', ['open', 'trial']]].filter(([, tiers]) => tiers.includes(limited));
+    if (shares.some(([share, tiers]) => exceeds(spentBy(tiers, month.from), readerShare(sharedBase(month), share)))) return { code: 'budget_exhausted', scope: 'share_month' };
     const daily = (scope) => ({ code: 'budget_exhausted', scope: limited ? 'share' : scope });
     if (exceeds(spent(provider, 'app', '', today), value.dailyNanodollars)
         || (heldBack[workload] === undefined && exceeds(sharedDaySpent(), sharedDay))) return daily('day');
     if (workloadLimit !== undefined && exceeds(spentOn(provider, 'app', workload, today), workloadLimit)) return daily('workload');
-    // An 'open' reader needs room in both shares: 'open' spend counts in both shares, 'trial' spend only in the wider one.
-    if (limited) for (const [share, tiers] of [['open', ['open']], ['trial', ['open', 'trial']]]) {
-      if (!tiers.includes(limited)) continue;
-      const used = (count) => tiers.reduce((sum, tier) => sum + count(tier), 0);
-      if (exceeds(used((tier) => spent(provider, tier, '', today)), readerShare(sharedDay, share))
-          || (workloadLimit !== undefined && exceeds(used((tier) => spentOn(provider, tier, workload, today)), readerShare(workloadLimit, share)))) return daily('share');
+    // Beyond its part, a held-back workload takes only what readers without paid access have left of their shares.
+    const takesPaidPart = (window) => heldBack[workload] !== undefined
+      && heldBackSpend(workload, window, amountNanodollars) > heldBack[workload] * window.days
+      && spentBy(['open', 'trial'], window.from) > readerShare(sharedBase(window, amountNanodollars), 'trial');
+    if (takesPaidPart(month)) return { code: 'budget_exhausted', scope: 'month' };
+    if (takesPaidPart(day)) return daily('day');
+    for (const [share, tiers] of shares) {
+      if (exceeds(spentBy(tiers, today), readerShare(sharedBase(day), share))
+          || (workloadLimit !== undefined && exceeds(tiers.reduce((sum, tier) => sum + spentOn(provider, tier, workload, today), 0), readerShare(workloadLimit, share)))) return daily('share');
     }
     if (subject && exceeds(spent(provider, subject.scope, subject.id, today), value[`${subject.scope}DailyNanodollars`])) return { code: 'budget_exhausted', scope: subject.scope };
     return null;
@@ -133,7 +152,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
   function checkedRequest({ provider, workload, subject = null, amountNanodollars }) {
     if (typeof workload !== 'string' || !WORKLOAD.test(workload) || !amount(amountNanodollars)
         || (subject !== null && (!SUBJECT_SCOPES.includes(subject?.scope) || typeof subject.id !== 'string' || !subject.id || subject.id.length > 128
-          || (subject.tier !== undefined && !TIERS.includes(subject.tier))))) {
+          || (subject.tier !== undefined && !TIERS.includes(subject.tier)) || (subject.live !== undefined && typeof subject.live !== 'function')))) {
       throw new SpendError('invalid_request');
     }
     return { value: limitsFor(provider), request: { workload, subject, amountNanodollars } };
@@ -155,6 +174,7 @@ export function createSpendLedger({ db, limits = {}, now = Date.now } = {}) {
   function reserve(input) {
     const { value, request } = checkedRequest(input), { provider } = input, { workload, subject, amountNanodollars } = request;
     return tx(db, () => {
+      if (subject?.live && !subject.live()) throw new SpendError('task_ended');
       const refused = refusal(provider, value, request);
       if (refused) throw Object.assign(new SpendError(refused.code), { scope: refused.scope });
       const at = now(), today = utcDay(at);

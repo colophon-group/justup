@@ -106,6 +106,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
           <form id="clarification-form" onSubmit={submitClarification}><label htmlFor="company-clarification">{t("More details")}</label><div className="query-field"><input id="company-clarification" required disabled={flow.busy} maxLength={500} placeholder={t("Website, industry, or the full name")} value={clarification} onChange={event => setClarification(event.target.value)} /></div><button className="button dark" disabled={flow.busy}>{t("Continue ↗")}</button></form>
         </> : request.status === 'unresolved' ? <>
           <h2>{t("No confirmed match.")}</h2><p>{request.reason === 'research_limit_free' ? t("Today’s free company requests are used up. They are back at {time}.", { time: dailyResetTime(locale) })
+            : request.reason === 'research_limit_free_month' ? t("Free company requests have reached their limit for the last 32 days. Try again later.")
             : request.reason === 'research_limit_day' ? t("Company research has reached today’s limit. Try again after {time}.", { time: dailyResetTime(locale) })
             : request.reason === 'research_limit_month' ? t("Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.")
             : request.reason === 'research_unavailable' ? t("Company requests are unavailable right now. Please try again later.")

@@ -147,6 +147,8 @@ test('used-up free searches answer 429 with their own text, at submission and on
     assert.equal(error.message, 'Today’s free searches are used up. They are back at 00:00 UTC. Your saved searches and their results still work.');
   }
   assert.equal(failed.retryable, false);
+  const month = createTasks({ db }).publicView({ id: 'task', ownerId: 'reader', kind: 'search_intent', status: 'failed', errorCode: 'free_searches_used_month' }).error;
+  assert.deepEqual([month.code, month.retryable], ['free_searches_used_month', false]); assert.doesNotMatch(month.message, /00:00/);
 });
 test('logout and confirmed account deletion clear cookie and invalidate viewer', async (t) => {
   const s = await setup(t); let login = await s.login();

@@ -116,11 +116,11 @@ refuses to start with a monthly limit above 5 USD minus the largest single bill:
 TypeSafe's 65,536-token context at 42 nanodollars, 2,752,512 nanodollars, so the
 highest accepted limit is 4,997,247,488. One request admitted just under the limit
 can overrun it by at most that before the halt stops JEV. It also refuses a daily limit above the monthly one,
-a per-visitor or per-account limit above the daily one, and a daily limit whose 40 % share is smaller than the
-largest batch reservation, 2,395,008 nanodollars.
+a per-visitor or per-account limit above the daily one, and any of the visitor limit, the account limit and 40 % of
+the daily limit below the largest batch reservation, 2,395,008 nanodollars.
 
-Readers share the day by their access: those without full access use at most 40 % (0.20 USD), they and readers in a
-free week together at most 70 % (0.35 USD), and paid readers whatever is left. [Model tasks](models.md#spend-limits)
+Readers share the rolling month and the day by their access: those without full access use at most 40 % (1.80 USD and
+0.20 USD), they and readers in a free week together at most 70 % (3.15 USD and 0.35 USD), and paid readers whatever is left. [Model tasks](models.md#spend-limits)
 defines the shares.
 
 Every attempt, including a retry, works like this:
@@ -134,14 +134,15 @@ Every attempt, including a retry, works like this:
    `budget_halted` before any network access. Two runners or connections cannot
    both pass the check on stale totals.
 2. **Settle.** A valid reply settles at its reported `input_tokens`, releasing the
-   rest. A timeout, lost connection, error status, abort or invalid reply settles
+   rest. An error status settles at zero: TypeSafe bills input tokens used to evaluate a
+   request, and its [error reference](https://docs.typesafe.ai/api/errors) names no charge for a
+   refused or failed one. A timeout, lost connection, abort or invalid reply settles
    at the full reservation, because the provider may have billed it.
 3. **Halt.** Some events record a durable halt in `justup_model_spend_halts`, with
    the first reason kept:
    - `usage_overrun`: reported usage above the reservation, which is settled as
      reported;
-   - `provider_auth`: a 401 or 403 reply, so a rejected key is not retried and paid
-     for again;
+   - `provider_auth`: a 401 or 403 reply, so a rejected key is not retried;
    - `restored_database`: restore preparation (below).
 
    JEV then stays unavailable until an operator has compared the provider console
@@ -160,11 +161,13 @@ the ledger.
 When the rolling month or the day is spent to the last nanodollar, or a halt is recorded, the runner's heartbeat
 reports `aiMatching:false` and scans pause with `ai.status:"dependency_unavailable"`.
 When a reservation does not fit a limit, that owner's scan pauses and retries after a minute. `ai.status` names the
-limit, and the browser words it with "Check again":
+limit, and the browser words it with "Check again". After a provider refusal, error or timeout the scan pauses for ten
+seconds, doubling with each failure in a row over all scans up to two minutes, until a batch succeeds:
 
 | `ai.status` | Limit | Text |
 |---|---|---|
-| `free_checks_used` | The share of readers without paid access | Today’s free AI filter checks are used up. They are back at 01:00. |
+| `free_checks_used` | The share of the day for readers without paid access | Today’s free AI filter checks are used up. They are back at 01:00. |
+| `free_checks_used_month` | The share of the rolling month for readers without paid access | Free AI filter checks have reached their limit for the last 32 days. Try again later. |
 | `budget_exhausted` | The owner's daily limit, or the whole day for a paid reader | The AI filter has reached today’s limit. It is back at 01:00. |
 | `budget_exhausted_month`, `dependency_unavailable` | The rolling month, or an unavailable provider | Search paused. There may be more matches. |
 

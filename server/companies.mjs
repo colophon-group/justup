@@ -13,7 +13,9 @@ const problem = (code, status = 400, message = 'Invalid request.') => Object.ass
 const fold = (value) => value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en');
 const plain = (value) => value != null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 // Why a request ended unresolved without a model answer.
-export const UNRESOLVED_REASONS = Object.freeze(['research_limit_free', 'research_limit_day', 'research_limit_month', 'research_unavailable']);
+export const UNRESOLVED_REASONS = Object.freeze(['research_limit_free', 'research_limit_free_month', 'research_limit_day', 'research_limit_month', 'research_unavailable']);
+// The reason for each ledger scope that refused; every other scope is a daily limit.
+const SPEND_REASONS = { month: 'research_limit_month', share: 'research_limit_free', share_month: 'research_limit_free_month' };
 function exactKeys(value, required, optional = []) {
   if (!plain(value) || required.some((key) => !Object.hasOwn(value, key))
       || Object.keys(value).some((key) => !required.includes(key) && !optional.includes(key))) throw problem('invalid_input');
@@ -400,12 +402,12 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     try {
       if (typeof model?.resolveCompany !== 'function' || (typeof model.available === 'function' && !model.available('company_resolution'))) throw problem('dependency_unavailable', 503);
       resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) },
-        { signal, subject: spendSubject(task.ownerId, ownerAuthority?.(task.ownerId, { allowUnavailable: true })) }));
+        { signal, subject: spendSubject(task.ownerId, ownerAuthority?.(task.ownerId, { allowUnavailable: true }), () => live(task)) }));
     } catch (error) {
-      // A spend limit says when research resumes: the rolling 32-day limit or a daily one, which resets at 00:00 UTC.
+      // A spend limit says when research resumes: a rolling 32-day limit or a daily one, which resets at 00:00 UTC.
       const spendLimit = error.code === 'budget_exhausted';
       failure = spendLimit ? 'company_research_limit' : error.code === 'dependency_unavailable' ? 'dependency_unavailable' : error.code === 'invalid_input' || error.code === 'invalid_output' ? 'invalid_output' : 'provider_unavailable';
-      reason = spendLimit ? (error.scope === 'month' ? 'research_limit_month' : error.scope === 'share' ? 'research_limit_free' : 'research_limit_day') : failure === 'invalid_output' ? null : 'research_unavailable';
+      reason = spendLimit ? (SPEND_REASONS[error.scope] ?? 'research_limit_day') : failure === 'invalid_output' ? null : 'research_unavailable';
       resolution = { status: 'unresolved', candidate: null, clarification: failure === 'invalid_output' ? 'The company evidence could not be verified.' : null };
     }
     try {

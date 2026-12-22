@@ -90,6 +90,7 @@ test.describe('when today’s free searches are used up', () => {
     await expect(page.locator('#visitor-sign-in')).toHaveCount(0);
   });
   for (const [status, text] of [['free_checks_used', 'Today’s free AI filter checks are used up. They are back at 17:00.'],
+    ['free_checks_used_month', 'Free AI filter checks have reached their limit for the last 32 days. Try again later.'],
     ['budget_exhausted', 'The AI filter has reached today’s limit. It is back at 17:00.'], ['budget_exhausted_month', 'Search paused. There may be more matches.']]) {
     test(`the AI filter paused by ${status} says so under the results`, async ({ page }) => {
       await mockApi(page, {

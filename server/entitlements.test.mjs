@@ -7,7 +7,7 @@ import test from 'node:test';
 import { createAuth } from './auth.mjs';
 import { createProductRecords } from './product-records.mjs';
 import { createTasks } from './tasks.mjs';
-import { createAccessReader } from './entitlements.mjs';
+import { accessTier, createAccessReader } from './entitlements.mjs';
 import { createFeed } from './feed.mjs';
 import { openStore } from './store.mjs';
 
@@ -202,6 +202,7 @@ test('failed provider reconciliation pauses paid access until the event is retri
     reconcile: async () => { throw new Error('provider unavailable'); } }), /provider unavailable/);
   assert.equal(f.auth.session(token).access.kind, 'pending');
   assert.equal(f.auth.session(token).access.fullAccess, false);
+  assert.equal(accessTier(f.auth.session(token).access), 'paid', 'spending keeps the last confirmed tier');
   assert.equal(f.db.prepare('SELECT count(*) n FROM access_billing_events').get().n, 1);
   const recovered = await f.event(account.id, { eventId: 'event-provider-error',
     snapshot: { paidThroughAt: START + 7 * DAY } });
@@ -221,6 +222,7 @@ test('deletion during provider reconciliation cannot recreate account access', a
   } });
   await entered;
   assert.equal(f.auth.session(token).access.kind, 'pending');
+  assert.equal(accessTier(f.auth.session(token).access), 'open', 'a first payment is not confirmed yet');
   await f.auth.deleteAccount(token, PASSWORD);
   finishReconcile({ accountId: account.id, subscriptionId: 'subscription-0001',
     observedAt: f.now(), status: 'active', plan: 'weekly', paidThroughAt: f.now() + 7 * DAY });

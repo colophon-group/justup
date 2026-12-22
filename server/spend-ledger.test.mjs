@@ -260,7 +260,8 @@ test('a spend subject takes its tier from current access, and anything unclear i
   assert.equal(account({ kind: 'free', fullAccess: true, legacy: false }), 'trial');
   assert.equal(account({ kind: 'free', fullAccess: true, legacy: true }), 'paid', 'a welcome month counts as paid access');
   for (const kind of ['paid', 'cancelled', 'past_due']) assert.equal(account({ kind, fullAccess: true }), 'paid', kind);
-  for (const access of [undefined, null, { kind: 'expired', fullAccess: false }, { kind: 'paid', fullAccess: false }, { kind: 'paid' }]) assert.equal(account(access), 'open');
+  assert.equal(account({ kind: 'pending', fullAccess: false, lastConfirmed: 'paid' }), 'paid', 'a payment being checked keeps the last confirmed tier');
+  for (const access of [undefined, null, { kind: 'pending', fullAccess: false }, { kind: 'expired', fullAccess: false }, { kind: 'paid', fullAccess: false }, { kind: 'paid' }]) assert.equal(account(access), 'open');
   assert.deepEqual(spendSubject('v', { visitor: { id: 'v' }, access: { kind: 'guest', fullAccess: false } }), { scope: 'visitor', id: 'v', tier: 'open' });
   assert.deepEqual(spendSubject('a', null), { scope: 'account', id: 'a', tier: 'open' });
 });
@@ -337,12 +338,81 @@ test('readers can never use the 0.15 USD held back for the Wire, and Wire spend 
   first.use('hiring_wire', null, 150_000_000);
   first.use('company_resolution', reader('paid'), 600_000_000);
   assert.equal(first.refused('search_intent', reader('paid'), 550_000_000), null);
-  // Above its part, the Wire uses the same day as everyone, up to its own limit.
+  // Beyond its part, the Wire takes room that readers without paid access have left.
   first.use('hiring_wire', null, 350_000_000);
   assert.equal(first.refused('hiring_wire', null), 'workload');
   assert.equal(first.refused('search_intent', reader('paid'), 200_000_001), 'day');
   assert.equal(first.refused('search_intent', reader('paid'), 200_000_000), null);
   assert.throws(() => createSpendLedger({ db: s.db, limits: { typesafe: { ...shared, heldBackDailyNanodollars: { hiring_wire: shared.dailyNanodollars } } } }), TypeError);
+});
+
+test('Wire spend beyond its part shrinks the free shares and never takes the paid part, in either order', (t) => {
+  // 0.35 USD beyond leaves 0.80 USD to share: 0.32 open, 0.56 with free weeks, and 0.24 for paid readers.
+  const wire = day(t);
+  wire.use('hiring_wire', null, 500_000_000);
+  assert.equal(wire.refused('search_intent', reader('open'), 320_000_001), 'share');
+  wire.use('search_intent', reader('open'), 320_000_000);
+  wire.use('search_intent', reader('trial'), 240_000_000);
+  assert.equal(wire.refused('search_intent', reader('trial')), 'share');
+  assert.equal(wire.refused('search_intent', reader('paid'), 240_000_000), null);
+
+  // With the free shares used up first, the Wire has its own part and no more.
+  const free = day(t);
+  free.use('search_intent', reader('open'), 400_000_000); free.use('search_intent', reader('trial'), 300_000_000);
+  free.use('company_resolution', reader('trial'), 105_000_000);
+  free.use('hiring_wire', null, 150_000_000);
+  assert.equal(free.refused('hiring_wire', null), 'day');
+  assert.equal(free.refused('company_resolution', reader('paid'), 345_000_000), null, 'the paid 30 % is whole');
+
+  // In between, it takes exactly what keeps 30 % of the rest for paid readers: 0.56 USD of free use allows 0.35 beyond.
+  const between = day(t);
+  between.use('search_intent', reader('open'), 400_000_000); between.use('search_intent', reader('trial'), 160_000_001);
+  assert.equal(between.refused('hiring_wire', null, 500_000_000), 'day');
+  assert.equal(between.refused('hiring_wire', null, 499_999_000), null);
+});
+
+test('over 40 days free readers use at most 40 % and 70 % of the rolling month, and paid readers always have the rest', (t) => {
+  const generous = { ...limits, visitorDailyNanodollars: 0.5 * USD, accountDailyNanodollars: 0.5 * USD }, step = 10_000_000;
+  const s = day(t, { at: '2026-01-01T12:00:00Z', providerLimits: generous });
+  const fill = (tier) => { let used = 0; while (!s.refused('ai_filter', reader(tier), step)) { s.use('ai_filter', reader(tier), step); used += step; } return used; };
+  const open = [], trial = [], reasons = new Set();
+  const window = (days) => days.slice(-MONTH_WINDOW_DAYS).reduce((sum, n) => sum + n, 0);
+  for (let n = 0; n < 40; n++) {
+    open.push(fill('open')); reasons.add(s.refused('ai_filter', reader('open'), step));
+    trial.push(fill('trial'));
+    assert.ok(window(open) <= 1.8 * USD, `day ${n}: open`); assert.ok(window(open) + window(trial) <= 3.15 * USD, `day ${n}: open and trial`);
+    assert.equal(s.refused('ai_filter', reader('paid'), 0.15 * USD), null, `day ${n}: a paid reader has the last 30 %`);
+    s.advance(86_400_000);
+  }
+  assert.deepEqual([...reasons], ['share', 'share_month']);
+  assert.equal(open[9], 0, 'nine days of 0.20 USD use the 1.80 USD up');
+  assert.equal(open[31], 0); assert.equal(open[32], 0.2 * USD, 'the first day has left the window');
+
+  // Paid readers who use the month up are refused by the month itself, and so is everyone else.
+  const paid = day(t, { at: '2026-01-01T12:00:00Z', providerLimits: generous });
+  for (let n = 0; n < 9; n++) { paid.use('ai_filter', reader('paid'), 0.5 * USD); paid.advance(86_400_000); }
+  assert.equal(paid.refused('ai_filter', reader('paid')), 'month'); assert.equal(paid.refused('ai_filter', reader('open')), 'month');
+});
+
+test('the month keeps the Wire’s part and the paid part whole, whoever spends first', (t) => {
+  // 4.8 USD of the 40 USD are held back for 32 days; the shares are taken from the other 35.2.
+  const s = day(t, { at: '2026-01-01T12:00:00Z', providerLimits: { ...limits, dailyNanodollars: 40 * USD, heldBackDailyNanodollars: { hiring_wire: 0.15 * USD },
+    workloadDailyNanodollars: { hiring_wire: 20 * USD }, visitorDailyNanodollars: 40 * USD, accountDailyNanodollars: 40 * USD, monthlyNanodollars: 40 * USD } });
+  s.use('search_intent', reader('open'), 14.08 * USD); assert.equal(s.refused('search_intent', reader('open')), 'share_month');
+  s.use('search_intent', reader('trial'), 10.56 * USD); assert.equal(s.refused('search_intent', reader('trial')), 'share_month');
+  s.advance(86_400_000);
+  s.use('hiring_wire', null, 4.8 * USD); assert.equal(s.refused('hiring_wire', null), 'month');
+  assert.equal(s.refused('search_intent', reader('paid'), 10.56 * USD), null);
+});
+
+test('a task that has ended reserves nothing, so a deleted reader gets no new rows', (t) => {
+  const s = setup(t); let live = true;
+  const subject = { scope: 'account', id: 'gone', tier: 'open', live: () => live };
+  s.ledger.settle(s.reserve(1000, subject).id, 0);
+  s.ledger.deleteOwner('gone'); live = false;
+  assert.throws(() => s.reserve(1000, subject), { code: 'task_ended' });
+  assert.equal(s.db.prepare("SELECT count(*) AS n FROM justup_model_spend WHERE scope_key='gone'").get().n, 0);
+  assert.throws(() => s.reserve(1000, { ...subject, live: true }), { code: 'invalid_request' });
 });
 
 test('every share is free again at 00:00 UTC and not before', (t) => {

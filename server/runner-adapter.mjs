@@ -6,9 +6,9 @@ import { dirname,isAbsolute,join,resolve } from 'node:path';
 import { createHash,randomUUID } from 'node:crypto';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
-import { createCompanyResolver } from './company-resolution.mjs';
+import { createCompanyResolver,largestCompanyReservation } from './company-resolution.mjs';
 import { createHarness } from './harness.mjs';
-import { createClaudeCodeAdapter } from './harness-claude-code.mjs';
+import { claudeCodeReservation,createClaudeCodeAdapter,WORKLOADS as CLAUDE_CODE_WORKLOADS } from './harness-claude-code.mjs';
 import { runtimeEnv } from './config.mjs';
 import { createVisitorIdentity } from './visitor.mjs';
 import { createReadingPreferencesService } from './reading-preferences.mjs';
@@ -22,7 +22,7 @@ import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
 import { assertJevQualified,JEV_QUALIFICATION } from './jev-qualification.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
-import { ANTHROPIC_PROVIDER,createModelClient,readAnthropicApiKey,readModelChoice,readModelLimits } from './anthropic.mjs';
+import { ANTHROPIC_PROVIDER,assertReaderRoom,createModelClient,readAnthropicApiKey,readModelChoice,readModelLimits } from './anthropic.mjs';
 
 function validSourceCoverage(value) {
   return value===undefined||value!==null&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype
@@ -106,10 +106,16 @@ export function createHarnessProvider({config,ledger,env=process.env}){
   if(config.client!=='claude-code')throw new Error('The harness configuration is unavailable.');
   return createHarness({ledger,adapter:createClaudeCodeAdapter({executable:config.executable,apiKey:readAnthropicApiKey(env)})});
 }
+// The model limits, refused at startup when a reader's part does not cover one search or one company lookup.
+export function readRunnerModelLimits(env=process.env){
+  const limits=readModelLimits(env);
+  assertReaderRoom(limits,'company_resolution',largestCompanyReservation({reservation:claudeCodeReservation,model:CLAUDE_CODE_WORKLOADS.company_resolution.model}));
+  return limits;
+}
 export async function createRunnerDependencies(){
   const config=readRunnerConfig();
   // Limits are checked before anything opens, so an unsafe limit stops startup.
-  const jevLimits=readJevLimits(process.env),modelLimits=readModelLimits(process.env);
+  const jevLimits=readJevLimits(process.env),modelLimits=readRunnerModelLimits(process.env);
   // Shared-state startup checks the service's operator-owned umask; never change
   // a caller's process mask silently or point this at another application's DB.
   if(config.sharedState===true&&(process.umask()&0o070)!==0)throw new Error('Shared runner state requires group access.');

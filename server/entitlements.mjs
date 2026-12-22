@@ -49,9 +49,10 @@ function tableExists(db, name) {
 }
 
 // How a reader's access counts for shared limits: 'paid', 'trial' (a free week)
-// or 'open' (everyone else, and any access that cannot be read).
+// or 'open' (everyone else, and any access that cannot be read). While a payment
+// is being checked, a reader whose last confirmed state was paid stays 'paid' here.
 export function accessTier(access) {
-  if (access?.fullAccess !== true) return 'open';
+  if (access?.fullAccess !== true) return access?.lastConfirmed === 'paid' ? 'paid' : 'open';
   return access.kind === 'free' && access.legacy !== true ? 'trial' : 'paid';
 }
 
@@ -90,7 +91,8 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     if (trial?.ends_at > at) return { kind: 'free', fullAccess: true, legacy: trial.kind === 'legacy',
       premium: false, billingEnabled: false, until: new Date(Math.min(trial.ends_at, ceiling)).toISOString(),
       canActivateFreePeriod: false, description: 'Free access is active.' };
-    if (paymentRows.some((row) => row.reconcile_pending)) return limited('pending', 'Payment status is being checked.');
+    if (paymentRows.some((row) => row.reconcile_pending)) return { ...limited('pending', 'Payment status is being checked.'),
+      ...(paymentRows.some((row) => row.reconcile_pending && row.status !== 'ended' && row.paid_through_at != null) ? { lastConfirmed: 'paid' } : {}) };
     if (trial || paymentRows.length) {
       // `ended` names the grant that ended last. A subscription row without a paid-through time was ended by the
       // provider, so it counts as the latest grant.

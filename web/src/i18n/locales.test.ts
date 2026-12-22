@@ -71,6 +71,10 @@ test('daily limits name the next 00:00 UTC as the reader\'s local time, in every
     assert.doesNotMatch(text, /UTC|\{time\}/u);
   }
   assert.ok(translateNotice('de', `${server} Reference: abc.`).endsWith('Referenz: abc.'));
+  // Italian and Spanish articles change at one o'clock, so no message puts one before the time.
+  for (const [timed, [, , italian, spanish]] of Object.entries(messages).filter(([name]) => name.includes('{time}'))) {
+    assert.doesNotMatch(italian, /(?:alle|dalle|dopo le) \{time\}/u, timed); assert.doesNotMatch(spanish, /las? \{time\}/u, timed);
+  }
 });
 
 test('guest cookie contains only an explicit supported presentation choice', async () => {

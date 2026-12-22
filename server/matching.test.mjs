@@ -180,7 +180,12 @@ test('provider failure pauses and retains the condition, cursor, scan position a
   assert.deepEqual(paused.ai, { status: 'provider_unavailable' });
   assert.equal(s.db.prepare('SELECT count(*) AS n FROM justup_match_jobs WHERE decision IS NULL').get().n, 2);
   assert.equal(s.db.prepare('SELECT condition FROM justup_match_scans').get().condition, configuration.residualAi.condition);
-  failing = false; s.advance(5001); s.page({ cursor: paused.continuation.cursor }); await s.run();
+  // Each further failure in a row doubles the wait, up to two minutes.
+  for (const wait of [10_000, 20_000, 40_000, 80_000, 120_000, 120_000]) {
+    assert.equal(s.page({ cursor: paused.continuation.cursor }).continuation.retryAfterMs, wait);
+    s.advance(wait); s.page({ cursor: paused.continuation.cursor }); await s.run();
+  }
+  failing = false; s.advance(120_000); s.page({ cursor: paused.continuation.cursor }); await s.run();
   assert.equal(s.page({ cursor: paused.continuation.cursor }).items.length, 2);
 });
 
@@ -456,6 +461,12 @@ test('a used-up share pauses only readers without paid access, and the month pau
   const m = setup(t, { count: 5, limits: { ...readJevLimits({}), monthlyNanodollars: 500_000_000 } });
   m.ledger.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: null, amountNanodollars: 499_999_999 });
   m.page(); assert.equal((await m.run()).output.pause, 'budget_exhausted_month');
+
+  // The 32-day part of readers without paid access is used up on earlier days; today's part is not.
+  const small = { ...readJevLimits({}), monthlyNanodollars: 500_000_000 }, f = setup(t, { count: 5, limits: small });
+  const earlier = createSpendLedger({ db: f.db, limits: { [JEV_PROVIDER]: small }, now: () => START - 2 * 86_400_000 });
+  for (const id of ['a', 'b']) earlier.reserve({ provider: JEV_PROVIDER, workload: 'ai_filter', subject: { scope: 'account', id, tier: 'trial' }, amountNanodollars: 175_000_000 });
+  f.page(); assert.equal((await f.run()).output.pause, 'free_checks_used_month');
 });
 
 test('a visitor is held to the visitor cap', async (t) => {

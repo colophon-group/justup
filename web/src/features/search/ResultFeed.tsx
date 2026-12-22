@@ -104,6 +104,8 @@ export function ResultFeed({
             ? t("Requirement checks failed. These positions are not included.")
             : feed.ai.status === "free_checks_used"
               ? t("Today’s free AI filter checks are used up. They are back at {time}.", { time: dailyResetTime(locale) })
+              : feed.ai.status === "free_checks_used_month"
+              ? t("Free AI filter checks have reached their limit for the last 32 days. Try again later.")
               : feed.ai.status === "budget_exhausted"
                 ? t("The AI filter has reached today’s limit. It is back at {time}.", { time: dailyResetTime(locale) })
                 : t("Search paused. There may be more matches.")}{" "}

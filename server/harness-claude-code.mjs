@@ -109,6 +109,25 @@ function canonicalNulls(value, schema, root = schema, depth = 0) {
   return value;
 }
 
+// The most one task can cost, in two parts: every main request at its full
+// context and output allowance, and each WebSearch call at its server-search
+// maximum. A run that ends without a usage report is settled at the main
+// part plus one search part per WebSearch call it announced.
+function bounds({ workload, model, system, input, schema, maxWebSearchCalls, maxOutputTokens }) {
+  const price = MODELS[model], turns = WORKLOADS[workload].maxTurns;
+  const context = Buffer.byteLength(system) + Buffer.byteLength(input) + Buffer.byteLength(JSON.stringify(schema))
+    + OVERHEAD_TOKENS + maxWebSearchCalls * SEARCH_OUTPUT_TOKENS;
+  const main = turns * context * Math.max(price.input, price.cacheWrite) + turns * maxOutputTokens * price.output;
+  const searchContext = Array.from({ length: SEARCHES_PER_CALL + 1 }, (_, i) => OVERHEAD_TOKENS + i * SEARCH_RESULT_TOKENS).reduce((a, b) => a + b, 0);
+  const search = searchContext * price.input + SEARCH_OUTPUT_TOKENS * price.output + SEARCHES_PER_CALL * WEB_SEARCH_NANODOLLARS;
+  return { main, search };
+}
+// What one task reserves.
+export function claudeCodeReservation(request) {
+  const { main, search } = bounds(request);
+  return main + request.maxWebSearchCalls * search;
+}
+
 // executable: absolute path of the pinned binary. apiKey: the runner's
 // ANTHROPIC_API_KEY. spawnImpl and tempRoot are for tests.
 export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempRoot = tmpdir(), spawnImpl = spawn } = {}) {
@@ -123,24 +142,6 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
     if (!Object.hasOwn(WORKLOADS, workload)) throw new ModelError('invalid_request');
     return models[workload] ?? WORKLOADS[workload].model;
   };
-
-  // The most one task can cost, in two parts: every main request at its full
-  // context and output allowance, and each WebSearch call at its server-search
-  // maximum. A run that ends without a usage report is settled at the main
-  // part plus one search part per WebSearch call it announced.
-  function bounds({ workload, model, system, input, schema, maxWebSearchCalls, maxOutputTokens }) {
-    const price = MODELS[model], turns = WORKLOADS[workload].maxTurns;
-    const context = Buffer.byteLength(system) + Buffer.byteLength(input) + Buffer.byteLength(JSON.stringify(schema))
-      + OVERHEAD_TOKENS + maxWebSearchCalls * SEARCH_OUTPUT_TOKENS;
-    const main = turns * context * Math.max(price.input, price.cacheWrite) + turns * maxOutputTokens * price.output;
-    const searchContext = Array.from({ length: SEARCHES_PER_CALL + 1 }, (_, i) => OVERHEAD_TOKENS + i * SEARCH_RESULT_TOKENS).reduce((a, b) => a + b, 0);
-    const search = searchContext * price.input + SEARCH_OUTPUT_TOKENS * price.output + SEARCHES_PER_CALL * WEB_SEARCH_NANODOLLARS;
-    return { main, search };
-  }
-  function reservation(request) {
-    const { main, search } = bounds(request);
-    return main + request.maxWebSearchCalls * search;
-  }
 
   function execute(request) {
     const { model, system, input, schema, maxWebSearchCalls, maxOutputTokens, budgetNanodollars, signal, timeoutMs, workload } = request;
@@ -268,7 +269,7 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
       });
     });
   }
-  return { version: `claude-code-${version}`, prices: CLAUDE_CODE_PRICES, modelFor, reservation, execute };
+  return { version: `claude-code-${version}`, prices: CLAUDE_CODE_PRICES, modelFor, reservation: claudeCodeReservation, execute };
 }
 
 // Removal never throws: a leftover directory must not leave a task unsettled.

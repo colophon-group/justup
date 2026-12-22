@@ -5,7 +5,7 @@
 // first. Runs in the runner only; the API process imports the limits and
 // constants, never the key.
 import { integerEnv, runtimeEnv } from './config.mjs';
-import { readerShare } from './spend-ledger.mjs';
+import { MONTH_WINDOW_DAYS, readerShare } from './spend-ledger.mjs';
 import { canonicalEnums, decoderSchema, validateModelData } from './model-output.mjs';
 
 export const ANTHROPIC_PROVIDER = 'anthropic';
@@ -76,12 +76,19 @@ export function readModelLimits(env = process.env) {
   if (limits.monthlyNanodollars > MAX_MONTHLY_LIMIT_NANODOLLARS) {
     throw new Error('The model monthly limit must stay at or below 45 USD, under the key\'s 50 USD.');
   }
-  // A share below one reservation would shut those readers out all day.
-  const smallest = Math.min(limits.workloadDailyNanodollars.search_intent, limits.dailyNanodollars - limits.heldBackDailyNanodollars.hiring_wire);
-  if (readerShare(smallest, 'open') < typicalReservationNanodollars('search_intent', readModelChoice(env))) {
-    throw new Error('The daily search limit is too small: readers without full access could not run one search.');
-  }
+  assertReaderRoom(limits, 'search_intent', typicalReservationNanodollars('search_intent', readModelChoice(env)), { visitors: true });
   return limits;
+}
+
+// Refuses limits under which some readers could never run this workload once: the
+// share of readers without full access of the month and of the day the Wire spends
+// its whole limit, and the limits per account and, for work visitors may ask for, per visitor.
+export function assertReaderRoom(limits, workload, reservationNanodollars, { visitors = false } = {}) {
+  const day = limits.dailyNanodollars - Math.max(limits.heldBackDailyNanodollars.hiring_wire, limits.workloadDailyNanodollars.hiring_wire);
+  const month = limits.monthlyNanodollars - MONTH_WINDOW_DAYS * limits.heldBackDailyNanodollars.hiring_wire;
+  const room = Math.min(readerShare(Math.min(limits.workloadDailyNanodollars[workload], day, month), 'open'), limits.accountDailyNanodollars,
+    ...(visitors ? [limits.visitorDailyNanodollars] : []));
+  if (room < reservationNanodollars) throw new Error(`The daily model limits are too small: some readers could not run ${workload} once.`);
 }
 
 // Optional per-workload model choice, from the priced models only.
