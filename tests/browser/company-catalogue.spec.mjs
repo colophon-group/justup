@@ -388,6 +388,18 @@ test('details that fail to send stay in the field, within what the server accept
   expect(calls.filter(call => call.key === 'POST /company-requests').at(-1).body.input).toBe(`${lead} — London`);
 });
 
+test('a refused link is explained in the reader\'s language, and the answer replaces it', async ({ page }) => {
+  let attempts = 0;
+  const calls = await readerApi(page, { 'POST /company-requests': () => ({ request: ++attempts === 1
+    ? companyRequest({ input: 'http://library.example', status: 'clarification', reason: 'official_website_needed' }) : companyRequest({ id: 'request-2' }) }) });
+  await page.goto('/de/#request');
+  await page.locator('#request-query').fill('http://library.example'); await page.locator('#request-form button[type=submit]').click();
+  await expect(page.locator('#request-content')).toContainText('Gib die offizielle Website des Unternehmens mit https:// ein.');
+  await page.locator('#company-clarification').fill('https://library.example'); await page.locator('#clarification-form button[type=submit]').click();
+  await expect(page.getByRole('heading', { name: 'Test Library' })).toBeFocused();
+  expect(calls.filter(call => call.key === 'POST /company-requests').at(-1).body.input).toBe('https://library.example');
+});
+
 for (const [reason, text] of [['research_limit_day', 'Company research has reached today’s limit. Try again after 00:00 UTC.'],
   ['research_limit_month', 'Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.']]) {
   test(`a lookup stopped by the ${reason} spend limit says when research resumes`, async ({ page }) => {

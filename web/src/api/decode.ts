@@ -84,8 +84,10 @@ function list<T>(
   return Array.isArray(value) ? value.map(decode) : fail(label);
 }
 // An unknown reason from a newer server reads as no reason: the page then shows the general text.
+const REQUEST_REASONS: readonly CompanyRequestReason[] = ["research_limit_day", "research_limit_month", "research_unavailable", "official_website_needed", "websites_conflict"];
 function requestReason(value: unknown): { reason?: CompanyRequestReason } {
-  return value === "research_limit_day" || value === "research_limit_month" || value === "research_unavailable" ? { reason: value } : {};
+  const reason = REQUEST_REASONS.find(known => known === value);
+  return reason ? { reason } : {};
 }
 function optionalText(
   object: Record<string, unknown>,

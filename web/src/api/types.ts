@@ -286,7 +286,7 @@ export interface ResultPage {
   hiddenMatches: HiddenMatches;
   coverage?: Coverage;
 }
-export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable";
+export type CompanyRequestReason = "research_limit_day" | "research_limit_month" | "research_unavailable" | "official_website_needed" | "websites_conflict";
 export interface CompanyRequest {
   id: string;
   input: string;
@@ -295,7 +295,7 @@ export interface CompanyRequest {
   previewRevision: number | null;
   clarification?: string | null;
   message?: string;
-  /** Why research ended unresolved without a model answer. */
+  /** Why research ended unresolved without a model answer, or what the server asks about the links in the lead. */
   reason?: CompanyRequestReason;
   companyId?: string;
   company?: Company;

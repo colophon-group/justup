@@ -82,6 +82,8 @@ function designText(key: string, locale: Translated): string | null {
 const departures: Partial<Record<MessageKey, Partial<Record<Translated, string>>>> = {
   'Free period ended': { de: 'The English says "free period"; the design\'s "Testzeitraum" names a trial (D38).' },
   'No automatic charge at the end of your free period.': { de: 'As "Free period ended".' },
+  'Its company profile is ready. Next, we’ll start checking its career page for jobs.': { fr: 'The design says that the jobs are checked, not looked for.', es: '"Monitorizar" is what Justup does; "revisar" reads as an approval.' },
+  'Jobs will appear once we start checking the company’s career page.': { es: 'As "Its company profile is ready."' },
   'Your free period has ended. Subscribe to see the latest matches. Your searches and followed companies stay saved.': { de: 'As "Free period ended".' },
 };
 

@@ -14,7 +14,9 @@ const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\
 const fold = (value) => value.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('en');
 const plain = (value) => value != null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 // Why a request ended unresolved without a model answer.
-export const UNRESOLVED_REASONS = Object.freeze(['research_limit_day', 'research_limit_month', 'research_unavailable']);
+const UNRESOLVED_REASONS = ['research_limit_day', 'research_limit_month', 'research_unavailable'];
+// What the server itself asks about the links of a request, instead of a question worded by the model.
+const QUESTION_REASONS = ['official_website_needed', 'websites_conflict'];
 function exactKeys(value, required, optional = []) {
   if (!plain(value) || required.some((key) => !Object.hasOwn(value, key))
       || Object.keys(value).some((key) => !required.includes(key) && !optional.includes(key))) throw problem('invalid_input');
@@ -71,10 +73,10 @@ function resolutionData(wrapper) {
   if (typeof encoded !== 'string' || Buffer.byteLength(encoded) > 65_536) throw problem('invalid_input');
   exactKeys(wrapper, ['data', 'evidenceVerified'], ['evidenceProvenance']);
   const value = wrapper.data;
-  exactKeys(value, ['status', 'candidate', 'clarification']);
+  exactKeys(value, ['status', 'candidate', 'clarification'], ['reason']);
   if (!['candidate', 'clarification', 'unresolved'].includes(value.status) || typeof wrapper.evidenceVerified !== 'boolean') throw problem('invalid_input');
   if (value.status === 'candidate') {
-    if (wrapper.evidenceVerified !== true || value.clarification !== null) throw problem('invalid_input');
+    if (wrapper.evidenceVerified !== true || value.clarification !== null || value.reason !== undefined) throw problem('invalid_input');
     const candidate={ id: randomUUID(), companyId:null, ...candidateData(value.candidate), coverage: { state: 'requested' } };
     const provenance=wrapper.evidenceProvenance??[];
     if(!Array.isArray(provenance)||provenance.length>2)throw problem('invalid_input');
@@ -89,6 +91,10 @@ function resolutionData(wrapper) {
     return { status: 'candidate', candidate, clarification: null,provenance };
   }
   if (value.candidate !== null) throw problem('invalid_input');
+  if (value.reason !== undefined) {
+    if (value.status !== 'clarification' || value.clarification !== null || !QUESTION_REASONS.includes(value.reason)) throw problem('invalid_input');
+    return { status: value.status, candidate: null, clarification: null, reason: value.reason };
+  }
   return { status: value.status, candidate: null, clarification: text(value.clarification, 500) };
 }
 let transactionSerial = 0;
@@ -149,7 +155,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (!columns.has('monitoring_boards_json')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_boards_json TEXT');
     if (!columns.has('monitoring_started_at')) db.exec('ALTER TABLE justup_company_requests ADD COLUMN monitoring_started_at INTEGER');
     // Why research ended unresolved without a model answer, as a code the browser words.
-    if (!columns.has('reason')) db.exec(`ALTER TABLE justup_company_requests ADD COLUMN reason TEXT CHECK(reason IN (${UNRESOLVED_REASONS.map(reason => `'${reason}'`).join(',')}))`);
+    if (!columns.has('reason')) db.exec(`ALTER TABLE justup_company_requests ADD COLUMN reason TEXT CHECK(reason IN (${[...UNRESOLVED_REASONS, ...QUESTION_REASONS].map(reason => `'${reason}'`).join(',')}))`);
   });
   // However a research task fails for good, its request stops waiting, so the same input can be requested again.
   tasks.onTerminalFailure?.('company_resolution', (task) => {
@@ -178,7 +184,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       companyId,setup:setup&&{...setup,priority:found.acceptance_priority},
       ...(found.monitoring_started_at == null ? {} : {monitoringStartedAt:new Date(found.monitoring_started_at).toISOString()}),
       candidate:candidate?{...candidate,companyId,...(beingAdded?{coverage:{state:'being_added'}}:listed?{coverage:listed.coverage,setup:listed.setup}:{})}:null, previewRevision: found.preview_revision,
-      clarification: found.clarification, ...(found.status === 'unresolved' && found.reason ? { reason: found.reason } : {}),
+      clarification: found.clarification, ...(found.reason ? { reason: found.reason } : {}),
       taskId: found.task_id, createdAt: new Date(found.created_at).toISOString() };
   }
   const requireOwner = (ctx) => {
@@ -405,6 +411,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       if (typeof model?.resolveCompany !== 'function' || (typeof model.available === 'function' && !model.available('company_resolution'))) throw problem('dependency_unavailable', 503);
       resolution = resolutionData(await model.resolveCompany({ input: found.input_text, domain: found.domain, careerUrl: found.career_url, scope: found.scope,...(task.payload.presentationLocale?{presentationLocale:task.payload.presentationLocale}:{}) },
         { signal, subject: { scope: 'account', id: task.ownerId } }));
+      reason = resolution.reason ?? null;
     } catch (error) {
       // A spend limit says when research resumes: the rolling 32-day limit or a daily one, which resets at 00:00 UTC.
       const spendLimit = error.code === 'budget_exhausted';

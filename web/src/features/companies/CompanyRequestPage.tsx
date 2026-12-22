@@ -62,7 +62,9 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   }, [session?.user?.id, accountEpoch]);
   const request = flow.request;
   const details = clarification?.requestId === request?.id ? clarification?.text ?? '' : '';
-  const detailsLimit = Math.max(0, LEAD_LIMIT - (request?.input.length ?? 0) - DETAILS_JOIN.length);
+  // A question about the link itself is answered with another one, which replaces the lead.
+  const replacesLead = request?.status === 'clarification' && request.reason !== undefined;
+  const detailsLimit = replacesLead ? LEAD_LIMIT : Math.max(0, LEAD_LIMIT - (request?.input.length ?? 0) - DETAILS_JOIN.length);
   const canSubmit = !session?.user || session.capabilities.companyRequests === true;
   function act(action: () => unknown) { moveFocus.current = true; void action(); }
   /** Back to the form with the lead as it was sent, details included. */
@@ -76,7 +78,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   function submitClarification(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!request || !details.trim() || flow.busy) return;
-    act(() => flow.resolveLookup(request.input + DETAILS_JOIN + details.trim(), scope.trim() || null));
+    act(() => flow.resolveLookup(replacesLead ? details.trim() : request.input + DETAILS_JOIN + details.trim(), scope.trim() || null));
   }
   const candidate = request?.candidate;
   const setup = request?.setup ?? candidate?.setup;
@@ -92,7 +94,10 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
     : request.reason === 'research_limit_month' ? t("Company research has reached Justup’s limit for the last 32 days. Try again in a few days; room returns each day at 00:00 UTC.")
     : request.reason === 'research_unavailable' ? t("Company requests are unavailable right now. Please try again later.")
     : t('We couldn’t confidently identify this company. Try its website or full name.');
-  const question = request?.status === 'clarification' ? request.clarification || t('Which company did you mean?') : '';
+  const question = request?.status !== 'clarification' ? ''
+    : request.reason === 'official_website_needed' ? t("Enter the company’s official website, with https://. Links to application portals don’t work here.")
+    : request.reason === 'websites_conflict' ? t("These links lead to different websites. Which one is the company’s official website?")
+    : request.clarification || t('Which company did you mean?');
   const added = request?.status === 'accepted' ? t("{company} is in the catalogue.", { company: candidate?.name ?? request.input }) : '';
   const outcome = added || (question ? `${t("A little more to go on.")} ${question}` : unresolved ? `${t("No confirmed match.")} ${unresolved}`
     : request?.status === 'candidate' && candidate ? `${t(listedId ? "Already in our catalogue" : "Company found")}: ${candidate.name}` : '');

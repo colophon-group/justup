@@ -1771,8 +1771,8 @@ export const messages = {
   "Identity requested · collection not confirmed": [
     "Identität angefragt · Erfassung nicht bestätigt",
     "Identité demandée · collecte non confirmée",
-    "Identità richiesta · raccolta non confermata",
-    "Identidad solicitada · recopilación no confirmada"
+    "In fase di aggiunta",
+    "En proceso de alta"
   ],
   "Monitoring": [
     "Wird überwacht",
@@ -2051,10 +2051,16 @@ export const messages = {
   "Company found": ["Unternehmen gefunden", "Entreprise trouvée", "Azienda trovata", "Empresa encontrada"],
   "Find company": ["Unternehmen finden", "Trouver l’entreprise", "Trova l’azienda", "Buscar empresa"],
   "Finding the company…": ["Unternehmen wird gesucht…", "Recherche de l’entreprise…", "Ricerca dell’azienda…", "Buscando la empresa…"],
-  "Its company profile is ready. Next, we’ll start checking its career page for jobs.": ["Das Unternehmensprofil ist bereit. Als Nächstes prüfen wir die Karriereseite auf Stellen.", "Son profil est prêt. Nous allons ensuite vérifier les offres de sa page carrière.", "Il suo profilo è pronto. Ora inizieremo a controllare le offerte sulla sua pagina lavoro.", "Su perfil está listo. A continuación empezaremos a revisar las ofertas de su página de empleo."],
-  "Jobs will appear once we start checking the company’s career page.": ["Stellen erscheinen, sobald wir die Karriereseite des Unternehmens prüfen.", "Les offres apparaîtront dès que nous vérifierons la page carrière de l’entreprise.", "Le offerte appariranno quando inizieremo a controllare la pagina lavoro dell’azienda.", "Las ofertas aparecerán cuando empecemos a revisar la página de empleo de la empresa."],
+  "Its company profile is ready. Next, we’ll start checking its career page for jobs.": ["Das Unternehmensprofil ist bereit. Als Nächstes prüfen wir die Karriereseite auf Stellen.", "Son profil est prêt. Nous allons ensuite rechercher des offres sur sa page carrière.", "Il suo profilo è pronto. Ora inizieremo a controllare le offerte sulla sua pagina carriere.", "Su perfil está listo. A continuación empezaremos a monitorizar su página de empleo en busca de ofertas."],
+  "Jobs will appear once we start checking the company’s career page.": ["Stellen erscheinen, sobald wir die Karriereseite des Unternehmens prüfen.", "Les offres apparaîtront dès que nous vérifierons la page carrière de l’entreprise.", "Le offerte appariranno quando inizieremo a controllare la pagina carriere dell’azienda.", "Las ofertas aparecerán cuando empecemos a monitorizar la página de empleo de la empresa."],
+  "Enter the company’s official website, with https://. Links to application portals don’t work here.": ["Gib die offizielle Website des Unternehmens mit https:// ein. Links zu Bewerbungsportalen funktionieren hier nicht.", "Indiquez le site officiel de l’entreprise, avec https://. Les liens vers des portails de candidature ne fonctionnent pas ici.", "Inserisci il sito ufficiale dell’azienda, con https://. I link a portali di candidatura non bastano.", "Escribe la web oficial de la empresa, con https://. No sirven los enlaces a portales de candidaturas."],
+  "These links lead to different websites. Which one is the company’s official website?": ["Diese Links führen zu verschiedenen Websites. Welche ist die offizielle Website des Unternehmens?", "Ces liens mènent à des sites différents. Lequel est le site officiel de l’entreprise ?", "Questi link portano a siti diversi. Qual è il sito ufficiale dell’azienda?", "Estos enlaces llevan a webs distintas. ¿Cuál es la web oficial de la empresa?"],
+  "Company research is temporarily unavailable.": ["Die Unternehmenssuche ist vorübergehend nicht verfügbar.", "La recherche d’entreprises est momentanément indisponible.", "La ricerca di aziende non è al momento disponibile.", "La búsqueda de empresas no está disponible en este momento."],
+  "Company research has reached its spending limit.": ["Die Unternehmenssuche hat ihr Limit erreicht.", "La recherche d’entreprises a atteint sa limite.", "La ricerca di aziende ha raggiunto il suo limite.", "La búsqueda de empresas ha alcanzado su límite."],
+  "The request limit has been reached.": ["Das Limit für Anfragen ist erreicht.", "La limite de demandes est atteinte.", "Il limite di richieste è stato raggiunto.", "Se ha alcanzado el límite de solicitudes."],
+  "This company was already confirmed.": ["Dieses Unternehmen wurde bereits bestätigt.", "Cette entreprise a déjà été confirmée.", "Questa azienda è già stata confermata.", "Esta empresa ya se ha confirmado."],
   "Name or website": ["Name oder Website", "Nom ou site web", "Nome o sito web", "Nombre o web"],
-  "On the list.": ["Auf der Liste.", "Sur la liste.", "Nella lista.", "En la lista."],
+  "On the list.": ["Auf der Liste.", "Sur la liste.", "In lista.", "En la lista."],
   "Plus members get priority.": ["Plus-Mitglieder haben Vorrang.", "Les membres Plus sont prioritaires.", "I membri Plus hanno la priorità.", "Los miembros Plus tienen prioridad."],
   "See company coverage ↗": ["Abdeckung ansehen ↗", "Voir la couverture ↗", "Vedi la copertura ↗", "Ver cobertura ↗"],
   "See the company ↗": ["Unternehmen ansehen ↗", "Voir l’entreprise ↗", "Vedi l’azienda ↗", "Ver la empresa ↗"],
