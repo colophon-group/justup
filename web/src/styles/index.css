@@ -143,6 +143,7 @@ form label { display: block; font-size: var(--text-control); font-weight: 600; l
 .coverage-proof .coverage-label { text-decoration: underline; text-underline-offset: 4px; }
 .section-heading { display: flex; gap: 24px; align-items: center; justify-content: space-between; border-bottom: 3px solid; padding: 0 0 17px; margin: 9px 0 0; }
 .section-heading h1 { font: 900 47px/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.6px; margin: 0; overflow-wrap: anywhere; }
+.section-heading:not(.feed-heading) h1 { overflow-wrap: break-word; }
 .feed-heading { justify-content: flex-start; }
 .feed-order { margin-left: auto; font-size: 11px; white-space: nowrap; }
 #search-results { border: 2px solid; background: var(--cream); padding: 0 7px 7px; }

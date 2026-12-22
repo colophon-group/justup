@@ -283,6 +283,16 @@ const lookUp = async page => {
 const listedCandidate = setup => ({ request: companyRequest({ companyId: 'library',
   candidate: { id: 'preview', name: 'Test Library', coverage: { state: 'requested' }, setup } }) });
 
+test('the headline of the request page stays in one line on a narrow phone in every language', async ({ page }) => {
+  await readerApi(page);
+  for (const width of [360, 375]) for (const path of ['/#request', '/de/#request', '/fr/#request', '/it/#request', '/es/#request']) {
+    await page.setViewportSize({ width, height: 800 }); await page.goto('about:blank'); await page.goto(path);
+    const heading = page.locator('#request-page h1'); await expect(heading).toBeVisible();
+    const lines = await heading.evaluate(element => { const range = document.createRange(); range.selectNodeContents(element); return new Set([...range.getClientRects()].map(rect => rect.top)).size; });
+    expect(lines, `${path} at ${width}`).toBe(1); expect(await fits(page), `${path} at ${width}`).toBe(true);
+  }
+});
+
 test('Follow and Prioritize do nothing until the session is known, then act for the signed-in reader', async ({ page }) => {
   let answer;
   const calls = await readerApi(page, { 'GET /session': () => new Promise(resolve => { answer = resolve; }) });
