@@ -3,6 +3,7 @@
 Description=Justup API
 RequiresMountsFor=/srv/justup_preview
 ConditionPathExists=/srv/justup_preview/current
+OnFailure=justup-alert.service
 
 [Service]
 User=justup-preview-api

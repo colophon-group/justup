@@ -14,6 +14,7 @@ swap) and its files stay on a fixed-size volume at `/srv/justup_preview`.
 | `justup-preview-runner.service` | The task runner, with the provider keys | Public addresses and the local DNS stub |
 | `justup-preview-tunnel.service` | `cloudflared`, which forwards the tunnel to the API | Public addresses and loopback |
 | `justup-ingest.service`, `.timer` | The [job ingest](../ingest/README.md) | Public addresses and the local DNS stub |
+| `justup-alert.service`, `.timer` | The [operator mail](#operator-mail) | Public addresses and the local DNS stub |
 | `justup-preview.slice` | The shared limits, inside `justup.slice`, which holds the CPU and IO weights | |
 | `srv-justup_preview.mount` | The volume image `/var/lib/justup-preview.disk` | |
 
@@ -32,6 +33,21 @@ The services log to the journal namespace `justup` (`justup.journald.conf`), apa
 limited to 128 MB on the root disk. Files rotate daily and are deleted once their first entry is six days old, so
 entries go within the seven days the privacy notice names. A deployment is refused when that file differs, is
 overridden, or older entries remain. Read the logs as root with `journalctl --namespace=justup`.
+
+## Operator mail
+
+`alert.mjs` looks at Justup every five minutes, and at once when an ingest run fails: the services, the ingest and its
+timer, a release activation that was cut off, and the health answer of the public site. It mails the operator through
+Resend, from the same address as account mail.
+
+- One mail when a problem starts or changes, and one when it ends. Problems found together share a mail.
+- For the ingest: one mail at the first failed, refused or overdue sweep, one reminder when the last accepted sweep is
+  12 hours old, and one when a newer sweep is accepted.
+- A mail names the unit, the time and the codes and counts of its last structured log line, never other log text.
+
+What it found is kept in `/srv/justup_preview/alert/state.json`, so a restart of the host repeats nothing. A mail that
+cannot be sent stays there and is tried again at the next look; until then `justup-alert.service` is `failed` in
+`status`. Backups are not watched, because no unit makes them.
 
 ## justup-deploy
 
@@ -120,6 +136,8 @@ To change the Claude Code version, verify the signature of that version's `manif
 
 After the first deployment, check on the host as root:
 
+- `systemctl start justup-alert.service` succeeds, so the operator mail can read unit states and the journal in its
+  sandbox. Its first mail arrives with the first real problem.
 - systemd is version 254 or newer, which the growing restart delays need.
 - The API and the runner use the volume for `/var/tmp`: the first loop prints `/dev/loop` twice, not the root disk.
 - With `harness` configured, the runner can execute Claude Code but not change it: the last command prints
@@ -160,6 +178,7 @@ Put these files in a private `config/` directory beside `justup-release.tar.gz`:
 | `runner.env` | Provider keys and limits of the runner. |
 | `runner.json` | The runner configuration. `dbPath` is `/srv/justup_preview/state/preview.sqlite` and `sharedState` is `true`. Without `harness`, company research is off. With it, the value is `{"client":"claude-code","executable":"/srv/justup_preview/claude/claude"}`. |
 | `tunnel.env` | `TUNNEL_TOKEN`, the connector token of the tunnel. |
+| `alert.env` | `JUSTUP_ALERT_EMAIL`, the operator's address, and `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key. |
 | `ingest.env` | Optional `JUSTUP_INGEST_*` settings. |
 
 The build identity is not a setting; `justup-deploy` takes it from the release. Configuration goes first in the
