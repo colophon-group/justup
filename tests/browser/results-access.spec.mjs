@@ -60,7 +60,8 @@ test('at 1280x720 a visitor gets the first page without scrolling, and focus sta
 });
 
 // Every text of the interface that names Plus, a price, a subscription or the free week, in the reader's language.
-const offers = locale => Object.keys(messages).filter(key => /Plus|USD|Subscribe|free week|first week|free period|card required|\/week|\/month/i.test(key)).map(key => translate(locale, key));
+// The badge "PLUS" has its own check: in French the word also means "more".
+const offers = locale => Object.keys(messages).filter(key => key !== 'PLUS' && /Plus|USD|Subscribe|free week|first week|free period|card required|\/week|\/month/i.test(key)).map(key => translate(locale, key));
 for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
   test(`while Plus is not on sale no page offers it in ${locale}`, async ({ page }) => {
     const prefix = locale === 'en' ? '' : `/${locale}`, forbidden = offers(locale);
@@ -69,19 +70,20 @@ for (const locale of ['en', 'de', 'fr', 'it', 'es']) {
       const text = await page.locator('body').innerText();
       expect(forbidden.filter(offer => text.toLowerCase().includes(offer.toLowerCase())), where).toEqual([]);
       expect(text, where).not.toMatch(/USD|Stripe|Justup Plus/);
+      await expect(page.locator('#account-open .account-plan'), where).toHaveCount(0);
     };
     await page.clock.setFixedTime(now);
-    let current = states.visitor;
     const results = () => ({ ...completed([row(0), row(1)]), hiddenMatches: { status: 'exact', count: 2 } });
-    await mockApi(page, { 'GET /session': () => ({ ...current.session, plusOnSale: false }), 'GET /searches': { items: [search()] }, 'GET /visitor/searches': { items: [search()] },
+    // Each reader starts with a workspace of their own.
+    const read = state => mockApi(page, { 'GET /session': { ...states[state].session, plusOnSale: false }, 'GET /searches': { items: [search()] }, 'GET /visitor/searches': { items: [search()] },
       'GET /searches/search-1/results': results, 'GET /visitor/searches/search-1/results': results });
     const show = async path => { await page.goto('about:blank'); await page.goto(`${prefix}${path}`); };
-    await show('/'); await expect(page.locator('[data-job]')).toHaveCount(2);
+    await read('visitor'); await show('/'); await expect(page.locator('[data-job]')).toHaveCount(2);
     await expect(page.locator('#feed-status .end-note')).toBeVisible(); await clean('visitor: notice and end of the list');
     await page.locator('#access-notice button').click(); await expect(page.locator('#sign-in-reason')).toBeVisible(); await clean('sign-in dialog');
     await show('/#request'); await expect(page.locator('#request-query')).toBeVisible(); await clean('request page');
     for (const state of ['openEnded', 'freePeriodEnded', 'paidEnded']) {
-      current = states[state]; await show('/'); await expect(page.locator('[data-job]')).toHaveCount(2); await expect(page.locator('#feed-status')).not.toBeEmpty(); await clean(state);
+      await read(state); await show('/'); await expect(page.locator('[data-job]')).toHaveCount(2); await expect(page.locator('#feed-status')).not.toBeEmpty(); await clean(state);
     }
     await show('/#request'); await expect(page.locator('#request-query')).toBeVisible(); await clean('request page of an account');
   });
