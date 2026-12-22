@@ -131,6 +131,10 @@ canonical hash. Only a sandbox key (`rk_test_` or `sk_test_`) is accepted.
 Missing key, offer or portal configuration leaves billing unavailable; source
 code never provisions them.
 
+Stripe gives each webhook endpoint its own secret, and the API knows one. When the public address
+changes, change the URL of the existing endpoint in Stripe and keep its secret; events of a second
+endpoint would be refused.
+
 All provider requests use the fixed Stripe API origin, pinned API version,
 five-second request bounds, a 32 KiB response ceiling and rejected redirects.
 The client checks the exact sandbox account before resource access. Mutations
@@ -240,7 +244,7 @@ check, and prints the others for the [operator](../server/README.md#operate-back
 
 ## Delete only after provider termination
 
-Correct password verification occurs before billing closure. The API durably
+The deletion code is checked before billing closure and stays valid until the deletion succeeds or it expires. The API durably
 closes billing and queues termination outside SQL; checkout/portal admission and
 URL disclosure stop immediately. The account and its private data remain until
 current provider termination is confirmed; then API maintenance deletes the account through
@@ -265,7 +269,7 @@ active capacity or evict earlier request-key receipts.
 After the generic runner observes terminal completion, billing records the
 outcome in its existing private operation. A bounded startup/before-claim check
 recovers completion-observation crash gaps. This queue-side observation removes
-no receipt. API maintenance and password-confirmed retries release only fully
+no receipt. API maintenance and code-confirmed retries release only fully
 absorbed receipts, together with their task pointer, inside the deletion
 transaction. Failed outcomes may be
 absorbed while all original uncertainty, provider idempotency keys and mutation
@@ -297,10 +301,8 @@ charged.
 The proof stays valid, since a closed account can start nothing at Stripe; a restore
 withdraws it. Only this proof and no remaining owned termination receipt allow
 the existing atomic local deletion to erase
-all owned billing, ordinary/welcome redemption, identity and private application
-rows. Session is rechecked after waits and during final SQL. Temporary accounts
-with a persisted non-null deadline cannot start checkout, avoiding a network
-dependency during ordinary account expiry. Restore invalidation removes hosted
+all owned billing, free-period and private application
+rows. Session is rechecked after waits and during final SQL. Restore invalidation removes hosted
 URLs and invalidates termination proof; it cannot revive payment authority.
 
 ## Private state

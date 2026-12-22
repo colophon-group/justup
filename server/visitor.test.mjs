@@ -10,6 +10,7 @@ import { skipRestoredBilling } from './restored-billing.mjs';
 import { openStore } from './store.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createAuth } from './auth.mjs';
+import { createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
@@ -36,15 +37,15 @@ function interpretation({residual=false,filters={titleAny:['engineer']}}={}) {
 }
 async function setup(t,{model,modelAvailable=true,companyModel,provider,residual=false,visitor:visitorConfig,policiesReviewed=true,realAuth=false,measurement=false,runtime={}}={}) {
   let time=START,modelCalls=0,providerCalls=0,companyCalls=0,failNextHandoff=false;
-  const accounts=new Map(['one','two'].map(id=>[id,{id,username:`test-${id}`,expiresAt:null,access:{kind:'paid',fullAccess:true,legacy:false,premium:false,billingEnabled:false,until:null}}]));
+  const accounts=new Map(['one','two'].map(id=>[id,{id,email:`${id}@example.test`,access:{kind:'paid',fullAccess:true,legacy:false,premium:false,billingEnabled:false,until:null}}]));
   const sessions=new Map();let identity,intent,matching,visitor,companies,records;
-  const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:ORIGIN,policiesReviewed,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policyVersion:'test-reviewed',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'}),visitor:visitorConfig,...(realAuth?{requiresInvitation:false}:{}),...runtime};
+  const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'synthetic-build',allowedOrigin:ORIGIN,policiesReviewed,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policyVersion:'test-reviewed',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'}),visitor:visitorConfig,...SIGN_IN_CONFIG,...runtime,rateLimits:{auth:100,...runtime.rateLimits}};
   const app=await createApplication({now:()=>time,config,
-    authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:()=>{},registrationState:()=>({enabled:true,reason:null}),accessForAccount:id=>accounts.get(id)?.access??null,
-      session:token=>{const id=sessions.get(token),a=accounts.get(id);return a?{account:{id:a.id,username:a.username,expiresAt:null},expiresAt:time+DAY,access:a.access}:null;},
-      async login(body,{afterAuthenticated}={}) {const a=accounts.get(body.username);if(!a)throw Object.assign(new Error('safe'),{code:'invalid_credentials',status:401});const token=randomBytes(32).toString('base64url');db.exec('BEGIN IMMEDIATE');try{sessions.set(token,a.id);const result={token,account:a,expiresAt:time+DAY};const visitorHandoff=afterAuthenticated?.({db,accountId:a.id,phase:'login'});if(failNextHandoff){failNextHandoff=false;throw Object.assign(new Error('safe'),{code:'dependency_unavailable',status:503});}db.exec('COMMIT');return {...result,visitorHandoff};}catch(error){db.exec('ROLLBACK');sessions.delete(token);throw error;}},
+    authFactory:realAuth?undefined:({db,deleteAccountData})=>({cleanup:()=>{},acceptPolicy:()=>null,accessForAccount:id=>accounts.get(id)?.access??null,
+      session:token=>{const id=sessions.get(token),a=accounts.get(id);return a?{account:{id:a.id,email:a.email},expiresAt:time+DAY,access:a.access}:null;},
+      signIn({email},{consume,afterAuthenticated}) {const a=[...accounts.values()].find(account=>account.email===email);const token=randomBytes(32).toString('base64url');db.exec('BEGIN IMMEDIATE');try{consume();sessions.set(token,a.id);const result={token,account:a,expiresAt:time+DAY};afterAuthenticated({db,accountId:a.id});if(failNextHandoff){failNextHandoff=false;throw Object.assign(new Error('safe'),{code:'dependency_unavailable',status:503});}db.exec('COMMIT');return {...result,created:false};}catch(error){db.exec('ROLLBACK');sessions.delete(token);throw error;}},
       logout:token=>sessions.delete(token),
-      deleteAccount:token=>{const id=sessions.get(token);db.exec('BEGIN IMMEDIATE');try{deleteAccountData(id);accounts.delete(id);sessions.delete(token);db.exec('COMMIT');return {deleted:true};}catch(e){db.exec('ROLLBACK');throw e;}},
+      deleteAccount:(token,{consume})=>{const id=sessions.get(token);db.exec('BEGIN IMMEDIATE');try{consume();deleteAccountData(id);accounts.delete(id);sessions.delete(token);db.exec('COMMIT');return {deleted:true};}catch(e){db.exec('ROLLBACK');throw e;}},
     }),serviceFactories:[deps=>{
       identity=createVisitorIdentity(deps);
       if(measurement){records=createProductRecords({...deps,ownerAuthority:identity.principal});deps={...deps,records};}
@@ -59,9 +60,12 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
     return {id,companyId:'example',companyName:'Example',companySlug:'example',title,sourceUrl:`https://example.org/careers/${id}`,active:true,reserved:false,hasContent:true,firstObserved:new Date(time-age*DAY).toISOString(),lastObserved:new Date(time).toISOString(),locales:['en'],locations:[{name:'Zurich, Switzerland',workplace:'onsite'}],employmentTypes:['full_time'],seniority:null,salary:null,bodyText,evidence:{source:'jobseek_public',metadataFetchedAt:new Date(time).toISOString(),bodyFetchedAt:new Date(time).toISOString(),bodyUrl:`https://example.org/careers/${id}`,bodySha256:null,textSha256:createHash('sha256').update(bodyText).digest('hex'),bodyBytes:Buffer.byteLength(bodyText),normalizationVersion:1,truncated:false,aiEligible:true}};}),observations:[],});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));t.after(()=>{app.server.closeAllConnections();return app.close();});
   const base=`http://127.0.0.1:${app.server.address().port}/api/v1`;
+  const mailbox=createCodeMailbox({db:app.store.db,now:()=>time});
   function client(){const jar=new Map();let csrf;
     async function request(path,{method='GET',body,headers={}}={}){const res=await fetch(base+path,{method,headers:{Cookie:[...jar].map(([k,v])=>`${k}=${v}`).join('; '),...(method==='GET'?{}:{Origin:ORIGIN,'X-CSRF-Token':csrf,'Content-Type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});for(const item of res.headers.getSetCookie()){const pair=item.split(';')[0],i=pair.indexOf('=');jar.set(pair.slice(0,i),pair.slice(i+1));}const value=await res.json();if(value.csrfToken)csrf=value.csrfToken;return {status:res.status,body:value,res};}
-    return {request,jar,snapshot:()=>({jar:[...jar],csrf}),restore:snapshot=>{jar.clear();for(const [k,v]of snapshot.jar)jar.set(k,v);csrf=snapshot.csrf;},session:()=>request('/session'),login:username=>request('/auth/login',{method:'POST',body:{username}})};
+    return {request,jar,snapshot:()=>({jar:[...jar],csrf}),restore:snapshot=>{jar.clear();for(const [k,v]of snapshot.jar)jar.set(k,v);csrf=snapshot.csrf;},session:()=>request('/session'),
+      login:name=>signInWithCode({post:(path,body)=>request(path,{method:'POST',body}),mailbox,email:`${name}@example.test`,usageVersion:'test-reviewed'}),
+      deleteAccount:()=>deleteAccountWithCode({call:(method,path,body)=>request(path,{method,body}),mailbox})};
   }
   async function work(kind){const task=app.tasks.claim({workerId:'test-runner',kinds:[kind]});assert(task,`expected ${kind}`);const handler=(kind==='search_intent'?intent:kind==='company_resolution'?companies:matching).runTask;const result=await (records?records.runTask(task,handler):handler(task));if(!result.committed)app.tasks.complete(task.id,task.leaseToken,result);records?.taskFinished(task);return result;}
   async function create(c,key='create',query='Engineer'){const reply=await c.request('/visitor/searches',{method:'POST',body:{query,requestKey:key}});assert.equal(reply.status,202,JSON.stringify(reply.body));await work('search_intent');return reply.body.search.id;}
@@ -73,11 +77,10 @@ async function setup(t,{model,modelAvailable=true,companyModel,provider,residual
 // replies first, then publish their cookies in a deliberate transport order.
 for(const order of [[0,1],[1,0]])test(`logout guest bootstraps converge in reply order ${order.join('-')} without replaying credentials`,async t=>{
   const s=await setup(t,{realAuth:true,runtime:{...diskRuntime(t),rateLimits:{auth:30,read:200,mutation:100}}});
-  const password='Synthetic-local-account-password';
-  for(const username of ['first-reader','second-reader'])await s.app.auth.register({username,password});
+  for(const name of ['first-reader','second-reader'])s.app.auth.signIn({email:`${name}@example.test`});
   const browser=s.client();await browser.session();
-  const signIn=(client,username,passwordValue=password,headers={})=>client.request('/auth/login',{method:'POST',body:{username,password:passwordValue},headers});
-  const first=await signIn(browser,'first-reader');assert.equal(first.status,200);
+  const codeRequest=(client,headers={})=>client.request('/auth/code',{method:'POST',body:{email:'second-reader@example.test',acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true}},headers});
+  const first=await browser.login('first-reader');assert.equal(first.status,200);
   const signedIn=browser.snapshot();
   assert.equal((await browser.request('/workspace',{method:'PATCH',body:{expectedRevision:0,activeSearchId:null,drafts:{new:'Account A private draft'}}})).status,200);
   assert.equal((await browser.request('/session/logout',{method:'POST',body:{}})).status,200);
@@ -89,15 +92,14 @@ for(const order of [[0,1],[1,0]])test(`logout guest bootstraps converge in reply
   let sharedJar=afterLogout.jar;
   for(const index of order)sharedJar=pages[index].snapshot().jar;
   for(let i=0;i<pages.length;i++)pages[i].restore({jar:sharedJar,csrf:replies[i].body.csrfToken});
-  assert.equal((await signIn(pages[order[0]],'second-reader','Wrong synthetic password')).status,401);
-  assert.equal((await signIn(pages[order[0]],'second-reader',password,{'X-CSRF-Token':signedIn.csrf})).status,403);
-  assert.equal((await signIn(pages[order[0]],'second-reader',password,{Origin:'https://other.example'})).status,403);
-  const second=await signIn(pages[order[0]],'second-reader');assert.equal(second.status,200);assert.equal(second.body.user.username,'second-reader');
+  assert.equal((await codeRequest(pages[order[0]],{'X-CSRF-Token':signedIn.csrf})).status,403);
+  assert.equal((await codeRequest(pages[order[0]],{Origin:'https://other.example'})).status,403);
+  const second=await pages[order[0]].login('second-reader');assert.equal(second.status,200);assert.equal(second.body.user.email,'second-reader@example.test');
   // A late guest reply can change guest cookies, never the authenticated cookie
   // or account-derived CSRF authority. Nor can an old account token read data.
   const accountB=pages[order[0]].snapshot(),sessionCookie=accountB.jar.find(([name])=>name==='__Host-justup_session');
   pages[order[0]].restore({jar:[...sharedJar.filter(([name])=>name!==sessionCookie[0]),sessionCookie],csrf:accountB.csrf});
-  assert.equal((await pages[order[0]].session()).body.user.username,'second-reader');
+  assert.equal((await pages[order[0]].session()).body.user.email,'second-reader@example.test');
   assert.deepEqual((await pages[order[0]].request('/workspace')).body.state.drafts,{});
   browser.restore(signedIn);assert.equal((await browser.request('/workspace')).status,401);
   assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
@@ -109,10 +111,25 @@ for(const order of [[0,1],[1,0]])test(`logout guest bootstraps converge in reply
   await assertEmptyBootstrap(pages[order[0]]);assert.equal(s.modelCalls(),0);
 });
 
+test('the guest token lapses after an hour, and one session read lets the same visitor go on',async t=>{
+  const s=await setup(t),c=s.client(),name='__Host-justup_csrf',first=await c.session();
+  assert.match(first.res.headers.getSetCookie().find(value=>value.startsWith(name)),/Max-Age=3600$/);
+  const save=(revision,text)=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:revision,activeSearchId:null,drafts:{new:text}}});
+  assert.equal((await save(0,'Engineer')).status,200);const owner=(await c.session()).body.visitor;
+  // The browser drops the cookie when its hour is over. A read before that does not extend it.
+  s.advance(3_600_000);c.jar.delete(name);
+  const refused=await save(1,'Engineer in Zurich');assert.equal(refused.status,403);assert.equal(refused.body.error.code,'forbidden');assert.equal(refused.res.headers.getSetCookie().length,0);
+  const renewed=await c.session();assert.notEqual(renewed.body.csrfToken,first.body.csrfToken);assert.deepEqual(renewed.body.visitor,owner);
+  assert.match(owner.id,/^[0-9a-f]{32}$/);assert.equal(JSON.stringify(renewed.body).includes(s.app.store.db.prepare('SELECT id FROM justup_visitors').get().id),false);
+  assert.equal((await save(1,'Engineer in Zurich')).status,200);
+  assert.equal((await c.request('/visitor/workspace')).body.state.drafts.new,'Engineer in Zurich');
+  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,1);
+});
+
 test('concurrent and repeated logout publish one guest authority after body consumption',async t=>{
-  const s=await setup(t,{realAuth:true,runtime:diskRuntime(t)}),c=s.client(),password='Synthetic-local-account-password';
-  await s.app.auth.register({username:'logout-reader',password});await c.session();
-  assert.equal((await c.request('/auth/login',{method:'POST',body:{username:'logout-reader',password}})).status,200);
+  const s=await setup(t,{realAuth:true,runtime:diskRuntime(t)}),c=s.client();
+  s.app.auth.signIn({email:'logout-reader@example.test'});await c.session();
+  assert.equal((await c.login('logout-reader')).status,200);
   const snapshot=c.snapshot(),token=c.jar.get('__Host-justup_session'),session=s.app.auth.session;
   let count=0,reached;const bothRead=new Promise(resolve=>reached=resolve);
   s.app.auth.session=value=>{if(value===token&&++count===2)reached();return session(value);};
@@ -133,9 +150,9 @@ test('concurrent and repeated logout publish one guest authority after body cons
 });
 
 test('logout cannot publish cookies when another SQLite connection wins revocation after its authority check',async t=>{
-  const s=await setup(t,{realAuth:true,runtime:diskRuntime(t)}),c=s.client(),password='Synthetic-local-account-password';
-  await s.app.auth.register({username:'competing-reader',password});await c.session();
-  assert.equal((await c.request('/auth/login',{method:'POST',body:{username:'competing-reader',password}})).status,200);
+  const s=await setup(t,{realAuth:true,runtime:diskRuntime(t)}),c=s.client();
+  s.app.auth.signIn({email:'competing-reader@example.test'});await c.session();
+  assert.equal((await c.login('competing-reader')).status,200);
   const db=new DatabaseSync(s.config.dbPath);t.after(()=>db.close());
   const peer=createAuth({db,config:s.config,now:s.time}),logout=s.app.auth.logout;
   s.app.auth.logout=token=>{assert.equal(peer.logout(token),true);return logout(token);};
@@ -266,7 +283,7 @@ test('draft bootstrap and clearing require current policy even during a model ou
 test('visitor submits, edits and retries its own search with filtered exact hidden count',async t=>{
   const s=await setup(t),a=s.client(),b=s.client();const session=await a.session();await b.session();
   assert.equal(session.body.user,null);assert.equal(session.body.access.fullAccess,false);assert.equal(session.body.capabilities.visitorSearch,true);assert.equal(session.body.visitor,null);assert.match(a.jar.get('__Host-justup_visitor'),/^[A-Za-z0-9_-]{43}$/);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
-  const id=await s.create(a),current=await a.session(),token=a.jar.get('__Host-justup_visitor');assert(token);assert(!JSON.stringify(current.body).includes(token));assert.deepEqual(Object.keys(current.body.visitor),['expiresAt']);
+  const id=await s.create(a),current=await a.session(),token=a.jar.get('__Host-justup_visitor');assert(token);assert(!JSON.stringify(current.body).includes(token));assert.deepEqual(Object.keys(current.body.visitor),['id','expiresAt']);
   const page=await s.results(a,id);assert.deepEqual(page.body.items.map(j=>j.id),['visible-accepted','visible-rejected']);assert.deepEqual(page.body.hiddenMatches,{status:'exact',count:2});
   assert.equal(JSON.stringify(page.body).includes('hidden-'),false);assert.equal(page.res.headers.get('x-robots-tag'),'noindex');
   const retry=await a.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'create'}});assert.equal(retry.status,202);assert.equal(s.modelCalls(),1);
@@ -361,17 +378,17 @@ test('insufficient or unavailable hidden classification never claims a final cou
   const failed=await setup(t,{residual:true,provider:async()=>{throw new Error('private synthetic failure');}}),b=failed.client();await b.session();const other=await failed.create(b);await failed.results(b,other);await failed.work('ai_match');const paused=await failed.results(b,other);assert.equal(paused.body.continuation.state,'paused');assert.equal(paused.body.hiddenMatches.status,'pending');assert.equal(JSON.stringify(paused.body).includes('private synthetic failure'),false);
 });
 
-test('real password registration commits the visitor search and private draft in its auth transaction',async t=>{
+test('a first sign-in commits the visitor search and private draft in its auth transaction',async t=>{
   const s=await setup(t,{realAuth:true}),c=s.client();await c.session();const id=await s.create(c);await c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:1,activeSearchId:id,drafts:{[id]:'Keep this unsent draft'}}});
-  const result=await c.request('/auth/register',{method:'POST',body:{acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true},username:'visitor-handoff',password:randomBytes(24).toString('base64url')}});assert.equal(result.status,201);assert.equal(result.body.visitorHandoff.status,'complete');assert.equal(result.body.access.fullAccess,false);assert.equal(result.body.user.expiresAt,null);
+  const result=await c.login('visitor-handoff');assert.equal(result.status,201);assert.equal(result.body.visitorHandoff.status,'complete');assert.equal(result.body.access.fullAccess,false);
   const searches=await c.request('/searches');assert.equal(searches.body.items[0].id,id);assert.equal((await c.request('/workspace')).body.state.drafts[id],'Keep this unsent draft');
   const page=await c.request(`/searches/${id}/results?revision=1`);assert.deepEqual(page.body.items.map(j=>j.id),['visible-accepted','visible-rejected']);assert.deepEqual(page.body.hiddenMatches,{status:'exact',count:2});
-  assert.equal((await c.request('/access/activate',{method:'POST',body:{}})).status,403);assert.equal(s.modelCalls(),1);
+  assert.equal(s.modelCalls(),1);
 });
 
 test('the independent queue reader honors persisted paid and free periods and rechecks expiry after inference',async t=>{
   for(const kind of ['paid','free'])await t.test(kind,async t=>{
-    const s=await setup(t,{realAuth:true,residual:true}),c=s.client();await c.session();const registration=await c.request('/auth/register',{method:'POST',body:{acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true},username:`current-${kind}`,password:randomBytes(24).toString('base64url')}});assert.equal(registration.status,201);const owner=registration.body.user.id,db=s.app.store.db;
+    const s=await setup(t,{realAuth:true,residual:true}),c=s.client();await c.session();const registration=await c.login(`current-${kind}`);assert.equal(registration.status,201);const owner=registration.body.user.id,db=s.app.store.db;
     if(kind==='paid')db.prepare('INSERT INTO access_subscriptions (subscription_hash,account_id,state_version,status,plan,paid_through_at,reconcile_pending) VALUES(?,?,?,?,?,?,?)').run('synthetic-subscription',owner,START,'cancelled','weekly',START+1000,0);
     else db.prepare('INSERT INTO access_free_periods VALUES(?,?,?,?)').run(owner,'standard',START,START+1000);
     const created=await c.request('/searches',{method:'POST',body:{query:'Engineer four day week',requestKey:'persisted'}});await s.work('search_intent');const path=`/searches/${created.body.search.id}/results?revision=1`;const initial=await c.request(path);assert.equal(initial.status,200);
@@ -590,7 +607,7 @@ test('a restored database reaches no visitor from its backup and the first clean
 
 test('removing a handoff receipt with its deleted account cannot revive the spent visitor hint in isolated storage',async t=>{
   const s=await setup(t),c=s.client();await c.session();await s.create(c);const prior=c.snapshot();await c.login('one');
-  assert.equal((await c.request('/account',{method:'DELETE',body:{}})).status,200);
+  assert.equal((await c.deleteAccount()).status,200);
   assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
   c.restore(prior);assert.equal((await c.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'spent-after-delete'}})).status,401);
   assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
@@ -672,10 +689,10 @@ test('an expired proof or a wrong build stops independent queued work',async t=>
   s.config.policiesReviewed=false;s.identity.refreshAvailability();assert.equal((await c.request('/visitor/session',{method:'DELETE',body:{}})).status,200);
 });
 
-test('English review without exact asset proof cannot register or accept a private search',async t=>{
+test('English review without exact asset proof cannot sign in or accept a private search',async t=>{
   const s=await setup(t,{realAuth:true,runtime:{policyAssetProof:undefined}}),c=s.client();await c.session();
   const submitted=await c.request('/visitor/searches',{method:'POST',body:{query:'Private English query',requestKey:'no-english-proof'}});
-  const registered=await c.request('/auth/register',{method:'POST',body:{acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true},username:'unproved-english',password:'Synthetic unproved English password'}});
+  const registered=await c.login('unproved-english');
   assert.deepEqual({registration:registered.status,submission:submitted.status},{registration:503,submission:503});
   for(const table of ['auth_accounts','justup_visitors','justup_searches','justup_tasks'])assert.equal(s.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
   assert.equal(s.modelCalls(),0);assert.equal(s.providerCalls(),0);assert.equal(s.companyCalls(),0);
@@ -684,8 +701,7 @@ test('English review without exact asset proof cannot register or accept a priva
 test('removing English asset proof revokes existing account work while owned reads and deletion remain available',async t=>{
   const policyAssetProof=syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-reviewed'});
   const s=await setup(t,{realAuth:true,runtime:{policyAssetProof}}),c=s.client();await c.session();
-  const password='Synthetic retained English account password';
-  assert.equal((await c.request('/auth/register',{method:'POST',body:{acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true},username:'english-proof-owner',password}})).status,201);
+  assert.equal((await c.login('english-proof-owner')).status,201);
   assert.equal((await c.request('/searches',{method:'POST',body:{query:'Engineer',requestKey:'before-proof-removal'}})).status,202);
   assert.equal((await c.request('/company-requests',{method:'POST',body:{input:'Private synthetic company',scope:null,requestKey:'company-before-proof-removal'}})).status,202);
   delete s.config.policyAssetProof;
@@ -695,7 +711,7 @@ test('removing English asset proof revokes existing account work while owned rea
   assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,count);
   await s.work('search_intent');await s.work('company_resolution');assert.equal(s.modelCalls(),0);assert.equal(s.companyCalls(),0);
   for(const path of ['/searches','/company-requests','/workspace','/account/billing'])assert.equal((await c.request(path)).status,200,path);
-  assert.equal((await c.request('/account',{method:'DELETE',body:{password}})).status,200);
+  assert.equal((await c.deleteAccount()).status,200);
   assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM auth_accounts').get().n,0);
 });
 
@@ -730,7 +746,7 @@ test('policy-paused stored workspace reads retain current paid viewed access wit
 test('persisted account session survives a policy-closed restart while query and company processing stop',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'justup-account-policy-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const runtime={dbPath:join(dir,'state.sqlite')},old=await setup(t,{runtime,realAuth:true}),c=old.client();await c.session();
-  const registered=await c.request('/auth/register',{method:'POST',body:{acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true},username:'policy-account',password:'Synthetic account password 123!'}});assert.equal(registered.status,201);
+  const registered=await c.login('policy-account');assert.equal(registered.status,201);
   assert.equal((await c.request('/searches',{method:'POST',body:{query:'Engineer',requestKey:'before-restart'}})).status,202);
   assert.equal((await c.request('/company-requests',{method:'POST',body:{input:'Synthetic Unlisted Company',scope:null,requestKey:'company-before-restart'}})).status,202);
   const next=await setup(t,{runtime,realAuth:true,policiesReviewed:false}),persisted=next.client();persisted.restore(c.snapshot());const current=await persisted.session();assert.equal(current.body.user.id,registered.body.user.id);
@@ -738,7 +754,7 @@ test('persisted account session survives a policy-closed restart while query and
   for(const [path,body] of [['/searches',{query:'Must not persist',requestKey:'denied'}],['/company-requests',{input:'Must not persist',scope:null,requestKey:'denied-company'}]])assert.equal((await persisted.request(path,{method:'POST',body})).status,503);
   assert.equal(next.app.store.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,count);await next.work('search_intent');await next.work('company_resolution');assert.equal(next.modelCalls(),0);assert.equal(next.companyCalls(),0);
   assert.equal((await persisted.request('/searches')).status,200);assert.equal((await persisted.request('/company-requests')).status,200);assert.equal((await persisted.request('/workspace')).status,200);
-  assert.equal((await persisted.request('/account',{method:'DELETE',body:{password:'Synthetic account password 123!'}})).status,200);assert.equal(next.app.store.db.prepare('SELECT count(*) n FROM justup_searches').get().n,0);
+  assert.equal((await persisted.deleteAccount()).status,200);assert.equal(next.app.store.db.prepare('SELECT count(*) n FROM justup_searches').get().n,0);
 });
 
 test('policy revocation during interpretation or classification discards account and visitor private effects',async t=>{
@@ -800,26 +816,19 @@ test('measurement handoff preserves event scope once and account deletion blocks
   assert.equal(db.prepare('SELECT count(*) n FROM justup_journey_events WHERE owner_id=?').get('one').n,before);
   assert.equal(db.prepare("SELECT count(*) n FROM justup_journey_events WHERE event='source_open_reported'").get().n,1);
   assert.equal(db.prepare('SELECT count(*) n FROM justup_evaluation_candidates WHERE owner_id=?').get('one').n,1);
-  assert.equal((await c.request('/account',{method:'DELETE',body:{password:'unused-test-password'}})).status,200);
+  assert.equal((await c.deleteAccount()).status,200);
   for(const table of ['justup_journey_events','justup_model_executions','justup_evaluation_candidates'])assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
   assert.equal(s.records.observe({ownerId:owner,event:'search_completed',key:'late',outcome:'succeeded'}),false);
   assert.equal(s.records.observe({ownerId:'one',event:'search_completed',key:'late',outcome:'succeeded'}),false);
 });
 
-test('visitor and configured account expiry remove linked measurement and review candidates',async t=>{
-  for(const mode of ['visitor','account']){
-    const s=await setup(t,{measurement:true,realAuth:mode==='account',visitor:{ttlMs:60000},runtime:mode==='account'?{accountTtlMs:60000}:{}}),db=s.app.store.db,c=s.client();await c.session();
-    let owner,id;
-    if(mode==='account'){
-      const registered=await c.request('/auth/register',{method:'POST',body:{acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true},username:'expiring-measurement',password:'Synthetic expiry password 123!'}});assert.equal(registered.status,201);owner=registered.body.user.id;
-      const submitted=await c.request('/searches',{method:'POST',body:{query:'Engineer',requestKey:'expiry'}});assert.equal(submitted.status,202);id=submitted.body.search.id;await s.work('search_intent');
-    }else{id=await s.create(c);owner=db.prepare('SELECT id FROM justup_visitors').get().id;}
-    s.records.evaluations.stage({ownerId:owner,referenceId:id,revision:1,task:'search_intent',reason:'edit_requires_review'});
-    assert(db.prepare('SELECT count(*) n FROM justup_journey_events').get().n>0);s.advance(60001);
-    if(mode==='account')s.app.auth.cleanup();else s.visitor.cleanup();
-    for(const table of ['justup_journey_events','justup_model_executions','justup_evaluation_candidates'])assert.equal(db.prepare(`SELECT count(*) n FROM ${table} WHERE owner_id=?`).get(owner).n,0,mode+table);
-    assert.equal(s.records.observe({ownerId:owner,event:'search_completed',key:'late',outcome:'succeeded'}),false);
-  }
+test('visitor expiry removes linked measurement and review candidates',async t=>{
+  const s=await setup(t,{measurement:true,visitor:{ttlMs:60000}}),db=s.app.store.db,c=s.client();await c.session();
+  const id=await s.create(c),owner=db.prepare('SELECT id FROM justup_visitors').get().id;
+  s.records.evaluations.stage({ownerId:owner,referenceId:id,revision:1,task:'search_intent',reason:'edit_requires_review'});
+  assert(db.prepare('SELECT count(*) n FROM justup_journey_events').get().n>0);s.advance(60001);s.visitor.cleanup();
+  for(const table of ['justup_journey_events','justup_model_executions','justup_evaluation_candidates'])assert.equal(db.prepare(`SELECT count(*) n FROM ${table} WHERE owner_id=?`).get(owner).n,0,table);
+  assert.equal(s.records.observe({ownerId:owner,event:'search_completed',key:'late',outcome:'succeeded'}),false);
 });
 
 

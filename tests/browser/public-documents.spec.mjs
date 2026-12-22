@@ -199,7 +199,7 @@ test('private fragments, catalogue queries and account dialogs keep noindex thro
 });
 
 test('a requester opens a company being added, also after a reload; signed out it does not exist', async ({ page }) => {
-  let user = { id: 'reader', username: 'tester' };
+  let user = { id: 'reader', email: 'tester@example.test' };
   const missing = { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
   await mockApi(page, { 'GET /session': () => session({ user }),
     'GET /companies/missing': () => user ? { id: 'missing', name: 'Quillmoss', coverage: { state: 'being_added' } } : missing, 'GET /companies/missing/report': missing });
@@ -260,7 +260,7 @@ test('a pending company navigation clears previous company facts before the sour
 });
 
 for (const allocated of [false, true]) test(`anonymous landing after session bootstrap is ${allocated ? 'private for an allocated visitor' : 'public before any private work'}`, async ({ page }) => {
-  await mockApi(page, { 'GET /session': session({ user: null, visitor: allocated ? { expiresAt: '2099-01-01T00:00:00Z' } : null }) });
+  await mockApi(page, { 'GET /session': session({ user: null, visitor: allocated ? { id: 'visitor-1', expiresAt: '2099-01-01T00:00:00Z' } : null }) });
   await page.goto('/');
   await expect(page.locator('#live-label')).toHaveText('LIVE EDITION');
   if (allocated) await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', /noindex/);

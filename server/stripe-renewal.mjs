@@ -34,7 +34,7 @@ export async function changeRenewal({client,change,operationId,subscription,sett
   // Stripe repeats the first answer to a key. Asking for a state twice is harmless, an old answer about it is not.
   const options={signal,idempotencyKey:`justup/${operationId}/${randomUUID()}`};
   try{
-    if(!cancel)subscription=subscription.cancel_at_period_end?await client.setRenewal(subscription.id,true,options):await client.clearCancellationDate(subscription.id,options);
+    if(!cancel)subscription=await client.setRenewal(subscription.id,true,options);
     else subscription=subscription.status==='active'?await client.setRenewal(subscription.id,false,options):await client.cancelSubscription(subscription.id,options);
   }catch(error){
     // The answer was lost, or the subscription changed meanwhile. It says itself which.

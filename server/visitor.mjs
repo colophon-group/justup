@@ -102,7 +102,8 @@ export function expireRestoredVisitors(db) {
 export function createVisitorService({db,feed,tasks,intent,matching,identity,config={},now=Date.now,recordDeletion=noDeletionJournal,records}={}) {
   if(!identity||!intent||!feed||!tasks||!db)throw new TypeError('Visitor services are required.');
   const ownerOf=viewer=>viewer?.visitor?.id??viewer?.account?.id??null;
-  const publicVisitor=viewer=>viewer?.visitor?{expiresAt:new Date(viewer.expiresAt).toISOString()}:null;
+  // The public ID only lets a page recognise its own reader. It opens nothing and is not the stored ID.
+  const publicVisitor=viewer=>viewer?.visitor?{id:hash(`visitor-reader:${viewer.visitor.id}`).slice(0,32),expiresAt:new Date(viewer.expiresAt).toISOString()}:null;
   const emptyWorkspace=()=>({revision:0,state:{activeSearchId:null,drafts:{}},viewed:[],recoveredDrafts:[]});
   // Visitor deletions are not recorded in the deletion journal: preparing a
   // restored database expires every visitor (expireRestoredVisitors).

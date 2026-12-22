@@ -12,7 +12,19 @@ export function accountPlan(access: Session['access']): AccountPlan {
   return 'free';
 }
 
+/** The name shown for an account: the part of its address before the @, with separators as spaces. */
+export function accountName(email: string): string {
+  const local = email.split('@')[0] ?? '';
+  return local.replace(/[._-]+/gu, ' ').trim() || local;
+}
+
 /** The first two characters of the account name, upper-cased in the interface locale. */
-export function accountInitials(username: string, locale: InterfaceLocale): string {
-  return Array.from(username.trim()).slice(0, 2).join('').toLocaleUpperCase(locale);
+export function accountInitials(email: string, locale: InterfaceLocale): string {
+  return Array.from(accountName(email)).slice(0, 2).join('').toLocaleUpperCase(locale);
+}
+
+/** `attempted` is the address as typed or, after a reload, as the session shortens it: `r…@example.test`. */
+export function sameAddress(email: string, attempted: string): boolean {
+  const [start = '', domain] = attempted.trim().toLowerCase().split('…');
+  return domain === undefined ? email === start : email.startsWith(start) && email.slice(email.indexOf('@')) === domain;
 }

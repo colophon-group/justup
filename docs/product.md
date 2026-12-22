@@ -63,13 +63,12 @@ searches, drafts and viewed postings into the account.
 
 ## Accounts and access
 
-- Local username and password accounts ([accounts](auth.md)). Registration is invitation-only by default and
-  capped at 30 accounts by default; both are configuration. Sessions last seven days.
-- A new account has the same limited access as a visitor. Verifying an email address
-  ([account verification](account-verification.md)) makes a free period ready; the user then activates it
-  deliberately. The free period is seven days, or one calendar month for a verified former Jobseek user.
+- People sign in with an email address and a one-time code sent to it ([accounts](auth.md)). The first sign-in
+  creates the account. Sessions last seven days.
+- A new account sees the same postings as a visitor until the user starts the free week, once, on the
+  Membership page.
 - Paid access uses Stripe's hosted Checkout ([billing](account-billing.md)), with `weekly` and `monthly`
-  plans. Billing and email verification are off by default.
+  plans. Billing is off by default.
 - Deleting an account removes its searches, drafts, follows, requests and billing records.
 - **Membership** (`/#membership`): what Plus gives, and the plans, "USD 3 /week" and "USD 10 /month"
   (amounts in `web/src/features/account/membership.ts`). Signed out, it offers the free week, which asks to
@@ -82,15 +81,15 @@ searches, drafts and viewed postings into the account.
   after a cancellation. The plan itself cannot be changed. When a payment failed and no paid period runs
   (`past_due`, or `paymentDue` in a free period), it says so and offers "Manage plan ↗", which then opens the
   unpaid invoice's own Stripe page, where the reader pays with another card, and "Cancel renewal", which ends the
-  subscription at once. An account that is not yet verified (`limited`) or whose payment or deletion is being
+  subscription at once. An account whose payment or deletion is being
   settled (`pending`) gets no button. The page waits for the server's operation and follows its URL. Coming
   back from Stripe, it says "Payment status is being checked." while the server checks; access changes only
   when the server records the payment. While billing is off there is no button and no message
   about it. The access notice in the results ("See Plus plans ↗", "Explore Plus ↗", or
   "Manage plan ↗" when a renewal payment failed)
   and Settings link here.
-- **Settings** (the top bar's settings button) has three sections. Account: sign in, or the username with
-  Log out and Delete account. Your access: the plan the session carries, with a date only when the server
+- **Settings** (the top bar's settings button) has three sections. Account: sign in, or the account's name and
+  email address with Log out and Delete account, which is confirmed with a code sent by email. Your access: the plan the session carries, with a date only when the server
   sends one (signed out; free week or welcome month with its end; Justup Plus with its renewal or end; free
   period ended, or "Paid access has ended." when a subscription was the last grant to end; otherwise the
   server's own access description), and "Explore Plus ↗" (or "Manage plan ↗" with Plus or a failed renewal payment) to the membership
@@ -133,7 +132,7 @@ A strip under the masthead shows a weekly tape of company hiring changes when a 
 
 The landing page, catalogue and company reports are server rendered per language (`/`, `/de/`, `/fr/`,
 `/it/`, `/es/`). Privacy and Terms notices are static pages in all five languages
-([web app](../web/README.md)). Registration and private processing stay closed until the served notices
+([web app](../web/README.md)). Sign-in and private processing stay closed until the served notices
 are configured as reviewed ([processing admission](processing-admission.md)).
 
 ## Job data

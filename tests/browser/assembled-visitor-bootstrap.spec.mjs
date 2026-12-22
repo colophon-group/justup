@@ -1,5 +1,6 @@
 // No route interception: compiled frontend/Worker → selected real HTTP API/SQLite → deterministic local queue.
 import { expect, test } from '@playwright/test';
+import { READER, signInWithCode } from './sign-in.mjs';
 import { SCHEMA_VERSION } from '../../server/schema.mjs';
 import { startVisitorRuntime } from '../assembled/visitor-runtime.mjs';
 test.use({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 1100 } });
@@ -8,7 +9,7 @@ test.beforeEach(async () => { runtime = undefined; runtime = await startVisitorR
 test.afterEach(async () => { await runtime?.close(); });
 async function login(page) {
   await page.locator('#header-sign-in').click();
-  await page.locator('#auth-username').fill('assembled-reader'); await page.locator('#auth-password').fill('Synthetic-local-account-password'); await page.locator('#auth-submit').click();
+  await signInWithCode(page, { email: READER, code: runtime.codeFor });
   await expect(page.locator('#header-sign-in')).toBeHidden();
 }
 test('a real first visitor search accepts its owned task and displays real imported result', async ({ page }) => {
@@ -40,7 +41,7 @@ test('real draft storage and lost-PATCH recovery hand off exact text without mod
   await login(page); await expect(page.locator('#query')).toHaveValue(raw);
   expect(runtime.workspaces()[0].drafts.new).toBe(raw); expect(runtime.modelCalls()).toBe(0);
   expect(runtime.count('justup_model_executions')).toBe(0);
-  expect(runtime.calls.filter(call => call.path === '/api/v1/auth/login')).toHaveLength(1);
+  expect(runtime.calls.filter(call => call.path === '/api/v1/auth/session')).toHaveLength(1);
 });
 
 for (const autosaveDelay of [0, 6500]) test(`a lost real create response recovers the same request key and retains raw outer whitespace after ${autosaveDelay ? 'background autosave' : 'immediate retry'}`, async ({ page }) => {

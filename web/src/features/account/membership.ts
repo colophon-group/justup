@@ -36,7 +36,7 @@ export interface MembershipView {
   /**
    * The page's button, only while the server can bill: "Continue with Plus ↗" (sign-in for visitors, Stripe
    * Checkout for accounts without Plus) or, with Plus or a payment due, "Manage plan ↗" (the Stripe billing portal). Accounts
-   * the server cannot sell to yet (`limited`: not verified; `pending`: payment or deletion being settled) get
+   * the server cannot sell to now (`pending`: payment or deletion being settled) get
    * no button.
    */
   action: 'sign-in' | 'checkout' | 'manage' | null;
@@ -55,8 +55,8 @@ export const renewalRefusals: Partial<Record<string, MessageKey>> = {
   billing_renewal_refused: 'This subscription cannot be renewed because a payment was refunded or disputed. You can choose a plan again when it ends.',
 };
 
-/** Accounts whose checkout the server refuses: not yet verified, or payment or deletion being settled. */
-const cannotBuy = new Set(['limited', 'pending']);
+/** Accounts whose checkout the server refuses: payment or deletion is being settled. */
+const cannotBuy = new Set(['pending']);
 
 /** What cancelling means for a subscriber whose payments are in order. */
 function cancelText(session: Session | null, locale: InterfaceLocale): string {
