@@ -129,7 +129,6 @@ form label { display: block; font-size: var(--text-control); font-weight: 600; l
 #workspace-sync-status:empty { margin: 0; }
 .helper, #search-status, #request-status { font-size: 12px; line-height: 1.65; margin: 13px 0 23px; overflow-wrap: anywhere; }
 #search-accounting { font-size: 11px; line-height: 1.65; margin-top: 12px; }
-.requirement-list { padding: 0; list-style: none; display: grid; gap: 8px; }
 .model-warning { font-weight: 700; }
 .landing-overview { display: grid; grid-template-columns: minmax(0, .65fr) minmax(0, 1.65fr); gap: 48px; padding: 28px 0 48px; border-top: 3px solid; }
 .landing-overview-lead h2 { font: 900 43px/var(--display-caps-leading) var(--display); text-transform: uppercase; letter-spacing: -.4px; margin: 13px 0 0; }

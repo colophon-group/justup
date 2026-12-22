@@ -550,11 +550,17 @@ export const messages = {
     "La verifica non è riuscita. Riprova.",
     "La comprobación ha fallado. Inténtalo de nuevo."
   ],
-  "The check is still pending. Retry to resume the same task.": [
-    "Die Prüfung läuft noch. Versuche es erneut, um dieselbe Aufgabe fortzusetzen.",
-    "La vérification est en attente. Réessayez pour reprendre la même tâche.",
-    "La verifica è ancora in attesa. Riprova per riprendere la stessa attività.",
-    "La comprobación sigue pendiente. Inténtalo de nuevo para reanudar la misma tarea."
+  "This check is taking longer than usual. Check again to see whether it has finished.": [
+    "Diese Prüfung dauert länger als üblich. Prüfe erneut, ob sie fertig ist.",
+    "Cette vérification prend plus de temps que d’habitude. Vérifiez à nouveau si elle est terminée.",
+    "Questa verifica richiede più tempo del solito. Controlla di nuovo se è terminata.",
+    "Esta comprobación está tardando más de lo habitual. Comprueba de nuevo si ha terminado."
+  ],
+  "This check is taking longer than usual. Press Search to see whether it has finished.": [
+    "Diese Prüfung dauert länger als üblich. Drücke „Suchen“, um zu sehen, ob sie fertig ist.",
+    "Cette vérification prend plus de temps que d’habitude. Appuyez sur « Rechercher » pour voir si elle est terminée.",
+    "Questa verifica richiede più tempo del solito. Premi «Cerca» per vedere se è terminata.",
+    "Esta comprobación está tardando más de lo habitual. Pulsa «Buscar» para ver si ha terminado."
   ],
   "Try again after {seconds} seconds.": [
     "Versuche es nach {seconds} Sekunden erneut.",

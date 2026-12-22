@@ -264,7 +264,7 @@ test('a pending company task resumes after polling failure without a duplicate s
 });
 
 test('editing a warned query invalidates its old confirmation action', async ({ page }) => {
-  await mockApi(page, { ...saved, 'PATCH /searches/search-1': { search: search(), task: task('warning-task') }, 'GET /tasks/warning-task': task('warning-task', 'warning', { proposal: proposal({ message: 'Cannot check this.' }) }) });
+  await mockApi(page, { ...saved, 'PATCH /searches/search-1': { search: search(), task: task('warning-task') }, 'GET /tasks/warning-task': task('warning-task', 'warning', { proposal: proposal({ query: 'Warned request', message: 'Cannot check this.' }) }) });
   await page.goto('/');
   await expect(page.locator('[data-job]')).toHaveCount(1);
   await submit(page, 'Warned request');
