@@ -159,7 +159,7 @@ export function MembershipPage({ client, session, onSignIn, onSettings, onSessio
         <h2>{t('Full access.')}<br />{t('Clear sources.')}</h2>
         <p>{t('See the newest matches from company career pages, always in recency order.')}</p>
         <ul>
-          <li>{t('Every eligible match from the last 14 days')}</li>
+          <li>{t('Matches from the last 14 days, including the newest')}</li>
           <li>{t('Live updates as matching jobs arrive')}</li>
           <li>{t('Saved searches and followed companies')}</li>
           <li>{t('Priority for your company requests')}</li>
