@@ -401,13 +401,12 @@ After losing the host:
    ssh root@<host> rm -r /root/justup-release /root/justup-release.tar.gz
    ```
 
-   On a host where a release has already proved healthy, deploy the closed configuration first, and leave out the release and its
-   build ID. That restore compares with Stripe and starts Justup by itself.
-3. [Deploy](#deploy) the release with the closed configuration (`JUSTUP_POLICIES_REVIEWED=false`), also when the site was
-   open. While the restore is open this starts nothing.
+   On a host where a release has already proved healthy, send `close` first, and leave out the release and its build ID. That
+   restore compares with Stripe and starts Justup by itself, but closed.
+3. [Deploy](#deploy) the release with its configuration. While the restore is open this starts nothing.
    [Repeat the deletions](#make-up-for-what-came-after-the-last-copies) made after the last copy of the journal. Then send
    `check-billing`, which compares the database with Stripe and starts Justup. Without sales, if nobody ever paid, send
-   `skip-billing` instead.
+   `skip-billing` instead. The first release on a host starts closed, until you send `open`.
 4. Every model provider is halted after a restore. Compare each provider's console with the totals that the first command
    prints, then clear both halts:
 
@@ -429,14 +428,13 @@ After losing the host, what happened after the last copies is missing:
   and do its step 5, between the deployment and `check-billing`, while nothing runs. When the restore has started Justup by
   itself, [stop it](#stop-justup) for this, do step 6 too, and start the tunnel after it.
 - **Purchases** made after the set are in the list that the comparison with Stripe prints. Handle every entry as
-  [Operate backups](../../server/README.md#operate-backups) says. Only then open the site as in
-  [First deployment](#first-deployment), step 5.
+  [Operate backups](../../server/README.md#operate-backups) says.
 - **Accounts, searches and company requests** made after the set are gone, and nothing brings them back.
 
-With the closed configuration, a deleted account that is back harms nobody: the restore has ended every session, no one can sign
+While the site is closed, a deleted account that is back harms nobody: the restore has ended every session, no one can sign
 in or search, no page shows an account, and Justup sends readers no mail but sign-in codes. So the site opens only when both lists are
 handled and the owner has decided how the people with an account are told that something they deleted may be back and has
-to be deleted again.
+to be deleted again. Then open it as after [new notices](#new-notices).
 
 ### When the journal is lost everywhere
 
@@ -540,8 +538,8 @@ order it, and the site stays closed until step 8. Work as root on the host:
 
 6. Compare the database with Stripe, and handle everything the answer lists as
    [Operate backups](../../server/README.md#operate-backups) says. The API does not start before this has completed. When
-   `restoreUnfinished` in `status` is false, the command only compares and starts nothing. When it is true, deploy the closed
-   configuration first, because the command then ends that restore and starts Justup:
+   `restoreUnfinished` in `status` is false, the command only compares and starts nothing. When it is true, send `close`
+   first, because the command then ends that restore and starts Justup:
 
    ```sh
    ssh justup-deploy@<host> check-billing
@@ -563,7 +561,7 @@ order it, and the site stays closed until step 8. Work as root on the host:
    `systemctl start justup-backup.service`.
 8. When the owner agrees, run `systemctl enable --now` for the tunnel, `justup-deploy start-ingest` and
    `justup-deploy start-backups restored`, and clear the halts of both model providers as after every [restore](#restore).
-   Then open the site as in [First deployment](#first-deployment), step 5.
+   Then open the site as after [new notices](#new-notices), with `open <build-id>`.
 9. Within seven days of the set's time, delete `/srv/justup_preview/restore` on the host, and the opened and downloaded
    files on the owner's machine.
 
