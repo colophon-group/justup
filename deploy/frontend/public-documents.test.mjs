@@ -244,6 +244,8 @@ test('direct GET and HEAD public metadata remains route-specific, indexed or not
       assert.ok(html.includes(`<meta name="description" content="${description}`));
       assert.ok(html.includes(`<link rel="canonical" href="${origin}${path}">`));
       assert.doesNotMatch(html, /PRIVATE_|MODEL_CANARY|csrfToken|savedSearches/);
+      // In the page as in the header; the browser leaves the rule of the whole site alone.
+      assert.equal(/<meta name="robots"[^>]*>/.exec(html)?.[0], !indexing ? '<meta name="robots" data-site content="noindex,nofollow">' : status === 404 ? '<meta name="robots" content="noindex,follow">' : undefined);
       if (!indexing || status === 404) assert.match(get.headers.get('X-Robots-Tag'), /noindex/);
       else assert.equal(get.headers.get('X-Robots-Tag'), null);
       const head = await handle(new Request(origin + path, { method: 'HEAD', headers: request(path).headers }), env);

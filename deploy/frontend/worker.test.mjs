@@ -213,6 +213,22 @@ test('search engines stay out unless the switch says otherwise, and every page k
   }
 });
 
+test('an earlier address leads to the same page and serves nothing itself', async () => {
+  const env = { ...environment(), FORMER_HOSTS: 'old.justup.test older.justup.test' }, { origin } = new URL(request('/').url), handle = createHandler(() => assert.fail('Must not fetch'), () => assert.fail('Must not render'));
+  const old = (path, options, scheme = 'https', host = 'old.justup.test') => handle(new Request(`${scheme}://${host}${path}`, options), env);
+  for (const path of ['/', '/de/companies?q=a%20b&cursor=x', '/?billing=return', '/privacy.html', '/robots.txt', '//foreign.example/']) for (const method of ['GET', 'HEAD']) for (const scheme of ['https', 'http']) {
+    const result = await old(path, { method }, scheme);
+    assert.deepEqual([result.status, result.headers.get('Location')], [301, `${origin}${path}`]);
+    assert.match(result.headers.get('Cache-Control'), /no-store/, 'The site can move back');
+  }
+  assert.equal((await old('/', {}, 'https', 'older.justup.test')).status, 301);
+  for (const [path, method] of [['/', 'POST'], ['/api/v1/session', 'GET'], ['/api/v1/billing/stripe/webhook', 'POST'], ['/api', 'GET'], ['/__release/version', 'GET']]) {
+    const result = await old(path, { method }); assert.equal(result.status, 403, path); assert.equal(result.headers.get('Location'), null);
+  }
+  assert.equal((await old('/', {}, 'https', 'foreign.justup.test')).status, 403);
+  assert.equal((await handle(new Request('https://old.justup.test/'), environment())).status, 403, 'Only a configured one');
+});
+
 test('the deployment mode is an explicit runtime setting', async () => {
   const handle = createHandler(() => { throw new Error('Must not fetch'); });
   for (const mode of [undefined, '', 'prod', 'Preview']) {

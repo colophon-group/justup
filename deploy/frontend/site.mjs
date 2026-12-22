@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { siteReader, smoke } from '../../scripts/frontend-smoke.mjs';
 import { POLICY_PROOF } from '../release/build.mjs';
 import { verifyRelease } from '../release/release.mjs';
+import { httpsOrigin } from './worker.mjs';
 import { describeHealth, readHealth } from './health.mjs';
 import { differingNotices, sameNotices, servedNotices, signIn } from './notices.mjs';
 
@@ -23,13 +24,31 @@ export function mailRecords({ zone, mailSender }) {
   return { domain, bounceDomain: `send.${domain}`, dkim: `resend._domainkey.${domain}`, dmarc: `_dmarc.${zone}` };
 }
 
+// The address of the site, then the earlier ones that lead to it.
+const origins = ({ publicOrigin, formerOrigins = [] }) => [publicOrigin, ...formerOrigins];
+
 // The Cloudflare account also serves other products. Only names in the site's own zone and its Worker are ours.
 export function checkSite(site) {
   if (!/^justup-[a-z0-9-]{2,50}$/u.test(site.worker)) throw new Error(`Not a Justup Worker: ${site.worker}`);
-  const names = [new URL(site.publicOrigin).hostname, new URL(site.apiOrigin).hostname, mailRecords(site).domain];
+  const names = [...origins(site), site.apiOrigin].map(origin => new URL(origin).hostname).concat(mailRecords(site).domain);
   for (const name of names) if (name !== site.zone && !name.endsWith(`.${site.zone}`)) throw new Error(`Not a name in ${site.zone}: ${name}`);
+  const all = [...origins(site), site.apiOrigin].map(httpsOrigin);
+  if (new Set(all).size !== all.length) throw new Error('publicOrigin, formerOrigins and apiOrigin are different addresses');
   if (![undefined, true, false].includes(site.indexing)) throw new Error('indexing is true or false; without it search engines stay out');
   return site;
+}
+
+// The host and the site each have the address, and only together do they work: with two addresses pages load, but every
+// change is refused. Null when the API does not answer through the site. While the site moves, it may still answer at an earlier one.
+export async function addressProblem(site, request = fetch) {
+  for (const origin of origins(checkSite(site))) {
+    let answer;
+    try { answer = await (await siteReader(origin, request)('/api/v1/version')).json(); } catch { continue; }
+    if (typeof answer.origin !== 'string') continue;
+    return answer.origin === site.publicOrigin ? undefined
+      : `The host has the address ${answer.origin} (JUSTUP_ORIGIN), and site.json has ${site.publicOrigin} (publicOrigin). Deploy the host with a configuration for this site.json first.`;
+  }
+  return null;
 }
 
 const absent = error => { if (['ENOTFOUND', 'ENODATA'].includes(error.code)) return []; throw error; };
@@ -57,8 +76,7 @@ function credentials(env) {
 
 // Wrangler takes over an existing DNS record or another Worker's hostname without asking, so that is refused here.
 // Returns whether this Worker already serves the hostname.
-async function checkHostname(site, { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID }, resolver, request) {
-  const { hostname } = new URL(site.publicOrigin);
+async function servesHostname(site, hostname, { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID }, resolver, request) {
   const response = await request(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/workers/domains?hostname=${hostname}`,
     { headers: { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` }, redirect: 'error', signal: AbortSignal.timeout(15_000) });
   if (!response.ok) throw new Error(`Cloudflare answered ${response.status} when asked who serves ${hostname}`);
@@ -80,7 +98,6 @@ function wranglerIn(home, secrets, env, run) {
   return (...args) => run(process.execPath, [path('./wrangler/node_modules/wrangler/bin/wrangler.js'), ...args], { cwd: home, env: { ...base, ...secrets } });
 }
 
-// A configured copy of the release's web build. The release itself stays as it was verified.
 // A version takes a moment to reach the place that answers here.
 async function servesCommit(read, commit, { seconds = 60, pauseMs = 2000 } = {}) {
   for (const deadline = Date.now() + seconds * 1000; ;) {
@@ -95,10 +112,11 @@ async function namedRelease(directory, buildId) {
   if (release.buildId !== buildId) throw new Error(`The release has the build ID ${release.buildId}`);
   return { root, release };
 }
+// A configured copy of the release's web build. The release itself stays as it was verified.
 async function configuredWeb(directory, buildId, site, home) {
   const { root, release } = await namedRelease(directory, buildId), web = join(home, 'web');
   await cp(join(root, 'web'), web, { recursive: true });
-  execFileSync(process.execPath, [path('../../scripts/frontend-configure.mjs'), web, site.worker, site.publicOrigin, site.apiOrigin, site.deploymentMode, ...(site.indexing ? ['indexed'] : [])], { stdio: 'pipe' });
+  execFileSync(process.execPath, [path('../../scripts/frontend-configure.mjs'), web, site.worker, site.publicOrigin, site.apiOrigin, site.deploymentMode, ...(site.indexing ? ['--indexed'] : []), ...(site.formerOrigins ?? []).flatMap(origin => ['--former', origin])], { stdio: 'pipe' });
   return { web, release };
 }
 
@@ -107,16 +125,27 @@ export async function deploySite(directory, buildId, { site = SITE, env = proces
   if (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u.test(secret ?? '')) throw new Error('Set JUSTUP_TRUSTED_INGRESS_SECRET to the value the API has');
   const missing = await missingRecords(site, resolver);
   if (missing.length) throw new Error(`DNS is not ready:\n${missing.join('\n')}`);
-  const serves = await checkHostname(site, secrets, resolver, request);
+  const serves = [];
+  for (const origin of origins(site)) if (await servesHostname(site, new URL(origin).hostname, secrets, resolver, request)) serves.push(origin);
+  const problem = serves.length ? await addressProblem(site, request) : null;
+  if (problem) throw new Error(problem);
   return inPrivateDirectory(async home => {
     const { web, release: { sourceSha } } = await configuredWeb(directory, buildId, site, home);
-    if (serves) await refuseUnderOpenSignIn(directory, site, request, hostClosed);
+    if (serves.length) await refuseUnderOpenSignIn(directory, await servingOrigin(serves, request), request, hostClosed);
     const secretsFile = join(home, 'secrets.json');
     await writeFile(secretsFile, JSON.stringify({ API_INGRESS_SECRET: secret }), { flag: 'wx', mode: 0o600 });
     // Code and secret are one version: both go live together, and a rollback returns both.
     wranglerIn(home, secrets, env, run)('deploy', '--config', join(web, 'wrangler.json'), '--secrets-file', secretsFile, '--message', versionMessage(sourceSha));
     return { worker: site.worker, publicOrigin: site.publicOrigin, sourceSha };
   });
+}
+
+// Before a move the site still answers at another of its hostnames than the one it is about to get.
+async function servingOrigin([first, ...others], request) {
+  for (const origin of [first, ...others]) {
+    try { await siteReader(origin, request)('/__release/version'); return origin; } catch { /* Redirected, or not answering. */ }
+  }
+  return first;
 }
 
 const versionMessage = sourceSha => `Justup ${sourceSha}`;
@@ -170,9 +199,9 @@ const proofOf = async root => JSON.parse(await readFile(join(root, POLICY_PROOF)
 
 // The host closes sign-in by itself when it gets a release with other notices, so the host comes first. hostClosed is the
 // operator's word for it when the site cannot reach the API; it does not count against an API that says it is open.
-async function refuseUnderOpenSignIn(directory, { publicOrigin }, request, hostClosed) {
-  const problems = await differingNotices(await proofOf(resolve(directory)), siteReader(publicOrigin, request));
-  const state = problems.length ? await signIn(siteReader(publicOrigin, request)) : 'closed';
+async function refuseUnderOpenSignIn(directory, origin, request, hostClosed) {
+  const problems = await differingNotices(await proofOf(resolve(directory)), siteReader(origin, request));
+  const state = problems.length ? await signIn(siteReader(origin, request)) : 'closed';
   if (state === 'open') throw new Error('Sign-in is open under other notices than those of this release. Deploy the release on the host first; it closes sign-in.');
   if (state === 'unknown' && !hostClosed) throw new Error('This release has other notices than the site serves, and the site does not say that sign-in is closed. Deploy the release on the host first. When its status says "open": false, repeat this command with --host-closed.');
 }
@@ -207,9 +236,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const print = value => console.log(JSON.stringify(value, null, 2));
   try {
     if (command === 'check' && !args.length) {
-      const missing = await missingRecords(SITE, publicResolver());
+      const missing = await missingRecords(SITE, publicResolver()), address = await addressProblem(SITE);
       console.log(missing.length ? missing.join('\n') : 'All DNS records are present.');
-      process.exitCode = missing.length ? 1 : 0;
+      console.log(address === null ? 'The addresses were not compared: the API does not answer through the site.' : address ?? `The host and the site have the address ${SITE.publicOrigin}.`);
+      process.exitCode = missing.length || address ? 1 : 0;
     } else if (command === 'deploy' && (args.length === 2 || args.length === 3 && args[2] === '--host-closed')) print(await deploySite(args[0], args[1], { hostClosed: args.length === 3 }));
     else if (command === 'smoke' && args.length === 3 && ['open', 'closed'].includes(args[2])) print(await smokeSite(...args));
     else if (command === 'notices' && args.length === 2) print(await checkNotices(...args));

@@ -59,12 +59,12 @@ export async function smoke(origin, artifact, fetchRemote = globalThis.fetch, ex
   assert.ok(config.vars.API_DISABLED === undefined || config.vars.API_DISABLED === 'true', 'Invalid API-disabled setting');
   const apiDisabled = config.vars.API_DISABLED === 'true';
   assert.ok([undefined, 'allowed'].includes(config.vars.INDEXING), 'Invalid indexing setting');
-  const indexing = config.vars.INDEXING === 'allowed';
+  const indexing = config.vars.INDEXING === 'allowed', formerHosts = config.vars.FORMER_HOSTS?.split(' ') ?? [];
   if (apiDisabled) {
     assert.equal(deploymentMode, 'preview', 'Disabled API requires preview mode');
     assert.equal(config.vars.API_ORIGIN, undefined, 'Disabled API cannot configure an upstream');
   }
-  assert.equal(config.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: origin, apiOrigin: apiDisabled ? null : httpsOrigin(config.vars.API_ORIGIN), apiPrefix: '/api/v1', deploymentMode, indexing })), 'Runtime configuration identity differs from its settings');
+  assert.equal(config.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: origin, apiOrigin: apiDisabled ? null : httpsOrigin(config.vars.API_ORIGIN), apiPrefix: '/api/v1', deploymentMode, indexing, formerHosts })), 'Runtime configuration identity differs from its settings');
   const read = siteReader(origin, fetchRemote);
   const get = async (path, status = 200) => {
     const result = await read(path, { status });
@@ -105,6 +105,12 @@ export async function smoke(origin, artifact, fetchRemote = globalThis.fetch, ex
   }
   for (const page of ['/privacy.html', '/usage.html', ...(apiDisabled ? [] : ['/companies'])]) await get(page);
   assert.equal(await (await get('/robots.txt')).text(), 'User-agent: *\nDisallow: /api/\nDisallow: /__release/\n', 'Wrong robots policy');
+  // An earlier address leads to the same page here and serves nothing itself.
+  for (const host of formerHosts) {
+    const old = siteReader(`https://${host}`, fetchRemote), page = '/?billing=return';
+    assert.equal((await old(page, { status: 301 })).headers.get('Location'), `${origin}${page}`, `Wrong redirect from ${host}`);
+    await old('/api/v1/version', { status: 403 });
+  }
   if (apiDisabled) {
     for (const path of ['/api/v1/health', '/api/v1/session', '/api/v1/version']) {
       const result = await get(path, 503);
@@ -126,6 +132,7 @@ export async function smoke(origin, artifact, fetchRemote = globalThis.fetch, ex
     if (path === '/api/v1/version') {
       open = body.open;
       assert.equal(typeof open, 'boolean', 'The API does not say whether it is open');
+      assert.equal(body.origin, origin, 'The host has another JUSTUP_ORIGIN than this site');
       if (expected) assert.equal(open ? 'open' : 'closed', expected, 'Search and sign-in');
     }
     if (path === '/api/v1/session') {
@@ -133,7 +140,7 @@ export async function smoke(origin, artifact, fetchRemote = globalThis.fetch, ex
       assert.ok(body.access && typeof body.access === 'object', 'Missing server-owned access');
     }
   }
-  return { deploymentMode, open, indexing, sourceSha: release.sourceSha, artifactSha256: release.artifactSha256, runtimeConfigSha256: version.runtimeConfigSha256, checkedAssets: release.assets.length, publicDocumentProof: 'semantic public HTML, runtime identity and retained asset references; rendered source facts are not immutable artifact bytes', result: 'passed', scope: 'read-only frontend delivery; API/runner identities and authenticated journeys require separate release checks' };
+  return { deploymentMode, open, indexing, formerHosts, sourceSha: release.sourceSha, artifactSha256: release.artifactSha256, runtimeConfigSha256: version.runtimeConfigSha256, checkedAssets: release.assets.length, publicDocumentProof: 'semantic public HTML, runtime identity and retained asset references; rendered source facts are not immutable artifact bytes', result: 'passed', scope: 'read-only frontend delivery; API/runner identities and authenticated journeys require separate release checks' };
 }
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   if (process.argv.length !== 4) throw new Error('Usage: node scripts/frontend-smoke.mjs <approved-https-origin> <retained-artifact-directory>');

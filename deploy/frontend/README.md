@@ -36,7 +36,8 @@ indexed.
 `indexing` in `site.json` says whether search engines may index the site. It is off unless it is `true`, and it takes
 effect with the next `deploy`. It does not depend on whether search and sign-in are open.
 
-- While it is off, every page, file and API answer carries `X-Robots-Tag: noindex, nofollow, noarchive`.
+- While it is off, every page, file and API answer carries `X-Robots-Tag: noindex, nofollow, noarchive`, and the pages say it
+  in their head too.
 - While it is on, public pages and notices carry no such header. Pages with a reason of their own keep it: those that do not
   exist, filtered lists, and views that belong to one reader. API answers and assets always carry it.
 - A page that is unavailable for the moment answers 503 without a reason of its own, so that an outage does not take it out of
@@ -57,7 +58,7 @@ node deploy/frontend/site.mjs health
 node deploy/frontend/site.mjs rollback <version-id>
 ```
 
-- `check` needs no credential. It names every missing DNS record: the address of the API hostname, and SPF, MX,
+- `check` needs no credential. It compares the site's address with the one the host has, and names every missing DNS record: the address of the API hostname, and SPF, MX,
   DKIM and DMARC for sign-in mail. The API hostname is a public hostname of the Cloudflare tunnel, added in the
   Cloudflare dashboard for `http://127.0.0.1:8787`. The command never changes a tunnel.
 - `deploy` runs the same check first. It verifies the [release](../release/README.md) against the build ID, which
@@ -71,7 +72,8 @@ node deploy/frontend/site.mjs rollback <version-id>
 - `notices` needs no credential. It compares the served privacy and usage notices with the release in every language.
 - `health` needs no credential and makes no model call, so it can run often. It prints the age of the last accepted
   [ingest sweep](../../docs/job-data.md) and exits with 1 when the last ingest run failed or was refused, the API no
-  longer calls the listings current or has paused them, or the API or runner is not ready.
+  longer calls the listings current or has paused them, the API or runner is not ready, or the host has another address
+  than the site.
 - `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
   one that served before the active release, never one that was itself rolled back. It reads the last ten versions and
   deployments; the Cloudflare dashboard lists older ones. When the release changed the API or the
@@ -94,12 +96,34 @@ files for a second, invented address to see that nothing of the first is left.
 | --- | --- |
 | `zone` | The Cloudflare zone. Every name below is in it, and the DMARC record belongs to it. |
 | `publicOrigin` | The Worker's hostname, canonical and language links, and what every command and check asks. [`JUSTUP_ORIGIN`](../host/settings.md) of the host must be the same: from it come the origin check, the addresses of the notices, and Stripe's return addresses. |
+| `formerOrigins` | Earlier addresses in the same zone, `[]` without one. The Worker keeps their hostnames and sends `GET` and `HEAD` on to the same path and query at `publicOrigin`; it refuses everything else there, the API included. |
 | `apiOrigin` | The API's hostname, where the tunnel ends. |
 | `mailSender` | The sender of sign-in mail, which the notices name too. The SPF, MX and DKIM names follow from its domain. |
 
-Cookies belong to the exact hostname, and the content security policy and `robots.txt` name none. A new address is a commit
-with a new `site.json`, its [release](../release/README.md) and a host configuration for it. A new `mailSender` changes the
-text of the notices, so they need a new approval.
+Cookies belong to the exact hostname, and the content security policy and `robots.txt` name none. A new `mailSender` changes
+the text of the notices, so it needs a new release and their approval. Everything else fits the release that already runs.
+
+### Moving the site
+
+`publicOrigin` can be a hostname or the bare domain. In one commit set it to the new address and put the old one into
+`formerOrigins`; leave `indexing` as it is. Moving back is the same with the two exchanged. From that checkout:
+
+1. Write the [host configuration](../host/README.md#configuration) with the new `JUSTUP_ORIGIN` and notice addresses in
+   `JUSTUP_POLICY_LOCALES`, and deploy the release that runs with it. Until step 2 is done, pages load and every change is
+   refused.
+2. `site.mjs check`, then `site.mjs deploy` with the same release. Both refuse when the host has another address than
+   `site.json`. The new hostname must have no DNS record of its own.
+3. Point the Stripe webhook endpoint to the new address. Stripe follows no redirect, and repeats what failed meanwhile.
+4. `site.mjs smoke`, which also follows the old address, and `site.mjs health`.
+5. Later, and on its own: set `indexing` to `true`, `deploy` and `smoke` again.
+
+Readers are signed out, a sign-in code asked for before the move is void, and a visitor's search ends, because cookies stay
+with the old hostname. An address in another zone needs a redirect rule in Cloudflare instead of `formerOrigins`.
+
+A `rollback` past a move brings the old address back, because a version and a host release keep the address they were deployed
+with. The site then refuses the new one with 403, and the host refuses changes from it. To return to an older release at
+the new address, do not use `rollback`: `deploy` the older release again, on the host with the present configuration and then
+with `site.mjs` from the present checkout. If a `rollback` was already sent, the same two deployments repair it.
 
 ## Smoke test
 

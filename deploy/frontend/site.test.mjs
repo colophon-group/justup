@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { digest } from '../../scripts/frontend-prepare.mjs';
 import { describeNotices } from '../../server/policy-proof.mjs';
 import { describeRelease, verifyRelease } from '../release/release.mjs';
-import { SITE, checkSite, deploySite, mailRecords, missingRecords, previousVersion, rollbackSite, smokeSite } from './site.mjs';
+import { SITE, addressProblem, checkSite, deploySite, mailRecords, missingRecords, previousVersion, rollbackSite, smokeSite } from './site.mjs';
 
 const secret = Buffer.alloc(32, 7).toString('base64url');
 const env = { PATH: process.env.PATH, HOME: '/operator', CLOUDFLARE_API_TOKEN: 'synthetic-token', CLOUDFLARE_ACCOUNT_ID: 'synthetic-account',
@@ -89,7 +89,7 @@ test('a deployment uploads code, hostname and ingress secret as one version', as
   assert.equal(upload.args[0], 'deploy');
   assert.equal(upload.args[upload.args.indexOf('--message') + 1], `Justup ${commit('a')}`);
   assert.equal(upload.config.name, SITE.worker);
-  assert.deepEqual(upload.config.routes, [{ pattern: publicHost, custom_domain: true }]);
+  assert.deepEqual(upload.config.routes, [publicHost, ...(SITE.formerOrigins ?? []).map(origin => new URL(origin).hostname)].map(pattern => ({ pattern, custom_domain: true })));
   assert.equal(upload.config.vars.API_ORIGIN, SITE.apiOrigin);
   assert.deepEqual([upload.config.vars.DEPLOYMENT_MODE, upload.config.vars.INDEXING], [SITE.deploymentMode, SITE.indexing ? 'allowed' : undefined]);
   assert.deepEqual(upload.secrets, { API_INGRESS_SECRET: secret });
@@ -150,7 +150,7 @@ test('other notices are not put under an open sign-in', async t => {
     return pathname === '/api/v1/version' ? api() : new Response(notice(pathname.slice(1), text));
   };
   const attempt = options => deploySite(root, buildId, { env, run, resolver: dns(), request, ...options }), uploads = () => calls.filter(({ args }) => args[0] === 'deploy').length;
-  text = 'other text'; api = () => Response.json({ open: true });
+  text = 'other text'; api = () => Response.json({ open: true, origin: SITE.publicOrigin });
   await assert.rejects(attempt(), /Deploy the release on the host first/u);
   await assert.rejects(attempt({ hostClosed: true }), /Deploy the release on the host first/u, 'The API says otherwise');
   // The Worker while the API restarts, a wrong ingress secret, no answer, another page, an answer without the state.
@@ -158,12 +158,51 @@ test('other notices are not put under an open sign-in', async t => {
   for (const answer of unknown) { api = answer; await assert.rejects(attempt(), /repeat this command with --host-closed/u); }
   assert.deepEqual(calls, []);
   for (const answer of unknown) { api = answer; await attempt({ hostClosed: true }); }
-  api = () => Response.json({ open: false });
+  api = () => Response.json({ open: false, origin: SITE.publicOrigin });
   await attempt();
   assert.equal(uploads(), unknown.length + 1);
   text = 'text'; api = () => assert.fail('With the same notices sign-in may be open');
   await attempt();
   assert.equal(uploads(), unknown.length + 2);
+});
+
+// The two addresses of the planned move, by the zone of site.json: its preview hostname and the bare domain.
+const PREVIEW = `https://preview.${SITE.zone}`, BARE = `https://${SITE.zone}`;
+const at = (publicOrigin, formerOrigins, changes = {}) => ({ ...SITE, publicOrigin, formerOrigins, indexing: false, ...changes });
+const MOVES = [['there', PREVIEW, BARE], ['back', BARE, PREVIEW]];
+
+for (const [way, from, to] of MOVES) test(`the site moves between the preview hostname and the bare domain: ${way}`, async t => {
+  const { root, buildId } = await release(t), { calls, run } = recorder(), site = at(to, [from]);
+  let host = from, text = 'text', open = true;
+  // The Worker that is active before the move answers only at the old address.
+  const request = async url => {
+    const { origin, pathname, searchParams } = new URL(url);
+    if (origin === 'https://api.cloudflare.com') return Response.json({ result: origins.map(value => ({ hostname: new URL(value).hostname, service: SITE.worker })).filter(({ hostname }) => hostname === searchParams.get('hostname')) });
+    if (origin !== from) return new Response('', { status: origin === to && origins.includes(to) ? 301 : 403 });
+    return pathname === '/api/v1/version' ? Response.json({ open, origin: host }) : pathname === '/__release/version' ? Response.json({}) : new Response(notice(pathname.slice(1), text));
+  };
+  let origins = [from];
+  const attempt = () => deploySite(root, buildId, { site, env, run, resolver: dns(), request });
+  await assert.rejects(attempt(), error => error.message.includes(from) && error.message.includes(to) && /Deploy the host/u.test(error.message));
+  host = to;
+  assert.equal(await addressProblem(site, request), undefined);
+  text = 'other text'; await assert.rejects(attempt(), /Deploy the release on the host first/u, 'The notices are compared where the site still is');
+  assert.deepEqual(calls, []);
+  open = false; await attempt();
+  // Once both hostnames are the Worker's, the new one redirects to the old one until this deployment.
+  text = 'text'; open = true; origins = [from, to]; await attempt();
+  for (const { config } of calls.filter(({ args }) => args[0] === 'deploy')) {
+    assert.deepEqual(config.routes.map(({ pattern }) => pattern), [to, from].map(origin => new URL(origin).hostname));
+    assert.deepEqual([config.vars.PUBLIC_ORIGIN, config.vars.FORMER_HOSTS, config.vars.INDEXING], [to, new URL(from).hostname, undefined]);
+  }
+});
+
+test('the host and the site must name one address', async () => {
+  const site = at(BARE, [PREVIEW]), answer = origin => async url => new URL(url).origin === BARE ? Response.json({ origin }) : new Response('', { status: 301 });
+  assert.equal(await addressProblem(site, answer(BARE)), undefined);
+  assert.match(await addressProblem(site, answer(PREVIEW)), new RegExp(`${RegExp.escape(PREVIEW)} .*${RegExp.escape(BARE)} `, 'u'));
+  assert.equal(await addressProblem(site, async () => new Response('', { status: 503 })), null, 'Nobody to ask is no difference');
+  for (const formerOrigins of [[BARE], [SITE.apiOrigin], ['https://foreign.example'], ['http://old']]) assert.throws(() => checkSite(at(BARE, formerOrigins)), undefined, String(formerOrigins));
 });
 
 test('credentials and the ingress secret are checked before anything runs', async t => {
@@ -202,7 +241,7 @@ test('a rollback names its version, and a repeated one changes nothing', async (
 });
 
 test('a rollback to other notices fails unless sign-in is closed, and is carried out all the same', async () => {
-  const closed = () => Response.json({ open: false });
+  const closed = () => Response.json({ open: false, origin: SITE.publicOrigin });
   const attempt = async (options, version = id(1)) => {
     const site = worker(), { run } = recorder(site.answer);
     site.deploy('a'); site.deploy(); site.deploy('b');
@@ -211,7 +250,7 @@ test('a rollback to other notices fails unless sign-in is closed, and is carried
   const texts = { [id(3)]: 'new text' };
   assert.equal((await attempt()).changed, true);
   assert.equal((await attempt({ texts, api: closed })).changed, true);
-  for (const api of [() => Response.json({ open: true }), () => new Response('', { status: 503 })]) {
+  for (const api of [() => Response.json({ open: true, origin: SITE.publicOrigin }), () => new Response('', { status: 503 })]) {
     await assert.rejects(attempt({ texts, api }), /Roll the host back now/u);
     await assert.rejects(attempt({ api }, id(2)), /could not be compared/u, 'The version names no commit');
   }

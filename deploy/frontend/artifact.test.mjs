@@ -24,10 +24,10 @@ test('explicit API-off preview retains bytes, refuses production and verifies un
     assert.equal(config.workers_dev, true); assert.equal(config.routes, undefined);
     assert.equal(config.vars.API_DISABLED, 'true'); assert.equal(config.vars.API_ORIGIN, undefined);
     assert.equal(config.vars.API_INGRESS_SECRET, undefined);
-    assert.equal(config.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: config.vars.PUBLIC_ORIGIN, apiOrigin: null, apiPrefix: '/api/v1', deploymentMode: 'preview', indexing: false })));
+    assert.equal(config.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: config.vars.PUBLIC_ORIGIN, apiOrigin: null, apiPrefix: '/api/v1', deploymentMode: 'preview', indexing: false, formerHosts: [] })));
     assert.deepEqual(await verifyArtifact(artifact), release);
     assert.throws(() => configure(artifact, 'justup-preview-test', 'https://preview.justup.test', 'disabled', 'production'), error => /Disabled API.*only/.test(error.stderr.toString()));
-    assert.throws(() => configure(artifact, 'justup-preview-test', config.vars.PUBLIC_ORIGIN, 'disabled', 'preview', 'indexed'), error => /never indexed/.test(error.stderr.toString()));
+    assert.throws(() => configure(artifact, 'justup-preview-test', config.vars.PUBLIC_ORIGIN, 'disabled', 'preview', '--indexed'), error => /never indexed/.test(error.stderr.toString()));
     assert.throws(() => configure(artifact, 'wrong-preview-name', config.vars.PUBLIC_ORIGIN, 'disabled'), error => /matching preview Worker name/.test(error.stderr.toString()));
     const handle = createHandler(() => { throw new Error('Disabled API must never call an upstream'); });
     const headers = { 'X-Robots-Tag': 'noindex', 'Cache-Control': 'no-store' };
@@ -135,7 +135,7 @@ test('artifact builds committed source, ignores dirty input and filters operator
       const path = new URL(url).pathname;
       const headers = { 'X-Robots-Tag': 'noindex', 'Cache-Control': 'no-store', 'Content-Type': 'application/json' };
       if (path === '/__release/version') return new Response(JSON.stringify(version), { headers });
-      if (path === '/api/v1/version') return new Response(JSON.stringify({ open }), { headers });
+      if (path === '/api/v1/version') return new Response(JSON.stringify({ open, origin: new URL(url).origin }), { headers });
       if (path.startsWith('/api/v1/')) return new Response(JSON.stringify({ user: null, access: { kind: 'guest' } }), { headers });
       if (path === '/robots.txt') return new Response('User-agent: *\nDisallow: /api/\nDisallow: /__release/\n');
       if (path === '/companies') return new Response('catalogue', { headers });
@@ -152,11 +152,11 @@ test('artifact builds committed source, ignores dirty input and filters operator
     await verifyArtifact(first);
     const production = join(temporary, 'production');
     assert.deepEqual(await prepare(sha, production, repository), release);
-    execFileSync(process.execPath, [new URL('scripts/frontend-configure.mjs', root).pathname, production, 'justup-product-test', 'https://justup.test', 'https://api.justup.test', 'production', 'indexed']);
+    execFileSync(process.execPath, [new URL('scripts/frontend-configure.mjs', root).pathname, production, 'justup-product-test', 'https://justup.test', 'https://api.justup.test', 'production', '--indexed']);
     const productionConfig = JSON.parse(await readFile(join(production, 'wrangler.json'), 'utf8'));
     assert.equal(productionConfig.vars.DEPLOYMENT_MODE, 'production');
     assert.notEqual(productionConfig.vars.RUNTIME_CONFIG_SHA256, config.vars.RUNTIME_CONFIG_SHA256);
-    assert.equal(productionConfig.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: 'https://justup.test', apiOrigin: 'https://api.justup.test', apiPrefix: '/api/v1', deploymentMode: 'production', indexing: true })));
+    assert.equal(productionConfig.vars.RUNTIME_CONFIG_SHA256, digest(JSON.stringify({ publicOrigin: 'https://justup.test', apiOrigin: 'https://api.justup.test', apiPrefix: '/api/v1', deploymentMode: 'production', indexing: true, formerHosts: [] })));
     assert.throws(() => execFileSync(process.execPath, [new URL('scripts/frontend-configure.mjs', root).pathname, production, 'justup-product-test', 'https://justup.test', 'https://api.justup.test', 'prod'], { stdio: 'pipe' }), /Command failed/);
     const productionFetch = async url => {
       const path = new URL(url).pathname;

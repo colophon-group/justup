@@ -2,6 +2,7 @@
   "worker": "justup-preview",
   "zone": "justup.work",
   "publicOrigin": "https://preview.justup.work",
+  "formerOrigins": [],
   "apiOrigin": "https://preview-origin.justup.work",
   "mailSender": "accounts@notify.justup.work",
   "deploymentMode": "preview",

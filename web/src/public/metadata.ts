@@ -41,6 +41,7 @@ export function applyPublicMetadata(metadata: ReturnType<typeof publicMetadata>)
   for (const alternate of metadata.alternates) {
     const link = document.createElement('link'); link.rel = 'alternate'; link.hreflang = alternate.locale; link.href = alternate.href; document.head.append(link);
   }
+  if (document.querySelector('meta[name="robots"][data-site]')) return;
   let robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
   if (metadata.noindex) {
     if (!robots) { robots = document.createElement('meta'); robots.name = 'robots'; document.head.append(robots); }

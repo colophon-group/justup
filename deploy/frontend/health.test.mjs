@@ -5,13 +5,20 @@ import { describeHealth, readHealth } from './health.mjs';
 
 const now = Date.parse('2026-01-01T12:00:00Z');
 const accepted = finishedAt => ({ status: 'succeeded', finishedAt, error: null }), verifiedAt = '2026-01-01T11:18:00.000Z', recent = accepted(verifiedAt);
-const check = async (body, status = 200) => describeHealth(await readHealth('https://site.example.test', async url => {
-  assert.equal(url, 'https://site.example.test/api/v1/health');
+const site = 'https://site.example.test';
+const check = async (body, status = 200, host = site) => describeHealth(await readHealth(site, async url => {
+  if (url === `${site}/api/v1/version`) return Response.json({ origin: host });
+  assert.equal(url, `${site}/api/v1/health`);
   return Response.json(body, { status });
 }), now);
 
 test('a healthy site reports the age of the last accepted sweep', async () => {
   assert.deepEqual(await check({ ready: true, coverage: { verifiedAt, current: true, stale: false }, ingest: { lastRun: recent, lastSuccess: recent } }), { healthy: true, lastSweepAgeMinutes: 42, problems: [] });
+});
+
+test('a host with another address than the site is a problem that names both', async () => {
+  const health = await check({ ready: true, coverage: { verifiedAt, current: true, stale: false }, ingest: { lastRun: recent, lastSuccess: recent } }, 200, 'https://old.example.test');
+  assert.equal(health.healthy, false); assert.match(health.problems[0], /site\.example\.test.*old\.example\.test/u);
 });
 
 test('a refused run is a problem while listings are still served', async () => {

@@ -152,7 +152,7 @@ for (const width of [1280, 375]) test(`public navigation resets metadata and mov
   await page.setViewportSize({ width, height: 900 });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   const response = await page.goto('/companies');
-  expect(response.status()).toBe(200); expect(response.headers()['x-robots-tag']).toContain('noindex');
+  expect(response.status()).toBe(200); expect(response.headers()['x-robots-tag']).toBeUndefined();
   const catalogueDescription = await page.locator('meta[name=description]').getAttribute('content');
   const company = page.getByRole('link', { name: 'Test Library', exact: true });
   await company.focus(); await page.keyboard.press('Enter');

@@ -69,6 +69,11 @@ export function createHandler(fetchUpstream = globalThis.fetch, renderPublicDocu
     if (!['preview', 'production'].includes(mode)) return unavailable('deployment_mode_unavailable');
     let publicOrigin;
     try { publicOrigin = httpsOrigin(env.PUBLIC_ORIGIN); } catch { return unavailable(); }
+    // An earlier address of the site sends readers on to the same page. A 301 that may not be stored, so that the site can move back.
+    if ((env.FORMER_HOSTS ?? '').split(' ').includes(url.host)) {
+      if (!['GET', 'HEAD'].includes(request.method) || /^\/(?:api|__release)(?:\/|$)/.test(url.pathname)) return unavailable('origin_not_allowed', 403);
+      return response(null, 301, { Location: `${publicOrigin}${url.pathname}${url.search}` }, true);
+    }
     // A plain http:// link to this host leads to the same address over HTTPS. The path and query stay as sent.
     if (url.protocol === 'http:' && url.host === new URL(publicOrigin).host && ['GET', 'HEAD'].includes(request.method)) {
       return response(null, 308, { Location: `${publicOrigin}${url.pathname}${url.search}` }, true);

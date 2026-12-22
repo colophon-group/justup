@@ -49,7 +49,7 @@ test('the version tells whether sign-in is open in any language, without a rate 
   for (const [config, open] of [[{}, true], [onlyGerman, true], [{ ...onlyGerman, policiesReviewed: false }, false]]) {
     const s = await setup(t, { config: { ...config, rateLimits: { read: 1 } } });
     assert.equal(s.guest.body.policies.reviewed, config !== onlyGerman && open, 'The session answers for one language');
-    for (let i = 0; i < 3; i++) { const { res, body } = await s.request('/version'); assert.deepEqual([res.status, body.open], [200, open]); }
+    for (let i = 0; i < 3; i++) { const { res, body } = await s.request('/version'); assert.deepEqual([res.status, body.open, body.origin], [200, open, ORIGIN]); }
   }
 });
 test('session and auth set opaque host-only secure cookies and honest capabilities', async (t) => {
