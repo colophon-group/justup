@@ -4,6 +4,7 @@ import { lstatSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
+import { EMPLOYMENT_TYPES } from './employment-types.mjs';
 import { compactTitles, dropSearchStages, initializeJobSearch, stageSearchChanges } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
@@ -67,8 +68,6 @@ function strings(value, max = 32) {
 function number(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 }
-/** The employment types a job can carry. The browser has a translated label for each. */
-export const EMPLOYMENT_TYPES = new Set(['full_time', 'part_time', 'contract', 'temporary', 'volunteer', 'full_or_part']);
 // The listing fields of one swept record. Observation times are returned
 // beside the stored JSON, so an unchanged posting has unchanged JSON.
 function normalizedListing(raw, startedAt) {
@@ -108,8 +107,11 @@ function applyStorageMode(path, mode, allowMissing = false) {
   if ((info.mode & 0o7777) !== mode) chmodSync(path, mode);
 }
 const RUN_ERROR = /^[a-z][a-z0-9_]{0,63}$/u;
-// Whether `part` of `total` is too large to be ordinary change: at least 25 and more than a fifth.
-export const largeShare = (part, total) => part >= 25 && part > total * 0.2;
+// Whether `part` of `total` is too large to be ordinary change: at least 25 and more than `share`, by default a fifth.
+export const largeShare = (part, total, share = 0.2) => part >= 25 && part > total * share;
+// The most a window may lose within a day of accepted runs, postings that grew too old aside: the
+// fifth of one run and a twentieth for a day of closures without a new posting.
+const DAY_LOSS_SHARE = 0.25;
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
@@ -143,6 +145,12 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       closed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, error TEXT,
       -- Companies without a known official host whose lookup failed; the next run asks again.
       companies_unread INTEGER NOT NULL DEFAULT 0,
+      -- How long the source's search took to answer, in milliseconds.
+      answer_ms_median INTEGER, answer_ms_max INTEGER,
+      -- 1 for a run whose large loss an operator accepted. Runs before it no longer count for the loss of a day.
+      drop_accepted INTEGER NOT NULL DEFAULT 0 CHECK (drop_accepted IN (0,1)),
+      -- 1 for the run that filled an empty store: its postings were there from the start, not new that day.
+      baseline INTEGER NOT NULL DEFAULT 0 CHECK (baseline IN (0,1)),
       CHECK ((status = 'succeeded') = (generation IS NOT NULL AND error IS NULL))
     ) STRICT;
     CREATE INDEX IF NOT EXISTS justup_ingest_runs_succeeded ON justup_ingest_runs(id) WHERE status = 'succeeded';
@@ -151,6 +159,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       active INTEGER NOT NULL CHECK (active IN (0,1)), reserved INTEGER NOT NULL CHECK (reserved IN (0,1)),
       -- 1 while the last successful sweep returned the posting; only such a job is shown.
       listed INTEGER NOT NULL CHECK (listed IN (0,1)), closed_observed_at INTEGER,
+      -- When Justup first listed the posting: finished_at of that run. Never changed while the row exists.
+      first_listed_at INTEGER NOT NULL,
       data_json TEXT NOT NULL,
       CHECK (listed = 0 OR (active = 1 AND reserved = 0))
     ) STRICT;
@@ -216,13 +226,30 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     }
     // Stored open jobs of the window that are not staged, in ID order after `after`.
     const absentOpen = (after, limit) => absent.all(after, windowStart, limit).map((row) => row.id);
+    // The staged postings discovered first: the end of the sweep's last page.
+    const oldestStaged = (limit) => db.prepare('SELECT id FROM swept_jobs ORDER BY first_seen_at,id LIMIT ?').all(limit).map((row) => row.id);
     // The listed postings of the window, and how many of them the commit would
     // withdraw without a closure: `missing` are not staged, `redated` are staged
-    // with another discovery time and therefore withheld.
-    const absence = () => ({ ...db.prepare(`SELECT count(*) AS listed,
+    // with another discovery time and therefore withheld. `expected` is the most that any accepted
+    // run of the 24 hours up to the last one listed, less those of its postings that have grown too old since. It does
+    // not fade while runs are refused. `large` tells whether a commit needs an operator: against the last run, or
+    // against `expected`, which a slow loss cannot lower. Closures staged by a lookup explain a loss.
+    let dropNeeded = false;
+    function absence() {
+      const counts = db.prepare(`SELECT count(*) AS listed,
       count(*) FILTER (WHERE s.id IS NULL AND NOT EXISTS(SELECT 1 FROM swept_closures c WHERE c.id=j.id)) AS missing,
       count(*) FILTER (WHERE s.first_seen_at<>j.first_seen_at) AS redated
-      FROM justup_jobs j LEFT JOIN swept_jobs s ON s.id=j.id WHERE j.listed=1 AND j.first_seen_at>=?`).get(windowStart) });
+      FROM justup_jobs j LEFT JOIN swept_jobs s ON s.id=j.id WHERE j.listed=1 AND j.first_seen_at>=?`).get(windowStart);
+      const expected = db.prepare(`SELECT max(r.seen-(SELECT count(*) FROM justup_jobs j WHERE j.first_seen_at>=r.started_at-${SOURCE_WINDOW_MS}
+          AND j.first_seen_at<? AND j.active=1 AND j.reserved=0)) AS expected
+        FROM justup_ingest_runs r WHERE r.status='succeeded' AND r.finished_at>=?-${DAY_MS}
+        AND r.id>=(SELECT coalesce(max(id),0) FROM justup_ingest_runs WHERE drop_accepted=1)`).get(windowStart, latestSweep()?.finished_at ?? 0).expected ?? 0;
+      const closed = db.prepare('SELECT count(*) AS n FROM swept_closures').get().n, lost = expected - (staged - counts.redated) - closed;
+      const large = largeShare(counts.missing + counts.redated, counts.listed) || largeShare(lost, expected, DAY_LOSS_SHARE);
+      // Remembered for the run record: after the lookups, their closures may explain the whole loss.
+      dropNeeded ||= large;
+      return { ...counts, expected, large };
+    }
     // The IDs of the staged companies without a recorded official host.
     const unidentifiedCompanies = () => db.prepare(`SELECT DISTINCT company_id AS id FROM swept_jobs s
       WHERE NOT EXISTS(SELECT 1 FROM justup_company_aliases a WHERE a.source_company_id=s.company_id) ORDER BY company_id`).all().map((row) => row.id);
@@ -230,13 +257,13 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     // before the transaction, so the write lock is held for the changes alone.
     // A source that answers with a fraction of its postings must not hide the
     // rest, so a large absence is refused unless `acceptDrop` is set.
-    function commit({ verifiedAt, found = null, companyIdentities: identities = [], companiesUnread = 0, acceptDrop = false }) {
+    function commit({ verifiedAt, found = null, answerMs = null, companyIdentities: identities = [], companiesUnread = 0, acceptDrop = false }) {
       if (!Number.isSafeInteger(verifiedAt) || verifiedAt < observedThrough || verifiedAt > Date.now() + 60_000
           || (found != null && (!Number.isSafeInteger(found) || found < 0))
           || !Number.isSafeInteger(companiesUnread) || companiesUnread < 0) throw problem('invalid_import');
       const companyIdentities = validateCompanyIdentities(identities);
-      const { listed, missing, redated } = absence(), withdrawn = missing + redated;
-      if (!acceptDrop && largeShare(withdrawn, listed)) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
+      const { missing, redated, large } = absence(), withdrawn = missing + redated;
+      if (!acceptDrop && large) throw problem('sweep_incomplete', 409, 'The sweep misses too many listed postings.');
       db.exec(`-- Source discovery time is immutable: a record that changes it is withheld.
         CREATE TEMP TABLE sweep_changes AS SELECT s.id AS id, j.id IS NULL AS added,
             j.id IS NOT NULL AND (j.active=0 OR j.reserved=1 OR j.data_json<>s.data_json) AS updated
@@ -261,10 +288,11 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         const counts = { seen: staged - conflicts, new: changes.added, updated: changes.updated,
           closed: one('SELECT count(*) AS n FROM swept_closures c JOIN justup_jobs j ON j.id=c.id WHERE j.active=1 AND j.reserved=0').n,
           failed: conflicts };
-        db.exec(`INSERT INTO justup_jobs(id,company_id,first_seen_at,active,reserved,listed,closed_observed_at,data_json)
-          SELECT s.id,s.company_id,s.first_seen_at,1,0,1,NULL,s.data_json FROM sweep_changes c JOIN swept_jobs s ON s.id=c.id
-          WHERE true ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,active=1,reserved=0,listed=1,closed_observed_at=NULL,data_json=excluded.data_json;
-          UPDATE justup_jobs SET listed=0 WHERE id IN (SELECT id FROM sweep_withdrawn);
+        const baseline = staged > 0 && !one('SELECT EXISTS(SELECT 1 FROM justup_jobs) AS stored').stored;
+        db.prepare(`INSERT INTO justup_jobs(id,company_id,first_seen_at,active,reserved,listed,closed_observed_at,first_listed_at,data_json)
+          SELECT s.id,s.company_id,s.first_seen_at,1,0,1,NULL,CAST(? AS INTEGER),s.data_json FROM sweep_changes c JOIN swept_jobs s ON s.id=c.id
+          WHERE true ON CONFLICT(id) DO UPDATE SET company_id=excluded.company_id,active=1,reserved=0,listed=1,closed_observed_at=NULL,data_json=excluded.data_json`).run(verifiedAt);
+        db.exec(`UPDATE justup_jobs SET listed=0 WHERE id IN (SELECT id FROM sweep_withdrawn);
           UPDATE justup_jobs SET active=c.active,reserved=c.reserved,closed_observed_at=iif(c.active=1,NULL,c.observed_at)
             FROM swept_closures c WHERE justup_jobs.id=c.id AND (justup_jobs.active<>c.active OR justup_jobs.reserved<>c.reserved);
           INSERT INTO justup_companies(id,name,slug,newest_posting_at) SELECT id,name,slug,newest_posting_at FROM swept_companies
@@ -272,16 +300,16 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
             WHERE name<>excluded.name OR slug IS NOT excluded.slug OR newest_posting_at<excluded.newest_posting_at;`);
         writeSearchChanges();
         recordCompanyIdentities(db, companyIdentities, verifiedAt);
-        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread)
-          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
-          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread);
+        db.prepare(`INSERT INTO justup_ingest_runs(generation,status,started_at,finished_at,newest_source_at,found,seen,new,updated,closed,failed,companies_unread,answer_ms_median,answer_ms_max,drop_accepted,baseline)
+          VALUES (?,'succeeded',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(generation, startedAt, verifiedAt,
+          newestSourceAt == null ? null : Math.min(verifiedAt, newestSourceAt), found, counts.seen, counts.new, counts.updated, counts.closed, counts.failed, companiesUnread, answerMs?.median ?? null, answerMs?.max ?? null, acceptDrop && dropNeeded ? 1 : 0, baseline ? 1 : 0);
         db.prepare('DELETE FROM justup_ingest_runs WHERE finished_at < ?').run(verifiedAt - RUN_RETENTION_MS);
         // A posting older than the window cannot be listed again: its discovery time never changes.
         db.prepare('DELETE FROM justup_jobs WHERE first_seen_at < ?').run((Math.floor(startedAt / DAY_MS) - POSTING_RETENTION_DAYS) * DAY_MS);
         return { generation, ...counts, withdrawn };
       });
     }
-    return { stage, close, absentOpen, absence, unidentifiedCompanies, commit, discard };
+    return { stage, close, absentOpen, absence, oldestStaged, unidentifiedCompanies, commit, discard };
   }
   // One complete sweep given as a single value. A malformed record rejects it.
   function importSnapshot(snapshot) {
@@ -302,12 +330,12 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     return true;
   }
   // A failed run, with the source's count for the window when the source reported one.
-  function recordFailedRun({ startedAt, finishedAt, error, found = null }) {
+  function recordFailedRun({ startedAt, finishedAt, error, found = null, answerMs = null }) {
     if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(finishedAt) || finishedAt < startedAt
         || typeof error !== 'string' || !RUN_ERROR.test(error)
         || (found !== null && (!Number.isSafeInteger(found) || found < 0))) throw problem('invalid_input');
-    transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error)
-      VALUES ('failed',?,?,?,?)`).run(startedAt, finishedAt, found, error));
+    transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error,answer_ms_median,answer_ms_max)
+      VALUES ('failed',?,?,?,?,?,?)`).run(startedAt, finishedAt, found, error, answerMs?.median ?? null, answerMs?.max ?? null));
   }
   // Writes the write-ahead log into the database file and empties it, so that no older copy of a deleted row stays
   // there. It waits for no other process. Null when done, or what stopped it: `busy` for another
