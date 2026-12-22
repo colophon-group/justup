@@ -23,6 +23,7 @@ import { editionDate, editionDay } from "./topbar.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
+import { focusWhenLost, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
 import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, openSessionSignals, retiredVisitor, sessionBarrier, sessionDeadlineRemaining, type SessionBarrier } from './sessionCoherence.ts';
 
@@ -54,6 +55,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     [searchGeneration, setSearchGeneration] = useState(0);
   const [barrier, setBarrier] = useState<SessionBarrier>('open');
   const quarantined = barrier !== 'open';
+  // Reconnect was pressed and stays in place until the read ends.
+  const [reconnecting, setReconnecting] = useState(false);
+  useEffect(() => { if (!connecting) setReconnecting(false); }, [connecting]);
   // The last session read failed, so the session on screen is unconfirmed.
   const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
   const [sessionRequestStart, setSessionRequestStart] = useState({ wall: 0, monotonic: 0 });
@@ -100,7 +104,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
   const editionZone = interactive ? undefined : 'UTC';
   const topLink = useRef<HTMLAnchorElement>(null),
-    mainRef = useRef<HTMLElement>(null);
+    mainRef = useRef<HTMLElement>(null),
+    accountButton = useRef<HTMLButtonElement>(null),
+    justSignedIn = useRef(false);
   const focusMain = useCallback(() => mainRef.current?.focus({ preventScroll: true }), []);
   const openSignIn = useCallback((reason = DEFAULT_SIGN_IN_REASON) => {
     setSignInReason(reason);
@@ -209,6 +215,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         if (!next.user && !accountExpired) unsentLead.clear();
         setDialog(null);
       }
+      justSignedIn.current = !!next.user && (localAuthentication || recoveredAuthentication);
       if (accountExpired) openSignIn("Your session expired. Sign in again.");
       refusedSession.current = null;
       sessionRef.current = next;
@@ -258,6 +265,13 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     }
     if (held.scroll) window.scrollTo({ ...held.scroll, behavior: 'instant' });
   }, [quarantined, session]);
+  // The control that opened the sign-in may be gone with it.
+  useLayoutEffect(() => {
+    if (!justSignedIn.current) return;
+    justSignedIn.current = false;
+    focusWhenLost(() => accountButton.current);
+  }, [session]);
+  const keepFocus = useFocusAfterRemoval();
   useEffect(() => {
     let queued = false;
     const resume = () => {
@@ -342,8 +356,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   useEffect(() => {
     const previous = previousPage.current;
     previousPage.current = route;
-    // The private request workflow owns focus when opening an editable company lead.
-    if (route.page !== 'request' && (previous.page !== route.page || (route.page === 'company' && previous.page === 'company' && previous.id !== route.id))) focusMain();
+    // A lead brought along has taken the focus in its field.
+    if (!(route.page === 'request' && document.activeElement?.closest('#request-page')) && (previous.page !== route.page || (route.page === 'company' && previous.page === 'company' && previous.id !== route.id))) focusMain();
   }, [route, focusMain]);
   const interfaceLanguage = useAccountLocale(client, session);
   const follows = useFollows(client, session);
@@ -384,7 +398,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               onClick={() => openSignIn()}
             >{t("Sign in")}</button>
           )}
-          <AccountButton session={barrier === 'hidden' ? null : session} onOpen={() => setDialog("settings")} />
+          <AccountButton session={barrier === 'hidden' ? null : session} onOpen={() => setDialog("settings")} buttonRef={accountButton} />
         </header>
         <div className="masthead">
           <a className="brand" href={pageHref("jobs", locale)} aria-label={t("Justup home")}>
@@ -411,11 +425,18 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             hidden={!notice}
           >
             <p>{localizeNotice(notice)}</p>
-            {!connecting ? (
+            {!connecting || reconnecting ? (
               <button
                 id="retry-session"
                 className="button outline"
-                onClick={() => void refreshSession()}
+                aria-disabled={connecting}
+                aria-busy={connecting}
+                onClick={event => {
+                  if (connecting) return;
+                  keepFocus(event, () => mainRef.current);
+                  setReconnecting(true);
+                  void refreshSession();
+                }}
               >{t("Reconnect")}</button>
             ) : null}
           </div>

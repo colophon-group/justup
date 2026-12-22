@@ -282,7 +282,7 @@ for (const choice of ['local', 'saved']) {
     await page.locator(choice === 'local' ? '#keep-local-drafts' : '#use-saved-drafts').click();
     await expect(page.locator('#workspace-conflict')).toHaveCount(0);
     const expected = choice === 'local' ? 'My latest unsent edit' : 'Changed in another tab';
-    await expect(page.locator('#query')).toHaveValue(expected);
+    await expect(page.locator('#query')).toHaveValue(expected); await expect(page.locator('#query')).toBeFocused();
     await expect.poll(() => state.read().state.drafts.new).toBe(expected);
     expect(state.read().state.drafts['other-search']).toBe('An unrelated saved edit');
   });
@@ -364,14 +364,14 @@ test('a lost committed sign-in reply restores both durable drafts and never repe
   await page.locator('#recovered-drafts summary').click();
   await expect(page.locator('#recovered-drafts')).toContainText('Visitor draft before sign-in');
   await page.getByRole('button', { name: 'Use this draft', exact: true }).click();
-  await expect(page.locator('#query')).toHaveValue('Visitor draft before sign-in');
+  await expect(page.locator('#query')).toHaveValue('Visitor draft before sign-in'); await expect(page.locator('#query')).toBeFocused();
   await expect(page.locator('#recovered-drafts')).toContainText('Existing member draft');
   await page.getByRole('button', { name: 'Discard this saved draft', exact: true }).click();
   expect(calls.filter(call => call.key === 'POST /workspace/recovered-drafts/recovery-1')).toHaveLength(1);
   await page.getByRole('button', { name: 'Keep draft', exact: true }).click();
   expect(member.read().recoveredDrafts).toHaveLength(1);
   await page.getByRole('button', { name: 'Discard this saved draft', exact: true }).click(); await page.locator('#confirm-discard-draft').click();
-  await expect(page.locator('#recovered-drafts')).toHaveCount(0);
+  await expect(page.locator('#recovered-drafts')).toHaveCount(0); await expect(page.locator('#query')).toBeFocused();
   expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(1);
   expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
 });

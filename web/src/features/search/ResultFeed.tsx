@@ -3,9 +3,10 @@ import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
 import { useLiveResults } from "./useLiveResults.ts";
 import { useReadingAnchor } from "./useReadingAnchor.ts";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type SyntheticEvent } from "react";
 import type { ApiClient } from "../../api/client.ts";
 import type { Search, Session } from "../../api/types.ts";
+import { useFocusAfterRemoval } from "../../shared/useFocusAfterRemoval.ts";
 import { useViewportReveal } from "../../shared/useViewportReveal.ts";
 import { JobRow } from "./JobRow.tsx";
 import { useFeed } from "./useFeed.ts";
@@ -40,6 +41,10 @@ export function ResultFeed({
 }: Props) {
   const { t, locale, notice } = useInterfaceLocale();
   const capture = useReadingAnchor();
+  const keepFocus = useFocusAfterRemoval();
+  const statusRef = useRef<HTMLDivElement>(null);
+  // A new loading text or a new button appears in the same place.
+  const tryAgain = (event: SyntheticEvent) => { keepFocus(event, () => statusRef.current); retry(); };
   const scope = session?.user ? "account" : "visitor";
   const { feed, next, retry, refresh, receive, defer, flush, invalidate, setLiveConnected } = useFeed(client, search, active && !paused, scope, capture),
     tailRef = useRef<HTMLDivElement>(null);
@@ -78,7 +83,7 @@ export function ResultFeed({
     status = (
       <>
         {notice(feed.error)}{" "}
-        <button className="text-link" id="retry-results" onClick={retry}>{t("Retry")}</button>
+        <button className="text-link" id="retry-results" onClick={tryAgain}>{t("Retry")}</button>
       </>
     );
   else if (feed.loading || buffered || feed.continuation.state === "pending")
@@ -101,7 +106,7 @@ export function ResultFeed({
           : feed.continuation.state === "failed"
             ? t("Requirement checks failed. These positions are not included.")
             : t("Search paused. There may be more matches.")}{" "}
-        <button className="text-link" id="resume-results" onClick={retry}>{t("Check again")}</button>
+        <button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button>
       </>
     );
   else if (feed.continuation.state === "exhausted") {
@@ -127,7 +132,7 @@ export function ResultFeed({
     status = (
       <>
         {t("There may be more matches.")}{" "}
-        <button className="text-link" id="resume-results" onClick={retry}>{t("Check again")}</button>
+        <button className="text-link" id="resume-results" onClick={tryAgain}>{t("Check again")}</button>
       </>
     );
   return (
@@ -169,7 +174,7 @@ export function ResultFeed({
           ))}
         </div>
         <div id="feed-tail" ref={tailRef}>
-          <div id="feed-status" role="status" aria-live="polite">
+          <div id="feed-status" ref={statusRef} tabIndex={-1} role="status" aria-live="polite">
             {status}
             {limitedCoverage ? <span className="end-note">{t("Search coverage is limited.")}</span> : null}
             {feed.ai.pending ? (
