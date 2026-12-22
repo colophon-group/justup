@@ -159,7 +159,7 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
         budgetUsd: (Math.ceil(budgetNanodollars / 100_000) / 10_000).toFixed(4) });
       const env = claudeEnvironment({ apiKey, home: join(root, 'home'), tmp: join(root, 'tmp'), maxOutputTokens, maxWebSearchCalls });
       let child, deadline, done = false, closed = false, onClosed = null, stdoutBytes = 0, stderrBytes = 0, buffer = '', initialised = false, answered = false, result = null;
-      const decoder = new StringDecoder('utf8'), toolCalls = {};
+      const decoder = new StringDecoder('utf8'), toolCalls = {}, searchIds = new Set(), searched = [];
       // Stops the whole process group: TERM, then KILL, then a bounded wait for
       // the process to close, then removal of its files. finished always runs, once.
       function kill(finished) {
@@ -204,7 +204,15 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
             toolCalls[block.name] = (toolCalls[block.name] ?? 0) + 1;
             if (block.name !== WEB_SEARCH_TOOL) return stop('tool_not_allowed');
             if (toolCalls[block.name] > maxWebSearchCalls) return stop('tool_limit');
+            if (typeof block.id === 'string') searchIds.add(block.id);
           }
+          return;
+        }
+        if (e.type === 'user') {
+          // The result of a WebSearch call: its query and the addresses found, as the agent saw them.
+          const answered = Array.isArray(e.message?.content) && e.message.content.some((block) => block?.type === 'tool_result' && searchIds.has(block.tool_use_id));
+          const found = answered ? searchResult(e.tool_use_result) : null;
+          if (found && searched.length < maxWebSearchCalls) searched.push(found);
           return;
         }
         if (e.type === 'result') {
@@ -233,7 +241,7 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
         done = true; clearTimeout(deadline); signal?.removeEventListener('abort', abort);
         const data = canonicalEnums(canonicalNulls(result.structured_output, schema), schema);
         // The process group goes too, so no descendant outlives the task.
-        kill(() => resolve({ data, usage, toolCalls: { ...toolCalls } }));
+        kill(() => resolve({ data, usage, toolCalls: { ...toolCalls }, searches: searched }));
       }
       try { child = spawnImpl(executable, args, { cwd: join(root, 'work'), env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
       catch { removeQuietly(root); reject(new ModelError('dependency_unavailable', { usage: {} })); return; }
@@ -269,6 +277,23 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
     });
   }
   return { version: `claude-code-${version}`, prices: CLAUDE_CODE_PRICES, modelFor, reservation, execute };
+}
+
+// {query, results:[{title, url}]} from a WebSearch tool result, bounded, or null for any other shape. Claude Code
+// reports {query, results:[{tool_use_id, content:[{title, url}]} or the model's text], durationSeconds}.
+export const SEARCH_RESULTS_MAX = 20;
+export function searchResult(value) {
+  if (!plain(value) || typeof value.query !== 'string' || !Array.isArray(value.results)) return null;
+  const results = [];
+  for (const part of value.results) {
+    if (!plain(part) || !Array.isArray(part.content)) continue;
+    for (const link of part.content) {
+      if (results.length === SEARCH_RESULTS_MAX) break;
+      if (plain(link) && typeof link.url === 'string' && link.url.length <= 2048)
+        results.push({ title: typeof link.title === 'string' ? link.title.slice(0, 300) : '', url: link.url });
+    }
+  }
+  return { query: value.query.slice(0, 500), results };
 }
 
 // Removal never throws: a leftover directory must not leave a task unsettled.

@@ -5,12 +5,14 @@ import { readCases,validateIntentCases,validateCompanyCases } from './model-eval
 
 test('intent and company cases keep their fixed size, ids and thresholds',()=>{
   const intent=readCases('intent'),company=readCases('company');
-  assert.equal(intent.cases.length,30);assert.equal(company.cases.length,18);
-  assert.equal(new Set([...intent.cases,...company.cases].map(entry=>entry.id)).size,48);
+  assert.equal(intent.cases.length,30);assert.equal(company.cases.length,22);
+  assert.equal(new Set([...intent.cases,...company.cases].map(entry=>entry.id)).size,52);
   for(const entry of intent.cases)assert.equal(Object.keys(entry.expected.filters).some(key=>key.startsWith('body')),false,entry.id);
   const broken=structuredClone(intent);broken.cases[0].expected.filters={bodyAll:['python']};assert.throws(()=>validateIntentCases(broken),/unavailable/);
   const dropped=structuredClone(intent);dropped.cases.pop();assert.throws(()=>validateIntentCases(dropped),/unavailable/);
   const guessed=structuredClone(company);guessed.cases.find(entry=>entry.expectedStatus).expectedDomain='guess.example';assert.throws(()=>validateCompanyCases(guessed),/unavailable/);
+  const unrepeated=structuredClone(company);unrepeated.repeats.caseIds.pop();assert.throws(()=>validateCompanyCases(unrepeated),/unavailable/);
+  const vague=structuredClone(company);vague.cases.find(entry=>entry.id==='ambiguous-atlas').expectedStatus=['unresolved'];assert.throws(()=>validateCompanyCases(vague),/unavailable/);
 });
 
 test('description conditions are held-out AI conditions, not filters',()=>{

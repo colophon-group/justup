@@ -4,23 +4,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { request as coreHttpsRequest } from 'node:https';
+import { request as plainHttpRequest } from 'node:http';
+import { createServer as createTcpServer } from 'node:net';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
-import { COMPANY_EVIDENCE_MAX_BYTES, requestWebsites } from './companies.mjs';
+import { COMPANY_EVIDENCE_MAX_BYTES, requestWebsites, validateCompanyUrl } from './companies.mjs';
 import { createCompanyResolver, fetchCompanyEvidence, publicIpv4, resolveCompanyIdentity as resolveIdentity } from './company-resolution.mjs';
 import { createFakeCompanyResearch, createFakeHarness, withToolCalls } from './harness-fake.mjs';
 
 const usage={inputTokens:100,outputTokens:100,cacheReadTokens:0,cacheWriteTokens:0};
-// A harness that answers each stage with executeStage({stage,prompt,maxOutputTokens,maxToolCalls}) => {data,usage,toolCalls}.
-// prompt is the system text and the task JSON, as the agent receives them.
+// The search's answer when it finds nothing.
+const notFound={status:'unresolved',domain:null,sourceUrls:[],clarification:'No official website was found.'};
+// A harness that answers each stage with executeStage({stage,prompt,maxOutputTokens,maxToolCalls}) => {data,usage,toolCalls,searches}.
+// prompt is the system text and the task JSON, as the agent receives them. Without searches, a search found exactly the
+// sources the model named.
 function stageHarness(executeStage){
   return {available:()=>true,toolVersion:'test-harness',async run(task){
     const prompt=`${task.system}\n${JSON.stringify(task.input)}`;
     const reply=await executeStage({stage:task.stage,prompt,schema:task.schema,signal:task.signal,timeoutMs:task.timeoutMs,maxOutputTokens:task.maxOutputTokens,maxToolCalls:task.webSearch.maxUses});
-    return {data:reply.data,usage:reply.usage,webSearches:reply.toolCalls,toolCalls:reply.toolCalls,costNanodollars:1000,model:'test-model',durationMs:1};
+    const searches=reply.searches??(reply.toolCalls?[{query:'company',results:(reply.data?.sourceUrls??[]).map(url=>({title:'',url}))}]:[]);
+    return {data:reply.data,usage:reply.usage,webSearches:reply.toolCalls,toolCalls:reply.toolCalls,searches,costNanodollars:1000,model:'test-model',durationMs:1};
   }};
 }
 const resolveCompanyIdentity=(task,{executeStage=()=>assert.fail('No stage expected.'),...options}={})=>resolveIdentity(task,{...options,harness:stageHarness(executeStage)});
@@ -31,7 +37,7 @@ test('public-address policy rejects private, loopback, link-local, reserved and 
   for(const ip of ['127.0.0.1','10.0.1.2','172.20.1.1','192.168.1.1','169.254.169.254','100.64.0.1','0.0.0.0','192.0.2.1','198.18.1.1','224.1.1.1','255.255.255.255','::1','::ffff:8.8.8.8'])assert.equal(publicIpv4(ip),false,ip);
   assert.equal(publicIpv4('8.8.8.8'),true);
 });
-function fakeHttps(responses,onOptions=()=>{}){return (url,options,callback)=>{onOptions(url,options);const req=new EventEmitter();req.end=()=>queueMicrotask(()=>{const next=responses.shift(),res=Readable.from([Buffer.from(next.body??'')]);res.statusCode=next.status??200;res.headers=next.headers??{'content-type':'text/html'};callback(res);});return req;};}
+function fakeHttps(responses,onOptions=()=>{}){return (url,options,callback)=>{onOptions(url,options);const req=new EventEmitter();req.destroy=()=>{};req.end=()=>queueMicrotask(()=>{const next=responses.shift(),res=Readable.from([Buffer.from(next.body??'')]);res.statusCode=next.status??200;res.headers=next.headers??{'content-type':'text/html'};callback(res);});return req;};}
 test('HTTPS evidence pins the checked public address and retains TLS hostname verification',async()=>{
   let observed;const page=await fetchCompanyEvidence('https://acme.com/about',{resolveAddresses:async()=>['8.8.8.8'],request:fakeHttps([{body:'<h1>Acme</h1>'}],(url,options)=>{observed={url,options};})});
   assert.equal(page.status,200);assert.equal(page.bytes,13);assert.equal(page.sha256.length,64);assert.equal(observed.options.servername,'acme.com');assert.equal(observed.options.rejectUnauthorized,true);assert.equal(observed.options.agent,false);observed.options.lookup('acme.com',{},(error,ip,family)=>{assert.equal(error,null);assert.equal(ip,'8.8.8.8');assert.equal(family,4);});
@@ -194,8 +200,9 @@ test('a website given as an answer is looked up alone, also when it is another c
     assert.deepEqual(result,{status:'candidate',name});assert.deepEqual(stages,['grounded_decision']);
     assert.match(prompts[0],/"input":"acmerobotics.com\/about"/u);assert.match(prompts[0],/"websiteOnlyInput":true/u);
   }
+  // An unreadable site gets one search, which may only find pages on that site: acme.com is refused.
   const unread=await lookUp('Acme — https://wrong.com',{sites:{}});
-  assert.deepEqual([unread.status,unread.stages],['unresolved',[]]);
+  assert.deepEqual([unread.status,unread.stages],['unresolved',['web_discovery']]);
 });
 test('an answer in words is searched with the first text and need not be part of the found name',async()=>{
   for(const [input,name] of [['Mercury — banking','Mercury Bank'],['Mercury — Mercury Bank','Mercury Bank'],['Mercury — banking — London','Mercury'],['IBM — International Business Machines','International Business Machines']]){
@@ -314,7 +321,7 @@ test('malformed tag recovery and double-escaped scripts cannot supply heading ev
   ]){
     const result=await resolveCompanyIdentity(companyTask(),{
       fetchPage:async url=>page(url,prefix+suffix),
-      executeStage:()=>assert.fail('An uncertain markup boundary must not reach the model.')
+      executeStage:async({stage})=>stage==='web_discovery'?{data:notFound,usage,toolCalls:1}:assert.fail('An uncertain markup boundary must not reach the decision.')
     });
     assert.equal(result.data.status,'unresolved');
     assert.equal(result.evidenceVerified,false);
@@ -325,8 +332,93 @@ test('bad discovered domains, page hashes and over-limit bodies never reach a gr
     const result=await resolveCompanyIdentity(companyTask({domain:null}),{fetchPage:()=>assert.fail('Unsafe discovery must not fetch.'),executeStage:async()=>({data:{status:'discovered_domain',domain,sourceUrls:['https://acme.com/'],clarification:null},usage,toolCalls:1})});assert.equal(result.data.status,'unresolved');
   }
   for(const invalid of [{sha256:'a'.repeat(64)},{bytes:COMPANY_EVIDENCE_MAX_BYTES+1},{status:302},{finalUrl:'https://unrelated.com/'}]){
-    const result=await resolveCompanyIdentity(companyTask(),{fetchPage:async url=>({...page(url),...invalid}),executeStage:()=>assert.fail('Invalid fetch must not infer.')});assert.equal(result.data.status,'unresolved');
+    const result=await resolveCompanyIdentity(companyTask(),{fetchPage:async url=>({...page(url),...invalid}),executeStage:async({stage})=>stage==='web_discovery'?{data:notFound,usage,toolCalls:1}:assert.fail('Invalid fetch must not infer.')});assert.equal(result.data.status,'unresolved');
   }
+});
+test('a given domain whose pages show no text gets one search, and only pages on that domain are read',async()=>{
+  const empty='<title>Intel</title><script>location.replace("/content/www/us/en/homepage.html")</script>';
+  const homepage='https://www.intel.com/content/www/us/en/homepage.html';
+  const run=async(found,sourceUrls)=>{
+    const fetched=[],stages=[];
+    const result=await resolveCompanyIdentity(companyTask({input:'Intel',domain:'intel.com'}),{
+      fetchPage:async url=>{fetched.push(url);return page(url,url===homepage||url==='https://intel.com/about'?'<title>Intel</title><h1>Intel</h1>Intel Corporation official website.':empty);},
+      executeStage:async({stage,prompt})=>{
+        stages.push(stage);
+        if(stage==='web_discovery')return {data:{status:'discovered_domain',domain:found,sourceUrls,clarification:null},usage,toolCalls:1};
+        const {allowedUrls}=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
+        return {data:companyCandidate({name:'Intel',domain:'intel.com',websiteUrl:allowedUrls[0],evidenceUrls:[allowedUrls[0]]}),usage,toolCalls:0};
+      }});
+    return {status:result.data.status,fetched,stages};
+  };
+  assert.deepEqual(await run('intel.com',[homepage,'https://intel.example/']),{status:'candidate',fetched:['https://intel.com/',homepage],stages:['web_discovery','grounded_decision']});
+  assert.deepEqual(await run('www.intel.com',[homepage]),{status:'candidate',fetched:['https://intel.com/',homepage],stages:['web_discovery','grounded_decision']});
+  const elsewhere=await run('intel.example',['https://intel.example/']);
+  assert.deepEqual([elsewhere.status,elsewhere.fetched,elsewhere.stages],['unresolved',['https://intel.com/'],['web_discovery']]);
+});
+test('the server takes the pages from the search results and accepts a domain only when a result lies on it',async()=>{
+  const run=async(domain,results,sourceUrls=[])=>{
+    const fetched=[];
+    const result=await resolveCompanyIdentity(companyTask({input:'GitHub',domain:null}),{
+      fetchPage:async url=>{fetched.push(url);return page(url,'<title>GitHub</title><h1>GitHub</h1>GitHub official website.');},
+      executeStage:async({stage,prompt})=>{
+        if(stage==='web_discovery')return {data:{status:'discovered_domain',domain,sourceUrls,clarification:null},usage,toolCalls:1,searches:[{query:'GitHub official website',results:results.map(url=>({title:'GitHub',url}))}]};
+        const {allowedUrls}=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
+        return {data:companyCandidate({name:'GitHub',domain:'github.com',websiteUrl:allowedUrls[0],evidenceUrls:[allowedUrls[0]]}),usage,toolCalls:0};
+      }});
+    return [result.data.status,fetched];
+  };
+  // The domain however the model wrote it; the results as found, read over https only; the model's sources are not fetched.
+  for(const domain of ['github.com','https://github.com','http://github.com/','[GitHub](https://github.com)','www.github.com'])
+    assert.deepEqual(await run(domain,['http://github.com/about','https://github.blog/'],['https://github.com/secret']),['candidate',['https://github.com/about','https://github.com/']],domain);
+  assert.deepEqual(await run('github.com',['github.com/','docs.github.com/start']),['candidate',['https://github.com/','https://docs.github.com/start']]);
+  // Pages on the domain come first, then its home page; a subdomain only when room is left.
+  assert.deepEqual(await run('github.com',['https://docs.github.com/en','https://support.github.com/','https://github.com/about']),['candidate',['https://github.com/about','https://github.com/']]);
+  assert.deepEqual(await run('github.com',['https://docs.github.com/en','https://support.github.com/']),['candidate',['https://github.com/','https://docs.github.com/en']]);
+  assert.deepEqual(await run('github.com',['https://github.com/','https://www.github.com/','https://docs.github.com/en']),['candidate',['https://github.com/','https://docs.github.com/en']]);
+  // One result on the www host is the home page itself: it is read once, and its About page second.
+  const about='<title>GitHub</title><h1>GitHub</h1>GitHub official website. <a href="/about">About</a>';
+  const fetchedOnce=[];
+  const once=await resolveCompanyIdentity(companyTask({input:'GitHub',domain:null}),{
+    fetchPage:async url=>{fetchedOnce.push(url);return page(url,about);},
+    executeStage:async({stage,prompt})=>{
+      if(stage==='web_discovery')return {data:{status:'discovered_domain',domain:'github.com',sourceUrls:[],clarification:null},usage,toolCalls:1,searches:[{query:'GitHub',results:[{title:'GitHub',url:'https://www.github.com/'}]}]};
+      const {allowedUrls}=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
+      return {data:companyCandidate({name:'GitHub',domain:'github.com',websiteUrl:allowedUrls[0],evidenceUrls:[allowedUrls[0]]}),usage,toolCalls:0};
+    }});
+  assert.deepEqual([once.data.status,fetchedOnce],['candidate',['https://www.github.com/','https://www.github.com/about']]);
+  // No result on the named domain: nothing is fetched.
+  assert.deepEqual(await run('github.com',['https://github.blog/','https://en.wikipedia.org/wiki/GitHub'],['https://github.com/']),['unresolved',[]]);
+  assert.deepEqual(await run('github.com',[]),['unresolved',[]]);
+});
+test('after an empty given page the search reaches new pages: tried ones on either host are skipped before the cut, www and # parts aside',async()=>{
+  const run=async(task,results)=>{
+    const fetched=[];
+    const result=await resolveCompanyIdentity(companyTask(task),{
+      fetchPage:async url=>{fetched.push(url);return page(url,/\/(?:en|about)\/?$/u.test(new URL(url).pathname)?undefined:'<title>Acme</title><script>go()</script>');},
+      executeStage:async({stage,prompt})=>{
+        if(stage==='web_discovery')return {data:{status:'discovered_domain',domain:'acme.com',sourceUrls:[],clarification:null},usage,toolCalls:1,searches:[{query:'Acme',results:results.map(url=>({title:'Acme',url}))}]};
+        const {allowedUrls}=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
+        return {data:companyCandidate({websiteUrl:allowedUrls[0],evidenceUrls:[allowedUrls[0]]}),usage,toolCalls:0};
+      }});
+    return [result.data.status,fetched];
+  };
+  assert.deepEqual(await run({},['https://acme.com/','https://www.acme.com/','https://acme.com/en/']),['candidate',['https://acme.com/','https://acme.com/en/']]);
+  // The reader typed www.acme.com: a result on about.acme.com lies on it; a # part is cut off.
+  assert.deepEqual(await run({input:'www.acme.com',domain:null},['https://about.acme.com/about#team']),['candidate',['https://www.acme.com/','https://about.acme.com/about']]);
+});
+test('a typed directory that is also an employer is looked up on its home page, which may redirect within the lookup',async()=>{
+  const fetched=[],offered=[];
+  const result=await resolveCompanyIdentity(companyTask({input:'linkedin.com',domain:null}),{
+    fetchPage:async url=>{fetched.push(url);const body='<title>LinkedIn</title><h1>LinkedIn</h1>LinkedIn official website. <a href="/company/acme">About Acme</a>';return {...page(url,body),finalUrl:'https://www.linkedin.com/home'};},
+    executeStage:async({stage,prompt})=>{
+      assert.equal(stage,'grounded_decision');
+      const {allowedUrls}=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
+      offered.push(...allowedUrls);
+      // The model takes the last address offered: the page the home page led to must not be among them.
+      return {data:companyCandidate({name:'LinkedIn',domain:'linkedin.com',websiteUrl:allowedUrls.at(-1),evidenceUrls:[allowedUrls.at(-1)]}),usage,toolCalls:0};
+    }});
+  assert.deepEqual(offered,['https://linkedin.com/']);
+  assert.deepEqual([result.data.status,result.data.candidate.websiteUrl,fetched],['candidate','https://linkedin.com/',['https://linkedin.com/']]);
 });
 test('one shared deadline applies across both stages and the page fetches',async()=>{
   let time=0,calls=0;
@@ -354,7 +446,7 @@ test('discovery may make one WebSearch call and the grounded decision none, with
 test('discovered source URLs cannot bypass official-domain and trusted fetched evidence checks',async()=>{
   for(const sourceUrls of [[],['https://other.com/'],['https://other.com/','https://127.0.0.1/'],['https://127.0.0.1/'],['https://boards.greenhouse.io/acme']]){
     const result=()=>resolveCompanyIdentity(companyTask({domain:null}),{fetchPage:()=>assert.fail('Untrusted discovery cannot fetch.'),executeStage:async()=>({data:{status:'discovered_domain',domain:'acme.com',sourceUrls,clarification:null},usage,toolCalls:1})});
-    if(!sourceUrls.length)await assert.rejects(result,{code:'invalid_output'});else assert.equal((await result()).data.status,'unresolved');
+    assert.equal((await result()).data.status,'unresolved');
   }
 });
 
@@ -364,7 +456,8 @@ test('a discovery source off the proposed domain is dropped and the official one
     executeStage:async ({stage})=>stage==='web_discovery'
       ?{data:{status:'discovered_domain',domain:'acme.com',sourceUrls:['https://www.acme.com/','https://en.wikipedia.org/wiki/Acme'],clarification:null},usage,toolCalls:1}
       :{data:companyCandidate({websiteUrl:'https://www.acme.com/',evidenceUrls:['https://www.acme.com/']}),usage,toolCalls:0}});
-  assert.deepEqual(fetched,['https://www.acme.com/','https://acme.com/']);
+  // The www home page is the home page: it is read once.
+  assert.deepEqual(fetched,['https://www.acme.com/']);
   assert.equal(result.data.status,'candidate');assert.equal(result.evidenceVerified,true);
 });
 
@@ -383,7 +476,8 @@ function ledgerDb(t){const db=new DatabaseSync(':memory:');t.after(()=>db.close(
 test('the resolver runs both stages through the harness and the ledger and records model, usage and cost',async t=>{
   const db=ledgerDb(t),metrics=[],requests=[];
   const harness=createFakeHarness({db,onRequest:request=>requests.push(request),answers:{
-    web_discovery:()=>({status:'discovered_domain',domain:'acme.com',sourceUrls:['https://acme.com/'],clarification:null}),
+    web_discovery:()=>withToolCalls({status:'discovered_domain',domain:'acme.com',sourceUrls:['https://acme.com/'],clarification:null},{WebSearch:1},
+      [{query:'Acme',results:[{title:'Acme',url:'https://acme.com/'}]}]),
     grounded_decision:()=>companyCandidate(),
   }});
   const resolver=createCompanyResolver({harness,fetchPage:async url=>page(url),onMetric:metric=>metrics.push(metric)});
@@ -446,7 +540,7 @@ test('hostile markup is read in linear time: long whitespace runs, unterminated 
   ]) {
     const started = performance.now();
     const outcome = await resolveCompanyIdentity(companyTask(), { fetchPage: async (url) => page(url, body),
-      executeStage: async () => ({ data: companyCandidate(), usage, toolCalls: 0 }) }).then((result) => result.data.status, (error) => error.code);
+      executeStage: async ({ stage }) => stage === 'web_discovery' ? { data: notFound, usage, toolCalls: 1 } : { data: companyCandidate(), usage, toolCalls: 0 } }).then((result) => result.data.status, (error) => error.code);
     assert.equal(outcome, expected);
     assert.ok(performance.now() - started < 3000, `${body.length} bytes took ${Math.round(performance.now() - started)} ms`);
   }
@@ -475,5 +569,45 @@ test('a page filled with combining marks is cut before normalization and reporte
     assert.ok(performance.now() - started < 3000, `took ${Math.round(performance.now() - started)} ms`);
     assert.match(prompts.at(-1), /"truncated":true/);
     assert.ok(!/\\ud[89ab]/iu.test(prompts.at(-1)), 'no half surrogate pair reaches the prompt');
+  }
+});
+test('a server that switches protocols, closes without an answer or never answers ends the page, at its deadline at the latest',async()=>{
+  const server=(act)=>(url,options)=>{const req=new EventEmitter();req.destroy=()=>{};req.end=()=>queueMicrotask(()=>act(req));return req;};
+  const fetchFrom=(request,signal)=>fetchCompanyEvidence('https://acme.com/',{resolveAddresses:async()=>['8.8.8.8'],request,signal});
+  let destroyed=false;
+  await assert.rejects(fetchFrom(server(req=>req.emit('upgrade',{statusCode:101},{destroy(){destroyed=true;}}))),{code:'invalid_output',reason:'status 101'});
+  assert.equal(destroyed,true,'the switched socket is closed');
+  await assert.rejects(fetchFrom(server(req=>req.emit('close'))),{code:'provider_unavailable',reason:'connection'});
+  const started=performance.now();
+  await assert.rejects(fetchFrom(server(()=>{}),AbortSignal.timeout(50)),{code:'task_timeout',reason:'timeout'});
+  assert.ok(performance.now()-started<2000);
+});
+test('a redirect without a location is refused with its reason',async()=>{
+  await assert.rejects(fetchOne({status:302,headers:{}}),{code:'invalid_output',reason:'redirect'});
+});
+test('a page cut inside a tag still qualifies: the unfinished tag is dropped',async()=>{
+  const head='<title>Acme</title><h1>Acme</h1>Official Acme company website.';
+  for(const unfinished of ['<div','<div class="a','</di','<a title="x<y','<a title="x>y<b']){
+    const pad=' '.repeat(COMPANY_EVIDENCE_MAX_BYTES-Buffer.byteLength(head)-Buffer.byteLength(unfinished));
+    const body=head+pad+unfinished+'v">more</div>'.repeat(64);
+    const fetched=await fetchOne({body});
+    assert.equal(fetched.cut,true,unfinished);assert.ok(fetched.text.endsWith(unfinished),unfinished);
+    const result=await resolveCompanyIdentity(companyTask(),{fetchPage:async()=>fetched,
+      executeStage:async()=>({data:companyCandidate(),usage,toolCalls:0})});
+    assert.equal(result.evidenceVerified,true,unfinished);
+  }
+});
+test('against a loopback server, a 101 answer, a closed connection and a silent server each end the page',async t=>{
+  for(const [answer,expected] of [
+    [socket=>socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'),{code:'invalid_output',reason:'status 101'}],
+    [socket=>socket.destroy(),{code:'provider_unavailable',reason:'connection'}],
+    [()=>{},{code:'task_timeout',reason:'timeout'}],
+  ]){
+    const sockets=new Set(),server=createTcpServer(socket=>{sockets.add(socket);socket.once('data',()=>answer(socket));});
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    // The fetcher's checks run as for a public host; only the connection goes to the loopback server, in plain HTTP.
+    const request=(url,options,callback)=>plainHttpRequest({host:'127.0.0.1',port:server.address().port,path:url.pathname,method:options.method,headers:options.headers,signal:options.signal,agent:false},callback);
+    try{await assert.rejects(fetchCompanyEvidence('https://acme.com/',{resolveAddresses:async()=>['8.8.8.8'],request,signal:AbortSignal.timeout(500)}),expected);}
+    finally{for(const socket of sockets)socket.destroy();await new Promise(resolve=>server.close(resolve));}
   }
 });

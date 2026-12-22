@@ -22,6 +22,15 @@ Use Node 24.24.0. These modules use Node built-ins only. Run the provider-free c
 npm run test:node -- server/anthropic.test.mjs server/spend-ledger.test.mjs server/harness-claude-code.test.mjs server/company-resolution.test.mjs
 ```
 
+`server/harness-claude-code.loopback.test.mjs` runs a real Claude Code binary through the adapter against a fake
+Messages API on 127.0.0.1, with a fake key and no spend: one discovery with a search, then a start without the key,
+which the adapter refuses because the binary finds no login of its own. It runs when `JUSTUP_CLAUDE_CODE_PATH` names the
+binary and is skipped otherwise:
+
+```sh
+JUSTUP_CLAUDE_CODE_PATH=/path/to/claude node --test server/harness-claude-code.loopback.test.mjs
+```
+
 The service contracts are `server/intent.test.mjs`, `server/hiring-wire*.test.mjs`, `server/companies.test.mjs` and
 `server/runner.test.mjs`. They never read a key or call a provider. Evaluation cases live in `server/evals/`
 ([evals](../server/evals/README.md)).
@@ -141,9 +150,11 @@ Known catalogue identities use zero inference calls. Unknown official sites rema
 
 `input` is the reader's first text, then each answer to a question, joined with ` — `. An answer that contains the first text, or a hostname without scheme or path, is taken as the full name and looked up in the catalogue before any research. The found name must appear in `input` or contain the first text, unless the official domain is a website the reader typed.
 
-When the whole text or the latest answer is a public HTTPS URL or a hostname, with or without a path, it is looked up alone: the model sees no other text and the site gives the name. Punctuation after it and a `#` part are dropped. It skips discovery, fetches at most two logical official pages, and makes one grounded decision. The grounded decision has no tools. Conflicting sites ask for clarification; unsafe/private/ATS-only sites cannot bypass validation. A hostname without scheme or path that cannot be read may be a name with a dot in it, such as J.Crew; it is then researched as a name, with the whole text. A website followed by an answer in other words is researched the same way.
+When the whole text or the latest answer is a public HTTPS URL or a hostname, with or without a path, it is looked up alone: the model sees no other text and the site gives the name. Punctuation after it and a `#` part are dropped. It skips discovery, fetches at most two logical official pages, and makes one grounded decision. The grounded decision has no tools. Conflicting sites ask for clarification; unsafe/private/ATS-only sites cannot bypass validation. Job boards and common two-label public suffixes alone (such as `co.uk`) are never an official site; the list of suffixes is not the full public suffix list. On a short list of encyclopaedias and directories (such as Wikipedia and LinkedIn), some of them employers, only the home page is official: a page below it never is, except where that home page redirects within a lookup that started on it. Such a page is kept as provenance but never offered to the grounded decision as a website or evidence address. Both stages' instructions allow a directory as the official site only when it is the requested company itself. The home page on the `www` and the bare host is one page. A hostname without scheme or path that cannot be read may be a name with a dot in it, such as J.Crew; it is then researched as a name, with the whole text. A website followed by an answer in other words is researched the same way.
 
-Name-only requests use the private `company-discovery.schema.json` stage. The model can search current web evidence and return one `discovered_domain`, one or two official source URLs, or clarification/unresolved. Discovery may make one WebSearch call; source URLs that are unsafe or off the proposed official domain are dropped, and at least one must remain. These model-returned URLs are discovery hints, not verified provenance. The runner then inspects the domain through its existing trusted HTTPS fetcher and asks for a grounded final decision. Discovery failure stops the task; there is no broader tool or guessed-domain fallback.
+Name-only requests use the private `company-discovery.schema.json` stage. The model can search current web evidence and return one `discovered_domain`, one or two official source URLs, or clarification/unresolved. Discovery may make one WebSearch call. The domain is read however the model wrote it: a bare host, an address or a Markdown link, with a leading `www.` ignored. It is accepted only when an address in the search results themselves lies on it or a subdomain of it (a leading `www.` aside, and a `#` part cut off), and two pages are read: addresses on the domain itself (or its `www` host) first, then its home page, then addresses on a subdomain, skipping any page already read in the lookup on either the `www` or the bare host; the model's own `sourceUrls` are not fetched. Result addresses with `http://` or without a scheme are read over HTTPS; nothing else is fetched. These addresses are discovery hints, not verified provenance. The runner then inspects the domain through its existing trusted HTTPS fetcher and asks for a grounded final decision. Discovery failure stops the task; there is no broader tool or guessed-domain fallback.
+
+A page counts as read only when it has visible text besides its title. When a domain, website or career page the reader gave leaves no page to read, as when a home page only picks a country by script, discovery runs once on the same task and is accepted only when it names that same domain (its `www` variant included); its source URLs on that domain are then read, each address at most once per lookup.
 
 Both stages share one 60-second deadline. The grounded decision cannot search, so web results cannot replace fetched-page support. No model-selected URL is fetched after the final decision.
 
@@ -202,7 +213,8 @@ busy removal, and settles even if the removal fails.
 
 The adapter reads the stream as it arrives. The start event is required, before any other event, and must list exactly
 `StructuredOutput` and the allowed tools, an empty MCP server list, the key from `ANTHROPIC_API_KEY` and the requested model. Each tool use is counted as it is
-announced. The final result must succeed and carry `structured_output`; a string `"null"` where the schema allows
+announced. The result of each WebSearch call gives its query and up to 20 found addresses with their titles
+(`tool_use_result`); the harness returns them as `searches`. The final result must succeed and carry `structured_output`; a string `"null"` where the schema allows
 null is read as null. Usage is taken per model from `modelUsage`, which includes the request the WebSearch tool
 makes inside each call; the top-level `usage` leaves it out.
 
@@ -228,7 +240,7 @@ A discovery with one search has cost about 0.012 USD; the claude process peaks a
 
 `server/evals/model-eval.mjs` validates the fixed cases. `intent-cases-v1.json` holds 30 synthetic search requests, ten of them in the
 five interface languages, and two repeat observations; description cases expect an AI condition, never a filter. `company-cases-v1.json` holds 18 public
-company-identity requests. Name-only company cases must return the expected official domain or its bare-host or `www`
+company-identity requests and 4 less known ones: Tailscale and Sourcegraph by name, and Horizon and Summit, which must end in a question or unresolved. Every case without a domain (ten) runs three times, accuracy counts all 42 runs, and every case must pass in most of its runs. A live run records the commit and refuses to start from a checkout with uncommitted changes. Name-only company cases must return the expected official domain or its bare-host or `www`
 variant, with verified evidence.
 
 `server/evals/live-eval-cli.mjs` runs the search, Wire, company and AI filter evaluations live on the production code path

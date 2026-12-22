@@ -12,7 +12,7 @@ Read [the model guide](../../docs/models.md) before changing a prompt or a model
 | `intent-heldout.json`, `company-heldout.json` | Provider-free contracts for search interpretation and company identity. |
 | `reviewed-cases.json`, `reading-preferences-v1.json` | Reviewed synthetic cases ([product records](../../docs/product-records.md)) and multilingual reading-state cases. |
 | `intent-cases-v1.json` | 30 synthetic search requests, two of them in each interface language with a condition only a description can answer, and two repeats for a live evaluation. Description conditions expect an AI condition, never a filter; `aiNegated` marks one the description must not meet. `unsatisfied` names the terms a warning must report. |
-| `company-cases-v1.json` | 18 public company-identity requests and two repeats for a live evaluation. |
+| `company-cases-v1.json` | 22 public company-identity requests for a live evaluation: 16 with an expected official domain, six of them by name only, and Mercury and Atlas, which must end in a question, and Horizon and Summit, which must end in a question or `unresolved` (`expectedStatus`). Each case without a domain runs two more times. |
 | `model-eval.mjs` | Validates both case files. |
 | `live-eval.mjs`, `live-eval-cli.mjs` | Live evaluation of search interpretation, company resolution and the Hiring Wire editorial on the production code path; each emits a verdict and redacted measurements. |
 | `matching-development.json` | 12 labelled synthetic postings for the AI filter, used while changing its prompt. |
@@ -37,7 +37,7 @@ node server/evals/live-eval-cli.mjs matching [--ceiling-usd=0.3] [--development]
 | Evaluation | Runs | Passes when |
 | --- | --- | --- |
 | `intent` | The 30 cases of `intent-cases-v1.json` and the two repeats, each through `interpretQuery` (one call, the compiler, at most one repair) against a fixed catalogue, with default search options and an interface in the query's language, as a runner task sends them | Accuracy, unsafe acceptance, dropped requirements and p95 latency meet the thresholds in the case file |
-| `company` | The 18 cases of `company-cases-v1.json` and the two repeats through `resolveCompanyIdentity`: the Claude Code harness for discovery and the grounded decision, and the trusted fetcher for official pages | Accuracy, guessed ambiguous names, unverified candidates and p95 latency meet the thresholds in the case file |
+| `company` | The 22 cases of `company-cases-v1.json` and two more runs of each case without a domain, 42 runs, through `resolveCompanyIdentity`: the Claude Code harness for discovery and the grounded decision, and the trusted fetcher for official pages | Every case passes in most of its runs (`mostlyFailing` is empty), and accuracy over all 42 runs, guessed ambiguous names, unverified candidates and p95 latency meet the thresholds in the case file |
 | `wire` | Three editorials over one synthetic week of nine companies, more than an edition holds; one company has the largest change and is neither the busiest nor first by name. Names hold punctuation, number words and an instruction, and two companies were in an earlier edition | Every edition passes the publication checks and names the company with the largest change. The report holds the phrases, and under `dropped` the items publication would leave out, for a reader to judge |
 
 A case fails on a filter value it does not ask for, a dropped requirement, an AI condition of the wrong
@@ -82,8 +82,8 @@ Each run spends through its own in-memory spend ledger whose every limit equals 
 at most 5 USD), so the adapter refuses the first request that would cross it and the run ends as
 `interrupted`. A live run needs `--save-to`, an absolute directory outside
 this checkout, checked with links followed. It writes a file there before its first request and replaces it with the output at the end, passed or
-failed, so every run leaves a trace. The output is JSON, also on stdout: the verdict, each case's outcome, repeat consistency, p50 and p95
-latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. Each `company` case also records its own cost (`costNanodollars`) and every official page the fetcher refused, with its reason (`fetchFailures`). `modelCalls`
+failed, so every run leaves a trace. The output is JSON, also on stdout: the verdict, each case's outcome, for `company` the `commit` measured (a live run refuses to start with uncommitted changes), each repeated case's runs, passes and consistency (`repeats`), p50 and p95
+latency, tokens, the cost from the adapter's price table and the amount the ledger recorded. Each `company` case also records its own cost (`costNanodollars`), every official page the fetcher refused, with its reason (`fetchFailures`), and each model step (`steps`): its `stage`, time (`ms`), `costNanodollars` and `answer` (`status`, `domain`, and for the search `sourceUrls`, and `clarification`), or its `errorCode`. The search step holds each web search with its `query` and the `results` found (`title`, `url`); the decision step holds each page as the model saw it: `finalUrl`, `visibleTextBytes`, `titleTextBytes` and `truncated`. The names are public and fixed, so these hold nothing private. `modelCalls`
 counts calls to the model client: one per search interpretation attempt, one per Wire editorial, and one per
 company resolution that reached the model, whatever its stages and searches; the tokens cover every request. It holds no key,
 request or header. The exit code is 0 only for `pass`, and for `measured` development runs.
