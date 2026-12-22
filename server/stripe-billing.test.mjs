@@ -14,6 +14,7 @@ import {openStore} from './store.mjs';
 import {createRunner} from './runner.mjs';
 import {createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
+import {connect} from 'node:net';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
 import {syntheticPolicyProof} from './policy-test-fixtures.mjs';
 
@@ -382,13 +383,88 @@ test('HTTP webhook exception is exact and signed, ordinary billing still require
   assert.equal((await fetch(`${base}/account/billing/manage`,{method:'POST',headers,body:'{"requestKey":"proper"}'})).status,202);
 });
 
+// Opens the webhook route by hand, so that a test decides how much of the body is sent. `answer` resolves with the
+// status, or with null when the server ends the connection without one; `closed` when the connection is gone.
+async function webhookRoute(f){
+  await new Promise(resolve=>f.app.server.listen(0,'127.0.0.1',resolve));
+  const {port}=f.app.server.address(),path='/api/v1/billing/stripe/webhook';
+  return {
+    async send({body,signature},headers={}){const response=await fetch(`http://127.0.0.1:${port}${path}`,{method:'POST',headers:{'Content-Type':'application/json',...(signature===undefined?{}:{'Stripe-Signature':signature}),...headers},body});await response.arrayBuffer();return response.status;},
+    slow({body,signature},{sent=1,to=path,headers={}}={}){
+      const socket=connect(port,'127.0.0.1');let answered,ended;const answer=new Promise(resolve=>{answered=resolve;}),closed=new Promise(resolve=>{ended=resolve;});
+      socket.once('data',data=>answered(Number(String(data).split(' ')[1])));socket.on('error',()=>{});socket.on('close',()=>{answered(null);ended();});
+      const lines={Host:'127.0.0.1','Content-Type':'application/json','Content-Length':body.length,...(signature===undefined?{}:{'Stripe-Signature':signature}),...headers};
+      socket.write(`POST ${to} HTTP/1.1\r\n${Object.entries(lines).map(([k,v])=>`${k}: ${v}\r\n`).join('')}\r\n`);socket.write(body.subarray(0,sent));
+      return {answer,closed,finish:()=>socket.write(body.subarray(sent)),drop:()=>socket.destroy()};
+    }};
+}
+const wellFormed=f=>`t=${Math.floor(f.now()/1000)},v1=${'a'.repeat(64)}`;
+
 test('signed events are not counted against a network, and events without a customer are accepted and ignored',async t=>{
-  const f=await fixture(t,{storage:{rateLimits:{mutation:2}}});f.start();await f.work();f.paid();await new Promise(resolve=>f.app.server.listen(0,'127.0.0.1',resolve));
-  const send=async(notice,signature=notice.signature)=>(await fetch(`http://127.0.0.1:${f.app.server.address().port}/api/v1/billing/stripe/webhook`,{method:'POST',headers:{'Content-Type':'application/json','Stripe-Signature':signature},body:notice.body})).status;
-  for(let index=0;index<5;index++)assert.equal(await send(f.notification(`evt_${index}`)),200);
-  assert.equal(await send(f.notification('evt_Guest',{...f.state.charge,customer:null},'charge.refunded')),200);
-  assert.deepEqual([await send(f.notification(),'t=1,v1=bad'),await send(f.notification(),'t=1,v1=bad'),await send(f.notification(),'t=1,v1=bad')],[400,400,429]);
-  assert.equal(await send(f.notification('evt_AfterLimit')),200);
+  const f=await fixture(t,{storage:{rateLimits:{webhook:2}}});f.start();await f.work();f.paid();const route=await webhookRoute(f);
+  for(let index=0;index<5;index++)assert.equal(await route.send(f.notification(`evt_${index}`)),200);
+  assert.equal(await route.send(f.notification('evt_Guest',{...f.state.charge,customer:null},'charge.refunded')),200);
+  const bad={...f.notification(),signature:'t=1,v1=bad'};
+  assert.deepEqual([await route.send(bad),await route.send(bad),await route.send(bad)],[400,400,429]);
+  assert.equal(await route.send(f.notification('evt_AfterLimit')),200);
+});
+
+test('events of another Stripe account from the same address do not keep ours out',async t=>{
+  const f=await fixture(t,{storage:{rateLimits:{webhook:2}}});f.start();await f.work();f.paid();const route=await webhookRoute(f);
+  for(let index=0;index<40;index++)assert.equal(await route.send({...f.notification(`evt_Foreign${index}`),signature:wellFormed(f)}),400);
+  assert.equal(await route.send(f.notification('evt_Ours')),200);
+});
+
+test('what the webhook can refuse without the body is refused before the body arrives, and the connection ends',async t=>{
+  const body=Buffer.alloc(100_000,' ');
+  const f=await fixture(t),route=await webhookRoute(f);
+  for(const [signature,headers] of [[undefined,{}],['',{}],['garbage',{}],[`t=1,v1=${'a'.repeat(64)}`,{}],[wellFormed(f),{Origin:ORIGIN}]]){
+    const request=route.slow({body,signature},{headers});assert.equal(await request.answer,400,`${signature}`);await request.closed;
+  }
+});
+
+test('without configured billing the webhook address does not exist, and nothing of a request is read or counted',async t=>{
+  const f=await fixture(t,{storage:{stripeBilling:undefined,rateLimits:{webhook:1}}}),route=await webhookRoute(f),body=Buffer.alloc(200_000,' ');
+  let read=0;f.app.server.prependListener('request',request=>{const on=request.on;request.on=function(name,...rest){if(['data','readable'].includes(name))read++;return on.call(this,name,...rest);};});
+  for(const signature of [undefined,'garbage',wellFormed(f),wellFormed(f)]){
+    const request=route.slow({body,signature});assert.equal(await request.answer,404);await request.closed;
+  }
+  assert.equal(read,0);
+});
+
+test('slow bodies cannot hold every place: the oldest gives up its own, and a real event is accepted at once',async t=>{
+  const f=await fixture(t,{storage:{webhookBodyMs:3000}});f.start();await f.work();f.paid();const route=await webhookRoute(f),body=Buffer.alloc(1000,' ');
+  const held=Array.from({length:17},()=>route.slow({body,signature:wellFormed(f)})),answers=held.map(request=>request.answer);
+  // The first answer shows that sixteen are being read and the seventeenth has taken a place.
+  assert.equal(await Promise.race(answers),503);
+  assert.equal(await route.send(f.notification('evt_Ours')),200);
+  assert.deepEqual((await Promise.all(answers)).sort(),[...Array(15).fill(400),503,503]);await Promise.all(held.map(request=>request.closed));
+});
+
+test('slow bodies from one address never end the body of another',async t=>{
+  const secret=Buffer.alloc(32,7).toString('base64url'),from=ip=>({headers:{'X-Justup-Ingress':secret,'X-Justup-Client-IP':ip}});
+  const f=await fixture(t,{storage:{trustedIngressSecret:secret}});f.start();await f.work();f.paid();const route=await webhookRoute(f),body=Buffer.alloc(1000,' ');
+  let ended=0;const flood=()=>Array.from({length:16},()=>{const request=route.slow({body,signature:wellFormed(f)},from('192.0.2.1'));void request.answer.then(status=>{if(status===503)ended++;});return request;});
+  const until=async count=>{while(ended<count)await new Promise(resolve=>setTimeout(resolve,5));};
+  const slow=flood(),real=route.slow(f.notification('evt_Ours'),from('198.51.100.1'));
+  // Every place is taken once the first slow body has ended. The next sixteen each end another one.
+  await until(1);slow.push(...flood());await until(17);
+  real.finish();assert.equal(await real.answer,200);real.drop();slow.forEach(request=>request.drop());
+});
+
+test('a signed event whose body arrives in two parts is accepted',async t=>{
+  const f=await fixture(t);f.start();await f.work();f.paid();const route=await webhookRoute(f),request=route.slow(f.notification());
+  await new Promise(resolve=>setTimeout(resolve,50));request.finish();assert.equal(await request.answer,200);request.drop();
+});
+
+test('one account holds at most 32 unfinished bodies, and others are not affected',async t=>{
+  const f=await fixture(t,{storage:{rateLimits:{mutation:100}}}),route=await webhookRoute(f),base=`http://127.0.0.1:${f.app.server.address().port}/api/v1`;
+  const Cookie=`__Host-justup_session=${f.owner.token}`,{csrfToken}=await(await fetch(`${base}/session`,{headers:{Cookie}})).json(),headers={Cookie,Origin:ORIGIN,'X-CSRF-Token':csrfToken},body=Buffer.alloc(1000,' ');
+  const held=Array.from({length:32},()=>route.slow({body},{to:'/api/v1/workspace',headers}));
+  const next=async()=>(await fetch(`${base}/auth/logout-check`,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:'{}'})).status;
+  let status;do{status=await next();}while(status!==429);
+  held.forEach(request=>request.drop());
+  do{status=await next();}while(status===429);assert.equal(status,404);
 });
 
 test('API and queue roles reject live keys, extra fields and mismatched offer settings',async t=>{
