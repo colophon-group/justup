@@ -69,7 +69,7 @@ Company requests use stable request keys and server task identities. A network i
 
 ## Open pages and releases
 
-`src/shared/release.ts` decides when an open page offers to reload, and `src/app/ReleaseNotice.tsx` shows the offer. The page knows its commit from `justup-source` in its document, and the API names its own in `X-Justup-Release`. The offer appears when an answer of another commit could not be read, or a file loaded on first use is missing, and the site serves another commit at `/__release/version`. Different commits alone show nothing. In the language dialog the offer takes the place of the load error. A local page has no commit and never offers a reload.
+`src/shared/release.ts` decides when an open page offers to reload, and `src/shared/ReleaseOffer.tsx` shows the offer. The page knows its commit from `justup-source` in its document, and the API names its own in `X-Justup-Release`. The offer appears when an answer of another commit could not be read, or a file loaded on first use is missing, and the site serves another commit at `/__release/version`. Different commits alone show nothing. In the language dialog the offer takes the place of the load error. A local page has no commit and never offers a reload.
 
 | Situation | What an open page shows |
 |---|---|
