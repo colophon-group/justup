@@ -55,6 +55,28 @@ test('compiler knows the base language and macrolanguage of the tags postings ca
   assert.deepEqual(compiled('Norwegian','jobs in Norwegian').value.configuration.filters.postingLanguages,['no']);
   assert.ok(compiled('fr','jobs in French').diagnostics.some(d=>d.code==='unknown_value'));
 });
+// Folding is the only caller of normalize here, and what a hostile text makes slow.
+function countFolds(t,work){const spy=t.mock.method(String.prototype,'normalize');try{work();return spy.mock.callCount();}finally{spy.mock.restore();}}
+
+test('the compiler folds each catalogue text once however many values an answer has',t=>{
+  const label=i=>`City${i}, Region${i%5}, Country${i%3}`;
+  const jobs=Array.from({length:60},(_,i)=>job(`j${i}`,{companyId:`c${i}`,sourceCompanyId:`c${i}`,companyName:`Company ${i}`,companySlug:`company-${i}`,locations:[{name:label(i),workplace:'remote'}]})),caps=intentCapabilities(jobs);
+  const texts=new Set(caps.values.companies.flatMap(c=>[c.id,c.name,...c.aliases]).concat(caps.values.locations.flatMap(l=>[l,...l.split(',').flatMap(s=>[s,s.trim()])]))).size;
+  const known=n=>output({companyInclude:Array.from({length:n},(_,i)=>`company ${i}`),locations:Array.from({length:n},(_,i)=>label(i).toLowerCase())});
+  const unknown=n=>output({locations:Array.from({length:n},(_,i)=>`nowhere${i} ${'word '.repeat(20)}`.trim())},[{id:'r',text:'Somewhere',handling:'unsatisfied',reason:'Unknown.'}]);
+  for(const [make,ok] of [[known,true],[unknown,false]])for(const n of [1,32]){
+    let result;const folds=countFolds(t,()=>{result=compileIntent(make(n),caps);});
+    assert.equal(result.ok,ok,JSON.stringify(result.diagnostics));
+    // Beyond the catalogue: two forms of each value and the requirement texts.
+    assert.ok(folds<=texts+4*n+4,`${folds} folds for ${n} values and ${texts} catalogue texts`);
+  }
+});
+test('the title filter folds its terms once and each title once',t=>{
+  const terms=Array.from({length:20},(_,i)=>`missing ${i}`);let predicate;
+  assert.equal(countFolds(t,()=>{predicate=primaryFilter({filters:{titleAny:terms}});}),20);
+  assert.equal(countFolds(t,()=>{for(let i=0;i<50;i++)assert.equal(predicate({title:`Engineer ${i}`}),false);}),50);
+  assert.equal(primaryFilter({filters:{titleAny:['ＢＡＣＫ']}})({title:'Backend'}),true);
+});
 test('compiler rejects conflicts, unknown keys, blank terms and AI without availability',()=>{
   const caps=intentCapabilities([job('a')]);
   for(const raw of [output({companyInclude:['acme'],companyExclude:['acme']}),output({salary:['100000']}),output({titleAny:['  ']}),output({},[{id:'r1',text:'Visa',handling:'ai',reason:'No primary field.'}],{condition:'Visa sponsorship',requirementIds:['r1']})]) assert.equal(compileIntent(raw,caps).ok,false);
