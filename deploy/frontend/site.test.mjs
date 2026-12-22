@@ -19,11 +19,11 @@ const id = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')
 
 const publicHost = new URL(SITE.publicOrigin).hostname, apiHost = new URL(SITE.apiOrigin).hostname, mail = mailRecords(SITE);
 function dns(changes = {}) {
-  const records = { a: { [apiHost]: ['192.0.2.1'] }, mx: { [mail.bounceDomain]: [{ exchange: 'feedback.example', priority: 10 }] },
+  const records = { aaaa: {}, a: { [apiHost]: ['192.0.2.1'] }, mx: { [mail.bounceDomain]: [{ exchange: 'feedback.example', priority: 10 }] },
     txt: { [mail.bounceDomain]: [['v=spf1 include:amazonses.com ~all']], [mail.dkim]: [['p=', 'A'.repeat(200)]],
       [mail.dmarc]: [['v=DMARC1; p=quarantine; adkim=s; aspf=r']] }, ...changes };
   const read = kind => async name => records[kind][name] ?? Promise.reject(Object.assign(new Error('absent'), { code: 'ENOTFOUND' }));
-  return { resolve4: read('a'), resolveMx: read('mx'), resolveTxt: read('txt') };
+  return { resolve4: read('a'), resolve6: read('aaaa'), resolveMx: read('mx'), resolveTxt: read('txt') };
 }
 const cloudflare = (...domains) => async () => Response.json({ success: true, result: domains });
 
@@ -63,16 +63,17 @@ function worker() {
   const request = ({ texts = {}, api = () => assert.fail('With the same notices sign-in may be open') } = {}) => async url => {
     const { pathname } = new URL(url), active = versions.find(version => version.id === deployments.at(-1).versions[0].version_id);
     if (pathname === '/api/v1/version') return api();
-    if (pathname === '/__release/version') return Response.json({ sourceSha: active.annotations['workers/message']?.slice(7) });
+    if (pathname === '/__release/version') return Response.json({ sourceSha: active.annotations['workers/message']?.slice(7, 47) });
     return new Response(notice(pathname.slice(1), texts[active.id]));
   };
-  return { request, get active() { return deployments.at(-1).versions[0].version_id; }, serve, deploy(letter) {
+  return { request, get active() { return deployments.at(-1).versions[0].version_id; }, serve, deploy(letter, origin = SITE.publicOrigin) {
     serve(id(versions.length + 1));
     versions.push({ id: id(versions.length + 1), metadata: { created_on: new Date(Date.UTC(2026, 0, 1, 0, versions.length)).toISOString() },
-      annotations: letter ? { 'workers/message': `Justup ${commit(letter)}` } : {} });
+      annotations: letter ? { 'workers/message': `Justup ${commit(letter)} at ${origin}` } : {} });
   }, versions, deployments, answer(args) {
     // Wrangler lists the ten most recent ones.
     if (args[0] === 'deployments') return JSON.stringify(deployments.slice(-10));
+    if (args[1] === 'view') return JSON.stringify(versions.find(version => version.id === args[2]));
     if (args[0] === 'versions') return JSON.stringify(versions.slice(-10));
     if (args[0] === 'rollback') serve(args[1]);
     return '';
@@ -82,12 +83,13 @@ function worker() {
 test('a deployment uploads code, hostname and ingress secret as one version', async t => {
   const { root, buildId } = await release(t), { calls, run } = recorder();
   const options = { env, run, resolver: dns(), request: cloudflare() };
-  assert.deepEqual(await deploySite(root, buildId, options), { worker: SITE.worker, publicOrigin: SITE.publicOrigin, sourceSha: commit('a') });
+  assert.deepEqual(await deploySite(root, buildId, options), { worker: SITE.worker, publicOrigin: SITE.publicOrigin, sourceSha: commit('a'),
+    host: 'The addresses of the host and the site were not compared: the API does not answer through the site, or does not name its address.' });
   assert.equal(calls.length, 2);
   const [install, upload] = calls;
   assert.deepEqual(install.args, ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']);
   assert.equal(upload.args[0], 'deploy');
-  assert.equal(upload.args[upload.args.indexOf('--message') + 1], `Justup ${commit('a')}`);
+  assert.equal(upload.args[upload.args.indexOf('--message') + 1], `Justup ${commit('a')} at ${SITE.publicOrigin}`);
   assert.equal(upload.config.name, SITE.worker);
   assert.deepEqual(upload.config.routes, [publicHost, ...(SITE.formerOrigins ?? []).map(origin => new URL(origin).hostname)].map(pattern => ({ pattern, custom_domain: true })));
   assert.equal(upload.config.vars.API_ORIGIN, SITE.apiOrigin);
@@ -134,6 +136,7 @@ test('a hostname that something else serves is refused', async t => {
   const attempt = (resolver, request) => deploySite(root, buildId, { env, run, resolver, request });
   await assert.rejects(attempt(taken, cloudflare({ hostname, service: 'another-worker' })), /belongs to the Worker another-worker/u);
   await assert.rejects(attempt(taken, cloudflare()), /already has a DNS record/u);
+  await assert.rejects(attempt(dns({ aaaa: { [hostname]: ['2001:db8::1'] } }), cloudflare()), /already has a DNS record/u, 'Only an IPv6 address');
   await assert.rejects(attempt(taken, async () => new Response('', { status: 403 })), /Cloudflare answered 403/u);
   assert.deepEqual(calls, []);
   const owned = cloudflare({ hostname, service: SITE.worker });
@@ -177,7 +180,7 @@ for (const [way, from, to] of MOVES) test(`the site moves between the preview ho
   // The Worker that is active before the move answers only at the old address.
   const request = async url => {
     const { origin, pathname, searchParams } = new URL(url);
-    if (origin === 'https://api.cloudflare.com') return Response.json({ result: origins.map(value => ({ hostname: new URL(value).hostname, service: SITE.worker })).filter(({ hostname }) => hostname === searchParams.get('hostname')) });
+    if (origin === 'https://api.cloudflare.com') return Response.json({ result: origins.map(value => ({ hostname: new URL(value).hostname, service: SITE.worker })).filter(({ hostname }) => !searchParams.has('hostname') || hostname === searchParams.get('hostname')) });
     if (origin !== from) return new Response('', { status: origin === to && origins.includes(to) ? 301 : 403 });
     return pathname === '/api/v1/version' ? Response.json({ open, origin: host }) : pathname === '/__release/version' ? Response.json({}) : new Response(notice(pathname.slice(1), text));
   };
@@ -188,13 +191,35 @@ for (const [way, from, to] of MOVES) test(`the site moves between the preview ho
   assert.equal(await addressProblem(site, request), undefined);
   text = 'other text'; await assert.rejects(attempt(), /Deploy the release on the host first/u, 'The notices are compared where the site still is');
   assert.deepEqual(calls, []);
-  open = false; await attempt();
+  open = false; assert.equal((await attempt()).host, 'The host has the same address.');
+  await assert.rejects(deploySite(root, buildId, { site: at(to, []), env, run, resolver: dns(), request }), error => error.message.includes(new URL(from).hostname) && /formerOrigins/u.test(error.message), 'The old address was forgotten');
   // Once both hostnames are the Worker's, the new one redirects to the old one until this deployment.
   text = 'text'; open = true; origins = [from, to]; await attempt();
   for (const { config } of calls.filter(({ args }) => args[0] === 'deploy')) {
     assert.deepEqual(config.routes.map(({ pattern }) => pattern), [to, from].map(origin => new URL(origin).hostname));
     assert.deepEqual([config.vars.PUBLIC_ORIGIN, config.vars.FORMER_HOSTS, config.vars.INDEXING], [to, new URL(from).hostname, undefined]);
   }
+});
+
+for (const [way, from, to] of MOVES) test(`a rollback does not cross a move: ${way}`, async () => {
+  const site = worker(), { calls, run } = recorder(site.answer), named = at(to, [from]);
+  const back = (version, options = {}) => rollbackSite(version, { site: named, env, run, request: site.request(), ...options });
+  site.deploy('a', from); site.deploy('b', from); site.deploy('c', to);
+  await assert.rejects(back(), error => /no earlier release/u.test(error.message) && !error.message.includes(id(2)));
+  await assert.rejects(back(id(2)), error => error.message.includes(from) && error.message.includes(to) && /Nothing was changed.*new commit/u.test(error.message));
+  await assert.rejects(back(id(2), { site: at(from, []) }), /the active version/u, 'A checkout from before the move');
+  assert.ok(calls.every(({ args }) => args[0] !== 'rollback')); assert.equal(site.active, id(3));
+  site.deploy('d', to);
+  await assert.rejects(back(), { message: `Name the version to return to. Before the active one served ${commit('c')}: rollback ${id(3)}` });
+  assert.equal((await back(id(3))).changed, true);
+});
+
+test('a rollback to a version that does not name its address changes nothing', async () => {
+  const site = worker(), { calls, run } = recorder(site.answer);
+  site.deploy(); site.deploy('a'); site.deploy('b');
+  site.versions[1].annotations['workers/message'] = `Justup ${commit('a')}`;
+  for (const version of [id(1), id(2)]) await assert.rejects(rollbackSite(version, { env, run, request: site.request() }), /does not say which address.*Nothing was changed/u);
+  assert.ok(calls.every(({ args }) => args[0] !== 'rollback')); assert.equal(site.active, id(3));
 });
 
 test('the host and the site must name one address', async () => {
@@ -252,12 +277,11 @@ test('a rollback to other notices fails unless sign-in is closed, and is carried
   assert.equal((await attempt({ texts, api: closed })).changed, true);
   for (const api of [() => Response.json({ open: true, origin: SITE.publicOrigin }), () => new Response('', { status: 503 })]) {
     await assert.rejects(attempt({ texts, api }), /Roll the host back now/u);
-    await assert.rejects(attempt({ api }, id(2)), /could not be compared/u, 'The version names no commit');
   }
 });
 
 test('the release named as the one before was never rolled back', () => {
-  const site = worker(), before = () => previousVersion(site.versions, site.deployments).id;
+  const site = worker(), before = () => previousVersion(site.versions, site.deployments, SITE.publicOrigin).id;
   for (const letter of ['a', 'b', 'c']) site.deploy(letter);
   assert.equal(before(), id(2));
   site.serve(id(2)); assert.equal(before(), id(1));
@@ -269,19 +293,20 @@ test('a rollback goes no further than the history is sure', () => {
   const site = worker();
   for (const letter of ['a', 'b', 'c']) site.deploy(letter);
   site.serve(id(2)); site.deploy('d');
-  assert.equal(previousVersion(site.versions, site.deployments.slice(2)).id, id(2), 'The list may begin at an abandoned release');
-  assert.throws(() => previousVersion(site.versions, site.deployments.slice(2, 4)), /no earlier release/u);
+  const at = SITE.publicOrigin;
+  assert.equal(previousVersion(site.versions, site.deployments.slice(2), at).id, id(2), 'The list may begin at an abandoned release');
+  assert.throws(() => previousVersion(site.versions, site.deployments.slice(2, 4), at), /no earlier release/u);
   site.serve(id(1), id(4));
-  assert.throws(() => previousVersion(site.versions, site.deployments), /no earlier release/u, 'Two versions share the traffic');
+  assert.throws(() => previousVersion(site.versions, site.deployments, SITE.publicOrigin), /no earlier release/u, 'Two versions share the traffic');
 });
 
 test('versions without a commit are never named as the one before', () => {
   const site = worker();
   site.deploy('a'); site.deploy(); site.deploy('b');
-  assert.equal(previousVersion(site.versions.toReversed(), site.deployments.toReversed()).id, id(1), 'The lists come in any order');
-  assert.throws(() => previousVersion([], site.deployments), /no earlier release/u, 'The active version is not listed');
+  assert.equal(previousVersion(site.versions.toReversed(), site.deployments.toReversed(), SITE.publicOrigin).id, id(1), 'The lists come in any order');
+  assert.throws(() => previousVersion([], site.deployments, SITE.publicOrigin), /no earlier release/u, 'The active version is not listed');
   site.serve(id(2));
-  assert.throws(() => previousVersion(site.versions, site.deployments), /no earlier release/u, 'The active version names no commit');
+  assert.throws(() => previousVersion(site.versions, site.deployments, SITE.publicOrigin), /no earlier release/u, 'The active version names no commit');
 });
 
 test('the smoke test runs only the deployed checks, records nothing and starts no local server', () => {

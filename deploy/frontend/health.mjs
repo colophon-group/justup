@@ -19,7 +19,8 @@ export async function readHealth(origin, request = fetch) {
 
 export function describeHealth({ site, host, ready, paused, outdated, lastRun, verifiedAt }, now = Date.now()) {
   const age = verifiedAt === null ? null : now - verifiedAt, problems = [];
-  if (host !== site) problems.push(`The site is at ${site}, but the host has the address ${host} (JUSTUP_ORIGIN): every change a reader makes is refused.`);
+  if (typeof host !== 'string') problems.push('The host does not name its address, so it was not compared with the site.');
+  else if (host !== site) problems.push(`The site is at ${site}, but the host has the address ${host} (JUSTUP_ORIGIN): every change a reader makes is refused.`);
   if (!ready) problems.push('The API or the runner is not ready.');
   if (lastRun?.status === 'failed') problems.push(`The last ingest run failed: ${lastRun.error}`);
   if (age === null) problems.push('No sweep was accepted yet.');

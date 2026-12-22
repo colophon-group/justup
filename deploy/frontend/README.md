@@ -60,10 +60,10 @@ node deploy/frontend/site.mjs rollback <version-id>
 
 - `check` needs no credential. It compares the site's address with the one the host has, and names every missing DNS record: the address of the API hostname, and SPF, MX,
   DKIM and DMARC for sign-in mail. The API hostname is a public hostname of the Cloudflare tunnel, added in the
-  Cloudflare dashboard for `http://127.0.0.1:8787`. The command never changes a tunnel.
+  Cloudflare dashboard for `http://127.0.87.1:8787`. The command never changes a tunnel.
 - `deploy` runs the same check first. It verifies the [release](../release/README.md) against the build ID, which
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
-  record already serves. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
+  record already serves, or a hostname the Worker has and `site.json` does not name. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
   A release with other notices than the site serves is refused until the API says that sign-in is closed: the
   [host](../host/README.md#new-notices) comes first and closes it. When the site cannot reach the API, for example after
   a change of the ingress secret, look at `status` on the host, and add `--host-closed` only when it says `"open": false`.
@@ -75,7 +75,8 @@ node deploy/frontend/site.mjs rollback <version-id>
   longer calls the listings current or has paused them, the API or runner is not ready, or the host has another address
   than the site.
 - `rollback` returns to the version it names; sent again, it changes nothing. Without a version it only prints the
-  one that served before the active release, never one that was itself rolled back. It reads the last ten versions and
+  one that served before the active release at the same address, never one that was itself rolled back. It refuses a version
+  that was deployed for another address, or does not say for which. It reads the last ten versions and
   deployments; the Cloudflare dashboard lists older ones. When the release changed the API or the
   notices, roll the host back first. The command compares the served notices before and after; when they changed, or could
   not be compared, and the API does not say that sign-in is closed, it exits with 1 after the rollback.
@@ -101,29 +102,31 @@ files for a second, invented address to see that nothing of the first is left.
 | `mailSender` | The sender of sign-in mail, which the notices name too. The SPF, MX and DKIM names follow from its domain. |
 
 Cookies belong to the exact hostname, and the content security policy and `robots.txt` name none. A new `mailSender` changes
-the text of the notices, so it needs a new release and their approval. Everything else fits the release that already runs.
+the text of the notices, so they need a new approval; a new hostname does not change them.
 
 ### Moving the site
 
-`publicOrigin` can be a hostname or the bare domain. In one commit set it to the new address and put the old one into
-`formerOrigins`; leave `indexing` as it is. Moving back is the same with the two exchanged. From that checkout:
+`publicOrigin` can be a hostname or the bare domain. A move is a commit with its own [release](../release/README.md), because the
+host takes the address from the release too. The commit sets `publicOrigin` to the new address, puts the old one into
+`formerOrigins` and leaves `indexing` as it is. Moving back is another such commit, with the two exchanged. From its checkout:
 
-1. Write the [host configuration](../host/README.md#configuration) with the new `JUSTUP_ORIGIN` and notice addresses in
-   `JUSTUP_POLICY_LOCALES`, and deploy the release that runs with it. Until step 2 is done, pages load and every change is
+1. Write the [host configuration](../host/README.md#configuration) for the release, with the new `JUSTUP_ORIGIN` and notice
+   addresses in `JUSTUP_POLICY_LOCALES`, and deploy both on the host. Until step 2 is done, pages load and every change is
    refused.
 2. `site.mjs check`, then `site.mjs deploy` with the same release. Both refuse when the host has another address than
    `site.json`. The new hostname must have no DNS record of its own.
-3. Point the Stripe webhook endpoint to the new address. Stripe follows no redirect, and repeats what failed meanwhile.
+3. Change the address of the existing Stripe webhook endpoint. Stripe follows no redirect, and repeats what failed meanwhile.
 4. `site.mjs smoke`, which also follows the old address, and `site.mjs health`.
-5. Later, and on its own: set `indexing` to `true`, `deploy` and `smoke` again.
+5. Later, and on its own: a commit with `indexing` set to `true`. From its checkout `deploy` and `smoke` the release that already
+   runs. The host is not involved.
 
 Readers are signed out, a sign-in code asked for before the move is void, and a visitor's search ends, because cookies stay
 with the old hostname. An address in another zone needs a redirect rule in Cloudflare instead of `formerOrigins`.
 
-A `rollback` past a move brings the old address back, because a version and a host release keep the address they were deployed
-with. The site then refuses the new one with 403, and the host refuses changes from it. To return to an older release at
-the new address, do not use `rollback`: `deploy` the older release again, on the host with the present configuration and then
-with `site.mjs` from the present checkout. If a `rollback` was already sent, the same two deployments repair it.
+A rollback cannot cross a move, because a version and a host release keep the address they were deployed with. `site.mjs
+rollback` refuses it and changes nothing. The host's `rollback` does not know: it brings the old address back, and
+every change is then refused until the release of the move is deployed on the host again. To run older code at the new address, revert
+it in a new commit, and deploy that release on the host and then on the site.
 
 ## Smoke test
 

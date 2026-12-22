@@ -276,8 +276,8 @@ do. While `JUSTUP_POLICIES_REVIEWED` is `false`, `open` is refused. To open:
 
 4. Run `node deploy/frontend/site.mjs smoke release <build-id> open`.
 
-A rollback past a [move of the site](../frontend/README.md#moving-the-site) brings the old address back; deploy the older
-release again instead.
+A rollback past a [move of the site](../frontend/README.md#moving-the-site) brings the old address back, and
+every change is then refused. Go forward with a new release instead.
 
 A rollback has the same steps: `rollback` on the host, `site.mjs rollback <version-id>`, the comparison with the
 older extracted release, and `open` with its build ID. The host cannot see whether the comparison was run. An

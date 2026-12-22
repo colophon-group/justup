@@ -19,6 +19,8 @@ test('a healthy site reports the age of the last accepted sweep', async () => {
 test('a host with another address than the site is a problem that names both', async () => {
   const health = await check({ ready: true, coverage: { verifiedAt, current: true, stale: false }, ingest: { lastRun: recent, lastSuccess: recent } }, 200, 'https://old.example.test');
   assert.equal(health.healthy, false); assert.match(health.problems[0], /site\.example\.test.*old\.example\.test/u);
+  const silent = await check({ ready: true, coverage: { verifiedAt, current: true, stale: false }, ingest: { lastRun: recent, lastSuccess: recent } }, 200, null);
+  assert.deepEqual([silent.healthy, silent.problems], [false, ['The host does not name its address, so it was not compared with the site.']]);
 });
 
 test('a refused run is a problem while listings are still served', async () => {

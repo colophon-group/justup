@@ -51,15 +51,19 @@ export async function addressProblem(site, request = fetch) {
   return null;
 }
 
+const NOT_COMPARED = 'The addresses of the host and the site were not compared: the API does not answer through the site, or does not name its address.';
+
 const absent = error => { if (['ENOTFOUND', 'ENODATA'].includes(error.code)) return []; throw error; };
+
+const hasAddress = async (name, resolver) => (await Promise.all([resolver.resolve4(name).catch(absent), resolver.resolve6(name).catch(absent)])).flat().length > 0;
 
 // Returns one line per missing or wrong record, each naming the record.
 export async function missingRecords(site, resolver) {
   const { domain, bounceDomain, dkim, dmarc } = mailRecords(checkSite(site)), missing = [];
   const text = async name => (await resolver.resolveTxt(name).catch(absent)).map(parts => parts.join(''));
   const origin = new URL(site.apiOrigin).hostname;
-  if (!(await resolver.resolve4(origin).catch(absent)).length) {
-    missing.push(`${origin}: no address. Add it as the public hostname of the tunnel ${site.worker} in the Cloudflare dashboard, for http://127.0.0.1:8787.`);
+  if (!await hasAddress(origin, resolver)) {
+    missing.push(`${origin}: no address. Add it as the public hostname of the tunnel ${site.worker} in the Cloudflare dashboard, for http://127.0.87.1:8787.`);
   }
   if (!(await text(bounceDomain)).some(value => /^v=spf1 .*include:amazonses\.com/u.test(value))) missing.push(`${bounceDomain}: no SPF record (TXT) for mail from ${domain}.`);
   if (!(await resolver.resolveMx(bounceDomain).catch(absent)).length) missing.push(`${bounceDomain}: no MX record for bounced mail.`);
@@ -74,16 +78,26 @@ function credentials(env) {
   return Object.fromEntries(names.map(name => [name, env[name]]));
 }
 
-// Wrangler takes over an existing DNS record or another Worker's hostname without asking, so that is refused here.
-// Returns whether this Worker already serves the hostname.
-async function servesHostname(site, hostname, { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID }, resolver, request) {
-  const response = await request(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/workers/domains?hostname=${hostname}`,
-    { headers: { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` }, redirect: 'error', signal: AbortSignal.timeout(15_000) });
-  if (!response.ok) throw new Error(`Cloudflare answered ${response.status} when asked who serves ${hostname}`);
-  const owner = (await response.json()).result.find(domain => domain.hostname === hostname);
-  if (owner && owner.service !== site.worker) throw new Error(`${hostname} belongs to the Worker ${owner.service}`);
-  if (!owner && (await resolver.resolve4(hostname).catch(absent)).length) throw new Error(`${hostname} already has a DNS record that is not this Worker's. Remove it first.`);
-  return owner !== undefined;
+// Wrangler takes over an existing DNS record or another Worker's hostname without asking, so that is refused here. So is a
+// hostname this Worker has and site.json does not name: it would lose its page without a redirect.
+// Returns the addresses of the site that this Worker already has.
+async function servedOrigins(site, { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID }, resolver, request) {
+  const domains = async query => {
+    const response = await request(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/workers/domains?${query}`,
+      { headers: { Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}` }, redirect: 'error', signal: AbortSignal.timeout(15_000) });
+    if (!response.ok) throw new Error(`Cloudflare answered ${response.status} when asked who serves ${query.split('=')[1]}`);
+    return (await response.json()).result;
+  };
+  const named = new Map(origins(site).map(origin => [new URL(origin).hostname, origin]));
+  const own = (await domains(`service=${site.worker}`)).filter(({ service }) => service === site.worker).map(({ hostname }) => hostname);
+  const forgotten = own.filter(hostname => !named.has(hostname));
+  if (forgotten.length) throw new Error(`The Worker ${site.worker} also has ${forgotten.join(' and ')}, which site.json does not name. Put it into formerOrigins, so that it leads to ${site.publicOrigin}. A name that is to be given up is removed from the Worker in the Cloudflare dashboard first.`);
+  for (const hostname of named.keys()) if (!own.includes(hostname)) {
+    const owner = (await domains(`hostname=${hostname}`)).find(domain => domain.hostname === hostname);
+    if (owner) throw new Error(`${hostname} belongs to the Worker ${owner.service}`);
+    if (await hasAddress(hostname, resolver)) throw new Error(`${hostname} already has a DNS record that is not this Worker's. Remove it first.`);
+  }
+  return [...named].filter(([hostname]) => own.includes(hostname)).map(([, origin]) => origin);
 }
 
 async function inPrivateDirectory(use) {
@@ -125,8 +139,7 @@ export async function deploySite(directory, buildId, { site = SITE, env = proces
   if (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u.test(secret ?? '')) throw new Error('Set JUSTUP_TRUSTED_INGRESS_SECRET to the value the API has');
   const missing = await missingRecords(site, resolver);
   if (missing.length) throw new Error(`DNS is not ready:\n${missing.join('\n')}`);
-  const serves = [];
-  for (const origin of origins(site)) if (await servesHostname(site, new URL(origin).hostname, secrets, resolver, request)) serves.push(origin);
+  const serves = await servedOrigins(site, secrets, resolver, request);
   const problem = serves.length ? await addressProblem(site, request) : null;
   if (problem) throw new Error(problem);
   return inPrivateDirectory(async home => {
@@ -135,8 +148,8 @@ export async function deploySite(directory, buildId, { site = SITE, env = proces
     const secretsFile = join(home, 'secrets.json');
     await writeFile(secretsFile, JSON.stringify({ API_INGRESS_SECRET: secret }), { flag: 'wx', mode: 0o600 });
     // Code and secret are one version: both go live together, and a rollback returns both.
-    wranglerIn(home, secrets, env, run)('deploy', '--config', join(web, 'wrangler.json'), '--secrets-file', secretsFile, '--message', versionMessage(sourceSha));
-    return { worker: site.worker, publicOrigin: site.publicOrigin, sourceSha };
+    wranglerIn(home, secrets, env, run)('deploy', '--config', join(web, 'wrangler.json'), '--secrets-file', secretsFile, '--message', versionMessage(sourceSha, site.publicOrigin));
+    return { worker: site.worker, publicOrigin: site.publicOrigin, sourceSha, host: problem === null ? NOT_COMPARED : 'The host has the same address.' };
   });
 }
 
@@ -148,12 +161,16 @@ async function servingOrigin([first, ...others], request) {
   return first;
 }
 
-const versionMessage = sourceSha => `Justup ${sourceSha}`;
-const commitOf = version => /^Justup ([a-f0-9]{40})$/u.exec(version.annotations?.['workers/message'] ?? '')?.[1];
+// A version keeps the address it was deployed for, and its hostnames stay with the Worker. So its message names both.
+const versionMessage = (sourceSha, publicOrigin) => `Justup ${sourceSha} at ${publicOrigin}`;
+function described(version) {
+  const [, commit, origin] = /^Justup ([a-f0-9]{40}) at (https:\/\/[a-z0-9.-]+)$/u.exec(version?.annotations?.['workers/message'] ?? '') ?? [];
+  return { commit, origin };
+}
 
-// The version of another commit that served before the active one. Going back to a version abandons those made after it,
-// so a release that was rolled back is never the answer.
-export function previousVersion(versions, deployments) {
+// The version of another commit that served before the active one, at the same address. Going back to a version abandons those
+// made after it, so a release that was rolled back is never the answer.
+export function previousVersion(versions, deployments, publicOrigin) {
   const byId = new Map(versions.map(version => [version.id, version])), served = [];
   for (const { versions: shares } of deployments.toSorted((a, b) => a.created_on.localeCompare(b.created_on))) {
     // Versions that shared the traffic, or are too old for the list, say nothing sure about what came before.
@@ -162,10 +179,19 @@ export function previousVersion(versions, deployments) {
     while (served.length && served.at(-1).metadata.created_on >= version.metadata.created_on) served.pop();
     served.push(version);
   }
-  const commit = served.length ? commitOf(served.at(-1)) : undefined;
-  const target = commit && served.findLast(version => commitOf(version) && commitOf(version) !== commit);
-  if (!target) throw new Error('The last ten deployments show no earlier release. The Cloudflare dashboard lists older versions.');
+  const active = described(served.at(-1));
+  const target = active.commit && active.origin === publicOrigin && served.findLast(version => described(version).origin === publicOrigin && described(version).commit !== active.commit);
+  if (!target) throw new Error(`The last ten deployments show no earlier release at ${publicOrigin}. The Cloudflare dashboard lists older versions. To run older code after a move, revert it in a new release.`);
   return target;
+}
+
+// A rollback returns to the address of that version, while the host keeps its own.
+function refuseAnotherAddress(site, versionId, target, active) {
+  const way = 'Nothing was changed. To run its code at the present address, revert to it in a new commit, and deploy that release on the host and then here.';
+  if (target.id !== versionId || !described(target).origin) throw new Error(`The version ${versionId} does not say which address it was deployed for. ${way}`);
+  for (const [name, origin] of [['site.json', site.publicOrigin], ['the active version', described(active).origin]]) {
+    if (origin && origin !== described(target).origin) throw new Error(`The version ${versionId} is for ${described(target).origin}, and ${name} for ${origin}. ${way}`);
+  }
 }
 
 // The operator names the version, so that a command sent twice changes nothing the second time. Without a name it only says
@@ -178,15 +204,16 @@ export async function rollbackSite(versionId, { site = SITE, env = process.env, 
     const wrangler = wranglerIn(home, secrets, env, run), named = ['--name', site.worker];
     const list = what => JSON.parse(wrangler(what, 'list', ...named, '--json')), deployments = list('deployments');
     if (!versionId) {
-      const before = previousVersion(list('versions'), deployments);
-      throw new Error(`Name the version to return to. Before the active one served ${commitOf(before)}: rollback ${before.id}`);
+      const before = previousVersion(list('versions'), deployments, site.publicOrigin);
+      throw new Error(`Name the version to return to. Before the active one served ${described(before).commit}: rollback ${before.id}`);
     }
     const active = deployments.toSorted((a, b) => a.created_on.localeCompare(b.created_on)).at(-1)?.versions ?? [], changed = active.length !== 1 || active[0].version_id !== versionId;
     if (changed) {
+      const view = id => JSON.parse(wrangler('versions', 'view', id, ...named, '--json')), target = view(versionId);
+      refuseAnotherAddress(site, versionId, target, active.length === 1 ? view(active[0].version_id) : undefined);
       const reader = () => siteReader(site.publicOrigin, request), before = await servedNotices(reader());
-      const commit = commitOf(list('versions').find(version => version.id === versionId) ?? {});
       wrangler('rollback', versionId, ...named, '--yes', '--message', 'Return to an earlier release');
-      const same = commit && await servesCommit(reader(), commit, limits) && sameNotices(before, await servedNotices(reader()));
+      const same = await servesCommit(reader(), described(target).commit, limits) && sameNotices(before, await servedNotices(reader()));
       // The rollback itself is never held up: it may be the way out of a broken site.
       if (!same && await signIn(reader()) !== 'closed') throw new Error(`The site is back at ${versionId}, but its notices changed or could not be compared, and it does not say that sign-in is closed. Roll the host back now, and see that its status says "open": false.`);
     }
@@ -238,7 +265,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     if (command === 'check' && !args.length) {
       const missing = await missingRecords(SITE, publicResolver()), address = await addressProblem(SITE);
       console.log(missing.length ? missing.join('\n') : 'All DNS records are present.');
-      console.log(address === null ? 'The addresses were not compared: the API does not answer through the site.' : address ?? `The host and the site have the address ${SITE.publicOrigin}.`);
+      console.log(address === null ? NOT_COMPARED : address ?? `The host and the site have the address ${SITE.publicOrigin}.`);
       process.exitCode = missing.length || address ? 1 : 0;
     } else if (command === 'deploy' && (args.length === 2 || args.length === 3 && args[2] === '--host-closed')) print(await deploySite(args[0], args[1], { hostClosed: args.length === 3 }));
     else if (command === 'smoke' && args.length === 3 && ['open', 'closed'].includes(args[2])) print(await smokeSite(...args));
