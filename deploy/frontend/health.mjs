@@ -11,8 +11,10 @@ export async function readHealth(origin, request = fetch) {
   // The source's last change that sweep read. An empty sweep has none.
   const changedAt = coverage?.verifiedAt == null ? null : Date.parse(coverage.verifiedAt);
   if ([ready, coverage?.stale, deletionJournal?.ok, maintenance?.ok, spend?.ok, storage?.ok, sweep?.ok].some(value => typeof value !== 'boolean') || !ingest || Number.isNaN(changedAt) || Number.isNaN(acceptedAt)) throw Object.assign(new Error('The health answer is not from the Justup API'), { code: 'not_from_api' });
+  const setAsideUntil = Date.parse(deletionJournal.setAsideUntil ?? '');
   return { ready, paused: coverage.stale, outdated: coverage.current === false, lastRun: ingest.lastRun, lastSuccess: ingest.lastSuccess,
-    acceptedAt, changedAt, journalOk: deletionJournal.ok, maintenanceOk: maintenance.ok, spendOk: spend.ok, storageOk: storage.ok, sweepOk: sweep.ok };
+    acceptedAt, changedAt, journalOk: deletionJournal.ok, journalSetAsideUntil: Number.isNaN(setAsideUntil) ? null : setAsideUntil, journalUnreadable: Number(deletionJournal.unreadableLines) || 0,
+    maintenanceOk: maintenance.ok, spendOk: spend.ok, storageOk: storage.ok, sweepOk: sweep.ok };
 }
 
 // Whether people can request sign-in codes now, and when they can again if the API knows.

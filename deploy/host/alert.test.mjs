@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine } from './alert.mjs';
+import { BILLING_EVENTS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
 const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, missing: 300, redated: 0 }, durationMs: 1200, hosts: { 'example.org': 1 } };
@@ -230,6 +230,30 @@ test('what the API reports about itself is told by kind', async t => {
   }
 });
 
+test('a damaged journal that was set aside is told once, with the time it is deleted', async t => {
+  const site = await host(t);
+  site.health.journalSetAsideUntil = start + 24 * HOUR;
+  assert.match((await site.look())[0].text, /^damaged deletion journal lies aside\..* is deleted at 2026-01-02 00:00 UTC\./u);
+  assert.deepEqual(await site.look(), []);
+  site.health.journalSetAsideUntil = null;
+  assert.equal((await site.ends())[0].subject, 'Justup: a problem ended');
+  // What could not be read needs the operator, who is reminded every day.
+  Object.assign(site.health, { journalSetAsideUntil: site.now + 72 * HOUR, journalUnreadable: 2 });
+  assert.match((await site.look())[0].text, /but not 2 unreadable lines: look at them and delete the file/u);
+  assert.deepEqual(await site.look(), []);
+  site.health.changedAt = site.health.acceptedAt = site.now += 24 * HOUR;
+  assert.match((await site.look())[0].text, /damaged deletion journal still lies aside/u);
+});
+
+test('a deployment is told from the lines of the audit log, with one id in every try', async () => {
+  const line = '2026-01-01T00:00:00Z deploy abc: done\n', mails = [], wait = async () => {};
+  await tellChange(line, { wait, send: async mail => { mails.push(mail); if (mails.length < 3) throw new Error('refused'); } });
+  assert.equal(mails.length, 3); assert.equal(new Set(mails.map(({ id }) => id)).size, 1);
+  assert.equal(mails[0].subject, 'Justup: a deployment or rollback'); assert.ok(mails[0].text.startsWith(line));
+  await assert.rejects(tellChange(line, { wait, send: async () => { throw new Error('refused'); } }), /refused/);
+  for (const text of ['', '\n', 'a\tb', 'x'.repeat(7001)]) await assert.rejects(tellChange(text, { wait, send: async () => assert.fail() }), /audit log/);
+});
+
 test('a disk that fills up is told before it is full', async t => {
   const site = await host(t);
   site.free[site.volume] = 400e6;
@@ -364,6 +388,7 @@ test('one lost request is not a problem', async () => {
 test('a log line keeps codes and counts only', () => {
   assert.equal(safeLogLine('plain text\n{"message":"reader@example.org"}\n'), null);
   assert.equal(safeLogLine(''), null);
+  assert.equal(safeLogLine('{"event":"ingest","status":"failed","error":"timeout"}\n{"event":"ingest","status":"reading","page":100}'), '{"event":"ingest","status":"failed","error":"timeout"}');
   assert.equal(safeLogLine('{"error":"timeout","found":"reader@example.org","refused":{"stored":1,"closedBefore":2,"token":"secret"}}'), '{"error":"timeout","refused":{"stored":1,"closedBefore":2}}');
   assert.equal(safeLogLine('{"error":"source_field_changed","fields":{"seniority_id":{"type":41800,"note":"secret"},"reader@example.org":{"type":1}}}'),
     '{"error":"source_field_changed","fields":{"seniority_id":{"type":41800}}}');

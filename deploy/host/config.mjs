@@ -23,8 +23,9 @@ import { FILES, NOT_ON_A_HOST, placesOf, RUNNER_BASE, SETTINGS, settingsGuide } 
 const USAGE = 'Usage: node deploy/host/config.mjs write <extracted-release> <new-directory>/config | check <extracted-release> <directory>/config | guide';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const RUNNER = 'runner.json';
-// The mails a day of the check that runs outside the host. It uses the same mail plan.
+// The mails a day of the check that runs outside the host, and of justup-deploy about deployments. They use the same plan.
 const OUTSIDE_CHECK_MAX_DAILY = 3;
+export const CHANGE_MAX_DAILY = 6;
 const byName = new Map(SETTINGS.map(setting => [setting.name, setting]));
 const on = (values, name) => values.get(name) === 'true';
 
@@ -160,7 +161,7 @@ async function serverProblems(values, release, qualify) {
   }
   // Sign-in codes leave this reserve of the shared mail plan, so it has to hold every other sender.
   if (!problems.length) {
-    const daily = alertConfigFromEnv(Object.fromEntries(values)).maxDaily + OUTSIDE_CHECK_MAX_DAILY;
+    const daily = alertConfigFromEnv(Object.fromEntries(values)).maxDaily + OUTSIDE_CHECK_MAX_DAILY + CHANGE_MAX_DAILY;
     for (const [name, least] of [['JUSTUP_MAIL_ALERT_RESERVE_DAILY', daily], ['JUSTUP_MAIL_ALERT_RESERVE_MONTHLY', 31 * daily]]) {
       if (Number(values.get(name)) < least) problems.push(`${name} must be at least ${least}, for every mail that is not a sign-in code`);
     }

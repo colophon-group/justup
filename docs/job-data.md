@@ -87,8 +87,8 @@ The log line of a refused run has `refused`: the listed postings `stored`, the n
 is accepted without an operator, unless what runs that ended early have closed is itself above the second limit; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
 The first two rules are checked before the lookups, so postings that really closed count as missing there; they are checked
-again before the first write. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop <postings>`
-([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The run may lose so many postings by either count, and both rules hold for the rest. The number is measured from the last accepted run: it includes what a run that ended early has closed since, so repeating such a run lets no more go. The flag lifts neither the two codes for a changed source nor a `sweep_incomplete` that comes from malformed hits or from an answer shorter than the source's own count, whatever the number. A run that needed the flag is marked in the run
+again before the first write. An operator accepts a genuine drop for one run with a [request to the host](../deploy/ingest/README.md#accept-a-genuine-drop),
+which starts the ingest with `--accept-drop <postings>`. The run may lose so many postings by either count, and both rules hold for the rest. The number is measured from the last accepted run: it includes what a run that ended early has closed since, so repeating such a run lets no more go. The flag lifts neither the two codes for a changed source nor a `sweep_incomplete` that comes from malformed hits or from an answer shorter than the source's own count, whatever the number. A run that needed the flag is marked in the run
 record (`drop_accepted`), and later runs count the loss of a day from that run on. That includes a loss whose closures an earlier run wrote before it ended early.
 It does not relist redated postings either: each stays hidden until its stored row is deleted, up to 16 days later.
 

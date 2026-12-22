@@ -12,7 +12,7 @@ import {checkRestoredBilling,restoredBillingCommand,skipRestoredBilling} from '.
 import {createAuth} from './auth.mjs';
 import {openStore} from './store.mjs';
 import {createRunner} from './runner.mjs';
-import {createBillingRunnerHooks} from './runner-adapter.mjs';
+import {composeRunnerDependencies,createBillingRunnerHooks} from './runner-adapter.mjs';
 import {createStripeBillingRunner,validateStripeBillingConfig} from './stripe-billing.mjs';
 import {connect} from 'node:net';
 import {STRIPE_API_VERSION} from './account-provider-clients.mjs';
@@ -829,6 +829,7 @@ test('a customer who paid after the backup is linked again and gets paid access'
   f.start();f.app.store.db.prepare('VACUUM INTO ?').run(restored);await f.work();f.paid();f.api.handleWebhook(f.notification());await f.work();assert.equal(access(),'paid');
   await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now});
   await assert.rejects(createApplication({config:{...f.config,dbPath:restored},now:f.now}),/Compare the restored database with Stripe/);
+  await assert.rejects(composeRunnerDependencies({config:{dbPath:restored}}),/Compare the restored database with Stripe/);
   const store=openStore(restored);let result;
   try{
     // A failed read changes nothing and the API stays closed.
@@ -931,6 +932,14 @@ test('the comparison command reads the runner configuration and names what is mi
   await assert.rejects(restoredBillingCommand({args:['--check'],env:{}}),/Runner configuration is unavailable/);
   assert.deepEqual(await run(['--check']),{restoredBilling:'checked',customersLinked:0,subscriptionsLinked:0,unmatchedSubscriptions:[],unmatchedCustomers:[]});
   assert.deepEqual(await run(['--skip']),{restoredBilling:'skipped'});
+});
+
+test('a failed comparison has a code that tells a wrong key from an outage',async t=>{
+  const f=await fixture(t),db=f.app.store.db;
+  await assert.rejects(checkRestoredBilling({db,client:f.client,now:f.now}),{code:'not_restored'});
+  f.api.pauseRestoredSubscriptions();
+  for(const [error,code] of [[{refused:true},'stripe_refused'],[{refused:false},'stripe_unavailable'],[{code:'provider_account_mismatch'},'provider_account_mismatch']])
+    await assert.rejects(checkRestoredBilling({db,client:{...f.client,everyCustomer:async()=>{throw Object.assign(new Error('synthetic'),error);}},now:f.now}),{code});
 });
 
 test('of two customers with one reference the paying one is linked',async t=>{
