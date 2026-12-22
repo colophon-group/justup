@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { randomBytes,createHash } from 'node:crypto';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
+import { skipRestoredBilling } from './restored-billing.mjs';
+import { openStore } from './store.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 import { createAuth } from './auth.mjs';
 import { createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
@@ -582,6 +584,7 @@ test('a restored database reaches no visitor from its backup and the first clean
   const runtime=diskRuntime(t),s=await setup(t,{runtime}),c=s.client(),restored=join(dirname(runtime.dbPath),'restored.sqlite');await c.session();await s.create(c);
   const cookies=c.snapshot();s.app.store.db.prepare('VACUUM INTO ?').run(restored);
   await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(runtime.dbPath),now:s.time});
+  const store=openStore(restored);skipRestoredBilling({db:store.db});store.close();
   const next=await setup(t,{runtime:{...runtime,dbPath:restored,csrfSecret:s.config.csrfSecret}}),count=table=>next.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
   for(const table of ['justup_visitors','justup_searches','justup_workspaces','justup_tasks'])assert.equal(count(table),0,table);
   const again=next.client();again.restore(cookies);assert.equal((await again.request('/visitor/workspace')).status,401);
