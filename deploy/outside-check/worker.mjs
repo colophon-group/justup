@@ -1,6 +1,8 @@
 // The scheduled Cloudflare Worker of the outside check, and the object that keeps what it told. The rules are in look.mjs.
-import { sendAlert } from '../../server/alert-mail.mjs';
 import { check } from './look.mjs';
+
+// Cloudflare Email Sending is set up for this subdomain only, beside the one that account mail comes from.
+export const SENDER = 'outside-check@alerts.justup.work';
 
 // The site's Worker refuses an API request without a client address. Cloudflare takes the address of a Worker's request from
 // this header when both are in one zone. It is one of the addresses kept for documentation, so no reader shares its limits.
@@ -27,14 +29,24 @@ async function ask(namespace, options) {
   }
 }
 
-export async function run(env, { request = (...args) => fetch(...args), now = Date.now, wait = ms => new Promise(resolve => { setTimeout(resolve, ms); }) } = {}) {
+// A mail takes a second or two. The code is one of Cloudflare's, such as E_RECIPIENT_NOT_ALLOWED; its message can name the
+// address and stays out of the log.
+async function sendMail(env, { subject, text }) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('No answer')), 10_000); });
+  try { await Promise.race([env.EMAIL.send({ from: { email: SENDER, name: 'Justup outside check' }, to: env.ALERT_EMAIL, subject, text }), late]); }
+  catch (error) { throw Object.assign(new Error('The mail was not accepted'), { code: /^E_[A-Z_]+$/u.test(error?.code) ? error.code : undefined }); }
+  finally { clearTimeout(timer); }
+}
+
+export async function run(env, { scheduledAt, request = (...args) => fetch(...args), now = Date.now, wait = ms => new Promise(resolve => { setTimeout(resolve, ms); }) } = {}) {
   const { remembers, refusals } = await check({
-    origin: env.PUBLIC_ORIGIN, request: (url, options) => request(url, { ...options, headers: CLIENT }), now, wait,
+    origin: env.PUBLIC_ORIGIN, request: (url, options) => request(url, { ...options, headers: CLIENT }), now, scheduledAt, wait,
     store: { read: () => ask(env.MEMORY), write: state => ask(env.MEMORY, { method: 'PUT', body: JSON.stringify(state) }) },
-    send: mail => sendAlert({ apiKey: env.RESEND_API_KEY, email: env.ALERT_EMAIL, ...mail, request }),
+    send: mail => sendMail(env, mail),
   });
   // Cloudflare lists the run as failed and logs this message.
   if (!remembers || refusals.length) throw new Error(`Outside check: ${[!remembers && 'memory failed', refusals.length && `mail not accepted (${refusals.join(', ')})`].filter(Boolean).join(', ')}`);
 }
 
-export default { scheduled: (_event, env) => run(env) };
+export default { scheduled: ({ scheduledTime }, env) => run(env, { scheduledAt: scheduledTime }) };

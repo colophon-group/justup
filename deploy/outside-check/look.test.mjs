@@ -7,7 +7,7 @@ import { MAX_IMPORT_AGE_MS, PROBLEMS, check } from './look.mjs';
 const MINUTE = 60_000, HOUR = 60 * MINUTE, origin = 'https://preview.justup.work', NOON = Date.parse('2026-01-01T12:00:00Z');
 const page = () => new Response('<h1>Justup</h1>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 
-// A world whose clock moves only when the check waits or the test says so. Resend keeps a mail's id for 24 hours.
+// A world whose clock moves only when the check waits or the test says so.
 function world({ at = NOON } = {}) {
   const w = {
     at, tries: 0, state: null, inbox: [], posts: [], accepts: true, reads: true, writes: true, importedAt: null, build: 'a'.repeat(64),
@@ -29,11 +29,9 @@ function world({ at = NOON } = {}) {
     async send(mail) {
       w.posts.push(mail);
       if (typeof w.accepts === 'function' ? !w.accepts(mail) : !w.accepts) throw new Error('refused');
-      assert.match(mail.id, /^[a-f0-9]{64}$/u);
-      const known = w.inbox.find(({ id, at: first }) => id === mail.id && w.at - first < 24 * HOUR);
-      if (known) assert.equal(mail.text, known.text, 'one id, one text'); else w.inbox.push({ ...mail, at: w.at });
+      w.inbox.push({ ...mail, at: w.at });
     },
-    look: () => check({ origin, request: w.request, now: () => w.at, wait: w.wait, store: w.store, send: w.send }),
+    look: () => check({ origin, request: w.request, now: () => w.at, scheduledAt: w.at, wait: w.wait, store: w.store, send: w.send }),
     // Looks every five minutes until `until`.
     async watch(until) { while (w.at < until) { const start = w.at; await w.look(); assert.ok(w.at - start < 5 * MINUTE); w.at = start + 5 * MINUTE; } },
     down() { w.page = () => { throw new Error('unreachable'); }; w.answer = w.page; },
@@ -144,17 +142,25 @@ test('problems found together share a mail', async () => {
   assert.equal(w.inbox.length, 1); assert.equal(w.inbox[0].text.match(/First seen at/gu).length, 3);
 });
 
-test('a run cut off after sending repeats the same mail, and it arrives once', async () => {
+test('a run cut off after sending repeats the same mail once', async () => {
   const w = world(); w.down();
   // The state with the waiting mail is stored; the note that it was sent is not.
   w.writes = state => state.waiting !== null; await w.look();
   assert.ok(w.state.waiting); assert.equal(w.inbox.length, 1);
   w.writes = true; w.at += 5 * MINUTE; await w.look();
-  assert.deepEqual([w.posts.length, w.inbox.length, w.state.waiting, w.state.sent.count], [2, 1, null, 1]);
+  assert.deepEqual([w.posts.length, w.state.waiting, w.state.sent.count], [2, null, 1]);
   assert.deepEqual(w.posts[0], w.posts[1]);
+  w.at += 5 * MINUTE; await w.look(); assert.equal(w.posts.length, 2);
 });
 
-test('a mail that Resend does not take waits unchanged, and the end follows it', async () => {
+test('a memory that fails after a mail went out does not repeat it at every look', async () => {
+  const w = world({ at: NOON + 5 * MINUTE }); w.down();
+  w.writes = state => state.waiting !== null; await w.look(); w.at += 5 * MINUTE;
+  w.writes = false; await w.watch(NOON + 3 * HOUR); assert.deepEqual(w.subjects, [STARTED]);
+  await w.watch(NOON + 4 * HOUR); assert.deepEqual(w.subjects, [STARTED, 'Something is wrong']);
+});
+
+test('a mail that is not accepted waits unchanged, and the end follows it', async () => {
   const w = world(); w.accepts = false; w.down();
   assert.equal((await w.look()).refusals.length, 1); w.at += 5 * MINUTE;
   w.up(); await w.look(); w.at += 5 * MINUTE;
@@ -163,31 +169,32 @@ test('a mail that Resend does not take waits unchanged, and the end follows it',
   assert.deepEqual(w.subjects, [STARTED, ENDED]);
 });
 
-test('without a memory one mail a day covers every problem, and neither an end nor a healthy site sends one', async () => {
+test('without a memory a mail every three hours covers every problem, and neither an end nor a healthy site sends one', async () => {
   for (const broken of [{ reads: false, writes: false }, { writes: false }]) {
     const w = Object.assign(world({ at: Date.parse('2026-01-01T06:00:00Z') }), broken);
     w.importedAt = w.at - 7 * HOUR; assert.equal((await w.look()).remembers, false); w.at += 5 * MINUTE;
     w.down(); await w.watch(Date.parse('2026-01-02T03:00:00Z'));
-    assert.deepEqual(w.subjects, ['Something is wrong', 'Something is wrong']);
+    assert.deepEqual(w.subjects, Array(7).fill('Something is wrong'));
+    assert.deepEqual(w.inbox.map(({ at }) => new Date(at).getUTCHours()), [6, 9, 12, 15, 18, 21, 0]);
     for (const { text } of w.inbox) assert.match(text, /^Something is wrong, and.*cannot use its memory.*The site does not answer.*No import/su);
     w.importedAt = null; w.up(); await w.watch(Date.parse('2026-01-02T06:00:00Z'));
-    assert.equal(w.inbox.length, 2);
+    assert.equal(w.inbox.length, 7);
   }
 });
 
 test('a memory that can be read but not written does not tell a known problem again', async () => {
   const w = world(); w.importedAt = NOON - 7 * HOUR; await w.look(); w.at += 5 * MINUTE;
-  w.writes = false; w.down(); await w.look();
+  w.writes = false; w.down(); await w.watch(NOON + 4 * HOUR);
   assert.deepEqual(w.subjects, ['New: No new listings', 'Something is wrong']); assert.match(w.inbox[1].text, /^Something is wrong/u);
-  const known = world(); known.down(); await known.look(); known.writes = false; await known.look(); assert.equal(known.inbox.length, 1);
-  await known.watch(NOON + 59 * HOUR); assert.deepEqual(known.subjects, [STARTED, 'Something is wrong', 'Something is wrong']);
+  const known = world(); known.down(); await known.look(); known.writes = false; await known.watch(Date.parse('2026-01-02T00:00:00Z')); assert.equal(known.inbox.length, 1);
+  await known.watch(NOON + 24 * HOUR); assert.deepEqual(known.subjects, [STARTED, ...Array(4).fill('Something is wrong')]);
 });
 
-test('an end that cannot be recorded is told once a day, and a later outage once a day too', async () => {
+test('an end that cannot be recorded is told every three hours, and a later outage too', async () => {
   const w = world(); w.down(); await w.look(); w.at += 5 * MINUTE;
-  w.writes = false; w.up(); assert.equal((await w.look()).remembers, false); await w.watch(NOON + 3 * HOUR);
+  w.writes = false; w.up(); assert.equal((await w.look()).remembers, false); await w.watch(NOON + 4 * HOUR);
   assert.deepEqual(w.subjects, [STARTED, 'Over: a problem']);
-  assert.match(w.inbox[1].text, /^A problem of the site is over, but .* cannot write .* A new problem that starts today may stay untold/u);
+  assert.match(w.inbox[1].text, /^A problem of the site is over, but .* cannot write .* A new problem is told in the same way/u);
   w.at = NOON + 72 * HOUR; w.down(); await w.look();
   assert.deepEqual(w.subjects.slice(2), ['Something is wrong']);
   w.at += 5 * MINUTE; w.writes = true; w.up(); await w.look(); w.at += 5 * MINUTE; w.down(); await w.look();
@@ -222,7 +229,7 @@ test('a refused mail of the day is tried again, and one that is refused all day 
   const w = world(); w.down(); await w.watch(Date.parse('2026-01-02T00:00:00Z')); w.accepts = false; await w.look(); w.at += 5 * MINUTE;
   assert.equal(w.inbox.length, 1); w.accepts = true; await w.look(); assert.deepEqual(w.subjects, [STARTED, STILL]); assert.deepEqual(w.posts.at(-1), w.posts.at(-2));
   w.accepts = false; await w.watch(Date.parse('2026-01-04T01:00:00Z')); w.accepts = true; await w.look();
-  assert.deepEqual(w.subjects, [STARTED, STILL, STILL]); assert.match(w.inbox[2].text, /^The mail "Still wrong: .*" of 2026-01-03 .* was not accepted/u);
+  assert.deepEqual(w.subjects, [STARTED, STILL, STILL]); assert.match(w.inbox[2].text, /^The mail "Still wrong: .*" of 2026-01-03 .* may not have arrived/u);
 });
 
 test('each problem says what readers notice and what to do, and every subject can be sent', () => {
@@ -285,7 +292,7 @@ test('a mail that is refused for good gives way to the next one, which says so a
   assert.equal(w.inbox.length, 0); assert.equal(new Set(w.posts.map(({ text }) => text)).size, 1);
   w.down(); await w.look(); w.at += 5 * MINUTE;
   assert.deepEqual(w.subjects, [`${STARTED}, ${CHANGED}`]);
-  assert.match(w.inbox[0].text, new RegExp(`^The mail "${CHANGED}" of 2026-01-01 12:05 UTC was not accepted and is not sent again\\.\n\nThe site does not answer.*from ${A} to ${B}\\.`, 'su'));
+  assert.match(w.inbox[0].text, new RegExp(`^The mail "${CHANGED}" of 2026-01-01 12:05 UTC may not have arrived and is not sent again\\.\n\nThe site does not answer.*from ${A} to ${B}\\.`, 'su'));
   w.up(); await w.look(); assert.deepEqual(w.subjects.slice(1), [ENDED]);
 
   // Also when the refused one was the last of its day.
@@ -301,9 +308,9 @@ test('a mail that went out is not told again when the note of it fails', async (
   assert.deepEqual([w.posts.length, w.subjects], [1, [CHANGED]]);
 });
 
-test('a change that cannot be recorded is told once a day, and nothing is claimed without the last ID', async () => {
+test('a change that cannot be recorded is told every three hours, and nothing is claimed without the last ID', async () => {
   const w = world(); await w.look(); w.at += 5 * MINUTE;
-  w.writes = false; w.build = B; await w.watch(NOON + 3 * HOUR);
+  w.writes = false; w.build = B; await w.watch(NOON + 4 * HOUR);
   assert.deepEqual(w.subjects, [CHANGED]); assert.match(w.inbox[0].text, /cannot write this to its memory/u);
   w.reads = false; await w.watch(NOON + 20 * HOUR); assert.equal(w.inbox.length, 1);
 });

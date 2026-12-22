@@ -20,8 +20,9 @@ The first two count after four failed tries a minute apart, so a deployment is n
 minutes after it dies.
 
 - `look.mjs` holds the rules, `worker.mjs` the schedule handler and the Durable Object that keeps what was told, and
-  `outside-check.mjs` the commands. [`health.mjs`](../frontend/health.mjs) reads the health answer, and
-  `server/alert-mail.mjs` sends the mail.
+  `outside-check.mjs` the commands. [`health.mjs`](../frontend/health.mjs) reads the health answer.
+- Mails go out through Cloudflare Email Sending, from `outside-check@alerts.justup.work`. They use neither the provider nor the
+  sender domain of account mail.
 - The mail about a build names the old and the new ID. Each deployment and rollback of the host is told; without either,
   someone else may have changed what runs. It repeats what the site says of itself, so it does not prove what runs there.
   A site that is down or names no build has not changed. On a day that had a mail, it waits for the next mail about a
@@ -30,35 +31,43 @@ minutes after it dies.
 - The first mail of a UTC day repeats every problem that is still open, with the time it was first seen, so nothing else can use
   up that mail. Each mail says what readers notice and what to do, and its subject names the most serious problem.
 - It sends at most 3 mails a UTC day; the third says so, and the next day begins with the state.
-  They count toward `JUSTUP_MAIL_ALERT_RESERVE_DAILY` and `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` of the [host](../host/settings.md): 3 and 93.
-- When its memory fails, it sends one mail a day that covers every problem, and does not tell when they end. A site that is
-  well gets no mail then, and a new build stays untold while the memory cannot be read. If it can read its memory but not
-  write that a problem ended, one mail a day says so while the site is well. A problem that starts on that day may stay untold. A new build
-  that it cannot write is told once a day. Only a memory that fails on a day that already had mails can
-  bring more than three.
-- A mail that Resend does not take is sent again at the next look, and Resend delivers a repeated one once. After three
-  refusals the next thing to tell replaces it, with everything that is wrong then.
-- It cannot tell that Cloudflare or Resend is down, that its own schedule stopped, or that search, sign-in or payment
-  fails. Cloudflare lists each run under the Worker's cron events; a run whose mail or memory failed is an error there. Its log gives the
-  status Resend answered: 401 or 403 for a key that does not work, 429 for a used-up quota.
+- When its memory fails, it cannot know what it told. It then mails only in the looks at 00:00, 03:00 and so on (UTC), so a problem
+  that starts meanwhile is told up to three hours late. One mail covers every problem. A site that is well gets none, unless
+  the memory can be read but does not take the end of a problem or a new build. Such mails do not count toward the 3.
+- A mail that Cloudflare does not take is tried again at the next look. After three tries the next thing to tell replaces it, with
+  everything that is wrong then and the name of the mail that may not have arrived. Each try is written to the memory first, so a
+  run that is cut off can repeat a mail once, but not at every look.
+- A run whose mail or memory failed is an error in the Worker's cron events and its log in the Cloudflare dashboard, with the
+  [code](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/#error-codes) Cloudflare gave:
+  `E_SENDER_DOMAIN_NOT_AVAILABLE` for a sender domain that is not set up, `E_RECIPIENT_NOT_ALLOWED` or
+  `E_RECIPIENT_PLAN_RESTRICTED` for an address that is not verified. A mail that was accepted but did not arrive is in the
+  activity log of Email Sending.
+- It cannot tell that Cloudflare is down, that its own schedule stopped, that the account's daily Workers limit is used up, or
+  that search, sign-in or payment fails.
 
 Run `node --test deploy/outside-check/*.test.mjs`. The tests use no network.
 
 ## Deploy
 
-Check in the Cloudflare dashboard that the account has a free cron schedule: the free plan has five. Then, from a clean
+Once, in the Cloudflare dashboard under Compute, Email Service:
+
+1. Email Routing, Destination Addresses: add the operator's address and open the link in the mail Cloudflare sends to it. On the
+   free plan Cloudflare delivers only to verified addresses, without a charge.
+2. Email Sending, Onboard Domain: choose `alerts.justup.work`. The records it lists must all be for `alerts.justup.work`,
+   also the DMARC record. One for `_dmarc.justup.work` would set the rule for the domain account mail comes from: stop there.
+
+Check that the account has a free cron schedule: the free plan has five. Then, from a clean
 checkout of the released commit, which has to be on `main` as last fetched:
 
 ```sh
 node deploy/outside-check/outside-check.mjs deploy
 ```
 
-It reads these from the environment and uploads code, schedule, memory and secrets together:
+It reads these from the environment and uploads code, schedule, memory and address together:
 
 - `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, as for the [site](../frontend/README.md#site). The token needs
   Workers Scripts edit on the account.
-- `JUSTUP_ALERT_RESEND_API_KEY`, a Resend sending key, and `JUSTUP_ALERT_EMAIL`, the operator's address. They are secrets
-  of this Worker, not [host settings](../host/settings.md). Deploy again after either changes.
+- `JUSTUP_ALERT_EMAIL`, the operator's verified address. It is a secret of this Worker. Deploy again after it changes.
 
 ## Prove
 
@@ -77,5 +86,5 @@ It reads these from the environment and uploads code, schedule, memory and secre
 node deploy/outside-check/outside-check.mjs remove
 ```
 
-It deletes the Worker with its schedule, memory and secrets. Look in the dashboard that the Worker and its Durable Object are
-gone. The Resend key stays valid.
+It deletes the Worker with its schedule, memory and address. Look in the dashboard that the Worker and its Durable Object are
+gone. The sender domain and the verified address stay in Email Service.

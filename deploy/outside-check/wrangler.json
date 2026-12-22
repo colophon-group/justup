@@ -4,6 +4,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "triggers": { "crons": ["*/5 * * * *"] },
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["outside-check@alerts.justup.work"] }],
   "durable_objects": { "bindings": [{ "name": "MEMORY", "class_name": "Memory" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Memory"] }],
   "observability": { "enabled": true, "traces": { "enabled": false } }
