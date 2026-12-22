@@ -146,8 +146,8 @@ whole percent (`↑ +35%`, `↓ −25%`, `→ 0%`), worked out from `current` an
 shows the two counts (`0 → 3`). The chip's accessible label gives the edition's dates and both counts, so an edition that
 stays up for a second week does not claim to describe the current one. The strip, and the band it stands in, exist only
 while a current edition decodes. The server's HTML holds neither, because it does not know whether there is an edition;
-the browser adds the band when the edition arrives and removes it when it expires. For a reader who has scrolled, the page
-scrolls by the band's height at that moment, so their place holds. The edition stays up while the session changes.
+the browser adds the band when the edition arrives and removes it when it expires. The content below then moves by the
+band's height once; for a reader who has scrolled, a browser with scroll anchoring corrects for it. The edition stays up while the session changes.
 
 The decoder (`web/src/api/decode.ts`) requires every field, five phrases and daily counts that add up to `current`.
 

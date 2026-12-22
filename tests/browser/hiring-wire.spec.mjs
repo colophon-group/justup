@@ -95,7 +95,7 @@ test('a late edition adds its band and keeps focus and unsent text', async ({ pa
   expect(await top(query)).toBeCloseTo(before + 49, 1);
 });
 
-test('an edition that arrives or expires holds the place of a reader who has scrolled', async ({ page }) => {
+test('scroll anchoring holds the place of a reader who has scrolled when an edition arrives or expires', async ({ page }) => {
   await page.clock.pauseAt(new Date('2026-11-08T23:59:59.000Z'));
   await page.setViewportSize({ width: 1280, height: 550 });
   let release, reads = 0;
@@ -110,7 +110,6 @@ test('an edition that arrives or expires holds the place of a reader who has scr
   await page.clock.runFor(1000);
   await expect(page.locator('.wire-band')).toHaveCount(0); await page.clock.runFor(100);
   expect(await page.evaluate(() => scrollY)).toBeCloseTo(300, 0); expect(await top(main)).toBeCloseTo(before, 1);
-  expect(await page.evaluate(() => document.documentElement.style.overflowAnchor)).toBe('');
 });
 
 test('keyboard reading freezes the ordinary-motion tape and reveals the focused company', async ({ page }) => {
@@ -169,7 +168,7 @@ test('expiry moves only a removed news focus to the main landmark without scroll
 
 test('render-driven deadline removal recovers news focus before its DOM is removed', async ({ page }) => {
   await page.clock.pauseAt(new Date('2026-10-27T12:00:01.000Z'));
-  await page.setViewportSize({ width: 1280, height: 550 });
+  await page.setViewportSize({ width: 1280, height: 400 });
   await mockApi(page, { 'GET /hiring-wire': published() });
   await page.goto('/'); await expect(page.locator('#hiring-wire')).toBeVisible();
   await page.locator('#query').fill('Museum jobs');
@@ -181,7 +180,8 @@ test('render-driven deadline removal recovers news focus before its DOM is remov
     const y = Math.min(600, document.documentElement.scrollHeight - innerHeight);
     scrollTo(0, y); return { y, top: document.querySelector('#main').getBoundingClientRect().top };
   });
-  expect(target.y).toBeGreaterThan(500);
+  // Beyond the 500 pixels that show the control, with the band and without it.
+  expect(target.y).toBeGreaterThan(550);
   await expect(page.locator('#back-to-top')).toBeVisible();
   await expect(page.locator('#hiring-wire')).toHaveCount(0);
   await expect(page.locator('#main')).toBeFocused();

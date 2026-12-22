@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { pageHref } from "../../app/useRoute.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import type { InterfaceLocale } from "../../i18n/locales.ts";
-import type { CSSProperties, FocusEvent, ReactNode } from "react";
+import type { CSSProperties, FocusEvent } from "react";
 import type { ApiClient } from "../../api/client.ts";
 import type { HiringWireEdition, HiringWireItem } from "../../api/types.ts";
 
@@ -124,25 +124,6 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
     </div>
   </section>;
 }
-/** Scrolls by the strip's height as it comes (1) or goes (-1), so a reader who has scrolled keeps their place. */
-function holdPlace(band: HTMLElement, direction: 1 | -1) {
-  // First of all, because measuring lays the page out: a browser with scroll anchoring would make the same correction again.
-  const { style } = document.documentElement;
-  style.setProperty("overflow-anchor", "none");
-  if (window.scrollY > 0) window.scrollBy({ top: direction * band.offsetHeight, behavior: "instant" });
-  requestAnimationFrame(() => requestAnimationFrame(() => style.removeProperty("overflow-anchor")));
-}
-/** Present only while there is an edition; its cleanup runs before the strip leaves the page. */
-function Band({ children }: { children: ReactNode }) {
-  const host = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const band = host.current;
-    if (!band) return;
-    holdPlace(band, 1);
-    return () => holdPlace(band, -1);
-  }, []);
-  return <div ref={host} className="wire-band">{children}</div>;
-}
 /** The edition is public, so it stays up while the session changes; it is only read while connected. */
 export function HiringWire({ client, connected, reducedMotion, dialogOpen, onFocusExit }: Props) {
   const [edition, setEdition] = useState<HiringWireEdition | null>(null);
@@ -189,5 +170,5 @@ export function HiringWire({ client, connected, reducedMotion, dialogOpen, onFoc
     return () => { controller.abort(); clearTimeout(timer); document.removeEventListener("visibilitychange", resume); };
   }, [client, connected]);
   if (!edition || Date.parse(edition.expiresAt) <= Date.now()) return null;
-  return <Band><PublishedWire key={edition.id} edition={edition} reducedMotion={reducedMotion} dialogOpen={dialogOpen} onFocusExit={onFocusExit} /></Band>;
+  return <div className="wire-band"><PublishedWire key={edition.id} edition={edition} reducedMotion={reducedMotion} dialogOpen={dialogOpen} onFocusExit={onFocusExit} /></div>;
 }
