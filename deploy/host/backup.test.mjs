@@ -546,7 +546,14 @@ function guide(site) {
   const functions = block('Run a program of a release', 'run_as()'), stand = `
     umask 022
     chown() { :; }
-    systemctl() { local name; for name in "$@"; do case "$name" in *.service) [ -e '${site.volume}/running' ] && echo active || echo inactive;; esac; done; }
+    systemctl() {
+      local name
+      if [ "$1" = list-units ]; then
+        ! grep -qx broken '${site.volume}/running' 2>/dev/null || return 1
+        grep -E '^justup-ingest-accept-drop@.+[.]service$' '${site.volume}/running' 2>/dev/null || :; return
+      fi
+      for name in "$@"; do case "$name" in *.service) grep -qxF "$name" '${site.volume}/running' 2>/dev/null && echo active || echo inactive;; esac; done
+    }
     install() {
       local kept=()
       while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2;; *) kept+=("$1"); shift;; esac; done
@@ -648,6 +655,25 @@ test('in a new shell without the functions, no step of the restore without a jou
   }
 });
 
+test('before the deletions are repeated, the guide shows each one with its account in the set', async t => {
+  const { block, works, site, bring, check, place, start, prepare, found, accounts } = await restorable(t, ['again', 'gone', 'stays']);
+  // What the guide reads is the set, not the database that was there.
+  site.store.db.exec("UPDATE auth_accounts SET email=id||'@changed-since.test'");
+  works(bring); works(check); works(place); works(start);
+  const show = () => works(block('NOT IN THE SET')).trim().split('\n').map(line => line.replace(/^\S+Z /u, '')), withdraw = id => works(block('{"kept"').replace('<id>', id));
+  assert.deepEqual(show(), ['In the set: 0']);
+  for (const id of ['gone', 'stays', 'unknown', 'again']) works(found(id));
+  assert.deepEqual(show(), ['account gone gone@example.test', 'account stays stays@example.test', 'account unknown NOT IN THE SET', 'account again again@example.test', 'In the set: 3']);
+  assert.match(works(prepare), /"deletionsRepeated":3/u);
+  // Two wrong lines are withdrawn, and one deletion is undone and then repeated.
+  for (const id of ['stays', 'unknown', 'again']) withdraw(id);
+  works(found('again'));
+  assert.deepEqual(show(), ['account gone gone@example.test', 'account again again@example.test', 'In the set: 2']);
+  assert.match(works(prepare), /"deletionsRepeated":2/u);
+  works(block('rm -f preview.sqlite-wal'));
+  assert.deepEqual(accounts(), ['stays']);
+});
+
 test('an unfinished restore without any journal is undone without deleting a database, and the next attempt keeps the deletions that were found', async t => {
   const { block, run, works, site, bring, check, place, start, prepare, finish, undo, found, aside, accounts } = await restorable(t, ['gone', 'stays']);
   works(bring); works(check); works(place);
@@ -655,8 +681,12 @@ test('an unfinished restore without any journal is undone without deleting a dat
   assert.notEqual(run(start).status, 0);
   const skip = run(block('--skip')); assert.deepEqual([skip.status, skip.stdout], [1, ''], 'the comparison waits for the end of the restore');
   // Not under running services, and in a new shell without the functions.
-  writeFileSync(join(site.volume, 'running'), '');
-  assert.match(run(undo, '').stderr, /Justup runs/u); assert.deepEqual(aside('old'), ['old']);
+  // `broken` stands for a service manager that does not answer.
+  for (const service of ['justup-preview-api.service', 'justup-preview-runner.service', 'justup-ingest.service', 'justup-backup.service', 'justup-ingest-accept-drop@120.service', 'broken']) {
+    writeFileSync(join(site.volume, 'running'), `${service}\n`);
+    assert.match(run(undo, '').stderr, /Justup runs/u, service); assert.deepEqual(aside('old'), ['old']);
+    assert.match(run('stopped').stderr, /Justup runs/u, service);
+  }
   rmSync(join(site.volume, 'running'));
   works(undo, '');
   assert.deepEqual([accounts(), aside('old'), aside('refused-').length], [['gone', 'stays'], [], 1]);
@@ -668,13 +698,16 @@ test('an unfinished restore without any journal is undone without deleting a dat
   assert.notEqual(run(place).status, 0); assert.deepEqual(aside('old'), []);
   works(check); works(undo); assert.notEqual(run(place).status, 0, 'the undo took the copies');
   works(check);
-  writeFileSync(join(site.volume, 'running'), ''); assert.notEqual(run(place).status, 0); rmSync(join(site.volume, 'running'));
+  writeFileSync(join(site.volume, 'running'), 'justup-preview-api.service\n'); assert.notEqual(run(place).status, 0); rmSync(join(site.volume, 'running'));
   assert.deepEqual(aside('old'), []);
-  works(place); works(start); works(found('gone'));
+  works(place); works(start); works(found('gone')); works(found('stays'));
   // The names of what goes aside have the second in them.
   rmSync(join(site.volume, 'restore', aside('refused-')[0]), { recursive: true });
   works(undo); works(check); works(place);
-  assert.match(works(start), /"deletionsKept":1/u);
+  assert.match(works(start), /"deletionsKept":2/u);
+  // A wrong line of the first attempt comes along until it is withdrawn.
+  assert.match(works(prepare), /"deletionsRepeated":2/u);
+  works(block('{"kept"').replace('<id>', 'stays'));
   assert.match(works(prepare), /"deletionsRepeated":1/u);
   works(finish);
   assert.deepEqual([accounts(), aside('old'), aside('replaced-').length], [['stays'], [], 1]);
