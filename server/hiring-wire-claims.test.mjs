@@ -2,7 +2,7 @@
 // in every interface language. Pure functions; server CI lane.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isWirePhrase, WIRE_LOCALES } from './hiring-wire-phrase.mjs';
+import { isWirePhrase, WIRE_LOCALES } from '../shared/hiring-wire-phrase.mjs';
 import { claimsHold } from './hiring-wire-claims.mjs';
 
 const claim = (metric, direction, metrics = [metric]) => ({ metric, metrics, direction });

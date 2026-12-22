@@ -25,7 +25,7 @@ the files of the user who starts it.
 It needs Node 24, `git`, `npm` and `tar`, reads no credential, and contacts only the npm registry and the
 download addresses in `runtimes.json`. It writes `justup-release.tar.gz` and prints the build ID, the
 archive's SHA-256 and `noticesSha256`, which names the text of the privacy and usage notices. A failed build
-leaves no output directory. The messages of npm and the compilers go to standard error.
+leaves no output directory. When npm or a compiler fails, its output goes to standard error.
 
 | Path in the archive | Holds |
 | --- | --- |

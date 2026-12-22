@@ -37,6 +37,9 @@ IMPACT = {
     "tooling": FULL_SUITES,
     "unknown": FULL_SUITES,
 }
+# The files that scripts/test-*.mjs and playwright.config.mjs find. A test anywhere else would never run.
+TEST_FILE = re.compile(r"\.(?:test|spec)\.\w+$")
+FOUND_TEST = re.compile(r"(?:(?:server|deploy)/.+\.test\.mjs|web/src/.+\.test\.ts|tests/browser/.+\.spec\.mjs)")
 # Each job runs on its own machine. The browser jobs divide the spec files that Playwright runs by default:
 # the assembled journeys, the slowest other specs listed here, and every remaining spec.
 NODE_JOB = "node"
@@ -114,7 +117,7 @@ def classify(path: str) -> str:
         return "docs"
     if path.startswith(".github/ISSUE_TEMPLATE/") and path.endswith(".md"):
         return "docs"
-    if path.endswith(".md") and path.startswith(("apps/", "src/", "web/", "server/")):
+    if path.endswith(".md") and path.startswith(("apps/", "src/", "web/", "server/", "shared/")):
         return "docs"
     if path.startswith("deploy/") or (path.startswith("scripts/frontend-") and path.endswith(".mjs")):
         return "deployment"
@@ -124,8 +127,7 @@ def classify(path: str) -> str:
         return "tooling"
     if path.startswith(("web/", "tests/browser/", "src/public/")):
         return "web"
-    if path in {"server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts",
-                "server/hiring-wire-phrase.mjs", "server/hiring-wire-phrase.d.mts"}:
+    if path.startswith("shared/"):
         return "shared"
     if path.startswith("server/"):
         return "server"
@@ -238,6 +240,12 @@ def spec_files(directory: Path = ROOT) -> set[str]:
             if path.name != "deployed.spec.mjs"}
 
 
+def check_test_locations(paths: list[str]) -> None:
+    lost = [path for path in paths if TEST_FILE.search(path) and not FOUND_TEST.fullmatch(path)]
+    if lost:
+        raise ValueError("No suite runs these test files; move them to a folder and extension that one does: " + ", ".join(lost))
+
+
 def browser_jobs(specs: set[str]) -> dict[str, tuple[str, ...]]:
     assembled = {path for path in specs if path.startswith(f"{SPECS}/assembled-")}
     slow = {f"{SPECS}/{name}.spec.mjs" for name in SLOW_SPECS}
@@ -294,6 +302,7 @@ def plan_pr(event_path: Path, output: Path) -> None:
     run("git", "diff", "--check", f"{base}...{head}", capture=True)
     links = check_local_links()
     guides = check_guidebook()
+    check_test_locations(run("git", "ls-files", capture=True).splitlines())
     print(f"Checked {links} local Markdown links and {guides} indexed guides.")
     selftest()
     with output.open("a", encoding="utf-8") as file:
@@ -432,6 +441,14 @@ def selftest_browser_jobs() -> None:
     rejects(run_job, "browser-rest", select(["server/auth.mjs"], False)[0])
 
 
+def selftest_test_locations() -> None:
+    check_test_locations(["server/auth.test.mjs", "server/evals/cases.test.mjs", "deploy/release/build.test.mjs", "web/src/api/decode.test.ts",
+                          "tests/browser/flows.spec.mjs", "tests/browser/api-fixture.mjs", "docs/testing.md"])
+    for path in ("tests/api/example.test.mjs", "scripts/example.test.mjs", "shared/example.test.mjs", "server/auth.test.ts",
+                 "web/src/app/App.test.tsx", "web/policies/content.test.ts", "tests/browser/flows.test.mjs", "tests/browser/flows.spec.ts"):
+        assert path in rejects(check_test_locations, ["server/auth.test.mjs", path])
+
+
 def selftest_decision() -> None:
     def needs(plan: str, suites: str, jobs: str | None, ready: str | None = "true", release: str = "success") -> dict:
         outputs = {name: value for name, value in (("jobs", jobs), ("ready", ready)) if value is not None}
@@ -561,8 +578,7 @@ def selftest() -> None:
     for path in ("server/auth.mjs", "server/store.mjs", "server/feed.mjs", "server/company-reports.mjs"):
         assert select([path], False)[0] == ("build", "web", "deployment", "server", "assembled")
     assert select(["server/auth.mjs", "deploy/frontend/worker.mjs"], False)[0] == ("build", "web", "deployment", "server", "browser")
-    for path in ("server/geonames-country-codes.mjs", "server/geonames-country-codes.d.mts",
-                 "server/hiring-wire-phrase.mjs", "server/hiring-wire-phrase.d.mts"):
+    for path in ("shared/geonames-country-codes.mjs", "shared/geonames-country-codes.d.mts"):
         assert select([path], False)[0] == FULL_SUITES
     for suites in IMPACT.values():
         if "deployment" in suites:
@@ -590,6 +606,7 @@ def selftest() -> None:
         pass
     else:
         raise AssertionError("An unregistered selected suite must fail CI")
+    selftest_test_locations()
     selftest_browser_jobs()
     selftest_decision()
     selftest_drafts()
