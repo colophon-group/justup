@@ -49,9 +49,21 @@ export function useCompanyRequest(client: ApiClient, active: boolean, accountEpo
       showRequest(result.request); pending.current = null;
     } catch (failure) {
       if (!operation.valid() || isAbortError(failure)) return;
-      if (failure instanceof TaskFailure) pending.current = null;
+      if (failure instanceof TaskFailure) {
+        pending.current = null;
+        // A failed lookup leaves its request unresolved with a reason the page words; show that instead of the task error.
+        const settled = lookup.submission ? await settledRequest(lookup.submission.request.id, operation.abort.signal) : null;
+        if (!operation.valid()) return;
+        if (settled) { showRequest(settled); return; }
+      }
       setError(errorText(failure));
     } finally { if (operation.valid()) setBusy(false); }
+  }
+  async function settledRequest(id: string, signal: AbortSignal): Promise<CompanyRequest | null> {
+    try {
+      const updated = (await client.listCompanyRequests(signal)).find(item => item.id === id);
+      return updated && updated.status !== 'pending' ? updated : null;
+    } catch { return null; }
   }
   async function refresh() {
     if (pending.current) { await resolveLookup(pending.current.input, pending.current.scope); return; }

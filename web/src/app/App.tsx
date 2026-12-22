@@ -86,6 +86,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const [companyDocument, setCompanyDocument] = useState<{ id: string; state: PublicDocumentState } | null>(null);
   const companyDocumentChanged = useCallback((id: string, state: PublicDocumentState) => setCompanyDocument({ id, state }), []);
   const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
+  const editionZone = interactive ? undefined : 'UTC';
   const topLink = useRef<HTMLAnchorElement>(null),
     mainRef = useRef<HTMLElement>(null);
   const focusMain = useCallback(() => mainRef.current?.focus({ preventScroll: true }), []);
@@ -339,7 +340,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               aria-current={route.page === "companies" ? "page" : route.page === "company" ? "true" : undefined}
             >{t("Companies")}</a>
           </nav>
-          <time id="edition-date" dateTime={editionDay(editionTime)}>{editionDate(editionTime, locale)}</time>
+          <time id="edition-date" dateTime={editionDay(editionTime, editionZone)}>{editionDate(editionTime, locale, editionZone)}</time>
           {session?.user ? null : (
             <button
               className="header-sign-in"
@@ -386,6 +387,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
           {interactive || route.page === "jobs" ? <SearchWorkspace
             key={`search-${epoch}-${searchGeneration}`}
             followInvalidation={follows.invalidation}
+            followsNothing={follows.loaded && !follows.items.size}
             client={client}
             session={session}
             active={route.page === "jobs"}

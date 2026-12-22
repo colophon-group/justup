@@ -15,6 +15,7 @@ import { useWorkspace } from "./useWorkspace.ts";
 import { draftKey, hasUnsavedTab } from "./workspace.ts";
 interface Props {
   followInvalidation: FollowControl["invalidation"];
+  followsNothing: boolean;
   client: ApiClient;
   session: Session | null;
   active: boolean;
@@ -29,6 +30,7 @@ interface Props {
 export function SearchWorkspace({
   client,
   followInvalidation,
+  followsNothing,
   session,
   active,
   reducedMotion,
@@ -239,7 +241,7 @@ export function SearchWorkspace({
                     !session.capabilities.search ||
                     (!session.user && !session.capabilities.visitorSearch)
                   }
-                >{t("Search")}{" "}<span>↵</span>
+                >{state.busy ? t("Reading…") : <>{t("Search")}{" "}<span>↵</span></>}
                 </button>
               </div>
             </form>
@@ -352,6 +354,7 @@ export function SearchWorkspace({
           paused={state.busy || dialogOpen || pendingDelete !== null || pendingDiscard !== null}
           reducedMotion={reducedMotion}
           session={session}
+          followsNothing={followsNothing}
           onSignIn={onSignIn}
           onLiveInvalidated={reason => {
             if (reason === 'search_changed') workspace.invalidateAcceptedSearch(search.id, search.revision);

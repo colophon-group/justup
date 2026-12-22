@@ -44,6 +44,7 @@ test('structured values format locally while unknown source and model text remai
   assert.equal(translateNotice('it', 'A freeform model message.'), 'A freeform model message.');
   assert.equal(translateNotice('de', 'Search saved. Your newer edits have not been applied.'), 'Suche gespeichert. Deine neueren Änderungen wurden nicht angewendet.');
   assert.equal(translateNotice('fr', 'The request timed out. Please try again. Reference: abc.'), 'La requête a expiré. Réessayez. Référence : abc.');
+  assert.equal(translateNotice('de', 'The request timed out. Please try again. Try again after 9 hours. Reference: abc.'), `${translateNotice('de', 'The request timed out. Please try again.')} Versuche es nach 9 Stunden erneut. Referenz: abc.`);
 });
 
 
@@ -99,8 +100,8 @@ test('hydration seeds release to account or visitor preference while explicit ro
 
 test('processing admission, free-period and edge notices are translated as owned UI text', () => {
   const notices = [
-    'Processing is unavailable until policies are approved for this language.',
-    'Processing is paused until current policy and data protections are available.',
+    'This is unavailable right now. Try again later.',
+    'This company match changed. Reload it and try again.',
     'Verify your account to activate the free period.',
     'The free period is unavailable.',
     'Choose a supported interface language.',
