@@ -35,11 +35,12 @@ sample", and a missing figure is a dash.
 - Metrics: the last 14 days are the two 7-day totals added, and a dash on a
   `stale` report; salary disclosure is
   `reportedSalaries.reportedSampleSize` over the sample; remote roles are the
-  remote workplace count over the sample; hiring in counts the footprint's
+  remote workplace count over the listings that state a workplace, with the count
+  of those that do not, and a dash when none does; hiring in counts the footprint's
   countries.
 - Role mix: the role families in `hiringRoles` ranked by count, seven rows shown
   and the rest kept for screen readers, with the unlabelled count, and the experience mix in years
-  as shares of the sample. Shares and the 7-day change read as a locale number
+  as shares of the listings that state it, with the count of those that do not. Shares and the 7-day change read as a locale number
   with a closed-up "%".
 - Pay per role: `roleSalaries`, one currency at a time, most-sampled currency
   first, at most seven roles, each range with its currency. Whole amounts read in
@@ -47,8 +48,8 @@ sample", and a missing figure is a dash.
   never rounded. With listings in the role sample but no annual range it reads
   "No reported salary ranges yet."; with an unavailable or empty sample, "No
   recent sample"; without `roleSalaries` the panel is absent.
-- From the listings: the workplace mix as shares of the sample (a listing can
-  report more than one mode) and the five most frequent `skills`.
+- From the listings: the workplace mix as shares of the listings that state one (a listing can
+  report more than one mode), with the count of those that do not, and the five most frequent `skills`.
 - On the record: the latest check, the approved career-page links, the delay
   notice for a `stale` report and the request link.
 
@@ -91,7 +92,9 @@ task or source read. The standard API no-store/noindex headers still apply.
 The report has `companyId`, `asOf`, `provenance`, `scope`, `freshness`,
 `monitoringSince`, `sourceChecks`, `hiringRoles`, `reportedSalaries`, `hiringFootprint` and
 `methodology`. The browser decoder also accepts the optional
-[report layout fields](#read-the-report-layout-fields). `asOf` is when the report was computed. Listing verification,
+[report layout fields](#read-the-report-layout-fields). `asOf` is when the report was computed: once per company after each ingest run or published Hiring Wire edition, and when that edition turns a week old, on the first request,
+and again only when that result was dropped from memory. The sample's window ends 48 hours before `asOf`, so a kept
+report never includes a listing that guests may not see. Missing or stale import evidence is judged on every request. Listing verification,
 historical observation, source generation and publication have their own explicit
 timestamps; none are replaced with the request time.
 
@@ -155,8 +158,8 @@ recent listing never enters these samples.
 
 The browser and public HTML share one validated report read for source links and
 structured samples, laid out as in [the report page](#read-the-report-page).
-Shares use the whole sample as their denominator, so unlabelled listings are
-never dropped from it. Pay is shown only as annual ranges per role in their own
+Workplace and experience shares count the listings that state one, and the number
+of those that do not stands beside them. Pay disclosure is a share of the whole sample. Pay is shown only as annual ranges per role in their own
 currency, never converted. Unavailable or empty samples show no figure, while
 company identity and independent approved career-page links remain usable.
 
