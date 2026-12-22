@@ -65,7 +65,7 @@ test("ten approved notices carry one version, operator and complete local naviga
 test("approved notice covers identity, consent, AI, purchases and mandatory rights", () => {
   const privacy = renderPolicy("privacy", "en");
   const usage = renderPolicy("usage", "en");
-  for (const fact of ["Google, Apple, Microsoft and LinkedIn", "Matching email addresses alone do not merge accounts", "unchecked consent choice", "withdraw in Settings", "OpenAI Codex", "TypeSafe JEV", "Route d&#39;Oron 5", "Swiss Federal Data Protection", "18 or older", "Cloudflare", "Hetzner", "Resend", "Stripe"]) {
+  for (const fact of ["a one-time code we send to it", "Requesting or entering a code does not authorize marketing", "unchecked consent choice", "withdraw in Settings", "OpenAI Codex", "TypeSafe JEV", "Route d&#39;Oron 5", "Swiss Federal Data Protection", "18 or older", "Cloudflare", "Hetzner", "Resend", "Stripe"]) {
     assert.ok(`${privacy} ${usage}`.includes(fact), fact);
   }
   for (const fact of ["weekly access is USD 3", "monthly access is USD 10", "inclusive of applicable tax", "through the already paid period", "Refunds and remedies required by applicable law", "App Store", "Google Play", "mandatory consumer protections", "The English version governs where law permits"]) assert.ok(usage.includes(fact), fact);

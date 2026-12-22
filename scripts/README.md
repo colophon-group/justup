@@ -34,8 +34,6 @@ See [deploy/frontend](../deploy/frontend/README.md).
 
 ## Other
 
-- `account-test-journey.mjs`: one disposable account through verification, activation and deletion over HTTP
-  ([account verification](../docs/account-verification.md)).
 - `hiring-wire/`: [Hiring Wire tools](hiring-wire/README.md).
 - `mockup-translations.mjs`: regenerates `web/src/i18n/mockup-translations.json`, the approved design's
   translation table that the interface copy is checked against ([interface copy](../web/README.md#interface-copy)).

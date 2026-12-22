@@ -4,7 +4,7 @@ import type { Session } from '../../api/types.ts';
 import { accessDate, accessState, accessText } from './accessState.ts';
 import { translate } from '../../i18n/messages.ts';
 
-const session = (access: Partial<Session['access']>, user: Session['user'] = { id: 'reader', username: 'reader' }) =>
+const session = (access: Partial<Session['access']>, user: Session['user'] = { id: 'reader', email: 'reader@example.test' }) =>
   ({ user, access: { kind: 'free', fullAccess: false, legacy: false, billingEnabled: false, ...access } }) as Session;
 
 test('the access state follows the session and keeps only the dates the server sent', () => {

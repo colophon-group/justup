@@ -122,12 +122,6 @@ export const messages = {
     "L’elaborazione è sospesa finché non sono disponibili le informative e le protezioni dei dati aggiornate.",
     "El procesamiento está en pausa hasta que estén disponibles los avisos y las protecciones de datos actuales."
   ],
-  "Verify your account to activate the free period.": [
-    "Bestätige dein Konto, um den kostenlosen Zeitraum zu aktivieren.",
-    "Vérifiez votre compte pour activer la période gratuite.",
-    "Verifica il tuo account per attivare il periodo gratuito.",
-    "Verifica tu cuenta para activar el periodo gratuito."
-  ],
   "The free period is unavailable.": [
     "Der kostenlose Zeitraum ist nicht verfügbar.",
     "La période gratuite est indisponible.",
@@ -230,41 +224,11 @@ export const messages = {
     "Richiesta non valida.",
     "Solicitud no válida."
   ],
-  "Invalid username, password or invite code.": [
-    "Ungültiger Benutzername, Passwort oder Einladungscode.",
-    "Nom d’utilisateur, mot de passe ou code d’invitation incorrect.",
-    "Nome utente, password o codice d’invito non valido.",
-    "Usuario, contraseña o código de invitación incorrecto."
-  ],
-  "Registration is closed.": [
-    "Die Registrierung ist geschlossen.",
-    "Les inscriptions sont fermées.",
-    "Le registrazioni sono chiuse.",
-    "El registro está cerrado."
-  ],
-  "The account limit has been reached.": [
-    "Die Kontogrenze ist erreicht.",
-    "La limite de comptes a été atteinte.",
-    "Il limite di account è stato raggiunto.",
-    "Se ha alcanzado el límite de cuentas."
-  ],
-  "That username is unavailable.": [
-    "Dieser Benutzername ist nicht verfügbar.",
-    "Ce nom d’utilisateur n’est pas disponible.",
-    "Questo nome utente non è disponibile.",
-    "Ese nombre de usuario no está disponible."
-  ],
   "Sign in to continue.": [
     "Melde dich an, um fortzufahren.",
     "Connectez-vous pour continuer.",
     "Accedi per continuare.",
     "Inicia sesión para continuar."
-  ],
-  "Account access is unavailable until policies are approved.": [
-    "Der Kontozugriff ist bis zur Freigabe der Hinweise nicht verfügbar.",
-    "L’accès au compte est indisponible jusqu’à l’approbation des notices.",
-    "L’accesso all’account non è disponibile fino all’approvazione delle informative.",
-    "El acceso a la cuenta no está disponible hasta que se aprueben los avisos."
   ],
   "Account access is temporarily unavailable.": [
     "Der Kontozugriff ist vorübergehend nicht verfügbar.",
@@ -427,12 +391,6 @@ export const messages = {
     "Votre période gratuite est prête à commencer.",
     "Il tuo periodo gratuito è pronto per iniziare.",
     "Tu periodo gratuito está listo para empezar."
-  ],
-  "Verify your account to start your free period.": [
-    "Bestätige dein Konto, um deinen kostenlosen Zeitraum zu starten.",
-    "Vérifiez votre compte pour commencer votre période gratuite.",
-    "Verifica il tuo account per iniziare il periodo gratuito.",
-    "Verifica tu cuenta para empezar tu periodo gratuito."
   ],
 
 "Interface preferences are unavailable.": ["Spracheinstellungen sind nicht verfügbar.", "Les préférences de langue sont indisponibles.", "Le preferenze di lingua non sono disponibili.", "Las preferencias de idioma no están disponibles."],
@@ -756,23 +714,11 @@ export const messages = {
     "Conferma che è quella giusta",
     "Confirma que es la correcta"
   ],
-  "Confirm your password": [
-    "Passwort bestätigen",
-    "Confirmez votre mot de passe",
-    "Conferma la password",
-    "Confirma tu contraseña"
-  ],
   "Continue ↗": [
     "Weiter ↗",
     "Continuer ↗",
     "Continua ↗",
     "Continuar ↗"
-  ],
-  "Create an account": [
-    "Konto erstellen",
-    "Créer un compte",
-    "Crea un account",
-    "Crear una cuenta"
   ],
   "Delete account": [
     "Konto löschen",
@@ -905,12 +851,6 @@ export const messages = {
     "Langue de l’interface : français.",
     "Lingua dell’interfaccia: italiano.",
     "Idioma de la interfaz: español."
-  ],
-  "Invitation code": [
-    "Einladungscode",
-    "Code d’invitation",
-    "Codice di invito",
-    "Código de invitación"
   ],
   "Just in.": [
     "Gerade neu.",
@@ -1049,12 +989,6 @@ export const messages = {
     "Page introuvable.",
     "Pagina non trovata.",
     "Página no encontrada."
-  ],
-  "Password": [
-    "Passwort",
-    "Mot de passe",
-    "Password",
-    "Contraseña"
   ],
   "Position": [
     "Stelle",
@@ -1229,12 +1163,6 @@ export const messages = {
   "FREE WEEK": ["KOSTENLOSE WOCHE", "SEMAINE GRATUITE", "SETTIMANA GRATUITA", "SEMANA GRATIS"],
   "WELCOME MONTH": ["WILLKOMMENSMONAT", "MOIS DE BIENVENUE", "MESE DI BENVENUTO", "MES DE BIENVENIDA"],
   "FREE": ["KOSTENLOS", "GRATUIT", "GRATIS", "GRATIS"],
-  "Username": [
-    "Benutzername",
-    "Nom d’utilisateur",
-    "Nome utente",
-    "Nombre de usuario"
-  ],
   "View company ↗": [
     "Unternehmen ansehen ↗",
     "Voir l’entreprise ↗",
@@ -1426,18 +1354,6 @@ export const messages = {
     "Suppression de votre compte…",
     "Eliminazione del tuo account…",
     "Eliminando tu cuenta…"
-  ],
-  "Account access is unavailable right now. Please try again later.": [
-    "Der Kontozugriff ist gerade nicht verfügbar. Versuche es später erneut.",
-    "L’accès au compte est indisponible pour le moment. Réessayez plus tard.",
-    "L’accesso all’account non è disponibile al momento. Riprova più tardi.",
-    "El acceso a la cuenta no está disponible ahora. Inténtalo más tarde."
-  ],
-  "Account access is unavailable until the published notices and data protections are verified for this service.": [
-    "Der Kontozugriff ist nicht verfügbar, bis die veröffentlichten Hinweise und Datenschutzmaßnahmen für diesen Dienst geprüft sind.",
-    "L’accès au compte est indisponible jusqu’à la vérification des avis publiés et des protections des données pour ce service.",
-    "L’accesso all’account non è disponibile finché le informative pubblicate e le misure di protezione dei dati non sono verificate per questo servizio.",
-    "El acceso a la cuenta no está disponible hasta que se verifiquen los avisos publicados y las medidas de protección de datos de este servicio."
   ],
   "By creating an account, you confirm you are at least 18 and legally able to agree to the Terms.": [
     "Mit der Erstellung eines Kontos bestätigst du, dass du mindestens 18 Jahre alt bist und den Nutzungsbedingungen rechtswirksam zustimmen kannst.",
@@ -2107,6 +2023,22 @@ export const messages = {
   "Your edition starts here.": ["Deine Ausgabe beginnt hier.", "Votre édition commence ici.", "La tua edizione inizia qui.", "Tu edición empieza aquí."],
   "Keep your searches, follow companies and see the latest matches.": ["Speichere deine Suchen, folge Unternehmen und sieh die neuesten Treffer.", "Conservez vos recherches, suivez des entreprises et consultez les dernières offres.", "Salva le tue ricerche, segui le aziende e guarda le offerte più recenti.", "Guarda búsquedas, sigue empresas y consulta las últimas coincidencias."],
   "Log out ↗": ["Abmelden ↗", "Se déconnecter ↗", "Esci ↗", "Salir ↗"],
+  "Email address": ["E-Mail-Adresse", "Adresse e-mail", "Indirizzo email", "Correo electrónico"],
+  "Check your email.": ["Sieh in dein Postfach.", "Consultez vos e-mails.", "Controlla la tua email.", "Revisa tu correo."],
+  "We sent a sign-in code to {email}.": ["Wir haben einen Anmeldecode an {email} geschickt.", "Nous avons envoyé un code de connexion à {email}.", "Abbiamo inviato un codice di accesso a {email}.", "Hemos enviado un código de acceso a {email}."],
+  "Sign-in code": ["Anmeldecode", "Code de connexion", "Codice di accesso", "Código de acceso"],
+  "Didn’t get it? Check your spam folder.": ["Nichts angekommen? Sieh im Spam-Ordner nach.", "Rien reçu ? Vérifiez vos courriers indésirables.", "Non è arrivato? Controlla la cartella spam.", "¿No te ha llegado? Revisa la carpeta de spam."],
+  "Send a new code": ["Neuen Code senden", "Envoyer un nouveau code", "Invia un nuovo codice", "Enviar un código nuevo"],
+  "New code sent.": ["Neuer Code gesendet.", "Nouveau code envoyé.", "Nuovo codice inviato.", "Código nuevo enviado."],
+  "Use a different email": ["Andere E-Mail-Adresse verwenden", "Utiliser une autre adresse e-mail", "Usa un altro indirizzo email", "Usar otro correo"],
+  "That code didn’t work. Check it and try again.": ["Dieser Code hat nicht funktioniert. Prüfe ihn und versuche es erneut.", "Ce code n’a pas fonctionné. Vérifiez-le et réessayez.", "Questo codice non ha funzionato. Controllalo e riprova.", "Ese código no ha funcionado. Revísalo y vuelve a intentarlo."],
+  "That code has expired. Send a new one to continue.": ["Dieser Code ist abgelaufen. Lass dir einen neuen schicken, um weiterzumachen.", "Ce code a expiré. Demandez-en un nouveau pour continuer.", "Questo codice è scaduto. Richiedine uno nuovo per continuare.", "Ese código ha caducado. Pide uno nuevo para continuar."],
+  "Sending the code…": ["Code wird gesendet…", "Envoi du code…", "Invio del codice…", "Enviando el código…"],
+  "Sign-in is unavailable right now. Try again later.": ["Die Anmeldung ist gerade nicht möglich. Versuch es später noch einmal.", "La connexion est momentanément indisponible. Réessayez plus tard.", "L’accesso non è disponibile al momento. Riprova più tardi.", "No se puede iniciar sesión ahora. Vuelve a intentarlo más tarde."],
+  "To confirm, we’ll send a code to {email}.": ["Zur Bestätigung schicken wir einen Code an {email}.", "Pour confirmer, nous enverrons un code à {email}.", "Per confermare, invieremo un codice a {email}.", "Para confirmar, enviaremos un código a {email}."],
+  "Send the code": ["Code senden", "Envoyer le code", "Invia il codice", "Enviar el código"],
+  "We sent a code to {email}. Enter it to delete your account.": ["Wir haben einen Code an {email} geschickt. Gib ihn ein, um dein Konto zu löschen.", "Nous avons envoyé un code à {email}. Saisissez-le pour supprimer votre compte.", "Abbiamo inviato un codice a {email}. Inseriscilo per eliminare il tuo account.", "Hemos enviado un código a {email}. Introdúcelo para eliminar tu cuenta."],
+  "Deletion code": ["Löschcode", "Code de suppression", "Codice di eliminazione", "Código de eliminación"],
   "Sign in ↗": ["Anmelden ↗", "Se connecter ↗", "Accedi ↗", "Entrar ↗"],
   "Your access": ["Dein Zugang", "Votre accès", "Il tuo accesso", "Tu acceso"],
   "Signed out": ["Abgemeldet", "Déconnecté", "Disconnesso", "Sin sesión"],

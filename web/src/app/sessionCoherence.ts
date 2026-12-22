@@ -25,8 +25,8 @@ export function expiredSessionSnapshot(session: Session, requestStarted = Date.n
     || session.access.fullAccess && session.access.until && Date.parse(session.access.until) <= at);
 }
 
-export function confirmsCredentialRecovery(session: Session, attemptedUsername: string | undefined, previous: Session | null = null): boolean {
-  return Boolean(attemptedUsername && session.user?.username === attemptedUsername.trim().toLowerCase()
+export function confirmsCredentialRecovery(session: Session, attemptedEmail: string | undefined, previous: Session | null = null): boolean {
+  return Boolean(attemptedEmail && session.user?.email === attemptedEmail.trim().toLowerCase()
     && (previous?.user?.id !== session.user?.id || previous?.csrfToken !== session.csrfToken));
 }
 

@@ -1,0 +1,73 @@
+// Account deletion, confirmed with a one-time code sent to the account's address.
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { type ApiClient, ApiError, isAbortError } from '../../api/client.ts';
+import type { Session } from '../../api/types.ts';
+import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
+import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
+import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
+import { CodeField } from './CodeField.tsx';
+import { codeErrorText, useLatestAction } from './useLatestAction.ts';
+
+export interface DeleteAccountDialogProps {
+  client: ApiClient;
+  session: Session | null;
+  open: boolean;
+  onClose: () => void;
+  onDeleted: () => Promise<void>;
+}
+
+export function DeleteAccountDialog({ client, session, open, onClose, onDeleted }: DeleteAccountDialogProps) {
+  const { t, notice, locale } = useInterfaceLocale();
+  const suspended = useDialogSuspended();
+  const [codeSent, setCodeSent] = useState(false);
+  const [code, setCode] = useState('');
+  const [status, setStatus] = useState('');
+  const { busy, begin, cancel } = useLatestAction();
+  const requestKey = useRef(crypto.randomUUID());
+  const email = session?.user?.email ?? '';
+
+  useLayoutEffect(() => { if (suspended) { cancel(); setCode(''); setStatus(''); } }, [suspended, cancel]);
+  useLayoutEffect(() => { cancel(); setCodeSent(false); setCode(''); setStatus(''); }, [open, cancel]);
+  useLayoutEffect(() => { requestKey.current = crypto.randomUUID(); }, [session?.user?.id]);
+
+  async function requestCode(sent: string) {
+    if (busy || !session?.user) return;
+    const action = begin(); setStatus('Sending the code…');
+    try {
+      await client.requestDeletionCode(action.signal);
+      if (!action.valid()) return;
+      setCodeSent(true); setCode(''); setStatus(sent);
+    } catch (error) { if (action.valid() && !isAbortError(error)) setStatus(codeErrorText(error)); }
+    finally { action.finish(); }
+  }
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!codeSent) { await requestCode(''); return; }
+    if (busy || !session?.user) return;
+    const action = begin(); setStatus('Deleting your account…');
+    try {
+      await client.deleteAccount(code, requestKey.current, action.signal);
+      if (!action.valid()) return;
+      onClose();
+      await onDeleted();
+    } catch (error) {
+      if (!action.valid() || isAbortError(error)) return;
+      // The code stays entered for a retry unless it is spent: billing may have to stop first.
+      if (error instanceof ApiError && error.code === 'code_expired') setCode('');
+      setStatus(codeErrorText(error));
+    } finally { action.finish(); }
+  }
+
+  return <Dialog id="delete-account-dialog" open={open} onClose={onClose} labelledBy="delete-account-title">
+    <div className="dialog-heading"><span className="eyebrow">{t("Your account")}</span><button className="icon-close" aria-label={t("Keep account")} onClick={onClose}>×</button></div>
+    <h2 id="delete-account-title">{t("Delete your account?")}</h2>
+    <p>{t("This requests deletion of your account and saved data. Read the")}{" "}<a href={reviewedPolicyLinks(session?.policies, locale, window.location.origin)?.privacy ?? policyDocument(locale, "privacy")}>{t("Privacy notice")}</a>{" "}{t("for retention details.")}</p>
+    <form id="delete-account-form" onSubmit={event => void submit(event)}>
+      <p id="delete-account-code-sent">{codeSent ? t("We sent a code to {email}. Enter it to delete your account.", { email }) : t("To confirm, we’ll send a code to {email}.", { email })}</p>
+      {codeSent ? <CodeField id="delete-code" label={t("Deletion code")} describedBy="delete-account-code-sent" value={code} disabled={busy} onChange={setCode} /> : null}
+      <div className="dialog-actions"><button type="button" className="button outline" disabled={busy} onClick={onClose}>{t("Keep account")}</button><button className="button dark" id="confirm-delete-account" type="submit" disabled={busy}>{codeSent ? t("Delete account") : t("Send the code")}</button></div>
+      {codeSent ? <button type="button" id="delete-resend" className="text-link" disabled={busy} onClick={() => void requestCode('New code sent.')}>{t("Send a new code")}</button> : null}
+    </form>
+    <p id="delete-account-status" role="status">{notice(status)}</p>
+  </Dialog>;
+}

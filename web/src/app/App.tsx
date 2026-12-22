@@ -5,7 +5,8 @@ import { useInterfaceLocale } from "../i18n/LocaleProvider.tsx";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClient, errorText, isAbortError } from "../api/client.ts";
 import type { CompanyRequestPrefill, Session } from "../api/types.ts";
-import { AccountButton, AccountControls, DEFAULT_SIGN_IN_REASON } from "../features/account/AccountControls.tsx";
+import { AccountButton, AccountControls } from "../features/account/AccountControls.tsx";
+import { DEFAULT_SIGN_IN_REASON } from "../features/account/SignInDialog.tsx";
 import type { AccountDialog } from "../features/account/AccountControls.tsx";
 import { CompaniesPage } from "../features/companies/CompaniesPage.tsx";
 import { CompanyPage } from "../features/companies/CompanyPage.tsx";
@@ -109,7 +110,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setConnecting(false);
     setNotice("Your visitor search session expired. Reconnect to start a new search.");
   };
-  const refreshSession = useCallback(async (expectedReclamation = false, recoveryUsername?: string) => {
+  const refreshSession = useCallback(async (expectedReclamation = false, recoveryEmail?: string) => {
     const generation = ++requestGeneration.current;
     sessionRequest.current?.abort();
     const previous = sessionRef.current;
@@ -139,7 +140,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       // and CSRF seed. Preserve that local editor only for this owned renewal.
       const reclaimedVisitor = keepVisitorEditor && previous && !previous.user && !next.user && next.visitor === null;
       const sameGuestBootstrap = previous && !previous.user && !next.user && !previous.visitor && next.visitor && previous.csrfToken === next.csrfToken;
-      const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryUsername, previous);
+      const recoveredAuthentication = confirmsCredentialRecovery(next, recoveryEmail, previous);
       if (previous && !previous.user && next.user && (localAuthentication || recoveredAuthentication)) {
         heldFocus.current = null;
         // Search handoff must reload the merged server workspace, while a
@@ -167,7 +168,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
   }, [client]);
-  const recoverAuthentication = useCallback((username: string) => refreshSession(false, username), [refreshSession]);
+  const recoverAuthentication = useCallback((email: string) => refreshSession(false, email), [refreshSession]);
   authenticationChanged.current = () => { ownAuthentication.current = true; signalBus.current?.notify(); };
   useLayoutEffect(() => {
     if (quarantined || !heldFocus.current) return;

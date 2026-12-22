@@ -37,7 +37,7 @@ Before each dispatch and again after waits/before transaction commit, account an
 
 Each processing check also performs a direct stable private-generation read: read generation, require no pending marker, read generation again and require equality. A live/foreign/crash-retained pending marker closes processing immediately, even when the proof is young. This code never clears or repairs that marker. An expired/wrong-build proof, missing generation, unreviewed locale or changed exact policy metadata prevents inference and new private processing effects. HTTP reports `policy_unavailable`, `deletion_unavailable` or maintenance `dependency_unavailable`; queued work reports non-retryable `processing_unavailable` separately from provider/network failures. Refresh the session before offering a new submission.
 
-Safe logout and deletion remain available during a policy pause, subject to their own session, CSRF/password and deletion protections. Stored account reads remain owner-bound; result pagination and SSE are processing paths because they can update cursors or enqueue matching. Visitor processing reads retain their policy gate. A pending deletion marker can also prevent a new deletion until the deletion barrier is recovered.
+Safe logout and deletion remain available during a policy pause, subject to their own session, CSRF, code and deletion protections. Stored account reads remain owner-bound; result pagination and SSE are processing paths because they can update cursors or enqueue matching. Visitor processing reads retain their policy gate. A pending deletion marker can also prevent a new deletion until the deletion barrier is recovered.
 
 ## Tests
 

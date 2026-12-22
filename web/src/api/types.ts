@@ -2,7 +2,7 @@ import type { InterfaceLocale } from "../i18n/locales.ts";
 // Public API models. Decode network data before placing it into application state.
 export interface User {
   id: string;
-  username: string;
+  email: string;
 }
 export interface Coverage {
   state?: string;
@@ -48,8 +48,8 @@ export interface Session {
   authentication: {
     method: string;
     loginEnabled: boolean;
-    registrationEnabled: boolean;
-    requiresInvitation: boolean;
+    /** Whether a sign-in code can be requested now. */
+    codesEnabled: boolean;
     reason: string | null;
   };
   policies: SessionPolicies;

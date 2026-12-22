@@ -479,23 +479,13 @@ export class ApiClient {
       method: "POST", body: { jobId }, signal,
     });
   }
-  async login(body: { username: string; password: string }, signal?: AbortSignal) {
-    await this.request("/auth/login", ignored, {
-      method: "POST",
-      body: { username: body.username, password: body.password },
-      signal,
-    });
-    this.onAuthenticationChanged?.();
+  /** Asks for a sign-in code by mail. The reply never says whether the address has an account. */
+  requestSignInCode(body: { email: string; acceptance: RegistrationAcceptance }, signal?: AbortSignal) {
+    return this.request("/auth/code", ignored, { method: "POST", body, signal });
   }
-  async register(
-    body: { username: string; password: string; inviteCode?: string; acceptance: RegistrationAcceptance },
-    signal?: AbortSignal,
-  ) {
-    await this.request("/auth/register", ignored, {
-      method: "POST",
-      body,
-      signal,
-    });
+  /** Signs in with the code last requested by this browser, creating the account on first use. */
+  async signIn(code: string, signal?: AbortSignal) {
+    await this.request("/auth/session", ignored, { method: "POST", body: { code }, signal });
     this.onAuthenticationChanged?.();
   }
   /** Starts the free week for an account whose session says it can (`access.canActivateFreePeriod`). */
@@ -517,10 +507,13 @@ export class ApiClient {
     await this.request("/session/logout", ignored, { method: "POST", signal });
     this.onAuthenticationChanged?.();
   }
-  async deleteAccount(password: string, key?: string, signal?: AbortSignal) {
+  requestDeletionCode(signal?: AbortSignal) {
+    return this.request("/account/deletion-code", ignored, { method: "POST", body: {}, signal });
+  }
+  async deleteAccount(code: string, key?: string, signal?: AbortSignal) {
     await this.request("/account", ignored, {
       method: "DELETE",
-      body: { password },
+      body: { code },
       key,
       signal,
     });

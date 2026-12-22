@@ -10,9 +10,9 @@ const session = () =>
     access: { kind: "guest", fullAccess: false, billingEnabled: false },
     capabilities: { search: true },
     authentication: {
-      method: "username_password",
+      method: "email_code",
       loginEnabled: false,
-      registrationEnabled: false,
+      codesEnabled: false,
       reason: "policy_unavailable",
     },
     policies: {
@@ -39,7 +39,7 @@ test('ownership suspension blocks new private work and discards delayed successf
     await assert.rejects(client.request('/preferences', value => value), { name: 'AbortError' });
     await assert.rejects(client.logout(), { name: 'AbortError' });
     assert.equal(calls, 1);
-    client.setSession({ ...session(), user: { id: 'new', username: 'new-reader' } });
+    client.setSession({ ...session(), user: { id: 'new', email: 'new-reader@example.test' } });
     finish(json(status === 200 ? { old: true } : { error: { code: 'unauthenticated' } }, status));
     await assert.rejects(old, { name: 'AbortError' });
     assert.equal(expired, 0);
@@ -51,25 +51,25 @@ test('only a confirmed same owner resumes retained workspace listeners', async (
   client.onSessionResumed(() => resumed++);
   client.setSession(session()); client.suspendSession(); client.setSession(session());
   await Promise.resolve(); assert.equal(resumed, 1);
-  client.suspendSession(); client.setSession({ ...session(), user: { id: 'new', username: 'new' } });
+  client.suspendSession(); client.setSession({ ...session(), user: { id: 'new', email: 'new@example.test' } });
   await Promise.resolve(); assert.equal(resumed, 1);
   client.suspendSession(); await Promise.resolve(); assert.equal(resumed, 1);
 });
 
 test('authentication invalidation signals are emitted only after acknowledged successful changes', async () => {
-  let signals = 0, status = 401;
-  const client = new ApiClient({ onAuthenticationChanged: () => signals++, fetch: async () => json(status === 200 ? {} : { error: { code: 'invalid_credentials' } }, status) });
+  let signals = 0, status = 400;
+  const client = new ApiClient({ onAuthenticationChanged: () => signals++, fetch: async () => json(status === 200 ? {} : { error: { code: 'code_invalid' } }, status) });
   client.setSession(session());
-  await assert.rejects(client.login({ username: 'reader', password: 'wrong' }));
-  await assert.rejects(client.deleteAccount('wrong')); assert.equal(signals, 0);
+  await assert.rejects(client.signIn('00000000'));
+  await assert.rejects(client.deleteAccount('00000000')); assert.equal(signals, 0);
   status = 200;
-  await client.login({ username: 'reader', password: 'test-only' });
-  await client.register({ username: 'reader', password: 'test-only', acceptance: { usageVersion: 'synthetic-v1', locale: 'en', adultAndCapable: true } });
-  await client.logout(); await client.deleteAccount('test-only');
-  assert.equal(signals, 4);
+  await client.requestSignInCode({ email: 'reader@example.test', acceptance: { usageVersion: 'synthetic-v1', locale: 'en', adultAndCapable: true } });
+  await client.requestDeletionCode(); assert.equal(signals, 0);
+  await client.signIn('12345678'); await client.logout(); await client.deleteAccount('12345678');
+  assert.equal(signals, 3);
 });
 
-test('only registration transports explicit acceptance; login projects credentials only', async () => {
+test('a code request carries the address and acceptance; confirming carries the code only', async () => {
   const calls: { url: string; body: unknown }[] = [];
   const client = new ApiClient({ fetch: async (url, init) => {
     calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
@@ -78,11 +78,11 @@ test('only registration transports explicit acceptance; login projects credentia
   client.setSession(session());
   for (const locale of ['en', 'de', 'fr', 'it', 'es'] as const) {
     const acceptance = { usageVersion: 'synthetic-v2', locale, adultAndCapable: true } as const;
-    const body = { username: 'reader', password: 'test-only', acceptance };
-    await client.register(body);
-    assert.deepEqual(calls.at(-1), { url: '/api/v1/auth/register', body });
-    await client.login(body);
-    assert.deepEqual(calls.at(-1), { url: '/api/v1/auth/login', body: { username: 'reader', password: 'test-only' } });
+    const body = { email: 'reader@example.test', acceptance };
+    await client.requestSignInCode(body);
+    assert.deepEqual(calls.at(-1), { url: '/api/v1/auth/code', body });
+    await client.signIn('12345678');
+    assert.deepEqual(calls.at(-1), { url: '/api/v1/auth/session', body: { code: '12345678' } });
   }
 });
 
@@ -124,18 +124,18 @@ test("bodyless mutations retain same-origin credentials, JSON and CSRF without s
   );
   assert.equal(calls, 1);
 });
-test("invalid credentials remain local while expired authorization clears the session", async () => {
+test("a wrong code remains local while expired authorization clears the session", async () => {
   let expired = 0,
-    code = "invalid_credentials";
+    code = "code_invalid";
   const client = new ApiClient({
     onSessionExpired: () => expired++,
     fetch: async () => json({ error: { code, message: "Not allowed." } }, 401),
   });
   client.setSession(session());
-  await assert.rejects(client.deleteAccount("wrong"));
+  await assert.rejects(client.deleteAccount("00000000"));
   assert.equal(expired, 0);
   code = "unauthenticated";
-  await assert.rejects(client.deleteAccount("wrong"));
+  await assert.rejects(client.deleteAccount("00000000"));
   assert.equal(expired, 1);
 });
 test("cancelling a response body preserves AbortError instead of becoming a contract failure", async () => {
@@ -229,7 +229,7 @@ test("a delayed unauthorized response from an old account cannot clear a newer s
   client.setSession({
     ...session(),
     csrfToken: "new-csrf",
-    user: { id: "new", username: "new-reader" },
+    user: { id: "new", email: "new-reader@example.test" },
   });
   release(
     json(

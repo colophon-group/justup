@@ -690,7 +690,7 @@ export function decodeSession(value: unknown): Session {
         ? null
         : {
             id: text(user.id, "account identity"),
-            username: text(user.username, "username"),
+            email: text(user.email, "account email"),
           },
     visitor: o.visitor == null ? null : {
       expiresAt: date(record(o.visitor, "visitor session").expiresAt),
@@ -715,13 +715,7 @@ export function decodeSession(value: unknown): Session {
     authentication: {
       method: text(auth.method, "authentication method"),
       loginEnabled: flag(auth.loginEnabled, "login availability"),
-      registrationEnabled: flag(
-        auth.registrationEnabled,
-        "registration availability",
-      ),
-      requiresInvitation: auth.requiresInvitation === undefined
-        ? true
-        : flag(auth.requiresInvitation, "invitation requirement"),
+      codesEnabled: flag(auth.codesEnabled, "sign-in code availability"),
       reason: nullableText(auth.reason, "authentication reason"),
     },
     policies: decodePolicies(policies),

@@ -72,7 +72,7 @@ without a broker. The runner receives its providers from the caller instead of i
   interpreter of `server/local-providers.mjs` behind the real Claude adapter and spend ledger;
 - the deterministic company model of `server/local-providers.mjs` in place of the broker;
 - the fake JEV client of `server/jev-fake.mjs` for the AI filter, behind the ordinary spend ledger;
-- a mail client that prints verification codes to the console in place of Resend.
+- a mail client that prints sign-in and deletion codes to the console in place of Resend.
 
 Billing is off: there is no Stripe configuration, and the seeded paid account's month is a billing event
 written to the entitlement ledger. The deployed runner cannot select these stand-ins: its configuration
