@@ -1395,12 +1395,14 @@ class Host:
     def check_image(self, wanted: int) -> None:
         """Runs before anything is written, because the other services of the host share this disk."""
         image = self.path(IMAGE)
-        size = image.stat().st_size if image.exists() else 0
+        there = image.exists()
+        size = image.stat().st_size if there else 0
         if size > wanted:
-            raise Refused(f"{IMAGE} has {size / GIB:g} GiB, more than the {wanted // GIB} asked for, and is never made smaller. Give its size after the build ID")
-        if 0 < size < VOLUME_GIB * GIB:
+            # An enlargement that ran out of space can leave a part of a GiB.
+            raise Refused(f"{IMAGE} is larger than {wanted // GIB} GiB and is never made smaller. Give its size after the build ID: {-(-size // GIB)}")
+        if there and size < VOLUME_GIB * GIB:
             raise Refused(f"{IMAGE} has less than {VOLUME_GIB} GiB; it belongs to an earlier installation, so an operator decides about it")
-        if not size and self.mounted(self.volume):
+        if not there and self.mounted(self.volume):
             raise Refused(f"Something else is mounted at {VOLUME}; unmount the earlier installation first")
         missing, free = wanted - size, self.free(self.root)
         if missing and free < missing + ROOT_DISK_FLOOR:
@@ -1425,7 +1427,7 @@ class Host:
     def fill_image(self) -> None:
         """Let the mounted file system use the whole image. Every installation does it, so one that was cut off is completed."""
         device = self._run("findmnt", "--noheadings", "--output=SOURCE", f"--mountpoint={self.volume}").strip()
-        if not re.fullmatch(r"/dev/loop[0-9]+", device):
+        if not device or device not in self._run("losetup", "--noheadings", "--output=NAME", f"--associated={self.path(IMAGE)}").split():
             raise Refused(f"{VOLUME} is not mounted from {IMAGE}")
         self._run("losetup", f"--set-capacity={device}")
         self._run("resize2fs", device)

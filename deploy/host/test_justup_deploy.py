@@ -1,4 +1,6 @@
 """Deployments against a temporary root with a recording service manager. Run by host.test.mjs, which builds the releases."""
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import datetime
 import gzip
 import hashlib
@@ -14,6 +16,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -83,7 +86,7 @@ class DeployTest(unittest.TestCase):
         self.addresses = {"lo": ["127.0.0.1", "::1"], "eth0": ["203.0.113.7", "2001:db8::7", "fe80::1"], "docker0": ["172.17.0.1"], "empty": []}
         self.probe = lambda command, targets: {name: "EPERM" for name in targets}
         self.mails, self.mail_failure, self.on_mail = [], None, lambda command: None
-        self.device = "/dev/loop3"
+        self.device, self.loops, self.cut_off_at = "/dev/loop3", "/dev/loop3\n", None
         self.compared, self.stripe, self.customers, self.violations = True, "none", "none", []
         # The runner acts at Stripe by itself, and must never do so on a restored database that was not compared.
         self.addCleanup(lambda violations: self.assertEqual(violations, []), self.violations)
@@ -133,8 +136,12 @@ class DeployTest(unittest.TestCase):
                     (work / "ready" / name).write_text("prepared")
             return json.dumps(answer)
         if command[0] == "fallocate":
-            os.truncate(command[3], int(command[2]))
+            os.truncate(command[3], self.cut_off_at or int(command[2]))
+            if self.cut_off_at:
+                raise subprocess.CalledProcessError(1, command)
             return ""
+        if command[0] == "losetup" and "--output=NAME" in command:
+            return self.loops
         if command[0] == "findmnt":
             return f"{self.device}\n"
         if command[0] == "openssl":
@@ -250,9 +257,14 @@ class DeployTest(unittest.TestCase):
         image = self.root / "var/lib/justup-preview.disk"
         self.assertEqual([command[0] for command in self.commands if command[0] in ("fallocate", "mkfs.ext4")], ["fallocate", "mkfs.ext4"])
         self.assertEqual((image.stat().st_size, image.stat().st_mode & 0o777), (8 * 1024**3, 0o600))
-        os.truncate(image, 2 * 1024**3)
-        with self.assertRaisesRegex(tool.Refused, "earlier installation"):
-            self.install()
+        # An empty file has no file system either, and would never be mounted.
+        for size in (2 * 1024**3, 0):
+            os.truncate(image, size)
+            self.commands.clear()
+            for wanted in ((), ("16",)):
+                with self.subTest(size=size, wanted=wanted), self.assertRaisesRegex(tool.Refused, "earlier installation"):
+                    self.install(0, *wanted)
+            self.assertEqual((image.stat().st_size, self.commands), (size, []))
 
     def test_the_volume_grows_to_the_size_an_installation_names_and_never_shrinks(self):
         image = self.root / "var/lib/justup-preview.disk"
@@ -267,12 +279,12 @@ class DeployTest(unittest.TestCase):
         self.install(0, "16")
         self.assertEqual((image.stat().st_size, image.stat().st_ino), (16 * 1024**3, before))
         steps = [command for command in self.commands if command[0] in ("fallocate", "mkfs.ext4", "losetup", "resize2fs") or command[:2] in (("systemctl", "start"), ("systemctl", "stop"))]
-        filled = [("losetup", "--set-capacity=/dev/loop3"), ("resize2fs", "/dev/loop3")]
+        filled = [("losetup", "--noheadings", "--output=NAME", f"--associated={image}"), ("losetup", "--set-capacity=/dev/loop3"), ("resize2fs", "/dev/loop3")]
         self.assertEqual(steps, [("fallocate", "-l", str(16 * 1024**3), str(image)), ("systemctl", "start", tool.MOUNT), *filled])
         # Without the size, or with a smaller one, nothing is written.
         self.commands.clear()
         for size in ((), ("12",)):
-            with self.assertRaisesRegex(tool.Refused, "has 16 GiB.*never made smaller.*Give its size"):
+            with self.assertRaisesRegex(tool.Refused, "larger than .* never made smaller.*: 16$"):
                 self.install(0, *size)
         self.assertEqual(self.commands, [])
         # An enlargement that was cut off after the file had grown is completed by the same command, also without room for more.
@@ -282,31 +294,79 @@ class DeployTest(unittest.TestCase):
         for size in ("7", "08", "16G", "-16", "0", ""):
             with self.subTest(size), self.assertRaisesRegex(tool.Refused, "Usage"):
                 self.install(0, size)
-        # Another file system there is not touched.
-        self.device = "/dev/sda1"
-        self.commands.clear()
-        with self.assertRaisesRegex(tool.Refused, "not mounted from"):
+        # A disk that filled up on the way leaves a part of a GiB, and the refusal names a size that is accepted.
+        self.free, self.cut_off_at = 20 * 1000**3, 18 * 1024**3 + 4096
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.install(0, "20")
+        self.cut_off_at = None
+        with self.assertRaisesRegex(tool.Refused, "larger than 16 GiB.*: 19$"):
             self.install(0, "16")
-        self.assertFalse({"losetup", "resize2fs"} & {command[0] for command in self.commands})
+        self.install(0, "19")
+        self.assertEqual(image.stat().st_size, 19 * 1024**3)
+        # Another file system there is not touched, whether it is a disk or another file behind a loop device.
+        for device, loops in (("/dev/sda1", "/dev/loop3\n"), ("/dev/loop4", "/dev/loop3\n"), ("/dev/loop3", ""), ("", "")):
+            self.device, self.loops = device, loops
+            self.commands.clear()
+            with self.subTest(device=device, loops=loops), self.assertRaisesRegex(tool.Refused, "not mounted from"):
+                self.install(0, "19")
+            self.assertFalse([command for command in self.commands if command[0] == "resize2fs" or any(word.startswith("--set-capacity") for word in command)])
 
     @unittest.skipUnless(os.environ.get("JUSTUP_TEST_NODE"), "only the CI machine mounts volumes")
-    def test_a_mounted_volume_grows_for_real_and_keeps_its_files(self):
+    def test_a_mounted_volume_grows_for_real_while_a_database_is_written(self):
         sudo = lambda *command, **options: subprocess.run(["sudo", "-n", *command], check=True, capture_output=True, text=True, timeout=120).stdout
         host = tool.Host(root=self.root, run=sudo)
         host.volume.mkdir(parents=True)
-        image = host.path(tool.IMAGE)
+        image, database, written, stop = host.path(tool.IMAGE), host.volume / "written.sqlite", [], threading.Event()
+        mount = lambda: sudo("mount", "-o", "loop,nodev,nosuid,noatime", str(image), str(host.volume))
+        size = lambda: (lambda s: s.f_blocks * s.f_frsize / tool.GIB)(os.statvfs(host.volume))
+
+        def write():
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE written(id INTEGER PRIMARY KEY, body BLOB NOT NULL)")
+                while not stop.is_set():
+                    with db:
+                        db.execute("INSERT INTO written(body) VALUES(randomblob(20000))")
+                    written.append(None)
+                    time.sleep(0.002)
+
+        def wait_for_writes():
+            more, deadline = len(written) + 20, time.monotonic() + 30
+            while len(written) < more:
+                self.assertFalse(writer.done(), "the writer ended early")
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+
         host.create_image(tool.GIB)
-        sudo("mount", "-o", "loop,nodev,nosuid,noatime", str(image), str(host.volume))
+        mount()
         try:
             host.fill_image()
-            small = os.statvfs(host.volume)
-            sudo("sh", "-c", 'head -c 5000000 /dev/urandom > "$1/kept"', "sh", str(host.volume))
-            before = sudo("sha256sum", str(host.volume / "kept"))
-            host.create_image(2 * tool.GIB)
+            self.assertLess(size(), 1)
+            sudo("chown", str(os.getuid()), str(host.volume))
+            with ThreadPoolExecutor(1) as pool:
+                writer = pool.submit(write)
+                try:
+                    wait_for_writes()
+                    before = len(written)
+                    host.create_image(2 * tool.GIB)
+                    host.fill_image()
+                    during = len(written) - before
+                    wait_for_writes()
+                finally:
+                    stop.set()
+                writer.result()
+            self.assertGreater(during, 0)
+            self.assertGreater(size(), 1.8)
+            # Cut off after the file grew, and the host started again: the volume mounts with its old size, and the same command completes it.
+            host.create_image(3 * tool.GIB)
+            sudo("umount", str(host.volume))
+            mount()
+            self.assertLess(size(), 2)
             host.fill_image()
-            large = os.statvfs(host.volume)
-            self.assertGreater(large.f_blocks * large.f_frsize, 1.9 * small.f_blocks * small.f_frsize)
-            self.assertEqual(sudo("sha256sum", str(host.volume / "kept")), before)
+            self.assertGreater(size(), 2.7)
+            with contextlib.closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                self.assertEqual(db.execute("SELECT count(*) FROM written WHERE length(body)=20000").fetchone(), (len(written),))
         finally:
             sudo("umount", str(host.volume))
         sudo("e2fsck", "-f", "-n", str(image))
