@@ -97,6 +97,7 @@ for (const plus of SETS) {
       for (const [key, words] of [["usage.companies.effects", "Being added"], ["privacy.browser.state", "Reduce motion"], ["privacy.retention.delete", "Settings"]] as const) {
         assert.ok(copy[key].includes(translate(locale, words)), `${locale}: ${key} says "${translate(locale, words)}"`);
       }
+      assert.ok(copy["privacy.accounts.visitor"].includes(copy["privacy.retention.heading"]), `${locale}: the visitor paragraph names the section on deletion`);
     }
   });
 }
