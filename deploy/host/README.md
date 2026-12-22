@@ -21,7 +21,7 @@ The services start only when a release is active. A service that keeps failing i
 to ten minutes; a deployment or rollback starts it at once.
 
 Every service has its own user (`justup.sysusers.conf`) without capabilities, and cannot see home directories,
-Docker or mounted volumes. No unit runs a backup or the JEV qualification command.
+Docker or mounted volumes. No unit runs a backup.
 
 Temporary files stay off the root disk: `/tmp` is a small in-memory file system and `/var/tmp`, where SQLite
 writes, is a directory on the volume.
@@ -191,7 +191,8 @@ not check values; `write` and `check` do.
 
 To add a setting, add one entry to `settings.mjs` and print the list again with
 `node deploy/host/config.mjs guide > deploy/host/settings.md`. `config.test.mjs` fails when the list, the printed
-page and what the code reads differ.
+page and what the code reads differ, or when the list names other files than the units load. `write`, `check` and
+`justup-deploy` all follow the list, so a new file needs an entry and the unit that loads it, nothing else.
 
 ## Deploy
 
@@ -214,6 +215,19 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf - config justup-release.tar.gz | ssh j
 ssh justup-deploy@<host> status
 ssh justup-deploy@<host> rollback
 ```
+
+### First deployment
+
+`justup-deploy` compares the notices also while sign-in and search are closed, so their approval comes first:
+
+1. Read and approve the notices of the release, and set `JUSTUP_NOTICES_SHA256`.
+2. Write two configurations into two directories. They differ only in `JUSTUP_POLICIES_REVIEWED`: `false` in the
+   closed one, `true` in the open one.
+3. Deploy the release with the closed configuration, then the [site](../frontend/README.md) of the same release. The
+   API answers, and sign-in and search stay closed.
+4. Check on the site that it serves the approved notices in all five languages.
+5. Open by deploying the same build again with the open configuration. A `rollback` right after it closes again.
+6. Run the [smoke test](../../scripts/README.md) after opening.
 
 The proof covers the notices in the release. The site serves them from its own [deployment](../frontend/README.md), so
 deploy the same release there.

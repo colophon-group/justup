@@ -164,6 +164,18 @@ class DeployTest(unittest.TestCase):
         status = tool.handle(self.host, [], "rollback", None)
         self.assertEqual((status["current"]["buildId"], status["previous"]["buildId"]), (RELEASES[0][1], RELEASES[1][1]))
 
+    def test_the_same_build_opens_after_a_closed_first_deployment_and_a_rollback_closes_it(self):
+        self.install()
+        closed = replaced("api.env", "JUSTUP_POLICIES_REVIEWED=true", "JUSTUP_POLICIES_REVIEWED=false")
+        reviewed = lambda: tool.settings((self.host.link("current") / "config/api.env").read_bytes())["JUSTUP_POLICIES_REVIEWED"]
+        self.deploy(config=closed)
+        self.assertEqual(reviewed(), "false")
+        status = self.deploy()
+        self.assertEqual((status["current"]["buildId"], status["previous"]["buildId"]), (RELEASES[0][1], RELEASES[0][1]))
+        self.assertEqual(reviewed(), "true")
+        tool.handle(self.host, [], "rollback", None)
+        self.assertEqual(reviewed(), "false")
+
     def test_an_unhealthy_release_gives_way_to_the_one_before(self):
         self.install()
         self.deploy(0)

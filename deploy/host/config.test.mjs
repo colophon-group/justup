@@ -58,6 +58,23 @@ test('everything a unit sets is read by its program', async () => {
   for (const [unit, names] of Object.entries(read)) assert.deepEqual(Object.keys(await unitEnvironment(unit)).filter(name => !names.has(name)), [], unit);
 });
 
+// justup-deploy takes the files from this list too, through the release. A unit that loads another file, or a file no unit loads, fails here.
+test('the list holds exactly the files the units load', async () => {
+  const loaded = new Set();
+  for (const directory of ['./', '../ingest/']) for (const name of await readdir(new URL(directory, import.meta.url))) {
+    if (!name.endsWith('.service')) continue;
+    const unit = await readFile(new URL(`${directory}${name}`, import.meta.url), 'utf8');
+    for (const [, path] of unit.matchAll(/^EnvironmentFile=(.*)$/gmu)) {
+      if (path === '/srv/justup_preview/current/identity.env') continue;
+      const file = /^\/srv\/justup_preview\/current\/config\/([a-z]+\.env)$/u.exec(path)?.[1];
+      assert.ok(file, `${name}: ${path}`);
+      loaded.add(file);
+    }
+  }
+  assert.match(await readFile(new URL('./justup-deploy', import.meta.url), 'utf8'), /"JUSTUP_RUNNER_CONFIG": f"[^"]*\/config\/runner\.json"/u);
+  assert.deepEqual([...FILES].sort(), [...loaded, 'runner.json'].sort());
+});
+
 test('the list holds exactly the settings the code reads', async () => {
   const listed = file => new Set(SETTINGS.filter(setting => setting.in.includes(file)).map(({ name }) => name));
   const elsewhere = new Set([...Object.keys(await unitEnvironment('justup-preview-api.service')), ...Object.keys(NOT_ON_A_HOST),
