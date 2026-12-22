@@ -8,7 +8,7 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 | File | Role |
 | --- | --- |
 | `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, 512 MiB. It waits up to 45 minutes for a [backup](../host/README.md#backups) that is running, and then runs at most 60: it sends [no request after 50](../../docs/job-data.md#deadline), and the rest is for the writes. It gets CPU time after the API and the runner, and at most 40% of a core. |
-| `justup-ingest-accept-drop.service` | One run that [accepts a genuine drop](#accept-a-genuine-drop). |
+| `justup-ingest-accept-drop@<postings>.service` | One run that [accepts a genuine drop](#accept-a-genuine-drop). |
 | `justup-ingest.timer` | Starts the service at minute 30 of every hour. A start that finds a run still going is skipped, which is not a failure. A deployment, which stops a run, starts none. |
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
@@ -55,11 +55,11 @@ ssh justup-deploy@<host> logs ingest 20
 ssh justup-deploy@<host> accept-drop <stored> <received>
 ```
 
-It starts `justup-ingest-accept-drop.service`, which equals the ingest unit except for `--accept-drop`, waits for
+It starts `justup-ingest-accept-drop@<postings>.service`, which equals the ingest unit except for `--accept-drop`, waits for
 a run in progress, and has no timer. The run may lose as many postings as the refused one, by the larger of the two
-counts, which `justup-deploy` writes to `/srv/justup_preview/accepted-drop.env` from its log line; a larger loss is refused by either rule. The
-file is deleted when the run ends, also when it fails, and without it the unit does not start. When the source answers
-with much less by then, the run is refused again. `logs ingest` shows how it ended.
+counts, which `justup-deploy` takes from its log line and puts into the name of the unit; a larger loss is refused by
+either rule. The number holds for this run only, however it ends. When the source answers with much less by then, the run is
+refused again. `logs ingest` shows how it ended.
 If a run that accepts a drop ends early and the next hourly run completes it, later runs can fail with `sweep_incomplete`
 again: then send the request once more, with the new numbers.
 

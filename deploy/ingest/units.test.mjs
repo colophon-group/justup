@@ -60,15 +60,9 @@ test('unit and guide name one configuration file, and the ingest does not start 
 
 test('the run that accepts a drop equals the ingest but for its names, its order and the accepted number, and has no timer', () => {
   const lines = name => readFileSync(new URL(name, import.meta.url), 'utf8').split('\n').filter(line => !line.startsWith('#'));
-  const ingest = lines('justup-ingest.service'), accepting = lines('justup-ingest-accept-drop.service');
-  // Last, so that no deployed configuration overrides it.
-  const number = accepting.indexOf('EnvironmentFile=/srv/justup_preview/accepted-drop.env');
-  assert.equal(number, accepting.findLastIndex(line => line.startsWith('Environment')));
-  accepting.splice(number, 1);
-  // The number is gone after the run, however it ended.
-  accepting.splice(accepting.indexOf('ExecStopPost=+/usr/bin/rm -f /srv/justup_preview/accepted-drop.env'), 1);
+  const ingest = lines('justup-ingest.service'), accepting = lines('justup-ingest-accept-drop@.service');
   assert.equal(accepting.length, ingest.length);
   assert.deepEqual(accepting.filter((line, index) => line !== ingest[index]), ['Description=Justup job ingest that accepts a drop', 'After=network-online.target justup-ingest.service',
-    `${ingest.find(line => line.startsWith('ExecStart='))} --accept-drop \${JUSTUP_ACCEPTED_DROP}`]);
-  assert.ok(!existsSync(new URL('justup-ingest-accept-drop.timer', import.meta.url)));
+    `${ingest.find(line => line.startsWith('ExecStart='))} --accept-drop %i`]);
+  assert.ok(!existsSync(new URL('justup-ingest-accept-drop@.timer', import.meta.url)));
 });

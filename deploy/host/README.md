@@ -334,6 +334,8 @@ After losing the host:
 
 3. Run `justup-deploy start-ingest` and, when its run is accepted, `justup-deploy start-backups restored`. See
    `systemctl start justup-backup.service` succeed.
+   A set that is several days old can leave the site without listings: more than 20% of its postings have closed since, so the
+   run fails with `sweep_incomplete`. Then [accept the drop](../ingest/README.md#accept-a-genuine-drop).
 4. Delete `opened` and the downloaded objects on the owner's machine.
 
 ### When the journal is lost everywhere
@@ -486,6 +488,10 @@ never formats or resizes a file that is there. It is refused, before anything is
 
 - units of another Justup installation are there: [remove it](#remove-an-earlier-installation) first
 - something is mounted at `/srv/justup_preview`, or the image has another size
+- a user that Justup did not make is in `justup-preview-state` or `justup-backup`, whose members can open the database, the
+  deletion journal or its copies. The refusal names both. Find out what the user is for. Remove only one that belongs to
+  Justup alone; anything another service shares or nobody can explain stays, and the owner is asked. A deployment and
+  `check-network` refuse for the same reason
 - less than 5 GB of the root disk would stay free.
 
 Look at the host first, as root:
@@ -613,7 +619,7 @@ reaches a site that is half stopped:
 ```sh
 systemctl disable --now justup-preview-tunnel.service
 systemctl disable --now justup-ingest.timer justup-backup.timer justup-preview-runner.service justup-preview-api.service
-systemctl stop justup-ingest.service justup-backup.service
+systemctl stop justup-ingest.service 'justup-ingest-accept-drop@*.service' justup-backup.service
 ```
 
 A deployment starts the services again. So does `systemctl enable --now` for the API, the runner, the

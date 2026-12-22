@@ -28,6 +28,11 @@ const day = name => name.slice(0, 8);
 const recent = (at, now) => at <= now + CLOCK_SKEW_MS && now - at < KEPT_MS;
 const listSets = backups => readdirSync(backups).filter(name => SET.test(name)).sort();
 
+// NaN for a copy without a readable manifest, which no restore accepts either.
+function copiedAt(directory, file) {
+  try { return Date.parse(JSON.parse(readFileSync(join(directory, MANIFEST), 'utf8')).files[file].copiedAt); } catch { return NaN; }
+}
+
 // Runs before anything else, also when no new copy can be made. What is neither a set nor the journal was left by a run that was killed.
 export function expire({ volume, now }) {
   const backups = join(volume, 'backups');
@@ -36,7 +41,7 @@ export function expire({ volume, now }) {
   const keep = new Set([...sets.filter(set => !earlier.includes(set)), ...earlier.slice(1 - KEPT_SETS)]);
   // The databases that a restore replaced.
   for (const name of readdirSync(backups)) if (name.startsWith(REPLACED) && recent(takenAt(name.slice(REPLACED.length)), now)) keep.add(name);
-  if (recent(statSync(join(backups, JOURNAL_DIRECTORY), { throwIfNoEntry: false })?.mtimeMs ?? 0, now)) keep.add(JOURNAL_DIRECTORY);
+  if (recent(copiedAt(join(backups, JOURNAL_DIRECTORY), JOURNAL), now)) keep.add(JOURNAL_DIRECTORY);
   for (const name of readdirSync(backups)) if (!keep.has(name)) rmSync(join(backups, name), { recursive: true, force: true });
 }
 
@@ -84,7 +89,6 @@ function addJournal({ state, backups, name, privateKey, free }) {
   const set = join(backups, name), journal = join(backups, JOURNAL_DIRECTORY);
   // It is unpacked for the check.
   if (free(backups) < databaseBytes(state) + size(join(journal, JOURNAL)) + RESERVE_BYTES) throw noRoom();
-  const copiedAt = (directory, file) => Date.parse(JSON.parse(readFileSync(join(directory, MANIFEST), 'utf8')).files[file].copiedAt);
   // The new set has no mark that it was sent, so it is sent again with its journal.
   return place(backups, name, async directory => {
     linkSync(join(set, PACKED), join(directory, PACKED));

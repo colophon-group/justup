@@ -86,9 +86,9 @@ export function createResendClient({apiKey,fetchImpl=fetch}={}) {
   };
 }
 
-export function verifyStripeWebhook({body,signature,secret,now=Date.now}={}) {
-  if(!Buffer.isBuffer(body)||body.length===0||body.length>262_144||typeof signature!=='string'||signature.length>2048
-      ||typeof secret!=='string'||secret.length<16||secret.length>512||typeof now!=='function')throw failure('invalid_provider_signature',400);
+// Reads a Stripe-Signature header: well-formed and at most five minutes old. This needs no body, so it can refuse one unread.
+export function readStripeSignature(signature,now=Date.now) {
+  if(typeof signature!=='string'||signature.length>2048)throw failure('invalid_provider_signature',400);
   let timestamp=null;const signatures=[];
   for(const part of signature.split(',')){
     const entry=part.trim().split('=');if(entry.length!==2)throw failure('invalid_provider_signature',400);
@@ -98,6 +98,12 @@ export function verifyStripeWebhook({body,signature,secret,now=Date.now}={}) {
   }
   const at=now();
   if(timestamp===null||!signatures.length||!Number.isSafeInteger(at)||Math.abs(at-Number(timestamp)*1000)>300_000)throw failure('invalid_provider_signature',400);
+  return {timestamp,signatures};
+}
+export function verifyStripeWebhook({body,signature,secret,now=Date.now}={}) {
+  if(!Buffer.isBuffer(body)||body.length===0||body.length>262_144
+      ||typeof secret!=='string'||secret.length<16||secret.length>512||typeof now!=='function')throw failure('invalid_provider_signature',400);
+  const {timestamp,signatures}=readStripeSignature(signature,now);
   const expected=createHmac('sha256',secret).update(`${timestamp}.`).update(body).digest();
   let valid=false;for(const value of signatures)valid=timingSafeEqual(expected,Buffer.from(value,'hex'))||valid;
   if(!valid)throw failure('invalid_provider_signature',400);
