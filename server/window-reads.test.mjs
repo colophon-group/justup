@@ -3,7 +3,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFeed, SWEEP_TTL_MS } from './feed.mjs';
-import { createCompanyReports } from './company-reports.mjs';
 import { misleadStatistics, openWindowStore, postingAccess, READERS, recordReads, windowJobs, WINDOW_AT } from './fixtures/window-store.mjs';
 
 const BY_ORDER = ['justup_jobs_listed'], BY_COMPANY = ['justup_jobs_company'], BY_ID = ['sqlite_autoindex_justup_jobs_1'];
@@ -51,28 +50,27 @@ test('feed pages cover each reader\'s window in order and read one page of rows'
   assert.ok(f.expected(READERS.full).length > f.expected(READERS.guest).length);
 });
 
-test('company pages cover merged and separately tracked source companies', (t) => {
+test('company pages cover merged source companies', (t) => {
   const f = setup(t);
-  f.db.prepare("INSERT INTO justup_company_monitoring VALUES('board','company-9','company-10','rev','sha',?1,?1,?2)")
-    .run(WINDOW_AT, WINDOW_AT + 86_400_000);
-  for (const [id, included] of [['company-0', ['company-0']], ['company-1', ['company-0']], ['company-7', ['company-7']], ['company-9', ['company-9', 'company-10']], ['company-39', ['company-39']]]) {
+  for (const [id, included] of [['company-0', ['company-0']], ['company-1', ['company-0']], ['company-7', ['company-7']], ['company-9', ['company-9']], ['company-39', ['company-39']]]) {
     for (const viewer of Object.values(READERS)) {
-      const name = f.feed.company(id).name, companyId = f.feed.canonicalCompanyId(id);
       const expected = f.expected(viewer).filter((job) => included.includes(job.companyId));
       const { items } = walk(f, (options) => f.feed.companyPositions(id, { viewer, ...options }), 5, [...BY_COMPANY, ...BY_ID]);
-      assert.deepEqual(items, expected.map((job) => f.feed.publicJob(job.companyId === companyId ? job : { ...job, companyId, companyName: name })), id);
+      assert.deepEqual(items, expected.map(f.feed.publicJob), id);
     }
   }
 });
 
-test('a company report reads only the public sample of its own postings', (t) => {
-  const f = setup(t), reports = createCompanyReports({ db: f.db, feed: f.feed, now: f.now });
+test('a company\'s public jobs come in chunks that read only their own postings', (t) => {
+  const f = setup(t), at = f.now();
   for (const id of ['company-0', 'company-2', 'company-20']) {
-    const expected = f.expected(READERS.guest).filter((job) => job.companyId === id);
-    const { result } = f.read(expected.length, BY_COMPANY, () => reports.report(id));
-    assert.equal(result.hiringRoles.sampleSize, expected.length);
-    assert.equal(result.hiringRoles.labelledSampleSize, expected.filter((job) => job.occupation).length);
-    assert.deepEqual(f.feed.companyJobs(id).map((job) => job.id), expected.map((job) => job.id));
+    const expected = f.expected(READERS.guest).filter((job) => job.companyId === id), ids = [];
+    for (let jobs = [], first = true; first || jobs.length === 20; first = false) {
+      const after = jobs.at(-1), { result, statements } = f.read(20, [...BY_COMPANY, ...BY_ID], () => f.feed.companyJobs(id, { at, after, limit: 20 }));
+      assert.equal(statements, 1);
+      jobs = result; ids.push(...jobs.map((job) => job.id)); assert.ok(jobs.every((job) => job.companyId === id));
+    }
+    assert.ok(expected.length); assert.deepEqual(ids, expected.map((job) => job.id));
   }
 });
 
@@ -90,7 +88,7 @@ test('indexed reads close when the last sweep is stale', (t) => {
   const f = setup(t), id = f.expected(READERS.guest)[0].id;
   assert.equal(f.feed.visibleIds([id]).size, 1);
   f.advance(SWEEP_TTL_MS);
-  assert.deepEqual(f.feed.companyJobs('company-0'), []); assert.equal(f.feed.visibleIds([id]).size, 0);
+  assert.deepEqual(f.feed.companyJobs('company-0', { at: f.now(), limit: 20 }), []); assert.equal(f.feed.visibleIds([id]).size, 0);
   assert.equal(f.feed.list().continuation.state, 'paused'); assert.equal(f.feed.companyPositions('company-0', {}).continuation.state, 'paused');
 });
 
@@ -99,7 +97,7 @@ test('every read keeps its index with misleading statistics', (t) => {
   // Without a named index these statistics do make SQLite walk the window.
   assert.deepEqual(postingAccess(f.db, "SELECT data_json FROM justup_jobs WHERE company_id IN (SELECT value FROM json_each('[]')) AND listed=1 AND first_seen_at>=1 AND first_seen_at<=2 ORDER BY first_seen_at DESC,id"), BY_ORDER);
   for (const [indexes, work] of [[BY_ORDER, () => f.feed.list()], [[...BY_COMPANY, ...BY_ID], () => f.feed.companyPositions('company-0', {})],
-    [BY_COMPANY, () => f.feed.companyJobs('company-0')], [BY_ID, () => f.feed.visibleIds([id])]]) assert.equal(f.read(Infinity, indexes, work).statements, 1);
+    [[...BY_COMPANY, ...BY_ID], () => f.feed.companyJobs('company-0', { at: f.now(), limit: 20 })], [BY_ID, () => f.feed.visibleIds([id])]]) assert.equal(f.read(Infinity, indexes, work).statements, 1);
 });
 
 test('the access check tells a scan from each index', (t) => {

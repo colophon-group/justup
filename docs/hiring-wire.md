@@ -92,8 +92,9 @@ all of a smaller selection. A phrase must pass two checks in its language:
 - **No figure** (`shared/hiring-wire-phrase.mjs`, which the browser decoder applies too): 1 to 80 characters, only
   Latin letters, spaces, apostrophes, commas and hyphens, and no number, ordinal, multiple, fraction or percentage in
   words. Articles that also mean "one" are allowed.
-- **No claim the figures contradict** (`server/hiring-wire-claims.mjs`): no hires, staff, layoffs, company growth or
-  records; no time relative to the reader ("this week", a weekday), because an edition can stay up for a second week;
+- **No claim the figures contradict** (`server/hiring-wire-claims.mjs`): no hires, staff, layoffs, company growth,
+  records or comparison with what is usual ("than ever", "than usual", "as always"); no time relative to the reader
+  ("this week", a weekday), because an edition can stay up for a second week;
   words for up, down and steady only when the strip shows that direction; and "the most", "every day", "a single day"
   and "after a quiet week" only for companies with that metric. "Again" and "back" are refused, because the company may
   never have listed before. A phrase must also make the claim of its own metric,

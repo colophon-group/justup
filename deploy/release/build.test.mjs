@@ -9,6 +9,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { digest } from '../../scripts/frontend-prepare.mjs';
 import { ARCHIVE, ENTRY_POINTS, POLICY_PROOF, buildRelease, fetchPinned } from './build.mjs';
 import { verifyRelease } from './release.mjs';
 import { noticePath } from '../../server/policy-proof.mjs';
@@ -20,7 +21,7 @@ const cwd = fileURLToPath(new URL('../../', import.meta.url));
 const git = (...args) => execFileSync('git', args, { cwd }).toString().trim();
 const elf = Buffer.alloc(64); elf.writeUInt32BE(0x7f454c46, 0); elf.writeUInt16LE(0xb7, 18);
 const other = Buffer.from(elf); other.writeUInt16LE(0x3e, 18);
-let temporary, sha, options, built, extracted;
+let temporary, sha, web, options, built, extracted;
 
 // Archives hold the pinned member names, so the real pin file decides where each file lands.
 async function standIn(executable) {
@@ -39,13 +40,19 @@ async function standIn(executable) {
   return async url => downloads.get(url);
 }
 const notice = path => `${path}<meta name="justup-policy-version" content="synthetic-1"><meta name="justup-policy-reviewed" content="true">`;
-async function buildWeb(source, output) {
-  // The web build runs the code of npm packages, so it comes before the rest of the release.
-  assert.deepEqual(await readdir(join(output, '..')), []);
+// A web build as another machine hands it over; `change` edits its files before the manifest is made.
+let builds = 0;
+async function webBuild(sourceSha, treeSha, change = () => {}) {
+  const output = join(temporary, `web-${++builds}`), names = ['index.html', ...POLICY_LOCALES.flatMap(locale => ['privacy', 'usage'].map(kind => noticePath(kind, locale)))].sort();
   await mkdir(join(output, 'assets'), { recursive: true });
-  for (const locale of POLICY_LOCALES) for (const kind of ['privacy', 'usage']) await writeFile(join(output, 'assets', noticePath(kind, locale)), notice(noticePath(kind, locale)));
-  await writeFile(join(output, 'assets/index.html'), '<h1>Justup</h1>');
-  await writeFile(join(output, 'release.json'), JSON.stringify({ sourceSha: source, assetsSha256: 'a'.repeat(64) }));
+  for (const name of names) await writeFile(join(output, 'assets', name), name === 'index.html' ? '<h1>Justup</h1>' : notice(name));
+  await writeFile(join(output, 'worker.mjs'), 'export default {};');
+  await change(output);
+  const assets = [];
+  for (const path of names) { const bytes = await readFile(join(output, 'assets', path)).catch(() => null); if (bytes) assets.push({ path, sha256: digest(bytes), bytes: bytes.length }); }
+  const assetsSha256 = digest(JSON.stringify(assets)), workerSha256 = digest(await readFile(join(output, 'worker.mjs')));
+  await writeFile(join(output, 'release.json'), JSON.stringify({ sourceSha, treeSha, assetsSha256, workerSha256, artifactSha256: digest(JSON.stringify({ assetsSha256, workerSha256 })), assets }));
+  return output;
 }
 async function extract(archive) {
   const directory = await mkdtemp(join(temporary, 'extracted-'));
@@ -57,8 +64,9 @@ before(async () => {
   temporary = await realpath(await mkdtemp(join(tmpdir(), 'justup-release-test-')));
   sha = git('rev-parse', 'HEAD');
   // Most tests are about the content, so they also run in a shallow or edited checkout.
-  options = { cwd, check: () => {}, download: await standIn(elf), buildWeb };
-  built = await buildRelease(sha, join(temporary, 'one'), options);
+  options = { cwd, check: () => {}, download: await standIn(elf) };
+  web = await webBuild(sha, git('rev-parse', 'HEAD^{tree}'));
+  built = await buildRelease(sha, web, join(temporary, 'one'), options);
   extracted = await extract(built.archive);
 });
 after(() => rm(temporary, { recursive: true, force: true }));
@@ -94,14 +102,35 @@ test('the release proves its own notices, which the API accepts for this commit 
 });
 
 test('a web build with a missing or unapproved notice is not a release', async () => {
-  const change = path => async (source, output) => { await buildWeb(source, output); await path(join(output, 'assets/privacy.fr.html')); };
-  await assert.rejects(buildRelease(sha, join(temporary, 'not-served'), { ...options, buildWeb: change(path => rm(path)) }), { code: 'ENOENT' });
-  await assert.rejects(buildRelease(sha, join(temporary, 'not-approved'), { ...options, buildWeb: change(path => writeFile(path, notice('x').replace('"true"', '"false"'))) }), /Not an approved notice/u);
-  await assert.rejects(buildRelease(sha, join(temporary, 'not-aligned'), { ...options, buildWeb: change(path => writeFile(path, notice('x').replace('synthetic-1', 'synthetic-2'))) }), /different versions/u);
+  const build = async (name, change) => buildRelease(sha, await webBuild(sha, git('rev-parse', 'HEAD^{tree}'), output => change(join(output, 'assets/privacy.fr.html'))), join(temporary, name), options);
+  await assert.rejects(build('not-served', path => rm(path)), { code: 'ENOENT' });
+  await assert.rejects(build('not-approved', path => writeFile(path, notice('x').replace('"true"', '"false"'))), /Not an approved notice/u);
+  await assert.rejects(build('not-aligned', path => writeFile(path, notice('x').replace('synthetic-1', 'synthetic-2'))), /different versions/u);
+});
+
+test('of the web build only what its manifest names is taken, and only from the same commit', async () => {
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  for (const [name, path, text] of [['asset', 'assets/index.html', 'changed'], ['worker', 'worker.mjs', 'changed'], ['added', 'assets/extra.js', '']]) {
+    const directory = await webBuild(sha, tree); await writeFile(join(directory, path), text);
+    await assert.rejects(buildRelease(sha, directory, join(temporary, `not-${name}`), options), /differ from manifest/u, name);
+  }
+  for (const [source, sourceTree] of [['a'.repeat(40), tree], [sha, 'b'.repeat(40)]]) {
+    await assert.rejects(buildRelease(sha, await webBuild(source, sourceTree), join(temporary, 'not-this'), options), /from another commit/u);
+  }
+  const directory = await webBuild(sha, tree); await mkdir(join(directory, 'app')); await writeFile(join(directory, 'app/main.mjs'), ''); await writeFile(join(directory, 'extra'), '');
+  assert.equal((await buildRelease(sha, directory, join(temporary, 'extra'), options)).buildId, built.buildId);
+});
+
+test('the job that makes the archive runs no code of npm packages', async () => {
+  const workflow = await readFile(join(cwd, '.github/workflows/release-build.yml'), 'utf8'), jobs = workflow.slice(workflow.indexOf('\njobs:\n')).split(/\n(?= {2}[a-z-]+:\n)/u).slice(1);
+  assert.deepEqual(jobs.map(job => job.trim().split(':')[0].replace(/^#.*\n\s*/u, '')), ['web', 'release-build']);
+  const [builds, assembles] = jobs, npm = /\bnpm\b|\bnpx\b|frontend-prepare/u;
+  assert.match(builds, npm); assert.doesNotMatch(builds, /justup-release/u);
+  assert.match(assembles, /\n {4}needs: web\n/u); assert.match(assembles, /name: justup-release\n/u); assert.doesNotMatch(assembles, npm);
 });
 
 test('building the same commit again gives the same build ID and archive', async () => {
-  const again = await buildRelease(sha, join(temporary, 'two'), options);
+  const again = await buildRelease(sha, web, join(temporary, 'two'), options);
   assert.equal(again.buildId, built.buildId);
   assert.equal(again.archiveSha256, built.archiveSha256);
 });
@@ -165,7 +194,8 @@ test('the build ships what an entry point reaches and refuses references it cann
   const build = async (name, source) => {
     await writeFile(join(repository, 'server/main.mjs'), source);
     run('add', '-A'); run('commit', '-qm', name);
-    return buildRelease(run('rev-parse', 'HEAD'), join(temporary, `reach-${name}`), { ...options, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs'] });
+    const revision = run('rev-parse', 'HEAD');
+    return buildRelease(revision, await webBuild(revision, run('rev-parse', 'HEAD^{tree}')), join(temporary, `reach-${name}`), { ...options, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs'] });
   };
   await writeFile(join(repository, 'server/lazy.mjs'), 'export const data = new URL("./data/table.tsv", import.meta.url);');
   await mkdir(join(repository, 'server/data'));
@@ -191,7 +221,7 @@ test('only a clean checkout of a commit on main is built, or of another commit w
   run('init', '-q');
   const first = await commit('// 1'), second = await commit('// 2');
   let count = 0;
-  const build = (source, more = {}) => buildRelease(source, join(temporary, `source-${++count}`), { ...options, check: undefined, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs'], ...more });
+  const build = async (source, more = {}) => buildRelease(source, await webBuild(source, run('rev-parse', `${source}^{tree}`)), join(temporary, `source-${++count}`), { ...options, check: undefined, cwd: repository, runtimes: RUNTIMES, entryPoints: ['server/main.mjs'], ...more });
   await assert.rejects(build(second), /not on origin\/main/u, 'without origin/main');
   run('update-ref', 'refs/remotes/origin/main', first);
   await assert.rejects(build(second), /not on origin\/main/u);
@@ -238,10 +268,10 @@ test('a failed web build shows what the compiler said, apart from the result', a
 });
 
 test('a failed build leaves no output', async () => {
-  await assert.rejects(buildRelease(sha, join(temporary, 'wrong-machine'), { ...options, download: await standIn(other) }), /Not a linux-arm64 executable/u);
-  await assert.rejects(buildRelease('main', join(temporary, 'not-exact'), options), /exact 40-character/u);
-  await assert.rejects(buildRelease(sha, join(cwd, 'release-output'), options), /outside the source checkout/u);
-  await assert.rejects(buildRelease(sha, join(temporary, 'one'), options), { code: 'EEXIST' });
+  await assert.rejects(buildRelease(sha, web, join(temporary, 'wrong-machine'), { ...options, download: await standIn(other) }), /Not a linux-arm64 executable/u);
+  await assert.rejects(buildRelease('main', web, join(temporary, 'not-exact'), options), /exact 40-character/u);
+  await assert.rejects(buildRelease(sha, web, join(cwd, 'release-output'), options), /outside the source checkout/u);
+  await assert.rejects(buildRelease(sha, web, join(temporary, 'one'), options), { code: 'EEXIST' });
   assert.deepEqual((await readdir(temporary)).filter(name => /^(?:wrong|not)-/u.test(name)), []);
   assert.deepEqual(await readdir(join(temporary, 'one')), [ARCHIVE]);
 });

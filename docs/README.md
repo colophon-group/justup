@@ -10,8 +10,8 @@ code in their directory: [web](../web/README.md), [server](../server/README.md),
 [scripts](../scripts/README.md), [browser test runtime](../tests/assembled/README.md),
 [release build](../deploy/release/README.md), [host](../deploy/host/README.md) and its
 [settings](../deploy/host/settings.md),
-[frontend boundary](../deploy/frontend/README.md) and
-[ingest units](../deploy/ingest/README.md).
+[frontend boundary](../deploy/frontend/README.md),
+[ingest units](../deploy/ingest/README.md) and [Stripe catalogue](../deploy/stripe/README.md).
 
 ## Overview
 

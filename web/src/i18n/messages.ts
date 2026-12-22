@@ -49,11 +49,14 @@ export const messages = {
   "Connecting live results…": ["Live-Ergebnisse werden verbunden…", "Connexion aux résultats en direct…", "Connessione ai risultati in tempo reale…", "Conectando los resultados en directo…"],
   "Live results connected.": ["Live-Ergebnisse verbunden.", "Résultats en direct connectés.", "Risultati in tempo reale connessi.", "Resultados en directo conectados."],
   "Live results paused. Check again to reconnect.": ["Live-Ergebnisse pausiert. Prüfe erneut, um die Verbindung herzustellen.", "Résultats en direct en pause. Vérifiez à nouveau pour vous reconnecter.", "Risultati in tempo reale in pausa. Controlla di nuovo per riconnetterti.", "Resultados en directo en pausa. Comprueba de nuevo para reconectar."],
+  "{count} more matching position added.": ["{count} weitere passende Stelle hinzugefügt.", "{count} autre offre correspondante ajoutée.", "{count} altra posizione corrispondente aggiunta.", "Se añadió {count} oferta coincidente más."],
+  "{count} more matching positions added.": ["{count} weitere passende Stellen hinzugefügt.", "{count} autres offres correspondantes ajoutées.", "Altre {count} posizioni corrispondenti aggiunte.", "Se añadieron {count} ofertas coincidentes más."],
   "{count} new matching position added.": ["{count} neue passende Stelle hinzugefügt.", "{count} nouvelle offre correspondante ajoutée.", "{count} nuova posizione corrispondente aggiunta.", "Se añadió {count} nueva oferta coincidente."],
   "{count} new matching positions added.": ["{count} neue passende Stellen hinzugefügt.", "{count} nouvelles offres correspondantes ajoutées.", "{count} nuove posizioni corrispondenti aggiunte.", "Se añadieron {count} nuevas ofertas coincidentes."],
   "{count} new ↑": ["{count} neu ↑", "Nouveautés : {count} ↑", "Novità: {count} ↑", "Novedades: {count} ↑"],
   "Last checked": ["Zuletzt geprüft", "Dernière vérification", "Ultima verifica", "Última comprobación"],
   "A listing can report more than one workplace mode.": ["Eine Anzeige kann mehrere Arbeitsmodelle nennen.", "Une offre peut indiquer plusieurs modes de travail.", "Un annuncio può indicare più modalità di lavoro.", "Una oferta puede indicar varias modalidades de trabajo."],
+  "{stated} specified · {unknown} not specified": ["{stated} mit Angabe · {unknown} ohne Angabe", "{stated} renseignées · {unknown} non renseignées", "{stated} con indicazione · {unknown} senza indicazione", "{stated} con datos · {unknown} sin datos"],
   "{labelled} labelled · {unknown} unlabelled": ["{labelled} zugeordnet · {unknown} ohne Zuordnung", "{labelled} catégorisées · {unknown} sans catégorie", "{labelled} con categoria · {unknown} senza categoria", "{labelled} con categoría · {unknown} sin categoría"],
   "Your visitor search session expired. Reconnect to start a new search.": ["Deine Besuchersitzung ist abgelaufen. Verbinde dich erneut, um eine neue Suche zu starten.", "Votre session de recherche visiteur a expiré. Reconnectez-vous pour lancer une nouvelle recherche.", "La sessione di ricerca visitatore è scaduta. Riconnettiti per iniziare una nuova ricerca.", "Tu sesión de búsqueda de visitante ha caducado. Vuelve a conectarte para iniciar una nueva búsqueda."],
   "Your earlier check was interrupted. Submit this text when you want to try again.": ["Deine vorige Prüfung wurde unterbrochen. Sende diesen Text, wenn du es erneut versuchen möchtest.", "La vérification précédente a été interrompue. Envoyez ce texte quand vous souhaitez réessayer.", "La verifica precedente è stata interrotta. Invia questo testo quando vuoi riprovare.", "La comprobación anterior se interrumpió. Envía este texto cuando quieras volver a intentarlo."],
@@ -385,11 +388,29 @@ export const messages = {
     "Il tuo abbonamento è cambiato. Ricarica la pagina e riprova.",
     "Tu plan ha cambiado. Recarga la página e inténtalo de nuevo."
   ],
-  "Your subscription is being stopped. Try deleting your account again in a moment.": [
-    "Dein Abo wird gerade beendet. Versuche gleich noch einmal, dein Konto zu löschen.",
-    "Votre abonnement est en cours de résiliation. Réessayez de supprimer votre compte dans un instant.",
-    "Il tuo abbonamento è in fase di chiusura. Riprova a eliminare l’account tra un momento.",
-    "Tu suscripción se está cancelando. Intenta eliminar tu cuenta de nuevo en un momento."
+  "Your account is being deleted.": [
+    "Dein Konto wird gelöscht.",
+    "Votre compte est en cours de suppression.",
+    "Il tuo account è in fase di eliminazione.",
+    "Tu cuenta se está eliminando."
+  ],
+  "Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.": [
+    "Dein Konto wird gelöscht. Das wird von selbst abgeschlossen, sobald feststeht, dass dir nichts mehr berechnet wird.",
+    "Votre compte est en cours de suppression. La suppression se termine d’elle-même dès qu’il est certain que vous ne serez plus débité.",
+    "Il tuo account è in fase di eliminazione. L’operazione si conclude da sola non appena è certo che non ti verrà addebitato altro.",
+    "Tu cuenta se está eliminando. El proceso termina solo en cuanto sea seguro que no se te volverá a cobrar."
+  ],
+  "Your last payment failed. Update your payment method to get full access back.": [
+    "Deine letzte Zahlung ist fehlgeschlagen. Aktualisiere deine Zahlungsmethode, um wieder vollen Zugang zu haben.",
+    "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour retrouver l’accès complet.",
+    "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per riavere l’accesso completo.",
+    "Tu último pago ha fallado. Actualiza tu método de pago para recuperar el acceso completo."
+  ],
+  "Your last payment failed. Update your payment method to keep full access after your free period.": [
+    "Deine letzte Zahlung ist fehlgeschlagen. Aktualisiere deine Zahlungsmethode, um auch nach deinem kostenlosen Zeitraum vollen Zugang zu haben.",
+    "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour garder l’accès complet après votre période gratuite.",
+    "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per mantenere l’accesso completo dopo il periodo gratuito.",
+    "Tu último pago ha fallado. Actualiza tu método de pago para mantener el acceso completo después de tu periodo gratuito."
   ],
   "Your subscription could not be stopped yet. Your account has not been deleted.": [
     "Dein Abo konnte noch nicht beendet werden. Dein Konto wurde nicht gelöscht.",
@@ -549,11 +570,17 @@ export const messages = {
     "La verifica non è riuscita. Riprova.",
     "La comprobación ha fallado. Inténtalo de nuevo."
   ],
-  "The check is still pending. Retry to resume the same task.": [
-    "Die Prüfung läuft noch. Versuche es erneut, um dieselbe Aufgabe fortzusetzen.",
-    "La vérification est en attente. Réessayez pour reprendre la même tâche.",
-    "La verifica è ancora in attesa. Riprova per riprendere la stessa attività.",
-    "La comprobación sigue pendiente. Inténtalo de nuevo para reanudar la misma tarea."
+  "This check is taking longer than usual. Check again to see whether it has finished.": [
+    "Diese Prüfung dauert länger als üblich. Prüfe erneut, ob sie fertig ist.",
+    "Cette vérification prend plus de temps que d’habitude. Vérifiez à nouveau si elle est terminée.",
+    "Questa verifica richiede più tempo del solito. Controlla di nuovo se è terminata.",
+    "Esta comprobación está tardando más de lo habitual. Comprueba de nuevo si ha terminado."
+  ],
+  "This check is taking longer than usual. Press Search to see whether it has finished.": [
+    "Diese Prüfung dauert länger als üblich. Drücke „Suchen“, um zu sehen, ob sie fertig ist.",
+    "Cette vérification prend plus de temps que d’habitude. Appuyez sur « Rechercher » pour voir si elle est terminée.",
+    "Questa verifica richiede più tempo del solito. Premi «Cerca» per vedere se è terminata.",
+    "Esta comprobación está tardando más de lo habitual. Pulsa «Buscar» para ver si ha terminado."
   ],
   "Try again after {seconds} seconds.": [
     "Versuche es nach {seconds} Sekunden erneut.",
@@ -1667,6 +1694,12 @@ export const messages = {
     "La ricerca delle aziende ha raggiunto il limite di Justup per gli ultimi 32 giorni. Riprova tra qualche giorno: ogni giorno alle 00:00 UTC si libera nuovo margine.",
     "La búsqueda de empresas ha alcanzado el límite de Justup para los últimos 32 días. Vuelve a intentarlo en unos días; cada día a las 00:00 UTC se libera margen."
   ],
+  "We couldn’t confirm the company on this website. Check the address or try the company’s full name.": [
+    "Wir konnten das Unternehmen auf dieser Website nicht bestätigen. Prüfe die Adresse oder versuche es mit dem vollständigen Namen des Unternehmens.",
+    "Nous n’avons pas pu confirmer l’entreprise sur ce site. Vérifiez l’adresse ou essayez le nom complet de l’entreprise.",
+    "Non siamo riusciti a confermare l’azienda su questo sito. Controlla l’indirizzo o prova con il nome completo dell’azienda.",
+    "No pudimos confirmar la empresa en esta web. Comprueba la dirección o prueba con el nombre completo de la empresa."
+  ],
   "We couldn’t confidently identify this company. Try its website or full name.": [
     "Wir konnten dieses Unternehmen nicht eindeutig identifizieren. Versuche es mit seiner Website oder dem vollständigen Namen.",
     "Nous n’avons pas pu identifier cette entreprise avec certitude. Essayez son site ou son nom complet.",
@@ -1686,6 +1719,15 @@ export const messages = {
     "En seguimiento"
   ],
   "Your company requests": ["Deine Unternehmensanfragen", "Vos demandes d’entreprise", "Le tue richieste di aziende", "Tus solicitudes de empresas"],
+  "Delete request": ["Anfrage löschen", "Supprimer la demande", "Elimina la richiesta", "Eliminar solicitud"],
+  "Delete request: {company}": ["Anfrage löschen: {company}", "Supprimer la demande : {company}", "Elimina la richiesta: {company}", "Eliminar solicitud: {company}"],
+  "Delete this request?": ["Diese Anfrage löschen?", "Supprimer cette demande ?", "Eliminare questa richiesta?", "¿Eliminar esta solicitud?"],
+  "Keep request": ["Anfrage behalten", "Conserver la demande", "Mantieni la richiesta", "Mantener solicitud"],
+  "Your request has been deleted.": ["Deine Anfrage wurde gelöscht.", "Votre demande a été supprimée.", "La tua richiesta è stata eliminata.", "Tu solicitud se ha eliminado."],
+  "Your request for {company} will be deleted. The company stays in the catalogue. If you follow it, you still will.": ["Deine Anfrage zu {company} wird gelöscht. Das Unternehmen bleibt im Katalog. Wenn du ihm folgst, bleibt das so.", "Votre demande concernant {company} sera supprimée. L’entreprise reste dans le catalogue. Si vous la suivez, vous continuerez à la suivre.", "La tua richiesta per {company} verrà eliminata. L’azienda resta nel catalogo. Se la segui, continuerai a seguirla.", "Se eliminará tu solicitud de {company}. La empresa permanece en el catálogo. Si la sigues, eso no cambia."],
+  "This request for {company} will be deleted. Your other request for it stays.": ["Diese Anfrage zu {company} wird gelöscht. Deine andere Anfrage dazu bleibt.", "Cette demande concernant {company} sera supprimée. Votre autre demande est conservée.", "Questa richiesta per {company} verrà eliminata. L’altra tua richiesta resta.", "Se eliminará esta solicitud de {company}. Tu otra solicitud se mantiene."],
+  "This request for {company} will be deleted. Your other requests for it stay.": ["Diese Anfrage zu {company} wird gelöscht. Deine anderen Anfragen dazu bleiben.", "Cette demande concernant {company} sera supprimée. Vos autres demandes sont conservées.", "Questa richiesta per {company} verrà eliminata. Le altre tue richieste restano.", "Se eliminará esta solicitud de {company}. Tus otras solicitudes se mantienen."],
+  "Your request for {company} will be deleted. We’re still adding the company, so you’ll no longer see or follow it.": ["Deine Anfrage zu {company} wird gelöscht. Wir nehmen das Unternehmen noch auf, daher siehst du es danach nicht mehr und folgst ihm nicht mehr.", "Votre demande concernant {company} sera supprimée. Nous sommes encore en train d’ajouter l’entreprise : vous ne la verrez plus et ne la suivrez plus.", "La tua richiesta per {company} verrà eliminata. Stiamo ancora aggiungendo l’azienda, quindi non la vedrai e non la seguirai più.", "Se eliminará tu solicitud de {company}. Todavía estamos añadiendo la empresa, así que ya no la verás ni la seguirás."],
   "Refresh company requests": ["Unternehmensanfragen aktualisieren", "Actualiser les demandes d’entreprise", "Aggiorna le richieste di aziende", "Actualizar solicitudes de empresas"],
   "Listings updated {time}": ["Stellenanzeigen aktualisiert: {time}", "Offres mises à jour : {time}", "Annunci aggiornati: {time}", "Ofertas actualizadas: {time}"],
   "In the company catalogue": ["Im Unternehmenskatalog", "Dans le catalogue des entreprises", "Nel catalogo delle aziende", "En el catálogo de empresas"],
