@@ -96,6 +96,8 @@ export function stripeHostedUrl(kind, value) {
       if ([...url.searchParams.keys()].join(',') !== 'secret'
           || !/^test_[A-Za-z0-9_-]+$/.test(url.searchParams.get('secret') ?? '')) fail();
     } else fail();
+  } else if (kind === 'invoice') {
+    if (url.hostname !== 'invoice.stripe.com' || !/^\/i\/acct_[A-Za-z0-9]+\/test_[A-Za-z0-9_-]+$/.test(url.pathname) || url.hash) fail();
   } else fail();
   return value;
 }
@@ -103,6 +105,8 @@ export function stripeHostedUrl(kind, value) {
 // Where Stripe sends the reader back: the membership page in their language. `billing=return` only asks the
 // page to have the payment checked; it says nothing about the outcome.
 const RETURN = '?billing=return#membership';
+// The reader's language, in which Stripe shows its pages.
+const LOCALES = ['en','de','fr','it','es'];
 export function stripeReturnUrl(origin, locale) {
   return returnUrl(`${origin}/${locale === 'en' ? '' : `${locale}/`}${RETURN}`);
 }
@@ -115,13 +119,13 @@ function returnUrl(value) {
   return url.href;
 }
 
-export function stripeCheckoutFields({plan, prices, customerId, billingReference, returnTo, expiresAt, now = Date.now()} = {}) {
+export function stripeCheckoutFields({plan, prices, customerId, billingReference, returnTo, locale, expiresAt, now = Date.now()} = {}) {
   priceIds(prices);
-  if (!['weekly','monthly'].includes(plan) || !id(customerId,'cus') || !ref(billingReference)
+  if (!['weekly','monthly'].includes(plan) || !id(customerId,'cus') || !ref(billingReference) || !LOCALES.includes(locale)
       || !Number.isSafeInteger(now) || !timestamp(expiresAt)
       || expiresAt * 1000 < now + 30 * 60_000 || expiresAt * 1000 > now + 31 * 60_000) fail();
   return {
-    mode:'subscription', customer:customerId, client_reference_id:billingReference,
+    mode:'subscription', locale, customer:customerId, client_reference_id:billingReference,
     'metadata[justup_reference]':billingReference,
     'subscription_data[metadata][justup_reference]':billingReference,
     'line_items[0][price]':prices[plan], 'line_items[0][quantity]':'1',
@@ -134,9 +138,9 @@ export function stripeCheckoutFields({plan, prices, customerId, billingReference
   };
 }
 
-export function stripePortalFields({customerId, configurationId, returnTo} = {}) {
-  if (!id(customerId,'cus') || !id(configurationId,'bpc')) fail();
-  return {customer:customerId, configuration:configurationId, return_url:returnUrl(returnTo)};
+export function stripePortalFields({customerId, configurationId, returnTo, locale} = {}) {
+  if (!id(customerId,'cus') || !id(configurationId,'bpc') || !LOCALES.includes(locale)) fail();
+  return {customer:customerId, locale, configuration:configurationId, return_url:returnUrl(returnTo)};
 }
 
 function subscriptionEvidence(subscription, binding, prices) {
@@ -209,21 +213,35 @@ const latest = periods => periods.reduce((newest, period) => !newest || period.p
 /** Stripe can still renew or collect this subscription. */
 export const stripeSubscriptionLive = subscription => !['canceled','incomplete_expired'].includes(subscription.status);
 
-/** The subscription will not renew: cancelled, or to be cancelled at a set time. The portal may set either field. */
+/** The subscription will not renew after its current period. A later `cancel_at` lets it renew until then. */
 export const stripeRenewalStopped = subscription => !stripeSubscriptionLive(subscription)
-  || subscription.cancel_at_period_end === true || subscription.cancel_at != null;
+  || subscription.cancel_at_period_end === true
+  || subscription.cancel_at != null && subscription.cancel_at <= subscription.items?.data?.[0]?.current_period_end;
+
+/** A renewal that stays unpaid this long after the paid period is given up: little of its time would be left. */
+export const STRIPE_GIVE_UP_MS = {weekly:3 * DAY, monthly:14 * DAY};
 
 /**
  * What a refund or dispute asks of a live subscription. A full refund of the current period ends it at once. A
- * dispute, on this period or an earlier one, lets the paid period run out and stops the renewal.
+ * dispute, on this period or an earlier one, lets the paid period run out and stops the renewal; if that period is
+ * over, the next one is already being charged and the subscription ends at once. So does one whose renewal failed
+ * and stayed unpaid too long, or was cancelled before.
  */
-export function stripeRequiredStop({subscription,settledPeriods=[],earlierDispute=false} = {}) {
+export function stripeRequiredStop({subscription,settledPeriods=[],earlierDispute=false,now} = {}) {
+  if (!Number.isSafeInteger(now)) fail();
   if (!stripeSubscriptionLive(subscription)) return null;
-  if (latest(settledPeriods)?.refunded) return 'now';
-  return (earlierDispute || settledPeriods.some(period => period.disputed)) && !stripeRenewalStopped(subscription) ? 'at_period_end' : null;
+  const newest = latest(settledPeriods), item = subscription.items?.data?.[0], owed = ['past_due','unpaid'].includes(subscription.status);
+  if (newest?.refunded) return 'now';
+  // The current period is the unpaid one, so it began when the paid time ended.
+  if (owed && now >= item.current_period_start * 1000 + STRIPE_GIVE_UP_MS[item.price.recurring.interval === 'week' ? 'weekly' : 'monthly']) return 'now';
+  // The reader does not want this renewal, and Stripe would go on trying to charge it.
+  if (owed && stripeRenewalStopped(subscription)) return 'now';
+  if (!earlierDispute && !settledPeriods.some(period => period.disputed)) return null;
+  if (!newest || newest.paidThroughAt <= now) return 'now';
+  return stripeRenewalStopped(subscription) ? null : 'at_period_end';
 }
 
-export function stripeEntitlementSnapshot({subscription,settledPeriods=[],binding,prices,observedAt} = {}) {
+export function stripeEntitlementSnapshot({subscription,settledPeriods=[],newestInvoice=null,binding,prices,observedAt} = {}) {
   const {plan} = subscriptionEvidence(subscription,binding,prices);
   if (!Number.isSafeInteger(observedAt) || observedAt <= 0 || !Array.isArray(settledPeriods)
       || settledPeriods.length > 2) fail();
@@ -235,9 +253,14 @@ export function stripeEntitlementSnapshot({subscription,settledPeriods=[],bindin
   }
   const newest = latest(settledPeriods), paidThroughAt = newest?.paidThroughAt ?? null;
   const canKeepPaidPeriod = ['active','past_due','unpaid','canceled'].includes(subscription.status) && !newest?.refunded;
-  const status = !canKeepPaidPeriod ? 'ended' : ['past_due','unpaid'].includes(subscription.status) ? 'past_due'
-    : stripeRenewalStopped(subscription) ? 'cancelled' : 'active';
-  return {accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt,status,plan,
+  // A first payment that is still open is owed like a failed renewal. A renewal not attempted yet is still being
+  // billed, also when the reader has already cancelled the period it pays for.
+  const owed = ['incomplete','past_due','unpaid'].includes(subscription.status) && !newest?.refunded;
+  const beingBilled = subscription.status === 'active' && ['draft','open'].includes(newestInvoice?.status) && newestInvoice.attempt_count === 0;
+  const status = owed ? 'past_due' : !canKeepPaidPeriod ? 'ended'
+    : stripeRenewalStopped(subscription) && !beingBilled ? 'cancelled' : 'active';
+  // `status` stays active while a renewal is being billed; `renewalStopped` says whether another one follows.
+  return {accountId:binding.accountId,subscriptionId:binding.subscriptionId,observedAt,status,plan,renewalStopped:stripeRenewalStopped(subscription),
     paidThroughAt:status === 'ended' ? null : paidThroughAt};
 }
 

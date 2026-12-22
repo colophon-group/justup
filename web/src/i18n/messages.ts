@@ -439,23 +439,23 @@ export const messages = {
     "Con questo account non è possibile attivare un abbonamento.",
     "Con esta cuenta no se puede contratar una suscripción."
   ],
-  "We are making sure you will not be charged again. Try deleting your account again in a moment.": [
-    "Wir stellen sicher, dass dir nichts mehr berechnet wird. Versuche gleich noch einmal, dein Konto zu löschen.",
-    "Nous vérifions que plus rien ne vous sera facturé. Réessayez de supprimer votre compte dans un instant.",
-    "Ci assicuriamo che non ti venga addebitato altro. Riprova a eliminare l’account tra un momento.",
-    "Nos aseguramos de que no se te cobre nada más. Intenta eliminar tu cuenta de nuevo en un momento."
+  "Your account is being deleted.": [
+    "Dein Konto wird gelöscht.",
+    "Votre compte est en cours de suppression.",
+    "Il tuo account è in fase di eliminazione.",
+    "Tu cuenta se está eliminando."
+  ],
+  "Your account is being deleted. This finishes by itself as soon as it is certain that you will not be charged again.": [
+    "Dein Konto wird gelöscht. Das wird von selbst abgeschlossen, sobald feststeht, dass dir nichts mehr berechnet wird.",
+    "Votre compte est en cours de suppression. Elle se termine d’elle-même dès qu’il est certain que vous ne serez plus débité.",
+    "Il tuo account è in fase di eliminazione. L’operazione si conclude da sola non appena è certo che non ti verrà addebitato altro.",
+    "Tu cuenta se está eliminando. El proceso termina solo en cuanto sea seguro que no se te volverá a cobrar."
   ],
   "Your last payment failed. Update your payment method to get full access back.": [
     "Deine letzte Zahlung ist fehlgeschlagen. Aktualisiere deine Zahlungsmethode, um wieder vollen Zugang zu haben.",
     "Votre dernier paiement a échoué. Mettez à jour votre moyen de paiement pour retrouver l’accès complet.",
     "Il tuo ultimo pagamento non è riuscito. Aggiorna il metodo di pagamento per riavere l’accesso completo.",
     "Tu último pago ha fallado. Actualiza tu método de pago para recuperar el acceso completo."
-  ],
-  "A payment you started has not been confirmed yet. Try deleting your account again in ten minutes.": [
-    "Eine von dir begonnene Zahlung ist noch nicht bestätigt. Versuche in zehn Minuten noch einmal, dein Konto zu löschen.",
-    "Un paiement que vous avez commencé n’est pas encore confirmé. Réessayez de supprimer votre compte dans dix minutes.",
-    "Un pagamento che hai iniziato non è ancora confermato. Riprova a eliminare l’account tra dieci minuti.",
-    "Un pago que iniciaste aún no se ha confirmado. Intenta eliminar tu cuenta de nuevo dentro de diez minutos."
   ],
   "Your subscription could not be stopped yet. Your account has not been deleted.": [
     "Dein Abo konnte noch nicht beendet werden. Dein Konto wurde nicht gelöscht.",

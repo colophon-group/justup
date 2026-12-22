@@ -3,10 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,createHmac} from 'node:crypto';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,unlinkSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {createApplication} from './main.mjs';
+import {dirname,join} from 'node:path';
+import {createApplication,prepareRestoredDatabase} from './main.mjs';
+import {deletionJournalPath} from './deletion-journal.mjs';
 import {createAuth} from './auth.mjs';
 import {createRunner} from './runner.mjs';
 import {createBillingRunnerHooks} from './runner-adapter.mjs';
@@ -25,7 +26,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
   const config={dbPath:':memory:',sourceCommit:'a'.repeat(40),buildIdentity:'b'.repeat(64),csrfSecret:'c'.repeat(32),
     allowedOrigin:ORIGIN,privacyUrl:`${ORIGIN}/privacy.html`,usageUrl:`${ORIGIN}/usage.html`,policiesReviewed:true,policyVersion:'test-v1',policyAssetProof:syntheticPolicyProof({origin:ORIGIN,sourceCommit:'a'.repeat(40),version:'test-v1'}),requiresInvitation:false,
     stripeBilling:{...base,webhookSecret:'whsec_synthetic_endpoint_secret_value'},readiness:()=>({capabilities:{stripeBilling:true}}),...storage};
-  let app=await createApplication({config,now});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
+  const events=[],report=event=>events.push(event);let app=await createApplication({config,now,report});t.after(()=>app.close());let api=app.services.find(service=>service.stripeBilling);
   const state={customer:null,checkouts:[],subscription:null,invoice:null,intent:null,charge:null,calls:[],customerKeys:[],terminationKeys:[],unavailable:false};
   function called(name){state.calls.push(name);if(state.unavailable)throw Object.assign(new Error('synthetic private failure'),{code:'provider_unavailable'});}
   const client={
@@ -36,20 +37,21 @@ async function fixture(t,{storage={},hooks={}}={}) {
     async createCheckout(fields){called('checkout-create');await hooks.checkout?.();const identifier=`cs_test_Owner${state.checkouts.length||''}`,value={id:identifier,object:'checkout.session',livemode:false,mode:'subscription',status:'open',customer:fields.customer,client_reference_id:fields.client_reference_id,
       metadata:{justup_reference:fields['metadata[justup_reference]']},expires_at:Number(fields.expires_at),url:`https://checkout.stripe.com/c/pay/${identifier}#synthetic`,subscription:null,line_price:fields['line_items[0][price]']};state.checkouts.unshift(value);return structuredClone(value);},
     async retrieveCheckout(identifier){called('checkout-read');return structuredClone(state.checkouts.find(value=>value.id===identifier));},
-    async retrievePortalConfiguration(){called('portal-config');return {id:'bpc_Justup',object:'billing_portal.configuration',livemode:false,active:true,features:{subscription_update:{enabled:false},subscription_cancel:{enabled:true,mode:'at_period_end'}}};},
+    async retrievePortalConfiguration(){called('portal-config');return {id:'bpc_Justup',object:'billing_portal.configuration',livemode:false,active:true,features:{subscription_update:{enabled:false},payment_method_update:{enabled:state.cardUpdate!==false},subscription_cancel:{enabled:true,mode:'at_period_end'}}};},
     async createPortal(fields){called('portal-create');return {id:'bps_Owner',object:'billing_portal.session',livemode:false,customer:fields.customer,configuration:fields.configuration,url:'https://billing.stripe.com/p/session/test_Synthetic'};},
     async retrieveSubscription(identifier){called('subscription-read');await hooks.subscription?.();return structuredClone(state.previousSubscription?.id===identifier?state.previousSubscription:state.subscription);},
-    async retrieveInvoice(identifier){called('invoice-read');if(identifier==='in_Unpaid')return {id:identifier,object:'invoice',livemode:false,customer:'cus_Owner',status:'open'};return structuredClone(state.invoices?.[identifier]??state.invoice);},
+    async retrieveInvoice(identifier){called('invoice-read');if(identifier==='in_Unpaid')return {id:identifier,object:'invoice',livemode:false,customer:'cus_Owner',status:'open',attempt_count:1,hosted_invoice_url:'https://invoice.stripe.com/i/acct_Sandbox/test_Synthetic?s=ap'};return structuredClone(state.invoices?.[identifier]??state.invoice);},
     async retrievePaymentIntent(identifier){called('intent-read');return structuredClone(state.intents?.[identifier]??state.intent);},
     async retrieveCharge(identifier){called('charge-read');const charge=structuredClone(state.charges?.[identifier]??state.charge);await hooks.charge?.();return charge;},
     async listOpenCheckouts(){called('checkout-list');await hooks.checkoutList?.();return list(structuredClone(state.checkouts.filter(value=>value.status==='open')));},
     async listLiveSubscriptions(){called('subscription-list');await hooks.subscriptionList?.();return list(state.subscription&&state.subscription.status!=='canceled'?[structuredClone(state.subscription)]:[]);},
     async expireCheckout(identifier,options){called('checkout-expire');state.terminationKeys.push(options.idempotencyKey);await hooks.expire?.();const value=state.checkouts.find(value=>value.id===identifier);if(value.status!=='open')throw Object.assign(new Error('synthetic refusal'),{code:'provider_unavailable'});value.status='expired';return structuredClone(value);},
     async setRenewal(identifier,renews){called('subscription-renewal');assert.equal(identifier,state.subscription.id);state.subscription.cancel_at_period_end=!renews;return structuredClone(state.subscription);},
+    async stopInvoice({id,status}){called('invoice-stop');assert.equal(id,state.invoice.id);assert.equal(status,state.invoice.status);if(status==='open')state.invoice.status='void';if(status==='draft')state.invoice.auto_advance=false;},
     async cancelSubscription(){called('subscription-cancel');state.subscription.status='canceled';return structuredClone(state.subscription);},
   };
   const queueConfig={...config,stripeBilling:{...base,apiKey:'rk_test_Synthetic'}};
-  let queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client});
+  let queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report});
   const owner=await app.auth.register({username:'person',password:PASSWORD});
   app.store.db.prepare('INSERT INTO access_identities VALUES(?,?,NULL,?)').run(owner.account.id,hash('synthetic verified subject'),at);
   const ctx=(body,path='/account/billing/checkout',method='POST',person=owner)=>({method,path,url:new URL(`${ORIGIN}/api/v1${path}`),body,accountId:person.account.id,sessionHash:hash(person.token),interfaceLocale:'en'});
@@ -79,7 +81,7 @@ async function fixture(t,{storage={},hooks={}}={}) {
     const number=Object.keys(state.invoices??{}).length+1,ids=[state.invoice.id,state.intent.id,state.charge.id];
     state.invoices={...state.invoices,[state.invoice.id]:state.invoice};state.intents={...state.intents,[state.intent.id]:state.intent};state.charges={...state.charges,[state.charge.id]:state.charge};
     const next=value=>JSON.parse(ids.reduce((text,identifier)=>text.replaceAll(identifier,`${identifier.split('_')[0]}_Period${number}`),JSON.stringify(value)));
-    state.invoice={...next(state.invoice),status,billing_reason:'subscription_cycle'};state.invoice.lines.data[0].period=period;state.intent=next(state.intent);state.charge=next(state.charge);
+    state.invoice={...next(state.invoice),status,attempt_count:status==='draft'?0:1,hosted_invoice_url:'https://invoice.stripe.com/i/acct_Sandbox/test_Synthetic?s=ap',billing_reason:'subscription_cycle'};state.invoice.lines.data[0].period=period;state.intent=next(state.intent);state.charge=next(state.charge);
     state.subscription.latest_invoice=state.invoice.id;
   }
   const access=()=>app.auth.accessForAccount(owner.account.id);
@@ -88,8 +90,8 @@ async function fixture(t,{storage={},hooks={}}={}) {
     return {body,signature};}
   function realRunner({observe=true,maintenance=true,onFinished=()=>{},handler}={}){return createRunner({tasks:app.tasks,handlers:{billing_terminate:handler??queue.runTask},
     ...createBillingRunnerHooks({billing:{taskFinished:task=>observe&&queue.taskFinished?.(task),reconcileCompletedTasks:()=>maintenance&&queue.reconcileCompletedTasks?.(),scheduleChecks:()=>maintenance&&queue.scheduleChecks()},onTaskFinished:onFinished,beforeClaim:()=>{}})}); }
-  async function reopen(){await app.close();app=await createApplication({config,now});api=app.services.find(service=>service.stripeBilling);queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client});}
-  return {get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,ctx,start,work,settle,paid,renew,access,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
+  async function reopen(){await app.close();app=await createApplication({config,now,report});api=app.services.find(service=>service.stripeBilling);queue=createStripeBillingRunner({db:app.store.db,tasks:app.tasks,config:queueConfig,now,client,report});}
+  return {events,get app(){return app;},get api(){return api;},get queue(){return queue;},config,queueConfig,state,owner,ctx,start,work,settle,paid,renew,access,notification,now,reopen,realRunner,advance:ms=>{at+=ms;}};
 }
 
 function retainSyntheticHistory(f,count){
@@ -158,7 +160,7 @@ test('a renewal being billed keeps access for at most three hours, and only unti
     f.advance(3_600_000);
     if(outcome==='paid'){f.state.invoice.status='paid';await f.settle();assert.equal(f.access().until,new Date(end+7*86_400_000).toISOString());}
     if(outcome==='failed'){
-      f.state.invoice.status='open';f.state.subscription.status='past_due';await f.settle();assert.equal(f.access().kind,'past_due');assert.equal(f.access().fullAccess,false);
+      f.state.invoice.status='open';f.state.invoice.attempt_count=1;f.state.subscription.status='past_due';await f.settle();assert.equal(f.access().kind,'past_due');assert.equal(f.access().fullAccess,false);
       const billing=f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing;assert.equal(billing.canCheckout,false);assert.equal(billing.canManage,true);
       assert.throws(()=>f.start('buy-again'),{code:'billing_payment_due'});
       f.state.invoice.status='paid';f.state.subscription.status='active';f.advance(86_400_000);await f.settle();assert.equal(f.access().kind,'paid');
@@ -229,8 +231,8 @@ test('a deletion whose attempts fail is tried again without the reader, also aft
 
 test('deletion waits only while a session whose creation went unanswered can still appear',async t=>{
   const f=await fixture(t,{hooks:{checkout:()=>{throw new Error('synthetic lost response');}}});f.start();await f.work();
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_checkout_unconfirmed'});assert.equal((await f.work()).result.errorCode,'billing_termination_pending');f.api.cleanup();
-  f.advance(5*60_000);await f.settle();f.api.cleanup();await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_checkout_unconfirmed'});
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});assert.equal((await f.work()).result.errorCode,'billing_termination_pending');f.api.cleanup();
+  f.advance(5*60_000);await f.settle();f.api.cleanup();await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
   f.advance(4*60_000);await f.settle();f.api.cleanup();assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
 });
 
@@ -247,7 +249,7 @@ test('password-confirmed deletion keeps all data until termination, then erases 
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
   assert.ok(f.app.auth.session(f.owner.token));assert.equal(f.app.auth.session(f.owner.token).access.fullAccess,false);
   assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.subscription.status,'canceled');
-  assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});f.app.afterPrivateTransaction();
+  assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
   for(const table of ['auth_accounts','auth_sessions','access_identities','access_free_periods','access_subscriptions','access_billing_events','justup_billing_accounts','justup_billing_operations','justup_billing_charges','justup_tasks'])assert.equal(f.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
   f.api.handleWebhook(f.notification('evt_Late'));assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_billing_accounts').get().n,0);
 });
@@ -390,10 +392,9 @@ test('a refund reported while a check is reading is settled by the next one',asy
 });
 
 for(const restart of [false,'restart','upgrade'])test(`an unseen old subscription cannot take replacement ownership${restart?` after cleanup and ${restart}`:''}`,async t=>{
-  const directory=mkdtempSync(join(tmpdir(),'justup-billing-generation-')),backupDir=join(directory,'backups'),privateGenerationPath=join(directory,'private-generation');
-  mkdirSync(backupDir,{mode:0o700});writeFileSync(privateGenerationPath,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\n',{mode:0o600});
+  const directory=mkdtempSync(join(tmpdir(),'justup-billing-generation-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  const f=await fixture(t,{storage:{dbPath:join(directory,'billing.sqlite'),backupDir,privateGenerationPath}});f.start();await f.work();f.paid();
+  const f=await fixture(t,{storage:{dbPath:join(directory,'billing.sqlite')}});f.start();await f.work();f.paid();
   const period={start:f.now()/1000-604740,end:f.now()/1000+60};
   Object.assign(f.state.subscription.items.data[0],{current_period_start:period.start,current_period_end:period.end});f.state.invoice.lines.data[0].period=period;
   f.api.handleWebhook(f.notification());await f.work();
@@ -695,9 +696,9 @@ test('a checkout that failed before a mutation can reconcile its prior binding a
 
 
 for(const legacy of ['single','unknown_customer','unknown_customer_failed','missing_history'])test(`legacy ${legacy} accounts keep their purchase or can be deleted`,async t=>{
-  const directory=mkdtempSync(join(tmpdir(),'justup-billing-legacy-')),backupDir=join(directory,'backups'),privateGenerationPath=join(directory,'private-generation');
-  mkdirSync(backupDir,{mode:0o700});writeFileSync(privateGenerationPath,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\n',{mode:0o600});t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  const f=await fixture(t,{storage:{dbPath:join(directory,'billing.sqlite'),backupDir,privateGenerationPath},hooks:legacy==='single'?{}:{customer:()=>{throw new Error('synthetic lost customer response');}}});
+  const directory=mkdtempSync(join(tmpdir(),'justup-billing-legacy-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const f=await fixture(t,{storage:{dbPath:join(directory,'billing.sqlite')},hooks:legacy==='single'?{}:{customer:()=>{throw new Error('synthetic lost customer response');}}});
   const first=f.start();await f.work();
   if(legacy==='single')f.paid();
   else if(legacy==='unknown_customer_failed'){
@@ -715,158 +716,130 @@ for(const legacy of ['single','unknown_customer','unknown_customer_failed','miss
     f.api.handleWebhook(f.notification('evt_LegacySingle'));assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.app.auth.session(f.owner.token).access.kind,'paid');
   }else{
     await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-    assert.equal((await f.work()).result.status,'succeeded');assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});f.app.afterPrivateTransaction();
+    assert.equal((await f.work()).result.status,'succeeded');assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
   }
 });
 
 
 async function durableFixture(t,options={}){
-  const directory=mkdtempSync(join(tmpdir(),'justup-billing-receipt-')),backupDir=join(directory,'backups'),privateGenerationPath=join(directory,'private-generation');
-  mkdirSync(backupDir,{mode:0o700});writeFileSync(privateGenerationPath,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\n',{mode:0o600});
-  const f=await fixture(t,{...options,storage:{...options.storage,dbPath:join(directory,'billing.sqlite'),backupDir,privateGenerationPath}});t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  return {f,backupDir,privateGenerationPath};
+  const directory=mkdtempSync(join(tmpdir(),'justup-billing-receipt-'));
+  const f=await fixture(t,{...options,storage:{...options.storage,dbPath:join(directory,'billing.sqlite')}});t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  return f;
 }
 
-for(const recovery of ['startup','beforeClaim','observed','committed'])test(`terminal completion ${recovery} is released only by protected API cleanup`,async t=>{
-  const observed=['observed','committed'].includes(recovery);
-  const {f,backupDir,privateGenerationPath}=await durableFixture(t);f.start();await f.work();
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const op=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get();let finished=0;
-  const handler=recovery==='committed'?async(task,options)=>{const result=await f.queue.runTask(task,options);assert.equal(f.app.tasks.complete(task.id,task.leaseToken,{status:result.status,output:result.output??null,errorCode:result.errorCode??null}),true);return {...result,committed:true};}:undefined;
-  const runner=f.realRunner({observe:observed,handler,onFinished:task=>{finished++;assert.equal(f.app.tasks.get(task.ownerId,task.id).status,'succeeded');}});
-  assert.equal(await runner.runOnce(),true);assert.equal(finished,1);assert.ok(f.app.tasks.get(f.owner.account.id,op.task_id));
-  assert.equal(f.app.store.db.prepare('SELECT resource_kind FROM justup_billing_operations WHERE id=?').get(op.id).resource_kind,observed?'termination_receipt':null);
-  const generation=readFileSync(privateGenerationPath,'utf8');writeFileSync(join(backupDir,'before-release.sqlite'),'synthetic retained backup',{mode:0o600});
-  if(!observed){f.api.cleanup();assert.ok(f.app.tasks.get(f.owner.account.id,op.task_id));assert.equal(readFileSync(privateGenerationPath,'utf8'),generation);}
-  if(recovery==='beforeClaim')assert.equal(await f.realRunner().runOnce(),false);else if(recovery!=='committed')await f.reopen();
-  if(!observed){assert.ok(f.app.tasks.get(f.owner.account.id,op.task_id));assert.equal(readFileSync(privateGenerationPath,'utf8'),generation);}
-  f.api.cleanup();assert.equal(f.app.tasks.get(f.owner.account.id,op.task_id),null);
-  assert.equal(f.app.store.db.prepare('SELECT task_id FROM justup_billing_operations WHERE id=?').get(op.id).task_id,null);
-  assert.notEqual(readFileSync(privateGenerationPath,'utf8'),generation);assert.equal(existsSync(join(backupDir,'before-release.sqlite')),false);assert.equal(existsSync(`${privateGenerationPath}.pending`),false);
-  assert.ok(f.app.auth.session(f.owner.token));assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});f.app.afterPrivateTransaction();
+const DAY=86_400_000;
+async function subscriber(t,options={}){const f=await durableFixture(t,{...options,storage:{sessionTtlMs:60*DAY,...options.storage}});f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();assert.equal(f.access().kind,'paid');
+  return Object.assign(f,{end:()=>f.state.subscription.items.data[0].current_period_end*1000});}
+const dispute=(f,charge='ch_Owner')=>f.api.handleWebhook(f.notification('evt_Dispute',{id:'dp_Owner',object:'dispute',livemode:false,charge},'charge.dispute.created'));
+// The renewal of the running period: a draft, then (`failed`) an open invoice whose first attempt failed.
+async function renewal(f,failed){f.advance(f.end()-f.now()+60_000);f.renew('draft');await f.settle();if(failed){f.advance(3_600_000);f.state.subscription.status='past_due';Object.assign(f.state.invoice,{status:'open',attempt_count:1});await f.settle();assert.equal(f.access().kind,'past_due');}}
+
+for(const [outcome,expected] of [['active','paid'],['canceled','cancelled'],['refunded','expired']])test(`a restored paid subscription waits for Stripe and follows it when ${outcome}`,async t=>{
+  const f=await subscriber(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');
+  f.app.store.db.prepare('VACUUM INTO ?').run(restored);if(outcome==='refunded')Object.assign(f.state.charge,{amount_refunded:100,refunded:true});else f.state.subscription.status=outcome;
+  assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).subscriptionsPaused,1);
+  f.config.dbPath=restored;await f.reopen();assert.equal(f.access().kind,'pending');assert.equal(f.access().fullAccess,false);
+  assert.equal(await f.settle(),1);assert.equal(f.access().kind,expected);assert.deepEqual(f.events,[]);
 });
 
-test('more than sixteen completed termination cycles reuse the reserve while final DELETE is delayed',async t=>{
-  const f=await fixture(t);f.start();await f.work();const runner=f.realRunner(),db=f.app.store.db;let canonical;
-  for(let cycle=0;cycle<18;cycle++){
-    await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-    const op=db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get();
-    canonical??=op;assert.equal(op.id,canonical.id);assert.equal(op.created_at,canonical.created_at);
-    assert.equal(await runner.runOnce(),true);assert.ok(f.app.tasks.get(f.owner.account.id,op.task_id));
-    f.api.cleanup();assert.equal(f.app.tasks.get(f.owner.account.id,op.task_id),null);
-    assert.equal(db.prepare("SELECT count(*) n FROM justup_tasks WHERE kind='billing_terminate'").get().n,0);
-    // A restore withdraws the proof.
-    assert.ok(f.app.auth.session(f.owner.token));if(cycle<17){db.exec('UPDATE justup_billing_accounts SET termination_revision=NULL,termination_verified_at=NULL');f.advance(31_001);}
+test('an account whose check keeps failing is told to the operator once, and stays paused after a restore',async t=>{
+  const f=await subscriber(t);f.api.pauseRestoredSubscriptions();f.state.charge.currency='eur';
+  for(let failure=0;failure<6;failure++){await f.settle();f.advance(3_600_000);}
+  assert.equal(f.access().kind,'pending');assert.deepEqual(f.events,[{event:'billing_check_unresolved',accountId:f.owner.account.id,reason:'billing_evidence_invalid'}]);
+  f.state.charge.currency='usd';await f.settle();assert.equal(f.access().kind,'paid');
+  // The next trouble is told again.
+  f.state.unavailable=true;f.advance(DAY);for(let failure=0;failure<4;failure++){await f.settle();f.advance(3_600_000);}assert.equal(f.events.length,2);assert.equal(f.access().kind,'paid');
+});
+
+test('an account with a full queue of its own is checked, and one that cannot be queued does not hold up the others',async t=>{
+  const f=await subscriber(t),{db}=f.app.store;
+  for(let index=0;index<4;index++)f.app.tasks.enqueue({ownerId:f.owner.account.id,kind:'synthetic_work',requestKey:`own-${index}`,payload:{}});
+  const other=await f.app.auth.register({username:'other',password:PASSWORD});
+  db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,customer_id,locale,policy_key,next_check_at) VALUES(?,'reference','cus_Other','en','x',1)").run(other.account.id);
+  const due=owner=>db.prepare('SELECT next_check_at FROM justup_billing_accounts WHERE account_id=?').get(owner).next_check_at;
+  db.prepare('UPDATE justup_billing_accounts SET next_check_at=2 WHERE account_id=?').run(f.owner.account.id);
+  const {enqueue}=f.app.tasks;f.app.tasks.enqueue=input=>{if(input.ownerId===other.account.id)throw Object.assign(new Error('synthetic full queue'),{code:'queue_busy',status:429});return enqueue(input);};
+  f.queue.scheduleChecks();f.app.tasks.enqueue=enqueue;
+  assert.equal(due(other.account.id),f.now()+60_000);assert.equal(due(f.owner.account.id),null);
+  assert.equal(db.prepare("SELECT count(*) n FROM justup_tasks WHERE owner_id=? AND kind='billing_reconcile' AND status='pending'").get(f.owner.account.id).n,1);
+});
+
+test('a deletion that found no place in the queue is queued later without the reader, and the account then goes by itself',async t=>{
+  const f=await subscriber(t),{enqueue}=f.app.tasks;
+  f.app.tasks.enqueue=()=>{throw Object.assign(new Error('synthetic full queue'),{code:'task_limit',status:429});};
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});f.app.tasks.enqueue=enqueue;
+  assert.equal(await f.settle(),0);f.advance(DAY);f.api.cleanup();f.api.cleanup();
+  assert.deepEqual(f.events,[{event:'account_deletion_overdue',accountId:f.owner.account.id}]);
+  assert.equal(await f.settle(),1);assert.equal(f.state.subscription.status,'canceled');
+  // Maintenance also runs when the API starts.
+  await f.reopen();assert.equal(f.app.auth.session(f.owner.token),null);
+  for(const table of ['auth_accounts','justup_billing_accounts','justup_billing_operations','justup_billing_charges','access_subscriptions'])assert.equal(f.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
+  assert.match(readFileSync(deletionJournalPath(f.config.dbPath),'utf8'),new RegExp(f.owner.account.id));
+});
+
+test('an account deleted while its renewal is a draft leaves nothing that can be charged',async t=>{
+  const f=await subscriber(t);await renewal(f,false);await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
+  assert.equal((await f.work()).result.status,'succeeded');assert.equal(f.state.subscription.status,'canceled');assert.equal(f.state.invoice.auto_advance,false);
+});
+
+test('a restore repeats the deletion of an account the backup knows as a subscriber',async t=>{
+  const f=await subscriber(t),live=f.config.dbPath,restored=join(dirname(live),'restored.sqlite');f.app.store.db.prepare('VACUUM INTO ?').run(restored);
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});await f.work();assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
+  assert.equal((await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(live),now:f.now})).deletionsRepeated,1);
+  f.config.dbPath=restored;await f.reopen();for(const table of ['auth_accounts','justup_billing_accounts','justup_billing_charges'])assert.equal(f.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
+});
+
+test('a payment made while the account is being deleted is told to the operator',async t=>{
+  let f;f=await fixture(t,{hooks:{expire:()=>f.paid()}});f.start();await f.work();
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});await f.work();
+  assert.deepEqual(f.events,[{event:'payment_during_deletion',accountId:f.owner.account.id,subscriptionId:'sub_Owner'}]);
+});
+
+for(const failed of [false,true])test(`a dispute while the next renewal is ${failed?'unpaid':'being billed'} ends the subscription before it can charge`,async t=>{
+  const f=await subscriber(t);await renewal(f,failed);f.state.charges.ch_Owner.disputed=true;dispute(f);await f.settle();
+  assert.equal(f.state.subscription.status,'canceled');assert.equal(failed?f.state.invoice.status:f.state.invoice.auto_advance,failed?'void':false);assert.equal(f.access().fullAccess,false);assert.equal(f.access().kind,'expired');
+});
+
+test('a reader with a failed renewal is sent to the page that pays it, others to the portal if it can change the card',async t=>{
+  const f=await subscriber(t),manage=async key=>{const {id}=f.api.handleBilling(f.ctx({requestKey:key},'/account/billing/manage')).body.operation;await f.work();return f.api.handleBilling(f.ctx(undefined,`/account/billing/operations/${id}`,'GET')).body.operation;};
+  assert.equal((await manage('paid')).url,'https://billing.stripe.com/p/session/test_Synthetic');
+  f.state.cardUpdate=false;assert.equal((await manage('no-card')).error.code,'billing_configuration_mismatch');f.state.cardUpdate=true;
+  await renewal(f,true);assert.equal((await manage('due')).url,'https://invoice.stripe.com/i/acct_Sandbox/test_Synthetic?s=ap');
+  f.state.invoice.status='paid';f.state.subscription.status='active';f.advance(600_000);await f.settle();assert.equal(f.access().kind,'paid');
+});
+
+test('a failed renewal is given up after three days on the weekly plan, and its invoice can no longer be paid',async t=>{
+  const f=await subscriber(t),end=f.end();await renewal(f,true);
+  f.advance(end+3*DAY-1-f.now());await f.settle();assert.equal(f.state.subscription.status,'past_due');
+  f.advance(1);await f.settle();assert.equal(f.state.subscription.status,'canceled');assert.equal(f.state.invoice.status,'void');assert.equal(f.access().kind,'expired');
+  f.start('again');assert.equal((await f.work()).result.status,'succeeded');
+});
+
+test('a renewal being billed keeps its allowance after the reader cancels, and a failed attempt then ends the subscription',async t=>{
+  for(const paid of [true,false]){
+    const f=await subscriber(t),end=f.end();await renewal(f,false);f.state.subscription.cancel_at_period_end=true;f.api.handleWebhook(f.notification('evt_Cancel'));await f.settle();
+    assert.equal(f.access().fullAccess,true);assert.equal(f.access().until,new Date(end+3*3_600_000).toISOString());
+    f.advance(3_600_000);Object.assign(f.state.invoice,paid?{status:'paid',attempt_count:1}:{status:'open',attempt_count:1});if(!paid)f.state.subscription.status='past_due';await f.settle();
+    if(paid){assert.equal(f.access().kind,'cancelled');assert.equal(f.access().until,new Date(f.end()).toISOString());}
+    else {assert.equal(f.state.subscription.status,'canceled');assert.equal(f.state.invoice.status,'void');assert.equal(f.access().fullAccess,false);}
   }
-  assert.equal(f.state.terminationKeys[0],`justup/${canonical.id}/expire:cs_test_Owner`);
-  assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
 });
 
-test('failed terminal outcomes are absorbed without deletion authority and retries keep the original mutation keys',async t=>{
-  let failures=2;const f=await fixture(t,{hooks:{expire:()=>{if(failures-->0)throw Error('synthetic response unavailable');}}});f.start();await f.work();const runner=f.realRunner();let canonical;
-  for(let attempt=0;attempt<3;attempt++){
-    await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-    const op=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get();canonical??=op;
-    assert.equal(op.id,canonical.id);assert.equal(op.created_at,canonical.created_at);assert.equal(await runner.runOnce(),true);f.api.cleanup();
-    assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM justup_tasks WHERE kind='billing_terminate'").get().n,0);
-    if(attempt<2){assert.equal(f.app.store.db.prepare('SELECT termination_verified_at FROM justup_billing_accounts').get().termination_verified_at,null);assert.ok(f.app.auth.session(f.owner.token));f.advance(5001);}
-  }
-  assert.equal(f.state.terminationKeys.length,3);assert.ok(f.state.terminationKeys.every(value=>value===f.state.terminationKeys[0]));
-  assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
+test('a date after the current period does not stop its renewal',async t=>{
+  const f=await subscriber(t);f.state.subscription.cancel_at=f.end()/1000+3*86_400;f.api.handleWebhook(f.notification('evt_Later'));await f.settle();assert.equal(f.access().kind,'paid');
+  f.state.subscription.cancel_at=f.end()/1000;f.api.handleWebhook(f.notification('evt_Now'));await f.settle();assert.equal(f.access().kind,'cancelled');
 });
 
-for(const mismatch of ['output','operation','owner','error','canonical_resource'])test(`unabsorbed ${mismatch} evidence retains its cleanup receipt and original operation pointer`,async t=>{
-  const f=await fixture(t);f.start();await f.work();await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const op=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get(),task=f.app.tasks.claim({workerId:'unknown-result',kinds:['billing_terminate'],leaseMs:90_000});
-  if(mismatch==='canonical_resource')f.app.store.db.prepare("UPDATE justup_billing_operations SET resource_kind='unabsorbed_mutation',resource_id='retained-unknown-evidence' WHERE id=?").run(op.id);
-  if(mismatch==='operation')f.app.store.db.prepare('UPDATE justup_tasks SET payload_json=? WHERE id=?').run(JSON.stringify({...task.payload,operationId:'unowned-operation'}),task.id);
-  if(mismatch==='owner')f.app.store.db.prepare('UPDATE justup_tasks SET owner_id=? WHERE id=?').run('unowned-account',task.id);
-  assert.equal(f.app.tasks.complete(task.id,task.leaseToken,{status:'failed',output:mismatch==='output'?{unknownMutation:'only-in-task'}:null,errorCode:mismatch==='error'?'unknown_provider_mutation':'provider_unavailable'}),true);
-  f.queue.taskFinished?.(task);f.queue.reconcileCompletedTasks?.();f.api.cleanup();
-  assert.ok(f.app.store.db.prepare('SELECT 1 FROM justup_tasks WHERE id=?').get(task.id));assert.equal(f.app.tasks.delete(mismatch==='owner'?'unowned-account':task.ownerId,task.id),false);
-  f.advance(5001);await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const after=f.app.store.db.prepare('SELECT * FROM justup_billing_operations WHERE id=?').get(op.id);assert.equal(after.task_id,task.id);assert.equal(after.attempt,op.attempt);assert.equal(after.created_at,op.created_at);
-  if(mismatch==='canonical_resource')assert.equal(after.resource_id,'retained-unknown-evidence');
-  assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM justup_tasks WHERE kind='billing_terminate'").get().n,1);
-  assert.equal(f.app.store.db.prepare('SELECT termination_verified_at FROM justup_billing_accounts').get().termination_verified_at,null);
+test('a dispute is found without its event, and one whose event came before the charge was recorded',async t=>{
+  const f=await subscriber(t);f.advance(7*DAY);f.renew('paid');await f.settle();
+  // Last read a week ago: this check reads it again.
+  f.state.charges.ch_Owner.disputed=true;f.advance(7*DAY);f.renew('paid');await f.settle();assert.equal(f.state.subscription.cancel_at_period_end,true);
+  const early=await fixture(t,{hooks:{charge:()=>{if(!early.sent){early.sent=true;early.state.charge.disputed=true;dispute(early);}}}});
+  early.start();await early.settle();early.paid();early.api.handleWebhook(early.notification());assert.equal(await early.settle(),2);assert.equal(early.state.subscription.cancel_at_period_end,true);
 });
 
-test('protected release and final deleteOwner roll back with the private deletion barrier',async t=>{
-  const {f,privateGenerationPath}=await durableFixture(t);f.start();await f.work();await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const op=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get();await f.realRunner().runOnce();
-  const generation=readFileSync(privateGenerationPath,'utf8');writeFileSync(`${privateGenerationPath}.pending`,'synthetic foreign deletion marker',{mode:0o600});
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD));
-  assert.ok(f.app.tasks.get(f.owner.account.id,op.task_id));assert.equal(f.app.store.db.prepare('SELECT task_id FROM justup_billing_operations WHERE id=?').get(op.id).task_id,op.task_id);assert.equal(readFileSync(privateGenerationPath,'utf8'),generation);
-  unlinkSync(`${privateGenerationPath}.pending`);f.api.cleanup();assert.equal(f.app.tasks.get(f.owner.account.id,op.task_id),null);
-  const owned=f.app.tasks.enqueue({ownerId:f.owner.account.id,kind:'synthetic_private',requestKey:'rollback-delete-owner',payload:{}}),original=f.app.tasks.deleteOwner;
-  f.app.tasks.deleteOwner=owner=>{original(owner);throw Error('synthetic private deletion rollback');};
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD));
-  assert.ok(f.app.auth.session(f.owner.token));assert.ok(f.app.tasks.get(f.owner.account.id,owned.id));assert.ok(f.app.store.db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=?').get(f.owner.account.id));
-  f.app.afterPrivateTransaction();f.app.tasks.deleteOwner=original;assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});f.app.afterPrivateTransaction();
-  assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM justup_tasks WHERE owner_id=?').get(f.owner.account.id).n,0);assert.equal(existsSync(`${privateGenerationPath}.pending`),false);
-});
-
-
-test('committed provider proof cannot erase a running or not-yet-observed terminal cleanup receipt',async t=>{
-  const f=await fixture(t);f.start();await f.work();await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const task=f.app.tasks.claim({workerId:'commit-before-observation',kinds:['billing_terminate'],leaseMs:90_000}),result=await f.queue.runTask(task);
-  assert.equal(result.status,'succeeded');assert.equal(f.app.store.db.prepare('SELECT termination_verified_at FROM justup_billing_accounts').get().termination_verified_at,f.now());
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});assert.equal(f.app.tasks.get(task.ownerId,task.id).status,'running');
-  assert.equal(f.app.tasks.complete(task.id,task.leaseToken,{status:'succeeded',output:null}),true);
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});assert.ok(f.app.tasks.get(task.ownerId,task.id));
-  assert.equal(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing.termination.status,'pending');
-  f.queue.taskFinished(task);f.api.cleanup();assert.equal(f.app.tasks.get(task.ownerId,task.id),null);assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
-});
-
-test('unabsorbed successful cleanup evidence survives 31 days and cannot be overridden by provider proof',async t=>{
-  const f=await fixture(t,{storage:{sessionTtlMs:40*86_400_000}});f.start();await f.work();await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const op=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get();
-  const runner=f.realRunner({handler:async(task,options)=>({...await f.queue.runTask(task,options),output:{unknownMutation:'only-in-receipt'}})});assert.equal(await runner.runOnce(),true);
-  assert.equal(f.app.store.db.prepare('SELECT termination_verified_at FROM justup_billing_accounts').get().termination_verified_at,f.now());
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});assert.ok(f.app.tasks.get(f.owner.account.id,op.task_id));
-  f.advance(31*86_400_000);f.api.refreshAvailability();f.app.tasks.enqueue({ownerId:'retention-probe',kind:'synthetic_retention_probe',requestKey:'after-31-days',payload:{}});
-  assert.equal(f.app.store.db.prepare("SELECT count(*) n FROM justup_tasks WHERE kind='billing_checkout'").get().n,0);
-  f.queue.reconcileCompletedTasks();f.api.cleanup();const retained=f.app.tasks.get(f.owner.account.id,op.task_id);assert.deepEqual(retained.output,{unknownMutation:'only-in-receipt'});
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});assert.ok(f.app.auth.session(f.owner.token));
-  assert.equal(f.app.store.db.prepare('SELECT task_id,created_at FROM justup_billing_operations WHERE id=?').get(op.id).task_id,op.task_id);
-});
-
-
-test('billing completion hooks preserve the Wire pre-claim fence and survive a records callback failure',async t=>{
-  const f=await fixture(t);f.start();await f.work();await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const op=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get(),events=[];
-  const blocked=createRunner({tasks:f.app.tasks,handlers:{billing_terminate:f.queue.runTask},...createBillingRunnerHooks({billing:{taskFinished:()=>events.push('billing'),reconcileCompletedTasks:()=>events.push('billing-maintenance'),scheduleChecks:()=>events.push('checks')},onTaskFinished:()=>events.push('records'),beforeClaim:async()=>{events.push('wire');throw Error('synthetic Wire fence');}})});
-  await assert.rejects(blocked.runOnce(),/synthetic Wire fence/);assert.deepEqual(events,['wire']);assert.equal(f.app.tasks.get(f.owner.account.id,op.task_id).attempts,0);
-  const hooks=createBillingRunnerHooks({billing:{taskFinished:task=>{events.push('billing');f.queue.taskFinished(task);},reconcileCompletedTasks:()=>f.queue.reconcileCompletedTasks(),scheduleChecks:()=>f.queue.scheduleChecks()},onTaskFinished:()=>{events.push('records');throw Error('synthetic records failure');},beforeClaim:async()=>{events.push('wire');}});
-  const runner=createRunner({tasks:f.app.tasks,handlers:{billing_terminate:f.queue.runTask},...hooks});assert.equal(await runner.runOnce(),true);assert.deepEqual(events,['wire','wire','records','billing']);
-  assert.ok(f.app.tasks.get(f.owner.account.id,op.task_id));f.api.cleanup();assert.equal(f.app.tasks.get(f.owner.account.id,op.task_id),null);
-});
-
-
-for(const observed of [false,true])test(`restore after successful termination ${observed?'observation':'completion before observation'} releases known receipt but requires fresh provider proof`,async t=>{
-  const f=await fixture(t);f.start();await f.work();await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const original=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get();assert.equal(await f.realRunner({observe:observed}).runOnce(),true);
-  assert.ok(f.app.tasks.get(f.owner.account.id,original.task_id));f.app.auth.invalidateAllSessions();
-  const signed=await f.app.auth.login({username:'person',password:PASSWORD});f.owner.token=signed.token;f.advance(5001);f.api.refreshAvailability();
-  f.queue.reconcileCompletedTasks();f.api.cleanup();
-  assert.equal(f.app.tasks.get(f.owner.account.id,original.task_id),null);
-  const invalidated=f.app.store.db.prepare('SELECT termination_revision,termination_verified_at FROM justup_billing_accounts').get();assert.deepEqual({...invalidated},{termination_revision:null,termination_verified_at:null});
-  assert.equal(f.api.handleBilling(f.ctx(undefined,'/account/billing','GET')).body.billing.termination.status,'pending');assert.ok(f.app.auth.session(f.owner.token));
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const retry=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get();assert.equal(retry.id,original.id);assert.equal(retry.created_at,original.created_at);assert.notEqual(retry.task_id,original.task_id);assert.ok(retry.task_id);
-  assert.equal(f.app.store.db.prepare('SELECT termination_verified_at FROM justup_billing_accounts').get().termination_verified_at,null);
-  const reads=f.state.calls.length;assert.equal(await f.realRunner().runOnce(),true);assert.ok(f.state.calls.length>reads);assert.equal(f.app.store.db.prepare('SELECT termination_verified_at FROM justup_billing_accounts').get().termination_verified_at,f.now());
-  assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});f.app.afterPrivateTransaction();
-});
-
-
-test('an unexpected canonical task kind cannot erase its unknown output through final deletion',async t=>{
-  const f=await fixture(t);f.start();await f.work();await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const op=f.app.store.db.prepare("SELECT * FROM justup_billing_operations WHERE kind='terminate'").get();assert.equal(await f.realRunner().runOnce(),true);
-  f.app.store.db.prepare('UPDATE justup_tasks SET kind=?,output_json=? WHERE id=?').run('synthetic_unexpected',JSON.stringify({unknownMutation:'canonical-task-only'}),op.task_id);
-  f.queue.reconcileCompletedTasks();f.api.cleanup();
-  await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  assert.deepEqual(f.app.tasks.get(f.owner.account.id,op.task_id).output,{unknownMutation:'canonical-task-only'});assert.ok(f.app.auth.session(f.owner.token));
-  f.advance(5001);await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  const unchanged=f.app.store.db.prepare('SELECT task_id,attempt FROM justup_billing_operations WHERE id=?').get(op.id);assert.equal(unchanged.task_id,op.task_id);assert.equal(unchanged.attempt,op.attempt);
+test('a first payment left open is owed instead of offered again, and a paid checkout is not read twice',async t=>{
+  const f=await fixture(t);f.start();await f.settle();f.paid();f.state.subscription.status='incomplete';Object.assign(f.state.invoice,{status:'open',attempt_count:1});f.api.handleWebhook(f.notification());await f.settle();
+  assert.equal(f.access().kind,'past_due');assert.throws(()=>f.start('again'),{code:'billing_payment_due'});
+  f.state.invoice.status='paid';f.state.subscription.status='active';f.state.calls.length=0;f.api.handleWebhook(f.notification('evt_Paid'));await f.settle();assert.equal(f.access().kind,'paid');assert.equal(f.state.calls.includes('checkout-read'),false);
 });

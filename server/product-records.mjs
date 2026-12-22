@@ -45,8 +45,8 @@ export function createProductRecords({db,tasks,ownerAuthority,now=Date.now,maxEv
   const retainedAuthority=owner=>token(owner)?ownerAuthority(owner,{allowUnavailable:true}):null;
   const taskAuthority=task=>{const current=authority(task.ownerId,task.payload?.presentationLocale);return current&&(!current.processingPolicy||current.processingPolicy.key===task.payload?.policyKey);};
   const save=work=>{db.exec('SAVEPOINT product_record');try{const result=work();db.exec('RELEASE product_record');return result;}catch(error){db.exec('ROLLBACK TO product_record; RELEASE product_record');throw error;}};
-  // Age and row limits apply again to a restored database, so retention leaves
-  // backups valid. Only account deletion goes through the private-deletion barrier.
+  // Age and row limits apply again to a restored database, so retention needs no
+  // deletion journal entry.
   const erase=work=>db.isTransaction?work():transaction(db,work);
   const evaluations=createEvaluationRecords({db,now,erase,ownerAuthority});
   function cleanup() {

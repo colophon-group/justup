@@ -74,7 +74,7 @@ export function createAccessReader({ db, now = Date.now } = {}) {
     if (typeof accountId !== 'string' || !accountId || !account) return null;
     const at = now(), owner = account.get(accountId);
     if (!owner || !validTime(at) || (owner.account_expires_at != null && owner.account_expires_at <= at)) return null;
-    if(billingClosure?.get(accountId)?.closing_revision>0)return limited('pending','Account deletion is waiting for billing termination.');
+    if(billingClosure?.get(accountId)?.closing_revision>0)return limited('pending','Your account is being deleted.');
     const ceiling = owner.account_expires_at ?? Infinity;
     const identityRow = identity?.get(accountId) ?? null;
     const trial = freePeriod?.get(accountId) ?? null;
