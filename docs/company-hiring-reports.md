@@ -128,13 +128,13 @@ The browser shows its own label for the slug
 
 `hiringFootprint` contains `state`, `source`, `sampleSize`, `knownSampleSize`,
 `unknownSampleSize` and `countries:[{code,count}]`. The source
-`jobseek_direct_country_locations_v1` uses only Jobseek's explicit `country`
-locations whose GeoNames IDs map to a current ISO 3166-1 alpha-2 code. Both
-types of import retain those direct location IDs and geographic types. Each
-mapped listing contributes at most one count per country and may contribute to
-more than one country. Unmapped listings stay in the denominator. City, region
-and macro entries supply no evidence under this contract. A headquarters,
-language, career-board locale or location label supplies no country evidence.
+`geonames_place_countries_v1` takes the country of each place from its GeoNames
+ID and the [table of places](places.md), as an ISO 3166-1 alpha-2 code: a city
+or region counts for its country. Each mapped listing contributes at most one
+count per country, also with two cities there, and may contribute to more than
+one country. A group such as EMEA, an unknown ID, and Kosovo, which has no code,
+give no country; a listing with nothing else stays in the denominator as
+unmapped. A headquarters, language, career-board locale or location label supplies no country evidence.
 The `observed` state means at least one mapped listing in this public sample.
 The `unknown` state supplies an empty country list and makes no claim about where
 the company hires. The report's shared `scope`, `freshness` and `provenance`

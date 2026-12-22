@@ -22,7 +22,7 @@ table.
 
 ## Look-ups
 
-`openPlaces()` reads the file as one block of bytes and keeps numbers beside it: where each row starts, its ID, parent, type
+`places()` is the one table of a process, opened at the first call. `openPlaces()` reads the file as one block of bytes and keeps numbers beside it: where each row starts, its ID, parent, type
 and population. Names are read from the bytes when asked for. The index of names holds one number per name and is built by the
 first look-up by name, so a process that needs only parents and codes does not pay for it.
 
