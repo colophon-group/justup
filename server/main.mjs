@@ -66,7 +66,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
     const ledger = createSpendLedger({ db: store.db, now });
-    maintenance = createMaintenance({ auth, services, journal, db: store.db, halts: ledger.halts, now, report });
+    maintenance = createMaintenance({ auth, services, journal, db: store.db, halts: ledger.halts, truncateLog: store.truncateLog, now, report });
     maintenance.start();
     // A halt of a provider that the runner does not use stops nothing.
     const spendOk = () => { const used = config.paidProviders?.() ?? null; return !ledger.halts().some((halt) => used === null || used.includes(halt.provider)); };

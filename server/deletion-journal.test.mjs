@@ -270,6 +270,41 @@ test('an in-memory application keeps no journal', async t => {
   assert.equal(existsSync('deletion-journal.jsonl'), false);
 });
 
+// The names of the database files that hold `text`, deleted or not.
+const holding = (files, text) => ['', '-wal'].filter(suffix => readFileSync(files.dbPath + suffix).includes(text)).map(suffix => suffix || 'database');
+const timeoutOf = db => db.prepare('PRAGMA busy_timeout').get().timeout;
+
+test('a minute after a deletion its text is in neither the database file nor the log', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const files = storage(t), f = await start(t, files), { account, token } = await f.register('synthetic-leaver');
+  // A long text also fills pages of its own, which the deletion frees.
+  for (const [id, text] of [['short', 'Synthetic private draft'], ['long', 'Synthetic private essay '.repeat(1000)]]) f.db.prepare('INSERT INTO justup_recovered_drafts VALUES(?,?,?,?)').run(id, account.id, text, AT);
+  t.mock.timers.tick(60_000);
+  for (const text of ['synthetic-leaver', 'Synthetic private draft', 'Synthetic private essay']) assert.deepEqual(holding(files, text), ['database'], text);
+  await f.app.auth.deleteAccount(token);
+  // Deletions that wait for billing are finished in the same maintenance; one that fails does not stop the cut.
+  f.app.services.push({ terminatedAccounts() { throw new Error('synthetic failure'); } }, { terminatedAccounts: () => ['unknown-account'] });
+  t.mock.timers.tick(60_000);
+  for (const text of ['synthetic-leaver', 'Synthetic private draft', 'Synthetic private essay']) assert.deepEqual(holding(files, text), [], text);
+});
+
+test('a reader in the way delays the cut without a wait, and after an hour the operator is told', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = AT; const files = storage(t), events = [], f = await start(t, files, { now: () => clock, report: event => events.push(event) }), { token } = await f.register('synthetic-leaver');
+  const minutes = count => { for (let i = 0; i < count; i++) { clock += 60_000; t.mock.timers.tick(60_000); } };
+  const other = new DatabaseSync(files.dbPath); t.after(() => other.close());
+  other.exec('BEGIN'); other.prepare('SELECT count(*) FROM auth_accounts').get();
+  await f.app.auth.deleteAccount(token);
+  const began = performance.now(); minutes(1); assert.ok(performance.now() - began < 2500, 'half of the five seconds that a write waits');
+  assert.equal(timeoutOf(f.db), 5000); assert.deepEqual(holding(files, 'synthetic-leaver').includes('-wal'), true);
+  minutes(59); assert.deepEqual(events, []);
+  minutes(30); assert.deepEqual(events, [{ event: 'database_log_not_cut', since: new Date(AT + 60_000).toISOString(), reason: 'busy' }]);
+  other.exec('COMMIT'); minutes(2);
+  assert.deepEqual(events.slice(1), [{ event: 'database_log_cut' }]); assert.deepEqual(holding(files, 'synthetic-leaver'), []);
+  // An error, here an open transaction of the same connection, is named and leaves the timeout as it was too.
+  f.db.exec('BEGIN IMMEDIATE'); assert.equal(f.app.store.truncateLog(), 'sqlite_6'); assert.equal(timeoutOf(f.db), 5000); f.db.exec('ROLLBACK');
+});
+
 // An account made by code over HTTP, and the browser that owns it.
 async function reader(t, f) {
   const mailbox = createCodeMailbox({ db: f.db, now: () => AT }), jar = new Map(); let csrf;
