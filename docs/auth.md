@@ -81,7 +81,7 @@ A used-up limit answers `429 rate_limit` with the longest wait of all that are u
 
 What others ask for with somebody's address therefore holds up neither a browser that has signed in with that address nor the deletion of the account. One limit is accepted: strangers can use up the twenty codes of a mailbox, so its owner cannot sign in on a new browser until the next day. The owner's neighbours can do the same for a new browser with the share of their site. A quarter of all sign-in codes is kept for known browsers, so strangers who use up the rest close sign-in for new browsers only.
 
-Guesses need no limit of their own. A code allows five entries, so the limits above leave at most 150 guesses a day at the eight digits of one address.
+Guesses need no limit of their own. A code allows five entries, so the limits above leave at most 150 sign-in guesses a UTC day at one address, 100 of them from browsers that are not known for it. The codes for deleting an account are apart.
 
 Two more limits: 10 new accounts an hour per network, and the total of the [mail settings](#configure-mail). When that is used up, `codesEnabled` is false until the next UTC day or month.
 
