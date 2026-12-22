@@ -343,3 +343,24 @@ test("deleting the selected search selects the neighbouring tab", () => {
   const only = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a")] });
   assert.equal(workspaceReducer(only, { type: "deleted", id: "a" }).selectedId, null);
 });
+const question = (id: string, query = "Visa support", expectedRevision = 1) => ({ proposalId: `p-${id}`, searchId: id, expectedRevision, query, title: "Library", requirements: [], warnings: [] });
+test("a search that waits for a decision shows its question whenever its tab is opened", () => {
+  let state = workspaceReducer(emptyWorkspace(), { type: "loaded", searches: [search("a"), search("b")] });
+  state = workspaceReducer(state, { type: "query", value: " Visa support " });
+  state = workspaceReducer(state, { type: "proposal", proposal: question("a") });
+  const away = workspaceReducer(state, { type: "select", id: "b" });
+  assert.equal(away.proposal, null);
+  assert.equal(workspaceReducer(away, { type: "select", id: "a" }).proposal?.proposalId, "p-a");
+  const removed = workspaceReducer(away, { type: "deleted", id: "b" });
+  assert.equal(removed.selectedId, "a"); assert.equal(removed.proposal?.proposalId, "p-a");
+  // Changed text no longer has this question.
+  const edited = workspaceReducer(state, { type: "query", value: "Visa support in London" });
+  assert.equal(workspaceReducer(workspaceReducer(edited, { type: "select", id: "b" }), { type: "select", id: "a" }).proposal, null);
+  // One that the server stored is read in the same way, for the current revision only.
+  const stored = (expectedRevision: number) => workspaceReducer(emptyWorkspace(), { type: "restored", preserveLocal: false,
+    searches: [search("a"), { ...search("b"), proposal: question("b", "Visa support", expectedRevision) }], saved: { activeSearchId: "a", drafts: { b: "Visa support" } } });
+  assert.equal(workspaceReducer(stored(1), { type: "select", id: "b" }).proposal?.proposalId, "p-b");
+  assert.equal(workspaceReducer(stored(0), { type: "select", id: "b" }).proposal, null);
+  const unsaved = workspaceReducer(stored(1), { type: "new" });
+  assert.equal(unsaved.proposal, null); assert.equal(workspaceReducer(unsaved, { type: "discardNew" }).proposal?.proposalId, "p-b");
+});
