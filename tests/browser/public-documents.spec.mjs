@@ -67,6 +67,7 @@ test('catalogue continuation keeps buffered rows and reports stale cursors witho
   for (let index = 0; index < 25 && pages === 0; index++) { await page.locator('#company-tail').scrollIntoViewIfNeeded(); await page.waitForTimeout(460); }
   await expect(page.locator('#company-scroll-status')).toContainText('The catalogue changed');
   await expect(page.getByRole('button', { name: 'Reload directory' })).toBeVisible();
+  await expect(page.locator('#company-tail').getByRole('link')).toHaveCount(0);
   await expect(rows).toHaveCount(20); expect(pages).toBe(1);
   await page.waitForTimeout(600); expect(pages).toBe(1);
   await expect(page.locator('#company-scroll-status')).not.toContainText('All companies in our catalogue.');

@@ -242,7 +242,7 @@ values.
 
 ## Display approved career pages
 
-Public company HTML and client navigation read the report’s `sourceChecks` through a bounded, validated projection. Only approved public HTTPS career links appear. Above the links, "Last checked" shows one date: the latest `lastVerifiedAt` among the report's `sourceChecks`, with no per-link date. Without any `lastVerifiedAt` the line is absent; a pending report without links reads "Not checked yet". A missing report leaves company identity readable, and a failed browser report read offers a separate retry. Legacy identity-source URLs never substitute for approved report links.
+Public company HTML and client navigation read the report’s `sourceChecks` through a bounded, validated projection. Only approved public HTTPS career links appear. Above the links, "Last checked" shows one date: the latest `lastVerifiedAt` among the report's `sourceChecks`, with no per-link date. Without any `lastVerifiedAt` the line is absent; a pending report without links reads "Not checked yet". A missing report leaves company identity readable, and a failed browser report read says "Report unavailable." with its own retry. While the browser reads the report the page says "Opening the company report…". Legacy identity-source URLs never substitute for approved report links.
 
 The browser and public HTML render "On record since" and the "Hiring over
 time." chart from the same report's `listingActivity`. In the chart's weekly

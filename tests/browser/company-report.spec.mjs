@@ -250,3 +250,24 @@ test('more roles than the rows: seven role and pay rows shown, every role ranked
   await capture(page, 'report-many-roles-1280');
   expect(errors).toEqual([]);
 });
+
+test('the page says when the report is loading and when it failed, and a retry shows it', async ({ page }) => {
+  let answer; const reads = [];
+  await mockApi(page, { 'GET /session': session({ user: null }),
+    'GET /companies/library/report': () => new Promise(resolve => { reads.push(resolve); answer = resolve; }) });
+  await page.goto('/companies/library');
+  const loading = page.locator('.report-loading'), record = page.getByRole('region', { name: 'Check the sources.' });
+  await expect(loading).toHaveText('Opening the company report…');
+  await expect(record.getByRole('button')).toHaveCount(0);
+  await expect.poll(() => reads.length).toBe(1);
+  answer({ status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } });
+  await expect(record.getByRole('status')).toHaveText('Report unavailable.');
+  await expect(loading).toHaveCount(0);
+  await record.getByRole('button', { name: 'Try again' }).click();
+  await expect(loading).toBeVisible();
+  await expect.poll(() => reads.length).toBe(2);
+  answer(fullCompanyReport('library'));
+  await expect(page.getByRole('region', { name: 'Where the demand is.' })).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  await expect(record.getByRole('status')).toHaveCount(0);
+});
