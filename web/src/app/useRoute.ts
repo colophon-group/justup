@@ -45,6 +45,11 @@ export function navigate(href: string) {
   history.pushState(null, '', url);
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
+/** Goes on to the current address of the same page; Back does not return to the earlier one. */
+export function replaceLocation(href: string) {
+  history.replaceState(history.state, '', new URL(href, location.href));
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
 /** Navigates as a followed link does: a page other than the workspace opens at its top. */
 export function openPage(href: string) {
   navigate(href);

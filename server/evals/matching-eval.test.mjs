@@ -3,15 +3,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_PROVIDER, planJevBatch } from '../jev.mjs';
+import { CLASSIFIER_VERSION, JEV_INPUT_NANODOLLARS_PER_TOKEN, JEV_MAX_CANDIDATES, JEV_PROVIDER, planJevBatch } from '../jev.mjs';
 import { createFakeJevClient, fakeJevFetch } from '../jev-fake.mjs';
 import { assertJevQualified, JEV_QUALIFICATION, LANGUAGES, qualificationProblems, REQUIRED_CALLS, ROUNDS } from '../jev-qualification.mjs';
 import { createSpendLedger } from '../spend-ledger.mjs';
-import { ceilingLimits, committedSource, MATCHING_CEILING_USD, MEASURED_FILES, runLiveEval } from './live-eval-cli.mjs';
+import { ceilingLimits, committedSource, MATCHING_CEILING_USD, MEASURED_FILES, parseArguments, runLiveEval } from './live-eval-cli.mjs';
 import { evaluateMatching, matchingBatches, passRecord, readMatchingCases, validateMatchingCases } from './matching-eval.mjs';
 
 const LABELS = ['accepted', 'accepted', 'accepted', 'rejected', 'rejected', 'rejected', 'insufficient_evidence', 'insufficient_evidence', 'insufficient_evidence', 'insufficient_evidence'];
@@ -105,6 +106,11 @@ test('a live run is saved from its start, and only a pass of committed sources i
   const run = (flags, options) => runLiveEval(['matching', ...flags], { env, qualificationFile, source: () => commit, ...options });
   await assert.rejects(run(['--record']), /need --save-to/u);
   await assert.rejects(run(['--record', saveTo], { fetch: assert.fail, source: () => { throw new Error('not committed'); } }), /not committed/u);
+  const repository = fileURLToPath(new URL('../../', import.meta.url)), link = join(directory, 'link'); symlinkSync(repository, link);
+  for (const inside of [repository, join(repository, 'server/evals/runs'), join(repository, '..runs'), join(link, 'new/runs')]) {
+    await assert.rejects(run([`--save-to=${inside}`], { fetch: assert.fail }), /saved outside this checkout/u, inside);
+  }
+  assert.doesNotThrow(() => parseArguments(['matching', `--save-to=${repository.replace(/\/$/u, '')}-runs`]));
   assert.deepEqual(saved(), [], 'a refused run made no request');
   // The file is there before the first request.
   await run(['--development', saveTo], { fetch: async (...args) => { assert.equal(saved()[0].status, 'started'); return fakeJevFetch()(...args); } });
@@ -167,6 +173,7 @@ test('the held-out cases in the repository are valid, share no posting with the 
   assert.equal(held.conditions.length, 20); assert.equal(texts.size, 200, 'every posting has its own text');
   assert.ok(readMatchingCases('development').conditions.every((entry) => entry.postings.every((row) => !texts.has(row.descriptionText))));
   assert.equal(matchingBatches(held.conditions).length * ROUNDS, REQUIRED_CALLS, 'REQUIRED_CALLS is the planner\'s count');
+  assert.equal(Math.max(...matchingBatches(held.conditions).map(({ jobs }) => jobs.length)), JEV_MAX_CANDIDATES, 'a live request is never larger than a measured one');
   // The planner's upper bound for three rounds stays below the ceiling, whatever the provider counts.
   const reserved = matchingBatches(held.conditions).reduce((n, { condition, jobs }) => n + planJevBatch(condition, jobs).reservation.inputTokens, 0);
   assert.ok(reserved * JEV_INPUT_NANODOLLARS_PER_TOKEN * 3 < MATCHING_CEILING_USD * 1_000_000_000);
