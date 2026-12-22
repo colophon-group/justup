@@ -330,9 +330,12 @@ room, all before it stops anything. The restore then checks signature, age and c
 live journal, ends all sessions and pauses paid access. When the live journal is missing, it takes the newest signed copy
 that covers the set and prints when that was made. A copy older than the database of the set, or one that lacks a deletion
 the present database knows, is refused, and so is a live journal that is damaged. A live journal that lacks such a deletion is an
-older copy (`live_journal_lacks_known_deletions`) and refused too. When anything is refused, the old database runs again.
-Otherwise it moves to `backups/replaced-<UTC time>/`, which the backup deletes within seven days. The next backup takes a set of the restored
-database, also when there is one of that day.
+older copy and refused too. After a refusal the old database runs again, except when the live journal is damaged or an older copy.
+When nothing is refused, it moves to `backups/replaced-<UTC time>/`, which the backup deletes within seven days. The next backup takes a set
+of the restored database, also when there is one of that day.
+
+The API refuses such a journal too, so Justup then stays stopped. An older copy shows as `live_journal_lacks_known_deletions`.
+Put a later copy back. When there is none, [recover the journal](../../server/README.md#recover-the-journal).
 
 The same request sent again, after a lost answer for example, is refused: it would take away what was written since. To do
 it on purpose, add the time `endedAt` of `lastRestore` in `status`: `restore <set> <set> <time>`.
@@ -352,7 +355,8 @@ true. A restore works then too, and starts the release that proved healthy last 
 
 A restore that cannot end leaves Justup stopped, also after a restart of the host, and `restoreUnfinished` in `status` is
 true. The answer names the reason, and `logs audit` shows which set and journal are in place and the last deletion the
-journal knows. Until the restore has ended, a deployment and a rollback only switch the release and start nothing. To end it:
+journal knows. Until the restore has ended, a deployment and a rollback only switch the release and start nothing,
+except after a restore that was cut off before it stopped anything: they delete its copies and go on as usual. To end it:
 
 - Send `check-billing`. It compares again and starts Justup, also when the host restarted in the middle of the restore, and
   deletes the copies of the backup that a restore which was cut off left on the volume. When Stripe refused the key, deploy
@@ -484,6 +488,13 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    Other deletions cannot be found. The owner decides before the site opens how the people with an account are told that
    something they deleted may be back.
 
+   Before step 5, compare each ID in the journal with what the lookup above prints for its request or its number. Nothing later
+   shows an ID that belongs to another account of the set: step 5 deletes that account. This prints the lines:
+
+   ```sh
+   as_api /bin/sh -c 'cat "$JUSTUP_DELETION_JOURNAL_PATH"'
+   ```
+
 5. Prepare a copy, which repeats these deletions, ends all sessions, pauses paid access and halts both model providers, and put it in
    place. The copy is made by SQLite, because after a killed process the newest changes are only in the `-wal`. When a command
    fails, the ones after it do not run. First prepare it:
@@ -499,15 +510,17 @@ order it, and the site stays closed until step 8. Work as root on the host, in o
    ```
 
    `deletionsRepeated` in the answer must be at least the number of lines added in step 4. It is higher only when step 3 took over
-   deletions from a damaged journal, or from an earlier attempt that was undone. A wrong line of that attempt is taken over too,
-   and would delete an account that stays. Withdraw such a line, as the API's user:
+   deletions from a damaged journal, or from an earlier attempt that was undone. A wrong line, of this attempt or an
+   earlier one, would delete an account that stays. Withdraw it, as the API's user:
 
    ```sh
    echo '{"kept":"<id>"}' | as_api /bin/sh -c 'cat >> "$JUSTUP_DELETION_JOURNAL_PATH"'
    ```
 
-   **With a lower number do not go on:** an ID is wrong. The database in `state/` is unchanged, so after a correction prepare
-   again. With the right number, put the copy in place:
+   Prepare again. `deletionsRepeated` must now be lower by the number of lines withdrawn; otherwise the ID is wrong, so do not go on.
+
+   **With fewer than the lines added do not go on either:** an ID is wrong. The database in `state/` is unchanged, so correct the
+   line and prepare again. With the right number, put the copy in place:
 
    ```sh
    : ${state:?} ${aside:?} && stopped && as_api /bin/sh -euc '
