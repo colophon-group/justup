@@ -2,16 +2,15 @@
 // category or changing a ceiling. Counts belong to one API process and reset with it.
 import { problem } from './store.mjs';
 
-const MINUTE = 60_000, DAY = 1440 * MINUTE;
+const MINUTE = 60_000;
 const CATEGORIES = Object.freeze({
   read: { ceiling: 120, windowMs: MINUTE },
   mutation: { ceiling: 30, windowMs: MINUTE },
   auth: { ceiling: 6, windowMs: MINUTE },
   // Sign-in codes: requests per network, per address and network, networks with
   // the full allowance per address, and codes entered per address and network.
+  // The daily limit per network is durable (sign-in-codes.mjs).
   code: { ceiling: 30, windowMs: 60 * MINUTE },
-  // The mail limits can lower the daily ceiling (sign-in-codes.mjs).
-  codeDaily: { ceiling: 100, windowMs: DAY },
   codeAddress: { ceiling: 5, windowMs: 60 * MINUTE },
   codeAddressNetworks: { ceiling: 20, windowMs: 60 * MINUTE },
   codeAttempt: { ceiling: 15, windowMs: 60 * MINUTE },
@@ -37,10 +36,10 @@ export function createRateLimiter({ ceilings = {}, maxNetworks = 10_000, keyOf =
     }
     return bucket;
   }
-  // Throws 429 when nothing is left, without counting a use. `atMost` lowers the ceiling.
-  function check(network, category, { atMost = Infinity } = {}) {
+  // Throws 429 when nothing is left, without counting a use.
+  function check(network, category) {
     const bucket = bucketFor(network, category);
-    if (bucket.count >= Math.min(atMost, ceilings[category] ?? CATEGORIES[category].ceiling)) {
+    if (bucket.count >= (ceilings[category] ?? CATEGORIES[category].ceiling)) {
       throw Object.assign(problem('rate_limit', 429), { retryAfter: Math.max(1, Math.ceil((bucket.until - now()) / 1000)) });
     }
     return bucket;

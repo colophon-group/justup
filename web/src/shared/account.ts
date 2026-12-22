@@ -22,3 +22,9 @@ export function accountName(email: string): string {
 export function accountInitials(email: string, locale: InterfaceLocale): string {
   return Array.from(accountName(email)).slice(0, 2).join('').toLocaleUpperCase(locale);
 }
+
+/** `attempted` is the address as typed or, after a reload, as the session shortens it: `r…@example.test`. */
+export function sameAddress(email: string, attempted: string): boolean {
+  const [start = '', domain] = attempted.trim().toLowerCase().split('…');
+  return domain === undefined ? email === start : email.startsWith(start) && email.slice(email.indexOf('@')) === domain;
+}

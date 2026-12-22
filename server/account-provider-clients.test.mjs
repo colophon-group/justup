@@ -57,6 +57,13 @@ test('a throttled request carries the wait the provider asked for, within bounds
   }
 });
 
+test('a used-up quota is not taken for throttling',async()=>{
+  for(const [name,period] of [['daily_quota_exceeded','day'],['monthly_quota_exceeded','month']]){
+    const client=createResendClient({apiKey:'synthetic_key',fetchImpl:async()=>new Response(JSON.stringify({statusCode:429,name,message:'x'}),{status:429,headers:{'retry-after':'3'}})});
+    await assert.rejects(client.sendCode({email:'person@example.org',code:'12345678',purpose:'sign_in',mailId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',locale:'en'}),{code:'provider_quota',period});
+  }
+});
+
 test('codes use fixed templates for both purposes in all five languages without provider-selected prose',async()=>{
   const bodies=[],client=createResendClient({apiKey:'synthetic_sending_key',fetchImpl:async(_url,options)=>{bodies.push(JSON.parse(options.body));return new Response('{"id":"synthetic-message"}',{status:200});}});
   for(const purpose of ['sign_in','delete_account'])for(const locale of ['en','de','fr','it','es'])await client.sendCode({email:'person@example.org',code:'12345678',purpose,mailId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',locale});

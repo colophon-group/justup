@@ -32,6 +32,11 @@ export function normalizedEmail(value) {
   // Do not collapse plus addressing, dots, aliases or provider-specific domains.
   return `${local.toLowerCase()}@${domain.toLowerCase()}`;
 }
+async function boundedText(response) {
+  const chunks=[];let bytes=0;
+  for await(const chunk of response.body){bytes+=chunk.byteLength;if(bytes>MAX_RESPONSE)throw failure();chunks.push(Buffer.from(chunk));}
+  return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
+}
 async function requestJson(fetchImpl,url,options,{signal}={}) {
   const controller=new AbortController(),abort=()=>controller.abort();
   const timer=setTimeout(abort,TIMEOUT_MS);timer.unref?.();
@@ -41,18 +46,19 @@ async function requestJson(fetchImpl,url,options,{signal}={}) {
     const response=await fetchImpl(url,{...options,redirect:'error',signal:controller.signal});
     if(controller.signal.aborted)throw failure();
     if(response?.status===429){
+      // Resend uses 429 both for its request rate and for a used-up quota.
+      const quota=/"(daily|monthly)_quota_exceeded"/.exec(await boundedText(response).catch(()=>''))?.[1];
+      if(quota)throw Object.assign(failure('provider_quota'),{period:quota==='daily'?'day':'month'});
       const seconds=Number(response.headers.get('retry-after')??1);
       throw Object.assign(failure('provider_rate_limit'),{retryAfterMs:Number.isFinite(seconds)?Math.min(60,Math.max(1,seconds))*1000:1000});
     }
     if(!response?.ok||!response.body)throw failure();
     const length=response.headers.get('content-length');
     if(length!==null&&(!/^\d+$/.test(length)||Number(length)>MAX_RESPONSE))throw failure();
-    const chunks=[];let bytes=0;
-    for await(const chunk of response.body){bytes+=chunk.byteLength;if(bytes>MAX_RESPONSE){controller.abort();throw failure();}chunks.push(Buffer.from(chunk));}
-    const result=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+    const result=JSON.parse(await boundedText(response));
     if(!plain(result))throw failure();
     return result;
-  } catch(error) {throw error?.code==='provider_rate_limit'?error:failure();}
+  } catch(error) {throw ['provider_rate_limit','provider_quota'].includes(error?.code)?error:failure();}
   finally {clearTimeout(timer);controller.abort();signal?.removeEventListener('abort',abort);}
 }
 export function createResendClient({apiKey,fetchImpl=fetch}={}) {

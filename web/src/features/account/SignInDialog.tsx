@@ -7,8 +7,10 @@ import { localeName } from '../../i18n/locales.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
 import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
+import { sameAddress } from '../../shared/account.ts';
 import { CodeField } from './CodeField.tsx';
 import { codesPausedText, codeStatus, NO_STATUS, progress } from './codeStatus.ts';
+import { useCodeStep } from './useCodeStep.ts';
 import { useLatestAction } from './useLatestAction.ts';
 
 /** The sign-in dialog's line when no action asked for sign-in. */
@@ -37,7 +39,6 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   const { t, notice, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
   const [email, setEmail] = useState('');
-  const [sentTo, setSentTo] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [emailStep, setEmailStep] = useState(false);
   const [status, setStatus] = useState(NO_STATUS);
@@ -48,16 +49,14 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
   const usageVersion = policyLinks ? session?.policies.version : null;
   const canRequest = Boolean(usageVersion) && session?.authentication.method === 'email_code' && session.authentication.codesEnabled;
 
-  // The code step: the address typed here or, after a reload, the shortened one
-  // of the code this browser still waits for.
-  const pending = session?.authentication.pendingCode;
-  const codeFor = emailStep ? null : sentTo ?? (pending?.purpose === 'sign_in' ? pending.email : null);
+  const step = useCodeStep(session, 'sign_in', () => { cancel(); setCode(''); setStatus(progress('That code has expired. Send a new one to continue.')); });
+  const codeFor = emailStep ? null : step.address, sentTo = step.fullAddress;
 
   // Returning from the mail app revalidates the session, and closing the dialog
   // may be a slip: neither loses the code step.
   useLayoutEffect(() => { if (suspended) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel]);
-  useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); }, [open, cancel]);
-  useLayoutEffect(() => { setEmail(''); setSentTo(null); setCode(''); setEmailStep(false); }, [session?.user?.id]);
+  useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); setEmailStep(false); }, [open, cancel]);
+  useLayoutEffect(() => { setEmail(''); step.reset(); setCode(''); setEmailStep(false); }, [session?.user?.id]);
   useEffect(() => {
     if (!session || !interrupted.current) return;
     interrupted.current = false;
@@ -73,11 +72,11 @@ export function SignInDialog({ client, session, open, reason, onClose, onResume,
       // The request accepts exactly the notices shown beside the button.
       await client.requestSignInCode({ email: address, acceptance: { usageVersion, locale, adultAndCapable: true } }, action.signal);
       if (!action.valid()) return;
-      setSentTo(address); setEmailStep(false); setCode(''); setStatus(progress(sent));
+      step.start(address); setEmailStep(false); setCode(''); setStatus(progress(sent));
     } catch (error) {
       if (!action.valid() || isAbortError(error)) return;
-      // Over the allowance the code sent before still works, so return to its step.
-      if (error instanceof ApiError && error.code === 'rate_limit' && address === sentTo) setEmailStep(false);
+      // A refusal leaves the code sent before working, so return to its step.
+      if (error instanceof ApiError && ['rate_limit', 'codes_paused'].includes(error.code) && step.address && sameAddress(address.toLowerCase(), step.address)) setEmailStep(false);
       setStatus(codeStatus(error));
     }
     finally { action.finish(); }

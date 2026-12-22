@@ -1,5 +1,5 @@
 // Account deletion, confirmed with a one-time code sent to the account's address.
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { type ApiClient, ApiError, isAbortError } from '../../api/client.ts';
 import type { Session } from '../../api/types.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
@@ -7,6 +7,7 @@ import { policyDocument, reviewedPolicyLinks } from '../../i18n/policies.ts';
 import { Dialog, useDialogSuspended } from '../../shared/Dialog.tsx';
 import { CodeField } from './CodeField.tsx';
 import { codeStatus, NO_STATUS, progress } from './codeStatus.ts';
+import { useCodeStep } from './useCodeStep.ts';
 import { useLatestAction } from './useLatestAction.ts';
 
 export interface DeleteAccountDialogProps {
@@ -20,18 +21,21 @@ export interface DeleteAccountDialogProps {
 export function DeleteAccountDialog({ client, session, open, onClose, onDeleted }: DeleteAccountDialogProps) {
   const { t, notice, locale } = useInterfaceLocale();
   const suspended = useDialogSuspended();
-  const [requested, setRequested] = useState(false);
   const [code, setCode] = useState('');
   const [status, setStatus] = useState(NO_STATUS);
   const { busy, begin, cancel } = useLatestAction();
   const requestKey = useRef(crypto.randomUUID());
   const email = session?.user?.email ?? '';
-  // The code step outlives the dialog and, through the session, a reload.
-  const codeSent = requested || session?.authentication.pendingCode?.purpose === 'delete_account';
+  const step = useCodeStep(session, 'delete_account', () => { cancel(); setCode(''); setStatus(progress('That code has expired. Send a new one to continue.')); });
+  const codeSent = step.address !== null;
+  const sendButton = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => { if (suspended) { cancel(); setStatus(NO_STATUS); } }, [suspended, cancel]);
   useLayoutEffect(() => { cancel(); setStatus(NO_STATUS); }, [open, cancel]);
-  useLayoutEffect(() => { requestKey.current = crypto.randomUUID(); setRequested(false); setCode(''); }, [session?.user?.id]);
+  useLayoutEffect(() => { requestKey.current = crypto.randomUUID(); step.reset(); setCode(''); }, [session?.user?.id]);
+
+  // A button loses focus while it is disabled: give it back after a failed request.
+  useEffect(() => { if (open && !suspended && !busy && !codeSent && status.text) sendButton.current?.focus(); }, [open, suspended, busy, codeSent, status.text]);
 
   async function requestCode(sent: string) {
     if (busy || !session?.user) return;
@@ -39,7 +43,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted 
     try {
       await client.requestDeletionCode(action.signal);
       if (!action.valid()) return;
-      setRequested(true); setCode(''); setStatus(progress(sent));
+      step.start(email); setCode(''); setStatus(progress(sent));
     } catch (error) { if (action.valid() && !isAbortError(error)) setStatus(codeStatus(error)); }
     finally { action.finish(); }
   }
@@ -68,7 +72,7 @@ export function DeleteAccountDialog({ client, session, open, onClose, onDeleted 
     <form id="delete-account-form" onSubmit={event => void submit(event)}>
       <p id="delete-account-code-sent">{codeSent ? t("We sent a code to {email}. Enter it to delete your account.", { email }) : t("To confirm, we’ll send a code to {email}.", { email })}</p>
       {codeSent ? <CodeField id="delete-code" label={t("Deletion code")} describedBy="delete-account-code-sent delete-account-status" value={code} open={open} busy={busy} refused={status.refused} onChange={setCode} /> : null}
-      <div className="dialog-actions"><button type="button" className="button outline" disabled={busy} onClick={onClose}>{t("Keep account")}</button><button className="button dark" id="confirm-delete-account" type="submit" disabled={busy}>{codeSent ? t("Delete account") : t("Send the code")}</button></div>
+      <div className="dialog-actions"><button type="button" className="button outline" disabled={busy} onClick={onClose}>{t("Keep account")}</button><button ref={sendButton} className="button dark" id="confirm-delete-account" type="submit" disabled={busy}>{codeSent ? t("Delete account") : t("Send the code")}</button></div>
       {codeSent ? <button type="button" id="delete-resend" className="text-link" disabled={busy} onClick={() => void requestCode('New code sent.')}>{t("Send a new code")}</button> : null}
     </form>
     <p id="delete-account-status" role="status">{notice(status.text)}</p>

@@ -1,5 +1,6 @@
 // Bounded lifecycle signals and server-clock deadlines. No identity or query leaves this page.
 import type { Session } from '../api/types.ts';
+import { sameAddress } from '../shared/account.ts';
 
 export const SESSION_CHANNEL = 'justup-session';
 export const SESSION_INVALIDATED = 'invalidate';
@@ -23,12 +24,6 @@ export function expiredSessionSnapshot(session: Session, requestStarted = Date.n
   return Boolean(session.user && session.expiresAt && Date.parse(session.expiresAt) <= at
     || session.visitor && Date.parse(session.visitor.expiresAt) <= at
     || session.access.fullAccess && session.access.until && Date.parse(session.access.until) <= at);
-}
-
-/** `attempted` is the address as typed or, after a reload, as the session shortens it: `r…@example.test`. */
-function sameAddress(email: string, attempted: string): boolean {
-  const [start = '', domain] = attempted.trim().toLowerCase().split('…');
-  return domain === undefined ? email === start : email.startsWith(start) && email.slice(email.indexOf('@')) === domain;
 }
 
 export function confirmsCredentialRecovery(session: Session, attemptedEmail: string | undefined, previous: Session | null = null): boolean {

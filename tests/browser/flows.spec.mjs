@@ -99,6 +99,27 @@ test('a refused sixth request says how long to wait and keeps the code step', as
   await page.locator('#sign-in-change-email').click(); await page.locator('#auth-submit').click(); await expect(page.locator('#sign-in-code')).toBeVisible();
 });
 
+test('the code step ends with the code, ten minutes after the request, on a page that stays open', async ({ page }) => {
+  await page.clock.install(); await mockApi(page, { ...saved, 'GET /session': session({ user: null }) });
+  await page.goto('/'); await page.locator('#header-sign-in').click(); await requestSignInCode(page); await page.locator('#sign-in-code').fill('1234');
+  await page.clock.runFor(595_000); await expect(page.locator('#sign-in-code')).toHaveValue('1234');
+  await page.clock.runFor(10_000); await expect(page.locator('#sign-in-email')).toHaveValue('tester@example.test'); await expect(page.locator('#sign-in-email')).toBeFocused();
+  await expect(page.locator('#auth-status')).toHaveText('That code has expired. Send a new one to continue.');
+});
+
+test('after a reload, a refused new code returns to the one that still works', async ({ page }) => {
+  await mockApi(page, { 'GET /session': session({ user: null, authentication: { ...session().authentication, pendingCode: pendingCode() } }), 'POST /auth/code': { status: 429, headers: { 'Retry-After': '600' }, body: { error: { code: 'rate_limit', message: 'Synthetic limit.' } } } });
+  await page.goto('/'); await page.locator('#header-sign-in').click(); await page.locator('#sign-in-resend').click();
+  await page.locator('#sign-in-email').fill('reader@example.test'); await page.locator('#auth-submit').click();
+  await expect(page.locator('#sign-in-code')).toBeFocused(); await expect(page.locator('#auth-status')).toHaveText('Too many tries. Try again in 10 min.');
+});
+
+test('a deletion code that cannot be sent keeps focus on the button', async ({ page }) => {
+  await mockApi(page, { ...saved, 'POST /account/deletion-code': { status: 503, body: { error: { code: 'codes_paused', message: 'We can’t send more codes right now.' } } } });
+  await page.goto('/'); await page.getByRole('button', { name: 'Settings', exact: true }).click(); await page.getByRole('button', { name: 'Delete account', exact: true }).click(); await page.locator('#confirm-delete-account').click();
+  await expect(page.locator('#delete-account-status')).toHaveText('We can’t send more codes right now.'); await expect(page.locator('#confirm-delete-account')).toBeFocused();
+});
+
 test('used-up sign-in mail says when codes are sent again', async ({ page }) => {
   const at = '2026-12-23T00:00:00.000Z', time = await page.evaluate(value => new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(value)), at);
   await mockApi(page, { 'GET /session': session({ user: null, authentication: { ...session().authentication, codesEnabled: false, codesResumeAt: at } }) });

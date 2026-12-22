@@ -6,6 +6,7 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeE
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createResendClient, normalizedEmail } from './account-provider-clients.mjs';
+import { clientSite } from './ingress.mjs';
 import { problem, transaction } from './store.mjs';
 
 export const CODE_TTL_MS = 600_000;
@@ -13,8 +14,10 @@ const MAX_ATTEMPTS = 5, RETRY_DELAYS_MS = [1000, 3000], MAX_THROTTLED = 30;
 // Resend accepts 10 requests a second for the whole team
 // (https://resend.com/docs/api-reference/rate-limit). Half of that is used here.
 const SEND_INTERVAL_MS = 200, WORKERS = 4;
-// One network can use at most this part of a day's or a month's sign-in mails.
-const NETWORK_PART = 5;
+// One day uses at most a tenth of the month. The last twentieth of the code mails
+// is kept for deletion codes, and one network gets a twentieth of a day's sign-in codes.
+const DAY_OF_MONTH = 10, SMALL_PART = 20, NEAR = 0.8;
+const smallPart = count => Math.max(1, Math.floor(count / SMALL_PART));
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const codeHash = (key, mailId, code) => createHmac('sha256', key).update(`sign-in-code:${mailId}:${code}`).digest();
 const validKey = value => typeof value === 'string' && /^[\x21-\x7e]{32,512}$/.test(value);
@@ -32,7 +35,9 @@ function initialize(db) {
     CREATE INDEX IF NOT EXISTS justup_sign_in_challenges_state ON justup_sign_in_challenges(state,created_at);
     CREATE TABLE IF NOT EXISTS justup_sign_in_mail_usage(period TEXT PRIMARY KEY, sends INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS justup_sign_in_delivery(id INTEGER PRIMARY KEY CHECK(id=1), key_sha256 TEXT NOT NULL,
-      daily INTEGER NOT NULL, monthly INTEGER NOT NULL) STRICT;`);
+      daily INTEGER NOT NULL, monthly INTEGER NOT NULL, quota TEXT, quota_until INTEGER NOT NULL DEFAULT 0) STRICT;
+    CREATE TABLE IF NOT EXISTS justup_sign_in_network_usage(day TEXT NOT NULL, network_hash BLOB NOT NULL, requests INTEGER NOT NULL,
+      PRIMARY KEY(day,network_hash)) STRICT;`);
 }
 
 // Ends outstanding codes for one address.
@@ -42,10 +47,25 @@ export function clearSignInChallenges(db, email) {
 
 const periods = at => { const day = new Date(at).toISOString().slice(0, 10); return { day, month: day.slice(0, 7) }; };
 
-// What the runner last wrote about its key and the sign-in part of the mail limits.
+// What the runner wrote at its start: its key and the code mails a day and a month,
+// deletion codes included. The API reads its limits here, so the two cannot differ.
 const delivery = db => db.prepare('SELECT * FROM justup_sign_in_delivery WHERE id=1').get();
-const mailLimits = (db, at) => { const row = delivery(db), { day, month } = periods(at); return row ? [[day, row.daily], [month, row.monthly]] : []; };
 const sends = (db, period) => db.prepare('SELECT sends FROM justup_sign_in_mail_usage WHERE period=?').get(period)?.sends ?? 0;
+const nextDay = at => { const date = new Date(at); return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1); };
+const nextMonth = at => { const date = new Date(at); return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1); };
+function mailLimits(db, at, purpose = 'sign_in') {
+  const row = delivery(db); if (!row) return [];
+  const { day, month } = periods(at), part = count => purpose === 'delete_account' ? count : count - smallPart(count);
+  return [{ period: day, limit: part(row.daily), resumes: nextDay(at) }, { period: month, limit: part(row.monthly), resumes: nextMonth(at) }];
+}
+// Null while codes for this purpose can be sent. Otherwise when they start again:
+// `at` is null if only the provider knows. `waiting` counts requests not sent yet.
+function pausedMail(db, at, purpose, waiting = 0) {
+  const { quota, quota_until: until } = delivery(db) ?? {};
+  if (quota && until > at) return { at: quota === 'day' ? until : null };
+  const used = mailLimits(db, at, purpose).filter(({ period, limit }) => sends(db, period) + waiting >= limit);
+  return used.length ? { at: Math.max(...used.map(({ resumes }) => resumes)) } : null;
+}
 
 // A restored database holds old codes and an old mail count. Ends every code, and
 // counts half of each total limit as used in the current day and month: the mail
@@ -53,7 +73,7 @@ const sends = (db, period) => db.prepare('SELECT sends FROM justup_sign_in_mail_
 export function prepareRestoredSignIn(db, at = Date.now()) {
   initialize(db);
   db.exec('DELETE FROM justup_sign_in_challenges');
-  for (const [period, limit] of mailLimits(db, at)) {
+  for (const { period, limit } of mailLimits(db, at, 'delete_account')) {
     db.prepare('INSERT INTO justup_sign_in_mail_usage VALUES(?,?) ON CONFLICT(period) DO UPDATE SET sends=max(sends,excluded.sends)').run(period, Math.ceil(limit / 2));
   }
 }
@@ -71,31 +91,34 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
     return key !== undefined && mailReady() === true
       && delivery(db)?.key_sha256 === sha256(key);
   }
-  // When the sign-in part of a mail limit is used up, counting requests that wait
-  // to be sent: the time it starts again, in UTC like the provider's quota. Otherwise null.
-  function resumesAt() {
-    const at = now(), date = new Date(at), waiting = db.prepare("SELECT count(*) n FROM justup_sign_in_challenges WHERE state='queued' AND expires_at>?").get(at).n;
-    const [daily, monthly] = mailLimits(db, at).map(([period, limit]) => sends(db, period) + waiting >= limit);
-    if (monthly) return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1);
-    return daily ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1) : null;
+  const paused = purpose => pausedMail(db, now(), purpose, db.prepare("SELECT count(*) n FROM justup_sign_in_challenges WHERE state='queued' AND expires_at>?").get(now()).n);
+  const available = () => configured() && paused('sign_in') === null;
+  // The daily count of a network is stored, so a restart does not renew it. The keyed
+  // hash holds the day too, so it cannot be followed from one day to the next.
+  function networkDay(network) {
+    const { day } = periods(now()), hash = createHmac('sha256', key).update(`sign-in-network:${day}:${clientSite(network)}`).digest();
+    const [{ limit }] = mailLimits(db, now());
+    return { check() {
+      if ((db.prepare('SELECT requests FROM justup_sign_in_network_usage WHERE day=? AND network_hash=?').get(day, hash)?.requests ?? 0) >= smallPart(limit))
+        throw Object.assign(problem('rate_limit', 429), { retryAfter: Math.ceil((nextDay(now()) - now()) / 1000) });
+    }, count: () => db.prepare('INSERT INTO justup_sign_in_network_usage VALUES(?,?,1) ON CONFLICT DO UPDATE SET requests=requests+1').run(day, hash) };
   }
-  const available = () => configured() && resumesAt() === null;
   // Nothing here looks up an account, so the answer never says whether one exists.
   // A refused request leaves the browser's previous code as it is.
   function request({ purpose, email, accountId = null, locale, acceptance = null, previousToken, network, limit }) {
     try { email = normalizedEmail(email); } catch { throw problem('email_invalid', 400); }
     if (!configured()) throw problem('dependency_unavailable', 503);
-    const resumes = resumesAt();
-    if (resumes !== null) throw Object.assign(problem('codes_paused', 503), { retryAfter: Math.ceil((resumes - now()) / 1000) });
-    const { daily, monthly } = delivery(db), atMost = Math.max(1, Math.floor(Math.min(daily, monthly / 31) / NETWORK_PART));
-    limit.check(network, 'code'); limit.check(network, 'codeDaily', { atMost });
+    const pause = paused(purpose), today = networkDay(network);
+    if (pause) throw Object.assign(problem('codes_paused', 503), { retryAfter: pause.at === null ? null : Math.ceil((pause.at - now()) / 1000) });
+    limit.check(network, 'code'); today.check();
     const subject = `${email} ${network}`, first = limit(subject, 'codeAddress') === 1;
-    limit(network, 'code'); limit(network, 'codeDaily', { atMost });
+    limit(network, 'code');
     // Each network has its own allowance for an address, so other networks cannot
     // use up the owner's. Past the ceiling an additional network gets one code an hour.
     if (first) try { limit(email, 'codeAddressNetworks'); } catch { limit(subject, 'codeAddress', { all: true }); }
     const token = randomBytes(32).toString('base64url'), at = now();
     transaction(db, () => {
+      today.count();
       if (previousToken) remove.run(sha256(previousToken));
       db.prepare(`INSERT INTO justup_sign_in_challenges(token_hash,mail_id,purpose,account_id,email,locale,acceptance_json,state,created_at,expires_at)
         VALUES(?,?,?,?,?,?,?,'queued',?,?)`).run(sha256(token), randomUUID(), purpose, accountId, email, locale, acceptance, at, at + CODE_TTL_MS);
@@ -131,20 +154,29 @@ export function createSignInCodes({ db, config = {}, now = Date.now, mailReady =
     if (!row || row.account_id !== accountId) return null;
     return { purpose: row.purpose, email: `${row.email[0]}…${row.email.slice(row.email.indexOf('@'))}`, expiresAt: new Date(row.expires_at).toISOString() };
   }
-  return { signInCodes: true, available, resumesAt: () => configured() ? resumesAt() : null, request, confirm, pending,
-    cleanup: () => { db.prepare('DELETE FROM justup_sign_in_challenges WHERE expires_at<=?').run(now()); } };
+  return { signInCodes: true, available, resumesAt: () => configured() ? paused('sign_in')?.at ?? null : null, request, confirm, pending,
+    cleanup() {
+      db.prepare('DELETE FROM justup_sign_in_challenges WHERE expires_at<=?').run(now());
+      db.prepare('DELETE FROM justup_sign_in_network_usage WHERE day<>?').run(periods(now()).day);
+    } };
+}
+
+// The code mails a day and a month that the plan leaves after the alerts.
+function codeMails({ maxDaily, maxMonthly, alertsDaily, alertsMonthly }) {
+  const monthly = maxMonthly - alertsMonthly;
+  return { daily: Math.min(maxDaily - alertsDaily, Math.floor(monthly / DAY_OF_MONTH)), monthly };
 }
 
 // The Resend key is required only when the runner builds its own Resend client.
 // A caller that injects a mail client (the local run) omits it. maxDaily and
 // maxMonthly are what the Resend plan allows; alertsDaily and alertsMonthly are
-// the part kept for operator alerts, which sign-in mail never uses.
+// the part kept for operator alerts, which code mail never uses.
 export function validateSignInMailConfig(value, { clientInjected = false } = {}) {
   if (value === undefined) return value;
   const positive = number => Number.isSafeInteger(number) && number >= 1;
   if (!exact(value, ['codeKey', 'maxDaily', 'maxMonthly', 'alertsDaily', 'alertsMonthly', ...(clientInjected ? [] : ['apiKey'])]) || !validKey(value.codeKey)
       || ![value.maxDaily, value.maxMonthly, value.alertsDaily, value.alertsMonthly].every(positive)
-      || value.alertsDaily >= value.maxDaily || value.alertsMonthly >= value.maxMonthly || value.maxDaily > value.maxMonthly || value.alertsDaily > value.alertsMonthly
+      || value.maxDaily > value.maxMonthly || value.alertsDaily > value.alertsMonthly || Object.values(codeMails(value)).some(count => count < 2)
       || !clientInjected && (typeof value.apiKey !== 'string' || !/^[\x21-\x7e]{8,512}$/.test(value.apiKey))) throw new Error('The sign-in mail configuration is unavailable.');
   return value;
 }
@@ -157,40 +189,49 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
   const requeue = db.prepare("UPDATE justup_sign_in_challenges SET state='queued',mail_id=?,code_hash=NULL WHERE mail_id=?");
   if (config) {
     client ??= createResendClient({ apiKey: config.apiKey });
-    db.prepare('INSERT OR REPLACE INTO justup_sign_in_delivery VALUES(1,?,?,?)').run(sha256(config.codeKey), config.maxDaily - config.alertsDaily, config.maxMonthly - config.alertsMonthly);
+    // This also forgets an exhausted provider quota: the next mail tries again.
+    const { daily, monthly } = codeMails(config);
+    db.prepare('INSERT OR REPLACE INTO justup_sign_in_delivery(id,key_sha256,daily,monthly) VALUES(1,?,?,?)').run(sha256(config.codeKey), daily, monthly);
     // A runner that stopped while sending took the code with it: draw a new one.
     for (const row of db.prepare("SELECT mail_id FROM justup_sign_in_challenges WHERE state='sending'").all()) requeue.run(randomUUID(), row.mail_id);
   }
-  const next = db.prepare("SELECT * FROM justup_sign_in_challenges WHERE state='queued' AND expires_at>? ORDER BY created_at,mail_id LIMIT 1");
+  const next = db.prepare("SELECT * FROM justup_sign_in_challenges WHERE state='queued' AND expires_at>? AND (? OR purpose='delete_account') ORDER BY created_at,mail_id LIMIT 1");
   const log = event => { try { logger(event); } catch { /* Logging cannot stop delivery. */ } };
 
-  // Claims the oldest queued request, or returns null. The code exists only in
-  // this process and in the mail; the store gets its hash.
-  function claim() {
-    if (!next.get(now())) return null;
-    const reached = [];
-    const claimed = transaction(db, () => {
-      const row = next.get(now());
-      const limits = mailLimits(db, now());
-      if (!row || limits.some(([period, ceiling]) => sends(db, period) >= ceiling)) return null;
-      const code = String(randomInt(100_000_000)).padStart(8, '0');
-      db.prepare("UPDATE justup_sign_in_challenges SET state='sending',code_hash=? WHERE mail_id=?").run(codeHash(config.codeKey, row.mail_id, code), row.mail_id);
-      for (const [period, ceiling] of limits) {
-        db.prepare('INSERT INTO justup_sign_in_mail_usage VALUES(?,1) ON CONFLICT(period) DO UPDATE SET sends=sends+1').run(period);
-        const count = sends(db, period);
-        if (count === Math.ceil(ceiling * 0.8) || count === ceiling) reached.push({ event: count === ceiling ? 'sign_in_mail_limit_reached' : 'sign_in_mail_limit_near', period, sends: count, limit: ceiling });
-      }
-      db.prepare('DELETE FROM justup_sign_in_mail_usage WHERE period<?').run(periods(now() - 62 * 86_400_000).month);
-      return { ...row, code };
-    });
-    reached.forEach(log);
-    return claimed;
+  // Logs a limit when it comes near or is used up. It looks at the state, so a
+  // lowered limit or a restart reports it too.
+  const reported = new Map();
+  function report() {
+    for (const { period, limit } of mailLimits(db, now())) {
+      const count = sends(db, period), level = count >= limit ? 2 : count >= limit * NEAR ? 1 : 0;
+      if (level > (reported.get(period) ?? 0)) log({ event: level === 2 ? 'sign_in_mail_limit_reached' : 'sign_in_mail_limit_near', period, sends: count, limit });
+      reported.set(period, level);
+    }
   }
+  // Claims the oldest queued request that may be sent, or returns null. The code
+  // exists only in this process and in the mail; the store gets its hash.
+  const candidate = () => pausedMail(db, now(), 'delete_account') ? undefined : next.get(now(), pausedMail(db, now(), 'sign_in') ? 0 : 1);
+  const claim = () => candidate() ? transaction(db, () => {
+    const row = candidate(); if (!row) return null;
+    const code = String(randomInt(100_000_000)).padStart(8, '0'), { day, month } = periods(now());
+    db.prepare("UPDATE justup_sign_in_challenges SET state='sending',code_hash=? WHERE mail_id=?").run(codeHash(config.codeKey, row.mail_id, code), row.mail_id);
+    for (const period of [day, month]) db.prepare('INSERT INTO justup_sign_in_mail_usage VALUES(?,1) ON CONFLICT(period) DO UPDATE SET sends=sends+1').run(period);
+    db.prepare('DELETE FROM justup_sign_in_mail_usage WHERE period<?').run(periods(now() - 62 * 86_400_000).month);
+    return { ...row, code };
+  }) : null;
   // Starts requests one interval apart, and none while the provider asks to wait.
   let nextStart = 0;
   async function pace() {
     for (let at = clock(); at < nextStart; at = clock()) await wait(nextStart - at);
     nextStart = clock() + SEND_INTERVAL_MS;
+  }
+  // The provider account can be used up by mail this counter does not see. Waiting
+  // does not help, so requests close. A day's quota returns at midnight UTC; for a
+  // month's only the provider knows, and the next day tries again.
+  function closeQuota(period) {
+    if (delivery(db).quota_until > now()) return;
+    db.prepare('UPDATE justup_sign_in_delivery SET quota=?,quota_until=? WHERE id=1').run(period, nextDay(now()));
+    log({ event: 'sign_in_mail_quota_exhausted', period });
   }
   async function deliver({ email, code, purpose, locale, mail_id: mailId, expires_at: expiresAt }) {
     let sent = false, reason = 'code_expired';
@@ -199,7 +240,8 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
       // Repeats carry the same idempotency key and code, so one mail arrives.
       try { await client.sendCode({ email, code, purpose, locale, mailId }); sent = true; }
       catch (error) {
-        reason = error?.code === 'provider_rate_limit' ? 'provider_rate_limit' : 'provider_unavailable';
+        reason = ['provider_rate_limit', 'provider_quota'].includes(error?.code) ? error.code : 'provider_unavailable';
+        if (reason === 'provider_quota') { closeQuota(error.period); break; }
         if (reason === 'provider_rate_limit') { throttled++; nextStart = Math.max(nextStart, clock() + (error.retryAfterMs ?? 1000)); }
         else if (failures++ < RETRY_DELAYS_MS.length) await wait(RETRY_DELAYS_MS[failures - 1]);
       }
@@ -212,8 +254,10 @@ export function createSignInMailer({ db, config, now = Date.now, client, logger 
   // address nor a failing claim holds back or loses another code.
   const active = new Set();
   function fill() {
+    report();
     while (active.size < WORKERS) {
       const row = claim(); if (!row) return;
+      report();
       const work = deliver(row).catch(() => { /* The row stays `sending` and is drawn again at the next start. */ })
         .then(() => { active.delete(work); try { fill(); } catch { /* The next call claims again. */ } });
       active.add(work);

@@ -180,13 +180,24 @@ test('past the network ceiling of an address, an additional network still gets o
   assert.equal((await owner.confirm(code)).status, 201);
 });
 
-test('one network has an hourly and a daily limit for all addresses, far below the total', async t => {
-  const s = await setup(t, { config: { rateLimits: { code: 3, codeDaily: 4 } } }), b = s.browser(); await b.session();
+test('one network has an hourly limit and, across its whole /48, a twentieth of a day', async t => {
+  const s = await setup(t, { config: { rateLimits: { code: 3 } } }), b = s.browser(); await b.session();
   for (let i = 0; i < 3; i++) assert.equal((await b.request(`reader-${i}@example.test`)).status, 202);
-  assert.equal((await b.request('one-more@example.test')).retryAfter, 3600); s.advance(HOUR); await b.session();
-  assert.equal((await b.request('one-more@example.test')).status, 202);
-  const refused = await b.request('last@example.test'); assert.equal(refused.status, 429); assert.equal(refused.retryAfter, 23 * 3600);
-  assert.equal((await s.browser('198.51.100.9').signIn()).status, 201);
+  assert.equal((await b.request('one-more@example.test')).retryAfter, 3600);
+  // 950 sign-in codes a day, so 47 for one site: many /64s of a /48 share them.
+  const statuses = [];
+  for (let i = 0; i < 50; i++) { const other = s.browser(`2001:db8:7:${i.toString(16)}::1`); await other.session(); const reply = await other.request(`six-${i}@example.test`); statuses.push(reply.status); if (reply.status === 429) assert.equal(reply.retryAfter, 15 * 3600); }
+  assert.deepEqual(statuses, [...Array(47).fill(202), ...Array(3).fill(429)]);
+  assert.equal((await s.browser('2001:db8:8::1').signIn()).status, 201, 'the next /48 is not affected');
+});
+
+test('the daily count survives a restart as a keyed hash and is gone after the day', async t => {
+  const s = await setup(t, { mailbox: SMALL_PLAN }), b = s.browser(); await b.session(); assert.equal((await b.request()).status, 202);
+  const restarted = createSignInCodes({ db: s.db, now: s.now, config: SIGN_IN_CONFIG, mailReady: () => true }), limit = Object.assign(() => 1, { check() {} });
+  const again = () => restarted.request({ purpose: 'sign_in', email: 'other@example.test', locale: 'en', network: '192.0.2.1', limit });
+  assert.throws(again, { code: 'rate_limit', retryAfter: 15 * 3600 });
+  const [row] = s.db.prepare('SELECT * FROM justup_sign_in_network_usage').all(); assert.equal(row.network_hash.length, 32); assert.ok(!Buffer.from(row.network_hash).includes('192.0.2.1'));
+  s.advance(15 * HOUR); restarted.cleanup(); assert.equal(s.count('justup_sign_in_network_usage'), 0); again();
 });
 
 test('entries before a code was drawn do not use up the attempts of the address', async t => {
@@ -212,34 +223,59 @@ test('sign-in mail does not use the task queue', async t => {
   assert.equal((await s.browser().signIn()).status, 201); assert.equal(s.count('justup_tasks'), before);
 });
 
-// A mailbox on a small plan: 20 mails a day of which 4 are kept for operator alerts.
-const SMALL_PLAN = { maxDaily: 20, maxMonthly: 620, alertsDaily: 4, alertsMonthly: 124 };
+// A small plan: 44 mails a day, 4 of them for operator alerts. Of the 40 code mails
+// two are kept for deletion, and one network can request one sign-in code a day.
+const SMALL_PLAN = { maxDaily: 44, maxMonthly: 620, alertsDaily: 4, alertsMonthly: 124 };
+const used = (s, sends, period = '2026-12-22') => s.db.prepare('INSERT OR REPLACE INTO justup_sign_in_mail_usage VALUES(?,?)').run(period, sends);
 
-test('sign-in mail stops at its part of the limit, never in the share for operator alerts, and says when it resumes', async t => {
+test('sign-in codes stop at their part, deletion codes go on, and neither touches the share for operator alerts', async t => {
   const events = []; const s = await setup(t, { mailbox: { ...SMALL_PLAN, logger: event => events.push(event) } });
-  for (let i = 0; i < 16; i++) { const b = s.browser(`198.51.100.${i}`); await b.session(); assert.equal((await b.request(`reader-${i}@example.test`)).status, 202, `mail ${i + 1}`); if (i % 5 === 0) await s.mailbox.mailer.sendPending(); }
-  // The last requests are only queued: they count before they are sent.
-  const late = s.browser('203.0.113.9'), { authentication } = (await late.session()).body;
+  const member = s.browser('203.0.113.1'); await member.signIn(); used(s, 36);
+  const first = s.browser('198.51.100.1'); await first.session(); assert.equal((await first.request('reader-1@example.test')).status, 202);
+  const second = s.browser('198.51.100.2'); await second.session(); assert.equal((await second.request('reader-2@example.test')).status, 202, 'the last one');
+  // Both are only queued: they count before they are sent.
+  const late = s.browser('198.51.100.3'), { authentication } = (await late.session()).body;
   assert.equal(authentication.codesEnabled, false); assert.equal(authentication.loginEnabled, true); assert.equal(authentication.codesResumeAt, '2026-12-23T00:00:00.000Z');
   const refused = await late.request(); assert.equal(refused.status, 503); assert.equal(refused.code, 'codes_paused'); assert.equal(refused.retryAfter, 15 * 3600);
-  await s.mailbox.mailer.sendPending(); assert.equal(s.mailbox.mails.length, 16, 'four of the twenty are left');
-  assert.deepEqual(events, [{ event: 'sign_in_mail_limit_near', period: '2026-12-22', sends: 13, limit: 16 }, { event: 'sign_in_mail_limit_reached', period: '2026-12-22', sends: 16, limit: 16 }]);
-  // The runner holds the boundary by itself, whatever the API admitted.
-  s.db.exec("UPDATE justup_sign_in_challenges SET state='queued' WHERE email='reader-3@example.test'"); await s.mailbox.mailer.sendPending(); assert.equal(s.mailbox.mails.length, 16);
-  s.advance(15 * HOUR); assert.equal((await late.session()).body.authentication.codesEnabled, true); assert.equal((await late.request()).status, 202);
+  await s.mailbox.mailer.sendPending(); await s.mailbox.mailer.sendPending();
+  assert.deepEqual(events, [{ event: 'sign_in_mail_limit_near', period: '2026-12-22', sends: 36, limit: 38 }, { event: 'sign_in_mail_limit_reached', period: '2026-12-22', sends: 38, limit: 38 }]);
+  s.advance(3_600_000); const deleting = s.browser('203.0.113.1'); for (const [name, value] of member.jar) deleting.jar.set(name, value); await deleting.session();
+  s.db.exec('DELETE FROM justup_sign_in_network_usage');
+  assert.equal((await deleting.call('POST', '/account/deletion-code', {})).status, 202); const code = await s.mailbox.codeFor(EMAIL); assert.equal(s.mailbox.mails.at(-1).purpose, 'delete_account');
+  assert.equal((await deleting.call('DELETE', '/account', { code })).status, 200);
+  // The runner holds both boundaries by itself, whatever the API admitted.
+  const before = s.mailbox.mails.length; s.db.exec("UPDATE justup_sign_in_challenges SET state='queued',expires_at=expires_at+36000000"); await s.mailbox.mailer.sendPending(); assert.equal(s.mailbox.mails.length, before);
+  used(s, 40); s.db.exec("UPDATE justup_sign_in_challenges SET purpose='delete_account'"); await s.mailbox.mailer.sendPending(); assert.equal(s.mailbox.mails.length, before, 'the last four stay for alerts');
+  s.advance(14 * HOUR); assert.equal((await late.session()).body.authentication.codesEnabled, true);
 });
 
-test('a used-up month resumes on the first of the next one', async t => {
-  const s = await setup(t, { mailbox: SMALL_PLAN }), b = s.browser();
-  s.db.exec("INSERT INTO justup_sign_in_mail_usage VALUES('2026-12',496)");
-  assert.equal((await b.session()).body.authentication.codesResumeAt, '2027-01-01T00:00:00.000Z'); assert.equal((await b.request()).retryAfter, 9 * 86_400 + 15 * 3600);
-});
-
-test('one network can use only a fifth of a small plan', async t => {
+test('one network at its maximum leaves others able to sign in', async t => {
   const s = await setup(t, { mailbox: SMALL_PLAN }), b = s.browser(); await b.session();
-  for (let i = 0; i < 3; i++) assert.equal((await b.request(`reader-${i}@example.test`)).status, 202);
-  assert.equal((await b.request('one-more@example.test')).status, 429);
+  assert.equal((await b.request('reader-1@example.test')).status, 202); assert.equal((await b.request('reader-2@example.test')).status, 429);
   assert.equal((await s.browser('198.51.100.9').signIn()).status, 201);
+});
+
+test('one day uses at most a tenth of the month, and a used-up month resumes on the first', async t => {
+  const s = await setup(t, { mailbox: { maxDaily: 3000, maxMonthly: 3100, alertsDaily: 10, alertsMonthly: 100 } }), b = s.browser();
+  used(s, 284); assert.equal((await b.session()).body.authentication.codesEnabled, true);
+  used(s, 285); assert.equal((await b.session()).body.authentication.codesResumeAt, '2026-12-23T00:00:00.000Z');
+  used(s, 2850, '2026-12'); assert.equal((await b.session()).body.authentication.codesResumeAt, '2027-01-01T00:00:00.000Z'); assert.equal((await b.request()).retryAfter, 9 * 86_400 + 15 * 3600);
+});
+
+test('a lowered limit raises the alert at the next start', async t => {
+  const events = [], s = await setup(t); used(s, 100); await s.mailbox.mailer.sendPending();
+  await createCodeMailbox({ db: s.db, now: s.now, ...SMALL_PLAN, logger: event => events.push(event) }).mailer.sendPending();
+  assert.deepEqual(events, [{ event: 'sign_in_mail_limit_reached', period: '2026-12-22', sends: 100, limit: 38 }]);
+  assert.equal((await s.browser().session()).body.authentication.codesEnabled, false);
+});
+
+for (const [period, resumes, wait] of [['day', '2026-12-23T00:00:00.000Z', 15 * 3600], ['month', null, 0]]) test(`a used-up provider quota for the ${period} closes requests, tells the reader and alerts once`, async t => {
+  let calls = 0; const events = [], s = await setup(t, { mailbox: { logger: event => events.push(event), client: { async sendCode() { calls++; throw Object.assign(new Error('quota'), { code: 'provider_quota', period }); } } } }), b = s.browser();
+  await b.session(); await b.request(); await s.mailbox.mailer.sendPending(); assert.equal(calls, 1, 'waiting would not help, so it is not retried');
+  assert.deepEqual(events, [{ event: 'sign_in_mail_quota_exhausted', period }, { event: 'sign_in_mail_failed', reason: 'provider_quota' }]);
+  const { authentication } = (await b.session()).body; assert.equal(authentication.codesEnabled, false); assert.equal(authentication.codesResumeAt, resumes);
+  const refused = await b.request(); assert.equal(refused.code, 'codes_paused'); assert.equal(refused.retryAfter, wait);
+  s.advance(15 * HOUR); assert.equal((await b.session()).body.authentication.codesEnabled, true);
 });
 
 test('the sign-up limit counts only new accounts', async t => {
@@ -256,7 +292,7 @@ test('requests are refused while the runner cannot send, and roles must share on
   s.db.prepare("UPDATE justup_sign_in_delivery SET key_sha256='another key'").run(); assert.equal((await b.request()).status, 503);
   const valid = { codeKey: 'k'.repeat(32), apiKey: 're_synthetic', maxDaily: 100, maxMonthly: 3000, alertsDaily: 10, alertsMonthly: 300 };
   assert.equal(validateSignInMailConfig(valid), valid); assert.equal(validateSignInMailConfig(undefined), undefined);
-  for (const change of [{ codeKey: 'short' }, { apiKey: 'with space' }, { maxDaily: 0 }, { maxDaily: undefined }, { maxMonthly: 3000.5 }, { maxMonthly: 99 }, { alertsDaily: 0 }, { alertsDaily: 100 }, { alertsMonthly: 3000 }, { alertsMonthly: 9 }, { extra: true }]) assert.throws(() => validateSignInMailConfig({ ...valid, ...change }));
+  for (const change of [{ codeKey: 'short' }, { apiKey: 'with space' }, { maxDaily: 0 }, { maxDaily: undefined }, { maxMonthly: 3000.5 }, { maxMonthly: 99 }, { alertsDaily: 0 }, { alertsDaily: 100 }, { alertsMonthly: 3000 }, { alertsMonthly: 9 }, { maxDaily: 11 }, { extra: true }]) assert.throws(() => validateSignInMailConfig({ ...valid, ...change }));
   assert.throws(() => createSignInCodes({ db: s.db, config: { signInCodeKey: 'short' } }), /Invalid sign-in code key/);
 });
 
