@@ -133,11 +133,11 @@ The API refuses a backup that was not prepared with `database_not_live`, as long
 
 When the journal of the live database is missing or damaged, stop the API and put the latest off-host copy back. The API starts if the copy holds the newest deletion the database knows. Deletions made after the database last noted one cannot be missed this way, because the note commits with each deletion.
 
-Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUSTUP_DB_PATH` set to the live database. It starts a new journal, keeps a damaged file beside it as `deletion-journal.jsonl.<id>.old`, and refuses when the journal is intact. No earlier backup can be prepared any more: take a new backup at once and delete the earlier ones.
+Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUSTUP_DB_PATH` set to the live database. It starts a new journal, keeps a damaged file beside it as `deletion-journal.jsonl.<id>.old`, and refuses while a readable journal is there, whatever database it belongs to: it may hold deletions that a restore must repeat. Move such a journal aside yourself, and only when you know that it belongs to another database. No earlier backup can be prepared any more: take a new backup at once and delete the earlier ones.
 
 When the database and its journal are both lost, on the host and off it, the command makes a journal for a backup:
 
-1. Copy the backup into a folder of its own and run the command with `JUSTUP_DB_PATH` set to that copy. The copy stays not live. The command refuses when a readable journal lies beside the copy, whatever database it belongs to, because it may hold deletions that the backup must repeat.
+1. Copy the backup into a folder of its own and run the command with `JUSTUP_DB_PATH` set to that copy. The copy stays not live.
 2. Move the new `deletion-journal.jsonl` from that folder to the folder of the live `JUSTUP_DB_PATH`.
 3. Go on with the restore at step 3, with this copy as the backup. Deletions made after the backup was taken are not repeated.
 

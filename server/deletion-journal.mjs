@@ -3,7 +3,7 @@
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
-import { LIVE_MARK, refusal } from './database.mjs';
+import { refusal } from './database.mjs';
 import { problem, transaction } from './store.mjs';
 
 // Backups expire at this age, and so does an entry: every backup older than it is gone.
@@ -199,13 +199,13 @@ export const placeNewDeletionJournal = (path, state) => place(path, state, linkS
 export function startNewDeletionJournal({ db, path, now = Date.now }) {
   transaction(db, () => {
     createNote(db);
-    const note = readNote(db), live = db.prepare('PRAGMA application_id').get().application_id === LIVE_MARK;
+    const note = readNote(db);
     if (exists(path)) {
       // Only a damaged journal is lost. One that cannot be read for another reason ends the command.
       let state = null;
       try { state = read(path); } catch (error) { if (error.code !== 'deletion_journal_damaged') throw error; }
-      if (state && !live) throw new Error('A readable deletion journal lies beside this backup and stays there. It may hold deletions that this backup must repeat.');
-      if (state && note && mismatch(note, state) === null) throw new Error('The deletion journal is intact and stays in use.');
+      if (state) throw new Error(note && mismatch(note, state) === null ? 'The deletion journal is intact and stays in use.'
+        : 'A readable deletion journal that does not fit this database is there and stays. It may hold deletions that a restore must repeat.');
       renameSync(path, `${path}.${randomUUID()}.old`);
     }
     const journal = randomUUID(), at = Math.max(now(), note?.seen_at ?? 0);

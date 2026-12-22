@@ -195,13 +195,16 @@ test('a log beside a new or prepared database that has none is refused, and its 
   assert.ok(existsSync(`${path}-wal`)); openStore(path).close(); store.close();
 });
 
-test('a new journal for a backup never replaces a readable one', t => {
+test('a new journal never replaces a readable one', t => {
   const home = folder(t), live = join(home, NAME), copies = join(home, 'copies'), copy = join(copies, 'restored.sqlite'), journal = deletionJournalPath(copy);
   createDatabase(live); mkdirSync(copies); backUp(live, copy);
   const renew = () => { const store = openStore(copy, { state: 'copy' }); try { startNewDeletionJournal({ db: store.db, path: journal }); } finally { store.close(); } };
   // Another journal than the one the backup knows, with a deletion that the backup may still hold.
   const lines = `${JSON.stringify({ journal: 'another', since: 1 })}\n${JSON.stringify({ at: 2, kind: 'account', id: 'someone' })}\n`; writeFileSync(journal, lines);
-  assert.throws(renew, /readable deletion journal/); assert.equal(readFileSync(journal, 'utf8'), lines); assert.deepEqual(readdirSync(copies).sort(), ['deletion-journal.jsonl', 'restored.sqlite']);
+  assert.throws(renew, /readable deletion journal/);
+  // Neither for a live database.
+  sql(copy, `PRAGMA application_id = ${LIVE_MARK}`); assert.throws(renew, /readable deletion journal/); sql(copy, 'PRAGMA application_id = 0');
+  assert.equal(readFileSync(journal, 'utf8'), lines); assert.deepEqual(readdirSync(copies).sort(), ['deletion-journal.jsonl', 'restored.sqlite']);
   writeFileSync(journal, 'damaged\n'); renew();
   assert.equal(readdirSync(copies).filter(name => name.endsWith('.old')).length, 1); assert.equal(header(copy).mark, 0);
 });
@@ -232,7 +235,7 @@ test('a live database without a note of its journal does not adopt one, and a ne
   await assert.rejects(start(), { code: 'database_no_journal_note' }); assert.equal(readFileSync(journal, 'utf8'), before);
   assert.deepEqual(await run(PROGRAMS.API, path, folder(t)), refused('database_no_journal_note')); assert.equal(readFileSync(journal, 'utf8'), before);
   renameSync(journal, join(home, 'aside')); await assert.rejects(start(), { code: 'database_no_journal_note' }); assert.equal(existsSync(journal), false);
-  renameSync(join(home, 'aside'), journal);
+  // The journal that is there may belong to another database, so the operator moves it away.
   const renew = () => { const store = openStore(path, { state: 'copy' }); try { startNewDeletionJournal({ db: store.db, path: journal }); } finally { store.close(); } };
   renew(); assert.equal(header(path).mark, LIVE_MARK); await (await start()).close();
   sql(path, 'PRAGMA application_id = 0'); rmSync(journal);
