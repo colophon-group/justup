@@ -109,9 +109,10 @@ Accounts with `access.fullAccess:true` can read eligible imported jobs first obs
 | `DELETE /searches/:id` | Delete that search and invalidate its tasks/cursors. |
 | `GET /tasks/:id` | Owner-only pending/running/succeeded/warning/failed task result. |
 | `GET /searches/:id/results?revision=…&cursor=…&limit=12` | Confirmed eligible matches and truthful scan status. |
+| `POST /searches/:id/results/shown` | `{revision,ids}` → `{searchId,revision,matching}`: which of at most 200 shown rows are still results. Changes nothing. |
 | `GET /workspace/events?searchId=…&revision=…` | Cookie-authorized active-search SSE snapshots with opaque resume identity. Visitors use `/visitor/workspace/events` with the same required parameters. |
 
-The [live-results contract](live-results.md) defines prefix arrivals separately from complete retained-ID reconciliation. A partial or pending prefix cannot erase older displayed rows. Close and reopen on active-tab changes: inactive tabs cannot enqueue scans or classification work through a stream. The transport rechecks current cookie authority and protection gates throughout the connection, reconciles access/closure/expiry, and refreshes authoritatively on reconnect. It does not advance ordinary result cursors or delivery offsets. Events are limited to 1 MiB.
+The [live-results contract](live-results.md) defines how a snapshot and the answer about shown rows change a displayed list. A partial or pending snapshot erases nothing. Close and reopen on active-tab changes: inactive tabs cannot enqueue scans or classification work through a stream. The transport rechecks current cookie authority and protection gates throughout the connection, reconciles access/closure/expiry, and refreshes authoritatively on reconnect. It does not advance ordinary result cursors or delivery offsets. Events are limited to 1 MiB.
 
 Long work returns `202` with `{search,task:{id,status:"pending"}}` or `{request,task:{id,status:"pending"}}`. Poll the owner-only task with bounded backoff. Its completed result contains the accepted search/request or a warning/clarification. `requestKey` makes retried submissions idempotent. The runner stores leases, uses execution/time/output limits and recovers interrupted work without duplicating acceptance.
 
@@ -162,7 +163,7 @@ For residual matching, an exhausted visible scan reports `ai.status:"complete"`
 or `ai.status:"insufficient_evidence"`. The latter indicates that some positions
 within the user's current results scope lacked enough evidence to confirm a
 match. It can accompany confirmed results and supplies no count or identity of
-uncertain positions. A scan checks every primary match in result order, adding candidates 1,000 at a time ahead of the first unchecked one. Hidden match evidence uses the separate `hiddenMatches`
+uncertain positions. A scan checks every primary match in result order, adding at most 1,000 candidates per read ahead of the first unchecked one; it stays `pending` until every match is in it. Hidden match evidence uses the separate `hiddenMatches`
 contract; its scan checks one batch per task and advances only while its count was read within the last 10
 seconds (live snapshots are not reads). This distinction also applies to live snapshots.
 
