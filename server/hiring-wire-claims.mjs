@@ -1,7 +1,7 @@
 // What a Hiring Wire phrase may claim about its company, by word lists per
 // language. The lists catch wording that contradicts the computed figures or
 // speaks of something the figures do not measure; they cannot prove a phrase true.
-import { WIRE_LOCALES, wireWords, wordPattern } from './hiring-wire-phrase.mjs';
+import { WIRE_LOCALES, wireWords, wordPattern } from '../shared/hiring-wire-phrase.mjs';
 
 // Never allowed: hires, staff, layoffs and company growth, which listings do not
 // measure; records, which two weeks cannot show; and time relative to the reader,

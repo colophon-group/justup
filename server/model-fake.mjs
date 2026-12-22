@@ -2,7 +2,7 @@
 // request shape behind the ordinary client and spend ledger, with no network:
 // the adapter, its ledger reservations and its output checks all run as live.
 import { createModelClient, MODELS, readModelLimits, WORKLOADS } from './anthropic.mjs';
-import { WIRE_LOCALES } from './hiring-wire-phrase.mjs';
+import { WIRE_LOCALES } from '../shared/hiring-wire-phrase.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { localInterpretation } from './local-providers.mjs';
 
