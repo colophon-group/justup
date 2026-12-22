@@ -380,8 +380,13 @@ def read_manifest(raw: bytes, expected: str) -> dict:
     return release
 
 
+def open_guarded(path: Path):
+    """Open what lies where a service user can write: a link is refused, and a pipe does not wait for its other end."""
+    return open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb", buffering=0)
+
+
 def database_header(path: Path) -> bytes:
-    with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb", buffering=0) as file:
+    with open_guarded(path) as file:
         info = os.fstat(file.fileno())
         return b"" if stat.S_ISREG(info.st_mode) and not info.st_size else file.read(100) if stat.S_ISREG(info.st_mode) else b"no file"
 
@@ -1251,8 +1256,10 @@ class Host:
 
     def journal_began(self) -> str:
         try:
-            with open(self.volume / "journal" / JOURNAL, "rb") as file:
-                since = json.loads(file.readline(1000))["since"]
+            with open_guarded(self.volume / "journal" / JOURNAL) as file:
+                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                    return ""
+                since = json.loads(file.read(1000).split(b"\n")[0])["since"]
             return f", at {datetime.datetime.fromtimestamp(since / 1000, datetime.timezone.utc):%Y-%m-%d %H:%M} UTC"
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             return ""
@@ -1596,11 +1603,28 @@ class Host:
         The database always has a file under its name; an error moves everything back, and a signal waits until `replaced` says so."""
         state, aside = self.volume / "state", self.volume / "backups" / f"replaced-{self.clock():%Y%m%dT%H%M%SZ}"
         live = {JOURNAL: self.volume / "journal" / JOURNAL, **{name: state / name for name in (DATABASE, f"{DATABASE}-wal", f"{DATABASE}-shm")}}
+        # A service user made it, so it is opened once and nothing below is reached by its path.
+        try:
+            prepared = os.open(ready, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            raise Refused("The restore did not prepare a directory with the database") from None
+        try:
+            self.swap_prepared(prepared, state, aside, live)
+        finally:
+            os.close(prepared)
+
+    def swap_prepared(self, prepared: int, state: Path, aside: Path, live: dict) -> None:
+        def is_file(name):
+            try:
+                return stat.S_ISREG(os.stat(name, dir_fd=prepared, follow_symlinks=False).st_mode)
+            except FileNotFoundError:
+                return False
+
         # The journal goes first: the API refuses the old database with the new journal, and would accept the reverse.
-        new = [name for name in (JOURNAL, DATABASE) if (ready / name).is_file()]
+        new = [name for name in (JOURNAL, DATABASE) if is_file(name)]
         for name in new:
             mode, group = (0o660, "justup-preview-state") if name == DATABASE else (0o640, "justup-backup")
-            self.own(ready / name, os.O_RDONLY, mode, self.account("justup-preview-api")[0], self.group(group))
+            self.own(name, os.O_RDONLY | os.O_NONBLOCK, mode, self.account("justup-preview-api")[0], self.group(group), prepared)
         waiting = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT))
         old = [name for name in (*new, f"{DATABASE}-wal") if live[name].exists()]
         try:
@@ -1611,7 +1635,7 @@ class Host:
                 for name in (f"{DATABASE}-wal", f"{DATABASE}-shm"):
                     live[name].unlink(missing_ok=True)
                 for name in new:
-                    os.replace(ready / name, live[name])
+                    os.replace(name, live[name], src_dir_fd=prepared)
                 for path in (aside, state, live[JOURNAL].parent):
                     self.sync(path)
                 self.replaced = True
@@ -1639,9 +1663,9 @@ class Host:
         path.mkdir(exist_ok=True)
         self.own(path, os.O_RDONLY | os.O_DIRECTORY, mode, user, group)
 
-    def own(self, path: Path, flags: int, mode: int, user: int, group: int) -> None:
+    def own(self, path, flags: int, mode: int, user: int, group: int, directory=None) -> None:
         """Owner and mode are set on what was opened, never by path: services can write below some of these."""
-        descriptor = os.open(path, flags | os.O_NOFOLLOW)
+        descriptor = os.open(path, flags | os.O_NOFOLLOW, dir_fd=directory)
         try:
             self.chown(descriptor, user, group)
             os.fchmod(descriptor, mode)

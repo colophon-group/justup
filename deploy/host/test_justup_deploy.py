@@ -1214,6 +1214,41 @@ class DeployTest(unittest.TestCase):
                     self.assertEqual([path.name for path in (self.volume / "backups").iterdir() if path.name.startswith("replaced-")], [])
         self.assertGreater(step, 5)
 
+    def test_a_link_in_place_of_the_prepared_directory_is_not_followed(self):
+        self.with_backup()
+        run, foreign = self.host._run, self.root / "foreign"
+        foreign.mkdir()
+        (foreign / "preview.sqlite").write_bytes(database("foreign"))
+        (foreign / "preview.sqlite").chmod(0o600)
+
+        def linking(*command, **options):
+            answer = run(*command, **options)
+            if "restore" in command:
+                ready = self.volume / "restore/work/ready"
+                shutil.rmtree(ready)
+                ready.symlink_to(foreign)
+            return answer
+
+        self.host._run = linking
+        before = self.state()
+        with self.assertRaisesRegex(tool.Refused, "did not prepare a directory"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.state(), (foreign / "preview.sqlite").stat().st_mode & 0o777, text_of(foreign / "preview.sqlite")), (before, 0o600, "foreign"))
+        self.assertFalse(self.ask("status")["restoreUnfinished"])
+
+    def test_the_beginning_of_the_journal_is_read_only_from_a_file(self):
+        self.with_backup()
+        journal = self.volume / "journal/deletion-journal.jsonl"
+        journal.write_text('{"since":1767225600000}\n{"at":1}\n')
+        self.assertEqual(self.host.journal_began(), ", at 2026-01-01 00:00 UTC")
+        elsewhere = self.root / "elsewhere"
+        journal.rename(elsewhere)
+        journal.symlink_to(elsewhere)
+        self.assertEqual(self.host.journal_began(), "")
+        journal.unlink()
+        os.mkfifo(journal)
+        self.assertEqual(self.host.journal_began(), "", "A pipe without a writer holds nobody")
+
     def test_a_signal_during_the_swap_leaves_the_restored_database_closed(self):
         def stop(number, frame):
             raise tool.Interrupted(number)
