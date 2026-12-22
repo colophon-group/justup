@@ -609,5 +609,5 @@ export function createIntentService({db,feed,tasks,config={},now=Date.now,record
     // No visitor exists yet: this checks the app's limits and the shared visitor pool.
     admitBudget('new-visitor',{visitor:{}});
   }
-  return {cleanup,transferOwner,admitVisitorCreation,snapshot,snapshotKey,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,replayDeletion,runTask};
+  return {name:'searches',cleanup,transferOwner,admitVisitorCreation,snapshot,snapshotKey,capabilities:()=>({search:available()}),compilerCapabilities:catalogueCapabilities,route,taskResult,deleteAccountData,replayDeletion,runTask};
 }

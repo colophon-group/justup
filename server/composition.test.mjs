@@ -114,6 +114,7 @@ test('composed public reads allocate no visitors and localized first-search retr
   t.after(async()=>{app.server.closeAllConnections();await app.close();});
   await new Promise(resolve=>app.server.listen(0,'127.0.0.1',resolve));
   const endpoint=`http://127.0.0.1:${app.server.address().port}/api/v1`;
+  assert.deepEqual(app.services.filter(service=>service.cleanup&&!service.name),[],'a failing cleanup is told by the name of its service');
   const companyId=listRequestedCompany({db:app.store.db,feed:app.feed},{name:'Example',domain:'example.org',websiteUrl:'https://example.org/',evidenceUrls:[]});
   const counts=()=>['justup_visitors','justup_searches','justup_tasks'].map(table=>app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n);
   for(const path of ['/hiring-wire','/companies?limit=1',`/companies/${companyId}/report`]){
