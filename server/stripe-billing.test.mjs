@@ -1203,8 +1203,8 @@ test('while Plus is not on sale no purchase starts, and everything else about a 
   // A checkout begun before the sale closed is finished, and the portal and the check stay open.
   f.config.plusOnSale=true;f.start();f.config.plusOnSale=false;assert.equal((await f.work()).result.status,'succeeded');
   assert.throws(()=>f.start(),{code:'plus_not_on_sale'});
-  f.paid();
+  f.paid();assert.deepEqual(f.api.handleWebhook(f.notification()),{status:200,body:{received:true}});assert.equal(await f.settle(),1);assert.equal(f.access().kind,'paid');
   assert.equal(f.api.handleBilling(f.ctx({requestKey:'check'},'/account/billing/reconcile')).status,202);assert.equal((await f.work()).result.status,'succeeded');
-  assert.equal(f.app.auth.accessForAccount(f.owner.account.id).kind,'paid');assert.equal(view().canManage,true);
+  assert.equal(f.access().kind,'paid');assert.equal(view().canManage,true);
   assert.equal(f.api.handleBilling(f.ctx({requestKey:'manage'},'/account/billing/manage')).status,202);
 });
