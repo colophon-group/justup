@@ -5,10 +5,18 @@ import type { AccountCatalogueView, Company, CompanySetup } from '../../api/type
 import {useEffect,useState} from 'react';
 // Company evidence is displayed without inferring locations, history or source ownership.
 export function coverageLabel(state: string | undefined, locale: InterfaceLocale = 'en'): string {
-  if (state === 'imported_snapshot') return translate(locale, 'Imported snapshot');
+  if (state === 'imported_snapshot') return translate(locale, 'In the company catalogue');
   if (state === 'requested') return translate(locale, 'Identity requested · collection not confirmed');
   if (state === 'monitoring') return translate(locale, 'Monitoring');
   return translate(locale, 'Coverage not reported');
+}
+/** When the listings of an imported company were last read; in UTC, so public HTML and every browser show the same text. */
+export function listingsUpdated(company: Company, locale: InterfaceLocale): string | null {
+  const { state, verifiedAt } = company.coverage ?? {};
+  if (state !== 'imported_snapshot' || !verifiedAt) return null;
+  const at = new Date(verifiedAt);
+  const day = new Intl.DateTimeFormat(formattingLocale(locale), { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(at);
+  return translate(locale, 'Listings updated {time}', { time: `${day}, ${at.toISOString().slice(11, 16)} UTC` });
 }
 export function monitoringLabel(setup: CompanySetup, locale: InterfaceLocale, at: number | null): string {
   switch (setup.state) {
@@ -49,7 +57,7 @@ export function catalogueStatus(company: Company, locale: InterfaceLocale, at: n
   switch (company.coverage?.state) {
     case 'monitoring': return status('monitoring', 'Monitoring', 'Company career pages');
     case 'requested': return status('configuring', 'Identity requested · collection not confirmed', 'Jobs not available yet');
-    case 'imported_snapshot': return status('recorded', 'Imported snapshot', null);
+    case 'imported_snapshot': return { ...status('recorded', 'In the company catalogue', null), note: listingsUpdated(company, locale) };
     default: return status('recorded', 'Coverage not reported', null);
   }
 }

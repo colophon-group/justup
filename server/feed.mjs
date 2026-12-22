@@ -109,19 +109,19 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
   function companyRows() {
     return db.prepare('SELECT company_id, data_json FROM justup_jobs ORDER BY first_seen_at DESC, id ASC').all();
   }
-  function companyDto(job,readSetup=setup.publicSnapshot) {
+  function companyDto(job,readSetup=setup.publicSnapshot,{verifiedAt}=coverage()) {
     const id=canonicalId(job.companyId),requested=db.prepare('SELECT data_json FROM justup_requested_companies WHERE id=?').get(id);
     const known=requested?JSON.parse(requested.data_json):null;
     return { id, name:known?.name??job.companyName, slug: job.companySlug, logoUrl: null,
-      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot' }, setup:readSetup(id), history: null,
+      websiteUrl:known?.websiteUrl??null, coverage: { state: 'imported_snapshot', verifiedAt }, setup:readSetup(id), history: null,
       evidence: [...(known?.evidence??[]),{ source: 'jobseek_public', url: typeof job.companySlug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(job.companySlug)
         ? `https://jseek.co/en/company/${job.companySlug}` : 'https://jseek.co/' }] };
   }
   function catalogue() {
-    const found = new Map(),readSetup=setup.publicReader();
+    const found = new Map(),readSetup=setup.publicReader(),imported=coverage();
     for (const row of companyRows()) {
       const j = JSON.parse(row.data_json);
-      const id=canonicalId(j.companyId),dto=companyDto(j,readSetup);
+      const id=canonicalId(j.companyId),dto=companyDto(j,readSetup,imported);
       if (!found.has(id)) found.set(id,dto);
     }
     for(const row of db.prepare('SELECT data_json FROM justup_requested_companies').all()) {

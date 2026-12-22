@@ -139,7 +139,7 @@ test('health reports the last run and the last success separately', (t) => {
 });
 test('company catalogue exposes imported identity without inventing monitoring or website', (t) => {
   const { feed, add } = setup(t); add([['hidden', 1]]);
-  const co = feed.company('company'); assert.equal(co.websiteUrl, null); assert.equal(co.coverage.state, 'imported_snapshot');
+  const co = feed.company('company'); assert.equal(co.websiteUrl, null); assert.deepEqual(co.coverage, { state: 'imported_snapshot', verifiedAt: feed.coverage().verifiedAt });
   assert.equal(co.history, null); assert.equal(co.evidence[0].url, 'https://jseek.co/en/company/example'); assert.ok(!JSON.stringify(co).includes('/hidden'));
   assert.equal(feed.companies({ q: 'EXAM' }).items.length, 1);
   assert.throws(() => feed.company('absent'), { status: 404 });
