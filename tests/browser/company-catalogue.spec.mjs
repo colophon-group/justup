@@ -307,6 +307,14 @@ test('Follow pressed signed out is carried out once after the sign-in, for that 
   expect(changes()).toHaveLength(2);
 });
 
+for (const asked of [false, true]) test(`a sign-in that created an account says so${asked ? ' before what it did' : ''}`, async ({ page }) => {
+  let current = session({ user: null, serverTime: now, capabilities });
+  await visitorApi(page, { 'GET /session': () => current, 'POST /auth/session': () => { current = { ...reader(), csrfToken: 'account-csrf' }; return { status: 201, body: {} }; } });
+  if (asked) await followButton(page, 'library', 'Follow Test Library').click(); else await page.locator('#header-sign-in').click();
+  await signInWithCode(page);
+  await expect(confirmation(page)).toHaveText(`This address had no account, so we created a new one. ${asked ? 'You’re signed in. You’re following Test Library.' : plainSignIn}`);
+});
+
 test('a company the account already follows stays followed', async ({ page }) => {
   const { changes } = await visitorApi(page);
   await followButton(page, 'northline', 'Follow Northline').click();

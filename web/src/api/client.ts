@@ -157,7 +157,7 @@ export class ApiClient {
   }
   async request<T>(
     path: string,
-    decode: (value: unknown) => T,
+    decode: (value: unknown, status: number) => T,
     options: Options = {},
   ): Promise<T> {
     const token = this.csrfToken, guest = this.session !== null && !this.session.user;
@@ -168,10 +168,18 @@ export class ApiClient {
       // the token before it reads the request, so nothing was done and one repeat is safe.
       if (!guest || (options.method ?? "GET") === "GET" || !(error instanceof ApiError && error.status === 403 && error.code === "forbidden")) throw error;
     }
-    // Requests refused together share one read; a second one would replace the first one's cookie.
-    if (this.csrfToken === token) await (this.renewal ??= this.renewGuestToken().finally(() => { this.renewal = null; }));
+    if (this.csrfToken === token) await this.renewGuest();
     if (options.signal?.aborted || this.session === null || this.session.user) throw new DOMException("Request cancelled", "AbortError");
     return this.send(path, decode, options);
+  }
+  /** Finds out which visitor a signed-out reader became with their first save. */
+  async learnVisitor(): Promise<void> {
+    if (this.suspended || !this.session || this.session.user || this.session.visitor) return;
+    await this.renewGuest();
+  }
+  // Requests refused together share one read; a second one would replace the first one's cookie.
+  private renewGuest(): Promise<void> {
+    return this.renewal ??= this.renewGuestToken().finally(() => { this.renewal = null; });
   }
   private async renewGuestToken(): Promise<void> {
     const version = this.sessionVersion, next = await this.getSession(), current = this.session;
@@ -188,7 +196,7 @@ export class ApiClient {
   }
   private async send<T>(
     path: string,
-    decode: (value: unknown) => T,
+    decode: (value: unknown, status: number) => T,
     options: Options,
   ): Promise<T> {
     if (!path.startsWith("/") || path.startsWith("//"))
@@ -323,7 +331,7 @@ export class ApiClient {
         }
         throw error;
       }
-      try { const decoded = decode(value); this.release.read(request); return decoded; }
+      try { const decoded = decode(value, response.status); this.release.read(request); return decoded; }
       catch (error) { this.release.unreadable(commit, request); throw error; }
     } finally {
       this.privateRequests.delete(controller);
@@ -552,10 +560,11 @@ export class ApiClient {
   requestSignInCode(body: { email: string; acceptance: RegistrationAcceptance }, signal?: AbortSignal) {
     return this.request("/auth/code", ignored, { method: "POST", body, signal });
   }
-  /** Signs in with the code last requested by this browser, creating the account on first use. */
-  async signIn(code: string, signal?: AbortSignal) {
-    await this.request("/auth/session", ignored, { method: "POST", body: { code }, signal });
+  /** Signs in with the code last requested by this browser, creating the account on first use. Resolves with whether it was created now. */
+  async signIn(code: string, signal?: AbortSignal): Promise<boolean> {
+    const created = await this.request("/auth/session", (value, status) => { ignored(value); return status === 201; }, { method: "POST", body: { code }, signal });
     this.onAuthenticationChanged?.();
+    return created;
   }
   /** Starts the free week for an account whose session says it can (`access.canActivateFreePeriod`). */
   activateFreePeriod(signal?: AbortSignal) {
