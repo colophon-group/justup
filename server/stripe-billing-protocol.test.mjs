@@ -122,6 +122,8 @@ test('a payment shown in another currency is judged by the amounts of our price 
   // As Stripe answers when the reader pays in euros: only the intent and the charge name the euros.
   const presented={presentment_amount:97,presentment_currency:'eur'},euro=()=>{const f=fixture();f.paymentIntent.presentment_details={...presented};f.charge.presentment_details={...presented};return f;};
   assert.deepEqual(stripeSettledPeriod(euro()),{...stripeSettledPeriod(fixture()),localCurrency:true});
+  const same=euro();for(const value of [same.paymentIntent,same.charge])value.presentment_details={presentment_amount:100,presentment_currency:'usd'};
+  assert.equal(stripeSettledPeriod(same).localCurrency,false);
   for(const mutate of [f=>{f.invoice.currency='eur';},f=>{f.invoice.amount_paid=97;},f=>{f.paymentIntent.currency='eur';},f=>{f.paymentIntent.amount_received=97;},
     f=>{f.charge.currency='eur';f.charge.amount=97;f.charge.amount_captured=97;}]){const f=euro();mutate(f);assert.throws(()=>stripeSettledPeriod(f),{code:'billing_evidence_invalid'});}
 });

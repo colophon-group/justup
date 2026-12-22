@@ -85,8 +85,7 @@ function initialize(db) {
     task_id TEXT,attempt INTEGER NOT NULL DEFAULT 0,UNIQUE(account_id,kind,request_key)) STRICT;
     CREATE TABLE IF NOT EXISTS justup_billing_charges(
     charge_id TEXT PRIMARY KEY,account_id TEXT REFERENCES auth_accounts(id) ON DELETE RESTRICT,subscription_id TEXT,
-    recorded_at INTEGER NOT NULL,read_at INTEGER NOT NULL,dispute_reported INTEGER NOT NULL DEFAULT 0,
-    local_currency INTEGER NOT NULL DEFAULT 0) STRICT;
+    recorded_at INTEGER NOT NULL,read_at INTEGER NOT NULL,dispute_reported INTEGER NOT NULL DEFAULT 0) STRICT;
     CREATE INDEX IF NOT EXISTS justup_billing_charges_account ON justup_billing_charges(account_id);
     CREATE TABLE IF NOT EXISTS justup_billing_restore(id INTEGER PRIMARY KEY CHECK(id=1),
     state TEXT NOT NULL CHECK(state IN ('pending','checked','skipped')),updated_at INTEGER NOT NULL) STRICT;
@@ -399,6 +398,9 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
   const admission=createProcessingAdmission({db,config,now});
   const ledger=enabled?createEntitlements({db,now,billingEventVerifier:event=>event}):null;
   const signals=new WeakMap(),unresolved=createUnresolvedReport(report);
+  // Subscriptions named since the start. Stripe keeps charging one in its currency after conversion is switched off,
+  // so each payment would be told again.
+  const localCurrency=new Set();
   function observeReceipt(receipt){
     const state=terminationReceipt(db,receipt);if(!state)return false;
     const outcome=terminationOutcome(receipt,state);if(!outcome)return false;
@@ -620,12 +622,9 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
         for(const period of settled){
           // A dispute was reported before this check recorded the charge, possibly after it was read.
           if(db.prepare('SELECT 1 FROM justup_billing_charges WHERE charge_id=? AND account_id IS NULL').get(period.chargeId))requestCheck(db,task.ownerId,now());
-          // Told once per subscription: Stripe keeps charging it in that currency after conversion is switched off.
-          if(period.localCurrency&&!db.prepare('SELECT 1 FROM justup_billing_charges WHERE subscription_id=? AND local_currency=1').get(subscriptionId))
-            tell(report,{event:'payment_in_local_currency',accountId:task.ownerId,subscriptionId});
-          db.prepare(`INSERT INTO justup_billing_charges(charge_id,account_id,subscription_id,recorded_at,read_at,dispute_reported,local_currency) VALUES(?,?,?,?,?,?,?)
-            ON CONFLICT(charge_id) DO UPDATE SET account_id=excluded.account_id,subscription_id=excluded.subscription_id,read_at=excluded.read_at,local_currency=excluded.local_currency,dispute_reported=max(dispute_reported,excluded.dispute_reported)`)
-            .run(period.chargeId,task.ownerId,subscriptionId,now(),now(),period.disputed?1:0,period.localCurrency?1:0);
+          db.prepare(`INSERT INTO justup_billing_charges(charge_id,account_id,subscription_id,recorded_at,read_at,dispute_reported) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(charge_id) DO UPDATE SET account_id=excluded.account_id,subscription_id=excluded.subscription_id,read_at=excluded.read_at,dispute_reported=max(dispute_reported,excluded.dispute_reported)`)
+            .run(period.chargeId,task.ownerId,subscriptionId,now(),now(),period.disputed?1:0);
         }
         for(const charge of reread)db.prepare('UPDATE justup_billing_charges SET read_at=?,dispute_reported=max(dispute_reported,?) WHERE charge_id=?').run(now(),charge.disputed?1:0,charge.id);
         // With the access itself, so that a runner that stops right after it leaves no account without a next check.
@@ -653,6 +652,8 @@ export function createStripeBillingRunner({db,tasks,config={},now=Date.now,clien
       return stripeEntitlementSnapshot({subscription,settledPeriods:settled,newestInvoice:newest,binding:localBinding,
         prices:Object.fromEntries(Object.entries(settings.offers).map(([plan,offer])=>[plan,offer.priceId])),observedAt:now()});
     }});
+    if(settled.some(period=>period.localCurrency)&&!localCurrency.has(subscriptionId)){
+      localCurrency.add(subscriptionId);tell(report,{event:'payment_in_local_currency',accountId:task.ownerId,subscriptionId});}
     return {status:'succeeded',output:null};
   }
   // Cancels everything that charges the customer. The recorded subscription goes first and on its own, so that a

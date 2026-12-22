@@ -167,9 +167,9 @@ function subscriptionEvidence(subscription, binding, prices) {
 
 // Invoice aggregate dates do not define service. Exactly one non-prorated line,
 // one successful on-Stripe payment and its current charge must agree. `refunded` means the whole charge was
-// given back; a partial refund leaves the period paid.
+// given back; a partial refund leaves the period paid. `disputed` stays true after the bank has decided.
 // Every amount here is in the currency of our price. When Stripe has let the reader pay in another one, only
-// `presentment_details` says so (`localCurrency`), and nothing is ever compared with it. `disputed` stays true after the bank has decided.
+// `presentment_details` says so (`localCurrency`), and nothing is ever compared with it.
 export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,binding,prices,now=Date.now()} = {}) {
   const {item,offer} = subscriptionEvidence(subscription,binding,prices);
   if (!Number.isSafeInteger(now) || now <= 0) fail();
@@ -208,7 +208,7 @@ export function stripeSettledPeriod({subscription,invoice,paymentIntent,charge,b
       || !integer(charge.amount_refunded) || charge.refunded !== (charge.amount_refunded === charge.amount)
       || typeof charge.disputed !== 'boolean' || charge.status !== 'succeeded') fail();
   return {invoiceId:invoice.id,chargeId:charge.id,paidThroughAt:line.period.end * 1000,refunded:charge.refunded,disputed:charge.disputed,
-    localCurrency:Boolean(paymentIntent.presentment_details??charge.presentment_details)};
+    localCurrency:[paymentIntent,charge].some(({presentment_details:shown})=>shown!=null&&shown.presentment_currency!==offer.currency)};
 }
 
 const latest = periods => periods.reduce((newest, period) => !newest || period.paidThroughAt > newest.paidThroughAt ? period : newest, null);

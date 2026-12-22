@@ -188,7 +188,7 @@ test('a check that is waiting, fails or is interrupted leaves settled access alo
   f.queue.scheduleChecks();f.advance(60_000);assert.equal(await f.settle(),1);assert.equal(f.access().kind,'paid');
 });
 
-test('a reader who pays in another currency has access like any other, and the operator hears of it once per subscription',async t=>{
+test('a reader who pays in another currency has access like any other, and the operator hears of it once per subscription until a restart',async t=>{
   const f=await fixture(t),euros=()=>{for(const value of [f.state.intent,f.state.charge])value.presentment_details={presentment_amount:97,presentment_currency:'eur'};};
   const told=()=>f.events.filter(event=>event.event==='payment_in_local_currency');
   f.start();await f.settle();f.paid();euros();f.api.handleWebhook(f.notification());await f.settle();
