@@ -8,9 +8,10 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { smoke } from '../../scripts/frontend-smoke.mjs';
 import { verifyRelease } from '../release/release.mjs';
+import { describeHealth, readHealth } from './health.mjs';
 
 const ZONE = 'justup.work';
-const USAGE = 'Usage: node deploy/frontend/site.mjs check | deploy <extracted-release> <build-id> | smoke <extracted-release> <build-id> | rollback [version-id]';
+const USAGE = 'Usage: node deploy/frontend/site.mjs check | deploy <extracted-release> <build-id> | smoke <extracted-release> <build-id> | health | rollback [version-id]';
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 export const SITE = JSON.parse(await readFile(new URL('./site.json', import.meta.url), 'utf8'));
 
@@ -160,7 +161,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
       process.exitCode = missing.length ? 1 : 0;
     } else if (command === 'deploy' && args.length === 2) print(await deploySite(...args));
     else if (command === 'smoke' && args.length === 2) print(await smokeSite(...args));
-    else if (command === 'rollback' && args.length <= 1) print(await rollbackSite(args[0]));
+    else if (command === 'health' && !args.length) {
+      const health = describeHealth(await readHealth(checkSite(SITE).publicOrigin));
+      print(health); process.exitCode = health.healthy ? 0 : 1;
+    } else if (command === 'rollback' && args.length <= 1) print(await rollbackSite(args[0]));
     else throw new Error(USAGE);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
