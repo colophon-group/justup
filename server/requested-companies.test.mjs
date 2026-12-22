@@ -28,7 +28,7 @@ async function fixture(t) {
   const authority=id=>Object.hasOwn(TOKENS,id)?{account:{id},access:{fullAccess:true,premium:true}}:null;
   const reading=createReadingPreferencesService({db,feed,ownerAuthority:authority,now});
   let researched=candidate();
-  const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,ownerAuthority:authority,now,beforePrivateDelete:()=>{},
+  const companies=createCompanyService({db,feed,tasks,readingPreferences:reading,ownerAuthority:authority,now,recordDeletion:()=>{},
     model:{resolveCompany:async()=>({data:{status:'candidate',candidate:researched,clarification:null},evidenceVerified:true})}});
   const intent=createIntentService({db,feed,tasks,ownerAuthority:authority,readingPreferences:reading,now});
   const auth={session:token=>authority(Object.keys(TOKENS).find(id=>TOKENS[id]===token))};

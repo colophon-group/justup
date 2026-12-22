@@ -2,7 +2,8 @@
 // exact-preview acceptance or account/request deletion; this never configures a crawler.
 import { createHash, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
-import { lastingLimit } from './store.mjs';
+import { noDeletionJournal } from './deletion-journal.mjs';
+import { lastingLimit, transaction as writeTransaction } from './store.mjs';
 
 const KEY = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const COMPANY_EVIDENCE_MAX_BYTES = 384 * 1024;
@@ -118,8 +119,8 @@ function importedCandidate(company) {
     evidenceUrls: [...new Set(evidenceUrls)].slice(0, 8), coverage: { state: company.coverage?.state??'imported_snapshot' } };
 }
 
-export function createCompanyService({ db, feed, tasks, config = {}, now = Date.now, beforePrivateDelete, afterPrivateTransaction, withPrivateTransaction, model = null, availability, readingPreferences, ownerAuthority, records } = {}) {
-  if (!db || !feed?.companies || !tasks?.enqueue || (beforePrivateDelete != null && typeof beforePrivateDelete !== 'function')) throw new TypeError('Invalid company service configuration.');
+export function createCompanyService({ db, feed, tasks, config = {}, now = Date.now, recordDeletion = noDeletionJournal, model = null, availability, readingPreferences, ownerAuthority, records } = {}) {
+  if (!db || !feed?.companies || !tasks?.enqueue || typeof recordDeletion !== 'function') throw new TypeError('Invalid company service configuration.');
   const maxPerOwner = config.maxCompanyRequestsPerOwner ?? 32;
   if (!Number.isSafeInteger(maxPerOwner) || maxPerOwner < 1 || maxPerOwner > 96) throw new TypeError('Invalid company request limit.');
   db.exec(`CREATE TABLE IF NOT EXISTS justup_company_requests (
@@ -329,6 +330,7 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if(companyId&&feed.withdrawRequest?.(ownerId,companyId))readingPreferences?.forgetCompany(ownerId,companyId);
     return true;
   }
+  const replayDeletion={company_request(id){const found=db.prepare('SELECT owner_id FROM justup_company_requests WHERE id=?').get(id);if(found)deleteRecord(found.owner_id,id);}};
   function deleteAccountData(ownerId) {
     for (const found of db.prepare('SELECT id FROM justup_company_requests WHERE owner_id=?').all(ownerId)) deleteRecord(ownerId, found.id);
     db.prepare('DELETE FROM justup_company_request_keys WHERE owner_id=?').run(ownerId);
@@ -369,15 +371,11 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
     if (!id || id.length > 128 || id.includes('/')) throw problem('invalid_input');
     if (ctx.path.endsWith('/accept') && ctx.method === 'POST') return accept(ownerId,id,ctx.body,ctx.idempotencyKey,ctx.interfaceLocale);
     if (!ctx.path.endsWith('/accept') && ctx.method === 'DELETE') {
-      const remove=() => {
+      writeTransaction(db,() => {
         if (!row(ownerId, id)) throw problem('not_found', 404, 'Not found.');
-        if (typeof beforePrivateDelete !== 'function') throw problem('deletion_unavailable', 503, 'Deletion is temporarily unavailable.');
-        const barrier = beforePrivateDelete();
-        if (barrier && typeof barrier.then === 'function') throw new TypeError('Deletion barrier must be synchronous.');
+        recordDeletion('company_request', id);
         deleteRecord(ownerId, id);
-      };
-      if(withPrivateTransaction)withPrivateTransaction(remove);
-      else try{transaction(db,remove);}finally{if(!db.isTransaction)afterPrivateTransaction?.();}
+      });
       return { status: 200, body: { deleted: true } };
     }
     return null;
@@ -431,5 +429,5 @@ export function createCompanyService({ db, feed, tasks, config = {}, now = Date.
       throw error;
     }
   }
-  return { capabilities: ()=>({ companyRequests: typeof availability==='function'?availability()===true:true }), route, taskResult, deleteAccountData, runTask };
+  return { capabilities: ()=>({ companyRequests: typeof availability==='function'?availability()===true:true }), route, taskResult, deleteAccountData, replayDeletion, runTask };
 }
