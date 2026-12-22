@@ -5,8 +5,8 @@ import { completed, job, mockApi, search, session } from './api-fixture.mjs';
 const cases = [
   ['en', '1 saved draft', 'Use this draft', 'Viewed', 'Company updates', '6 newly observed listings, compared with 4 the previous week'],
   ['de', '1 gespeicherter Entwurf', 'Diesen Entwurf verwenden', 'Angesehen', 'Unternehmensmeldungen', '6 neu erfasste Stellenanzeigen, gegenüber 4 in der Vorwoche'],
-  ['fr', '1 brouillon enregistré', 'Utiliser ce brouillon', 'Consulté', 'Actualités des entreprises', '6 nouvelles offres repérées, contre 4 la semaine précédente'],
-  ['it', '1 bozza salvata', 'Usa questa bozza', 'Visualizzato', 'Aggiornamenti dalle aziende', '6 nuovi annunci rilevati, rispetto a 4 la settimana precedente'],
+  ['fr', '1 brouillon enregistré', 'Utiliser ce brouillon', 'Consultée', 'Actualités des entreprises', '6 nouvelles offres repérées, contre 4 la semaine précédente'],
+  ['it', '1 bozza salvata', 'Usa questa bozza', 'Visualizzato', 'Aggiornamenti sulle aziende', '6 nuovi annunci rilevati, rispetto a 4 la settimana precedente'],
   ['es', '1 borrador guardado', 'Usar este borrador', 'Visto', 'Noticias de empresas', '6 nuevas ofertas detectadas, frente a 4 la semana anterior'],
 ];
 for (const [locale, summary, useDraft, viewed, wireLabel, visibleHeadline] of cases) {
