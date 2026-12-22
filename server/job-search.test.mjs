@@ -19,7 +19,7 @@ test('random filters give the postings, order, pages and counts of the filter de
     companyInclude: Array.from({ length: 41 }, (_, index) => `company-${index}`), companyExclude: Array.from({ length: 12 }, (_, index) => `company-${index}`),
     titleAny: ['engineer', 'ENGINEER ', 'ux', 'ＵＸ', 'qa', 'k', '"it"', '"', 'data eng', 'OR', '*', 'absent title', 'cook', '99', 'lead -'],
     locations: ['Berlin, Germany', 'Germany', 'germany', 'France', 'United States', 'Remote', 'Nowhere', 'Berlin'],
-    workplaces: ['onsite', 'remote', 'hybrid'], employmentTypes: ['full_time', 'part_time', 'contract', 'volunteer'],
+    workplaces: ['onsite', 'remote', 'hybrid'], employmentTypes: ['full_time', 'part_time', 'contract', 'volunteer', 'full_or_part'],
     postingLanguages: ['en', 'de', 'de-CH', 'pt', 'pt-BR', 'fr', 'no', 'nb', 'xx'], seniority: ['entry', 'senior', 'lead', 'intern'],
   };
   const choose = (list) => Array.from({ length: 1 + Math.floor(random() ** 2 * 4) }, () => list[Math.floor(random() * list.length)]);
@@ -190,3 +190,13 @@ test('a search folds each term once and no title, and an oversized term matches 
 });
 
 test('titles and terms fold width, case and surrounding space', () => assert.equal(fold(' ＵＸ Lead '), 'ux lead'));
+
+test('a posting for full or part time answers both searches', (t) => {
+  const store = openWindowStore(); t.after(() => store.close());
+  const jobs = windowJobs(store.db, FULL, WINDOW_AT + 60_000), either = jobs.filter((job) => job.employmentTypes.includes('full_or_part'));
+  assert.ok(either.length);
+  for (const type of ['full_time', 'part_time', 'full_or_part', 'contract']) {
+    const found = new Set(searchPage(store.db, { employmentTypes: [type] }, { ...bounds(FULL, WINDOW_AT + 60_000), limit: 10_000 }).map((row) => row.id));
+    assert.equal(either.filter((job) => found.has(job.id)).length, type === 'contract' ? 0 : either.length, type);
+  }
+});

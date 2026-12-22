@@ -1,10 +1,10 @@
-# Hourly sweep, counted from the start of a run. A run that takes longer is followed by the next one; they never overlap.
+# Hourly sweep. A start that finds a run still going is skipped.
 [Unit]
 Description=Run the Justup job ingest hourly
 
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=1h
+# By the clock, so that starting this timer again, as every deployment does, starts no run.
+OnCalendar=*:30
 AccuracySec=1min
 RandomizedDelaySec=2min
 Persistent=false

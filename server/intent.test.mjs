@@ -321,3 +321,9 @@ test('the cleanup cycle prunes expired answers and a transfer re-owns cached one
   f.service.cleanup();assert.deepEqual(owners(),['account-owner']);
   f.setClock(at+10*60_000);f.service.cleanup();assert.deepEqual(owners(),[]);
 });
+
+test('a catalogue with only full-or-part-time postings offers full time and part time',()=>{
+  const offered=types=>intentCapabilities([{companyId:'c',companyName:'C',locations:[],locales:[],seniority:null,employmentTypes:types}]).values.employmentTypes;
+  assert.deepEqual(offered(['full_or_part']),['full_time','part_time']);
+  assert.deepEqual(offered(['contract','full_or_part','full_time']),['contract','full_time','part_time']);
+});

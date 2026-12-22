@@ -271,7 +271,8 @@ export interface Job {
   company: Company;
   sourceUrl: string;
   firstObserved: string;
-  locations: { name: string; workplace?: string }[];
+  /** A place without a name still has its workplace. */
+  locations: { name: string | null; workplace?: string }[];
   employmentTypes: string[];
   salary: Salary | null;
   viewed?: boolean;
