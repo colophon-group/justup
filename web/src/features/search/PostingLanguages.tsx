@@ -6,6 +6,7 @@ import type { SearchOptionsCatalogue, SearchScope } from "../../api/types.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 import { resolveInterfaceLocale } from "../../i18n/locales.ts";
 import { Dialog } from "../../shared/Dialog.tsx";
+import { useFocusAfterRemoval } from "../../shared/useFocusAfterRemoval.ts";
 import {
   LANGUAGE_PAGE, MAX_POSTING_LANGUAGES, browserLanguageNames, languageRows, localLanguageName, orderLanguageRows, otherLanguageNames, selectLanguage,
   type LanguageRecord,
@@ -35,6 +36,9 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
   const { t, locale } = useInterfaceLocale();
   const [catalogue, setCatalogue] = useState<SearchOptionsCatalogue | null>(null);
   const [attempt, setAttempt] = useState(0), [loading, setLoading] = useState(false);
+  // Pressed after a failure: the button stays in place until the options are here.
+  const [retrying, setRetrying] = useState(false);
+  const keepFocus = useFocusAfterRemoval();
   const [open, setOpen] = useState(false), [filter, setFilter] = useState("");
   const [draft, setDraft] = useState<string[]>([]), [baseRevision, setBaseRevision] = useState<number>();
   const [failed, setFailed] = useState(false);
@@ -51,7 +55,7 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
     void client.getSearchOptions(controller.signal, scope).then(value => {
       if (!controller.signal.aborted) setCatalogue(value);
     }).catch(error => { if (!isAbortError(error) && !controller.signal.aborted) setCatalogue(null); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+      .finally(() => { if (!controller.signal.aborted) { setLoading(false); setRetrying(false); } });
     return () => controller.abort();
   }, [client, scope, attempt, locale]);
   const activeNow = useRef(active);
@@ -101,7 +105,11 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
     </button>
     {unavailable ? <span className="helper" id="posting-languages-unavailable" role="status">
       {loading ? t("Loading posting languages…") : t("Posting language options are unavailable.")}
-      {!loading && scope ? <> <button type="button" className="text-link" onClick={() => setAttempt(value => value + 1)}>{t("Try again")}</button></> : null}
+      {(!loading || retrying) && scope ? <> <button type="button" className="text-link" aria-disabled={retrying} aria-busy={retrying} onClick={event => {
+        if (retrying) return;
+        keepFocus(event, () => trigger.current);
+        setRetrying(true); setAttempt(value => value + 1);
+      }}>{t("Try again")}</button></> : null}
     </span> : null}
     <Dialog open={open && active} onClose={close} labelledBy="posting-language-title" describedBy="posting-language-help" id="posting-language-dialog">
       <div className="dialog-heading"><span className="eyebrow">{t("Your edition")}</span><button type="button" className="icon-close" disabled={saving} onClick={() => close()} aria-label={t("Cancel language selection")}>×</button></div>
@@ -145,9 +153,10 @@ export function PostingLanguages({ client, scope, selected, revision, supported,
         {!ordered.length && languagesState !== "loading" ? <p id="posting-language-empty">{t("No languages found. Try another name or code.")}</p> : null}
         {languagesState === "loading" ? <p className="posting-language-load-state" role="status">{t("Loading languages…")}</p> : null}
         {languagesState === "failed" ? <p className="posting-language-load-state" role="status">
-          {t("Could not load languages.")} <button type="button" className="text-link" onClick={wantLanguages}>{t("Try again")}</button>
+          {t("Could not load languages.")} <button type="button" className="text-link" onClick={event => { keepFocus(event, () => find.current); wantLanguages(); }}>{t("Try again")}</button>
         </p> : null}
-        {showMore ? <button type="button" id="posting-language-more" onClick={() => {
+        {showMore ? <button type="button" id="posting-language-more" onClick={event => {
+          keepFocus(event, () => find.current);
           setFocusIndex(visible.length);
           setLimit(visible.length + LANGUAGE_PAGE);
           wantLanguages();
