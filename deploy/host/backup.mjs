@@ -7,10 +7,9 @@ import { once } from 'node:events';
 import { constants, copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, openAsBlob, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { DELETION_RETENTION_MS, deletionsToReplay } from '../../server/deletion-journal.mjs';
-import { checkDatabase as checkLiveDatabase, setLiveMark } from '../../server/database.mjs';
+import { checkDatabase as checkLiveDatabase, connectDatabase, setLiveMark } from '../../server/database.mjs';
 import { DATABASE, JOURNAL, MANIFEST, PACKED, SIGNATURE, checkDatabase, checkSet, journalIdentity, packDatabase, reading, sync, unpackDatabase, writeManifest } from './backup-set.mjs';
 
 const VOLUME = '/srv/justup_preview', BUCKET = 'justup-backups';
@@ -59,7 +58,7 @@ function copyDatabase({ state, backups, name, clock, privateKey }) {
     const copy = join(directory, DATABASE), at = clock();
     reading(join(state, DATABASE), db => db.prepare('VACUUM INTO ?').run(copy));
     // A copy is not the live database, wherever somebody puts it.
-    const db = new DatabaseSync(copy); try { setLiveMark(db, false); } finally { db.close(); }
+    const db = connectDatabase(copy, { live: false }); try { setLiveMark(db, false); } finally { db.close(); }
     reading(copy, checkDatabase);
     await packDatabase(directory);
     sync(join(directory, PACKED));

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
+import { reportRefusal } from './database.mjs';
 import { openStore, largeDrop, largeShare, EMPLOYMENT_TYPES, SOURCE_WINDOW_MS, MAX_BODY_BYTES, MAX_SWEEP_JOBS } from './store.mjs';
 import { validateCompanyIdentities } from './company-identities.mjs';
 import { MAX_POSTING_TAGS } from './language-tags.mjs';
@@ -526,11 +527,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   const config = ingestConfigFromEnv();
   if (!config.dbPath) throw new Error('Set an explicit JUSTUP_DB_PATH.');
   process.umask(config.sharedState ? 0o007 : 0o077);
-  const store = openStore(config.dbPath, { sharedState: config.sharedState });
+  let store;
   try {
+    store = openStore(config.dbPath, { sharedState: config.sharedState });
     await runIngest({ store, client: createSourceClient(config), bodyBudgetBytes: config.bodyBudgetBytes, maxBodyRequests: config.maxBodyRequests,
       deadlineMs: config.deadlineMs, acceptedDrop,
       log: (line) => console.log(JSON.stringify(line)) });
-  } catch { process.exitCode = 1; }
-  finally { store.close(); }
+  } catch (error) {
+    // runIngest has logged its own failures.
+    if (!store && !reportRefusal(error)) throw error;
+    process.exitCode = 1;
+  } finally { store?.close(); }
 }

@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDeletionJournal } from '../../server/deletion-journal.mjs';
-import { checkDatabase as checkLiveDatabase, setLiveMark } from '../../server/database.mjs';
+import { createDatabase } from '../../server/create-database.mjs';
+import { checkDatabase as checkLiveDatabase } from '../../server/database.mjs';
 import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
 import { DATABASE, JOURNAL, PACKED, writeManifest } from './backup-set.mjs';
@@ -27,8 +28,9 @@ function host(t) {
   const self = {
     volume, state, backups, privateKey, publicKey: hex(publicKey), journalPath: join(journals, JOURNAL), ready: join(work, 'ready'),
     running(now, act) {
-      const store = openStore(join(state, DATABASE)), journal = openDeletionJournal({ db: store.db, path: self.journalPath, now: () => now });
-      setLiveMark(store.db, true);
+      const path = join(state, DATABASE);
+      if (!existsSync(path)) createDatabase(path, { deletionJournalPath: self.journalPath, now: () => now });
+      const store = openStore(path), journal = openDeletionJournal({ db: store.db, path: self.journalPath, now: () => now });
       try { return act({ db: store.db, remove: id => transaction(store.db, () => journal.record('account', id)) }); } finally { store.close(); }
     },
     backUp: now => backUp({ volume, clock: () => now, free: () => 2 ** 40, signer: () => privateKey, connect: () => ({ seal: async (directory, names, output) => writeFileSync(output, ''), put: async () => {} }) }),

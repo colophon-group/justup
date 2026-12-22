@@ -11,7 +11,7 @@ Run focused tests with `node --test server/*.test.mjs`. The core suite owns acce
 
 ## Start and ingest
 
-The application database epoch is 8. Empty storage initializes it atomically; a populated database with another epoch is refused. Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database. `schema.mjs` owns the epoch; feature modules own additive table initialization.
+The application database epoch is 8. Create a new database once with `node server/main.mjs --create-database`; every program refuses a file that is [not a live database](../docs/schema.md#live-database). Read the [schema guide](../docs/schema.md) before changing stored names or reusing an existing database. `schema.mjs` owns the epoch; feature modules own additive table initialization.
 
 The [host settings](../deploy/host/settings.md) list every setting of a deployed server, whether it is required and whether it is secret; [host configuration](../deploy/host/README.md#configuration) explains the command that writes and checks them. The paragraphs below describe what the server does with them.
 
@@ -82,6 +82,10 @@ Deleting something never touches a backup. `deletion-journal.mjs` records each d
 
 A deletion calls `recordDeletion(kind, id)` once, inside its write transaction and before its SQL deletes. The entry reaches the disk before the transaction can commit. When the journal cannot be written while the API runs, the deletion rolls back with 503 `deletion_unavailable` and everything else keeps working. `GET /health` then reports `deletionJournal: {ok: false}`, and the API writes `deletion_journal_failed` with the reason to stderr; maintenance checks the journal every minute. When the transaction rolls back after the entry was written, a `{"kept": id}` line cancels it; startup does the same for a crash between the two. The API writes `deletion_kept` with the kind to stderr each time. Every service that owns a recorded kind exposes `replayDeletion: {[kind]: (id) => void}`, which deletes the row again without a session or owner. Search, request and draft deletions of a visitor are not recorded, and neither is `use` of a recovered draft, which moves text without erasing it.
 
+Deleted rows also leave the files. Every process and every command opens the database through `database.mjs`, which sets `secure_delete`, which overwrites deleted rows with zeros. Once a minute the API writes the write-ahead log into the database file and empties it, because the log still holds the older copies. That step waits for no other process: while a reader or a writer is in the way, the log keeps growing and the next minute tries again. After an hour without success the API writes `database_log_not_cut` with the time of the first failed try to stderr, and `database_log_cut` when it works again. `/health` does not show it. Stopping the last process that has the database open empties the log too. Overwriting makes the log longer: deleting 30,000 postings wrote 161 MB of log, against 38 MB without it. Emptying a log of 620 MB blocked the API once for 2.2 seconds.
+
+One gap remains: when SQLite moves rows to another page, old copies can stay in unused space of a page, which `secure_delete` does not clear. They stay until that space is used again. Only `VACUUM`, which nothing here runs on the live database, removes them all; a backup made with `VACUUM INTO` does not contain them.
+
 Everything that ends by itself needs no entry: preparation expires every visitor, revokes every session and runs each service's `cleanup()`, which clears sign-in codes, checkout links, finished billing operations and rows past their age or count limit.
 
 Preparation also pauses every subscription that has not ended, because the provider may have ended or refunded it since. The serving API then queues one reconciliation per account, at most 32 at a time, and paid access returns when the provider confirms it. A check that fails for a temporary reason runs again after five minutes. The API writes `restored_subscription_unresolved` with the account ID and the reason to stderr when a check fails three times in a row, or at once when trying again cannot help, for example for a refunded payment.
@@ -123,19 +127,23 @@ Where Stripe was never used, or to open the API without the comparison, record t
 
 A backup can be prepared only by a release with the same [schema epoch](../docs/schema.md). Restore an older one with the release that wrote it.
 
-Never start the API on a file that was not prepared. Startup does not refuse a backup when no deletion followed it, which is the common case: the API then runs with the old sessions and the old paid access. A backup taken within three minutes before a single later deletion is not refused either, because it looks like a crash before the commit, and the deleted record stays.
+The API refuses a backup that was not prepared with `database_not_live`, as long as the backup was taken without the live mark. A plain copy of the live file keeps the mark: prepare it too before using it. Startup notices such a copy only when a deletion was recorded more than three minutes after the database last saw the journal; otherwise the API runs with the old sessions and the old paid access.
 
 ### Recover the journal
+
+`--create-database` makes the journal together with the database and notes its ID there. The API never makes or adopts one: a database without that note does not start.
 
 When the journal of the live database is missing or damaged, stop the API and put the latest off-host copy back. The API starts if the copy holds the newest deletion the database knows. Deletions made after the database last noted one cannot be missed this way, because the note commits with each deletion.
 
 Without such a copy, run `node server/main.mjs --new-deletion-journal` with `JUSTUP_DB_PATH` set to the live database. It starts a new journal and refuses when the present one is intact. From a damaged one it takes over every deletion that can still be read, with its own date, and prints their number as `deletionsKept` and the number of lines it could not read as `unreadableLines`. A present journal that it may not read, or that is a link, is an error, and nothing changes. The command can be repeated when it was cut off: the journal's name always has the old file or the new one. A copy of the damaged file stays beside the new one as `deletion-journal.jsonl.<time>.<unreadable lines>.old`. The maintenance of the API deletes it after one day, or after three when it has unreadable lines, which gives the operator time to look at them and to delete it sooner. Until then `GET /health` has `deletionJournal.setAsideUntil` and `unreadableLines`, and the operator gets a mail, daily while lines are unreadable. No earlier backup can be prepared any more: take a new backup at once and delete the earlier ones. Never start the API on a backup after this command; prepare it first, or its sessions, visitors and deleted data would become live. The API refuses it only when one of the deletions taken over is still stored.
 
+The command also takes a backup that is not live, for the case that the journal is lost everywhere, and leaves it not live: prepare it next. Deletions made after that backup are not repeated.
+
 ### Prepare a restored database
 
-A copy of a database always needs `--prepare-restored-db` before the API starts on it, whatever the API accepts: only this repeats the deletions, ends the sessions and stops the paid providers.
+A copy of a database always needs `--prepare-restored-db` before the API starts on it: only this repeats the deletions, ends the sessions and stops the paid providers.
 
-`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. `JUSTUP_DB_PATH` and `JUSTUP_DELETION_JOURNAL_PATH` locate the journal as for the API, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
+`node server/main.mjs --prepare-restored-db /private/restored.sqlite` works on a separate file and refuses the live database path. Its first write removes the live mark of the copy and its last one sets it, so a copy whose preparation was cut off is refused by every program. Run the command on it again. `JUSTUP_DB_PATH` and `JUSTUP_DELETION_JOURNAL_PATH` locate the journal as for the API, and `JUSTUP_SHARED_STATE` sets the umask; the command reads no other configuration and needs no runtime credentials. It prints `{schemaVersion:8,deletionsRepeated,journalLastEntryAt,subscriptionsPaused,sessionsInvalidated:true,remainingSessions:0,sessionsDeleted,spendHalted}`, where `spendHalted` lists the paid providers given a `restored_database` halt. An account is deleted again without asking the billing provider, because its subscription was ended before the deletion was recorded.
 
 ## Storage compatibility
 

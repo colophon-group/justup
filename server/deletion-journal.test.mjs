@@ -14,12 +14,13 @@ import { createApiServices } from './composition.mjs';
 import { openStore } from './store.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, SIGN_IN_CONFIG, signInWithCode } from './sign-in-test-helper.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const AT = Date.parse('2026-12-01T12:00:00Z'), ORIGIN = 'https://preview.example';
 
 function storage(t) {
   const dir = mkdtempSync(join(tmpdir(), 'justup-journal-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const dbPath = join(dir, 'live.sqlite'), journalPath = deletionJournalPath(dbPath);
+  const dbPath = databaseFile(join(dir, 'live.sqlite'), { now: () => AT }), journalPath = deletionJournalPath(dbPath);
   return { dir, dbPath, journalPath, lines: () => readFileSync(journalPath, 'utf8').trimEnd().split('\n').slice(1).map(line => JSON.parse(line)) };
 }
 async function start(t, files, { now = () => AT, report, signIn = false } = {}) {
@@ -206,7 +207,7 @@ test('only an explicit command replaces a lost or damaged journal, and earlier b
   const files = storage(t), f = await start(t, files), backup = f.backup('restored.sqlite'); await f.close();
   const renew = () => { const store = openStore(files.dbPath); try { startNewDeletionJournal({ db: store.db, path: files.journalPath, now: () => AT }); } finally { store.close(); } };
   assert.throws(renew, /intact/);
-  const fresh = openStore(join(files.dir, 'other.sqlite')), broken = join(files.dir, 'broken.jsonl'); writeFileSync(broken, 'x\n');
+  const fresh = openStore(join(files.dir, 'other.sqlite'), { state: 'new' }), broken = join(files.dir, 'broken.jsonl'); writeFileSync(broken, 'x\n');
   try { assert.deepEqual(startNewDeletionJournal({ db: fresh.db, path: broken, now: () => AT }), { deletionsKept: 0, unreadableLines: 1 }, 'Also for a database that has no note yet'); } finally { fresh.close(); }
   for (const name of fs.readdirSync(files.dir)) if (name.startsWith('broken')) rmSync(join(files.dir, name));
   appendFileSync(files.journalPath, 'not a journal line\n'); await assert.rejects(start(t, files), /damaged/);
@@ -326,7 +327,7 @@ test('entries expire with the backups they protect, and a backup the journal doe
   assert.equal((await prepare(recent)).deletionsRepeated, 0);
   await assert.rejects(prepare(recent, join(files.dir, 'missing.jsonl')), { code: 'ENOENT' });
   // A journal started afresh knows nothing of the deletions before it.
-  store.db.exec('DELETE FROM justup_deletion_journal'); rmSync(files.journalPath); openDeletionJournal({ db: store.db, path: files.journalPath, now: () => clock });
+  rmSync(files.journalPath); startNewDeletionJournal({ db: store.db, path: files.journalPath, now: () => clock });
   await assert.rejects(prepare(recent), /does not cover this backup/);
   appendFileSync(files.journalPath, '{"unknown":true}\n');
   await assert.rejects(prepare(recent), /damaged/);
@@ -349,6 +350,39 @@ test('an in-memory application keeps no journal', async t => {
   const f = await start(t, { dbPath: ':memory:' }), owner = await f.register('reader');
   assert.deepEqual(await f.app.auth.deleteAccount(owner.token), { deleted: true });
   assert.equal(existsSync('deletion-journal.jsonl'), false);
+});
+
+// The names of the database files that hold `text`, deleted or not.
+const holding = (files, text) => ['', '-wal'].filter(suffix => readFileSync(files.dbPath + suffix).includes(text)).map(suffix => suffix || 'database');
+const timeoutOf = db => db.prepare('PRAGMA busy_timeout').get().timeout;
+
+test('a minute after a deletion its text is in neither the database file nor the log', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const files = storage(t), f = await start(t, files), { account, token } = await f.register('synthetic-leaver');
+  // A long text also fills pages of its own, which the deletion frees.
+  for (const [id, text] of [['short', 'Synthetic private draft'], ['long', 'Synthetic private essay '.repeat(1000)]]) f.db.prepare('INSERT INTO justup_recovered_drafts VALUES(?,?,?,?)').run(id, account.id, text, AT);
+  t.mock.timers.tick(60_000);
+  for (const text of ['synthetic-leaver', 'Synthetic private draft', 'Synthetic private essay']) assert.deepEqual(holding(files, text), ['database'], text);
+  await f.app.auth.deleteAccount(token);
+  t.mock.timers.tick(60_000);
+  for (const text of ['synthetic-leaver', 'Synthetic private draft', 'Synthetic private essay']) assert.deepEqual(holding(files, text), [], text);
+});
+
+test('a reader in the way delays the cut without a wait, and after an hour the operator is told', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let clock = AT; const files = storage(t), events = [], f = await start(t, files, { now: () => clock, report: event => events.push(event) }), { token } = await f.register('synthetic-leaver');
+  const minutes = count => { for (let i = 0; i < count; i++) { clock += 60_000; t.mock.timers.tick(60_000); } };
+  const other = new DatabaseSync(files.dbPath); t.after(() => other.close());
+  other.exec('BEGIN'); other.prepare('SELECT count(*) FROM auth_accounts').get();
+  await f.app.auth.deleteAccount(token);
+  const began = performance.now(); minutes(1); assert.ok(performance.now() - began < 2500, 'half of the five seconds that a write waits');
+  assert.equal(timeoutOf(f.db), 5000); assert.deepEqual(holding(files, 'synthetic-leaver').includes('-wal'), true);
+  minutes(59); assert.deepEqual(events, []);
+  minutes(30); assert.deepEqual(events, [{ event: 'database_log_not_cut', since: new Date(AT + 60_000).toISOString() }]);
+  other.exec('COMMIT'); minutes(2);
+  assert.deepEqual(events.slice(1), [{ event: 'database_log_cut' }]); assert.deepEqual(holding(files, 'synthetic-leaver'), []);
+  // An error, here an open transaction of the same connection, leaves the timeout as it was too.
+  f.db.exec('BEGIN IMMEDIATE'); assert.equal(f.app.store.truncateLog(), false); assert.equal(timeoutOf(f.db), 5000); f.db.exec('ROLLBACK');
 });
 
 // An account made by code over HTTP, and the browser that owns it.

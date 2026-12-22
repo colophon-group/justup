@@ -2,11 +2,12 @@
 // the restore steps or how a Stripe customer is linked to an account. The one thing it
 // changes at Stripe is to expire open checkouts; cancelling and refunding stay with the operator.
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { createStripeTestClient } from './account-provider-clients.mjs';
 import { booleanEnv, runtimeEnv } from './config.mjs';
 import { openStore, transaction } from './store.mjs';
+import { reportRefusal } from './database.mjs';
 
 // `code` tells the operator's tools why, because a message may name a customer.
 const failure = (code, message, cause) => Object.assign(new Error(message, { cause }), { code });
@@ -124,7 +125,7 @@ export async function restoredBillingCommand({ args, env = process.env, createCl
   const [mode] = args;
   if (args.length !== 1 || !['--check', '--skip'].includes(mode)) throw new Error('Usage: node server/restored-billing.mjs --check | --skip');
   const config = mode === '--check' ? await readConfig() : { dbPath: runtimeEnv(env, 'DB_PATH'), sharedState: booleanEnv(env, 'SHARED_STATE') };
-  if (!config.dbPath || !lstatSync(config.dbPath).isFile()) throw new Error('Name the restored application database at its live path.');
+  if (!config.dbPath) throw new Error('Name the restored application database at its live path.');
   process.umask(config.sharedState ? 0o007 : 0o077);
   const store = openStore(config.dbPath, { sharedState: config.sharedState === true });
   try {
@@ -138,8 +139,10 @@ export async function restoredBillingCommand({ args, env = process.env, createCl
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try { console.log(JSON.stringify(await restoredBillingCommand({ args: process.argv.slice(2) }), null, 2)); } catch (error) {
-    console.error(error.message);
-    console.log(JSON.stringify({ restoredBilling: 'failed', error: /^[a-z_]{1,64}$/u.test(error.code) ? error.code : 'internal_error' }));
-    process.exitCode = 1;
+    if (!reportRefusal(error)) {
+      console.error(error.message);
+      console.log(JSON.stringify({ restoredBilling: 'failed', error: /^[a-z_]{1,64}$/u.test(error.code) ? error.code : 'internal_error' }));
+      process.exitCode = 1;
+    }
   }
 }

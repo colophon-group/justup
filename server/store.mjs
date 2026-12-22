@@ -2,13 +2,13 @@
 // the sweep format, migrations or freshness/source-identity rules.
 import { lstatSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
 import { compactTitles, dropSearchStages, initializeJobSearch, stageSearchChanges } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
-import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
+import { SCHEMA_VERSION } from './schema.mjs';
+import { checkDatabase, connectDatabase, newDatabase, truncateLog } from './database.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
 export const SOURCE_WINDOW_MS = 14 * DAY_MS;
@@ -143,21 +143,25 @@ export const largeDrop = (withdrawn, listed, accepted) => largeShare(withdrawn -
 const DROP_STAGES = ['swept_jobs', 'swept_descriptions', 'swept_closures', 'swept_companies', 'sweep_changes', 'sweep_withdrawn']
   .map((name) => `DROP TABLE IF EXISTS temp.${name};`).join('');
 
-export function openStore(path = ':memory:', { sharedState = false } = {}) {
+// Opens the live database, or one in memory. `state` names the two exceptions: 'copy' takes a file
+// that is not live, for the commands that prepare a backup, and 'new' is createDatabase's empty file.
+export function openStore(path = ':memory:', { sharedState = false, state = 'live' } = {}) {
   const mode = sharedState ? 0o660 : 0o600;
   const sidecars = [`${path}-wal`, `${path}-shm`];
-  if (path !== ':memory:') {
+  const file = path !== ':memory:', existing = file && state !== 'new', live = state === 'live';
+  if (file) {
+    // First, so that a refused file keeps its mode and its folder.
+    if (existing) checkDatabase(path, { live });
     const directory = lstatSync(dirname(resolve(path)));
     if (!directory.isDirectory() || directory.isSymbolicLink()
         || (sharedState && ((directory.mode & 0o7777) !== 0o2770 || process.umask() !== 0o007))) throw new Error('Shared application storage requires a setgid 02770 directory and umask 0007.');
-    for (const file of [path, ...sidecars]) applyStorageMode(file, mode, true);
+    for (const name of [path, ...sidecars]) applyStorageMode(name, mode, true);
   }
-  const db = new DatabaseSync(path);
+  const db = existing ? connectDatabase(path, { live }) : newDatabase(path);
   try {
-    if (path !== ':memory:') applyStorageMode(path, mode);
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
-    if (path !== ':memory:') for (const file of sidecars) applyStorageMode(file, mode, true);
-    assertCurrentSchema(db, { allowEmpty: true });
+    if (file) applyStorageMode(path, mode);
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
+    if (file) for (const name of sidecars) applyStorageMode(name, mode, true);
   } catch (error) {
     db.close();
     throw error;
@@ -360,5 +364,5 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
     transaction(db, () => db.prepare(`INSERT INTO justup_ingest_runs(status,started_at,finished_at,found,error)
       VALUES ('failed',?,?,?,?)`).run(startedAt, finishedAt, found, error));
   }
-  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, close: () => db.close() };
+  return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog: () => truncateLog(db), close: () => db.close() };
 }

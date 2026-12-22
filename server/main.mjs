@@ -1,13 +1,14 @@
 // Compose the Justup API. Direct execution requires explicit isolated storage
 // and build configuration; import createApplication to add reviewed feature services.
 import { createServer } from 'node:http';
-import { mkdirSync, lstatSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { setLiveMark } from './database.mjs';
 import { openStore } from './store.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
+import { connectDatabase, reportRefusal, setLiveMark } from './database.mjs';
+import { createDatabase } from './create-database.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createHandler } from './http.mjs';
@@ -58,12 +59,11 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   validateTrustedIngressConfig(config);
   validatePolicyConfig(config);
   const path = config.dbPath ?? ':memory:';
-  if (path !== ':memory:' && !config.sharedState) mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
   const store = openStore(path, { sharedState: config.sharedState === true });
   try {
     assertRestoredBillingSettled(store.db);
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path, { path: config.deletionJournalPath, sharedState: config.sharedState === true }), now, report });
-    let maintenanceReady=false;
+    let maintenanceReady=false, logKeptSince=null, logReported=false;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenanceReady, report });
     function maintainAuth() {
@@ -77,6 +77,15 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
       finally { for(const service of services)try{service.refreshAvailability?.();}catch{maintenanceReady=false;} }
       // An unusable journal is reported and shown by /health; it stops only deletions while the API runs.
       journal.maintain();
+      cutLog();
+    }
+    // Another process in the way is normal for minutes. After an hour the operator is told, once until it works again.
+    function cutLog() {
+      const kept = !store.truncateLog(), at = now();
+      logKeptSince = kept ? logKeptSince ?? at : null;
+      if (kept ? logReported || at - logKeptSince < 3_600_000 : !logReported) return;
+      logReported = kept;
+      try { report?.(kept ? { event: 'database_log_not_cut', since: new Date(logKeptSince).toISOString() } : { event: 'database_log_cut' }); } catch { /* Reporting cannot stop maintenance. */ }
     }
     maintainAuth();
     const maintenanceTimer = setInterval(maintainAuth, 60_000); maintenanceTimer.unref();
@@ -105,13 +114,14 @@ export async function createConfiguredApplication({ config = {}, ...options } = 
 }
 // Makes a restored backup safe to serve: repeats the deletions made since it was
 // taken, revokes sessions and visitors, pauses paid access until the provider
-// confirms it, and clears short-lived private rows.
+// confirms it, and clears short-lived private rows. The copy is not live from the
+// first write to the last, so one that was cut off cannot start.
 export async function prepareRestoredDatabase({ dbPath, journalPath, now = Date.now } = {}) {
-  if (typeof dbPath !== 'string' || dbPath === ':memory:' || !lstatSync(dbPath).isFile() || lstatSync(dbPath).isSymbolicLink()) throw new Error('Use an existing restored application database file.');
-  const store = openStore(dbPath);
+  if (typeof dbPath !== 'string' || dbPath === ':memory:') throw new Error('Use an existing restored application database file.');
+  const copy = connectDatabase(dbPath, { live: false });
+  try { setLiveMark(copy, false); } finally { copy.close(); }
+  const store = openStore(dbPath, { state: 'copy' });
   try {
-    // Until the last step below, no program opens it as the live database.
-    setLiveMark(store.db, false);
     const { deletions, lastEntryAt } = deletionsToReplay({ db: store.db, path: journalPath });
     const { createApiServices } = await import('./composition.mjs');
     // The live account's subscription was ended before its deletion was recorded.
@@ -154,22 +164,21 @@ export function configFromEnv(env = process.env) {
     modelLimits: readModelLimits(env), modelChoice: readModelChoice(env),
   }, { secretRequired: true }));
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const args = process.argv.slice(2);
-  if (args[0] === '--prepare-restored-db' && args.length === 2) {
-    // Preparation reads only the live path (to refuse it), the deletion journal's and the
-    // state mode, never the serving configuration or its secrets.
-    const { dbPath: livePath, sharedState, deletionJournalPath: path } = storageFromEnv(process.env);
-    process.umask(sharedState ? 0o007 : 0o077);
-    if (!livePath) throw new Error('Set explicit JUSTUP_DB_PATH.');
-    const restored = resolve(args[1]);
-    if (restored === resolve(livePath) || !lstatSync(restored).isFile() || lstatSync(restored).isSymbolicLink()) throw new Error('Use a separate restored application database file.');
-    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(livePath, { path, sharedState }) })));
-  } else if (args[0] === '--new-deletion-journal' && args.length === 1) {
-    const { dbPath: livePath, sharedState, deletionJournalPath: path } = storageFromEnv(process.env);
-    process.umask(sharedState ? 0o007 : 0o077);
-    if (!livePath || !lstatSync(livePath).isFile()) throw new Error('Set explicit JUSTUP_DB_PATH to the live application database file.');
-    const journalPath = deletionJournalPath(livePath, { path, sharedState }), store = openStore(livePath, { sharedState });
+async function command(args) {
+  const [name, file] = args, { dbPath, sharedState, deletionJournalPath: path } = storageFromEnv(process.env);
+  if (args.length) process.umask(sharedState ? 0o007 : 0o077);
+  // These commands read only where the storage is, never the serving configuration or its secrets.
+  if (args.length && !dbPath) throw new Error('Set explicit JUSTUP_DB_PATH.');
+  if (name === '--create-database' && args.length === 1) {
+    createDatabase(dbPath, { sharedState, deletionJournalPath: path });
+    console.log(JSON.stringify({ database: 'created', schemaVersion: SCHEMA_VERSION }));
+  } else if (name === '--prepare-restored-db' && args.length === 2) {
+    const restored = resolve(file);
+    if (restored === resolve(dbPath)) throw new Error('Use a separate restored application database file.');
+    console.log(JSON.stringify(await prepareRestoredDatabase({ dbPath: restored, journalPath: deletionJournalPath(dbPath, { path, sharedState }) })));
+  } else if (name === '--new-deletion-journal' && args.length === 1) {
+    // It also runs on a backup before its preparation, and leaves the live mark as it is.
+    const journalPath = deletionJournalPath(dbPath, { path, sharedState }), store = openStore(dbPath, { sharedState, state: 'copy' });
     let result;
     try { result = startNewDeletionJournal({ db: store.db, path: journalPath }); } finally { store.close(); }
     console.log(JSON.stringify({ deletionJournal: 'new', ...result, earlierBackupsCovered: false }));
@@ -185,5 +194,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     if (!isIPv4(host) || !host.startsWith('127.')) throw new Error('JUSTUP_HOST must be a loopback address (127.0.0.0/8).');
     application.server.listen(port, host);
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { application.close().then(() => process.exit(0)); });
-  } else throw new Error('Usage: node server/main.mjs [--prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
+  } else throw new Error('Usage: node server/main.mjs [--create-database | --prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  try { await command(process.argv.slice(2)); }
+  catch (error) { if (!reportRefusal(error)) throw error; }
 }

@@ -10,8 +10,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { deletionJournalPath, deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
-import { checkDatabase as checkLiveDatabase, setLiveMark } from '../../server/database.mjs';
+import { deletionsToReplay, openDeletionJournal, startNewDeletionJournal } from '../../server/deletion-journal.mjs';
+import { createDatabase } from '../../server/create-database.mjs';
+import { checkDatabase as checkLiveDatabase } from '../../server/database.mjs';
 import { prepareRestoredDatabase } from '../../server/main.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
 import { KEPT_SETS, backUp, backupSettings, bytesForNewSet, createPut, createSeal, readSigningKey, setName, signRequest } from './backup.mjs';
@@ -28,7 +29,9 @@ const HOST = hex(publicKey);
 function host(t) {
   const volume = realpathSync(mkdtempSync(join(tmpdir(), 'justup-backup-test-'))), state = join(volume, 'state'), journals = join(volume, 'journal'), backups = join(volume, 'backups');
   for (const directory of [state, journals, backups]) mkdirSync(directory);
-  const store = openStore(join(state, DATABASE)), journalPath = deletionJournalPath(join(state, DATABASE), { path: join(journals, JOURNAL), sharedState: true });
+  const journalPath = join(journals, JOURNAL);
+  createDatabase(join(state, DATABASE), { deletionJournalPath: journalPath, now: () => start });
+  const store = openStore(join(state, DATABASE));
   const self = {
     store,
     volume, state, backups, journalPath, now: start, bucket: new Map(), offline: false, free: 2 ** 40, settings: true, key: privateKey,
@@ -50,7 +53,6 @@ function host(t) {
   };
   // The journal reads the clock as soon as it opens.
   self.journal = openDeletionJournal({ db: store.db, path: journalPath, now: () => self.now });
-  setLiveMark(store.db, true);
   t.after(() => { store.close(); rmSync(volume, { recursive: true, force: true }); });
   return self;
 }
@@ -422,14 +424,11 @@ test('a database that cannot be opened is not kept as a set', async t => {
 });
 
 test('the backup user can read the journal of shared storage through its group', t => {
-  const site = host(t), shared = join(site.volume, 'shared');
-  mkdirSync(shared); chmodSync(shared, 0o2770);
+  const site = host(t), shared = join(site.volume, 'shared'), journal = join(shared, 'journal', JOURNAL);
+  for (const directory of [shared, join(shared, 'journal')]) { mkdirSync(directory); chmodSync(directory, 0o2770); }
   const mask = process.umask(0o007);
-  try {
-    const store = openStore(join(shared, DATABASE), { sharedState: true });
-    openDeletionJournal({ db: store.db, path: join(shared, JOURNAL) }); store.close();
-  } finally { process.umask(mask); }
-  assert.equal(statSync(join(shared, JOURNAL)).mode & 0o777, 0o640);
+  try { createDatabase(join(shared, DATABASE), { sharedState: true, deletionJournalPath: journal }); } finally { process.umask(mask); }
+  assert.equal(statSync(journal).mode & 0o777, 0o640);
   assert.equal(statSync(site.journalPath).mode & 0o777, 0o600);
 });
 

@@ -19,10 +19,11 @@ import {createCompanyProgress} from './company-progress.mjs';
 import {readMonitoringApproval} from './company-monitoring.mjs';
 import {companySetupCommand} from '../scripts/company-requests/setup.mjs';
 import {createHandler} from './http.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 const AT=Date.parse('2026-11-01T12:00:00Z');
 function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
-  const store=openStore(path,{sharedState});let clock=at;const db=store.db;t.after(()=>{if(db.isOpen)store.close();});
+  const store=openStore(databaseFile(path,{sharedState,now:()=>at}),{sharedState});let clock=at;const db=store.db;t.after(()=>{if(db.isOpen)store.close();});
   db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY) STRICT; INSERT INTO auth_accounts VALUES('alice'),('bob');");
   const entitlements=createEntitlements({db,now:()=>clock}),access=createAccessReader({db,now:()=>clock});
   let policy=true;

@@ -3,8 +3,7 @@
 import {lstatSync,readSync,realpathSync} from 'node:fs';
 import {dirname,isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {DatabaseSync} from 'node:sqlite';
-import {assertCurrentSchema} from '../../server/schema.mjs';
+import {checkDatabase,connectDatabase,reportRefusal} from '../../server/database.mjs';
 import {canonicalCompanyId} from '../../server/company-identities.mjs';
 import {createAccessReader} from '../../server/entitlements.mjs';
 import {createCompanyProgress} from '../../server/company-progress.mjs';
@@ -46,6 +45,7 @@ export function companySetupCommand({env=process.env,args=process.argv.slice(2),
   const approval = input.kind === 'record-monitoring' ? readMonitoringApproval(stdin(), now()) : null;
   if (approval && (approval.companyId !== input.companyId || approval.sourceCompanyId !== input.sourceCompanyId)) throw Object.assign(new Error('The approval is for another company.'),{code:'approval_mismatch'});
   if(typeof path!=='string'||!isAbsolute(path)||![undefined,'true','false'].includes(env.JUSTUP_SHARED_STATE))unavailable();
+  checkDatabase(path);
   const shared=env.JUSTUP_SHARED_STATE==='true',directory=dirname(path),parent=lstatSync(directory),fileMode=shared?0o660:0o600;
   if(realpathSync(directory)!==directory||!parent.isDirectory()||(parent.mode&0o7777)!==(shared?0o2770:0o700)
       ||parent.uid!==process.getuid()&&!(shared&&parent.uid===0&&process.getgroups().includes(parent.gid)))unavailable();
@@ -53,9 +53,8 @@ export function companySetupCommand({env=process.env,args=process.argv.slice(2),
   for(const suffix of ['-wal','-shm'])protectedFile(path+suffix,[fileMode],{shared,optional:true});
   const priorUmask=process.umask(shared?0o007:0o077);let db;
   try {
-    db=new DatabaseSync(path,{readOnly});
+    db=connectDatabase(path,{readOnly});
     const opened=protectedFile(path,[fileMode],{shared});if(opened.dev!==original.dev||opened.ino!==original.ino)unavailable();
-    assertCurrentSchema(db);db.exec('PRAGMA busy_timeout=5000');
     db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');
     try {
       const progress=createCompanyProgress({db,now,canonicalCompanyId:id=>canonicalCompanyId(db,id),accessForAccount:createAccessReader({db,now})});
@@ -77,5 +76,5 @@ export function companySetupCommand({env=process.env,args=process.argv.slice(2),
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   try{process.stdout.write(`${JSON.stringify(companySetupCommand())}\n`);}
-  catch(error){process.stderr.write(`Company setup could not be read or updated: ${/^[a-z_]{1,64}$/u.test(error.code)?error.code:'internal_error'}\n`);process.exitCode=1;}
+  catch(error){if(!reportRefusal(error)){process.stderr.write(`Company setup could not be read or updated: ${/^[a-z_]{1,64}$/u.test(error.code)?error.code:'internal_error'}\n`);process.exitCode=1;}}
 }

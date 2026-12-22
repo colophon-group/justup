@@ -13,6 +13,8 @@ const INGRESS = { JUSTUP_TRUSTED_INGRESS_SECRET: Buffer.alloc(32, 7).toString('b
 import { createSpendLedger } from './spend-ledger.mjs';
 import { readJevLimits } from './jev.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
+import { createDatabase } from './create-database.mjs';
+import { databaseFile } from './fixtures/database-file.mjs';
 
 test('feature deletion and tasks compose synchronously inside the auth transaction', async (t) => {
   let cleanup;
@@ -33,15 +35,16 @@ test('feature deletion and tasks compose synchronously inside the auth transacti
 });
 test('the server listens on loopback only', t => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-application-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = databaseFile(join(dir, 'application.sqlite'));
   for (const host of ['0.0.0.0', '192.168.0.1', '::1', 'localhost', '127.example']) {
-    const env = { PATH: process.env.PATH, ...INGRESS, JUSTUP_DB_PATH: join(dir, 'application.sqlite'), JUSTUP_ORIGIN: 'https://preview.example', JUSTUP_HOST: host };
+    const env = { PATH: process.env.PATH, ...INGRESS, JUSTUP_DB_PATH: path, JUSTUP_ORIGIN: 'https://preview.example', JUSTUP_HOST: host };
     const refused = spawnSync(process.execPath, ['server/main.mjs'], { env, encoding: 'utf8', timeout: 20_000 });
     assert.match(refused.stderr, /JUSTUP_HOST must be a loopback address/, host); assert.notEqual(refused.status, 0, host);
   }
 });
 test('persistent application files are private and env flags are explicit', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-application-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, 'private', 'application.sqlite');
+  const path = databaseFile(join(dir, 'private', 'application.sqlite'));
   const application = await createApplication({ config: { dbPath: path, allowedOrigin: 'https://preview.example' }, authFactory: () => ({}) });
   assert.equal(statSync(path).mode & 0o777, 0o600); await application.close();
   assert.throws(() => configFromEnv({ ...INGRESS, JUSTUP_POLICIES_REVIEWED: 'yes' }), /Invalid runtime configuration/);
@@ -64,10 +67,12 @@ test('shared API/queue storage keeps DB, WAL and SHM group-private and rejects u
   const path = join(dir, 'application.sqlite'), oldMask = process.umask(0o007);
   try {
     chmodSync(dir, 0o2770);
-    const config = { dbPath: path, sharedState: true, allowedOrigin: 'https://preview.example' }, authFactory = () => ({});
+    const config = { dbPath: databaseFile(path, { sharedState: true }), sharedState: true, allowedOrigin: 'https://preview.example' }, authFactory = () => ({});
     // Every service that shares the directory could replace a journal in it.
-    for (const deletionJournalPath of [undefined, join(dir, 'other.jsonl'), 'journal/other.jsonl']) await assert.rejects(createApplication({ config: { ...config, deletionJournalPath }, authFactory }), /JUSTUP_DELETION_JOURNAL_PATH/);
-    mkdirSync(join(dir, 'journal'));
+    for (const deletionJournalPath of [undefined, join(dir, 'other.jsonl'), 'journal/other.jsonl']) {
+      await assert.rejects(createApplication({ config: { ...config, deletionJournalPath }, authFactory }), /JUSTUP_DELETION_JOURNAL_PATH/);
+      assert.throws(() => createDatabase(join(dir, 'another.sqlite'), { sharedState: true, deletionJournalPath }), /JUSTUP_DELETION_JOURNAL_PATH/);
+    }
     const application = await createApplication({ config: { ...config, deletionJournalPath: join(dir, 'journal/deletion-journal.jsonl') }, authFactory });
     try {
       application.store.db.exec('CREATE TABLE shared_probe(id INTEGER); INSERT INTO shared_probe VALUES(1);');
@@ -89,6 +94,7 @@ test('runtime configuration reads the session lifetime and the sign-in code key'
 test('disk restore preparation invalidates sessions while preserving durable identities and private work', async (t) => {
   const dir=mkdtempSync(join(tmpdir(),'justup-durable-restore-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=join(dir,'live.sqlite'),restored=join(dir,'restored.sqlite');let clock=Date.UTC(2026,9,31);
+  databaseFile(path,{now:()=>clock});
   const application=await createApplication({config:{dbPath:path,allowedOrigin:'https://preview.example'},now:()=>clock});
   const signedUp=application.auth.signIn({email:'durable@example.test'});
   const task=application.tasks.enqueue({ownerId:signedUp.account.id,kind:'search_intent',requestKey:'durable-task',payload:{query:'A synthetic query'}});

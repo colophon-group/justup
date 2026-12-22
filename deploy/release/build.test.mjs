@@ -110,8 +110,11 @@ test('the packaged API starts outside the checkout with the build identity', asy
   const probe = createServer().listen(0, '127.0.0.1'); await once(probe, 'listening');
   const { port } = probe.address(); probe.close(); await once(probe, 'close');
   const secret = Buffer.alloc(32, 7).toString('base64url'), headers = { 'X-Justup-Ingress': secret, 'X-Justup-Client-IP': '192.0.2.1' };
-  const child = spawn(process.execPath, ['server/main.mjs'], { cwd: join(extracted, 'app'), stdio: ['ignore', 'ignore', 'pipe'], env: {
-    JUSTUP_DB_PATH: join(temporary, 'api.sqlite'), JUSTUP_ORIGIN: 'https://site.example.test', JUSTUP_PORT: String(port),
+  const dbPath = join(temporary, 'api.sqlite'), app = join(extracted, 'app');
+  const created = execFileSync(process.execPath, ['server/main.mjs', '--create-database'], { cwd: app, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { JUSTUP_DB_PATH: dbPath } });
+  assert.equal(JSON.parse(created).database, 'created');
+  const child = spawn(process.execPath, ['server/main.mjs'], { cwd: app, stdio: ['ignore', 'ignore', 'pipe'], env: {
+    JUSTUP_DB_PATH: dbPath, JUSTUP_ORIGIN: 'https://site.example.test', JUSTUP_PORT: String(port),
     JUSTUP_TRUSTED_INGRESS_SECRET: secret, JUSTUP_SOURCE_COMMIT: sha, JUSTUP_BUILD_ID: built.buildId } });
   let errors = ''; child.stderr.on('data', chunk => { errors += chunk; });
   const exited = once(child, 'exit');
