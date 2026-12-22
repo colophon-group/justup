@@ -57,11 +57,24 @@ test('a part that a newer API sends is a problem when it fails', async () => {
   for (const other of [{ ok: true }, {}, null, true]) assert.deepEqual((await check({ ...fine, futurePart: other })).problems, []);
 });
 
-// Yes-or-no parts that say nothing about the health of the site: `runner.ready` repeats `ready`, and a capability is also off
-// by a setting or once its daily limit is reached.
-const NOT_JUDGED = /^(?:runner\.ready|capabilities\.\w+)$/u;
+// Every field of the answer: with a value that has to make the site unhealthy, or as one that only informs. A field that the
+// API adds belongs here, and into health.mjs when it can name a fault.
+const FAULTS = [[/^ready$|^coverage\.current$|^\w+\.ok$/u, false], [/^coverage\.stale$/u, true], [/^ingest\.lastRun\.status$/u, 'failed'], [/^(?:ingest\.lastSuccess\.finishedAt|coverage\.verifiedAt)$/u, 'soon']];
+// Fields that only inform, each by its full name: a new one fails the test until someone has decided that it names no fault.
+const INFORMATION = {
+  // Repeats `ready`, and names the runner.
+  runner: ['ready', 'identity', 'sourceCommit', 'buildIdentity', 'lastHeartbeat'],
+  // Also off by a setting, or once a daily limit is reached.
+  capabilities: ['search', 'companyRequests', 'aiMatching'],
+  // `changesAt` says when `current` or `stale` turns next.
+  coverage: ['kind', 'changesAt'],
+  // The times, the reason and the counts of a run. Its status and the end of the accepted one are judged.
+  'ingest.lastRun': ['startedAt', 'finishedAt', 'error', 'found', 'seen', 'new', 'updated', 'closed', 'failed', 'newestSourceAt'],
+  'ingest.lastSuccess': ['status', 'startedAt', 'error', 'found', 'seen', 'new', 'updated', 'closed', 'failed', 'newestSourceAt'],
+};
+const informs = path => INFORMATION[path.slice(0, -1).join('.')]?.includes(path.at(-1)) === true;
 
-test('every yes-or-no part of the real answer makes the site unhealthy when it turns', async t => {
+test('every field of the real answer is judged or known to name no fault', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-health-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const config = { dbPath: ':memory:', servicesEnabled: true, allowedOrigin: 'http://127.0.0.1:18787', allowInsecureLocalhost: true, sourceCommit: 'a'.repeat(40), buildIdentity: 'build', runnerStatusPath: join(dir, 'runner-status.json') };
   writeRunnerStatus({ path: config.runnerStatusPath, identity: 'runner', config, capabilities: { search: true, companyRequests: true, aiMatching: false } });
@@ -72,14 +85,15 @@ test('every yes-or-no part of the real answer makes the site unhealthy when it t
   const sent = await (await fetch(`http://127.0.0.1:${app.server.address().port}/api/v1/health`)).json(); app.server.closeAllConnections();
   assert.deepEqual((await judge(sent)).problems, []);
 
-  const parts = (value, path = []) => typeof value !== 'object' ? typeof value === 'boolean' ? [path] : [] : Object.entries(value ?? {}).flatMap(([key, inner]) => parts(inner, [...path, key]));
-  const judged = parts(sent).filter(path => !NOT_JUDGED.test(path.join('.')));
-  assert.ok(judged.length >= 3);
-  for (const path of judged) {
-    const turned = structuredClone(sent), last = path.at(-1), holder = path.slice(0, -1).reduce((value, key) => value[key], turned);
-    holder[last] = !holder[last];
-    assert.equal((await judge(turned)).healthy, false, `${path.join('.')} is sent by the API and has no place in health.mjs`);
+  const leaves = (value, path = []) => value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.entries(value).flatMap(([key, inner]) => leaves(inner, [...path, key])) : [path];
+  const judged = [];
+  for (const path of leaves(sent)) {
+    const name = path.join('.'), fault = FAULTS.find(([known]) => known.test(name));
+    if (!fault) { assert.ok(informs(path), `${name} is sent by the API and is not in the lists above`); continue; }
+    const changed = structuredClone(sent); path.slice(0, -1).reduce((value, key) => value[key], changed)[path.at(-1)] = fault[1]; judged.push(name);
+    assert.equal(await judge(changed).then(({ healthy }) => healthy, () => false), false, `${name} is sent by the API and has no place in health.mjs`);
   }
+  assert.deepEqual(judged.filter(name => name.endsWith('.ok')).sort(), Object.keys(CHECKS).map(part => `${part}.ok`).sort(), 'CHECKS in health.mjs has to name exactly the parts that the API sends');
 });
 
 test('an accepted sweep without a usable time is an error, not a healthy site', async () => {
