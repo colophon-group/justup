@@ -113,6 +113,16 @@ test('equivalent IPv6 and mapped IPv4 addresses share rate buckets', async t => 
   assert.equal((await s.get('/session', ingress('::ffff:192.0.2.5'))).status, 429);
 });
 
+test('addresses in one IPv6 /64 share a rate bucket and other networks do not', async t => {
+  const s = await setup(t, { rateLimits: { read: 1 } });
+  const status = async ip => (await s.get('/session', ingress(ip))).status;
+  assert.equal(await status('2001:db8:0:1::a'), 200);
+  assert.equal(await status('2001:db8:0:1:ffff:ffff:ffff:ffff'), 429);
+  assert.equal(await status('2001:db8:0:2::a'), 200);
+  assert.equal(await status('::1'), 200);
+  assert.equal(await status('::2'), 429);
+});
+
 test('authentication and webhook mutation caps use the same authenticated client identity', async t => {
   const s = await setup(t, { rateLimits: { auth: 1, mutation: 1 } });
   for (const path of ['/auth/login', '/billing/stripe/webhook']) {

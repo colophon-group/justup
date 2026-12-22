@@ -6,6 +6,7 @@ import { POLICY_LOCALES,policyState,policyScopes,requestLocale,validatePolicyCon
 import { problem, boundedJson } from './store.mjs';
 import { emailSessionHash } from './email-verification.mjs';
 import { createTrustedIngress } from './ingress.mjs';
+import { createRateLimiter } from './rate-limit.mjs';
 import { TASK_ERROR_MESSAGES } from './tasks.mjs';
 
 const DISABLED = { sse: false };
@@ -79,7 +80,7 @@ async function readProviderBody(req) {
   return Buffer.concat(chunks);
 }
 export function createHandler({ auth, feed, tasks, db, services = [], config = {}, policyConfig=config, now = Date.now, logger = () => {}, afterPrivateTransaction = () => {} }) {
-  const ingressAddress = createTrustedIngress(config);
+  const ingressNetwork = createTrustedIngress(config);
   validatePolicyConfig(policyConfig);
   const origin = new URL(config.allowedOrigin ?? 'https://preview.justup.work');
   const insecure = config.allowInsecureLocalhost === true && origin.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname);
@@ -95,7 +96,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   if (Buffer.byteLength(secret) < 32) throw new TypeError('CSRF secret must contain at least 32 bytes.');
   const maxBodyBytes = config.maxBodyBytes ?? 16_384;
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes < 1 || maxBodyBytes > 65_536) throw new TypeError('Invalid body limit.');
-  const policies = (locale='en') => policyState(policyConfig,locale), buckets = new Map();
+  const policies = (locale='en') => policyState(policyConfig,locale);
   function authentication(locale) {
     const reason = !policies(locale).reviewed ? 'policy_unavailable'
       : config.deletionReady?.() === false ? 'deletion_unavailable'
@@ -110,18 +111,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
   const visitorHint = (seed,epoch) => digest(`visitor-owner:${epoch}:${seed}`);
   const csrf = (token, guestToken) => digest(token ? `session:${token}` : `guest:${guestToken}`);
   const cookie = (name, value, expiresAt) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${insecure ? '' : '; Secure'}; Max-Age=${Math.max(0, Math.floor((expiresAt - now()) / 1000))}`;
-  function limit(address, category) {
-    const at = now(), windowMs = 60_000;
-    const key = digest(`${category}:${address}`);
-    if (buckets.size >= 10_000) for (const [k, v] of buckets) if (v.until <= at) buckets.delete(k);
-    let bucket = buckets.get(key);
-    if (!bucket || bucket.until <= at) {
-      if (!bucket && buckets.size >= 10_000) throw Object.assign(problem('rate_limit', 429), { retryAfter: 60 });
-      bucket = { count: 0, until: at + windowMs }; buckets.set(key, bucket);
-    }
-    const ceiling = config.rateLimits?.[category] ?? (category === 'auth' ? 6 : category === 'mutation' ? 30 : 120);
-    if (++bucket.count > ceiling) throw Object.assign(problem('rate_limit', 429), { retryAfter: Math.max(1, Math.ceil((bucket.until - at) / 1000)) });
-  }
+  const limit = createRateLimiter({ ceilings: config.rateLimits, keyOf: digest, now });
   function capabilities(locale) {
     const result = { search: false, aiMatching: false, companyRequests: false, hiringWire: false };
     for (const service of services) Object.assign(result, typeof service.capabilities === 'function' ? service.capabilities() : service.capabilities);
@@ -152,13 +142,13 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     };
     const finish = (status, body) => { afterPrivateTransaction(); return send(status, body); };
     try {
-      const address = ingressAddress(req);
+      const network = ingressNetwork(req);
       const url = new URL(req.url, origin.origin);
       if (!url.pathname.startsWith('/api/v1/')) throw problem('not_found', 404);
       const path = url.pathname.slice('/api/v1'.length), method = req.method;
       if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) throw problem('not_found', 404);
       if(path==='/billing/stripe/webhook'){
-        category='mutation';limit(address,category);
+        category='mutation';limit(network,category);
         if(method!=='POST'||[...url.searchParams].length)throw problem('not_found',404);
         if(req.headers.origin!==undefined||(req.headersDistinct?.['stripe-signature']?.length??1)!==1)throw problem('invalid_provider_signature',400);
         if(!billing)throw problem('billing_unavailable',503);
@@ -179,7 +169,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
       const authRoute = method === 'POST' && ['/auth/register', '/auth/login'].includes(path);
       const mutation = method !== 'GET';
       category = authRoute ? 'auth' : mutation ? 'mutation' : path === '/health' || path === '/version' ? 'health' : 'read';
-      if (category !== 'health') limit(address, category);
+      if (category !== 'health') limit(network, category);
       let body;
       if (mutation) {
         if (req.headers.origin !== origin.origin) throw problem('forbidden', 403);
@@ -232,6 +222,7 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
               || Object.keys(acceptance).sort().join(',') !== 'adultAndCapable,locale,usageVersion'
               || acceptance.locale !== interfaceLocale || acceptance.usageVersion !== policies(interfaceLocale).version
               || acceptance.adultAndCapable !== true) throw problem('invalid_input');
+          limit(network, 'signup');
         }
         const result = path === '/auth/register'
           ? await auth.register(body,{afterAuthenticated,registrationAcceptance:body.acceptance})
