@@ -128,13 +128,13 @@ export function createCompanyProgress({db,canonicalCompanyId:catalogueId=id=>id,
     const sourceBinding = db.prepare('SELECT company_id FROM justup_company_monitoring WHERE source_company_id=? LIMIT 1').get(sourceCompanyId);
     if (canonicalCompanyId(companyId) !== companyId || (canonical !== sourceCompanyId && canonical !== companyId)
         || (sourceCompanyId !== companyId && canonical === sourceCompanyId && !sourceBinding && db.prepare(`SELECT 1 FROM justup_requested_companies WHERE id=?
-           UNION ALL SELECT 1 FROM justup_jobs WHERE company_id=? LIMIT 1`).get(sourceCompanyId, sourceCompanyId))
+           UNION ALL SELECT 1 FROM justup_companies WHERE id=? LIMIT 1`).get(sourceCompanyId, sourceCompanyId))
         || (sourceBinding && sourceBinding.company_id !== companyId)) {
       throw problem('revision_conflict', 409);
     }
     const found = row(companyId);
     if (!found && !db.prepare(`SELECT 1 FROM justup_requested_companies WHERE id=?
-        UNION ALL SELECT 1 FROM justup_jobs WHERE company_id=? OR company_id IN
+        UNION ALL SELECT 1 FROM justup_companies WHERE id=? OR id IN
         (SELECT source_company_id FROM justup_company_aliases WHERE company_id=?) LIMIT 1`).get(companyId,companyId,companyId)) {
       throw problem('not_found', 404);
     }

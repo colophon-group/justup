@@ -96,9 +96,8 @@ historical observation, source generation and publication have their own explici
 timestamps; none are replaced with the request time.
 
 `provenance.importVerifiedAt` and `importGeneration` identify the last successful
-ingest run. `sampleObservedFrom`/`sampleObservedThrough` are the actual minimum and
-maximum per-record observation times among eligible sample rows (null for an
-empty sample).
+ingest run. `sampleObservedFrom`/`sampleObservedThrough` are the start and end of that
+run, which observed every eligible sample row (null for an empty sample).
 
 ## Read current structured samples
 

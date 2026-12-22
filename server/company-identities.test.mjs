@@ -34,7 +34,7 @@ test('distinct source IDs sharing an official host keep separate catalogue, foll
   assert.deepEqual(f.feed.eligibleJobs({viewer:{account:{id:'alice'},access:{fullAccess:true}}}).map(job=>job.companyId),['source-a','source-b']);
   f.load([['source-b','Subsidiary B'],['source-a','Subsidiary A']]);
   assert.equal(f.feed.company('source-a').id,'source-a');assert.equal(f.feed.company('source-b').id,'source-b');
-  assert.deepEqual(f.db.prepare('SELECT DISTINCT company_id FROM job_source_identities ORDER BY company_id').all().map(row=>row.company_id),['source-a','source-b']);
+  assert.deepEqual(f.db.prepare('SELECT id FROM justup_companies ORDER BY id').all().map(row=>row.id),['source-a','source-b']);
 });
 
 test('requests on one official domain share an entry only with the same name or website address',t=>{
@@ -51,7 +51,7 @@ test('refresh preserves an existing stored mapping without spreading it to anoth
   f.db.prepare('UPDATE justup_company_aliases SET company_id=? WHERE source_company_id=?').run(id,'source-a');
   f.load([['source-a','Subsidiary A'],['source-b','Subsidiary B']]);
   assert.equal(f.feed.company('source-a').id,id);assert.equal(f.feed.company('source-b').id,'source-b');
-  assert.equal(f.db.prepare('SELECT company_id FROM job_source_identities WHERE id=?').get('job-source-a').company_id,'source-a');
+  assert.equal(f.db.prepare('SELECT company_id FROM justup_jobs WHERE id=?').get('job-source-a').company_id,'source-a');
 });
 
 test('host metadata cannot bind a source identity to a request in either import order',async t=>{
