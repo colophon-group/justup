@@ -227,7 +227,7 @@ test('an editorial edition shows the phrase, a seven-day sparkline and a whole-p
   await expect(links).toHaveCount(3);
   await expect(links.nth(0).locator('.wire-headline')).toHaveText('Listing activity picks up');
   await expect(links.nth(0).locator('.wire-change')).toHaveText('↑ +35%');
-  await expect(links.nth(0).locator('.wire-change')).toHaveAttribute('aria-label', /^Newly observed listings changed \+35%, October 19\s–\s25: 31; week before: 23$/u);
+  await expect(links.nth(0).locator('.wire-change')).toHaveAttribute('aria-label', /^Newly observed listings changed \+35%, 19\s–\s25 October: 31; week before: 23$/u);
   await expect(links.nth(1).locator('.wire-change')).toHaveText('↓ −25%');
   await expect(links.nth(2).locator('.wire-change')).toHaveText('→ 0%');
   const points = (await links.nth(0).locator('.wire-spark polyline').getAttribute('points')).split(' ').map(point => point.split(',').map(Number));
@@ -254,6 +254,34 @@ test('the phrase follows the interface language and the headline column is hidde
   await expect(first.locator('.wire-change')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+// A week that crosses into a new year names both months, without the years, and leaves the tape less room.
+const weeks = {
+  'the edition\'s second week': { start: '2026-10-19', now: '2026-11-08', tape: { 320: 150, 390: 220 },
+    text: { en: /^19\s?–\s?25 Oct$/u, de: /^19\.\s?–\s?25\. Okt\.$/u, fr: /^19\s?–\s?25 oct\.$/u, it: /^19\s?–\s?25 ott$/u, es: /^19\s?–\s?25 oct$/u } },
+  'the week of the new year': { start: '2026-12-28', now: '2027-01-05', tape: { 320: 100, 390: 170 },
+    text: { en: /^28 Dec – 3 Jan$/u, de: /^28\. Dez\. – 3\. Jan\.$/u, fr: /^28 déc\. – 3 janv\.$/u, it: /^28 dic – 3 gen$/u, es: /^28 dic – 3 ene$/u } },
+};
+for (const [name, { start, now, tape: room, text }] of Object.entries(weeks)) for (const [locale, week] of Object.entries(text)) {
+  test(`the week of the figures stands still at the start of the strip in ${name}: ${locale}`, async ({ page }) => {
+    await page.clock.setSystemTime(new Date(`${now}T12:00:00.000Z`));
+    const published = variedWireEdition(), { edition } = published;
+    const later = Date.parse(start) - Date.parse(edition.period.start), moved = time => new Date(Date.parse(time) + later).toISOString();
+    for (const key of Object.keys(edition.period)) edition.period[key] = moved(edition.period[key]);
+    for (const key of ['snapshotAt', 'publishedAt', 'expiresAt']) edition[key] = moved(edition[key]);
+    edition.id = moved(edition.id).slice(0, 10);
+    await mockApi(page, { 'GET /hiring-wire': published });
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 640 });
+      if (width === 320) await page.goto(locale === 'en' ? '/' : `/${locale}/`);
+      const period = page.locator('.wire-period'), viewport = page.locator('.wire-viewport');
+      await expect(period).toHaveText(week); await expect(period).toBeInViewport({ ratio: 1 });
+      const [label, tape] = [await period.boundingBox(), await viewport.boundingBox()];
+      expect(label.x + label.width).toBeLessThanOrEqual(tape.x); expect(tape.width).toBeGreaterThan(room[width]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+  });
+}
 
 test('Reduce motion in Settings survives a reload and keeps the tape static over the system preference', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });

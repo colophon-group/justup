@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { pageHref } from "../../app/useRoute.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
-import type { InterfaceLocale } from "../../i18n/locales.ts";
+import { formattingLocale, type InterfaceLocale } from "../../i18n/locales.ts";
 import type { CSSProperties, FocusEvent } from "react";
 import type { ApiClient } from "../../api/client.ts";
 import type { HiringWireEdition, HiringWireItem } from "../../api/types.ts";
@@ -33,8 +33,15 @@ function Sparkline({ daily }: { daily: readonly number[] }) {
 }
 /** The edition's seven days, in UTC; its period ends at midnight after the last one. */
 function periodDays(edition: HiringWireEdition, locale: InterfaceLocale): string {
-  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", timeZone: "UTC" })
+  return new Intl.DateTimeFormat(formattingLocale(locale), { day: "numeric", month: "long", timeZone: "UTC" })
     .formatRange(Date.parse(edition.period.start), Date.parse(edition.period.end) - 1);
+}
+/** The same days for the start of the strip, never with a year: an edition expires 14 days after they end. */
+function shortPeriod(edition: HiringWireEdition, locale: InterfaceLocale): string {
+  const first = Date.parse(edition.period.start), last = Date.parse(edition.period.end) - 1;
+  const day = new Intl.DateTimeFormat(formattingLocale(locale), { day: "numeric", month: "short", timeZone: "UTC" });
+  // Across two months a range from Intl can add both years, or a zero before the day.
+  return new Date(first).getUTCMonth() === new Date(last).getUTCMonth() ? day.formatRange(first, last) : `${day.format(first)} – ${day.format(last)}`;
 }
 function Story({ item, period, duplicate }: { item: HiringWireItem; period: string; duplicate: boolean }) {
   const { t, locale } = useInterfaceLocale();
@@ -113,6 +120,7 @@ function PublishedWire({ edition, reducedMotion, dialogOpen, onFocusExit }: {
     onFocusCapture={onFocus}
     onBlurCapture={event => { if (!viewport.current?.contains(event.relatedTarget)) setKeyboardReading(false); }}
     onPointerDownCapture={() => setKeyboardReading(false)}>
+    <span className="wire-period">{shortPeriod(edition, locale)}</span>
     <div ref={viewport} className="wire-viewport">
       <div className="wire-track" style={style}>
         <div className="wire-group">
