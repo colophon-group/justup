@@ -179,6 +179,18 @@ test('postings are kept from UTC midnight 16 days ago and companies stay', (t) =
   sweep(midnight + 40 * DAY_MS); assert.deepEqual(rows(), []);
   assert.equal(s.db.prepare('SELECT name FROM justup_companies').get().name, 'Example');
 });
+test('the commit refuses to withdraw a large share of listed postings unless they closed or the drop is accepted', (t) => {
+  const s = openStore(); t.after(() => s.close());
+  const jobs = Array.from({ length: 100 }, (_, index) => fixture(`job-${index}`));
+  s.importSnapshot(snapshot(jobs));
+  const listed = () => s.db.prepare('SELECT count(*) AS n FROM justup_jobs WHERE listed=1').get().n;
+  assert.throws(() => s.importSnapshot(snapshot(jobs.slice(0, 75))), { code: 'sweep_incomplete' }); assert.equal(listed(), 100);
+  const closed = jobs.slice(0, 40).map(({ id }) => ({ id, active: false, observedAt: iso(AT) }));
+  assert.equal(s.importSnapshot(snapshot(jobs.slice(40), { observations: closed })).closed, 40); assert.equal(listed(), 60);
+  const sweep = s.beginSweep(AT); sweep.stage(jobs.slice(90));
+  assert.throws(() => sweep.commit({ verifiedAt: AT }), { code: 'sweep_incomplete' });
+  assert.equal(sweep.commit({ verifiedAt: AT, acceptDrop: true }).seen, 10); assert.equal(listed(), 10);
+});
 test('staging a sweep takes no lock: another process writes and reads the previous window until the commit', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'justup-sweep-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'store.sqlite'), s = openStore(path), api = openStore(path); t.after(() => { s.close(); api.close(); });
