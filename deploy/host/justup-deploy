@@ -1,0 +1,667 @@
+#!/usr/bin/python3 -I
+"""Install, activate and roll back Justup releases on the host. Runs as root.
+
+Over SSH it is a forced command without arguments and reads its request from SSH_ORIGINAL_COMMAND:
+  deploy <build-id>   read config/ and justup-release.tar.gz as a tar stream on standard input, then activate
+  rollback            activate the previous release again
+  status              print the current and previous release, unit states and free disk
+Only an operator who is root on the host can run:
+  justup-deploy install <extracted-release> <build-id>
+  justup-deploy install-claude <downloaded-program>
+"""
+import datetime
+import fcntl
+import grp
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import resource
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+import zlib
+
+VOLUME = "/srv/justup_preview"
+ROOT_DISK_FLOOR = 5 * 1000**3
+VOLUME_RESERVE = 256 * 1024**2
+CONFIG_LIMIT = 64 * 1024
+MANIFEST_LIMIT = 1024**2
+# This program runs outside the Justup slice, so it limits its own memory.
+MEMORY_LIMIT = 256 * 1024**2
+CONFIG = ("api.env", "runner.env", "runner.json", "tunnel.env", "ingest.env")
+SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
+INGEST = ("justup-ingest.timer", "justup-ingest.service")
+MOUNT = "srv-justup_preview.mount"
+UNITS = frozenset((*SERVICES, *INGEST, "justup.slice", "justup-preview.slice", MOUNT))
+# The logging service of the Justup log namespace; the host's own logging is systemd-journald.service.
+LOGGING = "systemd-journald@justup.service"
+MANAGED = UNITS | {LOGGING}
+# Services with temporary files on the volume, and the users that own them.
+TEMPORARY = {"api": "justup-preview-api", "runner": "justup-preview-runner", "ingest": "justup-ingest"}
+# A stalled upload must not hold the lock against a rollback.
+IDLE_SECONDS, UPLOAD_SECONDS = 60, 900
+# Targets a Justup unit may name besides Justup units.
+TARGETS = frozenset(("network-online.target", "multi-user.target", "timers.target"))
+INSTALLED = {
+    "host/justup-deploy": ("/usr/local/sbin/justup-deploy", 0o755),
+    "host/justup.sysusers.conf": ("/etc/sysusers.d/justup.conf", 0o644),
+    "host/justup.journald.conf": ("/etc/systemd/journald@justup.conf", 0o644),
+    "host/justup-deploy.sudoers": ("/etc/sudoers.d/justup-deploy", 0o440),
+}
+# Claude Code for linux-arm64, which the runner starts for company research. It may not be redistributed, so it is
+# not part of a release. The checksum is the one in Anthropic's signed manifest of this version.
+CLAUDE = {"version": "2.1.352", "sha256": "c8cb45c2b0d99c8ff8c8d5c82bee3164a367da500de74635afb656278edf8588", "bytes": 343139912}
+SAFE_NAME = re.compile(r"[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*")
+
+
+class Refused(Exception):
+    """The request is not carried out; the message is safe to show to the sender."""
+
+
+class Interrupted(BaseException):
+    """A signal asked this program to stop; an activation in progress is undone first."""
+
+
+class Upload:
+    """Standard input with an idle and a total time limit."""
+
+    def __init__(self, descriptor: int, idle=IDLE_SECONDS, total=UPLOAD_SECONDS):
+        self.descriptor, self.idle, self.end = descriptor, idle, time.monotonic() + total
+
+    def read(self, size: int) -> bytes:
+        wait = min(self.idle, self.end - time.monotonic())
+        if wait <= 0 or not select.select([self.descriptor], [], [], wait)[0]:
+            raise Refused("The upload stalled or took too long")
+        return os.read(self.descriptor, size)
+
+
+class Entry:
+    """A file or directory of a tar stream. Its content is read in pieces no larger than asked for."""
+
+    def __init__(self, stream, name: str, kind: str, mode: int, size: int):
+        self.stream, self.name, self.kind, self.mode, self.size, self.left = stream, name, kind, mode, size, size
+
+    def read(self, size: int = -1) -> bytes:
+        wanted = self.left if size < 0 else min(size, self.left)
+        if not wanted:
+            return b""
+        data = self.stream.read(wanted)
+        if not data:
+            raise Refused("The request ends early")
+        self.left -= len(data)
+        return data
+
+    def content(self, limit: int) -> bytes:
+        if self.size > limit:
+            raise Refused(f"Too large: {self.name}")
+        parts = []
+        while self.left:
+            parts.append(self.read())
+        return b"".join(parts)
+
+
+def read_exactly(stream, size: int) -> bytes:
+    return Entry(stream, "header", "file", 0, size).content(size)
+
+
+def entries(stream):
+    """The entries of a plain ustar stream.
+
+    Python's tarfile reads extended headers of any size into memory before a caller sees them, so they are
+    refused here from their type alone, together with links and devices.
+    """
+    while True:
+        block = read_exactly(stream, 512)
+        if not block.strip(b"\0"):
+            return
+        try:
+            number = lambda start, end: int(block[start:end].strip(b" \0") or b"0", 8)
+            size, mode, checksum = number(124, 136), number(100, 108), number(148, 156)
+            text = lambda start, end: block[start:end].split(b"\0")[0].decode("ascii")
+            name = "/".join(part for part in (text(345, 500) if block[257:263] == b"ustar\0" else "", text(0, 100)) if part)
+        except ValueError:
+            raise Refused("The request is not a plain tar stream") from None
+        if checksum != sum(block[:148]) + 8 * 32 + sum(block[156:]) or size < 0:
+            raise Refused("The request is not a plain tar stream")
+        kind = {b"0": "file", b"\0": "file", b"5": "directory"}.get(block[156:157])
+        if not kind or kind == "directory" and size:
+            raise Refused("The request holds an extended header, a link or a device; pack it with tar --format=ustar")
+        entry = Entry(stream, name, kind, mode, size)
+        yield entry
+        while entry.left:
+            entry.read(1024 * 1024)
+        if size % 512:
+            read_exactly(stream, 512 - size % 512)
+
+
+def check_unit(name: str, text: str) -> None:
+    """Refuse a unit that is not Justup's, or that names, starts or orders against another service."""
+    if name not in UNITS:
+        raise Refused(f"Not a Justup unit: {name}")
+    lines = [line for line in text.splitlines() if line and not line.startswith("#")]
+    for line in lines:
+        key, _, value = line.partition("=")
+        if key.startswith("Exec") and not (key == "ExecStart" and value.startswith(f"{VOLUME}/current/")):
+            raise Refused(f"{name} runs something outside the release: {key}")
+        for word in re.findall(r"[\w@.:-]+\.(?:service|socket|target|slice|timer|mount|path|scope)\b", line):
+            if word not in UNITS | TARGETS:
+                raise Refused(f"{name} names another unit: {word}")
+    if name.endswith(".service"):
+        users = [line for line in lines if line.startswith("User=")]
+        if len(users) != 1 or not re.fullmatch(r"User=justup-[a-z-]+", users[0]) or "Slice=justup-preview.slice" not in lines or "LogNamespace=justup" not in lines:
+            raise Refused(f"{name} needs its own Justup user, the Justup slice and the Justup log namespace")
+
+
+def build_id(release: dict) -> str:
+    content = {key: release[key] for key in ("sourceSha", "treeSha", "platform", "runtimes", "files")}
+    return hashlib.sha256(json.dumps(content, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+def read_manifest(raw: bytes, expected: str) -> dict:
+    try:
+        release = json.loads(raw)
+        valid = release["platform"] == "linux-arm64" and re.fullmatch(r"[a-f0-9]{40}", release["sourceSha"]) and release["buildId"] == expected and build_id(release) == expected
+        for file in release["files"]:
+            parts = file["path"].split("/")
+            valid = valid and all(SAFE_NAME.fullmatch(part) for part in parts) and file["mode"] in ("644", "755") and file["bytes"] >= 0
+    except (ValueError, KeyError, TypeError, AttributeError):
+        valid = False
+    if not valid:
+        raise Refused("The release manifest does not match the requested build ID")
+    return release
+
+
+class Host:
+    """The host's file system and service manager. Tests give it a temporary root and a recording runner."""
+
+    def __init__(self, root="/", run=None, version=None, free=None, chown=os.fchown, mounted=os.path.ismount, clock=None, health_seconds=90,
+                 api="http://127.0.0.1:8787", request_seconds=5):
+        self.root = Path(root)
+        self._run = run or (lambda *command, stdin="": subprocess.run(command, check=True, capture_output=True, text=True, timeout=180, input=stdin).stdout)
+        self.version = version or self.request_version
+        self.free = free or (lambda path: (lambda s: s.f_bavail * s.f_frsize)(os.statvfs(path)))
+        self.chown = chown
+        self.mounted = mounted
+        self.clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
+        self.health_seconds = health_seconds
+        self.api, self.request_seconds = api, request_seconds
+        self.volume = self.path(VOLUME)
+        self.releases = self.volume / "releases"
+
+    def path(self, absolute: str) -> Path:
+        """Map a path this program may write; every other path belongs to someone else."""
+        own = absolute == VOLUME or absolute.startswith(f"{VOLUME}/") or absolute in {target for target, _ in INSTALLED.values()}
+        unit = re.fullmatch(r"/etc/systemd/system/([^/]+)", absolute)
+        if not own and not (unit and unit[1] in UNITS) or ".." in absolute.split("/"):
+            raise Refused(f"Not a Justup path: {absolute}")
+        return self.root / absolute.lstrip("/")
+
+    def systemctl(self, verb: str, *units: str) -> str:
+        """The only way this program reaches the service manager."""
+        foreign = [unit for unit in units if unit not in MANAGED]
+        if foreign or not units and verb != "daemon-reload":
+            raise Refused(f"Not a Justup unit: {', '.join(foreign) or 'none given'}")
+        return self._run("systemctl", verb, *units)
+
+    def write(self, path: Path, content: bytes, mode: int, group: int = 0) -> None:
+        temporary = path.with_name(f".{path.name}.new")
+        temporary.unlink(missing_ok=True)
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(content)
+            self.chown(file.fileno(), 0, group)
+            os.fchmod(file.fileno(), mode)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+
+    # Checks
+
+    def check_ready(self) -> None:
+        if not self.mounted(self.volume):
+            raise Refused(f"{VOLUME} is not mounted")
+        free = self.free(self.root)
+        if free < ROOT_DISK_FLOOR:
+            raise Refused(f"The root disk has {free / 1000**3:.1f} GB free; a deployment needs {ROOT_DISK_FLOOR / 1000**3:.0f} GB")
+
+    def check_installed(self, slot: Path) -> None:
+        shipped = {path.name: path.read_bytes() for path in (slot / "units").iterdir()}
+        if set(shipped) != UNITS:
+            raise Refused("The release does not carry exactly the Justup units")
+        for name, content in shipped.items():
+            check_unit(name, content.decode())
+        wanted = {f"/etc/systemd/system/{name}": content for name, content in shipped.items()}
+        for name, (target, _) in INSTALLED.items():
+            wanted[target] = (slot / name).read_bytes() if (slot / name).is_file() else None
+        for target, content in wanted.items():
+            installed = self.path(target)
+            if content is None or not installed.is_file() or installed.read_bytes() != content:
+                raise Refused(f"{target} differs from the release; root must run justup-deploy install first")
+
+    def check_logs(self) -> None:
+        """The privacy notice promises that diagnostics are kept for seven days."""
+        if (self.root / "etc/systemd/journald@justup.conf.d").exists():
+            raise Refused("journald@justup.conf.d overrides the log retention; remove it first")
+        if self.link("current") and self._run("journalctl", "--namespace=justup", "--until=-7days", "--lines=1", "--quiet", "--output=cat").strip():
+            raise Refused("The Justup log holds entries older than seven days; root must run journalctl --namespace=justup --rotate --vacuum-time=6d")
+
+    # Releases
+
+    def link(self, name: str):
+        path = self.volume / name
+        if not path.is_symlink():
+            return None
+        slot = self.releases / Path(os.readlink(path)).name
+        if os.readlink(path) != f"releases/{slot.name}" or not slot.is_dir():
+            raise Refused(f"The {name} release link is damaged")
+        return slot
+
+    def set_link(self, name: str, slot) -> None:
+        path, temporary = self.volume / name, self.volume / f".{name}.new"
+        if slot is None:
+            path.unlink(missing_ok=True)
+            return
+        temporary.unlink(missing_ok=True)
+        os.symlink(f"releases/{slot.name}", temporary)
+        os.replace(temporary, path)
+
+    def discard(self, keep) -> None:
+        for slot in self.releases.iterdir():
+            if slot not in keep:
+                shutil.rmtree(slot)
+
+    def make_room(self, needed: int, incoming: Path) -> None:
+        current, previous = self.link("current"), self.link("previous")
+        self.discard({current, previous, incoming})
+        # After an interrupted activation the previous release is the last one known to work, so it stays.
+        if self.free(self.volume) - needed < VOLUME_RESERVE and previous not in (None, current) and not self.activating():
+            self.set_link("previous", None)
+            shutil.rmtree(previous)
+        if self.free(self.volume) - needed < VOLUME_RESERVE:
+            raise Refused("The Justup volume has too little free space for this release")
+
+    def receive(self, stream, expected: str) -> Path:
+        slot = self.releases / f"{self.clock():%Y%m%dT%H%M%SZ}-{expected[:12]}"
+        slot.mkdir(mode=0o755)
+        slot.chmod(0o755)
+        try:
+            config, release = {}, None
+            for entry in entries(stream):
+                name = entry.name.removeprefix("./")
+                if entry.kind == "directory" and name.rstrip("/") in ("", ".", "config"):
+                    continue
+                if entry.kind != "file" or release:
+                    raise Refused(f"Unexpected entry in the request: {name}")
+                if name == "justup-release.tar.gz":
+                    with gzip.GzipFile(fileobj=entry, mode="rb") as archive:
+                        release = self.extract(archive, expected, slot)
+                elif name.startswith("config/") and name[7:] in CONFIG and name[7:] not in config:
+                    config[name[7:]] = entry.content(CONFIG_LIMIT)
+                else:
+                    raise Refused(f"Unexpected entry in the request: {name}")
+            if not release:
+                raise Refused("The request has no release archive")
+            self.place_config(slot, config, release)
+            return slot
+        except (EOFError, OSError, MemoryError, zlib.error) as error:
+            shutil.rmtree(slot, ignore_errors=True)
+            raise Refused(f"The request could not be stored: {type(error).__name__}") from error
+        except BaseException:
+            shutil.rmtree(slot, ignore_errors=True)
+            raise
+
+    def extract(self, stream, expected: str, slot: Path) -> dict:
+        members = entries(stream)
+        first = next(members, None)
+        if not first or first.name != "release.json" or first.kind != "file":
+            raise Refused("The release archive does not start with its manifest")
+        raw = first.content(MANIFEST_LIMIT)
+        release = read_manifest(raw, expected)
+        self.make_room(sum(file["bytes"] for file in release["files"]), slot)
+        self.write(slot / "release.json", raw, 0o644)
+        files = {file["path"]: file for file in release["files"]}
+        for member in members:
+            file = files.pop(member.name, None)
+            if not file or member.kind != "file" or member.size != file["bytes"]:
+                raise Refused(f"The release archive differs from its manifest: {member.name}")
+            self.extract_file(member, slot, file)
+        if files:
+            raise Refused("The release archive lacks files of its manifest")
+        return release
+
+    def extract_file(self, source, slot: Path, file: dict) -> None:
+        directory = slot
+        for part in file["path"].split("/")[:-1]:
+            directory = directory / part
+            if not directory.is_dir():
+                directory.mkdir()
+                directory.chmod(0o755)
+        digest = hashlib.sha256()
+        with open(slot / file["path"], "xb") as target:
+            while chunk := source.read(1024 * 1024):
+                digest.update(chunk)
+                target.write(chunk)
+            os.fchmod(target.fileno(), int(file["mode"], 8))
+            target.flush()
+            os.fsync(target.fileno())
+        if digest.hexdigest() != file["sha256"]:
+            raise Refused(f"The release archive differs from its manifest: {file['path']}")
+
+    def place_config(self, slot: Path, config: dict, release: dict) -> None:
+        missing = [name for name in CONFIG if name not in config]
+        if missing:
+            raise Refused(f"The request lacks configuration: {', '.join(missing)}")
+        directory = slot / "config"
+        directory.mkdir()
+        directory.chmod(0o711)
+        for name, content in config.items():
+            if name.endswith(".env"):
+                for line in content.decode("utf-8", "replace").splitlines():
+                    if not re.match(r"(?:#|$|[A-Z][A-Z0-9_]*=)", line) or line.endswith("\\") or re.match(r"JUSTUP_(?:SOURCE_COMMIT|BUILD_ID|RUNNER_CONFIG)=", line):
+                        raise Refused(f"config/{name} has a line that is not a setting an operator may give")
+            # The service manager reads the .env files as root; the runner itself reads runner.json.
+            runner = name == "runner.json"
+            self.write(directory / name, content, 0o640 if runner else 0o600, self.group("justup-preview-runner") if runner else 0)
+        identity = {"JUSTUP_SOURCE_COMMIT": release["sourceSha"], "JUSTUP_BUILD_ID": release["buildId"],
+                    # The runner accepts only a path without links.
+                    "JUSTUP_RUNNER_CONFIG": f"{VOLUME}/releases/{slot.name}/config/runner.json"}
+        self.write(slot / "identity.env", "".join(f"{key}={value}\n" for key, value in identity.items()).encode(), 0o644)
+
+    @staticmethod
+    def group(name: str) -> int:
+        return grp.getgrnam(name).gr_gid
+
+    # Activation
+
+    def request_version(self, slot: Path) -> dict:
+        settings = dict(line.split("=", 1) for line in (slot / "config/api.env").read_text().splitlines() if re.match(r"[A-Z]", line))
+        request = urllib.request.Request(f"{self.api}/api/v1/version", headers={
+            "X-Justup-Ingress": settings.get("JUSTUP_TRUSTED_INGRESS_SECRET", "").strip("\"'"), "X-Justup-Client-IP": "127.0.0.1"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        def expire(number, frame):
+            raise TimeoutError("The API did not answer in time")
+
+        # A socket timeout covers one read; the timer covers the whole exchange.
+        before = signal.signal(signal.SIGALRM, expire)
+        signal.setitimer(signal.ITIMER_REAL, self.request_seconds)
+        try:
+            with opener.open(request, timeout=self.request_seconds) as response:
+                return json.loads(response.read(65536))
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, before)
+
+    def healthy(self, slot: Path) -> bool:
+        release = json.loads((slot / "release.json").read_text())
+        deadline = time.monotonic() + self.health_seconds
+        while True:
+            try:
+                version = self.version(slot)
+                if version["sourceCommit"] == release["sourceSha"] and version["buildIdentity"] == release["buildId"] and version["runner"]["ready"] is True:
+                    # is-active with several units succeeds when any one of them is active.
+                    for unit in SERVICES:
+                        self.systemctl("is-active", unit)
+                    return True
+            except Exception:  # Whatever goes wrong while asking, the release has not shown that it works.
+                pass
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(1)
+
+    def start(self, slot: Path) -> bool:
+        try:
+            # Earlier failures must not delay this start.
+            for unit in SERVICES:
+                try:
+                    self.systemctl("reset-failed", unit)
+                except subprocess.CalledProcessError:
+                    pass  # The unit has nothing to reset.
+            # Oneshot runs of the ingest must not change release halfway.
+            self.systemctl("stop", *INGEST)
+            self.set_link("current", slot)
+            self.systemctl("restart", *SERVICES)
+            if not self.healthy(slot):
+                return False
+            self.systemctl("start", INGEST[0])
+            return True
+        except Exception:
+            return False
+
+    def activating(self) -> bool:
+        """True from before `current` names an unproven release until a release has proved healthy."""
+        return (self.volume / ".activating").exists()
+
+    def set_activating(self, value: bool) -> None:
+        if value:
+            self.write(self.volume / ".activating", b"", 0o600)
+        else:
+            (self.volume / ".activating").unlink(missing_ok=True)
+
+    def activate(self, slot: Path) -> None:
+        """Switch to a release. When it does not become healthy, the last good release runs again.
+
+        At every step, also after a crash, `current` or `previous` names the last good release: `previous`
+        while the activation mark exists, `current` otherwise.
+        """
+        older = self.link("previous")
+        good = older if self.activating() else self.link("current")
+        try:
+            if good not in (None, slot):
+                self.set_link("previous", good)
+            self.set_activating(True)
+            started = self.start(slot)
+        except BaseException:
+            self.restore(slot, good, older)
+            raise
+        if not started:
+            raise Refused(self.restore(slot, good, older))
+        if good == slot:
+            self.set_link("previous", None)
+        self.set_activating(False)
+
+    def restore(self, slot: Path, good, older) -> str:
+        if good is None:
+            self.systemctl("stop", *INGEST, *SERVICES)
+            self.set_link("current", None)
+            self.set_activating(False)
+            return "The release did not become healthy and there is none to return to; Justup is stopped"
+        if good == slot or not self.start(good):
+            return "Neither the release nor the one before it became healthy; Justup needs an operator"
+        self.set_activating(False)
+        self.set_link("previous", older if older != good else None)
+        return "The release did not become healthy; the one before it runs again"
+
+    # Requests
+
+    def deploy(self, expected: str, stream) -> dict:
+        self.check_ready()
+        self.check_logs()
+        slot = self.receive(stream, expected)
+        try:
+            self.check_installed(slot)
+            self.activate(slot)
+        except BaseException:
+            if slot not in (self.link("current"), self.link("previous")):
+                shutil.rmtree(slot, ignore_errors=True)
+            raise
+        return self.status()
+
+    def rollback(self) -> dict:
+        # The disk floor protects against new files; a rollback writes none.
+        if not self.mounted(self.volume):
+            raise Refused(f"{VOLUME} is not mounted")
+        previous = self.link("previous")
+        if not previous:
+            raise Refused("There is no previous release")
+        self.activate(previous)
+        return self.status()
+
+    def status(self) -> dict:
+        def describe(slot):
+            if not slot:
+                return None
+            release = json.loads((slot / "release.json").read_text())
+            return {"slot": slot.name, "buildId": release["buildId"], "sourceSha": release["sourceSha"]}
+
+        def state(unit):
+            try:
+                return self.systemctl("is-active", unit).strip()
+            except subprocess.CalledProcessError as error:
+                return (error.stdout or "unknown").strip()
+
+        return {"current": describe(self.link("current")), "previous": describe(self.link("previous")),
+                # True while `current` has not proved healthy: during an activation, or after one that was cut off.
+                "activating": self.activating(),
+                "units": {unit: state(unit) for unit in (*SERVICES, INGEST[0])},
+                "rootFreeBytes": self.free(self.root), "volumeFreeBytes": self.free(self.volume)}
+
+    def install(self, release_directory: str, expected: str) -> dict:
+        """Put the units, users, login rule and this program in place. Starts nothing but the volume."""
+        source = Path(release_directory)
+        release = read_manifest((source / "release.json").read_bytes(), expected)
+        wanted = {**{f"units/{name}": (f"/etc/systemd/system/{name}", 0o644) for name in UNITS}, **INSTALLED}
+        listed = {file["path"]: file["sha256"] for file in release["files"]}
+        if {path for path in listed if path.startswith(("units/", "host/"))} != set(wanted):
+            raise Refused("The release does not carry exactly the Justup units and host files")
+        contents = {name: (source / name).read_bytes() for name in wanted}
+        for name, content in contents.items():
+            if hashlib.sha256(content).hexdigest() != listed[name]:
+                raise Refused(f"{name} differs from the release manifest")
+            if name.startswith("units/"):
+                check_unit(name[6:], content.decode())
+        system = self.root / "etc/systemd/system"
+        leftover = sorted(path.name for path in system.iterdir() if path.name.startswith(("justup", "srv-justup")) and path.name not in UNITS)
+        if leftover:
+            raise Refused(f"Remove the earlier Justup installation first: {', '.join(leftover)}")
+        if not (self.root / "var/lib/justup-preview.disk").is_file():
+            raise Refused("Create the Justup volume image /var/lib/justup-preview.disk first")
+        self._run("visudo", "-cf", "-", stdin=contents["host/justup-deploy.sudoers"].decode())
+        for name, (target, mode) in wanted.items():
+            path = self.path(target)
+            path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            self.write(path, contents[name], mode)
+        self._run("systemd-sysusers", str(self.path(INSTALLED["host/justup.sysusers.conf"][0])))
+        self.systemctl("daemon-reload")
+        self.systemctl("try-restart", LOGGING)
+        self.volume.mkdir(mode=0o755, parents=True, exist_ok=True)
+        self.systemctl("start", MOUNT)
+        if not self.mounted(self.volume):
+            raise Refused(f"{VOLUME} is not mounted")
+        self.prepare_volume()
+        self.systemctl("enable", MOUNT, *SERVICES, INGEST[0])
+        return {"installed": sorted(target for target, _ in wanted.values())}
+
+    def install_claude(self, program: str) -> dict:
+        """Put the pinned Claude Code where the runner configuration names it, replacing an earlier version at once."""
+        directory = self.volume / "claude"
+        if not self.mounted(self.volume) or not directory.is_dir():
+            raise Refused("Run justup-deploy install first")
+        incoming, digest = directory / "claude.incoming", hashlib.sha256()
+        incoming.unlink(missing_ok=True)
+        try:
+            with open(program, "rb") as source:
+                if os.fstat(source.fileno()).st_size != CLAUDE["bytes"]:
+                    raise Refused(f"Not Claude Code {CLAUDE['version']} for linux-arm64")
+                if self.free(self.volume) < CLAUDE["bytes"] + VOLUME_RESERVE:
+                    raise Refused("The volume lacks room for Claude Code")
+                with open(incoming, "xb") as target:
+                    while data := source.read(1024 * 1024):
+                        digest.update(data)
+                        target.write(data)
+                    target.flush()
+                    os.fchmod(target.fileno(), 0o755)
+                    os.fsync(target.fileno())
+            if digest.hexdigest() != CLAUDE["sha256"]:
+                raise Refused(f"Not Claude Code {CLAUDE['version']} for linux-arm64")
+            os.replace(incoming, directory / "claude")
+        except OSError as error:
+            raise Refused(f"Claude Code could not be installed: {error.strerror}") from None
+        finally:
+            incoming.unlink(missing_ok=True)
+        return {"installed": f"{VOLUME}/claude/claude", "version": CLAUDE["version"]}
+
+    def prepare_volume(self) -> None:
+        directories = [(self.volume, 0o755, 0, 0), (self.releases, 0o755, 0, 0), (self.volume / "tmp", 0o755, 0, 0),
+                       (self.volume / "claude", 0o755, 0, 0),
+                       (self.volume / "state", 0o2770, 0, self.group("justup-preview-state"))]
+        directories += [(self.volume / "tmp" / name, 0o700, *self.account(user)) for name, user in TEMPORARY.items()]
+        for path, mode, user, group in directories:
+            path.mkdir(exist_ok=True)
+            # Owner and mode are set on what was opened, never by path: services can write below some of these.
+            descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                self.chown(descriptor, user, group)
+                os.fchmod(descriptor, mode)
+            finally:
+                os.close(descriptor)
+
+    @staticmethod
+    def account(name: str):
+        entry = pwd.getpwnam(name)
+        return entry.pw_uid, entry.pw_gid
+
+
+def handle(host: Host, arguments: list, request: str, stream) -> dict:
+    if arguments:
+        if len(arguments) == 3 and arguments[0] == "install":
+            return host.install(arguments[1], arguments[2])
+        if len(arguments) == 2 and arguments[0] == "install-claude":
+            return host.install_claude(arguments[1])
+        raise Refused("Usage: justup-deploy install <extracted-release> <build-id> | install-claude <downloaded-program>")
+    words = request.split(" ")
+    if len(words) == 2 and words[0] == "deploy" and re.fullmatch(r"[a-f0-9]{64}", words[1]):
+        return host.deploy(words[1], stream)
+    if words == ["rollback"]:
+        return host.rollback()
+    if words == ["status"]:
+        return host.status()
+    raise Refused("Send one of: deploy <build-id>, rollback, status")
+
+
+def main() -> int:
+    os.umask(0o022)
+    resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_LIMIT, resource.getrlimit(resource.RLIMIT_DATA)[1]))
+    if os.geteuid() != 0:
+        print("justup-deploy runs as root", file=sys.stderr)
+        return 1
+    def stop(number, frame):
+        raise Interrupted(number)
+
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, stop)
+    request = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    try:
+        with open("/run/justup-deploy.lock", "w", encoding="ascii") as lock:
+            # Status changes nothing, so it also answers during a deployment.
+            if sys.argv[1:] or request != "status":
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = handle(Host(), sys.argv[1:], request, Upload(sys.stdin.fileno()))
+    except BlockingIOError:
+        print("Refused: another justup-deploy is running", file=sys.stderr)
+        return 1
+    except Refused as error:
+        print(f"Refused: {error}", file=sys.stderr)
+        return 1
+    except MemoryError:
+        print("Refused: the request needs too much memory", file=sys.stderr)
+        return 1
+    except Interrupted:
+        print("Interrupted; run status to see what is active", file=sys.stderr)
+        return 1
+    except subprocess.CalledProcessError as error:
+        print(f"Failed: {error.cmd[0]} exited with {error.returncode}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
