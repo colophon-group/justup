@@ -61,7 +61,10 @@ CHANGE_MAX_DAILY, REFUSAL_MAX_DAILY, CHANGE_MAIL, CHANGE_LINES = 6, 4, "operator
 CONFIG_FILES = 16
 SERVICES = ("justup-preview-api.service", "justup-preview-runner.service", "justup-preview-tunnel.service")
 INGEST = ("justup-ingest.timer", "justup-ingest.service")
-ACCEPT_DROP = "justup-ingest-accept-drop.service"
+# The unit that accepts a drop, whose instance is the number of postings, and all its instances.
+ACCEPT_DROP = "justup-ingest-accept-drop@.service"
+ACCEPTED_DROPS = "justup-ingest-accept-drop@*.service"
+DROP = re.compile(r"justup-ingest-accept-drop@[1-9][0-9]{0,8}\.service")
 ALERT = ("justup-alert.timer", "justup-alert.service")
 BACKUP = ("justup-backup.timer", "justup-backup.service")
 # Timers that run only after root has started them once, and the file on the volume that remembers it.
@@ -78,9 +81,6 @@ RESTORED = ".restored"
 BILLING_FAILURES = {"stripe_key_missing": "the runner has no Stripe key", "stripe_refused": "Stripe refused the request, so the key is wrong or lacks a right",
                     "provider_account_mismatch": "the key belongs to another Stripe account", "provider_mode_mismatch": "the key is of the wrong mode",
                     "stripe_unavailable": "Stripe did not answer", "checkouts_open": "open checkouts could not be expired"}
-# The number of an accepted drop holds for one run. Removing it afterwards needs root, because nobody else can write there.
-DROP_NUMBER = f"{VOLUME}/accepted-drop.env"
-DROP_ENDED = f"ExecStopPost=+/usr/bin/rm -f {DROP_NUMBER}"
 SLICES = ("justup-preview.slice", "justup-preview-background.slice")
 # The ingest and the backup take turns: each starts its program through this lock.
 TURN = re.compile(rf"^/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=[0-9]+ {VOLUME}/state (?=/)")
@@ -91,7 +91,7 @@ LOGGING = "systemd-journald@justup.service"
 OPERATOR = "justup-operator.service"
 MANAGED = UNITS | {LOGGING, OPERATOR}
 # Services whose logs an operator can read, and the units that write them.
-LOGS = {"api": SERVICES[:1], "runner": SERVICES[1:2], "tunnel": SERVICES[2:], "ingest": (INGEST[1], ACCEPT_DROP), "alert": ALERT[1:], "backup": BACKUP[1:]}
+LOGS = {"api": SERVICES[:1], "runner": SERVICES[1:2], "tunnel": SERVICES[2:], "ingest": (INGEST[1], ACCEPTED_DROPS), "alert": ALERT[1:], "backup": BACKUP[1:]}
 LOG_LINES = 200
 # The network of a program that calls a provider: public addresses and the DNS resolver.
 PUBLIC_ONLY = {"RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6", "IPAddressAllow": "127.0.0.53/32",
@@ -113,7 +113,7 @@ IDLE_SECONDS, UPLOAD_SECONDS = 60, 900
 _UNIT, _INSTALL = "After ConditionPathExists Description OnFailure RequiresMountsFor Wants", "WantedBy"
 UNIT_SETTINGS = {kind: {section: frozenset(names.split()) for section, names in sections.items()} for kind, sections in {
     "service": {"Unit": _UNIT, "Install": _INSTALL, "Service": """
-        AmbientCapabilities BindPaths CapabilityBoundingSet Environment EnvironmentFile ExecStart ExecStopPost Group IPAddressAllow
+        AmbientCapabilities BindPaths CapabilityBoundingSet Environment EnvironmentFile ExecStart Group IPAddressAllow
         IPAddressDeny InaccessiblePaths LimitCORE LimitNOFILE LoadCredential LockPersonality LogNamespace MemoryDenyWriteExecute
         MemoryMax NoNewPrivileges OOMScoreAdjust PrivateDevices ProcSubset ProtectClock ProtectControlGroups ProtectHome
         ProtectHostname ProtectKernelLogs ProtectKernelModules ProtectKernelTunables ProtectProc ProtectSystem ReadOnlyPaths
@@ -290,7 +290,8 @@ def check_unit(name: str, text: str) -> None:
         settings.setdefault(key, []).append(value)
         if key in GRANTS and not re.fullmatch(GRANTS[key], value):
             raise Refused(f"{name} opens more of the host: {key}")
-        if key.startswith("Exec") and not (name == ACCEPT_DROP and f"{key}={value}" == DROP_ENDED) and not (
+        # A character before the path, such as `+`, could run the program as root and outside the sandbox.
+        if key.startswith("Exec") and not (
                 key == "ExecStart" and ".." not in value and ";" not in value and TURN.sub("", value).startswith(f"{VOLUME}/current/")):
             raise Refused(f"{name} runs something outside the release: {key}")
         for word in re.findall(r"[\w@.:-]+\.(?:service|socket|target|slice|timer|mount|path|scope)\b", value):
@@ -460,7 +461,7 @@ class Host:
 
     def systemctl(self, verb: str, *units: str, wait: bool = True) -> str:
         """The only way this program reaches the service manager. A start waits until a one-shot unit has ended."""
-        foreign = [unit for unit in units if unit not in MANAGED]
+        foreign = [unit for unit in units if unit not in MANAGED and unit != ACCEPTED_DROPS and not DROP.fullmatch(unit)]
         if foreign or not units and verb != "daemon-reload":
             raise Refused(f"Not a Justup unit: {', '.join(foreign) or 'none given'}")
         return self._run("systemctl", verb, *(() if wait else ("--no-block",)), *units)
@@ -722,7 +723,7 @@ class Host:
         try:
             self.reset_failures()
             # Oneshot runs of the ingest must not change release halfway.
-            self.systemctl("stop", *INGEST, ACCEPT_DROP)
+            self.systemctl("stop", *INGEST, ACCEPTED_DROPS)
             self.set_link("current", slot)
             self.systemctl("restart", *SERVICES)
             if not self.healthy(slot):
@@ -834,7 +835,7 @@ class Host:
 
     def restore(self, slot: Path, good, older) -> str:
         if good is None:
-            self.systemctl("stop", *INGEST, ACCEPT_DROP, *SERVICES)
+            self.systemctl("stop", *INGEST, ACCEPTED_DROPS, *SERVICES)
             self.set_link("current", None)
             self.set_activating(False)
             return "The release did not become healthy and there is none to return to; Justup is stopped"
@@ -1198,10 +1199,9 @@ class Host:
             drop = max(drop, expected - distinct + parts[1])
         if not drop:
             raise Refused("The last ingest was not refused for listings that are missing from the source, so there is no drop to accept")
-        # The unit reads the number from here. The request only repeats what the operator has read.
-        self.write(self.path(DROP_NUMBER), f"JUSTUP_ACCEPTED_DROP={drop}\n".encode(), 0o600)
-        self.systemctl("start", ACCEPT_DROP, wait=False)
-        return {"started": ACCEPT_DROP, "accepted": drop, "found": last.get("found"), "refused": refused}
+        unit = ACCEPT_DROP.replace("@", f"@{drop}")
+        self.systemctl("start", unit, wait=False)
+        return {"started": unit, "accepted": drop, "found": last.get("found"), "refused": refused}
 
     def clear_halt(self, provider: str, reason: str) -> dict:
         self.open_release()
@@ -1268,7 +1268,7 @@ class Host:
                 # Disabled too, so that a restart of the host starts nothing before the restore has ended or was undone.
                 self.systemctl("disable", *SERVICES, *STARTED)
                 os.sync()
-                self.systemctl("stop", *STARTED, INGEST[1], ACCEPT_DROP, BACKUP[1], *reversed(SERVICES))
+                self.systemctl("stop", *STARTED, INGEST[1], ACCEPTED_DROPS, BACKUP[1], *reversed(SERVICES))
                 result = self.application("restore", name, key, **place)
                 self.swap_database(work / "ready")
                 # The set's own name: root chooses the directory of another host's backup.

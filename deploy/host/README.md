@@ -334,6 +334,8 @@ After losing the host:
 
 3. Run `justup-deploy start-ingest` and, when its run is accepted, `justup-deploy start-backups restored`. See
    `systemctl start justup-backup.service` succeed.
+   A set that is several days old can leave the site without listings: more than 20% of its postings have closed since, so the
+   run fails with `sweep_incomplete`. Then [accept the drop](../ingest/README.md#accept-a-genuine-drop).
 4. Delete `opened` and the downloaded objects on the owner's machine.
 
 ### When the journal is lost everywhere
@@ -613,7 +615,7 @@ reaches a site that is half stopped:
 ```sh
 systemctl disable --now justup-preview-tunnel.service
 systemctl disable --now justup-ingest.timer justup-backup.timer justup-preview-runner.service justup-preview-api.service
-systemctl stop justup-ingest.service justup-backup.service
+systemctl stop justup-ingest.service 'justup-ingest-accept-drop@*.service' justup-backup.service
 ```
 
 A deployment starts the services again. So does `systemctl enable --now` for the API, the runner, the

@@ -1,4 +1,5 @@
-# One sweep that may withdraw more listings than usual. Only the operator command accept-drop starts it, for one run.
+# One sweep that may withdraw more listings than usual. Only the operator command accept-drop starts it, for one run, with the number
+# of postings the operator accepted as its instance.
 # Everything but the names, this order and the accepted number equals justup-ingest.service.
 [Unit]
 Description=Justup job ingest that accepts a drop
@@ -19,13 +20,9 @@ Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
 Environment=JUSTUP_SHARED_STATE=true
 # Required: a missing file must stop the run instead of leaving it with its defaults.
 EnvironmentFile=/srv/justup_preview/current/config/ingest.env
-# How many postings the operator accepted. justup-deploy writes it as root, and it comes last, so no configuration overrides it.
-EnvironmentFile=/srv/justup_preview/accepted-drop.env
 # Never beside a backup: justup-backup.service has the reason. A backup should end within 40 minutes, so a longer wait fails.
 # A small space for new objects makes Node collect them early, which keeps a full sweep far below the limit.
-ExecStart=/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=2700 /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node --max-semi-space-size=4 server/ingest.mjs --accept-drop ${JUSTUP_ACCEPTED_DROP}
-# Also after a run that failed: a start by hand must not use the number again.
-ExecStopPost=+/usr/bin/rm -f /srv/justup_preview/accepted-drop.env
+ExecStart=/usr/bin/flock --no-fork --conflict-exit-code=75 --wait=2700 /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node --max-semi-space-size=4 server/ingest.mjs --accept-drop %i
 # 45 minutes to wait and 60 to run. The run ends itself at JUSTUP_INGEST_DEADLINE_MS, counted from the end of the wait.
 TimeoutStartSec=105min
 # The first to be stopped when the slice is full: the next run repeats the work.
