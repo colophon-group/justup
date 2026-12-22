@@ -14,7 +14,7 @@ const VOLUME = '/srv/justup_preview';
 export function openingDate(word) {
   if (word === 'never') return null;
   const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(word) ? new Date(word) : new Date(NaN);
-  if (Number.isNaN(at.getTime()) || at.toISOString() !== word.replace('Z', '.000Z')) throw Object.assign(new Error('The opening date is not one.'), { code: 'opening_date_invalid' });
+  if (!(at.getTime() > 0) || at.toISOString() !== word.replace('Z', '.000Z')) throw Object.assign(new Error('The opening date is not one.'), { code: 'opening_date_invalid' });
   return word;
 }
 
