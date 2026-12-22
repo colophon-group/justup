@@ -395,7 +395,8 @@ export function createHandler({ auth, feed, tasks, db, services = [], config = {
     } catch (error) {
       const known = SAFE_ERRORS.has(error.code), status = known && Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
       if (!res.headersSent) {
-        if (status === 429 || status === 503) res.setHeader('Retry-After', String(Number.isInteger(error.retryAfter) ? Math.min(3600, Math.max(1, error.retryAfter)) : 60));
+        // retryAfter: seconds to wait, null when no wait helps, absent for an outage of unknown length.
+        if ((status === 429 || status === 503) && error.retryAfter !== null) res.setHeader('Retry-After', String(Number.isInteger(error.retryAfter) ? Math.min(86_400, Math.max(1, error.retryAfter)) : 60));
         send(status, { error: { code: known ? error.code : 'internal_error', message: known ? SAFE_ERRORS.get(error.code) : 'The request could not be completed.', requestId } });
       } else res.destroy();
     } finally {

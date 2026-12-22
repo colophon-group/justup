@@ -48,9 +48,13 @@ export class ApiError extends Error {
 export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
+function retryText(seconds: number | undefined): string {
+  if (!seconds) return "";
+  return seconds > 3600 ? ` Try again after ${Math.ceil(seconds / 3600)} hours.` : ` Try again after ${seconds} seconds.`;
+}
 export function errorText(error: unknown): string {
   if (error instanceof ApiError)
-    return `${error.message}${error.retryAfter ? ` Try again after ${error.retryAfter} seconds.` : ""}${error.requestId ? ` Reference: ${error.requestId}.` : ""}`;
+    return `${error.message}${retryText(error.retryAfter)}${error.requestId ? ` Reference: ${error.requestId}.` : ""}`;
   return error instanceof Error
     ? error.message
     : "The service is unavailable. Please try again.";
