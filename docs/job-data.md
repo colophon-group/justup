@@ -23,8 +23,9 @@ Each run is one process:
    `first_seen_at` from 14 days before the run start through the run start. The upper bound is fixed at the start,
    so postings that arrive during the run do not shift later pages. The run stops at the first page with fewer
    than 250 hits (malformed hits count) and fails with `sweep_too_large` if the source reports more than 600,000
-   postings (the run still records the reported count), or with `sweep_incomplete` if it received fewer hits than the reported total by more than 5% (at
-   least 25).
+   postings (the run still records the reported count), or with `sweep_incomplete` if it received fewer distinct postings than the reported
+   total by more than 2.5% (at least 25). Malformed hits count as received; a posting returned twice counts once. Each
+   posting that closes during a sweep can hide one other at a page border.
 3. **Lookups.** Open jobs in the store (active, unreserved, inside the window) that the sweep did not return are
    looked up by ID, 100 per request, without the active filter. An inactive result records a closure at the time
    it was observed. A reserved result records a reservation. A result that is still open and eligible counts as
@@ -51,7 +52,7 @@ page, either of these is at least 25 and more than 20%:
   posting is withheld, see [Store](#store)), out of all listed ones;
 - the hits that are malformed, for example without a company name, out of all hits received.
 
-The log line of a refused run has `refused`: the listed postings `stored`, the hits `received`, how many of those were
+The log line of a refused run has `refused`: the listed postings `stored`, the hits `received`, the `distinct` usable postings among them, how many hits were
 `malformed`, and the listed postings that were `missing` or `redated` (returned with another first observation). The unit fails. The next run with a normal answer
 is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
 
@@ -94,23 +95,33 @@ search host each. The runner paces the description host the same way ([descripti
   when the response has none, at most six attempts in all. Every 429 halves the host's rate for the rest of the run,
   down to an eighth of the configured rate.
 - **Pause bound.** A request that would have to wait more than 60 seconds, for `Retry-After` or for a reset, is not
-  sent; it fails with `source_rate_limited`.
+  sent; it fails with `source_rate_limited`. The host stays held for that wait, at most an hour after a 429.
 - **Other failures.** A 5xx response or a network error is retried twice, after `Retry-After` or after 1 and 2
   seconds.
 
 ## Deadline
 
-A run has 40 minutes (`JUSTUP_INGEST_DEADLINE_MS`; the unit stops it at 45). No request starts in the last 5
+A run has 65 minutes (`JUSTUP_INGEST_DEADLINE_MS`; the unit stops it at 70). No request starts in the last 5
 minutes, which are kept for the commit. At that cutoff:
 
 - if the sweep or the lookups are unfinished, the run fails with `timeout` and records the
   failure, so `/api/v1/health` shows it as the last run;
 - otherwise the remaining company reads are left to the next run, and the sweep commits.
 
-At the default rate the largest accepted window (600,000 postings, 2,400 pages) needs 20 minutes of search requests
-when the source answers each page within half a second, plus one company read per 250 companies without a host. Pages
-are read one after another, so a slower source or repeated 429s can push a large sweep past the cutoff; it then fails
-with `timeout` instead of committing a partial window.
+The default follows from the largest accepted window: 600,000 postings are 2,400 pages, each with 1.5 seconds. Pages are
+read one after another, and the source needs about 1.2 seconds for one. The rest of that time is for the lookups. A
+slower source or repeated 429s can still push a large sweep past the cutoff; it then fails with `timeout` instead of
+committing a partial window.
+
+| Postings | Pages | Sweep at 1.2 s a page | Age of the listings just before the next commit |
+| --- | --- | --- | --- |
+| 367,092 | 1,469 | 29 minutes | 1.5 hours |
+| 600,000 | 2,400 | 48 minutes | 1.8 hours |
+| 600,000, at the deadline | 2,400 | 65 minutes | 2.2 hours |
+
+The timer starts a run every hour, counted from the start of the last one, and never two at once. A run that takes
+longer than an hour is followed directly by the next one. At 1.2 seconds a page that happens from about 750,000
+postings, above the accepted maximum; at 600,000 it happens when a page takes more than 1.5 seconds.
 
 ## Run log
 
@@ -135,7 +146,9 @@ On failure the line is `{"event":"ingest","status":"failed","error":"<class>","f
 the process exits with status 1, and the failure is recorded in `justup_ingest_runs`. `found` is the source's count
 for the window once the first page has reported it, and `null` before that; the run row stores it too. Error classes include `key_unavailable`,
 `key_host_mismatch`, `source_unreachable`, `source_rate_limited`, `source_unavailable`, `search_unavailable`,
-`search_invalid`, `sweep_too_large`, `sweep_incomplete`, `timeout`, `stale_import` and `internal_error`.
+`search_invalid`, `sweep_too_large`, `sweep_incomplete`, `timeout`, `stale_import`, `storage_full` and `internal_error`.
+`storage_full` means that SQLite could not write: the disk with the database or with `/var/tmp` is full, or the database
+reached its page ceiling. The old window stays.
 
 `GET /api/v1/health` reports the last run and the last successful run under `ingest`.
 
@@ -175,8 +188,8 @@ API response contains a description, and none is written to disk.
 
 The HTML is reduced to visible text: scripts, styles, `hidden`, `aria-hidden="true"` and
 `display:none`/`visibility:hidden` elements are removed, block elements become lines, and whitespace collapses.
-The runner keeps texts in memory for an hour, at most 8 Mi characters in all, shared by every reader and dropped least
-recently used first. A posting whose title or company changed is read again.
+The runner reuses a text for an hour, for every reader. It keeps at most 8 Mi characters, drops the least recently used
+first, and drops older texts when it stores the next one. A posting whose title or company changed is read again.
 
 - **Rate.** At most `JUSTUP_DESCRIPTION_REQUESTS_PER_MINUTE` (default 480), paced as [above](#request-rate). A rate
   lowered by a 429 returns to the configured one after ten minutes without another.
@@ -184,6 +197,8 @@ recently used first. A posting whose title or company changed is read again.
 - **Failures.** A description that is unavailable, missing (404 or 410) or empty leaves its posting unchecked for an
   hour; one that is over 512 KiB, not UTF-8, malformed or under 200 characters, for seven days. The other postings
   are checked meanwhile. When a whole group of reads finds the host unavailable, the scan also pauses for 5 seconds.
+- **Not asked.** A posting that the rate, a 429 or the 15 seconds left unread stays undecided. The scan goes on when the
+  host can be asked again.
 
 ## Freshness
 

@@ -182,7 +182,9 @@ official tokenizer or measured usage. It stays below the documented default
 context limits under the estimator; the real benchmark must validate its margin.
 The runner reads descriptions in feed order, six at a time, until they fill one
 request ([descriptions](job-data.md#descriptions)). A description that cannot be read, is
-under 200 characters or does not fit one question resolves to insufficient evidence. Evidence is never cut down silently to fit.
+under 200 characters or does not fit one question resolves to insufficient evidence. A posting whose description was not asked for, because the host's rate or
+the time for reads was used up, stays undecided, and the scan pauses until the host can be asked again. No provider
+call starts in the last 15 seconds of a task. Evidence is never cut down silently to fit.
 An answer needs at least 0.9 selected-option probability and 0.85 confidence for
 accept/reject; otherwise it becomes insufficient evidence. The
 thresholds are part of the classifier version.

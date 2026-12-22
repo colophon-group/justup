@@ -1,0 +1,62 @@
+# The task runner. It alone holds provider keys. It reaches public addresses only.
+[Unit]
+Description=Justup task runner
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/justup_preview
+ConditionPathExists=/srv/justup_preview/current
+
+[Service]
+User=justup-preview-runner
+Group=justup-preview-runner
+SupplementaryGroups=justup-preview-state
+Slice=justup-preview.slice
+WorkingDirectory=/srv/justup_preview/current/app
+EnvironmentFile=/srv/justup_preview/current/config/runner.env
+EnvironmentFile=/srv/justup_preview/current/identity.env
+ExecStart=/srv/justup_preview/current/runtime/bin/node server/runner.mjs
+Restart=on-failure
+# A service that keeps failing is retried ever more rarely, up to every ten minutes.
+RestartSec=5s
+RestartSteps=6
+RestartMaxDelaySec=10min
+TimeoutStopSec=60s
+MemoryMax=640M
+TasksMax=64
+LimitNOFILE=1024
+ReadWritePaths=/srv/justup_preview/state
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressAllow=127.0.0.53/32
+UMask=0007
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+# Temporary files stay off the root disk: a small /tmp in memory, SQLite's /var/tmp on the volume.
+TemporaryFileSystem=/tmp:size=128M,mode=1777,nosuid,nodev
+BindPaths=/srv/justup_preview/tmp/runner:/var/tmp
+InaccessiblePaths=-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+LimitCORE=0
+LogNamespace=justup
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

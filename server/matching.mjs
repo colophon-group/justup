@@ -17,6 +17,10 @@ export const fingerprint = (j) => sha({ id: j.id, title: j.title, companyName: j
 // how a check reads descriptions: this many at once, for at most this long.
 export const UNREAD_RETRY_MS = 3_600_000;
 const DESCRIPTION_READS = 6, DESCRIPTION_READ_MS = 15_000;
+// A paused scan runs again after this long at the earliest.
+const PAUSE_MS = 5000;
+// One full attempt of the provider client. A call that could not finish would be paid for nothing.
+const CLASSIFY_MS = 15_000;
 // A scan adds its candidates this many at a time, ahead of the first
 // undecided one, so a large primary result is checked in order without being
 // stored at once. MAX_CANDIDATES bounds one request's input.
@@ -153,26 +157,28 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     return r?.decision ?? null;
   }
   // Reads the descriptions of the first candidates, in feed order, until they
-  // fill one provider request. Returns the plan for it and the candidates that
-  // cannot be checked, with the time each stays so.
+  // fill one provider request. Returns the plan for it, the candidates that cannot
+  // be checked, with the time each stays so, and `retryAt`: when to go on if the
+  // host is down or did not let us ask. Candidates not asked for stay undecided.
   async function describe(candidates, condition, signal, alive) {
     const until = now() + DESCRIPTION_READ_MS, ready = [], unchecked = [];
-    let plan = null, unreachable = false, next = 0;
-    while (next < candidates.length && ready.length < batchSize && !unreachable && now() < until && alive()) {
+    let plan = null, retryAt = null, next = 0;
+    while (next < candidates.length && ready.length < batchSize && retryAt == null && now() < until && alive()) {
       const group = candidates.slice(next, next + Math.min(DESCRIPTION_READS, batchSize - ready.length));
       next += group.length;
       const read = await Promise.all(group.map((c) => descriptions.read(c.job, { until, signal })));
-      read.forEach(({ text, error }, index) => {
-        if (error) unchecked.push({ row: group[index].row, keepMs: ['unavailable', 'missing'].includes(error) ? UNREAD_RETRY_MS : RETENTION });
+      read.forEach(({ text, error, retryAt: hostReadyAt }, index) => {
+        if (error === 'deferred') retryAt = Math.max(retryAt ?? 0, hostReadyAt);
+        else if (error) unchecked.push({ row: group[index].row, keepMs: ['unavailable', 'missing'].includes(error) ? UNREAD_RETRY_MS : RETENTION });
         else ready.push({ row: group[index].row, job: { ...group[index].job, bodyText: text } });
       });
       // Nothing came back: the host is likely down, so do not mark the whole list unchecked at once.
-      unreachable = read.every(({ error }) => error === 'unavailable');
+      if (read.every(({ error }) => error === 'unavailable')) retryAt = now() + PAUSE_MS;
       plan = planJevBatch(condition, ready.map((c) => c.job), { maxCandidates: batchSize });
       if (plan.selected.length + plan.skipped.length < ready.length) break;
     }
     for (const id of plan?.skipped ?? []) unchecked.push({ row: ready.find((c) => c.job.id === id).row, keepMs: RETENTION });
-    return { plan, unchecked, unreachable };
+    return { plan, unchecked, retryAt };
   }
   function addCandidates(scan, candidates, offset) {
     const insert = db.prepare('INSERT INTO justup_match_jobs VALUES(?,?,?,?,?,NULL)');
@@ -334,7 +340,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     const scan = scanById(task.payload.scanId);
     if (!scan || scan.owner_id !== task.ownerId || scan.task_id !== task.id || !taskLive(task)) return { status: 'failed', errorCode: 'revision_conflict', output: null };
     const version = currentVersion(), ownVersion = scan.classifier === version;
-    let pause = null, batches = 0, evaluated = 0, cacheHits = 0, insufficient = 0;
+    let pause = null, resumeAt = 0, batches = 0, evaluated = 0, cacheHits = 0, insufficient = 0;
     const started = now(), usage = { inputTokens: 0, outputTokens: 0, costNanodollars: 0, attempts: 0, ambiguousAttempts: 0 };
     const admitted=()=>{const viewer=authority(scan.owner_id,task.payload.presentationLocale);return viewer&&(!viewer.processingPolicy||viewer.processingPolicy.key===task.payload.policyKey);};
     const interrupted=()=>({status:'failed',errorCode:admitted()?'task_interrupted':'processing_unavailable',output:null});
@@ -366,7 +372,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
         }
       });
       if (!candidates.length) break;
-      const { plan, unchecked, unreachable } = await describe(candidates, scan.condition, signal, alive);
+      const { plan, unchecked, retryAt } = await describe(candidates, scan.condition, signal, alive);
       if (!alive()) return interrupted();
       if (unchecked.length) tx(db, () => {
         if (!alive()) return;
@@ -375,7 +381,12 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
           insufficient += db.prepare("UPDATE justup_match_jobs SET decision='insufficient_evidence' WHERE scan_id=? AND position=? AND decision IS NULL").run(scan.id, row.position).changes;
         }
       });
-      if (!plan?.selected.length) { if (!unreachable) continue; pause = 'dependency_unavailable'; break; }
+      if (!plan?.selected.length) {
+        if (retryAt == null) continue;
+        pause = 'dependency_unavailable'; resumeAt = retryAt; break;
+      }
+      // The texts are kept in memory, so the next task can use them at once.
+      if (workMs - (now() - started) < Math.min(CLASSIFY_MS, workMs / 2)) break;
       let result;
       try {
         const controller = new AbortController(), abort = () => controller.abort();
@@ -407,6 +418,8 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       batches++; evaluated += result.decisions.length;
       for (const key of ['inputTokens', 'outputTokens']) usage[key] += result.usage?.[key] ?? 0;
       for (const key of ['costNanodollars', 'attempts', 'ambiguousAttempts']) usage[key] += result[key] ?? 0;
+      // The rest of the list waits as long as the host does.
+      if (retryAt != null && retryAt - now() > PAUSE_MS) { pause = 'dependency_unavailable'; resumeAt = retryAt; }
     }
     if (!alive()) return interrupted();
     const output = { schemaVersion: 1, classifierVersion: version, batches, evaluated, cacheHits, insufficient,
@@ -415,7 +428,7 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
       if (!alive()) return interrupted();
       const status = pause ? 'warning' : 'succeeded';
       db.prepare('UPDATE justup_match_scans SET state=?,pause_code=?,retry_at=?,updated_at=? WHERE id=?')
-        .run(pause ? 'paused' : 'pending', pause, pause ? now() + (pause === 'budget_exhausted' ? 60_000 : 5000) : null, now(), scan.id);
+        .run(pause ? 'paused' : 'pending', pause, pause ? Math.max(resumeAt, now() + (pause === 'budget_exhausted' ? 60_000 : PAUSE_MS)) : null, now(), scan.id);
       // Bound persistent decisions independently of queue and snapshot sizes.
       db.prepare('DELETE FROM justup_match_verdicts WHERE cache_key NOT IN (SELECT cache_key FROM justup_match_verdicts ORDER BY created_at DESC,rowid DESC LIMIT 32768)').run();
       if (!tasks.complete(task.id, task.leaseToken, { status, output })) throw err('revision_conflict', 409);

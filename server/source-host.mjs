@@ -3,6 +3,8 @@
 import { createPacer, retryAfterMs, MAX_PAUSE_MS } from './source-rate.mjs';
 
 const MAX_RETRY_DELAY_MS = 30_000;
+// The longest wait a host can impose on later requests.
+const MAX_HOLD_MS = 3_600_000;
 const USER_AGENT = 'Mozilla/5.0 (compatible; Justup job ingest)';
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -30,9 +32,9 @@ export async function readLimited(response, limit, tooLarge) {
 export function createSourceHost({ requestsPerMinute, fetch = globalThis.fetch, now = Date.now, sleep = delay, timeoutMs = 20_000,
   attempts = 3, rateLimitAttempts = 6, retryDelayMs = 1000, recoverAfterMs = Infinity }) {
   const pacer = createPacer({ requestsPerMinute, sleep, now, recoverAfterMs });
-  // One request through the host's pacer. A 429 is retried after Retry-After
-  // (failing if that exceeds MAX_PAUSE_MS) or an exponential delay, and slows
-  // the host; 5xx and network errors are retried too. `until` is the caller's
+  // One request through the host's pacer. A 429 slows the host and holds every
+  // caller for Retry-After or an exponential delay. It is then retried, unless
+  // that wait exceeds MAX_PAUSE_MS; 5xx and network errors are retried too. `until` is the caller's
   // cutoff: a request that cannot start before it fails with `timeout`.
   async function request(url, { method = 'GET', headers = {}, body, until = Infinity, signal } = {}) {
     for (let attempt = 1; ; attempt++) {
@@ -46,17 +48,20 @@ export function createSourceHost({ requestsPerMinute, fetch = globalThis.fetch, 
         pacer.observe(response.headers);
         if (response.status === 429) failure = 'source_rate_limited';
         else if (response.status >= 500) failure = 'source_unavailable';
-      } catch { failure = 'source_unreachable'; }
+      } catch {
+        if (signal?.aborted) throw new SourceFailure('cancelled');
+        failure = 'source_unreachable';
+      }
       if (!failure) return response;
       await response?.body?.cancel().catch(() => {});
-      if (attempt >= (failure === 'source_rate_limited' ? rateLimitAttempts : attempts)) throw new SourceFailure(failure);
-      const asked = retryAfterMs(response?.headers.get('retry-after') ?? null, now());
-      if (asked != null && asked > MAX_PAUSE_MS) throw new SourceFailure(failure);
+      const limited = failure === 'source_rate_limited', asked = retryAfterMs(response?.headers.get('retry-after') ?? null, now());
       const wait = asked ?? Math.min(retryDelayMs * 2 ** (attempt - 1), MAX_RETRY_DELAY_MS);
+      if (limited) pacer.throttled(Math.min(wait, MAX_HOLD_MS));
+      if (attempt >= (limited ? rateLimitAttempts : attempts) || wait > MAX_PAUSE_MS) throw new SourceFailure(failure);
       pacer.retried();
-      if (failure === 'source_rate_limited') pacer.throttled(wait); else pacer.hold(wait);
+      if (!limited) pacer.hold(wait);
     }
   }
-  // Request counts and the last advertised limit.
-  return { request, stats: () => ({ ...pacer.stats }) };
+  // `readyAt` is when the next request could start; `stats` has request counts and the last advertised limit.
+  return { request, readyAt: pacer.readyAt, stats: () => ({ ...pacer.stats }) };
 }
