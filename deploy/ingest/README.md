@@ -8,6 +8,7 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 | File | Role |
 | --- | --- |
 | `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, 512 MiB. It waits up to 45 minutes for a [backup](../host/README.md#backups) that is running, and then runs at most 60: it sends [no request after 50](../../docs/job-data.md#deadline), and the rest is for the writes. It gets CPU time after the API and the runner, and at most 40% of a core. |
+| `justup-ingest-accept-drop@<postings>.service` | One run that [accepts a genuine drop](#accept-a-genuine-drop). |
 | `justup-ingest.timer` | Starts the service at minute 30 of every hour. A start that finds a run still going is skipped, which is not a failure. A deployment, which stops a run, starts none. |
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
@@ -46,23 +47,25 @@ run. From then on the timer runs, also after a deployment and a restart of the h
 A run fails with `sweep_incomplete` when more than 20% of the listed postings are missing from the source's answer, or
 when it finds 25% fewer than the last day leads to expect
 ([incomplete answers](../../docs/job-data.md#incomplete-answers)). First check that the source really holds that many
-fewer postings, for example after a long outage of the ingest or a planned removal of boards. Then run the ingest once
-with the unit's identity and limits and the flag, and in place of `<postings>` the number that may go: from the `refused` part of its log line
-the larger of `missing + redated` and `expected - distinct + redated`, plus `closedBefore`, which a run that ended early has already closed.
-
-No number helps when that part shows many `malformed` postings, or `distinct` far below the `found` of the line: then the answer itself was unusable or
-cut short. Wait for the next run, or see [when the source changes a field](#when-the-source-changes-a-field).
+fewer postings, for example after a long outage of the ingest or a planned removal of boards. Then send
+this request with the numbers `stored` and `received` of its log line. It is refused unless the last run ended with them:
 
 ```sh
-sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=justup-preview-background.slice \
-  -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=512M -p BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp \
-  -p WorkingDirectory=/srv/justup_preview/current/app -p EnvironmentFile=/srv/justup_preview/current/config/ingest.env \
-  -E JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite -E JUSTUP_SHARED_STATE=true \
-  /usr/bin/flock --no-fork /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node --max-semi-space-size=4 server/ingest.mjs --accept-drop <postings>
+ssh justup-deploy@<host> logs ingest 20
+ssh justup-deploy@<host> accept-drop <stored> <received>
 ```
 
-That number does not count as lost; a larger loss is refused by the same two rules, so the run does not accept a source that answers with much less by then.
-The flag applies to that run only. Do not add it to the unit. If the run ends before it succeeds, repeat it with the flag.
+It starts `justup-ingest-accept-drop@<postings>.service`, which equals the ingest unit except for `--accept-drop`, waits for
+a run in progress, and has no timer. `<postings>` is the number that may go, which `justup-deploy` takes from the `refused` part
+of that log line: the larger of `missing + redated` and `expected - distinct + redated`, plus `closedBefore`, which runs that ended early have
+already closed. It does not count as lost; a larger loss is refused by the same two rules, so the run does not accept a source that answers
+with much less by then. The number holds for this run only, however it ends. `logs ingest` shows how it ended.
+
+If it ends early, wait for the next hourly run. That run completes it when the whole loss is within the two limits. Otherwise it is
+refused: then send the request again with the numbers of that refusal.
+
+No number helps when `refused` shows many `malformed` postings, or `distinct` far below the `found` of the line: then the answer itself was unusable or
+cut short. Wait for the next run, or see [when the source changes a field](#when-the-source-changes-a-field).
 
 ## When the database is nearly full
 

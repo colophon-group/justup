@@ -1,0 +1,41 @@
+// The operator commands that work on the application database. justup-deploy starts it in a sandbox as the API's user,
+// without a network and without settings. It prints one JSON line; nothing else about a failure leaves it.
+import { existsSync, realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { connectDatabase } from '../../server/database.mjs';
+import { ANTHROPIC_PROVIDER } from '../../server/anthropic.mjs';
+import { JEV_PROVIDER } from '../../server/jev.mjs';
+import { createSpendLedger } from '../../server/spend-ledger.mjs';
+import { findStripe, restore, soldIn } from './restore.mjs';
+
+const VOLUME = '/srv/justup_preview';
+
+// Clears a halt only when the operator names its reason, so a halt nobody has read stays. The totals are for comparing
+// the ledger with the provider's console.
+export function clearHalt({ dbPath, provider, reason }) {
+  if (![ANTHROPIC_PROVIDER, JEV_PROVIDER].includes(provider)) throw Object.assign(new Error('Unknown provider.'), { code: 'unknown_provider' });
+  // Opening would make an empty one.
+  if (!existsSync(dbPath)) throw Object.assign(new Error('There is no database.'), { code: 'database_missing' });
+  const db = connectDatabase(dbPath);
+  try {
+    db.exec('PRAGMA busy_timeout=5000');
+    return { event: 'clear_halt', provider, ...createSpendLedger({ db }).clearHalt(provider, reason) };
+  } finally { db.close(); }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const [command, ...args] = process.argv.slice(2);
+  try {
+    let result;
+    const backup = { state: `${VOLUME}/state`, work: '/var/tmp', name: args[0], publicKey: args[1] };
+    if (command === 'restore' && args.length === 2) result = await restore({ ...backup, live: `${VOLUME}/journal/deletion-journal.jsonl` });
+    else if (command === 'find-stripe' && args.length === 2) result = { stripe: await findStripe(backup) };
+    else if (command === 'stripe-customers' && !args.length) result = { stripe: soldIn(`${VOLUME}/state/preview.sqlite`) ? 'found' : 'none' };
+    else if (command === 'clear-halt' && args.length === 2) result = clearHalt({ dbPath: `${VOLUME}/state/preview.sqlite`, provider: args[0], reason: args[1] });
+    else throw Object.assign(new Error('Unknown command.'), { code: 'unknown_command' });
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    console.log(JSON.stringify({ event: 'operator', status: 'failed', error: /^[a-z_]{1,64}$/u.test(error.code) ? error.code : 'internal_error' }));
+    process.exitCode = 1;
+  }
+}

@@ -130,6 +130,8 @@ export const sweepOk = (run) => !run || !largeShare(run.failed, run.found ?? 0, 
 // The most a window may lose within a day of accepted runs, postings that grew too old aside: the
 // fifth of one run and a twentieth for a day of closures without a new posting.
 const DAY_LOSS_SHARE = 0.25;
+// An operator can accept the loss of a number of postings for one run; the rule then holds for the rest.
+const largeLoss = (lost, total, accepted, share) => largeShare(lost - accepted, total - accepted, share);
 // A sweep is staged in this connection's temporary database: a file SQLite
 // deletes when the connection closes. It takes no lock on the application
 // database, adds nothing to its WAL, and keeps memory independent of the window.
@@ -288,8 +290,8 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         AND r.id>=(SELECT coalesce(max(id),0) FROM justup_ingest_runs WHERE drop_accepted=1))`).get({ windowStart, last, since });
       const expected = day.expected ?? 0, before = day.before ?? 0, closedBefore = day.closed ?? 0;
       const closed = db.prepare('SELECT count(*) AS n FROM swept_closures').get().n;
-      const tooMany = (from, closedBefore, accepted) => largeShare(counts.missing + counts.redated + closedBefore - accepted, counts.listed + closedBefore - accepted)
-        || largeShare(from - (staged - counts.redated) - closed - accepted, from - accepted, DAY_LOSS_SHARE);
+      const tooMany = (from, closedBefore, accepted) => largeLoss(counts.missing + counts.redated + closedBefore, counts.listed + closedBefore, accepted)
+        || largeLoss(from - (staged - counts.redated) - closed, from, accepted, DAY_LOSS_SHARE);
       // Remembered for the run record, without the accepted number: after the lookups, their closures may explain the whole loss.
       dropNeeded ||= tooMany(before, closedBefore, 0);
       return { ...counts, expected, closedBefore, large: accepted ? tooMany(before, closedBefore, accepted) : tooMany(before, 0, 0) };

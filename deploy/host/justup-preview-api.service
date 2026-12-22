@@ -1,4 +1,4 @@
-# The API. It listens on loopback and has no other network access.
+# The API. It answers on a loopback address of its own and opens no connections.
 [Unit]
 Description=Justup API
 RequiresMountsFor=/srv/justup_preview
@@ -12,8 +12,13 @@ SupplementaryGroups=justup-preview-state
 Slice=justup-preview.slice
 WorkingDirectory=/srv/justup_preview/current/app
 Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
+# Outside state/, which the runner and the ingest can write, so that neither can change or replace the file. The API still
+# trusts the database: an entry whose record is stored again right after it was deleted is cancelled, which it logs.
+Environment=JUSTUP_DELETION_JOURNAL_PATH=/srv/justup_preview/journal/deletion-journal.jsonl
 Environment=JUSTUP_SHARED_STATE=true
 Environment=JUSTUP_SERVICES_ENABLED=true
+# The tunnel may reach this address and no other on the host.
+Environment=JUSTUP_HOST=127.0.87.1
 Environment=JUSTUP_PORT=8787
 EnvironmentFile=/srv/justup_preview/current/config/api.env
 EnvironmentFile=/srv/justup_preview/current/identity.env
@@ -27,9 +32,10 @@ TimeoutStopSec=30s
 MemoryMax=448M
 TasksMax=32
 LimitNOFILE=1024
-ReadWritePaths=/srv/justup_preview/state
+ReadWritePaths=/srv/justup_preview/state /srv/justup_preview/journal
 RestrictAddressFamilies=AF_UNIX AF_INET
 IPAddressDeny=any
+# Where local callers come from, whichever loopback address they call.
 IPAddressAllow=127.0.0.1/32
 UMask=0007
 NoNewPrivileges=yes
@@ -55,6 +61,9 @@ RestrictRealtime=yes
 RestrictNamespaces=yes
 LockPersonality=yes
 SystemCallFilter=@system-service
+# Each of these can open a connection or send a datagram. Answers on accepted connections go out with write.
+SystemCallFilter=~connect sendto sendmsg sendmmsg io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
 SystemCallArchitectures=native
 LimitCORE=0
 LogNamespace=justup
