@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BILLING_EVENTS, PROBLEMS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
+import { BILLING_EVENTS, PROBLEMS, UNSTARTED_MS, check, codeMailEvents, patientHealth, patientSignIn, run, safeLogLine, tellChange } from './alert.mjs';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, start = Date.parse('2026-01-01T00:00:00Z');
 const refusal = { event: 'ingest', status: 'failed', error: 'sweep_incomplete', found: 900, refused: { stored: 1000, received: 700, malformed: 0, missing: 290, redated: 10 }, durationMs: 1200, hosts: { 'example.org': 1 } };
@@ -291,7 +291,7 @@ test('a site without an answer is a problem, and leaves the ingest as it was', a
 
 test('what the API reports about itself is told by kind', async t => {
   const site = await host(t);
-  for (const [field, words] of [['journalOk', /^deletion journal cannot be written/u], ['maintenanceOk', /^maintenance fails.*maintenance_failed/u], ['spendOk', /^model providers are not all in use/u]]) {
+  for (const [field, words] of [['journalOk', /^deletion journal cannot be written/u], ['maintenanceOk', /^maintenance fails[^]*maintenance_failed/u], ['spendOk', /^model providers are not all in use/u]]) {
     site.health[field] = false;
     assert.match((await site.look())[0].text, words);
   }
@@ -477,11 +477,54 @@ test('what only an operator can settle at Stripe is mailed once, with the Stripe
   assert.deepEqual(await site.look(), []);
 
   // Many at once are one mail; IDs that do not fit follow, and an event without one is only counted.
-  site.events.push(...Array.from({ length: 60 }, (_, index) => paid(`sub_${index}x`)), ...Array.from({ length: 40 }, () => ({ event: 'billing_check_unresolved', accountId: 'account-secret', reason: 'billing_evidence_invalid' })));
+  site.events.push(...Array.from({ length: 60 }, (_, index) => paid(`sub_${index}x`)), ...Array.from({ length: 40 }, (_, index) => ({ event: 'billing_check_unresolved', accountId: `account-secret-${index % 20}`, reason: 'billing_evidence_invalid' })));
   const [first] = await site.look(), [second] = await site.look();
-  assert.match(first.text, /60 since .*: sub_0x, .*sub_49x, 10 more in the next mail\.\n\nStripe: The subscription or the deletion .*\n40 since 2026-01-01 00:\d\d UTC\. See the logs of the API and the runner/u);
+  assert.match(first.text, /60 since .*: sub_0x, .*sub_49x, 10 more in the next mail\.\n\nStripe: The subscription or the deletion .*\n20 since 2026-01-01 00:\d\d UTC\. See the logs of the API and the runner/u);
   assert.match(second.text, /\n10 since .*: sub_50x, .*sub_59x\.\n$/u);
   assert.ok(site.mails.every(({ text }) => !/account-secret|reader@/u.test(text)));
+});
+
+test('one thing to settle is mailed once however often it is written, until its lines are gone from the log', async t => {
+  const site = await host(t), refund = { event: 'payment_during_deletion', accountId: 'account-secret', subscriptionId: 'sub_One' }, waiting = { event: 'account_deletion_overdue', accountId: 'account-secret' }, sent = [];
+  site.fresh = true;
+  // A cancellation that keeps failing writes the line again every hour, and each restart of the API the other.
+  for (let hour = 0; hour < 240; hour++) { site.events.push(refund, waiting); sent.push(...await site.look(60)); }
+  assert.equal(sent.length, 1); assert.match(sent[0].text, /sub_One/u); assert.match(sent[0].text, /1 since [^\n]*See the log of the API/u);
+  assert.doesNotMatch(await readFile(join(site.volume, 'alert/state.json'), 'utf8'), /account-secret/u);
+  site.events.push({ ...waiting, accountId: 'account-other' });
+  assert.equal((await site.look()).length, 1, 'Another account');
+  await site.look(9 * 24 * 60); site.events.push(refund);
+  assert.equal((await site.look()).length, 1);
+});
+
+test('a second fault of the same kind is told, with its name', async t => {
+  const site = await host(t), failed = service => ({ event: 'maintenance_failed', service, error: 'reader@example.org' }), halted = (provider, reason) => ({ event: 'provider_halted', provider, reason, since: 1 });
+  site.fresh = true; site.health.maintenanceOk = site.health.spendOk = false;
+  site.events.push(failed('searches'), halted('anthropic', 'provider_auth'), halted('reader@example.org', 'x'));
+  const [first] = await site.look();
+  assert.match(first.text, /are not all in use: anthropic provider_auth is off until an operator clears it\./u); assert.match(first.text, /maintenance fails for searches, so/u); assert.doesNotMatch(first.text, /reader@/u);
+  site.events.push(failed('searches'), halted('anthropic', 'provider_auth'));
+  assert.deepEqual(await site.look(), [], 'Written again after a restart');
+  site.events.push(failed('account_deletions'));
+  assert.match((await site.look())[0].text, /^maintenance fails for account_deletions, searches, so/u);
+  site.events.push(halted('typesafe', 'usage_overrun'));
+  assert.match((await site.look())[0].text, /anthropic provider_auth, typesafe usage_overrun is off/u);
+  site.health.maintenanceOk = site.health.spendOk = true; await site.ends();
+  site.health.maintenanceOk = false; site.events.push(failed('visitor'));
+  assert.match((await site.look())[0].text, /^maintenance fails for visitor, so/u);
+});
+
+test('a host whose timer runs but that never started an ingest is told, and a first run is waited for', async t => {
+  const site = await host(t), ingest = site.units['justup-ingest.service'], timer = site.units['justup-ingest.timer'];
+  Object.assign(site.health, { changedAt: null, acceptedAt: null, lastRun: null, outdated: true, paused: true });
+  timer.active = 'inactive'; await site.look();
+  for (let step = 0; step < 5; step++) assert.deepEqual(await site.look(60), [], 'The timer is a problem of its own');
+  timer.active = 'active'; ingest.active = 'activating'; await site.look(60);
+  ingest.active = 'inactive'; assert.deepEqual(await site.look(), []);
+  assert.deepEqual((await site.look(UNSTARTED_MS / MINUTE - 5)).map(({ subject }) => subject), ['Justup: Over: imports are switched off']);
+  assert.match((await site.look()).map(({ text }) => text).join(), /justup-ingest\.service has no accepted sweep: .*did not start/u);
+  site.now += MINUTE; site.sweep(true);
+  assert.match((await site.ends())[0].subject, /^Justup: Over: the listings are not renewed/u);
 });
 
 test('a refund that is owed is told on a day without mails left, on the next one', async t => {

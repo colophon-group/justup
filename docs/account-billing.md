@@ -206,7 +206,7 @@ the deletion journal, whether or not the reader comes back. `billing_termination
 has nothing more to do; asking again finishes at once when the proof exists.
 The queue repeats a failed termination by itself, after a minute and then after twice as
 long each time, up to an hour, so a subscription is cancelled even if the reader does not
-come back. A deletion still unfinished after a day is written to stderr as
+come back. A deletion whose termination is still not proven after a day is written to stderr as
 `account_deletion_overdue`, and a subscription the reader started during the deletion, which is
 cancelled, as `payment_during_deletion`, so that the operator can refund it. That line is written before the cancellation and again when it has to be repeated. The attempts do not depend on the configured prices, portal or origin.
 Retries inspect the actual queue task, preserve a live lease and reuse the same

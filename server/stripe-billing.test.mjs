@@ -940,6 +940,15 @@ test('an account with a full queue of its own is checked, and one that cannot be
   assert.equal(db.prepare("SELECT count(*) n FROM justup_tasks WHERE owner_id=? AND kind='billing_reconcile' AND status='pending'").get(f.owner.account.id).n,1);
 });
 
+test('a deletion whose subscription has provably ended is not reported as waiting for Stripe',async t=>{
+  const f=await subscriber(t),db=f.app.store.db;
+  await assert.rejects(f.app.auth.deleteAccount(f.owner.token),{code:'billing_termination_pending'});assert.equal(await f.settle(),1);
+  // The proof exists, and only the deletion itself has not run.
+  assert.notEqual(db.prepare('SELECT termination_verified_at v FROM justup_billing_accounts WHERE account_id=?').get(f.owner.account.id).v,null);
+  f.advance(DAY);f.api.cleanup();
+  assert.deepEqual(f.events.filter(({event})=>event==='account_deletion_overdue'),[]);
+});
+
 test('a deletion that found no place in the queue is queued later without the reader, and the account then goes by itself',async t=>{
   const f=await subscriber(t),{enqueue}=f.app.tasks;
   f.app.tasks.enqueue=()=>{throw Object.assign(new Error('synthetic full queue'),{code:'task_limit',status:429});};

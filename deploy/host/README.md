@@ -58,7 +58,8 @@ the public site. It mails the operator through Resend, from the same address as 
 - The subject says `New`, `Over` or `Still wrong`, the most serious problem of that kind and how many more are wrong.
   Each problem comes with what readers notice and what to do. `PROBLEMS` in `alert.mjs` holds these texts, in the order of
   seriousness.
-- For the ingest: a failed, refused or overdue sweep, until a newer one is accepted. The mail says whether listings are
+- For the ingest: a failed, refused or overdue sweep, until a newer one is accepted, and a host whose timer has run for two
+  hours without any run ever starting. The mail says whether listings are
   paused. Listings that grow old while a run is in progress are judged when it ends.
 - For the ingest, an accepted sweep of a source that stands still counts as none once the API calls the listings
   out of date.
@@ -68,11 +69,13 @@ the public site. It mails the operator through Resend, from the same address as 
   more. Justup cannot see returned mail, because its key can only send, so a few returned mails among many good ones show
   only on the [Metrics page](https://resend.com/metrics) of Resend, which allows less than 4%.
 - For Stripe: what only an operator can settle there, such as a payment that arrived while the account was being deleted
-  and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them. `BILLING_EVENTS`
+  and has to be refunded. The mail names the Stripe IDs, or the number of accounts and where to find them, each once however
+  often the log repeats it. `BILLING_EVENTS`
   in `alert.mjs` lists the events; one that is written to the log and not in the list reaches nobody. A mail that cannot
   go out today goes out later, also when the log line is deleted by then.
 - For what the API says about itself: a deletion journal that cannot be written, a damaged one that lies aside and when
-  it is deleted, failing maintenance, and a model provider that is off until an operator clears it. The log names the part.
+  it is deleted, failing maintenance, and a model provider that is off until an operator clears it. The mail names each part that the log names, and a further
+  one gives another mail.
 - For space: when the volume has less than 512 MiB free, or the root disk less than 6 GB.
 - At most `JUSTUP_ALERT_MAX_DAILY` mails a UTC day, because sign-in codes go out under the same Resend plan. The second
   half of them is kept for problems that were not told that day. The last one says that no more follow. The first mail of

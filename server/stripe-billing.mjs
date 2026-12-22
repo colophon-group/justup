@@ -345,9 +345,11 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
   // Accounts whose confirmed deletion waits for nothing but the deletion itself.
   function terminatedAccounts(){return db.prepare(`SELECT account_id FROM justup_billing_accounts WHERE closing_revision>0 AND termination_revision=closing_revision
     AND termination_verified_at IS NOT NULL ORDER BY termination_verified_at LIMIT 32`).all().map(row=>row.account_id).filter(owner=>!hasTerminationReceipt(db,owner));}
-  // A deletion that takes longer than a day is told to the operator once by each API process.
+  // A deletion that waits for Stripe for longer than a day is told to the operator once by each API process. When the end of the
+  // subscription is proven, only the deletion itself can fail, which maintenance reports.
   const overdue=new Set();
-  function reportOverdue(){for(const {account_id:accountId} of db.prepare("SELECT account_id FROM justup_billing_operations WHERE kind='terminate' AND created_at<=?").all(now()-DAILY_MS))
+  function reportOverdue(){for(const {account_id:accountId} of db.prepare(`SELECT o.account_id FROM justup_billing_operations o JOIN justup_billing_accounts a ON a.account_id=o.account_id
+    WHERE o.kind='terminate' AND o.created_at<=? AND (a.termination_verified_at IS NULL OR a.termination_revision IS NOT a.closing_revision)`).all(now()-DAILY_MS))
     if(!overdue.has(accountId)){overdue.add(accountId);tell(report,{event:'account_deletion_overdue',accountId});}}
   function deleteAccountData(owner){if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='auth_accounts' AND type='table'").get())return;
     for(const table of ['justup_billing_charges','justup_billing_operations'])db.prepare(`DELETE FROM ${table} WHERE account_id=?`).run(owner);

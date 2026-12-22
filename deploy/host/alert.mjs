@@ -2,7 +2,7 @@
 // mail goes out. systemd starts it every five minutes and whenever a unit fails; each run looks at everything, so it
 // does not matter what started it. What was found, and what the operator has been told of it, is kept in one file on the volume.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { closeSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -49,11 +49,11 @@ export const PROBLEMS = {
   [CODES]: { title: 'nobody can sign in', effect: 'Nobody gets a sign-in code. Whoever is signed in stays so.',
     todo: 'Send `logs runner`. When the code mails of a day or month are used up, they go on after it, or with a larger plan at Resend.' },
   [INGEST]: { title: 'the listings are not renewed', effect: 'Listings get old and are then hidden.',
-    todo: 'Send `logs ingest 20`. A failed run is repeated every hour. After `sweep_incomplete`, look at the source: only when it really lists that many fewer, and `missing` is larger than `redated`, send `accept-drop <stored> <received>`. See deploy/ingest/README.md.' },
+    todo: 'Send `logs ingest 20`. A failed run is repeated every hour. If there is no line at all, `status` shows whether the timer runs, and `systemctl status justup-ingest.service` as root why no run starts. After `sweep_incomplete`, look at the source: only when it really lists that many fewer, and `missing` is larger than `redated`, send `accept-drop <stored> <received>`. See deploy/ingest/README.md.' },
   [INGEST_TIMER]: { title: 'imports are switched off', effect: 'Listings get old and are then hidden.',
     todo: 'Send `status`. Unless it says `restoreUnfinished`, run `systemctl start justup-ingest.timer` as root.' },
   'model providers': { title: 'a model provider is off', effect: 'New searches or the AI filter are refused. Listings are still shown.',
-    todo: 'Send `logs runner` and `logs api`: they name the provider and the reason. Settle that with the provider, then send `clear-halt <provider> <reason>`.' },
+    todo: 'Send `logs runner` and `logs api`: they name the provider and the reason, if this mail does not. Settle that with the provider, then send `clear-halt <provider> <reason>`.' },
   [FAILURES]: { title: 'sign-in codes were not delivered', effect: 'Some readers wait for a code that does not come.',
     todo: 'Send `logs runner` for the reason, and look at the state of Resend.' },
   [LIMITS]: { title: 'the sign-in mails run out', effect: 'Readers notice nothing while codes can be requested. When none are left, nobody can sign in until the day or month is over.',
@@ -87,14 +87,21 @@ const FOOT = 'Send a request in backticks as: ssh justup-deploy@<host> <request>
 // without one only the number is told. An account ID never is: `where` says where to find it.
 export const BILLING_EVENTS = {
   payment_during_deletion: { title: 'a refund is owed', id: 'subscriptionId', form: /^sub_[A-Za-z0-9]{1,128}$/u,
-    todo: 'A reader paid while the account was being deleted. Refund the payment of each subscription in Stripe. The account is gone, so nothing else shows this' },
+    todo: 'A reader paid while the account was being deleted. Refund the payment of each subscription in Stripe' },
   stripe_customer_unknown: { title: 'Stripe has customers without an account', id: 'customerId', form: /^cus_[A-Za-z0-9]{1,128}$/u,
     todo: 'Stripe reports customers that no account here knows, after a restore. Cancel their subscriptions, refund what was paid and ask them to subscribe again' },
   billing_check_unresolved: { title: 'a subscription cannot be settled with Stripe', todo: 'The subscription or the deletion of these accounts could not be settled with Stripe three times in a row. After a restore their paid access stays paused until a check succeeds. Look them up in Stripe. While Stripe cannot be reached, one account stands for all', where: 'the logs of the API and the runner, which name the accounts and the reason' },
   account_deletion_overdue: { title: 'a confirmed deletion waits for Stripe', todo: 'Readers confirmed the deletion of their account more than a day ago, and it still waits for the end of their subscription. End it in Stripe', where: 'the log of the API, which names the accounts' },
 };
 const IDS_A_MAIL = 50;
-const EMPTY = { problems: {}, repeating: false, restarts: {}, codeMail: { limits: {}, failedAt: null, unusedAt: null }, billing: { cursor: null, waiting: {} }, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
+// What the log says of a problem that the health answer only counts: which part it is.
+const FAULTS = { maintenance_failed: { problem: 'maintenance', name: ['service'] }, provider_halted: { problem: 'model providers', name: ['provider', 'reason'] } };
+const READ = [...Object.keys(BILLING_EVENTS), ...Object.keys(FAULTS)];
+// Lines of the log are deleted within seven days.
+const LOG_LIFE_MS = 8 * DAY_MS;
+// The timer starts an ingest every hour. A host that never had one and starts none in this time has a fault.
+export const UNSTARTED_MS = 2 * HOUR_MS;
+const EMPTY = { problems: {}, repeating: false, restarts: {}, codeMail: { limits: {}, failedAt: null, unusedAt: null }, billing: { cursor: null, waiting: {}, known: {}, key: null }, faults: { maintenance: [], 'model providers': [] }, unstartedSince: null, lookedAt: null, sent: { day: null, count: 0, names: [], held: null } };
 
 const dayOf = at => new Date(at).toISOString().slice(0, 10), nextDay = at => Math.floor(at / DAY_MS) * DAY_MS + DAY_MS;
 const minutes = at => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
@@ -114,17 +121,21 @@ export function codeMailEvents(output) {
 // The Stripe events after the last one read, and the place of the last. A place that cannot be read keeps the old one, so
 // that nothing is skipped.
 export function billingEvents(output) {
-  const events = [];
+  const events = [], faults = [];
   let cursor = null;
   for (const line of output.split('\n')) {
     cursor = /^-- cursor: (\S{1,1000})$/u.exec(line)?.[1] ?? cursor;
-    if (!Object.keys(BILLING_EVENTS).some(name => line.includes(`"${name}"`))) continue;
+    if (!READ.some(name => line.includes(`"${name}"`))) continue;
     let value; try { value = JSON.parse(line); } catch { continue; }
-    if (!Object.hasOwn(BILLING_EVENTS, value?.event ?? '')) continue;
-    const { id, form } = BILLING_EVENTS[value.event];
-    events.push({ name: value.event, id: form?.test(value[id]) ? value[id] : null });
+    if (Object.hasOwn(FAULTS, value?.event ?? '')) {
+      const { problem, name } = FAULTS[value.event], words = name.map(key => value[key]);
+      if (words.every(word => /^[a-z][a-z0-9_]{0,39}$/u.test(word))) faults.push({ problem, name: words.join(' ') });
+    } else if (Object.hasOwn(BILLING_EVENTS, value?.event ?? '')) {
+      const { id, form } = BILLING_EVENTS[value.event];
+      events.push({ name: value.event, id: form?.test(value[id]) ? value[id] : null, account: typeof value.accountId === 'string' ? value.accountId : null });
+    }
   }
-  return { cursor, events };
+  return { cursor, events, faults };
 }
 
 // The log is searched by journalctl itself, because the ordinary lines of a long break do not fit into memory here. The end of
@@ -133,23 +144,35 @@ export function billingEvents(output) {
 function readBillingEvents(journal, cursor) {
   const units = [`--unit=${API}`, `--unit=${RUNNER}`], end = billingEvents(journal(...units, '--lines=1', '--show-cursor')).cursor;
   let output = '';
-  try { output = journal(...units, ...cursor ? [`--after-cursor=${cursor}`] : [], `--grep=${Object.keys(BILLING_EVENTS).join('|')}`, '--show-cursor'); }
+  try { output = journal(...units, ...cursor ? [`--after-cursor=${cursor}`] : [], `--grep=${READ.join('|')}`, '--show-cursor'); }
   // journalctl ends with 1 when nothing matches, and also when it fails, but then it says why.
   catch (error) { if (error.status !== 1 || error.stderr !== '') throw error; }
   const found = billingEvents(output);
-  return { cursor: found.cursor ?? end, events: found.events };
+  return { ...found, cursor: found.cursor ?? end };
 }
 
-// What was read and not mailed yet: for each event how often, since when, and the Stripe IDs.
-function billingState({ cursor, waiting }, seen, now) {
-  if (!seen) return { cursor, waiting };
+// What was read and not mailed yet: for each event how many things to settle, since when, and the Stripe IDs. The same thing is
+// written again while a cancellation keeps failing and after a restart. So each is remembered for as long as a line about it can
+// be in the log, by its Stripe ID or by a keyed hash of its account.
+function billingState({ cursor, waiting, known, key }, seen, now) {
+  key ??= randomBytes(32).toString('hex');
+  known = Object.fromEntries(Object.entries(known).filter(([, at]) => now - at < LOG_LIFE_MS));
+  if (!seen) return { cursor, waiting, known, key };
   const next = { ...waiting };
-  for (const { name, id } of seen.events) {
+  for (const { name, id, account } of seen.events) {
+    const thing = id ?? (account === null ? null : createHmac('sha256', key).update(account).digest('base64url').slice(0, 22)), told = `${name} ${thing}`;
+    if (thing !== null) { const again = Object.hasOwn(known, told); known[told] = now; if (again) continue; }
     const { count, since, ids } = next[name] ?? { count: 0, since: now, ids: [] };
-    // One thing to settle can be written twice, when what was cut off after the first line is repeated.
-    if (id === null || !ids.includes(id)) next[name] = { count: count + 1, since, ids: id === null ? ids : [...ids, id] };
+    next[name] = { count: count + 1, since, ids: id === null ? ids : [...ids, id] };
   }
-  return { cursor: seen.cursor ?? cursor, waiting: next };
+  return { cursor: seen.cursor ?? cursor, waiting: next, known, key };
+}
+// The parts of a problem that the log names, until the API says that all of them work again.
+function faultState(previous, seen, health) {
+  const next = { maintenance: [...previous.maintenance], 'model providers': [...previous['model providers']] };
+  if (health?.maintenanceOk) next.maintenance = []; if (health?.spendOk) next['model providers'] = [];
+  for (const { problem, name } of seen?.faults ?? []) if (!next[problem].includes(name) && !(health && health[problem === 'maintenance' ? 'maintenanceOk' : 'spendOk'])) next[problem] = [...next[problem], name].sort();
+  return next;
 }
 const describeEvent = (name, { count, since, ids }) => {
   const { todo, id, where } = BILLING_EVENTS[name], told = ids.slice(0, IDS_A_MAIL), unnamed = count - ids.length;
@@ -176,7 +199,7 @@ function codeMailState({ limits, failedAt, unusedAt }, events, now) {
 
 // What is wrong now. `units` is null when the service manager gave no answer, `health` when the site gave none; what they
 // would show is then left as it was. `signIn` is null when the site did not say whether codes can be sent.
-function findProblems(previous, { units, health, signIn, codeMail, activatingSince, disks, backup, billing }, now) {
+function findProblems(previous, { units, health, signIn, codeMail, activatingSince, disks, backup, billing, faults, unstartedSince }, now) {
   const found = {}, open = name => previous.problems[name]?.wellSince === undefined ? previous.problems[name] : undefined;
   const leave = name => { if (open(name)) found[name] = open(name).summary; };
   for (const name of SERVICES) {
@@ -202,8 +225,8 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   for (const [name, free] of Object.entries(disks)) if (free === null || free < DISKS[name].least) found[name] = free === null ? 'does not say how much space is free' : 'is almost full';
 
   const checks = { 'deletion journal': ['journalOk', 'cannot be written, so nobody can delete an account or a search'],
-    maintenance: ['maintenanceOk', 'fails, so expired data or deleted accounts can stay stored; the lines maintenance_failed in the log of the API name the part'],
-    'model providers': ['spendOk', 'are not all in use: one is off until an operator clears it, and the log of the runner or the API names it with the reason'] };
+    maintenance: ['maintenanceOk', `fails${faults.maintenance.length ? ` for ${faults.maintenance.join(', ')}` : ''}, so expired data or deleted accounts can stay stored`],
+    'model providers': ['spendOk', `are not all in use: ${faults['model providers'].length ? `${faults['model providers'].join(', ')} is off` : 'one is off'} until an operator clears it`] };
   if (!health) { found.site = 'does not answer'; leave(READINESS); }
   else if (!health.ready) found[READINESS] = 'is missing: the API answers that it or the runner is not ready';
   for (const [name, [field, summary]] of Object.entries(checks)) if (!health) leave(name); else if (!health[field]) found[name] = summary;
@@ -215,8 +238,8 @@ function findProblems(previous, { units, health, signIn, codeMail, activatingSin
   // The API judges the age of the listings, which also grows while the source stands still. A run in progress may be about to
   // renew them, so that alone starts no problem before it ends; the time limit of its unit bounds the wait.
   const known = open(INGEST), running = units?.[INGEST]?.active === 'activating', old = Boolean(health?.outdated || health?.paused) && health.acceptedAt !== null;
-  const failed = units?.[INGEST]?.active === 'failed' || health?.lastRun?.status === 'failed';
-  if (failed || (known ? old || !(health?.acceptedAt > known.from) : old && !running)) found[INGEST] = 'has no accepted sweep: the last one failed, was refused or is overdue, or the source stands still';
+  const failed = units?.[INGEST]?.active === 'failed' || health?.lastRun?.status === 'failed' || unstartedSince !== null && now - unstartedSince >= UNSTARTED_MS;
+  if (failed || (known ? old || !(health?.acceptedAt > known.from) : old && !running)) found[INGEST] = 'has no accepted sweep: the last one failed, was refused, did not start or is overdue, or the source stands still';
 
   if (signIn?.enabled === false) found[CODES] = `cannot be requested${signIn.resumesAt === null ? '' : ` before ${minutes(signIn.resumesAt)}`}`;
   else if (!signIn) leave(CODES);
@@ -234,7 +257,11 @@ const lastSet = at => at === undefined ? ' When the last set that can be restore
 // The state after a look. A problem remembers what the operator was told about it, so that nothing is told twice and nothing
 // is lost while no mail can be sent. `logLine(unit)` is asked only for a new, changed or repeated problem.
 function note(previous, seen, now, logLine) {
-  const codeMail = codeMailState(previous.codeMail, seen.codeMailEvents, now), found = findProblems(previous, { ...seen, codeMail }, now), problems = {};
+  const codeMail = codeMailState(previous.codeMail, seen.codeMailEvents, now), faults = faultState(previous.faults, seen.billing, seen.health), { units, health } = seen;
+  // Without a first run there is no age that could be judged. When the API or systemd says nothing, the time goes on.
+  const unstarted = units && health ? units[INGEST_TIMER]?.active === 'active' && units[INGEST]?.active === 'inactive' && !health.lastRun && health.acceptedAt === null : previous.unstartedSince !== null;
+  const unstartedSince = unstarted ? previous.unstartedSince ?? now : null;
+  const found = findProblems(previous, { ...seen, codeMail, faults, unstartedSince }, now), problems = {};
   for (const name of new Set([...Object.keys(previous.problems), ...Object.keys(found)])) {
     const known = previous.problems[name], summary = found[name];
     if (summary === undefined) {
@@ -251,7 +278,7 @@ function note(previous, seen, now, logLine) {
   // mail is sent, so that every try has the same log lines.
   const repeating = Object.values(problems).some(({ told, toldAt, wellSince }) => told.length && wellSince === undefined && now - toldAt >= DAY_MS);
   if (repeating && !previous.repeating) for (const [name, problem] of Object.entries(problems)) if (problem.log && problem.wellSince === undefined) problem.log = logLine(name) ?? problem.log;
-  return { ...previous, problems, repeating, codeMail, billing: billingState(previous.billing, seen.billing, now), lookedAt: now, restarts: seen.units ? Object.fromEntries(SERVICES.map(name => [name, seen.units[name]?.restarts ?? 0])) : previous.restarts };
+  return { ...previous, problems, repeating, codeMail, faults, unstartedSince, billing: billingState(previous.billing, seen.billing, now), lookedAt: now, restarts: seen.units ? Object.fromEntries(SERVICES.map(name => [name, seen.units[name]?.restarts ?? 0])) : previous.restarts };
 }
 
 const MAIL_LENGTH = 8000, CUT = '\n\nThe rest does not fit into this mail. Send `status`.\n';
