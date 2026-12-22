@@ -95,10 +95,10 @@ the public site. It mails the operator through Resend, from the same address as 
   the next day lists what is wrong then.
 - A mail names the unit, the time and the codes and counts of its last structured log line, never other log text.
 
-`justup-deploy` sends mails of its own about every `deploy` and `rollback`, also a refused or failed one, because whoever
+`justup-deploy` sends mails of its own about every `deploy`, `rollback`, `open` and `close`, also a refused or failed one, because whoever
 holds the deployment key can install any release. They repeat the audit log: the time, the request, the old and the new
 build ID and commit, whether the new release says that it was built from main, and the outcome. One mail goes out before the
-switch and one after it. Both run `alert.mjs` and use `alert.env` of the release that proved healthy last, not of the new one.
+switch or opening and one after it; `close` acts first. Both run `alert.mjs` and use `alert.env` of the release that proved healthy last, not of the new one.
 The first release on a host reports itself. At most six of these mails go out in a UTC day, and refusals get none of the last
 two. What a mail could not tell, the next one repeats. A mail that fails does not stop the change; `justup-deploy` prints a
 note.
@@ -500,13 +500,15 @@ arguments; it reads one request from `SSH_ORIGINAL_COMMAND`. Requests that can l
 | --- | --- |
 | `deploy <build-id>` | Reads `config/` and `justup-release.tar.gz` from standard input, checks every file, switches `current` and restarts Justup's services. |
 | `rollback <release>` | Activates the previous release with the configuration it was deployed with. The name is the `slot` that `status` prints for `previous`, because two releases can have one build ID and different configurations. Sent again, it changes nothing. |
+| `open <build-id>` | Opens sign-in and search of the running release ([steps](#new-notices)). |
+| `close` | [Closes](#close-the-site) them. |
 | `logs <service> [<lines>]` | Prints the last 200, or up to 999, log lines of `api`, `runner`, `tunnel`, `ingest`, `alert` or `backup`, or of `audit`. |
 | `restore <set> <set>` | [Restores](#restore) a backup of this host. |
 | `check-billing` | Finishes a restore that has left Justup stopped: compares the database with Stripe and starts the services. With no restore open it only compares again, and says so. |
 | `skip-billing` | The same without a comparison, when the restore could not find out whether anybody paid. Refused otherwise. |
 | `accept-drop <stored> <received>` | Starts one [ingest](../ingest/README.md#accept-a-genuine-drop) that may withdraw more listings than usual. Refused unless the last run ended with `sweep_incomplete` and these numbers. |
 | `clear-halt <provider> <reason>` | Lets `anthropic` or `typesafe` work again after a [halt](../../docs/models.md#spend-limits). With another reason than the recorded one it clears nothing and prints the reason and the ledger's totals. |
-| `status` | Prints the releases, unit states, the state of the database, backups and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `restoreUnfinished` is true from the start of a restore until everything runs again. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |
+| `status` | Prints the releases, whether sign-in and search are `open`, unit states, the state of the database, backups and free disk. `activating` is true while `current` has not proved healthy: during an activation, or after one that was cut off. `restoreUnfinished` is true from the start of a restore until everything runs again. `differsFromInstalled` names the units and host files that a release has in another version than the host; such a release may not run. |
 
 Every request adds a line with the time, its first 200 characters and its outcome to `/srv/justup_preview/audit.log`, also
 one that is refused or not understood. `logs tunnel` leaves out what follows a `?`, because the addresses of visitors'
@@ -824,16 +826,50 @@ ssh justup-deploy@<host> rollback <release>
 `justup-deploy` compares the notices also while sign-in and search are closed, so their approval comes first:
 
 1. Read and approve the notices of the release, and set `JUSTUP_NOTICES_SHA256`.
-2. Write two configurations into two directories. They differ only in `JUSTUP_POLICIES_REVIEWED`: `false` in the
-   closed one, `true` in the open one.
-3. Deploy the release with the closed configuration, then the [site](../frontend/README.md) of the same release. The
-   API answers, and sign-in and search stay closed.
-4. Check on the site that it serves the approved notices in all five languages.
-5. Open by deploying the same build again with the open configuration. A `rollback <release>` right after it closes again.
-6. Run the [smoke test](../../scripts/README.md) after opening.
+2. Deploy the release. The host keeps sign-in and search of a first release closed, whatever `JUSTUP_POLICIES_REVIEWED` says.
+3. Open it as after [new notices](#new-notices): deploy the site, compare what it serves, send `open`.
 
 The proof covers the notices in the release. The site serves them from its own [deployment](../frontend/README.md), so
 deploy the same release there.
+
+### New notices
+
+The site and the host are deployed one after the other. So that nobody is admitted under notices they cannot read, a
+release starts with sign-in and search closed when it is the first, when its notices differ from those of the release that
+proved healthy last, or when that one was closed. Only `open` opens them: a deployment, a rollback or a restore never does.
+`deploy`, `rollback` and `status` print `"open": true` or `false`. With unchanged notices an open site stays open, and there
+is nothing to do. While `JUSTUP_POLICIES_REVIEWED` is `false`, `open` is refused. To open:
+
+1. Deploy the [site](../frontend/README.md#site) from the same release, and run
+   `node deploy/frontend/site.mjs smoke <extracted-release> <build-id> closed`.
+2. Compare what the site serves with the release. The command reads both notices in all languages from the public
+   address and names each one that is missing or has another text:
+
+   ```sh
+   node deploy/frontend/site.mjs notices <extracted-release> <build-id>
+   ```
+
+3. Only when it succeeds, send the request it prints. The API restarts, and sign-in and search open:
+
+   ```sh
+   ssh justup-deploy@<host> open <build-id>
+   ```
+
+4. Run `node deploy/frontend/site.mjs smoke <extracted-release> <build-id> open`.
+
+A rollback has the same steps: `rollback <release>` on the host, `site.mjs rollback <version-id>`, the comparison with the
+older extracted release, and `open` with its build ID. The host cannot see whether the comparison was run. An activation
+that fails returns to the release before it as that was, open or closed. `open` is refused after an activation that was cut
+off, until a deployment or rollback is through, and until a [restore](#restore) has ended. If the release that was cut off was
+closed, the next one is too. When `open` itself was cut off, send it again.
+
+### Close the site
+
+`close` closes sign-in and search of the current release at once and restarts the API. Listings stay visible, and data stays.
+It also works after an activation that was cut off, and during a restore, which then ends closed. `open` opens them again.
+
+`/srv/justup_preview/.was-open` is there from the moment before sign-in and search open for the first time, and after
+`restore-opened`. `close` leaves it, and so does an `open` that fails. `status` prints it as `wasOpen`.
 
 `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.

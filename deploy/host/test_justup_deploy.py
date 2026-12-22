@@ -388,17 +388,243 @@ class DeployTest(unittest.TestCase):
         self.assertIn("other versions of /etc/systemd/system/justup-preview-api.service", note.getvalue())
         self.assertEqual(status["previous"]["differsFromInstalled"], ["/etc/systemd/system/justup-preview-api.service"])
         self.back()
-    def test_the_same_build_opens_after_a_closed_first_deployment_and_a_rollback_closes_it(self):
+    def api_opened_by(self):
+        """Whether the API, which reads identity.env after api.env, would open sign-in and search."""
+        slot = self.host.link("current")
+        return tool.settings((slot / "config/api.env").read_bytes() + b"\n" + (slot / "identity.env").read_bytes())["JUSTUP_POLICIES_REVIEWED"] == "true"
+
+    def open_first(self):
         self.install()
+        self.deploy(0)
+        self.ask(f"open {RELEASES[0][1]}")
+
+    def test_a_first_release_starts_closed_and_only_open_opens_it(self):
+        self.install()
+        status = self.deploy(0)
+        self.assertEqual((status["open"], status["wasOpen"], self.api_opened_by()), (False, False, False))
+        with self.assertRaisesRegex(tool.Refused, "Only the release that runs"):
+            self.ask(f"open {RELEASES[1][1]}")
+        # A closed site stays closed, with the same notices too.
+        self.assertEqual((self.deploy(1)["open"], self.back()["open"]), (False, False))
+        self.assertFalse((self.volume / tool.WAS_OPEN).exists())
+        self.commands.clear()
+        status = self.ask(f"open {RELEASES[0][1]}")
+        self.assertEqual((status["open"], status["wasOpen"], self.api_opened_by()), (True, True, True))
+        self.assertEqual(self.started(), [tool.SERVICES[:1]])
+
+    def test_an_open_site_stays_open_only_with_the_same_notices(self):
+        self.open_first()
+        self.assertEqual((self.deploy(1)["open"], self.back()["open"]), (True, True))
+        self.assertEqual(self.deploy_kind("changed", config=approving("changed"))["open"], False)
+        self.assertEqual(self.ask(f"open {BUILDS['changed'][1]}")["open"], True)
+        # The way back has other notices too, although this release was open before.
+        status = self.back()
+        self.assertEqual((status["open"], status["wasOpen"], self.api_opened_by()), (False, True, False))
+        self.assertEqual(self.ask(f"open {RELEASES[0][1]}")["open"], True)
+
+    def test_the_configuration_can_keep_the_site_closed(self):
         closed = replaced("api.env", "JUSTUP_POLICIES_REVIEWED=true", "JUSTUP_POLICIES_REVIEWED=false")
-        reviewed = lambda: tool.settings((self.host.link("current") / "config/api.env").read_bytes())["JUSTUP_POLICIES_REVIEWED"]
-        self.deploy(config=closed)
-        self.assertEqual(reviewed(), "false")
-        status = self.deploy()
-        self.assertEqual((status["current"]["buildId"], status["previous"]["buildId"]), (RELEASES[0][1], RELEASES[0][1]))
-        self.assertEqual(reviewed(), "true")
-        self.back()
-        self.assertEqual(reviewed(), "false")
+        self.install()
+        self.deploy(0, config=closed)
+        with self.assertRaisesRegex(tool.Refused, "configuration keeps the site closed"):
+            self.ask(f"open {RELEASES[0][1]}")
+        self.assertFalse((self.volume / tool.WAS_OPEN).exists())
+        # The way back to an open release from one that the configuration closes stays closed.
+        self.deploy(0)
+        self.ask(f"open {RELEASES[0][1]}")
+        self.assertEqual((self.deploy(1, config=closed)["open"], self.back()["open"]), (False, False))
+
+    def test_close_closes_at_once_and_keeps_the_mark(self):
+        self.open_first()
+        self.mails.clear()
+        self.commands.clear()
+        states = []
+        self.on_mail = lambda command: states.append(self.api_opened_by())
+        status = self.ask("close")
+        self.assertEqual((status["open"], status["wasOpen"], self.started()[0], states[0]), (False, True, tool.SERVICES[:1], False))
+        self.assertRegex("".join(self.mails), rf"close: started\n.*close: closing sign-in and search of build {RELEASES[0][1]}[^$]*close: done")
+        self.assertEqual((self.deploy(1)["open"], self.back()["open"]), (False, False))
+        # What does not start is closed all the same.
+        self.ask(f"open {RELEASES[0][1]}")
+        self.broken = {RELEASES[0][1]}
+        with self.assertRaisesRegex(tool.Refused, "marked as closed, but"):
+            self.ask("close")
+        self.assertFalse(self.api_opened_by())
+
+    def test_opening_is_mailed_before_it_happens(self):
+        self.install()
+        self.deploy(0)
+        self.mails.clear()
+        states = []
+        self.on_mail = lambda command: states.append(self.host.status()["open"])
+        self.ask(f"open {RELEASES[0][1]}")
+        self.assertEqual(states, [False, True])
+        self.assertIn(f"open {RELEASES[0][1]}: opening sign-in and search of build {RELEASES[0][1]}", self.mails[0])
+        self.assertIn((f"open {RELEASES[0][1]}", "done"), self.outcomes())
+
+    def test_an_opening_that_fails_closes_again_and_leaves_the_mark(self):
+        def refusing(*units):
+            raise subprocess.CalledProcessError(1, ("systemctl", *units))
+
+        def interrupted(slot):
+            raise tool.Interrupted(15)
+
+        for name, failing, error in (("version", refusing, tool.Refused), ("version", interrupted, tool.Interrupted), ("systemctl", refusing, tool.Refused)):
+            with self.subTest(name=name, error=error):
+                self.setUp()
+                self.install()
+                self.deploy(0)
+                works = getattr(self.host, name)
+                setattr(self.host, name, failing)
+                with self.assertRaises(error):
+                    self.ask(f"open {RELEASES[0][1]}")
+                setattr(self.host, name, works)
+                self.assertEqual((self.host.status()["open"], self.host.status()["wasOpen"], self.api_opened_by()), (False, True, False))
+                self.assertEqual(self.ask(f"open {RELEASES[0][1]}")["open"], True)
+
+    def test_a_kill_at_any_step_of_open_never_leaves_an_open_site_without_its_mark(self):
+        class Killed(BaseException):
+            pass
+
+        for step in range(1, 40):
+            with self.subTest(step=step):
+                self.setUp()
+                self.install()
+                self.deploy(0)
+                remaining, running = [step], [False]
+
+                def dying(name, call):
+                    def attempt(*args, **options):
+                        # From the kill on, nothing this process does takes effect.
+                        remaining[0] -= 1
+                        if remaining[0] <= 0:
+                            raise Killed
+                        result = call(*args, **options)
+                        if name == "systemctl" and args[0] == "restart":
+                            running[0] = self.api_opened_by()
+                        return result
+                    return attempt
+
+                for name in ("write", "sync", "systemctl", "audit"):
+                    setattr(self.host, name, dying(name, getattr(self.host, name)))
+                killed = False
+                try:
+                    self.host.open_site(RELEASES[0][1])
+                except Killed:
+                    killed = True
+                marked = (self.volume / tool.WAS_OPEN).exists()
+                self.assertTrue(marked or not running[0] and not self.api_opened_by())
+                if not killed:
+                    break
+                self.host = self.make_host()
+                self.commands.clear()
+                self.assertEqual(self.ask(f"open {RELEASES[0][1]}")["open"], True)
+                self.assertIn(tool.SERVICES[:1], self.started(), "The API restarts, whatever the mark in the release said")
+        self.assertFalse(killed)
+        self.assertGreater(step, 6)
+
+    def test_an_activation_that_was_cut_off_is_not_opened(self):
+        self.open_first()
+        good = self.host.link("current")
+        for kind, config, opens in (("changed", approving("changed"), False), ("second", CONFIG, True)):
+            with self.subTest(kind):
+                activating = self.host.set_activating
+                # As after a kill: the new release is current and has not proved healthy.
+                self.host.set_activating = lambda value: activating(True)
+                self.deploy_kind(kind, config=config)
+                self.host = self.make_host()
+                self.assertEqual((self.host.status()["activating"], self.host.status()["open"]), (True, opens))
+                with self.assertRaisesRegex(tool.Refused, "proves healthy first"):
+                    self.ask(f"open {BUILDS[kind][1]}")
+                # The site may serve the notices of the closed release by now, so the good one does not return open.
+                self.assertEqual((self.back()["open"], self.host.link("current")), (opens, good))
+                self.ask(f"open {RELEASES[0][1]}")
+
+    def test_a_failed_activation_returns_to_an_open_release_as_it_was(self):
+        self.open_first()
+        self.broken = {BUILDS["changed"][1]}
+        with self.assertRaisesRegex(tool.Refused, "the one before it runs again"):
+            self.deploy_kind("changed", config=approving("changed"))
+        self.assertEqual((self.host.status()["open"], self.api_opened_by()), (True, True))
+
+    def test_nothing_opens_during_a_restore_and_close_starts_nothing(self):
+        self.failed_comparison()
+        with self.assertRaisesRegex(tool.Refused, "A restore has not ended"):
+            self.ask(f"open {RELEASES[0][1]}")
+        self.assertFalse((self.volume / tool.WAS_OPEN).exists())
+        self.ask("check-billing")
+        self.ask(f"open {RELEASES[0][1]}")
+        # An open site comes back open from a restore, unless it was closed meanwhile or got other notices.
+        for change, opens in ((lambda: None, True), (lambda: self.ask("close"), False), (lambda: self.deploy_kind("changed", config=approving("changed")), False)):
+            self.ask(f"open {RELEASES[0][1]}")
+            self.billing = self.failure("stripe_refused")
+            with self.assertRaises(tool.Refused):
+                self.ask(f"restore {SET} {SET}")
+            self.billing = {"restoredBilling": "checked"}
+            self.commands.clear()
+            change()
+            self.assertEqual(self.started(), [])
+            self.ask("check-billing")
+            self.assertEqual((self.ask("status")["open"], self.api_opened_by()), (opens, opens))
+
+    def test_what_a_restore_keeps_closed_stays_closed_until_it_is_opened(self):
+        for deploys in (False, True):
+            with self.subTest(deploys=deploys):
+                self.setUp()
+                self.with_backup()
+                self.ask(f"open {RELEASES[0][1]}")
+                # As `restore` does once it knows that somebody paid whom the database does not know.
+                compare, synced = self.host.compare_billing, []
+                sync = self.host.sync
+                self.host.sync = lambda directory: (synced.append(directory), sync(directory))
+                self.host.compare_billing = lambda: (compare(), self.host.keep_closed())[0]
+                self.commands.clear()
+                if deploys:
+                    self.billing = self.failure("stripe_refused")
+                    with self.assertRaises(tool.Refused):
+                        self.ask(f"restore {SET} {SET}")
+                    self.billing = {"restoredBilling": "checked"}
+                    self.deploy(1)
+                    self.ask("check-billing")
+                else:
+                    self.ask(f"restore {SET} {SET}")
+                self.assertEqual((self.ask("status")["open"], self.api_opened_by()), (False, False))
+                self.assertIn(self.host.link("current"), synced)
+                self.host.compare_billing = compare
+                build = RELEASES[int(deploys)][1]
+                self.assertEqual((self.deploy(1 - int(deploys))["open"], self.back()["open"]), (False, False))
+                self.assertEqual(self.ask(f"open {build}")["open"], True)
+
+    def test_a_restore_that_did_nothing_leaves_an_open_site_open(self):
+        self.with_backup()
+        self.ask(f"open {RELEASES[0][1]}")
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
+        application = self.host.application
+        self.host.application = lambda *words, **options: {"stripe": "none"} if words[0] == "find-stripe" else application(*words, **options)
+        with self.assertRaisesRegex(tool.Refused, "set_damaged"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.ask("status")["open"], self.ask("status")["restoreUnfinished"], self.api_opened_by()), (True, False, True))
+
+    def test_a_start_after_a_restore_writes_the_mark_of_an_open_release(self):
+        self.failed_comparison()
+        self.host.set_closed(self.host.link("current"), False)
+        self.ask("check-billing")
+        self.assertTrue((self.volume / tool.WAS_OPEN).exists())
+
+    def test_the_database_of_another_host_counts_as_opened(self):
+        restore = self.lost_host()
+        self.answer = subprocess.CalledProcessError(1, ("systemd-run",), output='{"error":"set_damaged"}')
+        application = self.host.application
+        self.host.application = lambda *words, **options: {"stripe": "unknown"} if words[0] == "find-stripe" else application(*words, **options)
+        with self.assertRaises(tool.Refused):
+            restore(*self.extracted)
+        self.assertFalse((self.volume / tool.WAS_OPEN).exists())
+        self.answer = {"event": "restore", "status": "succeeded"}
+        restore(*self.extracted)
+        self.assertTrue((self.volume / tool.WAS_OPEN).exists())
+        self.deploy(0)
+        self.ask("check-billing")
+        self.assertEqual(self.ask("status")["open"], False)
 
     def test_an_unhealthy_release_gives_way_to_the_one_before(self):
         self.install()
@@ -1579,7 +1805,7 @@ class DeployTest(unittest.TestCase):
         # What is refused later waits for the change, which it cannot push out.
         self.deploy(1)
         self.assertRegex(self.mails[3], r"^20 more lines are only in the audit log\.\n(.*\n)?.*switching from")
-        self.assertIn("last mail about deployments today", self.mails[4])
+        self.assertIn("last mail about changes today", self.mails[4])
         self.back()
         self.assertEqual(len(self.mails), 5)
         self.clock = lambda: datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)
@@ -1761,7 +1987,7 @@ class DeployTest(unittest.TestCase):
         host.note.assert_called_once_with("check-billing", "refused: another justup-deploy is running")
 
     def test_a_remote_request_cannot_install_or_pass_other_commands(self):
-        for words in ("", "install /tmp/x " + "a" * 64, "status; id", "deploy", "rollback", "rollback now", "deploy ABC", "status\n", "logs api\n",
+        for words in ("", "install /tmp/x " + "a" * 64, "status; id", "deploy", "open", "open ABC", "close now", "rollback", "rollback now", "deploy ABC", "status\n", "logs api\n",
                       "clear-halt anthropic provider_auth --help", "clear-halt --db provider_auth", "restore ../state ../state", "accept-drop justup-ingest justup-ingest", "accept-drop -1 5"):
             with self.subTest(words), self.assertRaisesRegex(tool.Refused, "Send one of"):
                 tool.handle(self.host, [], words, None)

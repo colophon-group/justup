@@ -65,7 +65,7 @@ node deploy/frontend/site.mjs rollback <version-id>
   is the one that runs on the [host](../host/README.md), and refuses a public hostname that another Worker or DNS
   record already serves, or a hostname the Worker has and `site.json` does not name. It uploads the code and the secret `API_INGRESS_SECRET` as one version.
   A release with other notices than the site serves is refused until the API says that sign-in is closed: the
-  [host](../host/README.md#justup-deploy) comes first and closes it. When the site cannot reach the API, for example after
+  [host](../host/README.md#new-notices) comes first and closes it. When the site cannot reach the API, for example after
   a change of the ingress secret, look at `status` on the host, and add `--host-closed` only when it says `"open": false`.
 - `smoke` compares every served file with the release. It fails when search and sign-in are not in the state it is given, or
   when a page's `X-Robots-Tag` does not follow `indexing`, and prints both as `open` and `indexing`.
