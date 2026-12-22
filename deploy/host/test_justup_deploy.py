@@ -1423,13 +1423,15 @@ class DeployTest(unittest.TestCase):
         self.ask("clear-halt anthropic restored_database")
         sandboxes = {tuple(word for word in command if word.startswith("--")): command for command in self.commands if command[0] == "systemd-run"}
         self.assertGreater(len(sandboxes), 3)
+        settings = self.root / "settings.env"
+        settings.write_text("JUSTUP_SYNTHETIC=1\n")
+        log = lambda: subprocess.run(["sudo", "-n", "journalctl", "--no-pager", "--lines=20", f"--unit={tool.OPERATOR}"], capture_output=True, text=True).stdout
         for command in sandboxes.values():
-            # The settings of a release are not here. A unit whose file is missing ends without a word, as one with a wrong property may.
-            done = real([word.replace("EnvironmentFile=", "EnvironmentFile=-") for word in command], "/usr/bin/true")
-            # Neither are the users and directories of the host, which ends the unit with a code from 200. A property that systemd
-            # does not take makes systemd-run itself fail with 1.
+            # A unit whose settings file is missing would end with 1, as systemd-run does for a property that systemd does not take. The
+            # users and directories of the host are not here either, which ends the unit with a code from 200.
+            done = real([f"--property=EnvironmentFile={settings}" if word.startswith("--property=EnvironmentFile=") else word for word in command], "/usr/bin/true")
             with self.subTest(command[-3:]):
-                self.assertTrue(done.returncode == 0 or done.returncode >= 200, f"{done.returncode}: {done.stderr}")
+                self.assertTrue(done.returncode == 0 or done.returncode >= 200, f"{done.returncode}: {done.stderr}\n{log()}")
         program = self.root / "network-probe.mjs"
         shutil.copy(HERE / "network-probe.mjs", program)
         recorded = self.host._run
