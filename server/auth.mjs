@@ -71,6 +71,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
 
   const entitlements = createEntitlements({ db, now, billingEventVerifier, onAccessTransition });
   const byEmail = db.prepare('SELECT * FROM auth_accounts WHERE email = ?');
+  const accountEmail = db.prepare('SELECT email FROM auth_accounts WHERE id = ?');
   const sessionRow = db.prepare(`
     SELECT a.id, a.email, s.expires_at
     FROM auth_sessions s JOIN auth_accounts a ON a.id = s.account_id
@@ -190,14 +191,14 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
 
   // The caller owns any filesystem privacy barrier. It must run in this hook
   // before private SQL deletes and may throw to abort the whole SQL transaction.
-  function deleteStoredAccount({ id: accountId, email }) {
+  function deleteStoredAccount(accountId) {
     removeAccountSessions.run(accountId);
     const result = deleteAccountData(accountId);
     if (result && typeof result.then === 'function') {
       throw new TypeError('Account deletion callback must be synchronous.');
     }
     entitlements.deleteAccount(accountId);
-    clearSignInChallenges(db, email);
+    const stored = accountEmail.get(accountId); if (stored) clearSignInChallenges(db, stored.email);
     removeAcceptance.run(accountId);
     removeAccount.run(accountId);
   }
@@ -212,7 +213,7 @@ export function createAuth({ db, config = {}, now = Date.now, deleteAccountData 
     return transaction(() => {
       if (!session(token)) throw failure('unauthenticated');
       consume?.();
-      deleteStoredAccount(current.account);
+      deleteStoredAccount(current.account.id);
       return { deleted: true };
     });
   }
