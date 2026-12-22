@@ -2,12 +2,12 @@
 // the sweep format, migrations or freshness/source-identity rules.
 import { lstatSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { initializeCompanyIdentities,validateCompanyIdentities,recordCompanyIdentities } from './company-identities.mjs';
 import { compactTitles, dropSearchStages, initializeJobSearch, stageSearchChanges } from './job-search.mjs';
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
+import { connectDatabase } from './database.mjs';
 import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
@@ -149,11 +149,10 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
         || (sharedState && ((directory.mode & 0o7777) !== 0o2770 || process.umask() !== 0o007))) throw new Error('Shared application storage requires a setgid 02770 directory and umask 0007.');
     for (const file of [path, ...sidecars]) applyStorageMode(file, mode, true);
   }
-  const db = new DatabaseSync(path);
+  const db = connectDatabase(path);
   try {
     if (path !== ':memory:') applyStorageMode(path, mode);
-    // secure_delete overwrites deleted rows with zeros; truncateLog removes their older copies from the log.
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA secure_delete = ON; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = 262144; PRAGMA journal_size_limit = 67108864;');
     if (path !== ':memory:') for (const file of sidecars) applyStorageMode(file, mode, true);
     assertCurrentSchema(db, { allowEmpty: true });
   } catch (error) {
@@ -359,13 +358,14 @@ export function openStore(path = ':memory:', { sharedState = false } = {}) {
       VALUES ('failed',?,?,?,?)`).run(startedAt, finishedAt, found, error));
   }
   // Writes the write-ahead log into the database file and empties it, so that no older copy of a deleted row stays
-  // there. It waits for no other process: false means that a reader or writer was in the way, or the log could not be cut.
+  // there. It waits for no other process. Null when done, or what stopped it: `busy` for another
+  // reader or writer, otherwise SQLite's result code, for example `sqlite_13` for a full disk.
   function truncateLog() {
     const { timeout } = db.prepare('PRAGMA busy_timeout').get();
     try {
       db.exec('PRAGMA busy_timeout = 0');
-      return db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy === 0;
-    } catch { return false; } finally { db.exec(`PRAGMA busy_timeout = ${timeout}`); }
+      return db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy === 0 ? null : 'busy';
+    } catch (error) { return `sqlite_${error.errcode ?? 'unknown'}`; } finally { db.exec(`PRAGMA busy_timeout = ${timeout}`); }
   }
   return { db, transaction: (fn) => transaction(db, fn), latestSweep, latestRun, beginSweep, importSnapshot, compactSearch, recordFailedRun, truncateLog, close: () => db.close() };
 }

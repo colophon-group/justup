@@ -282,11 +282,11 @@ test('a reader in the way delays the cut without a wait, and after an hour the o
   const began = performance.now(); minutes(1); assert.ok(performance.now() - began < 2500, 'half of the five seconds that a write waits');
   assert.equal(timeoutOf(f.db), 5000); assert.deepEqual(holding(files, 'synthetic-leaver').includes('-wal'), true);
   minutes(59); assert.deepEqual(events, []);
-  minutes(30); assert.deepEqual(events, [{ event: 'database_log_not_cut', since: new Date(AT + 60_000).toISOString() }]);
+  minutes(30); assert.deepEqual(events, [{ event: 'database_log_not_cut', since: new Date(AT + 60_000).toISOString(), reason: 'busy' }]);
   other.exec('COMMIT'); minutes(2);
   assert.deepEqual(events.slice(1), [{ event: 'database_log_cut' }]); assert.deepEqual(holding(files, 'synthetic-leaver'), []);
-  // An error, here an open transaction of the same connection, leaves the timeout as it was too.
-  f.db.exec('BEGIN IMMEDIATE'); assert.equal(f.app.store.truncateLog(), false); assert.equal(timeoutOf(f.db), 5000); f.db.exec('ROLLBACK');
+  // An error, here an open transaction of the same connection, is named and leaves the timeout as it was too.
+  f.db.exec('BEGIN IMMEDIATE'); assert.equal(f.app.store.truncateLog(), 'sqlite_6'); assert.equal(timeoutOf(f.db), 5000); f.db.exec('ROLLBACK');
 });
 
 // An account made by code over HTTP, and the browser that owns it.
