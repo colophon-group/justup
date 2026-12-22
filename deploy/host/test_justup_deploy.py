@@ -14,6 +14,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -361,7 +362,9 @@ class DeployTest(unittest.TestCase):
         used = [command for command in self.commands if command[0] == "systemctl"]
         self.assertTrue(used)
         for command in used:
-            self.assertLessEqual(set(command[2:]), tool.MANAGED)
+            self.assertLessEqual(set(command[2:]), {*tool.MANAGED, tool.ACCEPTED_DROPS})
+        self.assertEqual(tool.ACCEPTED_DROPS.replace("*", ""), "justup-ingest-accept-drop@.service")
+        self.assertIn("justup-ingest-accept-drop@.service", tool.UNITS)
         self.assertEqual({command[0] for command in self.commands}, {"systemctl", "systemd-run", "ip", "visudo", "systemd-sysusers", "journalctl", "openssl", "fallocate", "mkfs.ext4"})
 
     def test_rollback_returns_to_the_previous_release(self):
@@ -999,7 +1002,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn(("systemctl", "start", *tool.SERVICES), after)
 
     def test_an_error_at_any_step_of_the_swap_moves_everything_back(self):
-        for step in range(1, 12):
+        for step in range(1, 14):
             with self.subTest(step):
                 self.setUp()
                 self.with_backup()
@@ -1015,9 +1018,9 @@ class DeployTest(unittest.TestCase):
                     return attempt
 
                 swap = self.host.swap_database
-                def swapping(ready):
+                def swapping(*args):
                     with mock.patch.object(tool.os, "link", failing(os.link)), mock.patch.object(tool.os, "replace", failing(os.replace)), mock.patch.object(self.host, "sync", failing(self.host.sync)):
-                        swap(ready)
+                        swap(*args)
 
                 self.host.swap_database = swapping
                 try:
@@ -1053,6 +1056,7 @@ class DeployTest(unittest.TestCase):
                 self.assertTrue(self.outcomes()[-2][1].startswith("database replaced: "))
                 self.assertEqual(self.ask("check-billing"), self.billing)
                 self.assertEqual((self.started()[-1], self.ask("status")["restoreUnfinished"]), (tool.SERVICES, False))
+                self.assertEqual(self.ask("status")["lastRestore"]["set"], SET)
 
     def test_a_restore_is_the_way_out_of_a_database_that_no_release_runs_on(self):
         for index, unfinished in ((0, False), (1, False), (1, True)):
@@ -1287,24 +1291,104 @@ class DeployTest(unittest.TestCase):
         self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
         self.assertEqual((self.started(), self.ask("status")["restoreUnfinished"]), ([tool.SERVICES], False))
 
-    def test_a_restore_that_a_power_loss_cut_off_is_finished_by_request(self):
-        self.with_backup()
-        class PowerLoss(BaseException):
-            pass
-
-        # Nothing after the loss runs, so no step of the program can undo anything.
-        self.host.application = mock.Mock(side_effect=PowerLoss)
-        self.host.start_old_database = lambda *args: None
-        with self.assertRaises(PowerLoss):
-            self.ask(f"restore {SET} {SET}")
+    def cut_off(self, words, prepare):
+        """Send a request from a process that is killed where `prepare` says, so that nothing after that place runs."""
+        child = os.fork()
+        if not child:
+            try:
+                prepare(lambda: os.kill(os.getpid(), signal.SIGKILL))
+                tool.handle(self.host, *((words.split(), "") if words.startswith("restore-opened") else ([], words)), None)
+            finally:
+                os._exit(0)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), -signal.SIGKILL)
         self.host = self.make_host()
-        self.assertTrue(self.ask("status")["restoreUnfinished"])
-        self.assertEqual(self.started(), [])
-        # The old database is in place and was never restored, so there is nothing to compare.
-        self.billing = self.failure("not_restored")
-        self.assertEqual(self.ask("check-billing"), {"restoredBilling": "not_restored"})
-        self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
-        self.assertEqual((self.started(), self.ask("status")["restoreUnfinished"]), ([tool.SERVICES], False))
+
+    def cut_at_replace(self, name):
+        """Killed when the file `name` would be put in place."""
+        def prepare(kill):
+            replace = os.replace
+            tool.os.replace = lambda source, target: kill() if Path(target).name == name and Path(source).parent.name == "ready" else replace(source, target)
+        return prepare
+
+    def cut_after_swap(self, kill):
+        synced = self.host.sync
+        self.host.sync = lambda path: kill() if path.name == "state" else synced(path)
+
+    def cut_while_copying(self, kill):
+        copied = self.host.copy_backup
+        self.host.copy_backup = lambda *args: (copied(*args), kill())
+
+    def test_a_restore_that_a_power_loss_cut_off_is_finished_by_request(self):
+        for place, cut in {"copying": self.cut_while_copying, "before the swap": self.cut_at_replace("preview.sqlite")}.items():
+            with self.subTest(place):
+                self.setUp()
+                self.with_backup()
+                shutil.copytree(self.volume / "backups" / SET, self.volume / "restore/set")
+                self.cut_off(f"restore-opened {'a' * 64}", cut)
+                self.assertTrue((self.volume / "restore/work/set").is_dir())
+                self.assertTrue(self.ask("status")["restoreUnfinished"])
+                self.assertEqual(self.state()["preview.sqlite"], "live")
+                # The old database is in place and was never restored, so there is nothing to compare.
+                self.billing = self.failure("not_restored")
+                self.assertEqual(self.ask("check-billing"), {"restoredBilling": "not_restored"})
+                self.assertIn(("systemctl", "enable", *tool.SERVICES), self.commands)
+                status = self.ask("status")
+                self.assertEqual((self.started(), status["restoreUnfinished"], status["lastRestore"]), ([tool.SERVICES], False, None))
+                # The opened backup is still needed: it was not restored.
+                self.assertEqual([path.name for path in (self.volume / "restore").iterdir()], ["set"])
+
+    def test_a_restore_that_was_cut_off_after_the_swap_is_known_and_leaves_no_copy(self):
+        for opened in (False, True):
+            with self.subTest(opened=opened):
+                self.setUp()
+                self.with_backup()
+                if opened:
+                    for source, target in ((SET, "set"), ("journal", "journal")):
+                        shutil.copytree(self.volume / "backups" / source, self.volume / "restore" / target)
+                self.answer = {"set": SET, "journal": "one"}
+                self.cut_off(f"restore-opened {'a' * 64}" if opened else f"restore {SET} {SET}", self.cut_after_swap)
+                self.compared = False
+                self.assertEqual((self.state()["preview.sqlite"], self.ask("status")["lastRestore"]), ("prepared", None))
+                self.assertTrue((self.volume / "restore/work/set").is_dir())
+                self.ask("check-billing")
+                status = self.ask("status")
+                self.assertEqual((status["restoreUnfinished"], status["lastRestore"]["set"]), (False, SET))
+                self.assertEqual(list((self.volume / "restore").iterdir()), [])
+                with self.assertRaisesRegex(tool.Refused, "already, at"):
+                    self.ask(f"restore {SET} {SET}")
+
+    def test_a_second_restore_that_was_cut_off_does_not_count_as_the_first(self):
+        self.answer = {"set": SET, "journal": "one"}
+        self.failed_comparison()
+        self.answer = {"set": "20260101T000000Z", "journal": "two"}
+        self.cut_off(f"restore {SET} {SET}", self.cut_at_replace("preview.sqlite"))
+        self.compared = False
+        self.ask("check-billing")
+        self.assertEqual(self.ask("status")["lastRestore"]["journal"], "one")
+
+    def test_a_swap_that_is_cut_off_has_put_the_journal_in_place_first(self):
+        self.ready = ("preview.sqlite", "deletion-journal.jsonl")
+        self.with_backup()
+        self.cut_off(f"restore {SET} {SET}", self.cut_at_replace("preview.sqlite"))
+        # The API refuses this pair. It would open the reverse, and deletions would come back.
+        self.assertEqual({name: self.state()[name] for name in self.ready}, {"preview.sqlite": "live", "deletion-journal.jsonl": "prepared"})
+
+    def test_a_restore_that_is_refused_early_leaves_no_mark(self):
+        self.with_backup()
+        self.free = 0
+        with self.assertRaisesRegex(tool.Refused, "nothing was stopped"):
+            self.ask(f"restore {SET} {SET}")
+        self.assertEqual((self.ask("status")["restoreUnfinished"], self.started()), (False, []))
+        self.assertEqual(list((self.volume / "restore").iterdir()), [])
+
+    def test_only_root_can_hold_the_lock(self):
+        path = self.root / "lock"
+        path.touch(0o644)
+        path.chmod(0o644)
+        for _ in range(2):
+            with tool.open_lock(str(path)) as lock:
+                self.assertEqual(stat.S_IMODE(os.fstat(lock.fileno()).st_mode), 0o600)
+            path.unlink(missing_ok=True)
 
     def test_check_billing_can_repeat_an_end_that_was_cut_off(self):
         self.failed_comparison()
@@ -1400,6 +1484,10 @@ class DeployTest(unittest.TestCase):
         self.ingest_log += '{"event":"ingest","status":"reading","page":100,"pages":1500}\n'
         self.assertEqual(self.ask("accept-drop 1000 980")["accepted"], 425)
         self.assertEqual(self.commands[-1][-1], "justup-ingest-accept-drop@425.service")
+        # Runs that were cut off have closed some already.
+        for numbers, accepted in (({}, 320), ({"expected": 1100, "distinct": 700}, 420)):
+            self.ingest_log = line({**refused, **numbers, "closedBefore": 15})
+            self.assertEqual(self.ask("accept-drop 1000 700")["accepted"], accepted)
         self.ingest_log = line(refused)
         self.ask("accept-drop 1000 700")
         self.assertTrue({f"--unit={tool.INGEST[1]}", f"--unit={tool.ACCEPTED_DROPS}"} <= set(self.commands[-2]))
@@ -1663,7 +1751,7 @@ class DeployTest(unittest.TestCase):
         host = mock.Mock()
         with mock.patch.object(tool, "Host", return_value=host), mock.patch.object(tool.os, "geteuid", return_value=0), mock.patch.object(tool.os, "umask"), \
                 mock.patch.object(tool.resource, "setrlimit"), mock.patch.object(tool.signal, "signal"), mock.patch.object(tool.fcntl, "flock", side_effect=BlockingIOError), \
-                mock.patch.object(tool, "open", mock.mock_open(), create=True), mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "check-billing"}), \
+                mock.patch.object(tool, "LOCK", str(self.root / "lock")), mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "check-billing"}), \
                 mock.patch.object(sys, "argv", ["justup-deploy"]), mock.patch("sys.stderr", new_callable=io.StringIO):
             self.assertEqual(tool.main(), 1)
         host.note.assert_called_once_with("check-billing", "refused: another justup-deploy is running")
