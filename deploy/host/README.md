@@ -156,6 +156,7 @@ After the first deployment, check on the host as root:
 
 - `systemctl start justup-alert.service` succeeds, so the operator mail can read unit states and the journal in its
   sandbox. Its first mail arrives with the first real problem.
+  A mail that the log of Stripe events cannot be read means that `journalctl` on this host cannot search it (`--grep`).
 - systemd is version 254 or newer, which the growing restart delays need.
 - The API and the runner use the volume for `/var/tmp`: the first loop prints `/dev/loop` twice, not the root disk.
 - With `harness` configured, the runner can execute Claude Code but not change it: the last command prints

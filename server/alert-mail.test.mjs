@@ -17,8 +17,8 @@ test('an alert goes to the operator once per id', async () => {
 
 test('a refusal, a broken answer and a lost request fail without naming the address or the key', async () => {
   const lost = async () => { throw new Error(`${mail.email} ${mail.apiKey}`); };
-  for (const request of [async () => Response.json({ id: 'x' }, { status: 429 }), async () => Response.json({}), async () => new Response('no'), lost]) {
-    await assert.rejects(sendAlert({ ...mail, request }), error => error.code === 'alert_refused' && !`${error.stack}${error.cause}`.includes(mail.email) && !`${error.stack}`.includes(mail.apiKey));
+  for (const [request, status] of [[async () => Response.json({ id: 'x' }, { status: 429 }), 429], [async () => new Response('', { status: 401 }), 401], [async () => Response.json({}), 200], [async () => new Response('no'), 200], [lost, null]]) {
+    await assert.rejects(sendAlert({ ...mail, request }), error => error.code === 'alert_refused' && error.status === status && !`${error.stack}${error.cause}`.includes(mail.email) && !`${error.stack}`.includes(mail.apiKey));
   }
 });
 
