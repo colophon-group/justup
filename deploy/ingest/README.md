@@ -11,18 +11,19 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 | `justup-ingest.timer` | Starts the service 5 minutes after boot and then every hour, counted from the start of the previous run. Runs never overlap: one that takes longer than an hour is followed directly by the next. |
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
-`/srv/justup_preview/state/preview.sqlite` in shared-state mode. Optional `JUSTUP_INGEST_*` and
-`JUSTUP_DB_PATH` overrides go in `/srv/justup_preview/config/ingest.env`. It runs in `justup-preview.slice`. The
-host provides the slice, the `justup-ingest` user and the `justup-preview-state` group that owns the database
-directory; this repository does not install them.
+`/srv/justup_preview/state/preview.sqlite` in shared-state mode. Its `JUSTUP_INGEST_*` settings
+come from `/srv/justup_preview/current/config/ingest.env`, which every [deployment](../host/README.md#deploy) brings, if
+only with a comment. Without that file systemd does not start it. It runs in
+`justup-preview.slice`. The [host files](../host/README.md) define the slice, the `justup-ingest` user and the
+`justup-preview-state` group that owns the database directory.
 
-A run stages the sweep in a temporary SQLite file in the unit's private `/var/tmp`, on the host's root file system
-rather than in the state directory. It needs about 1.7 KB per posting there: 0.6 GB for 367,000 postings and 1 GB for the maximum of 600,000.
+A run stages the sweep in a temporary SQLite file in the unit's private `/var/tmp`, which is on the Justup volume.
+It needs about 1.7 KB per posting there: 0.6 GB for 367,000 postings and 1 GB for the maximum of 600,000.
 
 It may reach public addresses and the local DNS stub `127.0.0.53` only: other loopback, link-local and private
 ranges are denied, so it cannot reach the API, the runner or other hosts on the private network. System calls are
 limited to `@system-service`, and it cannot create namespaces or see other processes. It needs outbound HTTPS to the two source hosts. Its
-output goes to the journal; a failed run leaves the unit failed until the next one.
+output goes to the `justup` [log namespace](../host/README.md#logs); a failed run leaves the unit failed until the next one.
 
 ## First run
 
@@ -39,8 +40,8 @@ with the unit's identity and limits and the flag:
 
 ```sh
 sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=justup-preview.slice \
-  -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=512M -p CPUQuota=50% -p PrivateTmp=yes \
-  -p WorkingDirectory=/srv/justup_preview/current/app -p EnvironmentFile=-/srv/justup_preview/config/ingest.env \
+  -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=512M -p CPUQuota=50% -p BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp \
+  -p WorkingDirectory=/srv/justup_preview/current/app -p EnvironmentFile=/srv/justup_preview/current/config/ingest.env \
   -E JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite -E JUSTUP_SHARED_STATE=true \
   /srv/justup_preview/current/runtime/bin/node server/ingest.mjs --accept-drop
 ```

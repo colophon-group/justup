@@ -4,6 +4,7 @@ Description=Justup job ingest
 After=network-online.target
 Wants=network-online.target
 RequiresMountsFor=/srv/justup_preview
+ConditionPathExists=/srv/justup_preview/current
 
 [Service]
 Type=oneshot
@@ -14,7 +15,8 @@ Slice=justup-preview.slice
 WorkingDirectory=/srv/justup_preview/current/app
 Environment=JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite
 Environment=JUSTUP_SHARED_STATE=true
-EnvironmentFile=-/srv/justup_preview/config/ingest.env
+# Required: a missing file must stop the run instead of leaving it with its defaults.
+EnvironmentFile=/srv/justup_preview/current/config/ingest.env
 ExecStart=/srv/justup_preview/current/runtime/bin/node server/ingest.mjs
 # The run ends itself at JUSTUP_INGEST_DEADLINE_MS (default 65 min), before this stop.
 TimeoutStartSec=70min
@@ -29,10 +31,12 @@ AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=yes
 PrivateDevices=yes
-PrivateTmp=yes
+# Temporary files stay off the root disk: a small /tmp in memory, SQLite's /var/tmp on the volume.
+TemporaryFileSystem=/tmp:size=32M,mode=1777,nosuid,nodev
+BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp
 ReadWritePaths=/srv/justup_preview/state
 ReadOnlyPaths=/srv/justup_preview/current
-InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock -/root -/home
+InaccessiblePaths=-/mnt -/var/lib/docker -/var/lib/containerd -/run/docker.sock -/run/containerd -/root -/home
 # Public HTTPS only: no loopback services and no private network.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
@@ -54,5 +58,6 @@ ProtectProc=invisible
 ProcSubset=pid
 LimitCORE=0
 LimitNOFILE=256
+LogNamespace=justup
 StandardOutput=journal
 StandardError=journal
