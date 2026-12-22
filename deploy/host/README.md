@@ -458,6 +458,7 @@ After the first deployment, check on the host as root:
   [cannot change](#set-up-the-keys-and-the-bucket) the bucket's rules.
 - `systemctl start justup-alert.service` succeeds, so the operator mail can read unit states and the journal in its
   sandbox. The timers that were not started yet have caused its first mails.
+  A mail that the log of Stripe events cannot be read means that `journalctl` on this host cannot search it (`--grep`).
 - The API and the runner use the volume for `/var/tmp`: the first loop prints `/dev/loop` twice, not the root disk.
 - With `harness` configured, the runner can execute Claude Code but not change it: the last command prints
   `root 755`, a version, and `read-only`.

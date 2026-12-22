@@ -71,13 +71,27 @@ export function billingEvents(output) {
   return { cursor, events };
 }
 
+// The log is searched by journalctl itself, because the ordinary lines of a long break do not fit into memory here. The end of
+// the log is read first: whether a search that found nothing says where it ended is not certain. A search that prints both the
+// lines and its end is exact, so no event is lost or read twice. `--lines` would reverse the order of a search.
+function readBillingEvents(journal, cursor) {
+  const units = [`--unit=${API}`, `--unit=${RUNNER}`], end = billingEvents(journal(...units, '--lines=1', '--show-cursor')).cursor;
+  let output = '';
+  try { output = journal(...units, ...cursor ? [`--after-cursor=${cursor}`] : [], `--grep=${Object.keys(BILLING_EVENTS).join('|')}`, '--show-cursor'); }
+  // journalctl ends with 1 when nothing matches, and also when it fails, but then it says why.
+  catch (error) { if (error.status !== 1 || error.stderr !== '') throw error; }
+  const found = billingEvents(output);
+  return { cursor: found.cursor ?? end, events: found.events };
+}
+
 // What was read and not mailed yet: for each event how often, since when, and the Stripe IDs.
 function billingState({ cursor, waiting }, seen, now) {
   if (!seen) return { cursor, waiting };
   const next = { ...waiting };
   for (const { name, id } of seen.events) {
     const { count, since, ids } = next[name] ?? { count: 0, since: now, ids: [] };
-    next[name] = { count: count + 1, since, ids: id === null ? ids : [...ids, id] };
+    // One thing to settle can be written twice, when what was cut off after the first line is repeated.
+    if (id === null || !ids.includes(id)) next[name] = { count: count + 1, since, ids: id === null ? ids : [...ids, id] };
   }
   return { cursor: seen.cursor ?? cursor, waiting: next };
 }
@@ -285,9 +299,8 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
     // A minute more than since the last look: an event read twice changes nothing.
     const since = Math.floor(Math.max(state.lookedAt ?? 0, now - DAY_MS) / 1000) - 60;
     const events = quietly(() => codeMailEvents(journal(`--unit=${RUNNER}`, `--since=@${since}`, '--lines=2000')), []);
-    // From where the last look ended, however long ago. The first look, or one after the state was lost, reads back a part.
-    const { cursor } = state.billing;
-    const billing = quietly(() => billingEvents(journal(`--unit=${API}`, `--unit=${RUNNER}`, cursor ? `--after-cursor=${cursor}` : '--lines=10000', '--show-cursor')), null);
+    // From where the last look ended, however long ago. The first look, or one after the state was lost, reads the whole log.
+    const billing = quietly(() => readBillingEvents(journal, state.billing.cursor), null);
     const disks = Object.fromEntries(Object.entries(DISKS).map(([name, { of }]) => [name, quietly(() => free(of(volume)), null)]));
     const log = unit => quietly(() => journal(`--unit=${unit}`, '--lines=50'), ''), { active, stopped } = units?.[BACKUP] ?? {};
     const backup = readBackup(log(BACKUP), { failed: active === 'failed', stopped });
@@ -305,8 +318,8 @@ export async function check({ volume = VOLUME, now = Date.now(), command = run, 
   writeState(path, due.after);
 }
 
-function run(command, ...args) {
-  return execFileSync(command, args, { encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+export function run(command, ...args) {
+  return execFileSync(command, args, { encoding: 'utf8', timeout: 20_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 // One lost request is not a problem of the site, and neither are codes that stop while the runner restarts.
