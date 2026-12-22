@@ -91,8 +91,8 @@ Deployment contracts import compiled assets, so the build always runs before the
 every suite. The selection is reported in the job summary with the reason for each choice.
 
 `CI / full suite` runs every suite weekly on `main` and on manual dispatch from any branch.
-`.github/workflows/frontend-artifact.yml` builds and retains the frontend artifact on PRs and pushes to
-`main`.
+`.github/workflows/release-build.yml` builds and verifies the [release](../deploy/release/README.md) on PRs
+and pushes to `main`. It uploads and deploys nothing.
 
 Run `python3 scripts/ci.py selftest` after changing the selector; it covers branch names, selection,
 the checklist and the guidebook check.

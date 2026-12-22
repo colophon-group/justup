@@ -28,7 +28,8 @@ Jobs arrive through the scheduled ingest in `server/ingest.mjs` ([job data](../d
 ## Frontend artifact
 
 `frontend-prepare.mjs` builds an exact committed snapshot in a credential-free temporary directory and
-retains the compiled assets and Worker. `frontend-configure.mjs` verifies a retained artifact and writes its
+keeps the compiled assets and Worker; the [release build](../deploy/release/README.md) runs it.
+`frontend-configure.mjs` verifies a web build and writes its
 runtime routing configuration. `frontend-smoke.mjs` runs bounded read-only checks against a deployed URL.
 See [deploy/frontend](../deploy/frontend/README.md).
 
