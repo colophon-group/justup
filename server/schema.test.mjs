@@ -10,19 +10,19 @@ import { assertCurrentSchema } from './schema.mjs';
 
 const tables = db => db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name);
 
-test('normal startup initializes empty epoch three and refuses other or inconsistent populated epochs', t => {
-  const fresh = openStore(); assert.equal(assertCurrentSchema(fresh.db), 3); fresh.close();
+test('normal startup initializes empty epoch four and refuses other or inconsistent populated epochs', t => {
+  const fresh = openStore(); assert.equal(assertCurrentSchema(fresh.db), 4); fresh.close();
   const dir = mkdtempSync(join(tmpdir(), 'justup-epoch-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'application.sqlite');
   openStore(path).close();
   const db = new DatabaseSync(path); t.after(() => db.close());
   const before = tables(db);
-  for (const epoch of [0, 2, 4]) {
+  for (const epoch of [0, 3, 5]) {
     db.exec(`PRAGMA user_version=${epoch}`);
     assert.throws(() => openStore(path), /schema/);
     assert.deepEqual(tables(db), before);
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, epoch);
   }
-  db.exec('PRAGMA user_version=3; DROP TABLE justup_companies');
+  db.exec('PRAGMA user_version=4; DROP TABLE justup_companies');
   assert.throws(() => openStore(path), /schema/);
 });
