@@ -284,3 +284,49 @@ test('text written after a deletion without an answer is kept for review when th
   expect(sent).toBe(1);
   expect(calls.filter(call => call.key === 'PATCH /workspace').some(call => JSON.stringify(call.body).includes('Lugano'))).toBe(false);
 });
+
+for (const signedIn of [true, false]) test(`a session check finishes a deletion whose list could not be read, and later text is saved ${signedIn ? 'signed in' : 'signed out'}`, async ({ page }) => {
+  const scope = signedIn ? '' : '/visitor';
+  let saved = [search(), museum], failing = false;
+  const calls = await mockApi(page, {
+    ...(signedIn ? {} : { 'GET /session': guest() }),
+    [`GET ${scope}/searches`]: () => failing ? { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } } : { items: saved },
+    [`GET ${scope}/searches/search-1/results`]: completed(),
+    [`GET ${scope}/searches/search-2/results`]: completed([job(2)], 1, 'search-2'),
+    [`DELETE ${scope}/searches/search-1`]: () => { saved = [museum]; failing = true; return {}; },
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete Library desk' }).click();
+  await page.locator('#confirm-delete-search').click();
+  await expect(page.locator('#retry-workspace')).toBeEnabled();
+  failing = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('#workspace-sync-status')).toBeEmpty();
+  await page.locator('#query').fill('Written after the check');
+  await expect.poll(() => calls.some(call => call.key === `PATCH ${scope}/workspace` && JSON.stringify(call.body).includes('Written after the check')), { timeout: 10_000 }).toBe(true);
+  await expect(page.locator('#workspace-sync-status')).toBeEmpty();
+  await expect(page.getByRole('tab', { name: 'Library desk', exact: true })).toHaveCount(0);
+});
+
+test('a visitor the server keeps refusing after a lost deletion is checked once, then the session ends', async ({ page }) => {
+  let gone = false;
+  const calls = await mockApi(page, {
+    'GET /session': guest(),
+    'GET /visitor/searches': () => gone ? { status: 401, body: { error: { code: 'unauthenticated', message: 'Sign in again.' } } } : { items: [search()] },
+    'GET /visitor/searches/search-1/results': completed(),
+    'DELETE /visitor/searches/search-1': () => { gone = true; return { abort: true }; },
+  });
+  const sessions = () => calls.filter(call => call.key === 'GET /session').length;
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Delete Library desk' }).click();
+  await page.locator('#confirm-delete-search').click();
+  await expect(page.locator('#delete-search-dialog').getByRole('alert')).not.toBeEmpty();
+  await page.getByRole('button', { name: 'Keep search' }).click();
+  const before = sessions();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.locator('#service-notice')).toContainText('Your visitor search session expired.');
+  // The check of the network event, and one after the first refusal.
+  expect(sessions()).toBe(before + 2);
+  await expect(page.locator('#retry-session')).toBeVisible();
+  expect(sessions()).toBe(before + 2);
+});

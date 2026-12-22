@@ -63,8 +63,10 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   // The next list from the server tells whether it happened.
   const unansweredDeletion = useRef<UnansweredDeletion | null>(null);
   const [deletionUnanswered, setDeletionUnanswered] = useState(false);
+  const refused = useRef(false);
   const noteDeletion = useCallback((deletion: UnansweredDeletion | null) => {
     unansweredDeletion.current = deletion; setDeletionUnanswered(deletion !== null);
+    refused.current = false;
   }, []);
   const renewingVisitor = useRef(false);
   const renewVisitor = useCallback(async () => {
@@ -163,11 +165,6 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     if (scope) reading.current = read();
     return () => { controller.abort(); ready.current = false; };
   }, [scope, owner, noteDeletion, read]);
-  useEffect(() => client.onSessionResumed(() => {
-    if (!scope || guard.current.controller.signal.aborted || renewingVisitor.current) return;
-    // Reconcile a possibly committed interrupted save, retaining newer local edits.
-    reading.current = read(undefined, true, knownBase() ?? base.current);
-  }), [client, scope, read]);
   /** Reads the workspace again after a failed read or deletion, and keeps newer local edits. A failure stays visible and blocks writes. */
   const reconnect = useCallback((): Promise<void> => {
     const generation = guard.current.generation;
@@ -214,11 +211,21 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   }, [scope, renewVisitor, read]);
   /** A deletion or its renewal is unfinished here, so the server may have retired this visitor on this page's own request. */
   const mayRetireVisitor = useCallback(() => scope === "visitor" && (unansweredDeletion.current !== null || pendingDeletion.current !== null), [scope]);
-  /** A session check, not this page, found the visitor retired and has a new one: finishes the deletion with it. */
-  const visitorRetired = useCallback(() => {
+  /** The server refused this visitor. Whether it is the first time since the last deletion was settled; a second one is final. */
+  const visitorRefused = useCallback(() => {
+    const first = !refused.current;
+    refused.current = true;
+    return first;
+  }, []);
+  /** After a session check: finishes an acknowledged deletion, or reconciles a possibly committed interrupted save. Newer local edits stay. */
+  const continueWorkspace = useCallback(() => {
     if (pendingDeletion.current) void refreshOwnedDeletion().catch(() => {});
     else reading.current = read(undefined, true, knownBase() ?? base.current);
   }, [refreshOwnedDeletion, read]);
+  useEffect(() => client.onSessionResumed(() => {
+    if (!scope || guard.current.controller.signal.aborted || renewingVisitor.current) return;
+    continueWorkspace();
+  }), [client, scope, continueWorkspace]);
   const sendViewed = useCallback(async (jobId: string) => {
     if (!scope) return;
     const running = pendingViewed.current.get(jobId);
@@ -339,10 +346,14 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) throw new Error("Your latest edits are still being saved. Please try again.");
   }, [save, sendViewed, project, refreshOwnedDeletion]);
-  // The reader leaves the text field. An open question or a failed read keeps its own message: another
-  // one would move its buttons away from the pointer that is pressing them, and the click would be lost.
+  const retry = () => {
+    if (pendingDeletion.current || ready.current) void flush().catch(() => {});
+    else void reconnect();
+  };
+  // The reader leaves the text field. While a question or the message of a failed read is shown, another
+  // message would move its buttons away from the pointer that is pressing them, and the click would be lost.
   const saveOnLeave = () => {
-    if (heldConflict.current || !ready.current && !loading && !pendingDeletion.current) return;
+    if (heldConflict.current || syncError && !ready.current && !loading && !pendingDeletion.current) return;
     void flush().catch(() => {});
   };
   /** Settles as soon as the server has deleted the search; the workspace is read again after that. */
@@ -405,6 +416,8 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     heldConflict.current = null; setConflict(null); base.current = held.remote.state;
     apply({ type: "restored", searches: held.searches, saved, preserveLocal: false, authoritative: true });
     setSyncError("");
+    // The question may have outlived a failed read. Nothing is saved before the stored copies are read again.
+    if (!ready.current) retry();
     if (choice === "local") queueMicrotask(() => { void save().catch(() => {}); });
   };
   const recover = async (draftId: string, action: "use" | "discard") => {
@@ -460,6 +473,6 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       recoveredCreate.current = { local: { ...local, drafts: { ...local.drafts, new: unresolvedSubmitted } }, remote: base.current };
     }
   };
-  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, saveOnLeave, deleteOwnedSearch, deletionUnanswered, mayRetireVisitor, visitorRetired, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
-    retry: () => { if (pendingDeletion.current) void flush().catch(() => {}); else if (!ready.current) void reconnect(); else void flush().catch(() => {}); } };
+  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, saveOnLeave, deleteOwnedSearch, deletionUnanswered, mayRetireVisitor, visitorRefused, visitorRetired: continueWorkspace, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
+    retry };
 }

@@ -67,6 +67,11 @@ function candidateData(value) {
   if (!evidenceUrls.some((url) => withinDomain(new URL(url).hostname, root))) throw problem('invalid_input');
   return { name: text(value.name, 200), domain: root, websiteUrl, evidenceUrls };
 }
+/** The name and website an operator approves for the catalogue, held to the rules for a researched company. */
+export function reviewedCompany(value) {
+  exactKeys(value, ['name', 'websiteUrl']);
+  return { name: text(value.name, 200), websiteUrl: validateCompanyUrl(value.websiteUrl, { official: true }) };
+}
 function resolutionData(wrapper) {
   let encoded;
   try { encoded = JSON.stringify(wrapper); } catch { throw problem('invalid_input'); }

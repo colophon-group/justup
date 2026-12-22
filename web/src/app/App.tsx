@@ -132,7 +132,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       && workspaceBridge.current?.mayRetireVisitor() === true;
   }, []);
   visitorExpiryHandler.current = () => {
-    if (mayHaveRetiredVisitor()) { void refreshSession(); return; }
+    // One check per deletion: if the server refuses again after it, the session is over.
+    if (mayHaveRetiredVisitor() && workspaceBridge.current?.visitorRefused()) { void refreshSession(); return; }
     requestGeneration.current++;
     sessionRequest.current?.abort();
     unsentLead.clear();

@@ -17,6 +17,7 @@ import { draftKey, hasUnsavedTab } from "./workspace.ts";
 export interface WorkspaceBridge {
   flush: (signal?: AbortSignal) => Promise<void>;
   mayRetireVisitor: () => boolean;
+  visitorRefused: () => boolean;
   visitorRetired: () => void;
 }
 interface Props {
@@ -58,9 +59,9 @@ export function SearchWorkspace({
     return () => controller.abort();
   }, [followInvalidation, followRefresh, workspace.refreshFollowedSearches]);
   useLayoutEffect(() => {
-    onPersistenceReady({ flush: workspace.flush, mayRetireVisitor: workspace.mayRetireVisitor, visitorRetired: workspace.visitorRetired });
+    onPersistenceReady({ flush: workspace.flush, mayRetireVisitor: workspace.mayRetireVisitor, visitorRefused: workspace.visitorRefused, visitorRetired: workspace.visitorRetired });
     return () => onPersistenceReady(null);
-  }, [onPersistenceReady, workspace.flush, workspace.mayRetireVisitor, workspace.visitorRetired]);
+  }, [onPersistenceReady, workspace.flush, workspace.mayRetireVisitor, workspace.visitorRefused, workspace.visitorRetired]);
   const [focused, setFocused] = useState(false),
     [pendingDelete, setPendingDelete] = useState<string | null>(null),
     [pendingDiscard, setPendingDiscard] = useState<string | null>(null),

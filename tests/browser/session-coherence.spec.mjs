@@ -539,6 +539,8 @@ for (const ending of ['deadline', 'refusal']) for (const account of ['alpha', 'b
     }
     await expect(reader.locator('#sign-in-reason')).toHaveText('Your session expired. Sign in again.');
     await expectLead(reader, false);
+    // The ended session's cookie must not name its account again once the deadline moves.
+    await context.clearCookies({ name: 'fixture_owner' });
     fixture.state.deadline = fixture.state.now + 3_600_000;
     await fillSignIn(reader, account);
     await expect(reader.locator('#sign-in-dialog')).toBeHidden();
