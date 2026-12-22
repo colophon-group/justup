@@ -25,6 +25,7 @@ import { useEditionTime } from "./useEditionTime.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { hasUnsavedChoices, PageEntriesContext, ReleaseNotice, type PageEntries } from '../shared/ReleaseNotice.tsx';
+import { sessionConfirmed } from './signedInBefore.ts';
 import { DialogSuspension } from '../shared/Dialog.tsx';
 import { sameAddress } from '../shared/account.ts';
 import { useSignedIn, type SignInAction } from './useSignedIn.ts';
@@ -275,6 +276,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       else if (accountEnded && refused) openSignIn(SIGNED_OUT_ELSEWHERE);
       refusedSession.current = null;
       readerRemoved.current = false;
+      sessionConfirmed(Boolean(next.user));
       sessionRef.current = next;
       client.setSession(next, keepsReader);
       setSession(next);

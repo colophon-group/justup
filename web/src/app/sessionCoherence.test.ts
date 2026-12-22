@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { decodeSession } from '../api/decode.ts';
 import type { Session } from '../api/types.ts';
 import { sameReader } from '../api/sessionOwner.ts';
+import { accessState, accessText } from '../features/account/accessState.ts';
 import { accountSessionExpired, confirmsCredentialRecovery, expiredSessionSnapshot, keepsOwnedVisitorEditor, nextSessionDeadline, retiredVisitor, sessionBarrier, sessionDeadlineRemaining } from './sessionCoherence.ts';
 
 const AT = Date.parse('2026-11-01T12:00:00Z');
@@ -104,4 +105,13 @@ test('a session expired only when its own deadline has passed on the server cloc
   assert.equal(accountSessionExpired(session, { ...session, serverTime: iso(60_000) }), false);
   assert.equal(accountSessionExpired(guest(0), guest(60_000)), false);
   assert.equal(accountSessionExpired(null, guest(60_000)), false);
+});
+
+test('a free week that ends in a living session is a change of access, not a lost sign-in', () => {
+  const day = 86_400_000, week = { ...wire(), expiresAt: iso(30 * day), access: { kind: 'free', fullAccess: true, billingEnabled: false, until: iso(7 * day) } };
+  const during = decodeSession(week);
+  const after = decodeSession({ ...week, serverTime: iso(7 * day), access: { kind: 'expired', ended: 'free_period', fullAccess: false, billingEnabled: false, description: 'Your free period has ended.' } });
+  assert.equal(sessionDeadlineRemaining(during, 0, 0), 7 * day); assert.equal(expiredSessionSnapshot(during, 0, 7 * day), true);
+  assert.equal(accountSessionExpired(during, after), false); assert.equal(sameReader(during, after), true);
+  assert.deepEqual(accessState(after), { kind: 'free-period-ended' }); assert.equal(accessText(accessState(after), 'en').heading, 'Free period ended');
 });

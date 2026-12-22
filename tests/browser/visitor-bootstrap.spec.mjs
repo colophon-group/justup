@@ -47,5 +47,5 @@ test('stateless draft storage survives a lost save and hands off exact text whil
   expect(transferred.state.drafts.new).toBe(draft);
   expect(calls.filter(call => call.key === 'POST /auth/session')).toHaveLength(1);
   expect(calls.some(call => /^(POST|PATCH) \/(?:visitor\/)?searches/.test(call.key))).toBe(false);
-  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(['justup.signed-in-before']);
 });

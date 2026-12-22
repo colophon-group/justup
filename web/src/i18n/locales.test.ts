@@ -161,7 +161,6 @@ test('processing admission, free-period and edge notices are translated as owned
     'Too many tries. Try again in {minutes} min.',
     'This is unavailable right now. Try again later.',
     'This company match changed. Reload it and try again.',
-    'The free period is unavailable.',
     'Choose a supported interface language.',
     'This task could not finish.',
     'Search is paused: Justup has reached its limit for reading new searches. Your saved searches and their results still work.',
