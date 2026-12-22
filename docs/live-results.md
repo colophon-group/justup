@@ -56,7 +56,7 @@ The browser keeps its own pagination cursor and end below the snapshot. It start
 
 The browser remembers every posting it was given for this search during the visit, and `newestVisible` of the first snapshot. A row is New if it was never seen and was first observed later than that, whether a snapshot or a page brings it. An older row that the AI filter accepts late, that is listed again or that moves up after a withdrawal is not New; an arrival whose check comes late is. A posting that the source found earlier but delivered late is not marked. A row accepted late joins in its place, and screen readers hear that more positions were added. Before the first snapshot nothing is New. After a change of `access` the next snapshot counts as a first one, so postings that full access opens are not New. The memory belongs to the mounted owner, search and revision. Viewed removes the marker. The navigation cue targets already inserted arrivals.
 
-Existing row keys, focus and selection survive reconciliation. The browser captures a visible row before changing results and compensates its offset before paint; editor/header contexts retain their document position. Active pointer/touch gestures and scrolling defer DOM commits until settling while folding every frame and answer in order. Interrupted gestures reset on blur, visibility or authority changes. Reveal admissions are pruned to current rows, so removed identities cannot accumulate or bypass the viewport gate when older rows return. Live arrivals and the first page of a search enter immediately; later buffered rows remain gated by their actual visible slot and the 450 ms reveal cadence, including reduced motion.
+Existing row keys, focus and selection survive reconciliation. The browser captures a visible row before changing results and compensates its offset before paint; editor/header contexts retain their document position. Active pointer/touch gestures and scrolling defer DOM commits until settling while folding every frame and answer in order. Interrupted gestures reset on blur, visibility or authority changes. Reveal admissions are pruned to current rows, so removed identities cannot accumulate. Live arrivals and the first page of a search enter immediately. A row that sorts above a shown one is shown at once; only rows below the last shown one wait for their visible slot and the 450 ms cadence, including reduced motion.
 
 ## Reconnect and authorization
 
@@ -76,6 +76,8 @@ The settings in `config.liveResults` limit how many streams are open at once:
 | `maxAiConnections` | 16 | Streams of searches with an AI condition, whose first snapshot after a sweep walks the whole window |
 | `maxVisitorConnections` | 96 | Streams of signed-out readers |
 | `maxVisitorConnectionsPerNetwork` | 16 | Streams of signed-out readers from one client network |
+| `maxVisitorAiConnections` | 8 | Streams of signed-out readers of searches with an AI condition |
+| `maxVisitorAiConnectionsPerNetwork` | 4 | The same from one client network |
 | `maxConnectionsPerOwner` | 2 | Streams of one account or visitor |
 
 A stream over a limit is refused with 429. The reader then sees the ordinary list with "Check for new positions" and no error. That check replaces the list, so withdrawn positions leave and new ones appear without the New mark, and it tries the stream again. The page also retries by itself without changing the text, eight times within 36 seconds and then once a minute, and turns live when a place is free. These refusals are counted apart from transient failures.

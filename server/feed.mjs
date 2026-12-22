@@ -93,12 +93,13 @@ export function createFeed({ db, now = Date.now, cursorSecret = randomBytes(32),
     const at = now();
     return coverageAt(at).stale ? null : countMatches(db, filters, { after: at - 2 * DAY_MS, upper: at });
   }
-  // Every posting of one public company this reader may see, in feed order.
-  function companyJobs(companyId, { viewer = null } = {}) {
-    const at = now();
+  // At most `limit` postings of one public company that every reader may see at
+  // `at`, in feed order, after the posting `after` when one is given.
+  function companyJobs(companyId, { at, after = null, limit }) {
     if (coverageAt(at).stale) return [];
-    return db.prepare(`SELECT data_json FROM justup_jobs ${BY_COMPANY} WHERE company_id IN (SELECT value FROM json_each($sources)) AND ${SHOWN} ${ORDER}`)
-      .all({ ...bounds(viewer, at), sources: JSON.stringify(sourceCompanyIds(db, [companyId])) }).map((row) => ({ ...JSON.parse(row.data_json), companyId }));
+    const position = after && { first: Date.parse(after.firstObserved), id: after.id };
+    return companyRows(sourceCompanyIds(db, [companyId]), { ...bounds(null, at), position, limit })
+      .map((row) => ({ ...JSON.parse(row.data_json), companyId }));
   }
   // Which of these postings this reader may see.
   function visibleIds(ids, { viewer = null } = {}) {

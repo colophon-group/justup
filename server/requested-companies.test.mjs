@@ -124,11 +124,10 @@ test('company positions: a company being added has none for anyone, also when it
 
 test('company postings for a report: none under an ID of a company being added, and the source\'s are unchanged',async t=>{
   const {f,plain,ids}=await sourceOfRequest(t);
-  for(const viewer of VIEWERS) {
-    for(const id of ids)assert.deepEqual(f.feed.companyJobs(id,{viewer}),[]);
-    assert.deepEqual(f.feed.companyJobs(SOURCE,{viewer}).map(job=>[job.id,job.companyId]),[['source-job',SOURCE]]);
-    assert.deepEqual(f.feed.companyJobs(SOURCE,{viewer}),plain.feed.companyJobs(SOURCE,{viewer}));
-  }
+  const read={at:AT+60_000,limit:10};
+  for(const id of ids)assert.deepEqual(f.feed.companyJobs(id,read),[]);
+  assert.deepEqual(f.feed.companyJobs(SOURCE,read).map(job=>[job.id,job.companyId]),[['source-job',SOURCE]]);
+  assert.deepEqual(f.feed.companyJobs(SOURCE,read),plain.feed.companyJobs(SOURCE,read));
   for(const viewer of [null,'bob','alice'])for(const id of ids)assert.equal((await f.get(`/companies/${id}/report`,viewer)).status,404);
 });
 

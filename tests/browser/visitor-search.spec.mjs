@@ -349,3 +349,76 @@ test('same-owner resume keeps interrupted hidden reads metadata-only and within 
     expect(calls.filter(call => /^(POST|PATCH) \/visitor\/searches/.test(call.key))).toHaveLength(0);
   } finally { releaseMetadata(); releaseSession(); }
 });
+
+test('a signed-out page left open for over an hour still accepts a search, and keeps its text at the next session read', async ({ page }) => {
+  let token = 'test-only-csrf';
+  const guarded = answer => call => call.headers['x-csrf-token'] === token ? answer : { httpStatus: 403, body: { error: { code: 'forbidden', message: 'This request is not allowed.' } } };
+  const calls = await mockApi(page, {
+    'GET /session': () => ({ ...visitor(), csrfToken: token }), 'GET /visitor/searches': { items: [] },
+    'POST /visitor/searches': guarded({ httpStatus: 202, body: { search: { ...search(0), status: 'pending' }, task: task('visitor-task') } }),
+    'GET /visitor/tasks/visitor-task': task('visitor-task', 'succeeded', { search: search() }),
+    'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toBeEditable();
+  token = 'renewed-csrf';
+  await submit(page, 'Remote library jobs'); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+  const sent = calls.filter(call => call.key === 'POST /visitor/searches');
+  expect(sent.map(call => call.headers['x-csrf-token'])).toEqual(['test-only-csrf', 'renewed-csrf']); expect(sent[1].body).toEqual(sent[0].body);
+  await page.locator('#query').fill('An unsent edit'); const reads = calls.filter(call => call.key === 'GET /session').length;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect.poll(() => calls.filter(call => call.key === 'GET /session').length).toBeGreaterThan(reads);
+  await expect(page.locator('#query')).toHaveValue('An unsent edit'); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+});
+
+const readSessionAgain = async (page, calls) => {
+  const reads = calls.filter(call => call.key === 'GET /session').length;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect.poll(() => calls.filter(call => call.key === 'GET /session').length).toBeGreaterThan(reads);
+  await expect(page.locator('#session-private-surfaces')).toHaveAttribute('aria-busy', 'false');
+};
+for (const workspace of ['a saved workspace', 'no saved workspace']) test(`a renewed request token keeps the text, results and position of a reader with ${workspace}`, async ({ page }) => {
+  let token = 'test-only-csrf'; const saved = workspace === 'a saved workspace';
+  const calls = await mockApi(page, {
+    'GET /session': () => ({ ...visitor(), ...(saved ? {} : { visitor: null }), csrfToken: token }), 'GET /visitor/searches': { items: saved ? [search()] : [] },
+    'GET /visitor/searches/search-1/results': completed([visibleJob(1)]),
+  });
+  await page.goto('/'); await expect(page.locator('#query')).toBeEditable();
+  if (saved) { await page.locator('#feed-tail').scrollIntoViewIfNeeded(); await expect(page.locator('[data-job="job-1"]')).toBeVisible(); }
+  const results = () => calls.filter(call => call.key === 'GET /visitor/searches/search-1/results').length;
+  token = 'renewed-csrf';
+  await page.locator('#query').fill('Typed after the hour'); await page.evaluate(() => scrollTo(0, 60));
+  const before = { reads: results(), y: await page.evaluate(() => scrollY) };
+  await readSessionAgain(page, calls);
+  await expect(page.locator('#query')).toHaveValue('Typed after the hour');
+  if (saved) await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+  expect({ reads: results(), y: await page.evaluate(() => scrollY) }).toEqual(before);
+  await expect.poll(() => calls.some(call => call.key === 'PATCH /visitor/workspace' && call.headers['x-csrf-token'] === 'renewed-csrf' && JSON.stringify(call.body).includes('Typed after the hour')), { timeout: 10_000 }).toBe(true);
+});
+
+test('the first return after a first search keeps the results and the position', async ({ page }) => {
+  let named = false;
+  const calls = await mockApi(page, {
+    'GET /session': () => ({ ...visitor(), ...(named ? {} : { visitor: null }) }), 'GET /visitor/searches': { items: [] },
+    'POST /visitor/searches': () => { named = true; return { httpStatus: 202, body: { search: { ...search(0), status: 'pending' }, task: task('visitor-task') } }; },
+    'GET /visitor/tasks/visitor-task': task('visitor-task', 'succeeded', { search: search() }),
+    'GET /visitor/searches/search-1/results': completed(Array.from({ length: 12 }, (_, index) => visibleJob(index + 1))),
+  });
+  await page.goto('/'); await submit(page, 'Remote library jobs'); await page.locator('#feed-tail').scrollIntoViewIfNeeded();
+  await expect(page.locator('[data-job="job-1"]')).toBeVisible(); await page.evaluate(() => scrollTo(0, 400));
+  const state = async () => ({ reads: calls.filter(call => call.key === 'GET /visitor/searches/search-1/results').length, y: await page.evaluate(() => scrollY), rows: await page.locator('[data-job]').count() });
+  const before = await state(); expect(before.y).toBeGreaterThan(0);
+  await readSessionAgain(page, calls);
+  await expect(page.locator('#query')).toHaveValue('Remote library jobs'); expect(await state()).toEqual(before);
+});
+
+for (const [change, next] of [['another visitor', () => ({ ...visitor(), visitor: { id: 'visitor-2', expiresAt: '9999-12-31T23:59:59.000Z' } })], ['an account', () => session()]])
+  test(`${change} in the same browser never sees the text of the visitor before`, async ({ page }) => {
+    let current = visitor();
+    const calls = await mockApi(page, { 'GET /session': () => current, 'GET /visitor/searches': { items: [] }, 'GET /searches': { items: [] } });
+    await page.goto('/'); await page.locator('#query').fill('Private words of the first visitor');
+    current = { ...next(), csrfToken: 'other-csrf' };
+    await readSessionAgain(page, calls);
+    await expect(page.locator('#query')).toHaveValue('');
+    expect(calls.filter(call => call.headers['x-csrf-token'] === 'other-csrf' && JSON.stringify(call.body ?? '').includes('Private words'))).toEqual([]);
+  });

@@ -15,11 +15,10 @@ import { createFakeModelClient } from './model-fake.mjs';
 import { LOCAL_ORIGIN, LOCAL_ROOT, localConfig, localPaths, newLocalKeys, openLocalApplication, openLocalRunner } from './local-runtime.mjs';
 import { companySetupCommand } from '../scripts/company-requests/setup.mjs';
 
-export const LOCAL_PASSWORD = 'local-password';
 export const LOCAL_ACCOUNTS = Object.freeze([
-  { username: 'new-reader', access: 'limited', description: 'Signed up, not verified; no free period yet.' },
-  { username: 'free-week', access: 'free', description: 'Verified, free week active.' },
-  { username: 'plus', access: 'paid', description: 'Plus (paid access) active; has accepted company requests.' },
+  { email: 'new-reader@example.test', access: 'ready', description: 'Signed up; free week not started.' },
+  { email: 'free-week@example.test', access: 'free', description: 'Free week active; one saved search.' },
+  { email: 'plus@example.test', access: 'paid', description: 'Plus (paid access) active; one saved search and six company requests.' },
 ]);
 const POSTINGS = 600;
 const HOUR_MS = 3_600_000, WEEK_MS = 7 * DAY_MS;
@@ -163,21 +162,15 @@ export function apiClient(base) {
 
 async function drain(runner) { while (await runner.runOnce()); }
 
-async function register(base, username, policyVersion) {
-  const request = apiClient(base);
+// Signs in like the browser: requests a code, reads it from the console mail and
+// returns it. The first sign-in with an address creates the account.
+export async function signInLocally(request, { email, policyVersion, deliver, mail }) {
   await request('/session');
-  const result = await request('/auth/register', { method: 'POST', body: { username, password: LOCAL_PASSWORD, acceptance: { usageVersion: policyVersion, locale: 'en', adultAndCapable: true } } });
-  return { request, accountId: result.user.id };
-}
-
-// Verification by email (the code arrives on the console client) and the free week.
-async function startFreeWeek(account, runner, mail) {
-  const { verification } = await account.request('/account/verification', { method: 'POST', body: { email: 'free-week@example.test', requestKey: randomUUID() } });
-  await drain(runner);
-  const code = /verification code is (\d{8})/u.exec(mail.at(-1) ?? '')?.[1];
-  if (!code) throw new Error('The local verification code was not delivered.');
-  await account.request('/account/verification/confirm', { method: 'POST', body: { challengeId: verification.challengeId, code } });
-  await account.request('/access/activate', { method: 'POST', body: {} });
+  await request('/auth/code', { method: 'POST', body: { email, acceptance: { usageVersion: policyVersion, locale: 'en', adultAndCapable: true } } });
+  await deliver();
+  const code = /code is (\d{8})$/u.exec(mail.findLast(line => line.includes(` ${email} `)) ?? '')?.[1];
+  if (!code) throw new Error('The local sign-in code was not delivered.');
+  return request('/auth/session', { method: 'POST', body: { code } });
 }
 
 // Plus without Stripe: one reconciled paid month in the entitlement ledger.
@@ -234,11 +227,12 @@ export async function seedLocalStore({ root = LOCAL_ROOT, now = Date.now } = {})
     queue = await openLocalRunner(config, { log: line => mail.push(line) });
     await new Promise(resolveListen => application.server.listen(0, '127.0.0.1', resolveListen));
     const base = `http://127.0.0.1:${application.server.address().port}`, version = config.api.policyLocales.en.version;
-    await register(base, 'new-reader', version);
-    const free = await register(base, 'free-week', version);
-    await startFreeWeek(free, queue.runner, mail);
+    const [, free, plus] = await Promise.all(LOCAL_ACCOUNTS.map(async ({ email }) => {
+      const request = apiClient(base), session = await signInLocally(request, { email, policyVersion: version, mail, deliver: queue.deps.signInMail.sendPending });
+      return { request, accountId: session.user.id };
+    }));
+    await free.request('/access/activate', { method: 'POST', body: {} });
     await saveSearch(free, queue.runner, 'Designer, remote');
-    const plus = await register(base, 'plus', version);
     await startPlus(application.store.db, plus.accountId);
     await requestCompanies(plus, queue.runner, paths.dbPath);
     await saveSearch(plus, queue.runner, 'Senior engineer in Zürich');
@@ -247,7 +241,7 @@ export async function seedLocalStore({ root = LOCAL_ROOT, now = Date.now } = {})
       paths,
       postings: db.prepare('SELECT count(*) AS n FROM justup_jobs').get().n,
       companies: { imported: companies.length, requested: REQUESTED.length },
-      accounts: LOCAL_ACCOUNTS.map(account => ({ ...account, password: LOCAL_PASSWORD })),
+      accounts: LOCAL_ACCOUNTS,
     };
   } finally {
     queue?.deps.close();

@@ -32,7 +32,7 @@ async function setup(t, options = {}) {
   const app = await createApplication({ now: () => time, config: { allowedOrigin: ORIGIN, policiesReviewed: true,
     privacyUrl: `${ORIGIN}/privacy.html`, usageUrl: `${ORIGIN}/usage.html`, policyVersion: 'fixture', csrfSecret: CSRF_SECRET,
     dbPath: ':memory:', sourceCommit: 'a'.repeat(40), buildIdentity: 'fixture-build',
-    requiresInvitation: false, visitor: visitorLimits, sweepTtlMs, rateLimits, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
+    visitor: visitorLimits, sweepTtlMs, rateLimits, policyLocales,policyAssetProof,liveResults: { pollMs: 10, heartbeatMs: 30, ...transportOptions } },
     serviceFactories: [deps => {
       identity = createVisitorIdentity(deps);
       const ownership = { ownerAuthority: identity.principal, visitorIdentity: identity, taskAdmission: identity.admitMatching };
@@ -44,7 +44,7 @@ async function setup(t, options = {}) {
       return [intent, matching, visitor, live];
     }] });
   for (const name of ['a','b']) {
-    const created = await app.auth.register({ username: `fixture-${name}`, password: 'Synthetic-password-123!' });
+    const created = app.auth.signIn({ email: `fixture-${name}@example.test` });
     accounts.set(name, created);
     app.store.db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'active','monthly',?,0)").run(`fixture-${name}`, created.account.id, AT + DAY);
   }
@@ -353,13 +353,28 @@ test('an unrelated write recomputes nothing; a sweep and passing time do', async
   assert.deepEqual(ids(swept), ids(aged)); assert.notEqual(swept.data.basis, first.data.basis);
 });
 
+// A signed-out reader with one search; returns how they connect to it.
+const visitor = (s, seed, ai = false) => { const { token, principal } = s.identity.open(createHash('sha256').update(seed).digest('base64url')); s.search(principal.visitor.id, `visitor-${seed}`, ai); return { visitorToken: token, searchId: `visitor-${seed}` }; };
 test('streams of signed-out readers are limited together and for each network, and leave places for accounts', async t => {
-  const visitor = (s, seed) => { const { token, principal } = s.identity.open(createHash('sha256').update(seed).digest('base64url')); s.search(principal.visitor.id, `visitor-${seed}`); return { visitorToken: token, searchId: `visitor-${seed}` }; };
   for (const limits of [{ maxConnections: 3, maxVisitorConnections: 1 }, { maxConnections: 3, maxVisitorConnectionsPerNetwork: 1 }]) {
     const s = await setup(t, limits); s.importJobs([job('eligible')]); s.search(); s.search('b', 'search-b');
     assert.equal((await s.connect('a', visitor(s, 'one'))).res.status, 200); assert.equal((await s.connect('a', visitor(s, 'two'))).res.status, 429);
     assert.equal((await s.connect('a')).res.status, 200); assert.equal((await s.connect('b')).res.status, 200); assert.equal((await s.connect('b')).res.status, 429);
   }
+});
+
+test('signed-out readers and one network of them get a share of the places for AI searches', async t => {
+  for (const limits of [{ maxAiConnections: 3, maxVisitorAiConnections: 1 }, { maxAiConnections: 3, maxVisitorAiConnectionsPerNetwork: 1 }]) {
+    const s = await setup(t, limits); s.importJobs([job('eligible')]); s.search('a', 'search-a', true); s.search('b', 'search-b', true);
+    assert.equal((await s.connect('a', visitor(s, 'one', true))).res.status, 200); assert.equal((await s.connect('a', visitor(s, 'two', true))).res.status, 429);
+    assert.equal((await s.connect('a', visitor(s, 'three'))).res.status, 200, 'a search without AI is not held to that share');
+    assert.equal((await s.connect('a')).res.status, 200); assert.equal((await s.connect('b')).res.status, 200); assert.equal((await s.connect('b')).res.status, 429);
+  }
+});
+test('by default one network of signed-out readers leaves most places for AI searches free', async t => {
+  const s = await setup(t); s.importJobs([job('eligible')]);
+  let open = 0; for (let i = 0; i < 8; i++) if ((await s.connect('a', visitor(s, `reader-${i}`, true))).res.status === 200) open++;
+  assert.equal(open, 4); s.search('a', 'search-a', true); assert.equal((await s.connect('a')).res.status, 200);
 });
 
 test('searches with an AI condition have few places of their own', async t => {

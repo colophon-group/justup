@@ -193,7 +193,7 @@ test('active tabs, accepted revisions, interface locale and owner changes retire
   expect(fixture.streams.at(-1).call.headers['last-event-id']).toBeUndefined();
   fixture.setSearch(search(2)); fixture.unavailable('search_changed');
   await expect.poll(() => fixture.streams.at(-1).call.query.revision).toBe('2');
-  const beforeOwner = fixture.streams.at(-1); fixture.setSession(session({ user: { id: 'other-reader', username: 'another' }, capabilities: { ...session().capabilities, sse: true } }));
+  const beforeOwner = fixture.streams.at(-1); fixture.setSession(session({ user: { id: 'other-reader', email: 'another@example.test' }, capabilities: { ...session().capabilities, sse: true } }));
   fixture.setJobs([{ ...job(91), firstObserved: '2026-11-02T11:00:00Z' }]);
   await page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
   await expect.poll(() => beforeOwner.closed).toBe(true);
@@ -263,6 +263,27 @@ test('arrivals keep the header position while the reader is above the results', 
   fixture.setJobs([fresh, ...fixture.jobs]); fixture.snapshot();
   await expect(page.locator('[data-job="job-92"]')).toHaveCount(1);
   expect(await page.locator('.topbar').evaluate(element => ({ top: element.getBoundingClientRect().top, y: scrollY }))).toEqual(before);
+});
+
+for (const focus of ['#query', '#refresh-results', '#main']) test(`rows that join above keep the row being read in place while the focus is still on ${focus}`, async ({ page }) => {
+  await open(page); await reveal(page, 10);
+  fixture.setJobs(fixture.jobs.filter(item => item.id !== 'job-3')); fixture.snapshot(); await expect(page.locator('[data-job="job-3"]')).toHaveCount(0);
+  // The reader used a control above the results and then turned the wheel. That does not move the focus.
+  await page.evaluate(selector => { window.scrollTo(0, 0); document.querySelector(selector).focus(); }, focus);
+  await page.mouse.move(400, 300); await page.mouse.wheel(0, await page.locator('[data-job="job-6"]').evaluate(row => row.getBoundingClientRect().top - 40));
+  await page.waitForTimeout(400); await expect(page.locator(focus)).toBeFocused();
+  const top = () => page.locator('[data-job="job-6"]').evaluate(row => row.getBoundingClientRect().top), before = await top(); expect(before).toBeLessThan(200);
+  // A row that returns, without the New mark, and then a new one.
+  fixture.setJobs(fixture.jobs); fixture.snapshot(); await expect(page.locator('[data-job="job-3"]')).toHaveCount(1);
+  await expect(page.locator('.is-new')).toHaveCount(0); expect(Math.abs(await top() - before)).toBeLessThanOrEqual(1);
+  fixture.setJobs([{ ...job(95), firstObserved: '2026-11-02T11:00:00Z' }, ...fixture.jobs]); fixture.snapshot(); await expect(page.locator('[data-job="job-95"]')).toHaveClass(/is-new/);
+  expect(Math.abs(await top() - before)).toBeLessThanOrEqual(1); await expect(page.locator(focus)).toBeFocused();
+});
+test('arrivals keep a focused search field in place while it is on the screen', async ({ page }) => {
+  await open(page); await page.locator('#query').focus();
+  const top = () => page.locator('#query').evaluate(field => field.getBoundingClientRect().top), before = await top();
+  fixture.setJobs([{ ...job(96), firstObserved: '2026-11-02T11:00:00Z' }, ...fixture.jobs]); fixture.snapshot(); await expect(page.locator('[data-job="job-96"]')).toHaveCount(1);
+  expect(await top()).toBe(before); await expect(page.locator('#query')).toBeFocused();
 });
 
 test('import churn retains surviving nodes, and an older row that returns above a shown one takes its place at once', async ({ page }) => {

@@ -89,7 +89,7 @@ it, or any other field, so a model never supplies a figure or a link: `renderWir
 facts. An item with a missing or rejected phrase is left out. The answer stands while at least three items remain, or
 all of a smaller selection. A phrase must pass two checks in its language:
 
-- **No figure** (`server/hiring-wire-phrase.mjs`, which the browser decoder applies too): 1 to 80 characters, only
+- **No figure** (`shared/hiring-wire-phrase.mjs`, which the browser decoder applies too): 1 to 80 characters, only
   Latin letters, spaces, apostrophes, commas and hyphens, and no number, ordinal, multiple, fraction or percentage in
   words. Articles that also mean "one" are allowed.
 - **No claim the figures contradict** (`server/hiring-wire-claims.mjs`): no hires, staff, layoffs, company growth or

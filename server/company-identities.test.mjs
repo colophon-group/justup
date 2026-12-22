@@ -25,13 +25,13 @@ function fixture(t) {
   return {store,db,feed,reading,load,reports:createCompanyReports({db,feed,now:()=>AT})};
 }
 
-test('distinct source IDs sharing an official host keep separate catalogue, follow and report identities after refresh',t=>{
+test('distinct source IDs sharing an official host keep separate catalogue, follow and report identities after refresh',async t=>{
   const f=fixture(t);f.load([['source-a','Subsidiary A'],['source-b','Subsidiary B']]);
   assert.deepEqual(f.feed.companies().items.map(company=>[company.id,company.name]),[['source-a','Subsidiary A'],['source-b','Subsidiary B']]);
   f.reading.followAcceptedCompany('alice','source-a');
   assert.deepEqual(f.reading.follows('alice').items.map(item=>item.companyId),['source-a']);
-  assert.equal(f.reports.report('source-a').companyId,'source-a');assert.equal(f.reports.report('source-a').hiringRoles.sampleSize,1);
-  assert.equal(f.reports.report('source-b').companyId,'source-b');assert.equal(f.reports.report('source-b').hiringRoles.sampleSize,1);
+  assert.equal((await f.reports.report('source-a')).companyId,'source-a');assert.equal((await f.reports.report('source-a')).hiringRoles.sampleSize,1);
+  assert.equal((await f.reports.report('source-b')).companyId,'source-b');assert.equal((await f.reports.report('source-b')).hiringRoles.sampleSize,1);
   for(const id of ['source-a','source-b'])assert.deepEqual(f.feed.companyPositions(id,{viewer:{account:{id:'alice'},access:{fullAccess:true}}}).items.map(job=>job.company.id),[id]);
   f.load([['source-b','Subsidiary B'],['source-a','Subsidiary A']]);
   assert.equal(f.feed.company('source-a').id,'source-a');assert.equal(f.feed.company('source-b').id,'source-b');
