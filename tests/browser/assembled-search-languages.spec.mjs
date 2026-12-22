@@ -203,6 +203,7 @@ test('lost real option acknowledgement reads committed canonical revision withou
 
 test('the reading-state check verifies real persisted choices after fresh sign-in', async ({ page }) => {
   multilingual();
+  runtime.app.feed.ensureCompanySetup('assembled'); runtime.grantPlus(); // Still being set up, so a Plus reader can request its priority.
   await page.goto(runtime.origin);
   await login(page);
   const read = async path => {
@@ -215,7 +216,6 @@ test('the reading-state check verifies real persisted choices after fresh sign-i
   await expect(page.locator('[data-job="language-fr"]')).toBeVisible();
   const [search] = (await read('/api/v1/searches')).json.items;
   const reading = await exerciseReadingState(page, read, search, 'https://example.org/careers/1');
-  runtime.app.feed.ensureCompanySetup('assembled'); runtime.grantPlus(); // Still being set up, so a Plus reader can request its priority.
   await page.goto(runtime.origin + '/#request');
   await page.locator('#request-query').fill('Assembled Company');
   await page.locator('#request-form button[type=submit]').click();
