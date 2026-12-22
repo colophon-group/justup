@@ -49,6 +49,8 @@ export function policyState(config={},locale='en') {
     locale,reviewedLocale:reviewed?target:null,fallback:reviewed&&target!==locale};
 }
 export function policyScopes(config) {return Object.fromEntries(POLICY_LOCALES.map(locale=>{const policy=policyState(config,locale),binding=assetBinding(config,policy.reviewedLocale??locale,policy);return [locale,{...policy,...(binding?{assetProof:binding}:{})}];}));}
+/** Whether sign-in and search are open in at least one language. */
+export const admitsReaders = config => Object.values(policyScopes(config)).some(policy => policy.reviewed);
 export function policyJson(value) {
   if(value===undefined)return undefined;
   if(typeof value!=='string'||value.length>8192)throw new TypeError('Invalid policy locale configuration.');

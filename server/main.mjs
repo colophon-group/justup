@@ -8,10 +8,11 @@ import { openStore } from './store.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
 import { LIVE_MARK, PREPARING_MARK, connectDatabase, reportRefusal, setMark, deletionJournalPath } from './database.mjs';
 import { createDatabase } from './create-database.mjs';
+import { deleteSetAside, recreateDatabase } from './recreate-database.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createHandler } from './http.mjs';
-import { validatePolicyConfig,policyJson,policyScopes } from './policies.mjs';
+import { admitsReaders,validatePolicyConfig,policyJson } from './policies.mjs';
 import { runtimeEnv, booleanEnv, integerEnv } from './config.mjs';
 import { validateTrustedIngressConfig } from './ingress.mjs';
 import { createMaintenance } from './maintenance.mjs';
@@ -34,7 +35,7 @@ async function composeServices({ store, config, now, serviceFactories, authFacto
   const tasks = createTasks({ db: store.db, now });
   let auth;
   const accessForAccount=id=>auth?.accessForAccount?.(id)??null;
-  const visitorAvailability=()=>available()&&Object.values(policyScopes(config)).some(p=>p.reviewed);
+  const visitorAvailability=()=>available()&&admitsReaders(config);
   const services = serviceFactories.flatMap((factory) => factory({ db: store.db, feed, tasks, config, now, accessForAccount,visitorAvailability,recordDeletion }));
   services.push(createSignInCodes({db:store.db,config,now,mailReady:()=>config.readiness?.().capabilities?.signInCodes===true}));
   const billing=createStripeBillingApi({db:store.db,tasks,config,now,report,
@@ -63,6 +64,7 @@ export async function createApplication({ config = {}, now = Date.now, serviceFa
   try {
     assertRestoredBillingSettled(store.db);
     const journal = openDeletionJournal({ db: store.db, path: deletionJournalPath(path), now, report });
+    if (admitsReaders(config)) journal.noteOpening();
     let maintenance = null;
     const { feed, tasks, services, auth } = await composeServices({ store, config, now, serviceFactories, authFactory,
       recordDeletion: journal.record, available: () => maintenance?.accountsClean() === true, report });
@@ -162,6 +164,16 @@ async function command(args) {
     if (!dbPath) throw new Error('Set explicit JUSTUP_DB_PATH.');
     createDatabase(dbPath, { sharedState });
     console.log(JSON.stringify({ database: 'created', schemaVersion: SCHEMA_VERSION }));
+  } else if (args[0] === '--recreate-database' && args.length <= 2 || args[0] === '--delete-set-aside' && args.length === 1) {
+    const dbPath = runtimeEnv(process.env, 'DB_PATH'), sharedState = booleanEnv(process.env, 'SHARED_STATE') === true;
+    process.umask(sharedState ? 0o007 : 0o077);
+    if (!dbPath) throw new Error('Set explicit JUSTUP_DB_PATH.');
+    if (args[0] === '--delete-set-aside') console.log(JSON.stringify({ setAside: 'deleted', folders: deleteSetAside({ dbPath }) }));
+    else {
+      if (sharedState && args.length < 2) throw new Error('Name the file that the host writes when the site opens.');
+      const setAside = recreateDatabase({ dbPath, openedPath: args[1], sharedState });
+      console.log(JSON.stringify({ database: 'created', schemaVersion: SCHEMA_VERSION, setAside }));
+    }
   } else if (args[0] === '--prepare-restored-db' && args.length === 2) {
     // Preparation reads only the live path (to refuse it and to find the deletion journal
     // beside it) and the state mode, never the serving configuration or its secrets.
@@ -189,7 +201,7 @@ async function command(args) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid application port.');
     application.server.listen(port, '127.0.0.1');
     for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { application.close().then(() => process.exit(0)); });
-  } else throw new Error('Usage: node server/main.mjs [--create-database | --prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
+  } else throw new Error('Usage: node server/main.mjs [--create-database | --recreate-database [/volume/<file that says the site was open>] | --delete-set-aside | --prepare-restored-db /private/restored.sqlite | --new-deletion-journal]');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try { await command(process.argv.slice(2)); }

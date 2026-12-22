@@ -25,7 +25,7 @@ const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema W
 const stored = (db, { kind, id }) => hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id));
 
 // The first line is {journal,since}: the journal's identity and the time from
-// which it is complete. Then {at,kind,id} per deletion, and {kept} for a
+// which it is complete. {opened} follows when the site was open to readers, or may have been. Then {at,kind,id} per deletion, and {kept} for a
 // deletion whose transaction rolled back.
 function read(path) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -37,27 +37,29 @@ function read(path) {
   } finally { closeSync(fd); }
   // An append cut short has no newline, and its SQL transaction never committed.
   const whole = text.slice(0, text.lastIndexOf('\n') + 1), entries = [];
+  let opened = null;
   try {
     const [head, ...lines] = whole.split('\n').slice(0, -1).map(line => JSON.parse(line));
     if (!exact(head, 'journal,since') || !ID.test(head.journal) || !Number.isSafeInteger(head.since)) throw new Error();
     for (const line of lines) {
       if (exact(line, 'kept')) { for (const entry of entries) if (entry.id === line.kept) entry.kept = true; }
       else if (exact(line, 'at,kind,id') && Number.isSafeInteger(line.at) && Object.hasOwn(TABLES, line.kind) && ID.test(line.id)) entries.push({ ...line, kept: false });
+      else if (exact(line, 'opened') && Number.isSafeInteger(line.opened)) opened ??= line.opened;
       else throw new Error();
     }
-    return { journal: head.journal, since: head.since, entries, bytes: Buffer.byteLength(whole), torn: whole !== text };
+    return { journal: head.journal, since: head.since, opened, entries, bytes: Buffer.byteLength(whole), torn: whole !== text };
   } catch { throw Object.assign(new Error('The deletion journal is damaged.'), { code: 'deletion_journal_damaged' }); }
 }
 
 export function syncDirectory(path) { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
 
 // `put` moves the finished file to its place: a rename replaces what is there, a link fails.
-function place(path, { journal, since, entries }, put) {
+function place(path, { journal, since, opened, entries }, put) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     const fd = openSync(temporary, 'wx', 0o600);
     try {
-      writeFileSync(fd, [{ journal, since }, ...entries.map(({ at, kind, id }) => ({ at, kind, id }))].map(line => `${JSON.stringify(line)}\n`).join(''));
+      writeFileSync(fd, [{ journal, since }, ...(opened === null ? [] : [{ opened }]), ...entries.map(({ at, kind, id }) => ({ at, kind, id }))].map(line => `${JSON.stringify(line)}\n`).join(''));
       fsyncSync(fd);
     } finally { closeSync(fd); }
     put(temporary, path);
@@ -90,7 +92,7 @@ function mismatch(note, { journal, since, entries }) {
 // reservation, so API processes sharing the database never interleave.
 // `report` receives {event} objects for the operator.
 export function openDeletionJournal({ db, path, now = Date.now, report = () => {} }) {
-  if (path === null) return { ok: () => true, record() {}, settle() {}, maintain() {} };
+  if (path === null) return { ok: () => true, noteOpening() {}, record() {}, settle() {}, maintain() {} };
   // The latest recorded deletion, until its transaction is known to have committed.
   let unsettled = null, working = true, clockReported = false;
   // The file and its length after the last append, which spare the next one a full read.
@@ -163,7 +165,7 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
       transaction(db, () => {
         const state = current(), at = currentTime(), cutoff = now() - DELETION_RETENTION_MS;
         writeNote(db, { journal: state.journal, at, last: newest(state.entries) });
-        if (state.entries.some(entry => entry.at <= cutoff)) write(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1),
+        if (state.entries.some(entry => entry.at <= cutoff)) write(path, { journal: state.journal, since: Math.max(state.since, cutoff + 1), opened: state.opened,
           entries: state.entries.filter(entry => entry.at > cutoff && !entry.kept) });
         end = null;
       });
@@ -187,7 +189,11 @@ export function openDeletionJournal({ db, path, now = Date.now, report = () => {
     if (kept.length) { append({ kept: last.id }); last.kept = true; }
     writeNote(db, { journal: state.journal, at: currentTime(), last: newest(state.entries) });
   });
-  return { ok: () => working, record, settle, maintain };
+  // Before the first reader is let in. It stays in the journal for good, also when a restored database is older.
+  function noteOpening() {
+    transaction(db, () => { if (current().opened === null) append({ opened: now() }); });
+  }
+  return { ok: () => working, noteOpening, record, settle, maintain };
 }
 
 // The journal of a new database: its note first, then its file, which fails with EEXIST when a journal is there.
@@ -195,7 +201,7 @@ export function noteNewDeletionJournal({ db, now = Date.now }) {
   const journal = randomUUID(), at = now();
   createNote(db);
   writeNote(db, { journal, at, last: null });
-  return { journal, since: at, entries: [] };
+  return { journal, since: at, opened: null, entries: [] };
 }
 export const placeNewDeletionJournal = (path, state) => place(path, state, linkSync);
 
@@ -214,7 +220,8 @@ export function startNewDeletionJournal({ db, path, now = Date.now }) {
       renameSync(path, `${path}.${randomUUID()}.old`);
     }
     const journal = randomUUID(), at = Math.max(now(), note?.seen_at ?? 0);
-    write(path, { journal, since: at, entries: [] });
+    // Only the old one knew whether the site was ever open.
+    write(path, { journal, since: at, opened: at, entries: [] });
     writeNote(db, { journal, at, last: null });
   });
 }
@@ -227,4 +234,12 @@ export function deletionsToReplay({ db, path }) {
   const problem = mismatch(note, state);
   if (problem) throw new Error(problem);
   return { deletions: state.entries.filter(entry => !entry.kept && stored(db, entry)), lastEntryAt: newest(state.entries)?.at ?? null };
+}
+
+// What the journal knows of readers: whether the site was open, and whether somebody deleted something. Throws when the
+// journal is not whole or is not the one the database noted.
+export function readerTraces({ db, path }) {
+  const state = read(path), note = readNote(db), problem = note ? mismatch(note, state) : 'The database has no note of its deletion journal.';
+  if (problem || state.torn) throw new Error(problem ?? 'The deletion journal ends in the middle of a line.');
+  return { opened: state.opened !== null, deletions: state.entries.some(entry => Object.hasOwn(TABLES, entry.kind)) };
 }

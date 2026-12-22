@@ -13,9 +13,14 @@ import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
 export const LIVE_MARK = 0x4A555354;
 // "JUSP": a copy whose preparation has begun. It is never prepared a second time.
 export const PREPARING_MARK = 0x4A555350;
+// "JUSA": the database of a site that was never open, on its way out. No program opens it any more.
+export const ASIDE_MARK = 0x4A555341;
 const HEADER_BYTES = 100, SIGNATURE = Buffer.from('SQLite format 3\0', 'latin1');
 const CAUSES = ['database_missing', 'database_empty', 'database_unreadable', 'database_other_release', 'database_not_live', 'database_half_prepared',
-  'database_has_old_wal', 'database_no_journal_note', 'database_exists', 'database_journal_left'];
+  'database_has_old_wal', 'database_no_journal_note', 'database_exists', 'database_journal_left',
+  // From --recreate-database and --delete-set-aside, the first also from --create-database.
+  'database_recreation_begun', 'site_was_opened', 'opening_unknown', 'database_in_use', 'database_damaged', 'database_has_accounts', 'database_has_visitors',
+  'database_has_billing', 'database_has_other_data', 'database_has_deletions', 'deletion_journal_unknown', 'database_has_no_import'];
 export const refusal = code => Object.assign(new Error(`The application database was refused: ${code}.`), { code });
 
 export const isThere = path => { try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };
@@ -51,10 +56,11 @@ function readHeader(path) {
 // - copy: a database to prepare, with the live mark or without. It stands alone.
 // - any: a live database or a copy, for the command that starts a new deletion journal for either.
 // - preparing: a copy that prepareRestoredDatabase has begun with.
+// - aside: a live database of this or an earlier release, or one that recreateDatabase has begun with.
 export function checkDatabase(path, { state = 'live' } = {}) {
-  const { schema, mark, usesLog } = readHeader(path), isLive = mark === LIVE_MARK;
-  if (schema !== SCHEMA_VERSION) throw refusal('database_other_release');
-  if (state === 'live' ? !isLive : state === 'preparing' && mark !== PREPARING_MARK) throw refusal('database_not_live');
+  const { schema, mark, usesLog } = readHeader(path), isLive = mark === LIVE_MARK || state === 'aside' && mark === ASIDE_MARK;
+  if (state === 'aside' ? !schema || schema > SCHEMA_VERSION : schema !== SCHEMA_VERSION) throw refusal('database_other_release');
+  if (['live', 'aside'].includes(state) ? !isLive : state === 'preparing' && mark !== PREPARING_MARK) throw refusal('database_not_live');
   if (['copy', 'any'].includes(state) && mark === PREPARING_MARK) throw refusal('database_half_prepared');
   // SQLite writes a log or a journal that lies beside a file into it, also one that another database left. A copy has none of
   // its own. A new or a prepared database has no log before its first opening, which changes the header before it makes one;
@@ -75,7 +81,7 @@ export function connectDatabase(path, { state = 'live', readOnly = false } = {})
   // These modes never create a file, also when it disappears after the check.
   const db = open(`${pathToFileURL(resolve(path)).href}?mode=${readOnly ? 'ro' : 'rw'}`, { readOnly });
   try {
-    assertCurrentSchema(db);
+    if (state !== 'aside') assertCurrentSchema(db);
     // What SQLite reads, with the log, has to say the same as the file.
     if (db.prepare('PRAGMA application_id').get().application_id !== mark) throw refusal('database_not_live');
     return db;
@@ -104,9 +110,18 @@ export function truncateLog(db) {
 
 // Leaves the log first: everything written before is then in the file itself, the mark follows it there,
 // and no log stays beside the file. The next opening by a service starts a new log.
-export function setMark(db, mark) {
-  if (db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete') throw new Error('Another program is using this database file.');
-  db.exec(`PRAGMA application_id = ${mark}`);
+// `check` runs when no other program has the file open, and the mark is not set when it throws.
+export function setMark(db, mark, check = () => {}) {
+  const inUse = () => Object.assign(new Error('Another program is using this database file.'), { code: 'database_in_use' });
+  if (db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete') throw inUse();
+  db.exec('BEGIN EXCLUSIVE');
+  try {
+    // Another program may have started a log in between.
+    if (db.prepare('PRAGMA journal_mode').get().journal_mode !== 'delete') throw inUse();
+    check();
+    db.exec(`PRAGMA application_id = ${mark}`);
+    db.exec('COMMIT');
+  } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
 }
 
 // Ends a command whose database was refused with one line for the operator. False for any other error.

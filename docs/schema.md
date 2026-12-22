@@ -9,7 +9,7 @@ The application SQLite schema epoch is **12**. `PRAGMA user_version`, `/api/v1/v
 auth-owned restore receipt report this same epoch. `server/schema.mjs` owns the epoch; each feature module
 creates its own tables with `CREATE TABLE IF NOT EXISTS` when it is constructed.
 
-There is no migration between epochs. A database of another epoch, or one that lacks `justup_jobs` or
+There is no migration between epochs. A site that was never open can [start over](#start-over-before-the-site-opens). A database of another epoch, or one that lacks `justup_jobs` or
 `justup_companies`, is refused.
 
 Ingest runs, accepted search configurations, runner heartbeat messages, source-coverage snapshots and model
@@ -77,6 +77,37 @@ A backup keeps both. Postings first listed after the backup was made get the tim
 database.
 
 No response contains these fields.
+
+## Start over before the site opens
+
+`node server/main.mjs --recreate-database <file>` replaces the live database of a site that was never open with a new
+one, for example for a release with another epoch. It takes a database of its own epoch or an earlier one, reads
+`JUSTUP_DB_PATH` and `JUSTUP_SHARED_STATE`, and prints `{"database":"created","schemaVersion":<epoch>,"setAside":"<folder>"}`.
+`<file>` is the one the host writes when the site first opens; it has to be named with shared state.
+
+The old database, its side files and its deletion journal move to `set-aside/<time>/` beside the database, which only
+their owner can read. Nothing is deleted. The new database takes over the rows about removed postings and the ledger of
+what the paid providers have cost, with its halts. No earlier backup fits the new database.
+
+The command refuses when readers may have been there, and then moves nothing:
+
+| Cause | When |
+|---|---|
+| `site_was_opened` | The host's file exists, or the deletion journal says that the site was open. The API writes that line before it lets the first reader in. A journal that `--new-deletion-journal` made has it too, because only the lost one knew |
+| `opening_unknown` | The folder of the host's file cannot be read, or is not on the volume of the database |
+| `database_has_accounts`, `database_has_visitors`, `database_has_billing` | One account, one visitor or workspace, or one billing record |
+| `database_has_other_data` | A row in a table that a closed site does not fill, or a row to take over that this release has no place for |
+| `database_has_deletions`, `deletion_journal_unknown` | Somebody deleted something, or the journal is missing, damaged or another database's |
+| `database_in_use` | The API, the runner, an ingest or another call has the database open |
+| `database_damaged` | SQLite finds the file damaged, or a table for readers is missing |
+
+The causes of the table above apply too. A command that was cut off is finished by calling it again. Until then no program
+opens the old database, and `--create-database` refuses with `database_recreation_begun`.
+
+`--delete-set-aside` deletes all folders in `set-aside/` once the live database holds a finished import that began after
+the last of them was made. Before that it refuses with `database_has_no_import`.
+
+A table that a closed site fills has to be named in `recreate-database.mjs`; a row in any other table stops the command.
 
 ## Prepare a restored database
 

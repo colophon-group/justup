@@ -9,7 +9,7 @@ import { dropSearchStages, dropStepRows, initializeJobSearch, mergeTitles, stage
 import { MAX_POSTING_TAGS, postingLanguageTags } from './language-tags.mjs';
 
 import { SCHEMA_VERSION } from './schema.mjs';
-import { checkDatabase, connectDatabase, newDatabase, startLog, truncateLog } from './database.mjs';
+import { checkDatabase, connectDatabase, newDatabase, refusal, startLog, truncateLog } from './database.mjs';
 export { SCHEMA_VERSION } from './schema.mjs';
 export const DAY_MS = 86_400_000;
 export const SOURCE_WINDOW_MS = 14 * DAY_MS;
@@ -140,9 +140,10 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
   const mode = sharedState ? 0o660 : 0o600;
   const sidecars = [`${path}-wal`, `${path}-shm`];
   const file = path !== ':memory:', existing = file && state !== 'new';
+  let mark;
   if (file) {
     // First, so that a refused file keeps its mode and its folder.
-    if (existing) checkDatabase(path, { state });
+    if (existing) mark = checkDatabase(path, { state });
     const directory = lstatSync(dirname(resolve(path)));
     if (!directory.isDirectory() || directory.isSymbolicLink()
         || (sharedState && ((directory.mode & 0o7777) !== 0o2770 || process.umask() !== 0o007))) throw new Error('Shared application storage requires a setgid 02770 directory and umask 0007.');
@@ -154,6 +155,8 @@ export function openStore(path = ':memory:', { sharedState = false, state = 'liv
     startLog(db);
     db.exec(`PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA max_page_count = ${MAX_PAGES}; PRAGMA journal_size_limit = 67108864;`);
     if (file) for (const name of sidecars) applyStorageMode(name, mode, true);
+    // From here the connection keeps recreateDatabase out. It may have come in just before.
+    if (existing && db.prepare('PRAGMA application_id').get().application_id !== mark) throw refusal('database_not_live');
   } catch (error) {
     db.close();
     throw error;
