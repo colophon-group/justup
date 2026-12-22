@@ -362,10 +362,10 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,availabi
     // arrive before the check that records the charge.
     if(reference.customerId&&!CLOSING_EVENTS.includes(event.type)&&!db.prepare('SELECT 1 FROM justup_billing_accounts WHERE customer_id=?').get(reference.customerId))reportUnknownCustomer(reference.customerId);
     transaction(db,()=>{
-      if(!reference.customerId)db.prepare(`INSERT INTO justup_billing_charges(charge_id,recorded_at,read_at,dispute_reported) VALUES(?,?,0,1)
-        ON CONFLICT(charge_id) DO UPDATE SET dispute_reported=1`).run(reference.resourceId,now());
+      if(reference.chargeId)db.prepare(`INSERT INTO justup_billing_charges(charge_id,recorded_at,read_at,dispute_reported) VALUES(?,?,0,1)
+        ON CONFLICT(charge_id) DO UPDATE SET dispute_reported=1`).run(reference.chargeId,now());
       db.prepare(`UPDATE justup_billing_accounts SET next_check_at=? WHERE closing_revision=0
-        AND (customer_id=? OR account_id=(SELECT account_id FROM justup_billing_charges WHERE charge_id=?))`).run(now(),reference.customerId,reference.resourceId);
+        AND (customer_id=? OR account_id=(SELECT account_id FROM justup_billing_charges WHERE charge_id=?))`).run(now(),reference.customerId,reference.chargeId);
     });
     return {status:200,body:{received:true}};
   }

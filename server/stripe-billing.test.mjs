@@ -206,14 +206,14 @@ test('a refund of an earlier period does not end the current one',async t=>{
   await f.settle();assert.equal(f.access().kind,'paid');assert.equal(f.state.subscription.status,'active');
 });
 
-for(const earlier of [false,true])test(`a dispute on ${earlier?'an earlier':'the current'} charge keeps the paid period and stops the renewal`,async t=>{
+for(const [earlier,disputeId] of [[false,'du_Owner'],[true,'du_Owner'],[true,'dp_Owner']])test(`a dispute (${disputeId.slice(0,3)}) on ${earlier?'an earlier':'the current'} charge keeps the paid period and stops the renewal`,async t=>{
   const f=await fixture(t);f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();
   if(earlier)for(let week=0;week<2;week++){f.advance(604_800_000);f.renew('paid');await f.settle();}
   const until=f.access().until;(f.state.charges?.ch_Owner??f.state.charge).disputed=true;
-  f.api.handleWebhook(f.notification('evt_Dispute',{id:'dp_Owner',object:'dispute',livemode:false,charge:'ch_Owner'},'charge.dispute.created'));
+  f.api.handleWebhook(f.notification('evt_Dispute',{id:disputeId,object:'dispute',livemode:false,charge:'ch_Owner'},'charge.dispute.created'));
   assert.equal(await f.settle(),1);assert.equal(f.state.subscription.cancel_at_period_end,true);assert.equal(f.access().kind,'cancelled');assert.equal(f.access().until,until);
   // A dispute on a charge nobody here paid is ignored.
-  f.api.handleWebhook(f.notification('evt_Other',{id:'dp_Other',object:'dispute',livemode:false,charge:'ch_Unknown'},'charge.dispute.created'));assert.equal(await f.settle(),0);
+  f.api.handleWebhook(f.notification('evt_Other',{id:'du_Other',object:'dispute',livemode:false,charge:'ch_Unknown'},'charge.dispute.created'));assert.equal(await f.settle(),0);
 });
 
 test('a reader who asks for a check while one waits gets that one',async t=>{
@@ -888,7 +888,7 @@ test('a verified event of an unknown customer is reported once and one that ends
 const DAY=86_400_000;
 async function subscriber(t,options={}){const f=await durableFixture(t,{...options,storage:{sessionTtlMs:60*DAY,...options.storage}});f.start();await f.settle();f.paid();f.api.handleWebhook(f.notification());await f.settle();assert.equal(f.access().kind,'paid');
   return Object.assign(f,{end:()=>f.state.subscription.items.data[0].current_period_end*1000});}
-const dispute=(f,charge='ch_Owner')=>f.api.handleWebhook(f.notification('evt_Dispute',{id:'dp_Owner',object:'dispute',livemode:false,charge},'charge.dispute.created'));
+const dispute=(f,charge='ch_Owner')=>f.api.handleWebhook(f.notification('evt_Dispute',{id:'du_Owner',object:'dispute',livemode:false,charge},'charge.dispute.created'));
 // The renewal of the running period: a draft, then (`failed`) an open invoice whose first attempt failed.
 async function renewal(f,failed){f.advance(f.end()-f.now()+60_000);f.renew('draft');await f.settle();if(failed){f.advance(3_600_000);f.state.subscription.status='past_due';Object.assign(f.state.invoice,{status:'open',attempt_count:1});await f.settle();assert.equal(f.access().kind,'past_due');}}
 

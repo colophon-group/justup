@@ -50,16 +50,18 @@ test('approved test prices expose their actual recurring offer and reject incomp
 test('webhook references ignore event time and owner metadata and reject cross-account or live resources',()=>{
   const value={id:'evt_Update',object:'event',livemode:false,type:'customer.subscription.updated',created:SECOND+999999,
     data:{object:{id:'sub_Owner',object:'subscription',livemode:false,customer:binding.customerId,metadata:{accountId:'attacker'}}}};
-  assert.deepEqual(stripeEventReference(value,{accountId:'acct_Sandbox'}),{eventId:'evt_Update',kind:'subscription',resourceId:'sub_Owner',customerId:binding.customerId});
-  value.created=1;assert.equal(stripeEventReference(value,{accountId:'acct_Sandbox'}).resourceId,'sub_Owner');
+  assert.deepEqual(stripeEventReference(value,{accountId:'acct_Sandbox'}),{customerId:binding.customerId,chargeId:null});
+  value.created=1;assert.equal(stripeEventReference(value,{accountId:'acct_Sandbox'}).customerId,binding.customerId);
   assert.equal(stripeEventReference({...value,type:'customer.created'},{accountId:'acct_Sandbox'}),null);
   assert.equal(stripeEventReference({...value,type:'__proto__'},{accountId:'acct_Sandbox'}),null);
   for(const mutate of [v=>v.account='acct_Other',v=>v.context='acct_Organization',v=>v.livemode=true,
     v=>v.data.object.livemode=true,v=>v.data.object.object='customer']){
     const event=structuredClone(value);mutate(event);assert.throws(()=>stripeEventReference(event,{accountId:'acct_Sandbox'}));
   }
-  assert.deepEqual(stripeEventReference({...value,type:'charge.dispute.created',data:{object:{id:'dp_Dispute',object:'dispute',livemode:false,charge:'ch_Paid'}}},
-    {accountId:'acct_Sandbox'}),{eventId:'evt_Update',kind:'charge',resourceId:'ch_Paid',customerId:null});
+  const disputed=(id,charge='ch_Paid')=>stripeEventReference({...value,type:'charge.dispute.created',data:{object:{id,object:'dispute',livemode:false,charge}}},{accountId:'acct_Sandbox'});
+  // Stripe sends `du_`. Nothing reads the ID of a dispute, so its form does not matter.
+  for(const id of ['du_Dispute','dp_Dispute'])assert.deepEqual(disputed(id),{customerId:null,chargeId:'ch_Paid'});
+  for(const charge of [null,'ch_../Other','pi_Paid'])assert.throws(()=>disputed('du_Dispute',charge),{code:'billing_evidence_invalid'});
 });
 
 test('hosted URLs and checkout fields cannot redirect to arbitrary or live sessions',()=>{
