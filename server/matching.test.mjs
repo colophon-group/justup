@@ -50,7 +50,8 @@ function setup(t, { count = 10, decisions = () => 'accepted', matching = {}, pro
   const ledger = createSpendLedger({ db, limits: { [JEV_PROVIDER]: limits }, now: () => time });
   const provider = suppliedProvider ?? createFakeJevClient({ ledger, now: () => time, onRequest: () => { calls++; },
     decide: (posting) => decisions(jobs.find((j) => j.title === posting.title)) });
-  const service = createMatchingService({ db, feed, tasks, provider, ledger, config: { matching }, ownerAuthority:authority,revisionIsCurrent:()=>true, now: () => time });
+  const { batchSize, ...settings } = matching;
+  const service = createMatchingService({ db, feed, tasks, provider, ledger, config: { matching: settings }, ...(batchSize ? { batchSize } : {}), ownerAuthority:authority,revisionIsCurrent:()=>true, now: () => time });
   const page = (overrides = {}) => service.page({ ownerId: owner, searchId: 'search-1', revision: 1,
     configuration, jobs: feed.eligibleJobs(), viewer, coverage: feed.coverage(), generation, ...overrides });
   const run = async () => { const task = tasks.claim(); assert(task, 'expected queued work'); return service.runTask(task); };
@@ -401,6 +402,8 @@ test('checks stay one page of accepted rows ahead of what the reader has fetched
     // Fetching the next page moves the reader on, and checking resumes.
     s.page({ limit: 13 }); assert(pending()); await s.run(); assert.equal(s.calls(), expected + 1);
   }
+  const { db, feed, tasks } = setup(t);
+  assert.throws(() => createMatchingService({ db, feed, tasks, config: { matching: { batchSize: 12 } } }), /Invalid matching bounds/, 'postings per request are no setting');
   for (const lookahead of [11, 49, 12.5]) assert.throws(() => setup(t, { matching: { lookahead } }), /Invalid matching bounds/);
 });
 

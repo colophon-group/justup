@@ -6,13 +6,14 @@ import assert from 'node:assert/strict';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { randomBytes,createHash } from 'node:crypto';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
+import { deletionJournalPath } from './deletion-journal.mjs';
 import { createAuth } from './auth.mjs';
 import { createIntentService } from './intent.mjs';
 import { createCompanyService } from './companies.mjs';
 import { createMatchingService } from './matching.mjs';
 import { CLASSIFIER_VERSION } from './jev.mjs';
-import { createVisitorIdentity,createVisitorService,visitorPrivateGeneration } from './visitor.mjs';
-import { existsSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync,unlinkSync } from 'node:fs';
+import { createVisitorIdentity,createVisitorService } from './visitor.mjs';
+import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname,join } from 'node:path';
 import { createProductRecords } from './product-records.mjs';
@@ -23,7 +24,7 @@ import { request as httpRequest } from 'node:http';
 const START=Date.parse('2026-10-31T12:00:00Z'),DAY=86_400_000,ORIGIN='https://preview.example.org';
 const EMPTY_WORKSPACE={revision:0,state:{activeSearchId:null,drafts:{}},viewed:[],recoveredDrafts:[]};
 async function assertEmptyBootstrap(c){const workspace=await c.request('/visitor/workspace'),searches=await c.request('/visitor/searches');assert.equal(workspace.status,200);assert.deepEqual(workspace.body,EMPTY_WORKSPACE);assert.equal(searches.status,200);assert.deepEqual(searches.body,{items:[]});}
-function diskRuntime(t){const dir=mkdtempSync(join(tmpdir(),'justup-visitor-workspace-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const backupDir=join(dir,'backups'),privateGenerationPath=join(dir,'private-generation');mkdirSync(backupDir);writeFileSync(privateGenerationPath,'00000000-0000-4000-8000-000000000000\n');return {dbPath:join(dir,'state.sqlite'),privateGenerationPath,backupDir};}
+function diskRuntime(t){const dir=mkdtempSync(join(tmpdir(),'justup-visitor-workspace-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));return {dbPath:join(dir,'state.sqlite')};}
 const FILTERS=['companyInclude','companyExclude','titleAny','locations','workplaces','employmentTypes','postingLanguages','seniority'];
 // A model client whose availability the test switches, as an outage would.
 const availableWhen=(on,client)=>({...client,available:workload=>on()&&client.available(workload)});
@@ -252,12 +253,12 @@ test('clearing the only draft reclaims visitor capacity and revokes old pairs wh
   const cleared=await c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:1,activeSearchId:null,drafts:{}}});assert.equal(cleared.body.revision,2);assert.equal(cleared.body.viewed.length,1);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,1);
 });
 
-test('draft bootstrap and clearing require current policy and the real deletion barrier even during a model outage',async t=>{
+test('draft bootstrap and clearing require current policy even during a model outage',async t=>{
   const runtime=diskRuntime(t),s=await setup(t,{runtime,modelAvailable:false}),c=s.client();await c.session();const body={expectedRevision:0,activeSearchId:null,drafts:{new:'Private unsent draft'}};
   s.config.policiesReviewed=false;assert.equal((await c.request('/visitor/workspace',{method:'PATCH',body})).status,503);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
   s.config.policiesReviewed=true;s.identity.refreshAvailability();assert.equal((await c.request('/visitor/workspace',{method:'PATCH',body})).status,200);
-  writeFileSync(runtime.privateGenerationPath+'.pending','foreign marker');assert.equal((await c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:1,activeSearchId:null,drafts:{}}})).status,503);
-  assert.equal(JSON.parse(s.app.store.db.prepare('SELECT state_json FROM justup_workspaces').get().state_json).drafts.new,body.drafts.new);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,1);unlinkSync(runtime.privateGenerationPath+'.pending');assert.equal(s.modelCalls(),0);
+  s.config.policiesReviewed=false;assert.equal((await c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:1,activeSearchId:null,drafts:{}}})).status,503);
+  assert.equal(JSON.parse(s.app.store.db.prepare('SELECT state_json FROM justup_workspaces').get().state_json).drafts.new,body.drafts.new);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,1);assert.equal(s.modelCalls(),0);
 });
 
 test('visitor submits, edits and retries its own search with filtered exact hidden count',async t=>{
@@ -302,7 +303,7 @@ test('verified sign-in appends searches and transfers draft and viewed state ide
   const before=s.modelCalls(),login=await c.login('one');assert.equal(login.status,200);assert.equal(login.body.visitorHandoff.status,'complete');assert.equal(c.jar.get('__Host-justup_visitor'),'');assert.equal(s.modelCalls(),before);
   const list=await c.request('/searches');assert.equal(list.body.items.length,2);assert.equal(list.body.items.find(j=>j.id===id).configuration.schemaVersion,1);
   const workspace=await c.request('/workspace');assert.equal(workspace.body.state.drafts[id],'Unsent refinement');assert.equal(workspace.body.viewed[0].jobId,'visible-accepted');
-  assert.deepEqual(s.app.withPrivateTransaction(()=>s.visitor.handoff(visitorToken,{db:s.app.store.db,accountId:'one'})),{status:'complete'});assert.deepEqual(s.app.withPrivateTransaction(()=>s.visitor.handoff(visitorToken,{db:s.app.store.db,accountId:'two'})),{status:'none'});
+  assert.deepEqual(s.app.store.transaction(()=>s.visitor.handoff(visitorToken,{db:s.app.store.db,accountId:'one'})),{status:'complete'});assert.deepEqual(s.app.store.transaction(()=>s.visitor.handoff(visitorToken,{db:s.app.store.db,accountId:'two'})),{status:'none'});
   assert.equal(s.identity.fromToken(visitorToken),null);await c.request('/session/logout',{method:'POST',body:{}});assert.equal((await c.session()).body.visitor,null);await assertEmptyBootstrap(c);
 });
 
@@ -341,8 +342,9 @@ test('workspace CAS preserves concurrent edits and durable sign-in draft recover
   accountWorkspace=(await c.request('/workspace')).body;assert.equal(accountWorkspace.state.drafts.new,'Member draft');assert.deepEqual(accountWorkspace.recoveredDrafts.map(d=>d.text),['Visitor draft']);
   const saved=await c.request('/workspace',{method:'PATCH',body:{expectedRevision:accountWorkspace.revision,activeSearchId:null,drafts:{new:'Member autosave'}}});assert.equal(saved.body.recoveredDrafts.length,1);
   const recovered=saved.body.recoveredDrafts[0],used=await c.request(`/workspace/recovered-drafts/${recovered.id}`,{method:'POST',body:{expectedRevision:saved.body.revision,action:'use'}});assert.equal(used.status,200);assert.equal(used.body.state.drafts.new,'Visitor draft');assert.equal(used.body.recoveredDrafts[0].text,'Member autosave');
-  const other=s.client();await other.session();await other.login('two');const otherRevision=(await other.request('/workspace')).body.revision;assert.equal((await other.request(`/workspace/recovered-drafts/${recovered.id}`,{method:'POST',body:{expectedRevision:otherRevision,action:'discard'}})).status,404);
-  const discarded=await c.request(`/workspace/recovered-drafts/${recovered.id}`,{method:'POST',body:{expectedRevision:used.body.revision,action:'discard'}});assert.equal(discarded.body.recoveredDrafts.length,0);
+  const swapped=used.body.recoveredDrafts[0];assert.notEqual(swapped.id,recovered.id);assert.equal((await c.request(`/workspace/recovered-drafts/${recovered.id}`,{method:'POST',body:{expectedRevision:used.body.revision,action:'discard'}})).status,404);
+  const other=s.client();await other.session();await other.login('two');const otherRevision=(await other.request('/workspace')).body.revision;assert.equal((await other.request(`/workspace/recovered-drafts/${swapped.id}`,{method:'POST',body:{expectedRevision:otherRevision,action:'discard'}})).status,404);
+  const discarded=await c.request(`/workspace/recovered-drafts/${swapped.id}`,{method:'POST',body:{expectedRevision:used.body.revision,action:'discard'}});assert.equal(discarded.body.recoveredDrafts.length,0);
 });
 
 test('a handoff failure rolls back visitor movement, task cancellation, workspace and session insertion',async t=>{
@@ -411,7 +413,7 @@ test('losing the entire first search response reuses the prior stateless ownersh
   for(const storage of ['memory','file'])await t.test(storage,async t=>{
   let runtime={};
   if(storage==='file'){
-    const dir=mkdtempSync(join(tmpdir(),'justup-visitor-retry-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const backupDir=join(dir,'backups'),privateGenerationPath=join(dir,'private-generation');mkdirSync(backupDir);writeFileSync(privateGenerationPath,'00000000-0000-4000-8000-000000000000\n');runtime={dbPath:join(dir,'state.sqlite'),privateGenerationPath,backupDir};
+    const dir=mkdtempSync(join(tmpdir(),'justup-visitor-retry-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));runtime={dbPath:join(dir,'state.sqlite')};
   }
   const s=await setup(t,{runtime}),c=s.client(),session=await c.session();assert.equal(session.body.visitor,null);
   const previous=c.snapshot(),pendingCookie=c.jar.get('__Host-justup_visitor');assert(pendingCookie);assert.equal(JSON.stringify(session.body).includes(pendingCookie),false);
@@ -441,8 +443,8 @@ test('deleted and reclaimed ownership cookies cannot recreate or read a future p
   for(const storage of ['memory','file'])for(const removing of ['session','last-search'])await t.test(`${storage}/${removing}`,async t=>{
     let runtime={};
     if(storage==='file'){
-      const dir=mkdtempSync(join(tmpdir(),'justup-visitor-epoch-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const backupDir=join(dir,'backups'),privateGenerationPath=join(dir,'private-generation');mkdirSync(backupDir);writeFileSync(privateGenerationPath,'00000000-0000-4000-8000-000000000000\n');
-      runtime={dbPath:join(dir,'state.sqlite'),privateGenerationPath,backupDir};
+      const dir=mkdtempSync(join(tmpdir(),'justup-visitor-epoch-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+      runtime={dbPath:join(dir,'state.sqlite')};
     }
     const s=await setup(t,{runtime}),c=s.client();await c.session();const id=await s.create(c),beforeDelete=c.snapshot(),oldToken=c.jar.get('__Host-justup_visitor'),oldOwner=s.identity.fromToken(oldToken).visitor.id;
     const old=s.client();old.restore(beforeDelete);
@@ -574,24 +576,10 @@ test('cleanup erases every expired visitor and old cookie hash without scanning 
   for(const [table,left] of [['justup_visitors',0],['justup_match_verdicts',0],['justup_retired_visitor_tokens',1]])assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n,left,table);
 });
 
-test('no visitor deletion, expiry or handoff touches the backups or the private generation; account deletion does',async t=>{
-  const runtime=diskRuntime(t),s=await setup(t,{runtime}),backup=join(runtime.backupDir,'daily.sqlite');writeFileSync(backup,'synthetic backup');
-  const generation=()=>readFileSync(runtime.privateGenerationPath,'utf8'),before=generation(),c=s.client();
-  const save=(revision,text)=>c.request('/visitor/workspace',{method:'PATCH',body:{expectedRevision:revision,activeSearchId:null,drafts:{new:text}}});
-  await c.session();assert.equal((await save(0,'E')).status,200);assert.equal((await save(1,'')).status,200);
-  await c.session();assert.equal((await save(0,'E')).status,200);assert.equal((await c.request('/visitor/session',{method:'DELETE',body:{}})).status,200);
-  await c.session();const id=await s.create(c);assert.equal((await c.request(`/visitor/searches/${id}`,{method:'DELETE',body:{}})).status,200);
-  await c.session();await s.create(c,'expiring');s.advance(DAY);s.visitor.cleanup();assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_visitors').get().n,0);
-  s.visitor.refreshAvailability();await c.session();await s.create(c,'handed');assert.equal((await c.login('one')).status,200);
-  assert.equal(readFileSync(backup,'utf8'),'synthetic backup');assert.equal(generation(),before);
-  assert.equal((await c.request('/account',{method:'DELETE',body:{}})).status,200);
-  assert.equal(existsSync(backup),false);assert.notEqual(generation(),before);
-});
-
 test('a restored database reaches no visitor from its backup and the first cleanup erases them',async t=>{
   const runtime=diskRuntime(t),s=await setup(t,{runtime}),c=s.client(),restored=join(dirname(runtime.dbPath),'restored.sqlite');await c.session();await s.create(c);
   const cookies=c.snapshot();s.app.store.db.prepare('VACUUM INTO ?').run(restored);
-  await prepareRestoredDatabase({dbPath:restored});
+  await prepareRestoredDatabase({dbPath:restored,journalPath:deletionJournalPath(runtime.dbPath),now:s.time});
   const next=await setup(t,{runtime:{...runtime,dbPath:restored,csrfSecret:s.config.csrfSecret}}),count=table=>next.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n;
   for(const table of ['justup_visitors','justup_searches','justup_workspaces','justup_tasks'])assert.equal(count(table),0,table);
   const again=next.client();again.restore(cookies);assert.equal((await again.request('/visitor/workspace')).status,401);
@@ -647,14 +635,6 @@ test('a draft saved while last-search deletion awaits completion prevents empty-
   assert(s.identity.principal(owner));assert.equal((await c.request('/visitor/workspace')).body.state.drafts.new,'A concurrent draft');
 });
 
-test('a visitor can delete everything while an account deletion is pending, and its marker stays',async t=>{
-  const runtime=diskRuntime(t),s=await setup(t,{runtime}),c=s.client(),marker=runtime.privateGenerationPath+'.pending';await c.session();await s.create(c);
-  writeFileSync(marker,'foreign retained marker');assert.equal(visitorPrivateGeneration(s.config),null);
-  assert.equal((await c.request('/visitor/session',{method:'DELETE',body:{}})).status,200);
-  for(const table of ['justup_visitors','justup_searches','justup_tasks'])assert.equal(s.app.store.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
-  assert.equal(readFileSync(marker,'utf8'),'foreign retained marker');
-});
-
 test('current policy closure revokes existing visitor reads, query writes and queued interpretation/classification while cleanup stays available',async t=>{
   const s=await setup(t,{residual:true}),c=s.client();await c.session();const id=await s.create(c);await s.results(c,id);
   const pending=await c.request(`/visitor/searches/${id}`,{method:'PATCH',body:{query:'Persisted pending edit',requestKey:'pending-edit',expectedRevision:1}});assert.equal(pending.status,202);
@@ -669,8 +649,8 @@ test('current policy closure revokes existing visitor reads, query writes and qu
 });
 
 test('restart with unreviewed policy revokes persisted visitor processing before the new API exposes routes',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'justup-visitor-policy-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const backupDir=join(dir,'backups'),generationPath=join(dir,'private-generation');mkdirSync(backupDir);writeFileSync(generationPath,'00000000-0000-4000-8000-000000000000\n');
-  const runtime={dbPath:join(dir,'state.sqlite'),privateGenerationPath:generationPath,backupDir},old=await setup(t,{runtime}),c=old.client();await c.session();const submitted=await c.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'queued'}}),token=c.jar.get('__Host-justup_visitor');assert.equal(submitted.status,202);
+  const dir=mkdtempSync(join(tmpdir(),'justup-visitor-policy-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const runtime={dbPath:join(dir,'state.sqlite')},old=await setup(t,{runtime}),c=old.client();await c.session();const submitted=await c.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'queued'}}),token=c.jar.get('__Host-justup_visitor');assert.equal(submitted.status,202);
   // A second API instance is the restart proof writer; its database is real and
   // already contains the queued visitor request and the prior enabled proof.
   const next=await setup(t,{runtime,policiesReviewed:false});assert.equal(next.identity.fromToken(token),null);
@@ -678,18 +658,14 @@ test('restart with unreviewed policy revokes persisted visitor processing before
   await next.work('search_intent');assert.equal(next.modelCalls(),0);
 });
 
-test('a live private pending marker stops visitor writes and independent queued work, and proof expiry or wrong build fails closed',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'justup-visitor-barrier-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const backupDir=join(dir,'backups'),generationPath=join(dir,'private-generation');mkdirSync(backupDir);writeFileSync(generationPath,'00000000-0000-4000-8000-000000000000\n');
-  const s=await setup(t,{runtime:{dbPath:join(dir,'state.sqlite'),privateGenerationPath:generationPath,backupDir},residual:true}),c=s.client();await c.session();const id=await s.create(c);await s.results(c,id);
+test('an expired proof or a wrong build stops independent queued work',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'justup-visitor-barrier-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const s=await setup(t,{runtime:{dbPath:join(dir,'state.sqlite')},residual:true}),c=s.client();await c.session();const id=await s.create(c);await s.results(c,id);
   const owner=s.app.store.db.prepare('SELECT owner_id FROM justup_searches WHERE id=?').get(id).owner_id,queue=createVisitorIdentity({db:s.app.store.db,config:s.config,now:s.time});assert(queue.principal(owner));
   assert.equal(createVisitorIdentity({db:s.app.store.db,config:{...s.config,buildIdentity:'other-build'},now:s.time}).principal(owner),null);
   const previous=s.app.store.db.prepare('SELECT checked_at FROM justup_processing_admission').get().checked_at;
   await c.session();await c.session();assert.equal(s.app.store.db.prepare('SELECT checked_at FROM justup_processing_admission').get().checked_at,previous);
-  writeFileSync(generationPath+'.pending','retained');assert.equal(visitorPrivateGeneration(s.config),null);assert.equal(queue.principal(owner),null);
-  const before=s.app.store.db.prepare('SELECT draft_json FROM justup_searches WHERE id=?').get(id).draft_json,count=s.app.store.db.prepare('SELECT count(*) n FROM justup_tasks').get().n;
-  for(const method of ['POST','PATCH']){const path=method==='POST'?'/visitor/searches':`/visitor/searches/${id}`,body={query:'Private text must not persist',requestKey:method,...(method==='PATCH'?{expectedRevision:1}:{})};assert.equal((await c.request(path,{method,body})).status,503);}
-  assert.equal((await s.results(c,id)).status,503);assert.equal(s.app.store.db.prepare('SELECT draft_json FROM justup_searches WHERE id=?').get(id).draft_json,before);assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,count);await s.work('ai_match');assert.equal(s.providerCalls(),0);
-  unlinkSync(generationPath+'.pending');s.advance(90_001);assert.equal(queue.principal(owner),null);s.identity.refreshAvailability();assert(queue.principal(owner));
+  s.advance(90_001);assert.equal(queue.principal(owner),null);s.identity.refreshAvailability();assert(queue.principal(owner));
   s.config.policiesReviewed=false;s.identity.refreshAvailability();assert.equal((await c.request('/visitor/session',{method:'DELETE',body:{}})).status,200);
 });
 
@@ -749,8 +725,8 @@ test('policy-paused stored workspace reads retain current paid viewed access wit
 });
 
 test('persisted account session survives a policy-closed restart while query and company processing stop',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'justup-account-policy-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const backupDir=join(dir,'backups'),generationPath=join(dir,'private-generation');mkdirSync(backupDir);writeFileSync(generationPath,'00000000-0000-4000-8000-000000000000\n');
-  const runtime={dbPath:join(dir,'state.sqlite'),privateGenerationPath:generationPath,backupDir},old=await setup(t,{runtime,realAuth:true}),c=old.client();await c.session();
+  const dir=mkdtempSync(join(tmpdir(),'justup-account-policy-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const runtime={dbPath:join(dir,'state.sqlite')},old=await setup(t,{runtime,realAuth:true}),c=old.client();await c.session();
   const registered=await c.request('/auth/register',{method:'POST',body:{acceptance:{usageVersion:'test-reviewed',locale:'en',adultAndCapable:true},username:'policy-account',password:'Synthetic account password 123!'}});assert.equal(registered.status,201);
   assert.equal((await c.request('/searches',{method:'POST',body:{query:'Engineer',requestKey:'before-restart'}})).status,202);
   assert.equal((await c.request('/company-requests',{method:'POST',body:{input:'Synthetic Unlisted Company',scope:null,requestKey:'company-before-restart'}})).status,202);
@@ -760,17 +736,6 @@ test('persisted account session survives a policy-closed restart while query and
   assert.equal(next.app.store.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,count);await next.work('search_intent');await next.work('company_resolution');assert.equal(next.modelCalls(),0);assert.equal(next.companyCalls(),0);
   assert.equal((await persisted.request('/searches')).status,200);assert.equal((await persisted.request('/company-requests')).status,200);assert.equal((await persisted.request('/workspace')).status,200);
   assert.equal((await persisted.request('/account',{method:'DELETE',body:{password:'Synthetic account password 123!'}})).status,200);assert.equal(next.app.store.db.prepare('SELECT count(*) n FROM justup_searches').get().n,0);
-});
-
-test('account pending deletion blocks new private writes and independent queued inference before commit',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'justup-account-pending-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const backupDir=join(dir,'backups'),generationPath=join(dir,'private-generation');mkdirSync(backupDir);writeFileSync(generationPath,'00000000-0000-4000-8000-000000000000\n');
-  const s=await setup(t,{runtime:{dbPath:join(dir,'state.sqlite'),privateGenerationPath:generationPath,backupDir}}),c=s.client();await c.session();await c.login('one');
-  assert.equal((await c.request('/searches',{method:'POST',body:{query:'Engineer',requestKey:'before-marker'}})).status,202);
-  const queue=createVisitorIdentity({db:s.app.store.db,config:s.config,now:s.time,accessForAccount:id=>s.accounts.get(id)?.access});assert(queue.principal('one'));
-  writeFileSync(generationPath+'.pending','retained');assert.equal(queue.principal('one'),null);
-  const before=s.app.store.db.prepare('SELECT count(*) n FROM justup_tasks').get().n;
-  for(const [path,body]of [['/searches',{query:'Must not persist',requestKey:'denied'}],['/company-requests',{input:'Must not persist',scope:null,requestKey:'denied-company'}],['/workspace',{expectedRevision:0,activeSearchId:null,drafts:{new:'Must not persist'}}]])assert.equal((await c.request(path,{method:path==='/workspace'?'PATCH':'POST',body})).status,503);
-  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_tasks').get().n,before);await s.work('search_intent');assert.equal(s.modelCalls(),0);assert.equal((await c.request('/workspace')).status,200);unlinkSync(generationPath+'.pending');
 });
 
 test('policy revocation during interpretation or classification discards account and visitor private effects',async t=>{
@@ -811,6 +776,14 @@ test('measurement does not consume the visitor cap after repeated last-search de
     assert.equal((await c.request(`/visitor/searches/${id}`,{method:'DELETE',body:{}})).status,200);
     for(const table of ['justup_visitors','justup_journey_events','justup_model_executions','justup_evaluation_candidates'])assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0,table);
   }
+});
+
+test('a viewed mark answers a withheld posting exactly like an unknown one',async t=>{
+  const s=await setup(t),c=s.client();await c.session();await s.create(c);const mark=jobId=>c.request('/visitor/viewed',{method:'POST',body:{jobId}});
+  const withheld=await mark('hidden-accepted'),unknown=await mark('no-such-job');
+  assert.equal(withheld.status,404);assert.equal(unknown.status,404);assert.deepEqual(withheld.body.error?.code,unknown.body.error?.code);assert.equal(withheld.body.error?.message,unknown.body.error?.message);
+  assert.equal((await mark('visible-accepted')).status,200);
+  assert.equal(s.app.store.db.prepare('SELECT count(*) n FROM justup_viewed').get().n,1);
 });
 
 test('measurement handoff preserves event scope once and account deletion blocks late evidence resurrection',async t=>{

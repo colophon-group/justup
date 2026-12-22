@@ -149,12 +149,12 @@ export function createTasks({ db, now = Date.now, maxActiveTasks = 96, maxStored
   function deleteOwner(ownerId) { db.prepare('DELETE FROM justup_tasks WHERE owner_id=?').run(ownerId); }
   function deleteTask(ownerId, id) { return db.prepare('DELETE FROM justup_tasks WHERE owner_id=? AND id=? AND kind<>?').run(ownerId, id, CLEANUP_KIND).changes === 1; }
   // The billing service supplies a synchronous proof from its authoritative
-  // operation/account rows inside its private-deletion transaction. Check and
-  // release in that same transaction so backup protection covers the removal.
+  // operation/account rows inside its transaction. Check and release happen in
+  // that same transaction.
   // This is an internal API; no request handler accepts a caller proof.
   function releaseCleanupReceipt(ownerId, id, hasAbsorbedResult) {
     if (typeof hasAbsorbedResult !== 'function') throw new TypeError('A synchronous billing proof is required.');
-    if (!db.isTransaction) throw new TypeError('A private billing transaction is required.');
+    if (!db.isTransaction) throw new TypeError('A billing transaction is required.');
     const row = db.prepare('SELECT * FROM justup_tasks WHERE owner_id=? AND id=? AND kind=?').get(ownerId, id, CLEANUP_KIND);
     if (!row || !TERMINAL.has(row.status)) return false;
     const receipt = hydrate(row);

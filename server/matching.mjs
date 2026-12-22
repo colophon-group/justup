@@ -34,9 +34,9 @@ const terminal = (t) => !t || ['succeeded', 'warning', 'failed', 'cancelled'].in
 // needs it, the API role never has one. runnerClassifier (API role): returns the
 // classifier version the same-build runner publishes in its heartbeat while it
 // can execute AI matching, otherwise null. ledger: the shared spend ledger, whose
-// owner rows go with the owner's other matching data.
+// owner rows go with the owner's other matching data. batchSize: postings per request, below 24 only in tests.
 export function createMatchingService({ db, feed, tasks, config = {}, now = Date.now, provider = null, ledger = null,
-  runnerClassifier, readOnlyProvider = false, ownerAuthority, revisionIsCurrent, taskAdmission, readingPreferences } = {}) {
+  batchSize = 24, runnerClassifier, readOnlyProvider = false, ownerAuthority, revisionIsCurrent, taskAdmission, readingPreferences } = {}) {
   if (!db || !feed?.eligibleJobs || !feed?.publicJob || !tasks?.enqueue || !tasks?.get || !tasks?.complete) throw new TypeError('Matching dependencies are required.');
   if (typeof readOnlyProvider !== 'boolean' || (runnerClassifier != null && typeof runnerClassifier !== 'function')) throw new TypeError('Invalid matching role configuration.');
   // Verdicts and scans are keyed by the classifier version. A worker uses its
@@ -53,7 +53,9 @@ export function createMatchingService({ db, feed, tasks, config = {}, now = Date
     return value;
   }
   const currentVersion = () => readOnlyProvider ? runnerVersion() ?? lastRunnerVersion : provider?.classifierVersion ?? CLASSIFIER_VERSION;
-  const batchSize = config.matching?.batchSize ?? 24, workMs = config.matching?.workMs ?? 60_000;
+  // The operator sets the pace only: postings per request belong to the classifier version.
+  if (Object.keys(config.matching ?? {}).some((key) => !['workMs', 'lookahead'].includes(key))) throw new TypeError('Invalid matching bounds.');
+  const workMs = config.matching?.workMs ?? 60_000;
   // Accepted rows kept checked ahead of what the reader has fetched: one page by default.
   const lookahead = config.matching?.lookahead ?? 12;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 24

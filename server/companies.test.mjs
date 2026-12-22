@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { createCompanyService, validateCompanyUrl } from './companies.mjs';
+import { noDeletionJournal } from './deletion-journal.mjs';
 import { createTasks } from './tasks.mjs';
 import { resolveCompanyIdentity } from './company-resolution.mjs';
 // A harness that answers every stage with answer(stage).
@@ -13,7 +14,7 @@ const harness=(answer)=>({run:async({stage})=>({...await answer(stage),webSearch
 const AT = Date.parse('2026-10-31T16:00:00Z');
 const COMPANY = { id: 'source-company', name: 'Known Company', websiteUrl: null,
   evidence: [{ source: 'jobseek_public', url: 'https://jseek.co/' }] };
-function fixture(t, { companies = [], model = null, beforePrivateDelete = () => {}, maxPerOwner = 32 } = {}) {
+function fixture(t, { companies = [], model = null, recordDeletion = () => {}, maxPerOwner = 32 } = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   let clock = AT, serial = 0;
@@ -36,7 +37,7 @@ function fixture(t, { companies = [], model = null, beforePrivateDelete = () => 
     },
   };
   const feed = { companies: () => ({ items: companies }) };
-  const service = createCompanyService({ db, feed, tasks, model, beforePrivateDelete, now: () => clock,
+  const service = createCompanyService({ db, feed, tasks, model, recordDeletion, now: () => clock,
     config: { maxCompanyRequestsPerOwner: maxPerOwner } });
   const ctx = (method, path = '/company-requests', body, ownerId = 'owner-a', extra = {}) => ({ method, path, body,
     viewer: ownerId ? { account: { id: ownerId } } : null, accountId: ownerId, ...extra });
@@ -262,20 +263,15 @@ test('new request key retries unresolved research and deletion purges every atte
   await f.service.runTask(f.claim(retry.body.task.id));assert.equal((await f.service.route(f.ctx('GET'))).body.items[0].previewRevision,2);
   await f.service.route(f.ctx('DELETE',`/company-requests/${retry.body.request.id}`));assert.equal(f.records.size,0);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_request_tasks').get().n,0);
 });
-test('direct company deletion holds the injected private transaction through the barrier',async t=>{
-  const f=fixture(t),created=await f.create(body());let released=0;
-  const service=createCompanyService({db:f.db,feed:{companies:()=>({items:[]})},tasks:f.tasks,beforePrivateDelete:()=>assert.equal(f.db.isTransaction,true),withPrivateTransaction:fn=>{f.db.exec('BEGIN');try{const result=fn();f.db.exec('COMMIT');return result;}catch(error){f.db.exec('ROLLBACK');throw error;}finally{assert.equal(f.db.isTransaction,false);released++;}}});
-  await service.route(f.ctx('DELETE',`/company-requests/${created.body.request.id}`));assert.equal(released,1);assert.equal(f.records.size,0);
-});
 
 test('request deletion purges private tasks and a late model response cannot recreate it', async (t) => {
-  let resolve, barrierCalls = 0;
-  const f = fixture(t, { beforePrivateDelete() { barrierCalls++; }, model: { resolveCompany() { return new Promise((done) => { resolve = done; }); } } });
+  let resolve; const recorded = [];
+  const f = fixture(t, { recordDeletion: (...entry) => recorded.push(entry), model: { resolveCompany() { return new Promise((done) => { resolve = done; }); } } });
   const created = await f.create(body()), task = f.claim(created.body.task.id);
   const pending = f.service.runTask(task);
   const deleted = await f.service.route(f.ctx('DELETE', `/company-requests/${created.body.request.id}`, {}));
   assert.deepEqual(deleted, { status: 200, body: { deleted: true } });
-  assert.equal(barrierCalls, 1);
+  assert.deepEqual(recorded, [['company_request', created.body.request.id]]);
   assert.equal(f.records.size, 0);
   resolve(candidate());
   assert.equal((await pending).errorCode, 'preview_conflict');
@@ -319,10 +315,10 @@ test('provided identity evidence cannot be silently ignored by a known-name matc
   assert.equal(response.body.request.candidate, null);
 });
 
-test('account deletion composes synchronously and barrier failure preserves a request', async (t) => {
-  const f = fixture(t, { beforePrivateDelete() { throw new Error('restore generation unavailable'); } });
+test('account deletion composes synchronously and a failed journal write preserves a request', async (t) => {
+  const f = fixture(t, { recordDeletion() { throw new Error('journal unavailable'); } });
   const created = await f.create(body());
-  await assert.rejects(f.service.route(f.ctx('DELETE', `/company-requests/${created.body.request.id}`, {})), /restore generation/u);
+  await assert.rejects(f.service.route(f.ctx('DELETE', `/company-requests/${created.body.request.id}`, {})), /journal unavailable/u);
   assert.equal((await f.service.route(f.ctx('GET'))).body.items.length, 1);
   assert.equal(f.records.size, 1);
   f.db.exec('BEGIN IMMEDIATE');
@@ -332,8 +328,8 @@ test('account deletion composes synchronously and barrier failure preserves a re
   assert.deepEqual((await f.service.route(f.ctx('GET'))).body.items, []);
 });
 
-test('missing deletion barrier leaves private state intact and advertises temporary unavailability', async (t) => {
-  const f = fixture(t, { beforePrivateDelete: null });
+test('missing deletion journal leaves private state intact and advertises temporary unavailability', async (t) => {
+  const f = fixture(t, { recordDeletion: noDeletionJournal });
   const created = await f.create(body());
   await assert.rejects(f.service.route(f.ctx('DELETE', `/company-requests/${created.body.request.id}`, {})), rejectCode('deletion_unavailable', 503));
   assert.equal((await f.service.route(f.ctx('GET'))).body.items.length, 1);
