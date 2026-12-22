@@ -21,6 +21,8 @@ interface Props {
   /** The positions the reader has opened, kept by the app for every list that shows them. */
   viewed: ReadonlySet<string>;
   setViewed: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  /** Those of them the server has not confirmed. The app keeps them through a sign-in and clears them for another reader. */
+  unsentViewed: Set<string>;
 }
 interface Conflict { remote: WorkspaceSnapshot; searches: Search[]; base: SavedWorkspaceState }
 /** A deletion that ended without the server's answer, with the search's text as it was then. */
@@ -47,7 +49,7 @@ const withoutSearch = (saved: SavedWorkspaceState, id: string): SavedWorkspaceSt
   activeSearchId: saved.activeSearchId === id ? null : saved.activeSearchId,
   drafts: Object.fromEntries(Object.entries(saved.drafts).filter(([key]) => key !== id)),
 });
-export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, state, current, serial, apply, viewed, setViewed }: Props) {
+export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVisitorRebootstrap, state, current, serial, apply, viewed, setViewed, unsentViewed }: Props) {
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [syncError, setSyncError] = useState("");
   const [viewError, setViewError] = useState("");
@@ -58,10 +60,11 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   const invalidatedSearch = useRef<{ id: string; revision: number } | null>(null);
   const heldConflict = useRef<Conflict | null>(null), ready = useRef(false);
   const reading = useRef<Promise<void> | null>(null), saving = useRef<Promise<void> | null>(null);
-  const pendingViewed = useRef(new Map<string, Promise<void> | null>());
+  const sendingViewed = useRef(new Map<string, Promise<void>>());
   // A signed-out reader has nothing on the server before the first draft or search. A position opened
-  // earlier, on a company's page, is marked here and sent once there is a workspace to hold it.
-  const owned = scope === "account" || scope === "visitor" && (hasVisitor || (snapshot?.revision ?? 0) > 0 || state.searches.length > 0);
+  // earlier, on a company's page, is marked in the page and sent once there is a workspace to hold it.
+  const owned = scope === "account" || scope === "visitor" && (state.searches.length > 0
+    || (snapshot ? snapshot.revision > 0 || snapshot.viewed.length > 0 || snapshot.recoveredDrafts.length > 0 : hasVisitor));
   const ownedNow = useRef(owned);
   ownedNow.current = owned;
   const lastSaveAt = useRef(0);
@@ -146,8 +149,8 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       const saved = rebaseStored && !clashes
         ? mergeWorkspaceEdits(projected, local, mergeWorkspaceEdits(initialStored, projected, remote.state)) : remote.state;
       if (scope === "visitor" && remote.revision === 0 && !searches.length) {
-        // Nothing is stored for this visitor. Positions opened under a retired one can no longer be marked.
-        pendingViewed.current.clear(); setViewError("");
+        // Nothing is stored for this visitor. Positions opened under a retired one wait for the next workspace.
+        setViewError("");
       }
       const held = clashes ? { remote, searches, base: questionBase ?? remote.state } : null;
       base.current = remote.state; ready.current = true;
@@ -175,7 +178,7 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     reclaimed.current = false;
     recoveredCreate.current = null;
     pendingDeletion.current = null; refreshingDeletion.current = null; noteDeletion(null);
-    pendingViewed.current.clear(); heldConflict.current = null; setConflict(null); setSnapshot(null); setViewed(new Set()); setViewError("");
+    sendingViewed.current.clear(); heldConflict.current = null; setConflict(null); setSnapshot(null); setViewError("");
     if (scope) reading.current = read();
     return () => { controller.abort(); ready.current = false; };
   }, [scope, owner, noteDeletion, read]);
@@ -242,25 +245,19 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
   }), [client, scope, continueWorkspace]);
   const sendViewed = useCallback(async (jobId: string) => {
     if (!scope || !ownedNow.current) return;
-    const running = pendingViewed.current.get(jobId);
+    const running = sendingViewed.current.get(jobId);
     if (running) return running;
     const generation = guard.current.generation, signal = guard.current.controller.signal;
     const request = client.markViewed(jobId, scope, signal).then(() => {
-      if (valid(generation)) { pendingViewed.current.delete(jobId); if (!pendingViewed.current.size) setViewError(""); }
+      if (valid(generation)) { unsentViewed.delete(jobId); if (!unsentViewed.size) setViewError(""); }
     }).catch(error => {
-      if (valid(generation)) {
-        if (error instanceof ApiError && error.status === 404) {
-          pendingViewed.current.delete(jobId);
-          setViewError("This position is no longer available to sync.");
-          return;
-        }
-        else pendingViewed.current.set(jobId, null);
-      }
-      throw error;
-    });
-    pendingViewed.current.set(jobId, request);
+      if (!valid(generation) || !(error instanceof ApiError && error.status === 404)) throw error;
+      unsentViewed.delete(jobId);
+      setViewError("This position is no longer available to sync.");
+    }).finally(() => { if (valid(generation)) sendingViewed.current.delete(jobId); });
+    sendingViewed.current.set(jobId, request);
     return request;
-  }, [client, scope, owner]);
+  }, [client, scope, owner, unsentViewed]);
   const save = useCallback(async (): Promise<void> => {
     if (!scope) return;
     if (saving.current) return saving.current;
@@ -356,10 +353,10 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     // flush. Save the latest edits once more, rather than sending credentials
     // with a draft still waiting behind that request.
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) await save();
-    for (const jobId of pendingViewed.current.keys()) await sendViewed(jobId);
+    for (const jobId of [...unsentViewed]) await sendViewed(jobId);
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (ready.current && fingerprint(project()) !== fingerprint(base.current)) throw new Error("Your latest edits are still being saved. Please try again.");
-  }, [save, sendViewed, project, refreshOwnedDeletion]);
+  }, [save, sendViewed, unsentViewed, project, refreshOwnedDeletion]);
   const retry = () => {
     if (pendingDeletion.current || ready.current) void flush().catch(() => {});
     else void reconnect();
@@ -457,23 +454,23 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
     } finally { if (valid(generation)) setRecovering(false); }
   };
   const markViewed = useCallback((jobId: string) => {
-    if (viewed.has(jobId) && !pendingViewed.current.has(jobId)) return;
+    if (viewed.has(jobId) && !unsentViewed.has(jobId)) return;
     const generation = guard.current.generation;
     setViewed(previous => new Set([...previous, jobId]));
-    if (pendingViewed.current.get(jobId)) return;
-    pendingViewed.current.set(jobId, null);
+    unsentViewed.add(jobId);
     void sendViewed(jobId).catch(error => {
       if (valid(generation) && !isAbortError(error)) setViewError(`Viewed status is not synced yet. ${errorText(error)}`);
     });
-  }, [viewed, setViewed, sendViewed]);
+  }, [viewed, setViewed, unsentViewed, sendViewed]);
+  // Marks kept from before the workspace, and those a sign-in or a session check cut off.
   useEffect(() => {
-    if (!owned) return;
+    if (!owned || !snapshot) return;
     const generation = guard.current.generation;
-    const work = async () => { for (const jobId of [...pendingViewed.current.keys()]) await sendViewed(jobId); };
+    const work = async () => { for (const jobId of [...unsentViewed]) await sendViewed(jobId); };
     void work().catch(error => {
       if (valid(generation) && !isAbortError(error)) setViewError(`Viewed status is not synced yet. ${errorText(error)}`);
     });
-  }, [owned, sendViewed]);
+  }, [owned, snapshot, unsentViewed, sendViewed]);
   // Another tab has moved a search on: read the stored copies and keep the edits made here.
   const reload = useCallback(async () => {
     const generation = guard.current.generation;

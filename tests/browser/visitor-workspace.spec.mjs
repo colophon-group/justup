@@ -515,3 +515,30 @@ test('a signed-out reader without a workspace keeps marks on the page, and the f
   await page.locator('#feed-tail').scrollIntoViewIfNeeded();
   await expect(page.locator('#feed [data-job="job-1"]')).toHaveClass(/viewed/);
 });
+
+for (const [name, email, elsewhereSignedIn] of [['the account they sign in to', 'tester@example.test', false], ['nobody when another tab signed in', 'other@example.test', true], ['nobody when the session is of another address', 'other@example.test', false]])
+  test(`a mark made before any workspace goes to ${name}`, async ({ page, context }) => {
+    await context.route('https://employer.test/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
+    let signedIn = false; const mine = email === 'tester@example.test';
+    const calls = await mockApi(page, {
+      'GET /session': () => signedIn ? session({ user: { id: 'reader', email }, csrfToken: 'account-csrf', capabilities: { ...session().capabilities, viewed: true } }) : { ...guest(), visitor: null },
+      'GET /companies/library/report': fullCompanyReport('library'),
+      'GET /companies/library/positions': { items: [visibleJob(1)], continuation: { state: 'exhausted', cursor: null } },
+      'POST /auth/session': () => { signedIn = true; return {}; },
+    });
+    await page.goto('/companies/library#positions');
+    const row = page.locator('#positions [data-job="job-1"]'), popup = page.waitForEvent('popup');
+    await row.locator('.posting-link').click(); await (await popup).close(); await page.bringToFront();
+    await expect(row).toHaveClass(/viewed/);
+    if (elsewhereSignedIn) { signedIn = true; await resumePage(page); }
+    else { await page.locator('#header-sign-in').click(); await signInWithCode(page); }
+    await expect(page.locator('#header-sign-in')).toHaveCount(0);
+    await expect.poll(() => calls.some(call => call.key === 'GET /workspace')).toBe(true);
+    const sent = () => calls.filter(call => call.key.endsWith('/viewed')).map(call => [call.key, call.body.jobId]);
+    if (mine) await expect.poll(sent).toEqual([['POST /viewed', 'job-1']]);
+    // The other reader's page has read their workspace by now, and shows and sends nothing of this one.
+    await page.waitForTimeout(200);
+    expect(sent()).toHaveLength(mine ? 1 : 0);
+    const opened = page.getByRole('button', { name: 'View positions', exact: true }); if (await opened.isVisible()) await opened.click();
+    await (mine ? expect(row).toHaveClass(/viewed/) : expect(row).not.toHaveClass(/viewed/));
+  });

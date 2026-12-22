@@ -30,6 +30,7 @@ export function useWorkspace(
   onVisitorRebootstrap: () => Promise<void>,
   viewed: ReadonlySet<string>,
   setViewed: Dispatch<SetStateAction<ReadonlySet<string>>>,
+  unsentViewed: Set<string>,
 ) {
   const [state, dispatch] = useReducer(
     workspaceReducer,
@@ -80,7 +81,7 @@ export function useWorkspace(
   }, []);
   const userId = session?.user?.id;
   const scope: SearchScope | null = session?.user ? "account" : session?.capabilities.visitorSearch ? "visitor" : null;
-  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, state, current, serial, apply, viewed, setViewed });
+  const persistence = useWorkspacePersistence({ client, scope, owner: userId, hasVisitor: !!session?.visitor, onVisitorRebootstrap, state, current, serial, apply, viewed, setViewed, unsentViewed });
   useEffect(() => {
     const stop = client.onSessionSuspended(() => {
       // Cancel the poll's wait as well as any current GET. Its recorded task

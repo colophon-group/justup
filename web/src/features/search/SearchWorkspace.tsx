@@ -35,6 +35,7 @@ interface Props {
   onCompanyRequest: (prefill: CompanyRequestPrefill) => void;
   viewed: ReadonlySet<string>;
   onViewedChange: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  unsentViewed: Set<string>;
   onPersistenceReady: (bridge: WorkspaceBridge | null) => void;
   onVisitorRebootstrap: () => Promise<void>;
   onLiveInvalidated: (reason: LiveUnavailable) => void;
@@ -51,12 +52,13 @@ export function SearchWorkspace({
   onCompanyRequest,
   viewed,
   onViewedChange,
+  unsentViewed,
   onPersistenceReady,
   onVisitorRebootstrap,
   onLiveInvalidated,
 }: Props) {
   const { t, notice, locale } = useInterfaceLocale();
-  const workspace = useWorkspace(client, session, onVisitorRebootstrap, viewed, onViewedChange);
+  const workspace = useWorkspace(client, session, onVisitorRebootstrap, viewed, onViewedChange, unsentViewed);
   const { state, search, query } = workspace;
   const keepFocus = useFocusAfterRemoval();
   const followedOnlyBox = useRef<HTMLInputElement>(null);

@@ -25,6 +25,7 @@ import { useEditionTime } from "./useEditionTime.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { DialogSuspension } from '../shared/Dialog.tsx';
+import { sameAddress } from '../shared/account.ts';
 import { useSignedIn, type SignInAction } from './useSignedIn.ts';
 import { focusWhenLost, shown, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
@@ -51,6 +52,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const workspaceBridge = useRef<WorkspaceBridge | null>(null);
   // One set of opened positions for the search results and the company page; the saved workspace fills and stores it.
   const [viewed, setViewed] = useState<ReadonlySet<string>>(() => new Set());
+  const [unsentViewed] = useState(() => new Set<string>());
+  /** For another reader. After a sign-in made here the marks stay, and those not stored yet go to the account. */
+  const forgetViewed = useCallback(() => { unsentViewed.clear(); setViewed(new Set()); }, [unsentViewed]);
   const markViewed = useCallback((jobId: string) => workspaceBridge.current?.markViewed(jobId), []);
   const persistenceReady = useCallback((bridge: WorkspaceBridge | null) => { workspaceBridge.current = bridge; }, []);
   const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { await workspaceBridge.current?.flush(signal); }, []);
@@ -134,9 +138,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     sessionRef.current = null;
     setSession(null);
     setCompanyPrefill(null);
+    forgetViewed();
     setEpoch((value) => value + 1);
     setDialog(null);
-  }, [client]);
+  }, [client, forgetViewed]);
   expiryHandler.current = () => {
     const refused = sessionRef.current;
     clearPrivate();
@@ -160,7 +165,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     setNotice("Your visitor search session expired. Reconnect to start a new search.");
   };
   /** Resolves with the session it confirmed, or null when the read failed or a newer one replaced it. */
-  const refreshSession = useCallback(async (expectedReclamation = false, recoveryEmail?: string): Promise<Session | null> => {
+  const refreshSession = useCallback(async (expectedReclamation = false, recoveryEmail?: string, provedEmail = recoveryEmail): Promise<Session | null> => {
     const generation = ++requestGeneration.current;
     sessionRequest.current?.abort();
     const previous = sessionRef.current;
@@ -218,10 +223,12 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
         // Search handoff must reload the merged server workspace, while a
         // company lead prepared by this visitor remains in its own editor.
         setSearchGeneration((value) => value + 1);
+        if (!provedEmail || !sameAddress(next.user.email, provedEmail)) forgetViewed();
         setDialog(null);
       } else if (previous && !keepsReader && !reclaimedVisitor) {
         heldFocus.current = null;
         setEpoch((value) => value + 1);
+        forgetViewed();
         setCompanyPrefill(null);
         // Signed out elsewhere, or another visitor. An expired account finds its lead again after signing in.
         if (!next.user && !accountExpired) unsentLead.clear();
@@ -255,7 +262,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
-  }, [client, mayHaveRetiredVisitor, openSignIn, unsentLead]);
+  }, [client, forgetViewed, mayHaveRetiredVisitor, openSignIn, unsentLead]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   // The next session read compares against these. Nothing on screen depends on them, so the page is not rendered again.
   guestTokenRenewed.current = renewed => { if (sessionRef.current) sessionRef.current = { ...sessionRef.current, ...renewed }; };
@@ -384,7 +391,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const signedIn = useCallback(async (email: string) => {
     proveAddress(email);
     setDialog(null);
-    await refreshSession();
+    await refreshSession(false, undefined, email);
   }, [proveAddress, refreshSession]);
   const recoverAuthentication = useCallback(async (email: string) => {
     proveAddress(email);
@@ -483,6 +490,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onCompanyRequest={requestCompany}
             viewed={viewed}
             onViewedChange={setViewed}
+            unsentViewed={unsentViewed}
             onPersistenceReady={persistenceReady}
             onVisitorRebootstrap={rebootstrapVisitor}
             onLiveInvalidated={reason => { if (reason === 'authority_lost' && !mayHaveRetiredVisitor()) ownerInDoubt.current = true; void refreshSession(); }}
