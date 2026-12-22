@@ -77,7 +77,7 @@ default below.
 | `WIRE_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | Hiring Wire, per UTC day. |
 | `VISITOR_POOL_DAILY_LIMIT_NANODOLLARS` | 0.50 USD | All visitors together, per UTC day. |
 | `VISITOR_DAILY_LIMIT_NANODOLLARS` | 0.05 USD | One visitor, per UTC day. |
-| `COMPANY_DAILY_LIMIT_NANODOLLARS` | 0.30 USD | Company resolution, per UTC day. |
+| `COMPANY_DAILY_LIMIT_NANODOLLARS` | 0.60 USD | Company resolution, per UTC day. |
 | `ACCOUNT_DAILY_LIMIT_NANODOLLARS` | 0.25 USD | One account, per UTC day. |
 
 A reservation is refused at the first limit it would cross, in this order: halt, month, day, workload, visitor pool,
@@ -205,11 +205,21 @@ makes inside each call; the top-level `usage` leaves it out.
 
 The reservation assumes the worst run in two parts. The main part: every one of the four turns sends the whole
 prompt, plus each WebSearch answer of up to 8,192 tokens, at the cache-write price, and uses the full output
-allowance. The WebSearch part, per call: eight inner searches at 0.01 USD each, a context that grows by 6,144
-tokens per search at the input price (the inner request has no prompt caching), and 8,192 output tokens. A
-discovery reserves about 0.12 USD (0.01 main, 0.11 search) and a grounded decision at most about 0.02 USD, so
-under the default limits one account can retry a discovery stopped mid-search on the same day. A discovery with one search has cost
-about 0.012 USD; the claude process peaks at about 220 MB of memory.
+allowance. The WebSearch part, per call: eight inner searches at 0.01 USD each, a context that grows by 16,384
+tokens per search at the input price (the inner request has no prompt caching), and 8,192 output tokens.
+
+The 16,384 tokens per search are not a measured maximum. The only measurement is the whole run: a live discovery
+with one search cost 0.0118 USD, of which 0.0100 was the search fee, so every request of that run together,
+the inner one with its search result included, used at most about 18,000 tokens at the input price. One search
+result is therefore well below 18,000 tokens in that run, and 16,384 per search, with the context growing by
+that much for each of eight searches, keeps a call under its reservation; a call above it would halt every
+Claude workload.
+
+A discovery reserves about 0.156 USD (0.009 main, 0.147 search) and a grounded decision at most about 0.02 USD.
+The company daily limit is 0.60 USD, so a discovery stopped mid-search, which settles at about 0.156 USD, leaves
+room for others. The account it ran for cannot start another discovery that UTC day: two worst-case discoveries
+need 0.312 USD, above the 0.25 USD account limit, so its request becomes unresolved with `research_limit_day`.
+A discovery with one search has cost about 0.012 USD; the claude process peaks at about 220 MB of memory.
 
 ## Evaluate
 

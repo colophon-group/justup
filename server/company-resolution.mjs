@@ -77,7 +77,8 @@ function evidenceAttributes(source){
       j++;while(j<n&&attributeSpace(source[j]))j++;
       const quote=source[j];
       if(quote==='"'||quote==="'"){const end=source.indexOf(quote,j+1);value=source.slice(j+1,end<0?n:end);i=end<0?n:end+1;}
-      else{let k=j;while(k<n&&(source[k]==='/'||!attributeStop(source[k])))k++;value=source.slice(j,k);i=k;}
+      // An unquoted value runs to whitespace or the end of the tag, as in HTML.
+      else{let k=j;while(k<n&&!attributeSpace(source[k])&&source[k]!=='>')k++;value=source.slice(j,k);i=k;}
     }
     if(['hidden','aria-hidden','style','href'].includes(key)&&!values.has(key))values.set(key,value);
   }

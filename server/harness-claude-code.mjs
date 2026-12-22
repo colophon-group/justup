@@ -31,7 +31,7 @@ const CLOSE_WAIT_MS = 2000;
 // its results to that request's context; its answer, at most
 // SEARCH_OUTPUT_TOKENS, goes back into the main conversation.
 const OVERHEAD_TOKENS = 4096;
-const SEARCH_RESULT_TOKENS = 6144;
+const SEARCH_RESULT_TOKENS = 16_384;
 const SEARCHES_PER_CALL = 8;
 const SEARCH_OUTPUT_TOKENS = 8192;
 
@@ -75,6 +75,9 @@ function apiFailure(result) {
   if (status === 400 && /credit balance|usage limit|spend(?:ing)? limit|billing/iu.test(String(result.result ?? ''))) return 'provider_limit';
   return 'provider_unavailable';
 }
+
+// Usage that names at least one model; an empty report proves nothing about cost.
+const reported = (usage) => (usage && Object.keys(usage).length ? usage : undefined);
 
 function modelUsage(result) {
   if (!plain(result.modelUsage)) return undefined;
@@ -155,7 +158,7 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
       const args = claudeArguments({ model, system, schema, maxWebSearchCalls, maxTurns: WORKLOADS[workload].maxTurns,
         budgetUsd: (Math.ceil(budgetNanodollars / 100_000) / 10_000).toFixed(4) });
       const env = claudeEnvironment({ apiKey, home: join(root, 'home'), tmp: join(root, 'tmp'), maxOutputTokens, maxWebSearchCalls });
-      let child, deadline, done = false, closed = false, onClosed = null, stdoutBytes = 0, stderrBytes = 0, buffer = '', initialised = false, result = null;
+      let child, deadline, done = false, closed = false, onClosed = null, stdoutBytes = 0, stderrBytes = 0, buffer = '', initialised = false, answered = false, result = null;
       const decoder = new StringDecoder('utf8'), toolCalls = {};
       // Stops the whole process group: TERM, then KILL, then a bounded wait for
       // the process to close, then removal of its files. finished always runs, once.
@@ -183,7 +186,7 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
         const details = usage ? { usage } : { boundNanodollars: Math.min(spentBound(), budgetNanodollars) };
         kill(() => reject(new ModelError(code, details)));
       }
-      const abort = () => stop('task_timeout', result ? modelUsage(result) : undefined);
+      const abort = () => stop('task_timeout', result ? reported(modelUsage(result)) : undefined);
       function event(e) {
         if (!plain(e) || typeof e.type !== 'string') return stop('invalid_output');
         if (e.type === 'system' && e.subtype === 'init') {
@@ -195,6 +198,7 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
         }
         if (e.type === 'assistant') {
           if (!initialised || e.parent_tool_use_id != null) return stop('tool_not_allowed');
+          answered = true;
           for (const block of Array.isArray(e.message?.content) ? e.message.content : []) {
             if (block?.type !== 'tool_use' || block.name === STRUCTURED_OUTPUT_TOOL) continue;
             toolCalls[block.name] = (toolCalls[block.name] ?? 0) + 1;
@@ -212,12 +216,13 @@ export function createClaudeCodeAdapter({ executable, apiKey, models = {}, tempR
         if (done) return;
         if (!initialised) return stop('tool_not_allowed');
         if (!result) return stop(code === 0 ? 'invalid_output' : 'provider_unavailable');
-        const usage = modelUsage(result);
+        const usage = reported(modelUsage(result));
         if (result.is_error !== false || result.subtype !== 'success') {
           const failure = result.subtype === 'success' || result.subtype === 'error_during_execution' ? apiFailure(result) : 'invalid_output';
-          // A request the API refused is not billed: without a usage report it costs nothing.
+          // The API refused the first request, so nothing was billed. Once the model has
+          // answered, earlier requests may have been, and the run settles at the bound.
           const refused = failure !== 'invalid_output' && (Number.isSafeInteger(result.api_error_status) || result.api_error === 'no_credential');
-          return stop(failure, usage ?? (refused ? {} : undefined));
+          return stop(failure, usage ?? (refused && !answered ? {} : undefined));
         }
         if (!usage) return stop('invalid_output');
         if (!Array.isArray(result.permission_denials) || result.permission_denials.length

@@ -238,17 +238,20 @@ test('through the harness, a ledger refusal starts no process and a run without 
 const account = { scope: 'account', id: 'reader' };
 const status = (ledger) => ledger.status('anthropic', 'company_resolution');
 
-test('with default limits, a discovery preempted mid-search can be retried the same day by the same account', async (t) => {
+test('with default limits, a discovery stopped mid-search leaves company research open to others; its account waits for the next day', async (t) => {
   const first = harnessFor(t, { behaviour: 'hang', events: [init(), toolUse('WebSearch')] });
   const controller = new AbortController();
   const running = first.harness.run(task({ subject: account, signal: controller.signal }));
   while (!first.pidsReady()) await new Promise((resolve) => setTimeout(resolve, 20));
   controller.abort();
-  await assert.rejects(running, (error) => error.code === 'task_timeout' && error.spent.costNanodollars > 0);
+  await assert.rejects(running, (error) => error.code === 'task_timeout' && error.spent.costNanodollars > 100_000_000);
   for (const pid of first.pids()) assert.equal(alive(pid), false);
-  const retry = harnessFor(t, { events: success() }, undefined, first);
-  const answer = await retry.harness.run(task({ subject: account }));
-  assert.deepEqual(answer.data, discovered);
+  // The stopped run settles at its whole search bound, so a second worst-case discovery no longer fits this account's day.
+  const again = harnessFor(t, { events: success() }, undefined, first);
+  await assert.rejects(() => again.harness.run(task({ subject: account })), { code: 'budget_exhausted', scope: 'account' });
+  assert.equal(again.call(), null);
+  const other = harnessFor(t, { events: success() }, undefined, first);
+  assert.deepEqual((await other.harness.run(task({ subject: { scope: 'account', id: 'another-reader' } }))).data, discovered);
   assert.equal(status(first.ledger).available, true);
 });
 
@@ -260,6 +263,19 @@ test('an API refusal without usage costs nothing; a rejected key or an exhausted
     assert.deepEqual({ ...spent(db) }, { settled: 0, reserved: 0 });
     assert.deepEqual(status(ledger), halts ? { available: false, reason: 'budget_halted' } : { available: true, reason: null });
   }
+});
+
+test('a refusal or an empty usage report after the model has answered settles at the bound, not at zero', async (t) => {
+  for (const events of [[init(), toolUse('WebSearch'), result({ is_error: true, api_error_status: 429, modelUsage: undefined })],
+    [init(), toolUse('WebSearch'), result({ is_error: true, api_error_status: 429, modelUsage: {} })],
+    [init(), toolUse('WebSearch'), toolUse('StructuredOutput'), result({ modelUsage: {} })]]) {
+    const { harness, db } = harnessFor(t, { events });
+    await assert.rejects(() => harness.run(task({ subject: account })), (error) => error.spent.costNanodollars > 100_000_000);
+    assert.ok(spent(db).settled > 100_000_000, 'an announced WebSearch call counts in full');
+  }
+  const { harness, db } = harnessFor(t, { events: [init(), result({ is_error: true, api_error_status: 429, modelUsage: {} })] });
+  await assert.rejects(() => harness.run(task()), { code: 'provider_rate_limited' });
+  assert.equal(spent(db).settled, 0);
 });
 
 test('through the harness, output off the schema fails after settling to actual usage', async (t) => {

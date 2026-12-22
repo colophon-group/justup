@@ -356,9 +356,10 @@ test('hostile markup is read in linear time: long whitespace runs, unterminated 
   }
 });
 
-test('an attribute right after a quoted value or a slash still hides its element', async () => {
+test('attributes are split as in HTML: after a quoted value or a slash, and an unquoted value runs to whitespace', async () => {
   for (const [markup, outcome] of [['<div class="x"hidden><h1>Acme</h1></div>', 'invalid_output'], ['<div/hidden><h1>Acme</h1></div>', 'invalid_output'],
-    ['<h1 style=display:none>Acme</h1>', 'invalid_output'], ['<h1 style="color: red">Acme</h1>', 'candidate']]) {
+    ['<h1 style=display:none>Acme</h1>', 'invalid_output'], ['<h1 style="color: red">Acme</h1>', 'candidate'],
+    ['<div data-u=/x?a=1&b= hidden><h1>Acme</h1></div>', 'invalid_output'], ['<h1 data-u=x=style=display:none>Acme</h1>', 'candidate']]) {
     const body = `<title>Different Company</title>${markup}We mention Acme as a customer.`;
     const result = await resolveCompanyIdentity(companyTask(), { fetchPage: async (url) => page(url, body),
       executeStage: async () => ({ data: companyCandidate(), usage, toolCalls: 0 }) }).then((value) => value.data.status, (error) => error.code);

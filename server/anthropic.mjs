@@ -32,7 +32,7 @@ export const WORKLOADS = Object.freeze({
 export const MAX_MONTHLY_LIMIT_NANODOLLARS = 45_000_000_000;
 const DEFAULT_LIMITS = Object.freeze({ monthlyNanodollars: 40_000_000_000, dailyNanodollars: 1_300_000_000,
   visitorDailyNanodollars: 50_000_000, accountDailyNanodollars: 250_000_000, visitorPoolDailyNanodollars: 500_000_000,
-  workloadDailyNanodollars: Object.freeze({ search_intent: 1_000_000_000, hiring_wire: 500_000_000, company_resolution: 300_000_000 }) });
+  workloadDailyNanodollars: Object.freeze({ search_intent: 1_000_000_000, hiring_wire: 500_000_000, company_resolution: 600_000_000 }) });
 
 // Tokens never exceed the bytes they encode; this covers message framing.
 const FRAMING_TOKENS = 1024;
