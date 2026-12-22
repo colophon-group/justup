@@ -96,7 +96,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const sessionRef = useRef<Session | null>(null),
     sessionRequest = useRef<AbortController | null>(null),
     requestGeneration = useRef(0);
-  const route = useRoute(initialPublicPage?.route);
+  const { route, returnFocus } = useRoute(initialPublicPage?.route);
   const requestCompany = useCallback((prefill: CompanyRequestPrefill) => { setCompanyPrefill(prefill); navigate(pageHref("request", locale)); }, [locale]);
   const publicPage = initialPublicPage?.route.locale === route.locale && initialPublicPage.route.page === route.page && (route.page !== "company" || (initialPublicPage.route.page === "company" && initialPublicPage.route.id === route.id)) ? initialPublicPage : undefined;
   const [companyDocument, setCompanyDocument] = useState<{ id: string; state: PublicDocumentState } | null>(null);
@@ -365,9 +365,15 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   useEffect(() => {
     const previous = previousPage.current;
     previousPage.current = route;
+    const left = returnFocus.current;
+    returnFocus.current = null;
     // A lead brought along has taken the focus in its field.
-    if (!(route.page === 'request' && document.activeElement?.closest('#request-page')) && (previous.page !== route.page || (route.page === 'company' && previous.page === 'company' && previous.id !== route.id))) focusMain();
-  }, [route, focusMain]);
+    if (route.page === 'request' && document.activeElement?.closest('#request-page')) return;
+    if (previous.page === route.page && !(route.page === 'company' && previous.page === 'company' && previous.id !== route.id)) return;
+    // Back on the control that was left. Its scroll position is restored apart from this.
+    left?.focus({ preventScroll: true });
+    if (!left || document.activeElement !== left) focusMain();
+  }, [route, returnFocus, focusMain]);
   const interfaceLanguage = useAccountLocale(client, session);
   const follows = useFollows(client, session);
   const place = route.page === 'company' ? `company/${route.id}` : route.page;

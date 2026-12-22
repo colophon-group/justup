@@ -125,7 +125,6 @@ const departures: Partial<Record<MessageKey, Partial<Record<Translated, string>>
   'THE JUSTUP WAY': { es: correction },
   'DIRECT FROM COMPANY CAREER PAGES': { fr: correction },
   'Company career page': { fr: correction },
-  'No more matches in the last 14 days. Live updates stay on.': { fr: correction },
   'No more matches in the last 14 days.': { fr: correction },
   'Full access includes the latest eligible matches.': { fr: correction, es: correction },
   'Try changing your search, or ask us to add a company.': { de: correction, fr: correction },

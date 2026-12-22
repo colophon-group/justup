@@ -73,12 +73,40 @@ test('View positions and Try again give the focus to the list of positions', asy
 test('the request page opened by a link takes the focus like any other page', async ({ page }) => {
   await mockApi(page, { 'GET /session': signedOut() });
   await page.goto('/companies');
-  await press(page.getByRole('link', { name: 'Request a company +' }).first());
+  const opened = page.locator('#companies-page').getByRole('link', { name: 'Request a company +' }).first();
+  await press(opened);
   await expect(page.locator('#request-page')).toBeVisible();
   await expect(page.locator('#main')).toBeFocused();
   await page.locator('#request-query').focus();
   await page.goBack();
-  await expect(page.locator('#companies-page')).toBeVisible();
+  await expect(opened).toBeFocused();
+});
+
+for (const from of ['results', 'catalogue']) test(`going back from a company to the ${from} returns to the link that was opened`, async ({ page }) => {
+  const companies = Array.from({ length: 20 }, (_, index) => ({ ...company, id: `company-${index}`, name: `Company ${index}` }));
+  await mockApi(page, { 'GET /session': session(), 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed(companies.map((item, index) => ({ ...job(index + 1), company: item }))),
+    'GET /companies': { items: companies, nextCursor: null }, ...Object.fromEntries(companies.map(item => [`GET /companies/${item.id}`, item])) });
+  await page.goto(from === 'results' ? '/' : '/companies');
+  const rows = page.locator(from === 'results' ? '[data-job]' : '#company-list [data-company]');
+  await expect.poll(async () => { await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)); return rows.count(); }, { timeout: 20_000 }).toBe(20);
+  const link = rows.nth(14).locator('a[href="/companies/company-14"]').first();
+  await press(link); await expect(page).toHaveURL(/company-14$/u); await expect(page.locator('#main')).toBeFocused();
+  await page.goBack();
+  await expect(link).toBeFocused(); await expect(link).toBeInViewport();
+  await page.keyboard.press('Tab'); expect(await page.evaluate(() => !!document.activeElement.closest('[data-job], [data-company]'))).toBe(true);
+  if (from === 'results') {
+    // The report's own link back returns to the same place.
+    await press(link); await press(page.locator('#company-page').getByRole('link', { name: 'Back to search' }).first()); await expect(link).toBeFocused();
+  }
+});
+
+test('going back to the results when the row that was opened is no longer shown gives the focus to the page', async ({ page }) => {
+  const rows = completed([1, 2].map(index => ({ ...job(index), company: { ...company, id: `company-${index}`, name: `Company ${index}` } })));
+  await mockApi(page, { 'GET /session': session(), 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': rows, 'GET /companies/company-2': { ...company, id: 'company-2', name: 'Company 2' } });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(2);
+  await press(page.locator('[data-job]').nth(1).locator('a[href="/companies/company-2"]').first()); await expect(page).toHaveURL(/company-2$/u);
+  await page.evaluate(() => { document.querySelectorAll('[data-job]')[1].hidden = true; });
+  await page.goBack(); await expect(page.locator('#jobs-page')).toBeVisible();
   await expect(page.locator('#main')).toBeFocused();
 });
 
@@ -139,4 +167,19 @@ test('Try again for posting languages stays in place, then the language button h
   second.release();
   await expect(page.locator('#posting-languages')).toBeEnabled();
   await expect(page.locator('#posting-languages')).toBeFocused();
+});
+
+for (const dialog of ['languages', 'delete']) test(`a dialog closed after a session check returns the focus to the control that opened it (${dialog})`, async ({ page }) => {
+  let reads = 0;
+  await mockApi(page, { 'GET /session': () => { reads++; return session(); }, 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() });
+  await page.goto('/'); await expect(page.locator('[data-job]')).toHaveCount(1);
+  const opener = dialog === 'languages' ? page.locator('#posting-languages') : page.getByRole('button', { name: /^Delete search/u }).first();
+  const opened = page.locator('dialog[open]'), before = reads;
+  await press(opener); await expect(opened).toBeVisible();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect.poll(() => reads).toBeGreaterThan(before); await expect(page.locator('#session-private-surfaces')).not.toHaveAttribute('inert', ''); await expect(opened).toBeVisible();
+  // The language button is disabled while its options are read again.
+  await expect(opener).toBeEnabled();
+  await page.keyboard.press('Escape'); await expect(opened).toHaveCount(0);
+  await expect(opener).toBeFocused();
 });

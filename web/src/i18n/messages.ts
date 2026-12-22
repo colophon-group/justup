@@ -1475,11 +1475,11 @@ export const messages = {
     "Hai raggiunto l’ultima pagina.",
     "Has llegado a la última página."
   ],
-  "No more matches in the last 14 days. Live updates stay on.": [
-    "Keine weiteren Treffer aus den letzten 14 Tagen. Live-Updates bleiben aktiv.",
-    "Aucune autre offre correspondante sur les 14 derniers jours. Les mises à jour restent actives.",
-    "Nessun’altra offerta negli ultimi 14 giorni. Gli aggiornamenti in tempo reale restano attivi.",
-    "No hay más coincidencias de los últimos 14 días. Las actualizaciones siguen activas."
+  "Live updates stay on.": [
+    "Live-Updates bleiben aktiv.",
+    "Les mises à jour restent actives.",
+    "Gli aggiornamenti in tempo reale restano attivi.",
+    "Las actualizaciones siguen activas."
   ],
   "No more matches in the last 14 days.": [
     "Keine weiteren Treffer aus den letzten 14 Tagen.",
