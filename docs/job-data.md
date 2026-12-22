@@ -59,6 +59,10 @@ page, either of these is at least 25 and more than 20%:
 - the listed postings of the window that the sweep did not return, out of all listed ones;
 - the hits that are malformed, for example without a company name, out of all hits received.
 
+The log line of a refused run has `refused`: the listed postings `stored`, the hits `received`, how many of those were
+`malformed`, and the listed postings that would have been `withdrawn`. The unit fails. The next run with a normal answer
+is accepted without an operator; `ingest.lastSuccess.finishedAt` in `GET /api/v1/health` shows how old the stored window is.
+
 This is checked before the lookups, so postings that really closed count as missing there; the commit checks the first
 rule again without them. An operator accepts a genuine drop for one run with `node server/ingest.mjs --accept-drop`
 ([units](../deploy/ingest/README.md#accept-a-genuine-drop)). The flag does not lift the rule for malformed hits.
@@ -134,7 +138,8 @@ The run prints one JSON line. On success:
 `failed` the descriptions that could not be read plus the malformed hits and records withheld as invalid, and `deferred` the descriptions
 left for a later run. `hosts` gives, per host, the requests started (retries included), the 429 responses, the
 retries, the time spent waiting for pacing, and the last rate limit the host advertised (`null` if it sent none).
-On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"durationMs":…,"hosts":{…}}`,
+On failure the line is `{"event":"ingest","status":"failed","error":"<class>","found":…,"durationMs":…,"hosts":{…}}`
+(plus `refused` after [an incomplete answer](#incomplete-answers)),
 the process exits with status 1, and the failure is recorded in `justup_ingest_runs`. `found` is the source's count
 for the window once the first page has reported it, and `null` before that; the run row stores it too. Error classes include `key_unavailable`,
 `key_host_mismatch`, `source_unreachable`, `source_rate_limited`, `source_unavailable`, `search_unavailable`,
