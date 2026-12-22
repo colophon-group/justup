@@ -126,8 +126,8 @@ test('inactive deletion and tab changes preserve per-search drafts without reloa
   await page.getByRole('button', { name: 'Delete Garden desk' }).click(); await page.locator('#confirm-delete-search').click(); await expect(page.getByRole('tab', { name: 'Garden desk' })).toHaveCount(0); await expect(page.locator('#query')).toHaveValue('Unsent library draft'); expect(calls.filter(call => call.key === 'GET /searches/search-1/results').length).toBe(before);
 });
 
-test('unsafe source URLs cause an explicit contract error and optional surfaces stay unavailable', async ({ page }) => {
-  await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed([{ ...job(1), sourceUrl: 'javascript:alert(1)' }]) }); await page.goto('/'); await expect(page.locator('#feed-status')).toContainText('invalid position source URL'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#followed-only')).toBeHidden(); await expect(page.locator('.search-config [data-posting-languages]')).toBeHidden(); await expect(page.locator('#hiring-wire')).toBeHidden();
+test('unsafe source URLs cause an explicit contract error; the language filter stays and optional surfaces are absent', async ({ page }) => {
+  await mockApi(page, { ...saved, 'GET /searches/search-1/results': completed([{ ...job(1), sourceUrl: 'javascript:alert(1)' }]) }); await page.goto('/'); await expect(page.locator('#feed-status')).toContainText('invalid position source URL'); await expect(page.locator('[data-job]')).toHaveCount(0); await expect(page.locator('#posting-languages')).toBeVisible(); await expect(page.locator('#followed-only')).toHaveCount(0); await expect(page.locator('#hiring-wire')).toHaveCount(0);
 });
 
 test('an incorrect deletion password keeps the account and accepted results intact', async ({ page }) => {

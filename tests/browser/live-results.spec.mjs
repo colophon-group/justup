@@ -221,15 +221,27 @@ test('a policy rejection revalidates authority and pauses until explicit recover
 });
 test('consecutive unavailable reconnects stop after eight retries', async ({ page }) => {
   await page.clock.install(); await open(page);
-  fixture.rejectStreams(503, true); fixture.disconnect();
-  for (let attempts = 2; attempts <= 9; attempts++) {
-    await page.clock.fastForward(8100);
-    await expect.poll(() => fixture.calls.filter(call => call.path.endsWith('/workspace/events')).length).toBe(attempts);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const status = page.locator('#live-status'); let retries = 0, fail;
+  await page.route('**/workspace/events?*', async route => {
+    retries++; await new Promise(resolve => { fail = resolve; });
+    await route.fulfill({ status: 503, json: { error: { code: 'live_unavailable' } } });
+  });
+  fixture.disconnect(); await expect(status).toContainText('Live results paused.');
+  for (let retry = 1; retry <= 8; retry++) {
+    // The paused status means the next retry is scheduled, `retry` seconds after the failure.
+    await page.clock.fastForward(retry * 1000);
+    await expect.poll(() => retries).toBe(retry);
+    // Each attempt is held until its own status shows, so the next paused status is this attempt's failure.
+    await expect(status).toContainText('Connecting live results');
+    fail(); await expect(status).toContainText('Live results paused.');
   }
   await page.clock.fastForward(60_000);
-  expect(fixture.calls.filter(call => call.path.endsWith('/workspace/events')).length).toBe(9);
+  // Requests arrive in order: a ninth retry would be counted before this one is answered.
+  await page.evaluate(() => fetch('/api/v1/session').then(response => response.text()));
+  expect(retries).toBe(8);
   await expect(page.locator('[data-job="job-1"]')).toHaveCount(1);
-  await expect(page.locator('#live-status')).toContainText('Live results paused.');
+  await expect(status).toContainText('Live results paused.');
 });
 
 test('arrivals keep the header position while the reader is above the results', async ({ page }) => {
