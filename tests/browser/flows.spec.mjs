@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { enterDeletionCode, enterSignInCode, requestDeletionCode, requestSignInCode, signInWithCode } from './sign-in.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { mockApi, search, job, session, company, completed, task, proposal, companyRequest, capture } from './api-fixture.mjs';
 const submit = async (page, query = 'Remote library jobs') => { await page.locator('#query').fill(query); await page.locator('#job-search button[type=submit]').click(); };
 const saved = { 'GET /searches': { items: [search()] }, 'GET /searches/search-1/results': completed() };

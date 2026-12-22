@@ -104,6 +104,7 @@ for (const width of [1411, 390]) {
       await requestSignInCode(page);
       await expect(signIn.getByRole('heading', { level: 2 })).toHaveText('Check your email.');
       await expect(signIn.locator('#sign-in-sent')).toHaveText('We sent a sign-in code to tester@example.test.');
+      await expect(signIn).toContainText('The email comes from Justup. The code expires in 10 minutes.');
       await expect(signIn.getByLabel('Sign-in code')).toBeFocused();
       await expect(signIn.getByRole('button', { name: 'Sign in ↗', exact: true })).toBeVisible();
       expect((await signIn.boundingBox()).width).toBe(box.width);

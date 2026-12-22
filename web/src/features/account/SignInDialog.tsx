@@ -87,7 +87,7 @@ export function SignInDialog({ client, session, open, reason, onClose, onBeforeA
         <CodeField id="sign-in-code" label={t("Sign-in code")} describedBy="sign-in-sent" value={code} disabled={busy} onChange={setCode} />
         <button id="sign-in-confirm" className="button dark" disabled={busy}>{t("Sign in ↗")}</button>
       </form>
-      <p className="small-print">{t("Didn’t get it? Check your spam folder.")}</p>
+      <p className="small-print">{t("The email comes from Justup. The code expires in 10 minutes.")}{" "}{t("Didn’t get it? Check your spam folder.")}</p>
       <div className="account-actions">
         <button id="sign-in-resend" className="text-link" disabled={busy || !canRequest} onClick={() => void requestCode(sentTo, 'New code sent.')}>{t("Send a new code")}</button>
         <button id="sign-in-change-email" className="text-link" disabled={busy} onClick={() => { setSentTo(null); setCode(''); setStatus(''); }}>{t("Use a different email")}</button>

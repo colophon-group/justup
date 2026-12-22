@@ -56,7 +56,7 @@ for (const locale of locales) {
 test('English notices disclose the approved commercial and data choices', async ({ page }) => {
   await page.goto('/privacy.html');
   const privacy = page.locator('main');
-  for (const fact of ['Google, Apple, Microsoft and LinkedIn', 'OpenAI Codex', 'TypeSafe JEV', 'promotional email', 'unchecked consent choice', 'withdraw in Settings', 'Resend', 'Cloudflare', 'Hetzner', 'Stripe', 'Swiss Federal Data Protection', '18 or older']) await expect(privacy).toContainText(fact);
+  for (const fact of ['a one-time code we send to it', 'OpenAI Codex', 'TypeSafe JEV', 'promotional email', 'unchecked consent choice', 'withdraw in Settings', 'Resend', 'Cloudflare', 'Hetzner', 'Stripe', 'Swiss Federal Data Protection', '18 or older']) await expect(privacy).toContainText(fact);
   await page.goto('/usage.html');
   const usage = page.locator('main');
   for (const fact of ['weekly access is USD 3', 'monthly access is USD 10', 'inclusive of applicable tax', 'through the already paid period', 'Refunds and remedies required by applicable law', 'Apple App Store', 'Google Play', 'mandatory consumer protections', 'The English version governs where law permits']) await expect(usage).toContainText(fact);

@@ -2025,6 +2025,7 @@ export const messages = {
   "Log out ↗": ["Abmelden ↗", "Se déconnecter ↗", "Esci ↗", "Salir ↗"],
   "Email address": ["E-Mail-Adresse", "Adresse e-mail", "Indirizzo email", "Correo electrónico"],
   "Check your email.": ["Sieh in dein Postfach.", "Consultez vos e-mails.", "Controlla la tua email.", "Revisa tu correo."],
+  "The email comes from Justup. The code expires in 10 minutes.": ["Die E-Mail kommt von Justup. Der Code läuft in 10 Minuten ab.", "L’e-mail vient de Justup. Le code expire dans 10 minutes.", "L’email arriva da Justup. Il codice scade tra 10 minuti.", "El correo viene de Justup. El código caduca en 10 minutos."],
   "We sent a sign-in code to {email}.": ["Wir haben einen Anmeldecode an {email} geschickt.", "Nous avons envoyé un code de connexion à {email}.", "Abbiamo inviato un codice di accesso a {email}.", "Hemos enviado un código de acceso a {email}."],
   "Sign-in code": ["Anmeldecode", "Code de connexion", "Codice di accesso", "Código de acceso"],
   "Didn’t get it? Check your spam folder.": ["Nichts angekommen? Sieh im Spam-Ordner nach.", "Rien reçu ? Vérifiez vos courriers indésirables.", "Non è arrivato? Controlla la cartella spam.", "¿No te ha llegado? Revisa la carpeta de spam."],
