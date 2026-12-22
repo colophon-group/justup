@@ -7,29 +7,39 @@ read_when: Installing or changing the ingest schedule, its limits or its network
 
 | File | Role |
 | --- | --- |
-| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, at most 60 minutes (the run sends [no request after 50](../../docs/job-data.md#deadline); the rest is for the writes), 256 MiB, half a core at `Nice=10`. |
-| `justup-ingest.timer` | Starts the service at minute 30 of every hour. A start that finds a run still going is skipped, which is not a failure. |
+| `justup-ingest.service` | One run of `server/ingest.mjs` ([job data](../../docs/job-data.md)) as user `justup-ingest`, in group `justup-preview-state` so it can write the shared database. Oneshot, 512 MiB. It waits up to 45 minutes for a [backup](../host/README.md#backups) that is running, and then runs at most 60: it sends [no request after 50](../../docs/job-data.md#deadline), and the rest is for the writes. It gets CPU time after the API and the runner, and at most 40% of a core. |
+| `justup-ingest.timer` | Starts the service at minute 30 of every hour. A start that finds a run still going is skipped, which is not a failure. A deployment, which stops a run, starts none. |
 
 The service reads the application from `/srv/justup_preview/current/app`, runs its bundled Node and writes
 `/srv/justup_preview/state/preview.sqlite` in shared-state mode. Its `JUSTUP_INGEST_*` settings
 come from `/srv/justup_preview/current/config/ingest.env`, which every [deployment](../host/README.md#deploy) brings, if
 only with a comment. Without that file systemd does not start it. It runs in
-`justup-preview.slice`. The [host files](../host/README.md) define the slice, the `justup-ingest` user and the
+`justup-preview-background.slice`, together with the backup. The [host files](../host/README.md) define the slice, the `justup-ingest` user and the
 `justup-preview-state` group that owns the database directory.
 
 A run stages the sweep in a temporary SQLite file in the unit's private `/var/tmp`, which is on the Justup volume.
-It needs about 1.7 KB per posting there: 0.6 GB for 367,000 postings and 1 GB for the maximum of 600,000.
+It needs about 1.7 KB per posting there: 0.6 GB for 367,000 postings and 1 GB for the maximum of 600,000. The
+[backup](../host/README.md#backups) keeps 1 GiB free for it.
 
 It may reach public addresses and the local DNS stub `127.0.0.53` only: other loopback, link-local and private
 ranges are denied, so it cannot reach the API, the runner or other hosts on the private network. System calls are
 limited to `@system-service`, and it cannot create namespaces or see other processes. It needs outbound HTTPS to the two source hosts. Its
 output goes to the `justup` [log namespace](../host/README.md#logs); a failed run leaves the unit failed until the next one.
 
-## First run
+## Start the first run
 
-Run the service once before the site opens: `sudo systemctl start justup-ingest.service`. The first run of an empty
-store writes the whole window, in many [short steps](../../docs/job-data.md#staging-and-writing), and nothing is served until it has ended. If it stops in the
-middle, start it again: it writes the rest.
+A new installation has no listings, and its first run reads the whole source: about 1,500 requests in about half an hour.
+It writes the whole window in many [short steps](../../docs/job-data.md#staging-and-writing), and nothing is served until it has ended. If it stops
+in the middle, start it again: it writes the rest.
+The timer therefore stays off until root starts it, after the first deployment:
+
+```sh
+justup-deploy start-ingest
+journalctl --namespace=justup -u justup-ingest.service -o cat -f
+```
+
+The run is accepted when its last line says `"status":"succeeded"`. Do not deploy before that: a deployment stops the
+run. From then on the timer runs, also after a deployment and a restart of the host.
 
 ## Accept a genuine drop
 
@@ -40,11 +50,11 @@ fewer postings, for example after a long outage of the ingest or a planned remov
 with the unit's identity and limits and the flag:
 
 ```sh
-sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=justup-preview.slice \
-  -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=256M -p CPUQuota=50% -p BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp \
+sudo systemd-run --wait --pipe --uid=justup-ingest --gid=justup-ingest --slice=justup-preview-background.slice \
+  -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=512M -p BindPaths=/srv/justup_preview/tmp/ingest:/var/tmp \
   -p WorkingDirectory=/srv/justup_preview/current/app -p EnvironmentFile=/srv/justup_preview/current/config/ingest.env \
   -E JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite -E JUSTUP_SHARED_STATE=true \
-  /srv/justup_preview/current/runtime/bin/node --max-semi-space-size=4 server/ingest.mjs --accept-drop
+  /usr/bin/flock --no-fork /srv/justup_preview/state /srv/justup_preview/current/runtime/bin/node --max-semi-space-size=4 server/ingest.mjs --accept-drop
 ```
 
 The flag applies to that run only. Do not add it to the unit. If the run ends before it succeeds, repeat it with the flag.

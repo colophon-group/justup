@@ -24,9 +24,9 @@ test('the timer starts the one-shot service that runs the ingest module', () => 
   const [command] = service.get('ExecStart'), [directory] = service.get('WorkingDirectory');
   assert.equal(directory, '/srv/justup_preview/current/app');
   assert.match(command, / --max-semi-space-size=4 server\/ingest\.mjs$/u);
-  // The guide's command for one run by hand starts the same program with the same memory.
+  // The guide's command for one run by hand starts the same program with the same memory. It waits for a backup without an end.
   const guide = readFileSync(new URL('README.md', import.meta.url), 'utf8');
-  assert.ok(guide.includes(`${command} --accept-drop`));
+  assert.ok(guide.includes(`/usr/bin/flock --no-fork /srv/justup_preview/state ${command.slice(command.indexOf('/srv/justup_preview/current/'))} --accept-drop`));
   assert.ok(guide.includes(`-p MemoryMax=${service.get('MemoryMax')[0]} `));
   assert.ok(existsSync(new URL('../../server/ingest.mjs', import.meta.url)));
   assert.ok(service.get('Environment').includes('JUSTUP_SHARED_STATE=true'));
@@ -47,8 +47,8 @@ test('the run stops asking and commits before systemd stops it, and the service 
   const stop = Number(/^(\d+)min$/u.exec(timeout)[1]) * 60_000 - waiting;
   assert.ok(DEFAULT_RUN_DEADLINE_MS < stop && stop <= DEFAULT_RUN_DEADLINE_MS + 5 * 60_000);
   assert.equal(DEFAULT_RUN_DEADLINE_MS - COMMIT_MARGIN_MS, 50 * 60_000);
-  for (const [name, value] of [['Slice', 'justup-preview.slice'], ['SystemCallFilter', '@system-service'], ['SystemCallArchitectures', 'native'],
-    ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid'], ['CPUQuota', '50%'], ['Nice', '10']]) {
+  for (const [name, value] of [['Slice', 'justup-preview-background.slice'], ['SystemCallFilter', '@system-service'], ['SystemCallArchitectures', 'native'],
+    ['RestrictNamespaces', 'yes'], ['ProtectProc', 'invisible'], ['ProcSubset', 'pid']]) {
     assert.deepEqual(service.get(name), [value], name);
   }
 });
