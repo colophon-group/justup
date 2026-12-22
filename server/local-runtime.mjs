@@ -19,8 +19,19 @@ import { readJevLimits } from './jev.mjs';
 import { createFakeJevClient, fakeDescriptions } from './jev-fake.mjs';
 
 export const LOCAL_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
-export const LOCAL_ORIGIN = 'http://127.0.0.1:5173';
-export const LOCAL_API_PORT = 8787;
+// A second checkout can run beside the first on its own two ports.
+export function localPorts(env = process.env) {
+  const port = (name, fallback) => {
+    const value = env[name] ?? String(fallback);
+    if (!/^[1-9]\d{3,4}$/.test(value) || Number(value) > 65_535) throw new Error(`${name} must be a port from 1000 to 65535.`);
+    return Number(value);
+  };
+  const ports = { web: port('JUSTUP_LOCAL_PORT', 5173), api: port('JUSTUP_LOCAL_API_PORT', 8787) };
+  if (ports.web === ports.api) throw new Error('JUSTUP_LOCAL_PORT and JUSTUP_LOCAL_API_PORT must differ.');
+  return ports;
+}
+export const { web: LOCAL_WEB_PORT, api: LOCAL_API_PORT } = localPorts();
+export const LOCAL_ORIGIN = `http://127.0.0.1:${LOCAL_WEB_PORT}`;
 const BUILD_IDENTITY = 'local';
 
 export function localPaths(root = LOCAL_ROOT) {
@@ -58,8 +69,8 @@ async function localPolicies(origin, commit) {
   };
 }
 
-// Built from fixed values only: local mode reads no provider key or deployment
-// variable from the environment.
+// Built from fixed values and the two local ports: local mode reads no provider key or
+// deployment variable from the environment.
 export async function localConfig({ root = LOCAL_ROOT, origin = LOCAL_ORIGIN, keys } = {}) {
   const paths = localPaths(root), commit = sourceCommit(root);
   keys ??= JSON.parse(readFileSync(paths.keysPath, 'utf8'));

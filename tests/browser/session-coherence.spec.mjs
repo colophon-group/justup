@@ -64,6 +64,7 @@ async function sharedAccounts(context, baseURL, options = {}) {
     const owner = identity(headers), method = request.method(), body = request.postDataJSON();
     const call = { page: request.frame().page(), key: `${method} ${path}`, owner, body, headers }; calls.push(call);
     if (method === 'GET' && path === '/session') {
+      if (state.offlinePage === call.page) { await state.offlineGate; await route.abort('internetdisconnected'); return; }
       const snapshot = dto(owner);
       if (call.page === holdPage) { const gate = deferred(); held.push({ route, snapshot, gate }); await gate.promise; return; }
       await respond(route, snapshot); return;
@@ -168,6 +169,12 @@ async function signOut(page) {
   await expect(page.locator('#header-sign-in')).toBeVisible();
 }
 const noInterpretation = calls => expect(calls.filter(call => /^(?:POST|PATCH) \/(?:visitor\/)?searches(?:\/|$)|\/tasks\//.test(call.key))).toEqual([]);
+const returnToTab = page => page.evaluate(() => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  document.dispatchEvent(new Event('visibilitychange'));
+});
+// The browser restores the page from history. It may have missed another tab's signals meanwhile.
 const resume = page => page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
 
 test('cross-tab logout and login clear private state, block old drafts and reject delayed session replies', async ({ context, baseURL }) => {
@@ -210,9 +217,11 @@ test('failed deletion keeps both tabs signed in, and confirmed deletion clears t
   await expect(reader.locator('[data-job="alpha-job"]')).toBeVisible();
   expect(await account.evaluate(() => window.__sentSessionMessages)).toEqual([]);
   await account.locator('#delete-password').fill('test-only-password'); await account.locator('#confirm-delete-account').click();
+  await expect(account.locator('#confirmation')).toHaveText('Your account has been deleted.');
   await expect(reader.locator('#header-sign-in')).toBeVisible();
   await expect(reader.locator('[data-job="alpha-job"]')).toHaveCount(0);
   await expect(reader.locator('#query')).toHaveValue('');
+  await expect(reader.locator('#confirmation')).toBeEmpty();
   expect(fixture.calls.filter(call => call.key === 'DELETE /account')).toHaveLength(2);
   noInterpretation(fixture.calls);
 });
@@ -237,11 +246,7 @@ test('same-owner visibility resume preserves unsent text, focus and reading posi
   await reader.locator('#query').fill('My unsubmitted Alpha draft');
   const before = await reader.locator('#query').evaluate(input => { input.focus(); input.setSelectionRange(3, 9); scrollTo(0, 140); return { x: scrollX, y: scrollY, start: input.selectionStart, end: input.selectionEnd }; });
   const reads = fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length;
-  await reader.evaluate(() => {
-    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
-    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-    document.dispatchEvent(new Event('visibilitychange'));
-  });
+  await returnToTab(reader);
   await expect.poll(() => fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length).toBeGreaterThan(reads);
   await expect(reader.locator('#service-notice')).toBeHidden();
   await expect(reader.locator('#query')).toHaveValue('My unsubmitted Alpha draft');
@@ -251,6 +256,115 @@ test('same-owner visibility resume preserves unsent text, focus and reading posi
   await reader.clock.runFor(30_000);
   expect(fixture.calls.filter(call => call.page === reader && call.key === 'GET /session')).toHaveLength(reconciled);
   noInterpretation(fixture.calls);
+});
+
+test('signing out is confirmed by a short message in a live region', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  const message = reader.locator('#confirmation[role=status]');
+  await expect(message).toBeEmpty();
+  await signOut(reader);
+  await expect(message).toHaveText('You’re signed out.');
+  await expect(message).toBeEmpty();
+});
+
+test('a failed session check keeps results on screen, claims nothing and recovers when the network returns', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  const row = reader.locator('[data-job="alpha-job"]'), label = reader.locator('#live-label'), surfaces = reader.locator('#session-private-surfaces');
+  await reader.locator('#query').fill('My unsent Alpha draft');
+  await row.scrollIntoViewIfNeeded();
+  fixture.state.offlinePage = reader;
+  await returnToTab(reader);
+  await expect(label).toHaveText('SERVICE UNAVAILABLE');
+  await expect(row).toBeVisible();
+  await expect(reader.locator('#query')).toHaveValue('My unsent Alpha draft');
+  await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+  await expect(reader.locator('#header-sign-in')).toHaveCount(0);
+  // Nothing private can act until the session is confirmed, and the way back stays in view.
+  await expect(surfaces).toHaveAttribute('inert', '');
+  await expect(reader.locator('#retry-session')).toBeInViewport();
+  const offlineCalls = fixture.calls.filter(call => call.page === reader).length;
+  await reader.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(() => fixture.calls.filter(call => call.page === reader).length).toBe(offlineCalls + 1);
+  await expect(label).toHaveText('SERVICE UNAVAILABLE');
+  await expect(row).toBeVisible();
+  fixture.state.offlinePage = null;
+  await reader.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(label).toHaveText('LIVE EDITION');
+  await expect(surfaces).not.toHaveAttribute('inert', '');
+  await expect(reader.locator('#service-notice')).toBeHidden();
+  await expect(row).toBeVisible();
+  await expect(reader.locator('#query')).toHaveValue('My unsent Alpha draft');
+  noInterpretation(fixture.calls);
+});
+
+test('a network return during a session check that then fails starts one more check', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  const reads = () => fixture.calls.filter(call => call.page === reader && call.key === 'GET /session').length;
+  const before = reads(), gate = deferred();
+  fixture.state.offlinePage = reader; fixture.state.offlineGate = gate.promise;
+  await returnToTab(reader);
+  await expect.poll(reads).toBe(before + 1);
+  await expect(reader.locator('#live-label')).toHaveText('CONNECTING');
+  await expect(reader.locator('[data-job="alpha-job"]')).toBeVisible();
+  await reader.evaluate(() => window.dispatchEvent(new Event('online')));
+  fixture.state.offlinePage = null; gate.resolve();
+  await expect(reader.locator('#live-label')).toHaveText('LIVE EDITION');
+  expect(reads()).toBe(before + 2);
+});
+
+test('a failed check after an account change in another tab keeps private content hidden', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader, account] = await openPages(context, baseURL, fixture);
+  const row = reader.locator('[data-job="alpha-job"]');
+  fixture.state.offlinePage = reader;
+  await signOut(account);
+  await expect(reader.locator('#live-label')).toHaveText('SERVICE UNAVAILABLE');
+  await expect(row).toBeHidden();
+  // A later check that fails for lack of a network does not bring the content back.
+  await returnToTab(reader);
+  await expect(reader.locator('#live-label')).toHaveText('SERVICE UNAVAILABLE');
+  await expect(row).toBeHidden();
+  fixture.state.offlinePage = null;
+  await reader.locator('#retry-session').click();
+  await expect(reader.locator('#header-sign-in')).toBeVisible();
+  await expect(row).toHaveCount(0);
+});
+
+test('a page restored from history without a connection hides private content', async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL);
+  const [reader] = await openPages(context, baseURL, fixture);
+  fixture.state.offlinePage = reader;
+  await resume(reader);
+  await expect(reader.locator('#live-label')).toHaveText('SERVICE UNAVAILABLE');
+  await expect(reader.locator('[data-job="alpha-job"]')).toBeHidden();
+  await expect(reader.locator('#account-open .account-initials')).toHaveCount(0);
+  fixture.state.offlinePage = null;
+  await reader.locator('#retry-session').click();
+  await expect(reader.locator('[data-job="alpha-job"]')).toBeVisible();
+  await expect(reader.locator('#account-open .account-initials')).toBeVisible();
+});
+
+for (const kind of ['session', 'access']) test(`content kept after a failed check is hidden at the ${kind} deadline`, async ({ context, baseURL }) => {
+  const fixture = await sharedAccounts(context, baseURL, { now: START + 1000, deadlineKind: kind, deadline: START + 11_000 });
+  const [reader] = await openPages(context, baseURL, fixture, { clock: true });
+  const row = reader.locator('[data-job="alpha-job"]'), label = reader.locator('#live-label');
+  // A fresh response anchors the remaining ten seconds; revealing rows advanced the page clock.
+  const refreshed = reader.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/session');
+  await returnToTab(reader); await (await refreshed).finished();
+  await expect(label).toHaveText('LIVE EDITION');
+  fixture.state.offlinePage = reader;
+  await returnToTab(reader);
+  await expect(label).toHaveText('SERVICE UNAVAILABLE');
+  await reader.clock.runFor(9999);
+  await expect(row).toBeVisible();
+  await reader.clock.runFor(1);
+  await expect(row).toBeHidden();
+  await expect(reader.locator('#account-open .account-initials')).toHaveCount(0);
+  await expect(reader.locator('#header-sign-in')).toHaveCount(0);
+  await expect(label).toHaveText('SERVICE UNAVAILABLE');
 });
 
 test('same-owner revalidation preserves open Settings and the focused language selection', async ({ context, baseURL }) => {
