@@ -3,19 +3,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createConfiguredApplication } from './main.mjs';
 import { deleteAccount, findAccount } from './delete-account.mjs';
 import { deletionJournalPath } from './deletion-journal.mjs';
 
 const AT = Date.parse('2026-12-01T12:00:00Z'), ORIGIN = 'https://preview.example', COMMAND = fileURLToPath(new URL('./delete-account.mjs', import.meta.url));
 
-async function start(t) {
+async function start(t, now = () => AT) {
   const dir = mkdtempSync(join(tmpdir(), 'justup-delete-account-')), dbPath = join(dir, 'live.sqlite');
-  const app = await createConfiguredApplication({ now: () => AT, config: { servicesEnabled: true, dbPath, allowedOrigin: ORIGIN } });
+  const app = await createConfiguredApplication({ now, config: { servicesEnabled: true, dbPath, allowedOrigin: ORIGIN } });
   t.after(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }); });
   const db = app.store.db, person = app.auth.signIn({ email: 'person@example.test' }), other = app.auth.signIn({ email: 'other@example.test' });
   const search = db.prepare("INSERT INTO justup_searches VALUES(?,?,0,NULL,?,NULL,?,?)");
@@ -33,23 +33,59 @@ test('the operator sees what an account holds, without its address or content', 
 });
 
 test('the deletion removes everything of that account, is in the journal and leaves the others', async t => {
-  const f = await start(t), accountId = f.person.account.id;
-  assert.deepEqual(await deleteAccount({ auth: f.app.auth, accountId }), { accountId, deletion: 'done' });
+  const f = await start(t), accountId = f.person.account.id, remove = input => deleteAccount({ db: f.db, auth: f.app.auth, input });
+  assert.deepEqual(await remove(`Person@example.test\r\n${accountId}\r\n`), { accountId, deletion: 'done' });
   assert.equal(findAccount({ db: f.db, address: 'person@example.test' }), null); assert.equal(f.app.auth.session(f.person.token), null);
   assert.equal(findAccount({ db: f.db, address: 'other@example.test' }).rows.justup_searches, 1);
   const journal = readFileSync(deletionJournalPath(f.dbPath), 'utf8');
   assert.deepEqual(JSON.parse(journal.trimEnd().split('\n').at(-1)), { at: AT, kind: 'account', id: accountId }); assert.doesNotMatch(journal, /example\.test/u);
-  assert.deepEqual(await deleteAccount({ auth: f.app.auth, accountId }), { accountId, deletion: 'no_such_account' });
+  assert.deepEqual(await remove(`person@example.test\n${accountId}`), { accountId, deletion: 'no_such_account' });
 });
 
-test('the command reads the address from standard input beside the running API, and never repeats it', async t => {
-  const f = await start(t), env = { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', JUSTUP_DB_PATH: f.dbPath };
-  const run = (args, input) => spawnSync(process.execPath, [COMMAND, ...args], { env, input, encoding: 'utf8' });
+test('an address and an account ID that do not belong together delete nothing', async t => {
+  const f = await start(t), remove = input => deleteAccount({ db: f.db, auth: f.app.auth, input }), unknown = '00000000-0000-4000-8000-000000000000';
+  for (const pair of [['person@example.test', f.other.account.id], ['person@example.test', unknown], ['nobody@example.test', f.person.account.id]])
+    await assert.rejects(remove(pair.join('\n')), { message: 'The address and the account ID do not belong together. Nothing was deleted.' });
+  for (const input of ['', 'person@example.test', f.person.account.id, `${f.person.account.id}\nperson@example.test`, `person@example.test\n${f.person.account.id}\n${f.other.account.id}`])
+    await assert.rejects(remove(input), /has to hold the address and, on the next line, the account ID/u);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM auth_accounts').get().n, 2);
+});
+
+test('a deletion that did not close the account is not reported as waiting', async t => {
+  const f = await start(t), refuse = async () => { throw Object.assign(new Error('synthetic'), { code: 'billing_termination_pending' }); };
+  await assert.rejects(deleteAccount({ db: f.db, auth: { deleteAccountById: refuse }, input: `person@example.test\n${f.person.account.id}` }), { code: 'billing_termination_pending' });
+});
+
+test('both commands read standard input beside the running API, and never repeat the address', async t => {
+  // The commands use the real clock, so the API beside them does too.
+  const f = await start(t, Date.now), accountId = f.person.account.id;
+  const env = { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', JUSTUP_DB_PATH: f.dbPath, JUSTUP_SERVICES_ENABLED: 'true', JUSTUP_ALLOWED_ORIGIN: ORIGIN, JUSTUP_TRUSTED_INGRESS_SECRET: 'A'.repeat(43) };
+  const run = (args, input, more = {}) => spawnSync(process.execPath, [COMMAND, ...args], { env: { ...env, ...more }, input, encoding: 'utf8' });
   const found = run(['--find'], 'person@example.test\n');
-  assert.equal(found.status, 0, found.stderr); assert.equal(JSON.parse(found.stdout).accountId, f.person.account.id);
+  assert.equal(found.status, 0, found.stderr); assert.equal(JSON.parse(found.stdout).accountId, accountId);
   assert.deepEqual(JSON.parse(run(['--find'], 'nobody@example.test').stdout), { accountId: null });
-  for (const [args, input] of [[['--find', 'person@example.test']], [['--delete', 'person@example.test']], [['--find'], 'person@example.test extra'], [[]]]) {
+  const other = `other@example.test\n${accountId}`;
+  for (const [args, input] of [[['--find', 'person@example.test']], [['--delete', accountId], other], [['--delete'], other], [['--find'], 'person@example.test extra'], [[]]]) {
     const refused = run(args, input); assert.equal(refused.status, 1); assert.equal(refused.stdout, ''); assert.doesNotMatch(refused.stderr, /example\.test/u);
   }
   assert.ok(f.app.auth.session(f.person.token));
+  const deleted = run(['--delete'], `person@example.test\n${accountId}\n`);
+  assert.equal(deleted.status, 0, deleted.stderr); assert.deepEqual(JSON.parse(deleted.stdout), { accountId, deletion: 'done' }); assert.doesNotMatch(deleted.stderr, /example\.test/u);
+  // The API goes on: it knows the deletion, still serves the other reader, and deletes on its own.
+  assert.equal(f.app.auth.session(f.person.token), null); assert.ok(f.app.auth.session(f.other.token));
+  assert.deepEqual(await f.app.auth.deleteAccount(f.other.token), { deleted: true });
+  const entries = readFileSync(deletionJournalPath(f.dbPath), 'utf8').trimEnd().split('\n').slice(1).map(line => JSON.parse(line).id);
+  assert.deepEqual(entries, [accountId, f.other.account.id]);
+});
+
+test('the commands refuse a database without its journal, and a journal of another user', async t => {
+  const f = await start(t), journal = deletionJournalPath(f.dbPath);
+  const run = mode => spawnSync(process.execPath, [COMMAND, mode], { env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', JUSTUP_DB_PATH: f.dbPath }, input: 'person@example.test', encoding: 'utf8' });
+  rmSync(journal);
+  for (const mode of ['--find', '--delete']) assert.match(run(mode).stderr, /no deletion journal/u);
+  // Making a file of another user takes root, so the process pretends to be another user instead.
+  writeFileSync(journal, '');
+  const script = `process.getuid=()=>-1;process.argv=[process.argv[0],${JSON.stringify(COMMAND)},'--find'];await import(${JSON.stringify(pathToFileURL(COMMAND).href)})`;
+  const foreign = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: { PATH: process.env.PATH, NODE_NO_WARNINGS: '1', JUSTUP_DB_PATH: f.dbPath }, input: 'person@example.test', encoding: 'utf8' });
+  assert.equal(foreign.status, 1); assert.match(foreign.stderr, /Run this as the user of the API/u);
 });

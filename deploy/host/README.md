@@ -254,5 +254,31 @@ ssh justup-deploy@<host> rollback
 The proof covers the notices in the release. The site serves them from its own [deployment](../frontend/README.md), so
 deploy the same release there.
 
+## Delete an account by mail
+
+[Delete an account by mail](../../docs/auth.md#delete-an-account-by-mail) says when this may be done and what each answer
+means. As root on the host, define the command once in the shell. It runs the active release as the user of the API, with
+the API's settings:
+
+```sh
+delete_account() {
+  sudo systemd-run --wait --pipe --quiet --uid=justup-preview-api --gid=justup-preview-api --slice=justup-preview.slice \
+    -p SupplementaryGroups=justup-preview-state -p UMask=0007 -p MemoryMax=320M -p BindPaths=/srv/justup_preview/tmp/api:/var/tmp \
+    -p ProtectSystem=strict -p ReadWritePaths=/srv/justup_preview/state -p NoNewPrivileges=yes -p IPAddressDeny=any \
+    -p WorkingDirectory=/srv/justup_preview/current/app \
+    -p EnvironmentFile=/srv/justup_preview/current/config/api.env -p EnvironmentFile=/srv/justup_preview/current/identity.env \
+    -E JUSTUP_DB_PATH=/srv/justup_preview/state/preview.sqlite -E JUSTUP_SHARED_STATE=true -E JUSTUP_SERVICES_ENABLED=true \
+    /srv/justup_preview/current/runtime/bin/node server/delete-account.mjs "$1"
+}
+```
+
+```sh
+delete_account --find
+delete_account --delete
+```
+
+Each waits for its input: paste it, press Enter, then Ctrl-D. `--find` takes the address, `--delete` the address and, on
+the next line, the account ID. Do not use `echo … |`: the shell would keep the address in its history.
+
 `host.test.mjs` checks the units, with `systemd-analyze` where it exists, and runs `test_justup_deploy.py`
 against a temporary root.

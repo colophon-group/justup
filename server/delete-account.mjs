@@ -1,14 +1,17 @@
 // Deletes the account of someone who asked for it by mail, for an operator on the host. Read when changing
-// account deletion or the procedure in docs/auth.md. The address comes from standard input and is never printed,
-// because the arguments of a command end up in shell histories and in the log of sudo.
+// account deletion or the procedure in docs/auth.md. The address and the account ID come from standard input, and the
+// address is never printed: arguments end up in shell histories, in the process list and in the log of sudo.
 import { realpathSync, lstatSync } from 'node:fs';
 import { text } from 'node:stream/consumers';
 import { pathToFileURL } from 'node:url';
 import { normalizedEmail } from './account-provider-clients.mjs';
 import { runtimeEnv } from './config.mjs';
 import { connectDatabase } from './database.mjs';
+import { deletionJournalPath } from './deletion-journal.mjs';
 
-const USAGE = 'Usage: node server/delete-account.mjs --find < address | --delete <account ID>';
+const USAGE = `Usage: node server/delete-account.mjs --find     then paste the address
+       node server/delete-account.mjs --delete   then paste the address, and the account ID on the next line
+End the input with Ctrl-D. Do not use "echo … |": the shell would keep the address.`;
 
 /** What the database holds about the account of an address, or null. Row counts are by table and hold no content. */
 export function findAccount({ db, address }) {
@@ -29,25 +32,45 @@ export function findAccount({ db, address }) {
       .map(({ status, paid_through_at: until }) => ({ status, paidThrough: until === null ? null : new Date(until).toISOString() })), rows };
 }
 
-/** The same deletion as the reader's own. A subscription has to end at Stripe first; until then the account is closed, and the API finishes. */
-export async function deleteAccount({ auth, accountId }) {
+/**
+ * The same deletion as the reader's own. `input` holds the address and, on the next line, the account ID, which have to
+ * belong together. A subscription has to end at Stripe first; until then the account is closed, and the API finishes.
+ */
+export async function deleteAccount({ db, auth, input }) {
+  const [address, accountId, ...rest] = input.trim().split(/\s*\n\s*/u);
+  if (!/^[a-f0-9-]{36}$/u.test(accountId ?? '') || rest.length) throw new Error('Standard input has to hold the address and, on the next line, the account ID.');
+  const found = findAccount({ db, address })?.accountId ?? null;
+  if (found === null && !db.prepare('SELECT 1 FROM auth_accounts WHERE id=?').get(accountId)) return { accountId, deletion: 'no_such_account' };
+  if (found !== accountId) throw new Error('The address and the account ID do not belong together. Nothing was deleted.');
   try { return { accountId, deletion: await auth.deleteAccountById(accountId) ? 'done' : 'no_such_account' }; }
-  catch (error) { if (error.code !== 'billing_termination_pending') throw error; return { accountId, deletion: 'waiting_for_billing' }; }
+  catch (error) {
+    if (error.code !== 'billing_termination_pending' || !db.prepare('SELECT 1 FROM justup_billing_accounts WHERE account_id=? AND closing_revision>0').get(accountId)) throw error;
+    return { accountId, deletion: 'waiting_for_billing' };
+  }
 }
 
-async function command([mode, accountId, ...rest]) {
-  if (mode === '--find' && accountId === undefined) {
-    const path = runtimeEnv(process.env, 'DB_PATH');
-    if (!path || !lstatSync(path).isFile()) throw new Error('Set explicit JUSTUP_DB_PATH to the live application database file.');
+// Another user, root above all, would leave files behind that the API cannot write, and then no deletion works.
+function assertOwnFiles(dbPath) {
+  let owner;
+  try { owner = lstatSync(deletionJournalPath(dbPath)).uid; } catch { throw new Error('There is no deletion journal beside the database.'); }
+  if (owner !== process.getuid()) throw new Error('Run this as the user of the API, who owns the deletion journal.');
+}
+
+async function command([mode, ...rest]) {
+  if (!['--find', '--delete'].includes(mode) || rest.length) throw new Error(USAGE);
+  const path = runtimeEnv(process.env, 'DB_PATH');
+  if (!path || !lstatSync(path).isFile()) throw new Error('Set explicit JUSTUP_DB_PATH to the live application database file.');
+  assertOwnFiles(path);
+  const input = await text(process.stdin);
+  if (mode === '--find') {
     const db = connectDatabase(path, { readOnly: true });
-    try { return findAccount({ db, address: await text(process.stdin) }) ?? { accountId: null }; } finally { db.close(); }
+    try { return findAccount({ db, address: input }) ?? { accountId: null }; } finally { db.close(); }
   }
-  if (mode !== '--delete' || !/^[a-f0-9-]{36}$/.test(accountId ?? '') || rest.length) throw new Error(USAGE);
   const { configFromEnv, createConfiguredApplication } = await import('./main.mjs'), config = configFromEnv();
-  if (!config.servicesEnabled || !config.dbPath || !lstatSync(config.dbPath).isFile()) throw new Error('Use the environment of the API.');
+  if (!config.servicesEnabled) throw new Error('Use the environment of the API.');
   process.umask(config.sharedState ? 0o007 : 0o077);
   const app = await createConfiguredApplication({ config, report: event => console.error(JSON.stringify(event)) });
-  try { return await deleteAccount({ auth: app.auth, accountId }); } finally { await app.close(); }
+  try { return await deleteAccount({ db: app.store.db, auth: app.auth, input }); } finally { await app.close(); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href)
   try { console.log(JSON.stringify(await command(process.argv.slice(2)), null, 2)); }
