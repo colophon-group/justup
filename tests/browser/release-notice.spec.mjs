@@ -58,13 +58,14 @@ test('a file that a new release removed offers the reload, and an unsent company
 for (const deleted of [true, false]) test(`a saved draft that another tab ${deleted ? 'deleted with its search' : 'replaced'} holds the reload`, async ({ page }) => {
   const saved = { revision: 1, state: { activeSearchId: 'search-1', drafts: { 'search-1': 'Previously saved edit' } }, viewed: [], recoveredDrafts: [] };
   let other = false; const second = { ...search(), id: 'search-2', title: 'Museum desk', query: 'Museum jobs' };
-  const remote = { ...saved, revision: 2, state: deleted ? { activeSearchId: null, drafts: {} } : { activeSearchId: 'search-1', drafts: { 'search-1': 'Changed in another tab' } } };
+  const remote = { ...saved, revision: 2, state: deleted ? { activeSearchId: null, drafts: {} } : { activeSearchId: 'search-1', drafts: { 'search-1': 'Changed in another tab', 'search-2': 'Museum jobs in Basel' } } };
   const { state } = await open(page, { 'GET /workspace': () => other ? remote : saved, 'GET /searches': () => ({ items: other && deleted ? [second] : [search(), second] }),
     'PATCH /workspace': () => ({ status: 409, body: { error: { code: 'revision_conflict', message: 'Workspace changed.' } } }) });
   await page.goto('/'); await expect(page.locator('#query')).toHaveValue('Previously saved edit'); await expect(notice(page)).toContainText(sentence);
-  // Only the selection is new here; the draft was saved before.
-  other = true; await page.getByRole('tab', { name: 'Museum desk' }).click(); await expect(page.locator('#workspace-conflict')).toBeVisible({ timeout: 15_000 });
-  await reload(page).click(); await expect(notice(page)).toContainText(copy); await expect(kept(notice(page))).toHaveValue('Previously saved edit'); expect(state.documents).toBe(1);
+  // The first draft was saved before. Another tab changing it alone asks nothing, so there both change the second one too.
+  await page.getByRole('tab', { name: 'Museum desk' }).click(); if (!deleted) await page.locator('#query').fill('Museum jobs in Bern');
+  other = true; await expect(page.locator('#workspace-conflict')).toBeVisible({ timeout: 15_000 });
+  await reload(page).click(); await expect(notice(page)).toContainText(copy); await expect(kept(notice(page))).toHaveValue(deleted ? 'Previously saved edit' : 'Previously saved edit\n\nMuseum jobs in Bern'); expect(state.documents).toBe(1);
 });
 for (const hidden of [false, true]) test(`text typed before the session became unreadable ${hidden ? 'is only mentioned when it may belong to someone else' : 'can still be selected and copied'}`, async ({ page }) => {
   let unreadable = false;
@@ -98,6 +99,24 @@ test('languages ticked in the dialog are mentioned before a reload', async ({ pa
   await page.locator('#posting-languages').click(); const dialog = page.locator('#posting-language-dialog');
   await dialog.getByRole('checkbox').first().check(); await dialog.getByRole('button', { name: 'Reload' }).click();
   await expect(dialog).toContainText(`${updated} ${lost}`); expect(state.documents).toBe(1);
+});
+for (const stored of [true, false]) test(`opened positions that could not be stored ${stored ? 'are all stored before the reload' : 'are mentioned before the reload'}`, async ({ page, context }) => {
+  // More than one save sends at once.
+  const jobs = [1, 2, 3, 4, 5, 6, 7].map(job), kept = new Set(); let refuse = true;
+  await context.route('https://employer.test/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Employer source fixture</title>' }));
+  const base = session(), { state } = await open(page, { 'GET /session': { ...base, capabilities: { ...base.capabilities, viewed: true } },
+    'POST /viewed': call => { if (refuse) return { status: 503, body: { error: { code: 'unavailable', message: 'Unavailable.' } } }; kept.add(call.body.jobId); return { viewed: true }; } });
+  state.results = completed(jobs); await page.goto('/');
+  for (const { id } of jobs) {
+    const row = page.locator(`#feed [data-job="${id}"]`); await row.scrollIntoViewIfNeeded();
+    const opened = page.waitForEvent('popup'); await row.locator('.posting-link').click(); await (await opened).close(); await page.bringToFront(); await expect(row).toHaveClass(/viewed/);
+  }
+  await expect(page.locator('#workspace-sync-status')).toContainText('not synced yet');
+  state.results = {}; await page.locator('#refresh-results').click(); await expect(notice(page)).toContainText(sentence);
+  expect(kept.size).toBe(0); refuse = !stored; await reload(page).click();
+  if (stored) { await expect.poll(() => state.documents).toBe(2); expect(kept.size).toBe(7); return; }
+  await expect(notice(page)).toContainText(`${updated} ${lost}`); expect(state.documents).toBe(1);
+  await reload(page).click(); await expect.poll(() => state.documents).toBe(2);
 });
 test('at phone width the notice covers neither the control in focus nor the end of a dialog', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

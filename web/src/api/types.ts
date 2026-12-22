@@ -275,7 +275,6 @@ export interface Job {
   locations: { name: string | null; workplace?: string }[];
   employmentTypes: string[];
   salary: Salary | null;
-  viewed?: boolean;
   isNew?: boolean;
 }
 export type ContinuationState =

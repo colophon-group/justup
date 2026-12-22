@@ -21,10 +21,12 @@ import { applyPublicMetadata, publicMetadata, type PublicDocumentState } from '.
 import type { PublicBootstrap } from "../public/bootstrap.ts";
 import wordmarkUrl from "./justup-wordmark.svg?inline";
 import { editionDate, editionDay } from "./topbar.ts";
+import { useEditionTime } from "./useEditionTime.ts";
 import { HiringWire } from "../features/news/HiringWire.tsx";
 import { resolveReducedMotion, savedReducedMotion, saveReducedMotion } from "./motionPreference.ts";
 import { hasUnsavedChoices, PageEntriesContext, ReleaseNotice, type PageEntries } from '../shared/ReleaseNotice.tsx';
 import { DialogSuspension } from '../shared/Dialog.tsx';
+import { sameAddress } from '../shared/account.ts';
 import { useSignedIn, type SignInAction } from './useSignedIn.ts';
 import { focusWhenLost, shown, useFocusAfterRemoval } from '../shared/useFocusAfterRemoval.ts';
 import { sameReader, sessionOwner } from '../api/sessionOwner.ts';
@@ -41,6 +43,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const guestTokenRenewed = useRef<(renewed: Pick<Session, 'csrfToken' | 'visitor'>) => void>(() => {});
   const readerChanged = useRef<(next: Session) => void>(() => {});
   const ownAuthentication = useRef(false);
+  const provedAddress = useRef<{ email: string; created: boolean } | null>(null);
   const signalBus = useRef<ReturnType<typeof openSessionSignals> | null>(null);
   const [client] = useState(
     () => new ApiClient({ onSessionExpired: () => expiryHandler.current(), onVisitorExpired: () => visitorExpiryHandler.current(), onAuthenticationChanged: () => authenticationChanged.current(),
@@ -50,6 +53,12 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     client.setExplicitRequestLocale(explicitRequestLocale);
   }, [client, explicitRequestLocale]);
   const workspaceBridge = useRef<WorkspaceBridge | null>(null);
+  // One set of opened positions for the search results and the company page; the saved workspace fills and stores it.
+  const [viewed, setViewed] = useState<ReadonlySet<string>>(() => new Set());
+  const [unsentViewed] = useState(() => new Set<string>());
+  /** For another reader. After a sign-in made here the marks stay, and those not stored yet go to the account. */
+  const forgetViewed = useCallback(() => { unsentViewed.clear(); setViewed(new Set()); }, [unsentViewed]);
+  const markViewed = useCallback((jobId: string) => workspaceBridge.current?.markViewed(jobId), []);
   const persistenceReady = useCallback((bridge: WorkspaceBridge | null) => { workspaceBridge.current = bridge; }, []);
   const beforeAuthenticate = useCallback(async (signal: AbortSignal) => { await workspaceBridge.current?.flush(signal); }, []);
   const [session, setSession] = useState<Session | null>(null),
@@ -89,12 +98,16 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const [unsentLead] = useState(() => new UnsentLead());
   // Behind the hidden barrier the texts may belong to someone else.
   const pageEntries = useMemo<PageEntries>(() => ({
-    save: async () => workspaceBridge.current?.flush(),
+    save: async () => {
+      // A flush sends a few marks. Go on while they get fewer.
+      let left: number;
+      do { left = unsentViewed.size; await workspaceBridge.current?.flush(); } while (unsentViewed.size && unsentViewed.size < left);
+    },
     unsaved: () => {
       const lead = unsentLead.unsaved(sessionRef.current?.user?.id ?? null), texts = [...workspaceBridge.current?.unsavedTexts() ?? [], ...lead.texts], hidden = barrier === 'hidden';
-      return { texts: hidden ? [] : texts, more: lead.more || hidden && texts.length > 0 || hasUnsavedChoices() };
+      return { texts: hidden ? [] : texts, more: lead.more || hidden && texts.length > 0 || unsentViewed.size > 0 || hasUnsavedChoices() };
     },
-  }), [barrier, unsentLead]);
+  }), [barrier, unsentLead, unsentViewed]);
   const consumePrefill = useCallback(() => setCompanyPrefill(null), []);
   const [catalogueView, setCatalogueView] = useState<CatalogueView | null>(null);
   const trackRequests = useCallback(() => setCatalogueView("requested"), []);
@@ -117,7 +130,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const companyDocumentChanged = useCallback((id: string, state: PublicDocumentState) => setCompanyDocument({ id, state }), []);
   // Public HTML does not know a company that is still being added for the reader; signed in, the page asks again.
   const notFound = route.page === "invalid" || publicPage?.outcome === "not-found" && !(route.page === "company" && session?.user);
-  const [editionTime] = useState(() => initialPublicPage?.renderedAt ?? new Date().toISOString());
+  const editionTime = useEditionTime(initialPublicPage?.renderedAt);
   const editionZone = interactive ? undefined : 'UTC';
   const topLink = useRef<HTMLAnchorElement>(null),
     mainRef = useRef<HTMLElement>(null),
@@ -148,9 +161,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     sessionRef.current = null;
     setSession(null);
     setCompanyPrefill(null);
+    forgetViewed();
     setEpoch((value) => value + 1);
     setDialog(null);
-  }, [client]);
+  }, [client, forgetViewed]);
   expiryHandler.current = () => {
     const refused = sessionRef.current;
     clearPrivate();
@@ -236,6 +250,10 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       // The text on a page without a session was typed by whoever used it last. That may not be who this session belongs to.
       const strangerArrived = !previous && !localAuthentication && !recoveredAuthentication
         && (ownerInDoubt.current || readerRemoved.current && next.user !== null && sessionOwner(refused) !== sessionOwner(next));
+      // Also after a read that failed right behind the code: the address stays proved until a session answers.
+      const visitorSignedIn = previous && !previous.user && next.user && provedAddress.current !== null && sameAddress(next.user.email, provedAddress.current.email);
+      // A mark still to be sent never outlives the text of its reader.
+      if (strangerArrived || previous && !keepsReader && !reclaimedVisitor && !visitorSignedIn) forgetViewed();
       if (previous && !previous.user && next.user && (localAuthentication || recoveredAuthentication)) {
         heldFocus.current = null;
         // Search handoff must reload the merged server workspace, while a
@@ -283,7 +301,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
     } finally {
       if (generation === requestGeneration.current) { setConnecting(false); sessionRequest.current = null; }
     }
-  }, [client, mayHaveRetiredVisitor, openSignIn, unsentLead]);
+  }, [client, forgetViewed, mayHaveRetiredVisitor, openSignIn, unsentLead]);
   authenticationChanged.current = () => { ownAuthentication.current = true; ownerInDoubt.current = true; signalBus.current?.notify(); };
   // The next session read compares against these. On screen only a visitor's name counts: their searches end at its deadline.
   guestTokenRenewed.current = renewed => {
@@ -421,16 +439,16 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const requestsView = route.page === 'companies' || reportCompany && canPrioritize(catalogueStatus(reportCompany, locale, null)) ? place : null;
   // The server follows a company when it accepts a priority request for it.
   const requests = useRequestedCompanies(client, session, requestsView, follows.retry);
-  const proveAddress = useSignedIn({ client, session, asked: askedAction, place, follows, requests });
+  useSignedIn({ client, session, asked: askedAction, proved: provedAddress, place, follows, requests });
   const signedIn = useCallback(async (email: string, created: boolean) => {
-    proveAddress(email, created);
+    provedAddress.current = { email, created };
     setDialog(null);
     await refreshSession();
-  }, [proveAddress, refreshSession]);
+  }, [refreshSession]);
   const recoverAuthentication = useCallback(async (email: string) => {
-    proveAddress(email);
+    provedAddress.current = { email, created: false };
     await refreshSession(false, email);
-  }, [proveAddress, refreshSession]);
+  }, [refreshSession]);
   const previousLocale = useRef({ locale, explicitRequestLocale });
   useEffect(() => {
     if (previousLocale.current.locale === locale && previousLocale.current.explicitRequestLocale === explicitRequestLocale) return;
@@ -525,6 +543,9 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onSignIn={openSignIn}
             dialogOpen={dialog !== null}
             onCompanyRequest={requestCompany}
+            viewed={viewed}
+            onViewedChange={setViewed}
+            unsentViewed={unsentViewed}
             onPersistenceReady={persistenceReady}
             ended={ended}
             onVisitorRebootstrap={rebootstrapVisitor}
@@ -550,6 +571,8 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               key={`${epoch}:${route.id}`}
               follows={follows}
               requests={requests}
+              viewed={viewed}
+              onViewed={session?.capabilities.viewed ? markViewed : undefined}
               signedIn={!!session?.user}
               sessionKnown={session !== null}
               onSignIn={openSignIn}

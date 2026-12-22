@@ -1,5 +1,5 @@
 // After a sign-in made here: carries out what the reader pressed before it, once, and confirms both in one message.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { ApiClient } from '../api/client.ts';
 import type { Session } from '../api/types.ts';
 import type { FollowControl } from '../features/companies/useFollows.ts';
@@ -17,20 +17,20 @@ interface Options {
   client: ApiClient;
   session: Session | null;
   asked: RefObject<SignInAction | null>;
+  /**
+   * The address a code entered here was sent to. Set it before closing the dialog and reading the session; the next
+   * session clears it, a failed read does not. Only a session of that address counts as this sign-in; another tab
+   * may have signed in someone else. `created`: the sign-in made the account, which the message says.
+   */
+  proved: RefObject<{ email: string; created: boolean } | null>;
   /** The page the reader is on. Leaving it gives the action up, as opening the dialog anew does. */
   place: string;
   follows: FollowControl;
   requests: RequestedCompanies;
 }
 
-/**
- * Returns `proveAddress(email, created)`: call it when a code sent to that address was entered here, before closing the
- * dialog and reading the session. `created`: the sign-in made the account, which the message says first. Only a session of that address counts as this sign-in; another tab may have
- * signed in someone else.
- */
-export function useSignedIn({ client, session, asked, place, follows, requests }: Options): (email: string, created?: boolean) => void {
+export function useSignedIn({ client, session, asked, proved, place, follows, requests }: Options): void {
   const confirm = useConfirmation();
-  const proved = useRef<{ email: string; created: boolean } | null>(null);
   const [arrival, setArrival] = useState<{ owner: string; created: boolean; action: SignInAction | null } | null>(null);
   const owner = session?.user?.id ?? null, currentOwner = useRef(owner);
   currentOwner.current = owner;
@@ -47,7 +47,7 @@ export function useSignedIn({ client, session, asked, place, follows, requests }
     if (proof === null || !session?.user || !sameAddress(session.user.email, proof.email)) return;
     asked.current = null; started.current = false;
     setArrival({ owner: session.user.id, created: proof.created, action });
-  }, [asked, session]);
+  }, [asked, proved, session]);
 
   useEffect(() => {
     if (!arrival) return;
@@ -86,6 +86,4 @@ export function useSignedIn({ client, session, asked, place, follows, requests }
     } else signedIn();
     setArrival(null);
   }, [arrival, client, confirm, follows, owner, requests]);
-
-  return useCallback((email: string, created = false) => { proved.current = { email, created }; }, []);
 }
