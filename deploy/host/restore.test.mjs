@@ -11,7 +11,7 @@ import { createSpendLedger } from '../../server/spend-ledger.mjs';
 import { openStore, transaction } from '../../server/store.mjs';
 import { DATABASE, JOURNAL, PACKED, writeManifest } from './backup-set.mjs';
 import { backUp } from './backup.mjs';
-import { clearHalt } from './operator.mjs';
+import { clearHalt, openingDate } from './operator.mjs';
 import { findStripe, restore } from './restore.mjs';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, start = Date.parse('2026-01-10T00:20:00Z'), SET = '20260110T002000Z';
@@ -31,11 +31,11 @@ function host(t) {
     },
     backUp: now => backUp({ volume, clock: () => now, free: () => 2 ** 40, signer: () => privateKey, connect: () => ({ seal: async (directory, names, output) => writeFileSync(output, ''), put: async (key, file) => { sent.push({ key, bytes: statSync(file).size, at: now }); }, list: async () => sent.filter(({ at }) => now - at < 5 * DAY) }) }),
     // As justup-deploy does: copies, the program, and the files it left in place of the live ones.
-    async restore(now, { name = SET, from = self } = {}) {
+    async restore(now, { name = SET, from = self, plusOpenedAt = null } = {}) {
       rmSync(work, { recursive: true, force: true }); mkdirSync(work);
       cpSync(join(from.backups, SET), join(work, 'set'), { recursive: true });
       if (existsSync(join(from.backups, 'journal'))) cpSync(join(from.backups, 'journal'), join(work, 'journal'), { recursive: true });
-      const result = await restore({ state, live: self.journalPath, work, name, publicKey: from.publicKey, now });
+      const result = await restore({ state, live: self.journalPath, work, name, publicKey: from.publicKey, plusOpenedAt, now });
       for (const suffix of ['-wal', '-shm']) rmSync(join(state, DATABASE + suffix), { force: true });
       for (const file of readdirSync(self.ready)) cpSync(join(self.ready, file), file === JOURNAL ? self.journalPath : join(state, file));
       return result;
@@ -57,6 +57,19 @@ test('a set is prepared with the live journal, which stays where it is', async t
   assert.deepEqual(readdirSync(site.ready), [DATABASE]);
   assert.deepEqual(site.halts(), ['restored_database', 'restored_database']);
   site.running(start + 2 * HOUR, ({ db }) => assert.deepEqual(marks(db), ['before']));
+});
+
+test('never is refused for a backup that knows somebody who has begun to buy, before the backup is prepared', async t => {
+  const site = host(t);
+  site.running(start, ({ db }) => db.exec("CREATE TABLE justup_billing_accounts(account_id TEXT, customer_id TEXT, subscription_id TEXT); INSERT INTO justup_billing_accounts VALUES('a',NULL,NULL)"));
+  await site.backUp(start);
+  await assert.rejects(site.restore(start + HOUR, { plusOpenedAt: openingDate('never') }), { code: 'plus_has_opened' });
+  assert.equal(existsSync(site.ready), false);
+});
+
+test('the opening date of a restore is a UTC second or never', () => {
+  assert.deepEqual(['never', '2026-01-02T08:00:00Z'].map(openingDate), [null, '2026-01-02T08:00:00Z']);
+  for (const word of [undefined, '', 'Never', '2026-01-02', '2026-02-30T08:00:00Z', '2026-01-02T08:00:00.000Z']) assert.throws(() => openingDate(word), { code: 'opening_date_invalid' });
 });
 
 test('without the live journal the newest signed copy that covers the set is used', async t => {
