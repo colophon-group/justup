@@ -874,7 +874,7 @@ export function decodeTask(value: unknown): Task {
   const o = record(value, "task"),
     status = text(o.status, "task status");
   if (
-    !["pending", "running", "succeeded", "warning", "failed"].includes(status)
+    !["pending", "running", "succeeded", "warning", "failed", "cancelled"].includes(status)
   )
     fail("task status");
   let result: TaskResult | null = null;
@@ -889,10 +889,14 @@ export function decodeTask(value: unknown): Task {
           ? { proposal: decodeProposal(r.proposal) }
           : { request: decodeCompanyRequest(r.request) };
   }
+  // Another change of the same search ended this check: it was cancelled, or its result belongs to a past revision.
+  if (status === "cancelled" || (status === "succeeded" || status === "warning") && o.result == null && o.error == null)
+    return { id: text(o.id, "task identity"), kind: text(o.kind, "task kind"), status: "failed", result: null,
+      error: { code: "task_superseded", message: "Your earlier check was interrupted. Submit this text when you want to try again.", retryable: true } };
   const error = o.error == null ? null : record(o.error, "task failure");
   if (
     (status === "succeeded" || status === "warning") &&
-    (result === null || error !== null)
+    error !== null
   )
     fail("task completion");
   if (status === "failed" && (result !== null || error === null))
@@ -933,8 +937,6 @@ export function decodeRequestSubmission(value: unknown): RequestSubmission {
 }
 export const decodeSearchList = (value: unknown): Search[] =>
   list(record(value).items, decodeSearch, "search list");
-export const decodeCompanyList = (value: unknown): Company[] =>
-  list(record(value).items, decodeCompany, "company list");
 export const decodeRequestList = (value: unknown): CompanyRequest[] =>
   list(record(value).items, decodeCompanyRequest, "request list");
 
