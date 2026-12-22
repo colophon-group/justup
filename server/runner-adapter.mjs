@@ -20,6 +20,7 @@ import { SOURCE_COVERAGE_VERSIONS } from './source-coverage.mjs';
 import { createEmailVerificationRunner,validateEmailVerificationConfig } from './email-verification.mjs';
 import { createStripeBillingRunner,validateStripeBillingConfig } from './stripe-billing.mjs';
 import { createJevClient,JEV_PROVIDER,readJevApiKey,readJevLimits } from './jev.mjs';
+import { assertJevQualified,JEV_QUALIFICATION } from './jev-qualification.mjs';
 import { createSpendLedger } from './spend-ledger.mjs';
 import { ANTHROPIC_PROVIDER,createModelClient,readAnthropicApiKey,readModelChoice,readModelLimits } from './anthropic.mjs';
 
@@ -33,7 +34,7 @@ function validSourceCoverage(value) {
 // the runner's key. The runner configuration cannot select another client.
 function validJevConfiguration(value){
   return value===undefined||value!==null&&typeof value==='object'&&!Array.isArray(value)
-    &&Object.keys(value).every(k=>['client','timeoutMs','maxRetries','qualificationOnly'].includes(k))&&value.client==='live';
+    &&Object.keys(value).every(k=>['client','timeoutMs','maxRetries'].includes(k))&&value.client==='live';
 }
 // anthropic: absent leaves search and Hiring Wire off; {client:'live'} calls the
 // Claude API with the runner's key. Only the local launcher injects the fake client.
@@ -81,14 +82,16 @@ export function createRunnerStatusPublisher({path,identity,config,capabilities,c
   return {heartbeat};
 }
 // Completion observation is non-destructive in the queue role. The API owns
-// receipt release, including its private-deletion and backup barrier.
+// receipt release.
 export function createBillingRunnerHooks({billing,onTaskFinished,beforeClaim}){
   return {onTaskFinished(task){try{onTaskFinished(task);}finally{billing.taskFinished(task);}},
     async beforeClaim(){await beforeClaim();billing.reconcileCompletedTasks();}};
 }
-export function createJevProvider({config,ledger,env=process.env}){
+// The live client starts only when the recorded evaluation pass is of its own version.
+export function createJevProvider({config,ledger,env=process.env,qualification=JEV_QUALIFICATION}){
   if(config===undefined)return null;
   if(config.client!=='live')throw new Error('The JEV configuration is unavailable.');
+  assertJevQualified(qualification);
   const bounds={...(config.timeoutMs===undefined?{}:{timeoutMs:config.timeoutMs}),...(config.maxRetries===undefined?{}:{maxRetries:config.maxRetries})};
   return createJevClient({ledger,apiKey:readJevApiKey(env),...bounds});
 }
@@ -105,7 +108,6 @@ export function createHarnessProvider({config,ledger,env=process.env}){
 }
 export async function createRunnerDependencies(){
   const config=readRunnerConfig();
-  if(config.jev?.qualificationOnly===true)throw new Error('The JEV configuration is reserved for protected qualification.');
   // Limits are checked before anything opens, so an unsafe limit stops startup.
   const jevLimits=readJevLimits(process.env),modelLimits=readModelLimits(process.env);
   // Shared-state startup checks the service's operator-owned umask; never change

@@ -1,7 +1,7 @@
 // Registration acceptance at the real HTTP/SQLite boundary; no provider is used.
 // Run when changing account admission, policy identity or private deletion.
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
@@ -146,13 +146,10 @@ test('an approved fallback stores both requested language and the actual reviewe
   assert.deepEqual(JSON.parse(row.policy_scope_json), policyScopes(f.config).de);
 });
 
-test('acceptance survives reopen and failed deletion; final deletion erases it through the private barrier', async t => {
+test('acceptance survives reopen and failed deletion; final deletion erases it', async t => {
   const root = mkdtempSync(join(tmpdir(), 'justup-registration-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const backupDir = join(root, 'backups'), privateGenerationPath = join(root, 'private-generation');
-  mkdirSync(backupDir, { mode: 0o700 });
-  writeFileSync(privateGenerationPath, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\n', { mode: 0o600 });
-  const f = await fixture(t, { config: { dbPath: join(root, 'accounts.sqlite'), backupDir, privateGenerationPath } });
+  const f = await fixture(t, { config: { dbPath: join(root, 'accounts.sqlite') } });
   const older = await f.app.auth.register({ username: 'older-account', password: PASSWORD });
   f.app.store.db.exec('DROP TABLE auth_registration_acceptance');
   // Existing storage acquires only the empty feature-owned table.
@@ -170,25 +167,14 @@ test('acceptance survives reopen and failed deletion; final deletion erases it t
   reopened.invalidateAllSessions();
   assert.deepEqual(f.app.store.db.prepare('SELECT * FROM auth_registration_acceptance').get(), before);
   const owner = await f.app.auth.login({ username: 'reader', password: PASSWORD });
-  const priorGeneration = readFileSync(privateGenerationPath, 'utf8');
-  writeFileSync(join(backupDir, 'failed-delete.sqlite'), 'synthetic earlier bytes', { mode: 0o600 });
   const failingDelete = createAuth({ db: f.app.store.db, config: f.config, now: () => START,
     deleteAccountData: accountId => {
-      f.app.beforePrivateDelete();
       f.app.store.db.prepare('DELETE FROM auth_registration_acceptance WHERE account_id=?').run(accountId);
       throw new Error('Synthetic synchronous deletion failure.');
     } });
   await assert.rejects(failingDelete.deleteAccount(owner.token, PASSWORD), /Synthetic synchronous deletion failure/);
-  f.app.afterPrivateTransaction();
   assert.deepEqual(f.app.store.db.prepare('SELECT * FROM auth_registration_acceptance').get(), before);
   assert.ok(f.app.auth.session(owner.token));
-  assert.notEqual(readFileSync(privateGenerationPath, 'utf8'), priorGeneration);
-  assert.deepEqual(readdirSync(backupDir), []);
-  const generation = readFileSync(privateGenerationPath, 'utf8');
-  writeFileSync(join(backupDir, 'prior.sqlite'), 'synthetic earlier bytes', { mode: 0o600 });
   await f.app.auth.deleteAccount(owner.token, PASSWORD);
-  f.app.afterPrivateTransaction();
   assert.equal(f.app.store.db.prepare('SELECT count(*) n FROM auth_registration_acceptance').get().n, 0);
-  assert.notEqual(readFileSync(privateGenerationPath, 'utf8'), generation);
-  assert.deepEqual(readdirSync(backupDir), []);
 });
