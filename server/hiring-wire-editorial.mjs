@@ -4,7 +4,7 @@
 import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
 import { isDailyLimit } from './anthropic.mjs';
-import { WIRE_LOCALES, WIRE_PHRASE_LENGTH } from './hiring-wire-phrase.mjs';
+import { WIRE_LOCALES, WIRE_PHRASE_LENGTH } from '../shared/hiring-wire-phrase.mjs';
 import { WIRE_METRICS, bounded, digest, exact, token, validateWireSelection, wireError } from './hiring-wire-facts.mjs';
 
 export const WIRE_PROFILE='hiring_wire';
@@ -38,6 +38,7 @@ Rules for every phrase, checked in every language. An item that breaks one is dr
 - Use the words of one metric only for a company that has it: "the most" only with most_listings, "after" only with new_activity.
 - You do not know the company. Never name one.
 - The counts are new job listings. Never write about hires, staff, recruiting, growth, cuts or layoffs, and never of a record.
+- Never compare with what is usual or has ever been: not "than usual", "than ever", "as always" or "all-time high".
 - No time relative to the reader: not "today", "now", "this week", "last week", "previous week", "before" or a weekday. The phrase may be read a week later.
 - Write each language as a native newspaper editor would, not word for word. No two items share a phrase.`;
 export const WIRE_PROMPT_VERSION=`hiring-wire-${digest([WIRE_INSTRUCTIONS,WIRE_SELECTION_SCHEMA,WIRE_METRICS]).slice(0,16)}`;

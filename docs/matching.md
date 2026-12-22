@@ -173,7 +173,7 @@ used when JEV is unavailable.
 
 The transport pins `jev-1.14.0` and leaves long context disabled. Recheck the current TypeSafe [model limits](https://docs.typesafe.ai/models), [Choice behavior](https://docs.typesafe.ai/primitives/choice), [API envelope](https://docs.typesafe.ai/api/system-one) and [request rules](https://docs.typesafe.ai/api/errors) before benchmarking. Confirm organization limits and actual account pricing privately; public documentation does not approve spending.
 
-The local planner is stricter: at most 24 candidates, 28,000 UTF-8 request bytes,
+The local planner is stricter: at most 9 candidates (`JEV_MAX_CANDIDATES`), 28,000 UTF-8 request bytes,
 14,000 bytes for one question with shared state and a reservation of twice the
 request bytes plus 1,024 input tokens. This is a conservative estimate, not an
 official tokenizer or measured usage. It stays below the documented default
@@ -188,7 +188,7 @@ thresholds are part of the classifier version.
 
 A scan orders primary-filtered candidates by descending source first-observed
 time, then source ID, and stores them 1,000 at a time ahead of the first
-undecided one. At most 24 candidates form a request, and a work task sends one
+undecided one. At most 9 candidates form a request, and a work task sends one
 request. Adaptive byte/token planning can reduce the actual count.
 
 Checking follows the reader. A visible scan keeps `lookahead` accepted rows

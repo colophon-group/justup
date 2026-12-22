@@ -95,8 +95,9 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
           .some(id => projected.drafts[id] !== initialStored.drafts[id] && remote.state.drafts[id] !== initialStored.drafts[id] && projected.drafts[id] !== remote.state.drafts[id])
           || projected.activeSearchId !== initialStored.activeSearchId && remote.state.activeSearchId !== initialStored.activeSearchId && projected.activeSearchId !== remote.state.activeSearchId
         : edited && (Object.entries(local.drafts).some(([id, text]) => remote.state.drafts[id] !== undefined && remote.state.drafts[id] !== text
-        && !(creation?.id === id && remote.state.drafts[id] === creation.submitted))
-        || !!creation && remote.state.activeSearchId !== null && remote.state.activeSearchId !== creation.id));
+        && !(creation && remote.state.drafts[id] === initialStored.drafts[id]) && !(creation?.id === id && remote.state.drafts[id] === creation.submitted))
+        || !!creation && remote.state.activeSearchId !== null && remote.state.activeSearchId !== creation.id
+          && remote.state.activeSearchId !== initialStored.activeSearchId));
       // Merge actual saved-state deltas first, then retain only the transient
       // unresolved-request footprint that is still needed for same-key retry.
       const saved = rebaseStored && !clashes
@@ -358,6 +359,13 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       if (valid(generation) && !isAbortError(error)) setViewError(`Viewed status is not synced yet. ${errorText(error)}`);
     });
   };
+  // Another tab has moved a search on: read the stored copies and keep the edits made here.
+  const reload = useCallback(async () => {
+    const generation = guard.current.generation;
+    await saving.current?.catch(() => {});
+    if (!valid(generation) || !ready.current) return;
+    reading.current = read(undefined, true, base.current); await reading.current;
+  }, [read]);
   const refreshAfterCreate = async (creation?: { id: string; submitted: string }, unresolvedSubmitted?: string) => {
     const generation = guard.current.generation;
     const local = savedWorkspace(current.current);
@@ -372,6 +380,6 @@ export function useWorkspacePersistence({ client, scope, owner, hasVisitor, onVi
       recoveredCreate.current = { local: { ...local, drafts: { ...local.drafts, new: unresolvedSubmitted } }, remote: base.current };
     }
   };
-  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, deleteOwnedSearch, refreshAfterCreate, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
+  return { invalidateAcceptedSearch: (id: string, revision: number) => { invalidatedSearch.current = { id, revision }; }, flush, deleteOwnedSearch, refreshAfterCreate, reload, syncError: syncError || viewError, conflict, deletedSearchDrafts: conflict ? deletedSearchDrafts(conflict, state) : [], resolveConflict, recoveredDrafts: snapshot?.recoveredDrafts ?? [], recover, recovering, loading, viewed, markViewed,
     retry: () => { if (pendingDeletion.current) void flush().catch(() => {}); else if (!ready.current) reading.current = read(); else void flush().catch(() => {}); } };
 }
