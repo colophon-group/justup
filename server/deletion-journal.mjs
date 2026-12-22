@@ -2,7 +2,7 @@
 // restored backup can repeat them. Read when changing deletion, backups or restore.
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, linkSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import { LIVE_MARK, refusal } from './database.mjs';
 import { problem, transaction } from './store.mjs';
 
@@ -19,7 +19,6 @@ const exact = (value, keys) => value !== null && typeof value === 'object' && Ob
 
 // A service composed without a journal cannot delete account data.
 export const noDeletionJournal = () => { throw unavailable(); };
-export const deletionJournalPath = dbPath => dbPath === ':memory:' ? null : join(dirname(resolve(dbPath)), 'deletion-journal.jsonl');
 
 const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 const stored = (db, { kind, id }) => hasTable(db, TABLES[kind]) && Boolean(db.prepare(`SELECT 1 FROM ${TABLES[kind]} WHERE id=?`).get(id));

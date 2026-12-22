@@ -8,7 +8,7 @@ import { randomBytes,createHash } from 'node:crypto';
 import { createApplication,prepareRestoredDatabase } from './main.mjs';
 import { skipRestoredBilling } from './restored-billing.mjs';
 import { openStore } from './store.mjs';
-import { deletionJournalPath } from './deletion-journal.mjs';
+import { deletionJournalPath } from './database.mjs';
 import { createAuth } from './auth.mjs';
 import { createCodeMailbox,deleteAccountWithCode,SIGN_IN_CONFIG,signInWithCode } from './sign-in-test-helper.mjs';
 import { createIntentService } from './intent.mjs';

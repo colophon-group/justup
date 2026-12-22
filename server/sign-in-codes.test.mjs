@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { CODE_TTL_MS, createSignInCodes, createSignInMailer, prepareRestoredSignIn, validateSignInMailConfig } from './sign-in-codes.mjs';
-import { deletionJournalPath } from './deletion-journal.mjs';
+import { deletionJournalPath } from './database.mjs';
 import { syntheticPolicyProof } from './policy-test-fixtures.mjs';
 import { createCodeMailbox, instantClock, SIGN_IN_CONFIG } from './sign-in-test-helper.mjs';
 import { databaseFile } from './fixtures/database-file.mjs';

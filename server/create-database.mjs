@@ -3,8 +3,8 @@
 import { linkSync, mkdirSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
-import { LIVE_MARK, isThere, refusal, setMark } from './database.mjs';
-import { deletionJournalPath, noteNewDeletionJournal, placeNewDeletionJournal, syncDirectory } from './deletion-journal.mjs';
+import { LIVE_MARK, isThere, refusal, setMark, deletionJournalPath } from './database.mjs';
+import { noteNewDeletionJournal, placeNewDeletionJournal, syncDirectory } from './deletion-journal.mjs';
 import { openStore } from './store.mjs';
 
 // Makes a live database and its deletion journal, or refuses when a part of one is there.

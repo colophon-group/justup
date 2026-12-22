@@ -29,7 +29,7 @@ with 1. The first cause that fits is named:
 
 | Cause | When | What to do |
 |---|---|---|
-| `database_missing` | There is no file at the path | [Restore](../server/README.md#operate-backups). Create a database only on a site that never ran |
+| `database_missing` | There is no file at the path, and no deletion journal beside it | [Restore](../server/README.md#operate-backups). Create a database only on a site that never ran |
 | `database_empty` | The file has 0 bytes | As for `database_missing` |
 | `database_unreadable` | It is a link or no regular file, may not be read, or is no SQLite file | Check the owner, the mode, whether the path is a link and whether the volume is mounted |
 | `database_other_release` | It has another epoch | Run the release that wrote it |
@@ -38,7 +38,7 @@ with 1. The first cause that fits is named:
 | `database_has_old_wal` | A `-wal` lies beside a database that has none of its own, or a `-wal` or `-shm` beside a copy | Move those files aside, keep them, and copy the backup again |
 | `database_no_journal_note` | Only from the API, after it has opened the database: the database has no note of its deletion journal | [Recover the journal](../server/README.md#recover-the-journal) |
 | `database_exists` | Only from `--create-database`: the database, its `-wal` or its `-shm` is there | Nothing to create. Find out what the files are before moving them |
-| `database_journal_left` | Only from `--create-database`: there is a deletion journal but no database | If this site ever ran, its database is lost: neither create one nor remove the journal, which every restore needs, but restore. Remove the journal only after a first creation that was killed |
+| `database_journal_left` | There is no file at the path, but its deletion journal is there | If this site ever ran, its database is lost: neither create one nor remove the journal, which every restore needs, but restore. Remove the journal only after a first creation that was killed |
 
 `--create-database` reads `JUSTUP_DB_PATH` and `JUSTUP_SHARED_STATE`, makes the database and its deletion journal,
 and prints `{"database":"created","schemaVersion":8}`. It builds the database under another name and links it into

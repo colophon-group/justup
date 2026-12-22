@@ -2,8 +2,8 @@
 // header: createDatabase and a finished restore set the mark, and every program
 // checks it before SQLite opens the file. No other file opens a database. Read when
 // adding a program that needs one.
-import { closeSync, constants, lstatSync, openSync, readSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { closeSync, constants, existsSync, lstatSync, openSync, readSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { SCHEMA_VERSION, assertCurrentSchema } from './schema.mjs';
@@ -19,10 +19,16 @@ export const refusal = code => Object.assign(new Error(`The application database
 
 export const isThere = path => { try { lstatSync(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };
 
+export const deletionJournalPath = dbPath => dbPath === ':memory:' ? null : join(dirname(resolve(dbPath)), 'deletion-journal.jsonl');
+
 function readHeader(path) {
   let info;
   try { info = lstatSync(path); }
-  catch (error) { throw refusal(['ENOENT', 'ENOTDIR'].includes(error.code) ? 'database_missing' : 'database_unreadable'); }
+  catch (error) {
+    if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw refusal('database_unreadable');
+    // A journal without its database: this site has run, and its database is lost.
+    throw refusal(existsSync(deletionJournalPath(path)) ? 'database_journal_left' : 'database_missing');
+  }
   if (info.isFile() && info.size === 0) throw refusal('database_empty');
   const header = Buffer.alloc(HEADER_BYTES);
   let read = 0;

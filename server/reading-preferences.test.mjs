@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { openStore,DAY_MS } from './store.mjs';
-import { deletionJournalPath } from './deletion-journal.mjs';
+import { deletionJournalPath } from './database.mjs';
 import { createFeed } from './feed.mjs';
 import { createTasks } from './tasks.mjs';
 import { createIntentService,intentModelInput,primaryFilter } from './intent.mjs';

@@ -11,8 +11,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createDatabase } from './create-database.mjs';
-import { LIVE_MARK, PREPARING_MARK, checkDatabase, connectDatabase, setMark } from './database.mjs';
-import { deletionJournalPath, openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
+import { LIVE_MARK, PREPARING_MARK, checkDatabase, connectDatabase, setMark, deletionJournalPath } from './database.mjs';
+import { openDeletionJournal, startNewDeletionJournal } from './deletion-journal.mjs';
 import { createApplication, prepareRestoredDatabase } from './main.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
 import { openStore } from './store.mjs';
@@ -65,6 +65,7 @@ test('every program refuses a database that is not live with one line, and leave
   const copy = (from, text) => path => { copyFileSync(from, path); if (text) sql(path, text); };
   const states = {
     'no file': ['database_missing', () => {}],
+    'only its journal': ['database_journal_left', path => writeFileSync(deletionJournalPath(path), 'journal')],
     'no folder': ['database_missing', path => rmSync(join(path, '..'), { recursive: true })],
     'an empty file': ['database_empty', path => writeFileSync(path, '')],
     'another kind of file': ['database_unreadable', path => writeFileSync(path, 'text '.repeat(100))],
