@@ -431,22 +431,30 @@ test('password-confirmed deletion retries the same termination record after thre
   assert.equal((await f.work()).result.status,'succeeded');assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
 });
 
-for(const capacity of ['owner','global'])test(`ordinary ${capacity} operation capacity cannot block billing closure`,async t=>{
-  const f=await fixture(t);f.start();await f.work();
-  const db=f.app.store.db;
-  if(capacity==='owner'){
-    for(let index=0;index<31;index++){f.api.handleBilling(f.ctx({requestKey:`capacity-${index}`},'/account/billing/reconcile'));await f.work();}
-  }else{
-    const others=[];for(let index=0;index<4;index++)others.push(await f.app.auth.register({username:`other-capacity-${index}`,password:PASSWORD}));
-    const source=db.prepare('SELECT * FROM justup_billing_operations LIMIT 1').get(),columns=Object.keys(source);
-    const insert=db.prepare(`INSERT INTO justup_billing_operations(${columns.join(',')}) VALUES(${columns.map(()=>'?').join(',')})`);
-    for(let index=0;index<127;index++)insert.run(...columns.map(column=>column==='id'?`capacity-${index}`:column==='account_id'?others[Math.floor(index/32)].account.id:column==='request_key'?`capacity-${index}`:column==='task_id'?null:source[column]));
+test('accounts that use up their own limits block neither other buyers nor webhooks nor their own deletion',async t=>{
+  const f=await fixture(t),db=f.app.store.db,people=[f.owner];
+  for(let index=0;index<3;index++){const person=await f.app.auth.register({username:`busy-${index}`,password:PASSWORD});people.push(person);
+    db.prepare('INSERT INTO access_identities VALUES(?,?,NULL,?)').run(person.account.id,hash(`subject ${index}`),f.now());}
+  const ask=(person,path,body)=>f.api.handleBilling(f.ctx(body,path,'POST',person));
+  // Four accounts fill the store with everything a reader can start. None of them has paid.
+  const fill=db.prepare(`INSERT INTO justup_billing_operations(id,account_id,kind,request_key,input_hash,locale,policy_key,configuration_hash,created_at,updated_at,status) VALUES(?,?,?,?,'x','en','x','x',?,?,'ready')`);
+  f.start();await f.work();
+  for(const person of people){
+    if(person!==f.owner)db.prepare("INSERT INTO justup_billing_accounts(account_id,billing_reference,customer_id,locale,policy_key) VALUES(?,?,?,'en','x')").run(person.account.id,person.account.id,`cus_${people.indexOf(person)}`);
+    for(let index=0;index<32;index++)fill.run(`page-${person.account.id}-${index}`,person.account.id,'checkout',`page-${index}`,f.now(),f.now());
+    for(let index=0;index<10;index++){ask(person,'/account/billing/reconcile',{requestKey:`check-${index}`});await f.work();}
+    assert.throws(()=>ask(person,'/account/billing/reconcile',{requestKey:'one-more'}),error=>error.code==='rate_limit'&&error.retryAfter===3600);
+    assert.throws(()=>ask(person,'/account/billing/checkout',{plan:'weekly',requestKey:'one-more'}),error=>error.code==='rate_limit'&&error.retryAfter===86_400);
   }
-  const before=db.prepare("SELECT count(*) n FROM justup_billing_operations WHERE kind<>'terminate'").get().n;
+  assert.ok(db.prepare('SELECT count(*) n FROM justup_billing_operations').get().n>128);
+  // Someone else buys; the first of the four pays and its webhook grants access.
+  const buyer=await f.app.auth.register({username:'buyer',password:PASSWORD});db.prepare('INSERT INTO access_identities VALUES(?,?,NULL,?)').run(buyer.account.id,hash('buyer subject'),f.now());
+  assert.equal(ask(buyer,'/account/billing/checkout',{plan:'weekly',requestKey:'buy'}).status,202);db.prepare("UPDATE justup_tasks SET status='cancelled' WHERE owner_id=?").run(buyer.account.id);
+  f.paid();assert.equal(f.api.handleWebhook(f.notification()).status,200);await f.settle();assert.equal(f.access().kind,'paid');
   await assert.rejects(f.app.auth.deleteAccount(f.owner.token,PASSWORD),{code:'billing_termination_pending'});
-  assert.equal(db.prepare('SELECT closing_revision FROM justup_billing_accounts WHERE account_id=?').get(f.owner.account.id).closing_revision,1);
-  assert.equal(db.prepare("SELECT count(*) n FROM justup_billing_operations WHERE kind<>'terminate'").get().n,before);
-  assert.equal((await f.work()).result.status,'succeeded');assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
+  await f.settle();f.api.cleanup();assert.deepEqual(await f.app.auth.deleteAccount(f.owner.token,PASSWORD),{deleted:true});
+  // Finished checks leave the store after an hour.
+  f.advance(3_600_001);f.api.cleanup();assert.equal(db.prepare("SELECT count(*) n FROM justup_billing_operations WHERE kind='reconcile'").get().n,0);
 });
 
 

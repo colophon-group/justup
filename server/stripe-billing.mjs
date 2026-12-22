@@ -24,6 +24,8 @@ const CHECKOUT_REFUSED_MS=29*60_000;
 // minute after a paid period ends and then every fifteen until the renewal settles, and every subscription once a
 // day. A failed attempt is repeated after a minute, then after twice as long each time, up to an hour.
 const PURCHASE_CHECK_MS=10*60_000,BOUNDARY_MS=60_000,RENEWAL_CHECK_MS=15*60_000,DAILY_MS=24*3_600_000,RETRY_MS=60_000,MAX_RETRY_MS=3_600_000;
+// What a reader can start for their own account: hosted pages in a day, and checks in an hour.
+const HOSTED_PAGES={kinds:"'checkout','portal'",most:32,within:DAILY_MS},READER_CHECKS={kinds:"'reconcile'",most:10,within:3_600_000};
 // The one operation per account that carries these checks. A reader's request key cannot contain a space.
 const CHECK_KEY='scheduled check';
 const KINDS=['billing_checkout','billing_portal','billing_reconcile','billing_terminate'];
@@ -169,12 +171,13 @@ function enqueue(db,tasks,operation,now) {
   db.prepare("UPDATE justup_billing_operations SET task_id=?,attempt=?,status='pending',updated_at=?,error_code=NULL WHERE id=?").run(task.id,attempt,now(),operation.id);
 }
 function insertOperation(db,tasks,{owner,kind,key,inputHash,plan=null,locale,policyKey,sessionHash=null,configHash,expiresAt=null},now) {
-  // One reusable termination reservation and one scheduled check per binding are outside
-  // the reader's daily allowance. They still obey the shared task queue limits.
+  // The termination and the scheduled check are one reusable operation each and outside the reader's limits, which
+  // count one account alone: nobody can use up another account's. All obey the shared task queue limits.
   if(kind==='terminate'){if(db.prepare("SELECT 1 FROM justup_billing_operations WHERE account_id=? AND kind='terminate'").get(owner))fail('billing_conflict',409);}
   else if(key!==CHECK_KEY){
-    const {n,oldest}=db.prepare("SELECT count(*) n,min(updated_at) oldest FROM justup_billing_operations WHERE account_id=? AND kind<>'terminate' AND request_key<>?").get(owner,CHECK_KEY);
-    if(n>=32)throw Object.assign(problem('rate_limit',429),{retryAfter:Math.max(1,Math.ceil((oldest+DAILY_MS-now())/1000))});
+    const {kinds,most,within}=kind==='reconcile'?READER_CHECKS:HOSTED_PAGES;
+    const {n,oldest}=db.prepare(`SELECT count(*) n,min(created_at) oldest FROM justup_billing_operations WHERE account_id=? AND kind IN (${kinds}) AND request_key<>? AND created_at>?`).get(owner,CHECK_KEY,now()-within);
+    if(n>=most)throw Object.assign(problem('rate_limit',429),{retryAfter:Math.max(1,Math.ceil((oldest+within-now())/1000))});
   }
   const identifier=randomUUID();
   db.prepare(`INSERT INTO justup_billing_operations(id,account_id,kind,request_key,input_hash,plan,locale,policy_key,session_hash,
@@ -210,7 +213,7 @@ export function createStripeBillingApi({db,tasks,config={},now=Date.now,getAuth,
   function cleanup() {
     settleInterrupted(db,now());
     const expired=db.prepare('SELECT id FROM justup_billing_operations WHERE url IS NOT NULL AND expires_at<=?').all(now());
-    const old=db.prepare("SELECT id FROM justup_billing_operations WHERE kind<>'terminate' AND status IN ('ready','failed') AND updated_at<? AND id NOT IN (SELECT current_checkout_operation_id FROM justup_billing_accounts WHERE current_checkout_operation_id IS NOT NULL)").all(now()-86_400_000);
+    const old=db.prepare("SELECT id FROM justup_billing_operations WHERE kind<>'terminate' AND status IN ('ready','failed') AND updated_at<CASE WHEN kind='reconcile' THEN ? ELSE ? END AND id NOT IN (SELECT current_checkout_operation_id FROM justup_billing_accounts WHERE current_checkout_operation_id IS NOT NULL)").all(now()-READER_CHECKS.within,now()-DAILY_MS);
     const receipts=db.prepare("SELECT id,account_id FROM justup_billing_operations WHERE kind='terminate' AND resource_kind='termination_receipt' AND task_id IS NOT NULL LIMIT 96").all();
     if(!expired.length&&!old.length&&!receipts.length)return;
     withPrivateTransaction(()=>{
