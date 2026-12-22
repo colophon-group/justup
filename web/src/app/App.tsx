@@ -60,7 +60,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
   const heldFocus = useRef<{ element: HTMLElement | null; scroll: { left: number; top: number } | null; selection: [number | null, number | null] | null } | null>(null);
   const consumedDeadline = useRef<string | null>(null);
   const ownershipUncertain = useRef(false);
-  // The account may have changed since the last confirmed session (in another tab, or a sign-in here); only a successful read settles it.
+  // The account may have changed since the last confirmed session (another tab, a sign-in here, a refused result stream, a restored page); only a successful read settles it.
   const ownerInDoubt = useRef(false);
   const networkReturned = useRef(false);
   const [companyPrefill, setCompanyPrefill] =
@@ -210,18 +210,23 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       queued = true;
       queueMicrotask(() => { queued = false; if (!sessionRequest.current && document.visibilityState !== 'hidden') void refreshSession(); });
     };
+    // A page restored from history may have missed another tab's sign-out.
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) { ownerInDoubt.current = true; void refreshSession(); } else resume();
+    };
     const online = () => {
       if (sessionRequest.current) networkReturned.current = true; else resume();
     };
     const bus = openSessionSignals(() => { ownerInDoubt.current = true; void refreshSession(); });
     signalBus.current = bus;
-    window.addEventListener('pageshow', resume);
+    window.addEventListener('pageshow', restore);
     window.addEventListener('online', online);
     document.addEventListener('visibilitychange', resume);
-    return () => { bus.close(); signalBus.current = null; window.removeEventListener('pageshow', resume); window.removeEventListener('online', online); document.removeEventListener('visibilitychange', resume); };
+    return () => { bus.close(); signalBus.current = null; window.removeEventListener('pageshow', restore); window.removeEventListener('online', online); document.removeEventListener('visibilitychange', resume); };
   }, [refreshSession]);
   useEffect(() => {
-    if (!session || quarantined) return;
+    // Kept content must go at its deadline too, whether or not the server can be reached.
+    if (!session || barrier === 'hidden') return;
     const delay = nextSessionDeadline(session, sessionStartedAt, Date.now());
     if (delay === null) return;
     const key = JSON.stringify([sessionOwner(session), session.user ? session.expiresAt : session.visitor?.expiresAt, session.access.fullAccess ? session.access.until : null]);
@@ -231,7 +236,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
       void refreshSession();
     }, delay);
     return () => clearTimeout(timer);
-  }, [session, sessionStartedAt, quarantined, refreshSession]);
+  }, [session, sessionStartedAt, barrier, connecting, refreshSession]);
   const rebootstrapVisitor = useCallback(async () => {
     const previous = sessionRef.current;
     const generation = requestGeneration.current + 1;
@@ -325,7 +330,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
               onClick={() => openSignIn()}
             >{t("Sign in")}</button>
           )}
-          <AccountButton session={session} onOpen={() => setDialog("settings")} />
+          <AccountButton session={barrier === 'hidden' ? null : session} onOpen={() => setDialog("settings")} />
         </header>
         <div className="masthead">
           <a className="brand" href={pageHref("jobs", locale)} aria-label={t("Justup home")}>
@@ -373,7 +378,7 @@ export function App({ initialPublicPage }: { initialPublicPage?: PublicBootstrap
             onCompanyRequest={requestCompany}
             onPersistenceReady={persistenceReady}
             onVisitorRebootstrap={rebootstrapVisitor}
-            onLiveInvalidated={() => { void refreshSession(); }}
+            onLiveInvalidated={reason => { if (reason === 'authority_lost') ownerInDoubt.current = true; void refreshSession(); }}
           /> : null}
           {interactive || route.page === "companies" ? <CompaniesPage
             key={`companies-${epoch}`}
