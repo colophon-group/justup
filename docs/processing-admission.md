@@ -5,7 +5,7 @@ read_when: Changing policy configuration, session language metadata or diagnosin
 
 # Policy and processing admission
 
-Registration, login and private processing require reviewed Privacy and Usage metadata for the request language. `JUSTUP_POLICIES_REVIEWED` is the global switch and defaults to false. The server default policy version `product-draft-5` is unreviewed. The static notices themselves are built from `web/policies/` ([web](../web/README.md)).
+Sign-in and private processing require reviewed Privacy and Usage metadata for the request language. `JUSTUP_POLICIES_REVIEWED` is the global switch and defaults to false. The server default policy version `product-draft-5` is unreviewed. The static notices themselves are built from `web/policies/` ([web](../web/README.md)).
 
 ## Bind approval to the served language
 
@@ -37,7 +37,7 @@ Before each dispatch and again after waits/before transaction commit, account an
 
 An expired/wrong-build proof, unreviewed locale or changed exact policy metadata prevents inference and new private processing effects. HTTP reports `policy_unavailable` or, during a maintenance failure, `dependency_unavailable`; queued work reports non-retryable `processing_unavailable` separately from provider/network failures. Refresh the session before offering a new submission.
 
-Safe logout and deletion remain available during a policy pause, subject to their own session, CSRF/password and deletion protections. Stored account reads remain owner-bound; result pagination and SSE are processing paths because they can update cursors or enqueue matching. Visitor processing reads retain their policy gate. An account deletion also needs a writable deletion journal.
+Safe logout and deletion remain available during a policy pause, subject to their own session, CSRF, code and deletion protections. Stored account reads remain owner-bound; result pagination and SSE are processing paths because they can update cursors or enqueue matching. Visitor processing reads retain their policy gate. An account deletion also needs a writable deletion journal.
 
 ## Tests
 

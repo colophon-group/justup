@@ -45,7 +45,7 @@ export function readRunnerObservation({config={},now=Date.now,expectedOwner}={})
     const classifierVersion=status.classifierVersion??null;if(classifierVersion!==null&&(typeof classifierVersion!=='string'||!classifierVersion||classifierVersion.length>200))return null;
     // The paid providers the runner has a client for; null from a runner that does not say.
     const paidProviders=status.paidProviders??null;if(paidProviders!==null&&(!Array.isArray(paidProviders)||paidProviders.length>10||paidProviders.some(name=>typeof name!=='string'||!/^[a-z0-9_-]{1,64}$/.test(name))))return null;
-    const c=status.capabilities;if(!c||!['aiMatching','companyRequests','search'].every(key=>typeof c[key]==='boolean')||Object.keys(c).some(key=>!['aiMatching','companyRequests','search','emailVerification','stripeBilling'].includes(key))||Object.values(c).some(v=>typeof v!=='boolean'))return null;
+    const c=status.capabilities;if(!c||!['aiMatching','companyRequests','search'].every(key=>typeof c[key]==='boolean')||Object.keys(c).some(key=>!['aiMatching','companyRequests','search','signInCodes','stripeBilling'].includes(key))||Object.values(c).some(v=>typeof v!=='boolean'))return null;
     return {ready:status.ready&&ageMs<=30_000,identity:status.identity,sourceCommit:status.sourceCommit,buildIdentity:status.buildIdentity,
       lastHeartbeat:status.updatedAt,ageMs:Math.max(0,ageMs),classifierVersion,paidProviders,
       // AI matching is available only with the version the runner executes.

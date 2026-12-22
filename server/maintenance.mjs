@@ -67,7 +67,7 @@ export function createMaintenance({ auth, services, journal, db = null, halts = 
   function start() { timer = setTimeout(start, run()); timer.unref(); }
   return { run, start, stop: () => clearTimeout(timer),
     // Sign-in and private processing take in new personal data only while expired
-    // sessions and accounts can be removed. No other cleanup stops them.
+    // sessions can be removed. No other cleanup stops them.
     accountsClean: () => accountsClean,
     state: () => ({ ok: failing.size === 0, failing: [...failing].sort() }) };
 }

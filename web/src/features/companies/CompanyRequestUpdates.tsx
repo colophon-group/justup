@@ -4,7 +4,7 @@ import type { ApiClient } from '../../api/client.ts';
 import type { CompanyRequest } from '../../api/types.ts';
 import { pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from '../../i18n/LocaleProvider.tsx';
-import { monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation.ts';
+import { isBeingAdded, monitoringLabel, reportDate, useMonitoringClock, type MonitoringClock } from './presentation.ts';
 
 export function CompanyRequestUpdates({client, owner, active, latest, monitoringClock}: {
   client: ApiClient;
@@ -38,19 +38,19 @@ export function CompanyRequestUpdates({client, owner, active, latest, monitoring
   const at = useMonitoringClock(visible.map(item => item.setup), active ? monitoringClock : null);
 
   if (!active || !owner || (!visible.length && !current?.failed)) return null;
-  return <section aria-label={t('Your company requests')}>
+  return <section className="request-updates" aria-label={t('Your company requests')}>
     <h2>{t('Your company requests')}</h2>
     <ul>{visible.map(item => {
       const url = pageHref('company', locale, item.companyId);
       return <li key={item.id}>
         <h3>{item.candidate?.name ?? item.input}</h3>
         {item.scope ? <p>{item.scope}</p> : null}
-        <a href={url}>{t('In the company catalogue')}</a>
+        <a href={url}>{t(isBeingAdded(item.candidate) ? 'Being added' : 'In the company catalogue')}</a>
         {item.monitoringStartedAt ? <p>{t('Monitoring confirmed')}{' '}
           <time dateTime={item.monitoringStartedAt}>{reportDate(item.monitoringStartedAt, locale)}</time>
           {' · '}<a href={url + '#positions'}>{t('View positions')}</a>
         </p> : null}
-        {item.setup ? <p>{monitoringLabel(item.setup, locale, at)}</p> : null}
+        {item.setup && !isBeingAdded(item.candidate) ? <p>{monitoringLabel(item.setup, locale, at)}</p> : null}
       </li>;
     })}</ul>
     <button className="text-link" onClick={() => setRead(previous => previous + 1)}>{t('Refresh company requests')}</button>

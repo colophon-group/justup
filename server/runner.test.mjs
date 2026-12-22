@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRunner } from './runner.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { createTasks } from './tasks.mjs';
+import { createTasks,WIRE_PAUSE_MS } from './tasks.mjs';
 
 function queue(kind='search_intent') {
   const record={id:'task',ownerId:'owner',kind,status:'pending',leaseToken:'lease',output:null};let claims=0,completions=0,beats=0;
@@ -47,7 +47,7 @@ test('fixed maintenance hook enqueues before a claim and shares foreground prior
   await runner.runOnce();await runner.runOnce();assert.deepEqual(order,['search','wire']);
 });
 test('foreground arrival aborts Wire and waits cleanup before releasing its lease',async t=>{
-  const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db});
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());let at=Date.now();const tasks=createTasks({db,now:()=>at});
   const wire=tasks.enqueue({ownerId:'__hiring_wire__',kind:'hiring_wire',requestKey:'week',payload:{}});
   let started,cleaning,releaseCleanup,cleaned=false,attempt=0;
   const active=new Promise(resolve=>started=resolve),cancelling=new Promise(resolve=>cleaning=resolve);
@@ -68,7 +68,8 @@ test('foreground arrival aborts Wire and waits cleanup before releasing its leas
   releaseCleanup();await running;
   assert.equal(tasks.get(wire.ownerId,wire.id).status,'pending');
   await runner.runOnce();assert.equal(tasks.get('owner',foreground.id).status,'succeeded');
-  await runner.runOnce();assert.equal(tasks.get(wire.ownerId,wire.id).status,'succeeded');
+  assert.equal(await runner.runOnce(),false,'the paused edition waits');
+  at+=WIRE_PAUSE_MS;await runner.runOnce();assert.equal(tasks.get(wire.ownerId,wire.id).status,'succeeded');
 });
 test('preemption cannot resurrect Wire when cancellation invalidated its lease',async t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());const tasks=createTasks({db});

@@ -22,7 +22,7 @@ export function accessSegment(viewer) {
   if(access?.legacy===true)return 'legacy';
   if(['paid','cancelled','past_due'].includes(access?.kind)&&access.fullAccess===true)return 'paid';
   if(['free','expired'].includes(access?.kind))return access.kind;
-  if(['ready','limited','pending'].includes(access?.kind))return 'account_limited';
+  if(['ready','pending'].includes(access?.kind))return 'account_limited';
   return 'unknown';
 }
 
