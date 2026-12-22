@@ -1,7 +1,7 @@
 import { openPage, pageHref } from '../../app/useRoute.ts';
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
 // A request records a supported identity, never an invented company or crawler start.
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { ApiClient } from '../../api/client';
 import type { CompanyRequestPrefill, Session } from '../../api/types';
 import { CompanyMark } from '../../shared/CompanyMark';
@@ -32,6 +32,8 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   const [scope, setScope] = useState('');
   // Details typed for one question; they stay until that question is answered.
   const [clarification, setClarification] = useState<{ requestId: string; text: string } | null>(null);
+  // A lead sent before the session is known goes out once it is. Editing the lead or leaving the page takes it back.
+  const [waiting, setWaiting] = useState(false);
   const previousUser = useRef(session?.user?.id ?? null);
   const content = useRef<HTMLDivElement>(null);
   // Set by each action: the step it leads to takes focus on its heading or field.
@@ -71,10 +73,18 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
   function startOver() { act(() => { if (request) setInput(request.input); flow.reset(); }); }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!session?.user) { onSignIn('Sign in to request a company. Your lead stays here.'); return; }
+    if (session) sendLead(session); else setWaiting(true);
+  }
+  function sendLead(current: Session) {
+    if (!current.user) { onSignIn('Sign in to request a company. Your lead stays here.'); return; }
     if (!canSubmit || flow.busy) return;
     act(() => flow.resolveLookup(input.trim(), scope.trim() || null));
   }
+  useEffect(() => {
+    if (!waiting || (active && !session)) return;
+    setWaiting(false);
+    if (active && session) sendLead(session);
+  }, [waiting, active, session]);
   function submitClarification(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!request || !details.trim() || flow.busy) return;
@@ -117,14 +127,14 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
             <label htmlFor="request-query">{t("Company name or website")}</label>
             <div className="query-field">
               <input data-step-focus id="request-query" type="text" required maxLength={LEAD_LIMIT} autoComplete="organization"
-                placeholder={t("Name or website")} value={input} onChange={event => setInput(event.target.value)} />
-              <button className="search-submit" type="submit" disabled={!canSubmit}>{t("Find company")}{" "}<span aria-hidden="true">↵</span></button>
+                placeholder={t("Name or website")} value={input} onChange={event => { setWaiting(false); setInput(event.target.value); }} />
+              <button className="search-submit" type="submit" disabled={!canSubmit} aria-busy={waiting || undefined}>{t("Find company")}{" "}<span aria-hidden="true">↵</span></button>
             </div>
             <p className="helper">{t("We’ll find the company first. You confirm it before we add it.")}</p>
             <label htmlFor="request-scope">{t("What to include")}{" "}<span className="small-print">{t("(optional)")}</span></label>
             <div className="query-field">
               <input id="request-scope" type="text" maxLength={500}
-                value={scope} onChange={event => setScope(event.target.value)}
+                value={scope} onChange={event => { setWaiting(false); setScope(event.target.value); }}
                 placeholder={t("A particular division or career page")} />
             </div>
           </form>
@@ -167,7 +177,7 @@ export function CompanyRequestPage({ client, session, active, onSignIn, accountE
           {isBeingAdded(candidate) ? <p className="small-print">{t("Jobs will appear once we start checking the company’s career page.")}</p> : null}
         </> : <><h2 data-step-focus tabIndex={-1}>{t("Request unavailable.")}</h2><p>{t("The service returned an unknown request state.")}</p><button className="button outline" onClick={startOver}>{t("Start again")}</button></>}
         <p id="request-status" role="status">{looking ? <span className="looking"><span className="looking-mark" aria-hidden="true"><i></i><i></i><i></i></span>{t("Finding the company…")}</span>
-          : flow.error ? notice(flow.error) : <span className="sr-only">{outcome}</span>}</p>
+          : flow.error ? notice(flow.error) : <span className="sr-only">{waiting ? t("Waiting for the connection. Your lead is kept.") : outcome}</span>}</p>
         {flow.error && request?.status === 'pending' ? <button className="text-link" disabled={flow.busy} onClick={startOver}>{t("Try another lead")}</button> : null}
       </div>
     </div>

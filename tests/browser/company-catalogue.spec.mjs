@@ -276,17 +276,44 @@ for (const width of [1411, 390]) {
   });
 }
 
-// A lead sent before the session has arrived opens the sign-in dialog instead.
-const openRequest = async (page, path = '/#request') => {
-  await page.goto(path);
-  await expect(page.locator('#account-open .account-initials')).toBeVisible();
-};
 const lookUp = async page => {
-  await openRequest(page);
+  await page.goto('/#request');
   await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
 };
 const listedCandidate = setup => ({ request: companyRequest({ companyId: 'library',
   candidate: { id: 'preview', name: 'Test Library', coverage: { state: 'requested' }, setup } }) });
+
+test('a lead sent before the session arrives is looked up once, or asks a guest to sign in; editing or leaving takes it back', async ({ page }) => {
+  let answer;
+  const calls = await readerApi(page, { 'GET /session': () => new Promise(resolve => { answer = resolve; }), 'POST /company-requests': { request: companyRequest() } });
+  const lookups = () => calls.filter(call => call.key === 'POST /company-requests').length;
+  const status = page.locator('#request-status'), button = page.getByRole('button', { name: 'Find company' });
+  const signIn = page.locator('#sign-in-dialog'), signedIn = page.locator('#account-open .account-initials');
+  const press = async () => { await page.goto('about:blank'); answer = undefined; await page.goto('/#request'); await expect.poll(() => typeof answer).toBe('function');
+    await page.locator('#request-query').fill('Library'); await button.click();
+    await expect(status).toHaveText('Waiting for the connection. Your lead is kept.'); await expect(button).toHaveAttribute('aria-busy', 'true'); };
+
+  await press(); await button.click();
+  expect(lookups()).toBe(0); await expect(signIn).toBeHidden();
+  answer(reader());
+  await expect(page.getByRole('heading', { name: 'Test Library' })).toBeFocused();
+  expect(lookups()).toBe(1); await expect(signIn).toBeHidden();
+
+  await press(); await page.locator('#request-query').fill('Library, London');
+  await expect(status).toHaveText(''); await expect(button).not.toHaveAttribute('aria-busy');
+  answer(reader()); await expect(signedIn).toBeVisible();
+  await expect(page.locator('#request-query')).toHaveValue('Library, London');
+
+  await press(); await page.getByRole('link', { name: 'Companies', exact: true }).click();
+  answer(reader()); await expect(signedIn).toBeVisible();
+  await page.goBack(); await expect(page.locator('#request-query')).toHaveValue('Library');
+  expect(lookups()).toBe(1);
+
+  await press(); answer(session({ user: null }));
+  await expect(page.locator('#sign-in-reason')).toHaveText('Sign in to request a company. Your lead stays here.');
+  await expect(page.locator('#request-query')).toHaveValue('Library');
+  expect(lookups()).toBe(1);
+});
 
 test('looking up a monitored company opens its page and leaves no request', async ({ page }) => {
   const calls = await readerApi(page, {
@@ -381,7 +408,7 @@ test('details that fail to send stay in the field, within what the server accept
   const calls = await readerApi(page, { 'POST /company-requests': () => ++attempts === 2
     ? { status: 503, body: { error: { code: 'unavailable', message: 'Discovery is unavailable.' } } }
     : { request: attempts === 1 ? companyRequest({ input: lead, status: 'clarification', clarification: 'Which one?' }) : companyRequest({ id: 'request-2' }) } });
-  await openRequest(page);
+  await page.goto('/#request');
   await page.locator('#request-query').fill(lead); await page.getByRole('button', { name: 'Find company' }).click();
   const field = page.locator('#company-clarification');
   await expect(field).toBeFocused();
@@ -398,7 +425,7 @@ test('a refused link is explained in the reader\'s language, and the answer repl
   let attempts = 0;
   const calls = await readerApi(page, { 'POST /company-requests': () => ({ request: ++attempts === 1
     ? companyRequest({ input: 'http://library.example', status: 'clarification', reason: 'official_website_needed' }) : companyRequest({ id: 'request-2' }) }) });
-  await openRequest(page, '/de/#request');
+  await page.goto('/de/#request');
   await page.locator('#request-query').fill('http://library.example'); await page.locator('#request-form button[type=submit]').click();
   await expect(page.locator('#request-content')).toContainText('Gib die offizielle Website des Unternehmens mit https:// ein.');
   await page.locator('#company-clarification').fill('https://library.example'); await page.locator('#clarification-form button[type=submit]').click();
@@ -416,7 +443,7 @@ for (const [reason, text] of [['research_limit_day', 'Company research has reach
         error: { code: 'company_research_limit', message: 'Company research has reached its spending limit.', retryable: false } }; },
       'GET /company-requests': () => ({ items: failed ? [companyRequest({ status: 'unresolved', taskId: 'lookup-task', previewRevision: 1, reason })] : [] }),
     });
-    await openRequest(page);
+    await page.goto('/#request');
     await page.locator('#request-query').fill('Library'); await page.getByRole('button', { name: 'Find company' }).click();
     await expect(page.locator('#request-content')).toContainText(text);
     await expect(page.locator('#request-status')).toHaveText(`No confirmed match. ${text}`);
