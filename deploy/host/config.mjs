@@ -40,11 +40,11 @@ export async function readRelease(directory, commit = execFileSync('git', ['rev-
   return { buildId, sourceSha, proof: JSON.parse(await readFile(join(root, POLICY_PROOF), 'utf8')) };
 }
 
-// A section of runner.json exists only while its switch is on.
+// A section of runner.json that has a switch exists only while it is on.
 function written({ file, path }, values) {
   if (file !== RUNNER || !path.includes('.')) return true;
   const toggle = SETTINGS.find(setting => setting.in.includes(`${RUNNER}:${path.split('.')[0]}.enabled`));
-  return on(values, toggle.name);
+  return !toggle || on(values, toggle.name);
 }
 const used = (setting, values) => !setting.when || setting.when.some(name => on(values, name));
 
@@ -127,13 +127,14 @@ async function refusedFile(values, unit, release) {
   return null;
 }
 
-// Each setting is tried alone beside the examples, so that a refusal has a name. Settings that are fine alone but
-// not together are found by exchanging one after the other for its example.
+// Each setting, or each group of them, is tried alone beside the examples, so that a refusal has a name. Settings that
+// are fine alone but not together are found by exchanging one after the other for its example.
 async function serverProblems(values, release, qualify) {
   const unit = await unitEnvironment('justup-preview-api.service'), { proof } = release, problems = [];
   const examples = exampleSettings(values.get('JUSTUP_ORIGIN'), proof), names = SETTINGS.filter(setting => values.has(setting.name) && used(setting, values));
-  for (const { name, about } of names) {
-    if (await refusedFile(new Map(examples).set(name, values.get(name)), unit, release)) problems.push(`${name} is refused by the server: ${about}`);
+  for (const tried of Map.groupBy(names, ({ name, group }) => group ?? name).values()) {
+    if (!await refusedFile(new Map([...examples, ...tried.map(({ name }) => [name, values.get(name)])]), unit, release)) continue;
+    problems.push(tried.length === 1 ? `${tried[0].name} is refused by the server: ${tried[0].about}` : `${tried.map(({ name }) => name).join(', ')} are refused by the server: they do not fit each other`);
   }
   const file = problems.length ? null : await refusedFile(values, unit, release);
   if (file) {

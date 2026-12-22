@@ -1,7 +1,7 @@
 import { safePublicCompanyURL, safePublicCompanyDomain } from './publicCompanyUrls.ts';
 import { parseInterfaceLocale } from "../i18n/locales.ts";
-import { isKnownCountryCode } from '../../../server/geonames-country-codes.mjs';
-import { isWireHeadlines } from '../../../server/hiring-wire-phrase.mjs';
+import { isKnownCountryCode } from '../../../shared/geonames-country-codes.mjs';
+import { isWireHeadlines } from '../../../shared/hiring-wire-phrase.mjs';
 // Validate public response shapes at the network boundary; ignore unrequested private fields.
 import type {
   BillingOperation,
@@ -667,6 +667,10 @@ export function decodeBillingOperation(value: unknown): BillingOperation {
     error: error === null ? null : { code: text(error.code, "billing error"), retryable: flag(error.retryable, "billing error") },
   };
 }
+function decodePendingCode(value: Record<string, unknown>) {
+  const purpose = value.purpose === 'sign_in' ? 'sign_in' as const : value.purpose === 'delete_account' ? 'delete_account' as const : fail("code purpose");
+  return { purpose, email: text(value.email, "code address"), expiresAt: date(value.expiresAt) };
+}
 export function decodeSession(value: unknown): Session {
   const o = record(value, "session"),
     access = record(o.access, "access"),
@@ -682,7 +686,7 @@ export function decodeSession(value: unknown): Session {
         ? null
         : {
             id: text(user.id, "account identity"),
-            username: text(user.username, "username"),
+            email: text(user.email, "account email"),
           },
     visitor: o.visitor == null ? null : {
       expiresAt: date(record(o.visitor, "visitor session").expiresAt),
@@ -696,6 +700,7 @@ export function decodeSession(value: unknown): Session {
       ...(access.until === undefined ? {} : { until: access.until === null ? null : date(access.until) }),
       ...(access.ended === undefined ? {} : { ended: access.ended === 'paid' ? 'paid' as const : access.ended === 'free_period' ? 'free_period' as const : fail('access ending') }),
       ...optionalText(access, "description"),
+      ...(access.subscribed === undefined ? {} : { subscribed: flag(access.subscribed, "subscription status") }),
       ...(access.canActivateFreePeriod === undefined ? {} : { canActivateFreePeriod: flag(access.canActivateFreePeriod, "free period availability") }),
     },
     capabilities: Object.fromEntries(
@@ -707,14 +712,10 @@ export function decodeSession(value: unknown): Session {
     authentication: {
       method: text(auth.method, "authentication method"),
       loginEnabled: flag(auth.loginEnabled, "login availability"),
-      registrationEnabled: flag(
-        auth.registrationEnabled,
-        "registration availability",
-      ),
-      requiresInvitation: auth.requiresInvitation === undefined
-        ? true
-        : flag(auth.requiresInvitation, "invitation requirement"),
+      codesEnabled: flag(auth.codesEnabled, "sign-in code availability"),
+      codesResumeAt: auth.codesResumeAt === null ? null : date(auth.codesResumeAt),
       reason: nullableText(auth.reason, "authentication reason"),
+      pendingCode: auth.pendingCode === null ? null : decodePendingCode(record(auth.pendingCode, "pending code")),
     },
     policies: decodePolicies(policies),
   };

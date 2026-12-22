@@ -19,17 +19,13 @@ shows what applies without it. Amounts are in billionths of a US dollar.
 | `JUSTUP_TRUSTED_INGRESS_SECRET` | api.env | Yes | Secret | 32 random bytes as base64url. The Worker has the same value as `API_INGRESS_SECRET`. |
 | `JUSTUP_CSRF_SECRET` | api.env | Yes | Secret | At least 32 random characters that protect form requests. |
 | `JUSTUP_CURSOR_SECRET` | api.env | Yes | Secret | At least 32 random characters that sign list positions. |
-| `JUSTUP_REQUIRES_INVITATION` | api.env | Yes |  | Whether registration needs the invitation code. |
-| `JUSTUP_INVITE_CODE` | api.env | With `JUSTUP_REQUIRES_INVITATION` | Secret | The invitation code, up to 256 characters. |
-| `JUSTUP_MAX_ACCOUNTS` | api.env | No: 30 |  | The largest number of accounts, or `none`. |
 | `JUSTUP_SESSION_TTL_MS` | api.env | No: 604800000 |  | How long a session lasts, in milliseconds. |
-| `JUSTUP_ACCOUNT_TTL_MS` | api.env | No: none |  | How long a new account lasts, in milliseconds, or `none`. |
-| `JUSTUP_ACCOUNT_EXPIRES_AT` | api.env | No: none |  | When new accounts end, in milliseconds since 1970, or `none`. |
-| `JUSTUP_EMAIL_VERIFICATION_ENABLED` | api.env, runner.json | Yes |  | Whether codes confirm email addresses. |
-| `JUSTUP_EMAIL_VERIFICATION_KEY` | runner.json | With `JUSTUP_EMAIL_VERIFICATION_ENABLED` | Secret | At least 32 random characters that sign the codes. The database is bound to the first value. |
-| `JUSTUP_EMAIL_RESEND_API_KEY` | runner.json | With `JUSTUP_EMAIL_VERIFICATION_ENABLED` | Secret | The Resend sending key. |
-| `JUSTUP_EMAIL_MAX_DAILY` | runner.json | With `JUSTUP_EMAIL_VERIFICATION_ENABLED` |  | The most code mails a day, up to 10. |
-| `JUSTUP_EMAIL_MAX_MONTHLY` | runner.json | With `JUSTUP_EMAIL_VERIFICATION_ENABLED` |  | The most code mails a month, up to 100. |
+| `JUSTUP_SIGN_IN_CODE_KEY` | api.env, runner.json | Yes | Secret | At least 32 random characters that protect the stored sign-in codes. |
+| `JUSTUP_SIGN_IN_RESEND_API_KEY` | runner.json | Yes | Secret | The Resend sending key. |
+| `JUSTUP_MAIL_MAX_DAILY` | runner.json | Yes |  | The mails a day that the Resend plan allows ([limits](../../docs/auth.md#configure-mail)). Without a daily limit, the monthly number. |
+| `JUSTUP_MAIL_MAX_MONTHLY` | runner.json | Yes |  | The mails a month that the Resend plan allows. |
+| `JUSTUP_MAIL_ALERT_RESERVE_DAILY` | runner.json | Yes |  | How many mails of a day are kept for operator alerts. |
+| `JUSTUP_MAIL_ALERT_RESERVE_MONTHLY` | runner.json | Yes |  | How many mails of a month are kept for operator alerts. |
 | `JUSTUP_STRIPE_TEST_BILLING_ENABLED` | api.env, runner.json | Yes |  | Whether Stripe test billing is on. |
 | `JUSTUP_STRIPE_TEST_ACCOUNT_ID` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The Stripe account (`acct_…`). |
 | `JUSTUP_STRIPE_TEST_OFFERS` | api.env, runner.json | With `JUSTUP_STRIPE_TEST_BILLING_ENABLED` |  | The two prices, each with `priceId`, `currency` in lower case and `amount` ([form](../../docs/account-billing.md)). |

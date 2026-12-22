@@ -88,6 +88,30 @@ test('only exact API prefix proxies and alternate public hostnames are denied', 
   const { message } = (await result.json()).error; assert.ok(Object.hasOwn(messages, message), message);
 });
 
+test('a plain HTTP link to the public host leads to the same address over HTTPS', async () => {
+  const env = { ...environment(), ASSETS: { fetch() { throw new Error('Must not serve'); } } };
+  const handle = createHandler(() => { throw new Error('Must not fetch'); });
+  const plain = (address, options) => handle(new Request(address, options), env);
+  const host = 'http://preview.justup.test';
+  for (const path of ['/', '/de/companies/caf%C3%A9%20%26%20co?q=a%2Fb+c&x=%E2%82%AC&y=1&y=2', '//evil.test/%2e%2e%2f?next=https://evil.test/', '/@evil.test', '/%0d%0aSet-Cookie:a=b', '/api/v1/jobs?cursor=a%2Fb']) {
+    for (const method of ['GET', 'HEAD']) {
+      const result = await plain(`${host}${path}`, { method });
+      assert.equal(result.status, 308, `${method} ${path}`);
+      assert.equal(result.headers.get('Location'), `${publicOrigin}${path}`);
+      assert.equal(new URL(result.headers.get('Location')).origin, publicOrigin);
+      assert.equal(await result.text(), ''); privateHeaders(result);
+    }
+  }
+  for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
+    assert.equal((await plain(`${host}/api/v1/searches`, { method, headers: { Origin: publicOrigin } })).status, 403, method);
+  }
+  for (const address of ['http://alternate.workers.dev/', 'http://evil.test/', 'http://preview.justup.test.evil.test/', 'http://www.preview.justup.test/', 'http://preview.justup.test:8080/', 'http://preview.justup.test@evil.test/']) {
+    // Request refuses an address with a user name, so the handler gets it as the runtime would pass it.
+    const result = await handle({ url: address, method: 'GET', headers: new Headers() }, env);
+    assert.equal(result.status, 403, address); assert.equal(result.headers.get('Location'), null);
+  }
+});
+
 test('proxy preserves credentials, CSRF, cursor, method and body while discarding forged forwarding headers', async () => {
   const handle = createHandler(async (url, init) => {
     assert.equal(url, 'https://api.justup.test/api/v1/searches?cursor=a%2Fb');

@@ -23,7 +23,7 @@ import {createHandler} from './http.mjs';
 const AT=Date.parse('2026-11-01T12:00:00Z');
 function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   const store=openStore(path,{sharedState});let clock=at;const db=store.db;t.after(()=>{if(db.isOpen)store.close();});
-  db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY,account_expires_at INTEGER) STRICT; INSERT INTO auth_accounts VALUES('alice',NULL),('bob',NULL);");
+  db.exec("CREATE TABLE auth_accounts(id TEXT PRIMARY KEY) STRICT; INSERT INTO auth_accounts VALUES('alice'),('bob');");
   const entitlements=createEntitlements({db,now:()=>clock}),access=createAccessReader({db,now:()=>clock});
   let policy=true;
   const authority=(id,{allowUnavailable=false,locale}={})=>{const current=access(id);return current&&(allowUnavailable||policy&&locale==='fr')?{account:{id},access:current}:null;};
@@ -35,10 +35,7 @@ function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   const ctx=(method,path,body,owner='alice',extra={})=>({method,path,url:new URL(`https://preview.example/api/v1${path}`),body,accountId:owner,viewer:{account:{id:owner},access:{fullAccess:false,premium:true}},interfaceLocale:'fr',...extra});
   const priority=(key='priority',owner='alice',companyId=id)=>companies.route(ctx('POST',`/account/companies/${companyId}/priority`,{requestKey:key},owner));
   function paid(owner,until=clock+60_000) {db.prepare("INSERT INTO access_subscriptions VALUES(?,?,1,'active','monthly',?,0) ON CONFLICT(subscription_hash) DO UPDATE SET paid_through_at=excluded.paid_through_at,status='active'").run(`subscription-${owner}`,owner,until);}
-  function free(owner,kind='standard') {
-    db.prepare('INSERT INTO access_identities VALUES(?,?,?,?)').run(owner,`synthetic-subject-${owner}`,kind==='legacy'?`synthetic-legacy-${owner}`:null,clock);
-    return entitlements.activateFreePeriod(owner);
-  }
+  const free=owner=>entitlements.activateFreePeriod(owner);
   async function accept(owner='bob',{name='Shared Company',key=`ordinary-${owner}`,scope}={}) {
     const request=(await companies.route(ctx('POST','/company-requests',{input:name,requestKey:key,...(scope===undefined?{}:{scope})},owner))).body.request;
     return (await companies.route(ctx('POST',`/company-requests/${request.id}/accept`,{candidateId:request.candidate.id,previewRevision:request.previewRevision},owner,{idempotencyKey:`accept-${key}`}))).body.request;
@@ -46,12 +43,10 @@ function fixture(t,{path=':memory:',at=AT,sharedState=false}={}) {
   return {store,db,feed,tasks,reading,companies,progress,id,otherId,ctx,priority,paid,free,access,accept,now:()=>clock,advance:ms=>clock+=ms,pause:()=>policy=false};
 }
 
-for(const grant of ['standard','legacy','paid'])test(`requests accepted during ${grant} access retain priority after expiry while new ordinary requests remain standard`,async t=>{
+for(const grant of ['standard','paid'])test(`requests accepted during ${grant} access retain priority after expiry while new ordinary requests remain standard`,async t=>{
   const f=fixture(t,{at:Date.parse('2027-01-31T12:00:00Z')});
-  if(grant==='paid'){f.paid('alice');f.paid('bob');}else{f.free('alice',grant);f.free('bob',grant);}
+  if(grant==='paid'){f.paid('alice');f.paid('bob');}else{f.free('alice');f.free('bob');}
   assert.equal(f.access('alice').fullAccess,true);assert.equal(f.access('alice').premium,grant==='paid');
-  assert.equal(f.access('alice').legacy,grant==='legacy');
-  if(grant==='legacy')assert.equal(f.access('alice').until,'2027-02-28T12:00:00.000Z');
   const accepted=await f.accept(),priority=(await f.priority()).body.request;
   assert.equal(accepted.setup.priority,'premium');
   assert.equal(priority.status,'accepted');assert.equal(priority.setup.priority,'premium');assert.equal(priority.taskId,null);
@@ -75,10 +70,10 @@ for(const grant of ['standard','legacy','paid'])test(`requests accepted during $
   assert.deepEqual(f.feed.companySetup(f.id),running);
 });
 
-for(const grant of ['standard','legacy','paid'])test(`ordinary accepted requests stay standard when ${grant} access begins until an explicit priority action upgrades them`,async t=>{
+for(const grant of ['standard','paid'])test(`ordinary accepted requests stay standard when ${grant} access begins until an explicit priority action upgrades them`,async t=>{
   const f=fixture(t),ordinary=await f.accept();
   assert.equal(ordinary.setup.priority,'standard');
-  if(grant==='paid')f.paid('bob');else f.free('bob',grant);
+  if(grant==='paid')f.paid('bob');else f.free('bob');
   assert.equal((await f.accept()).setup.priority,'standard');
   assert.equal(f.progress.pending().items[0].priority,'standard');
   f.reading.route(f.ctx('PATCH',`/follows/${f.id}`,{followed:false,expectedRevision:1},'bob'));
@@ -111,7 +106,7 @@ test('older accepted rows default to standard without inferring grants from curr
 
 test('stored grants survive reopening storage after access expiry',async t=>{
   const directory=realpathSync(mkdtempSync(join(tmpdir(),'company-grant-')));t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  const path=join(directory,'application.sqlite'),f=fixture(t,{path});f.free('bob','legacy');
+  const path=join(directory,'application.sqlite'),f=fixture(t,{path});f.free('bob');
   const accepted=await f.accept();f.store.close();
   const store=openStore(path);t.after(()=>store.close());const db=store.db,now=()=>AT+31*86_400_000;
   const access=createAccessReader({db,now}),feed=createFeed({db,now}),tasks=createTasks({db,now});
@@ -175,8 +170,7 @@ test('removing one requester drops its current priority while preserving shared 
   await f.companies.route(f.ctx('DELETE',`/company-requests/${paid.id}`,undefined,'alice'));
   assert.equal(f.progress.pending().items[0].priority,'standard');assert.equal(f.progress.pending().items[0].state,'in_progress');
   assert.equal((await f.companies.route(f.ctx('GET','/company-requests',undefined,'bob'))).body.items[0].id,free.id);
-  await f.priority('new-relationship');f.db.prepare("UPDATE auth_accounts SET account_expires_at=? WHERE id='alice'").run(AT);
-  assert.equal(f.progress.pending().items[0].priority,'standard');
+  await f.priority('new-relationship');assert.equal(f.progress.pending().items[0].priority,'premium');
   f.companies.deleteAccountData('alice');f.reading.deleteAccountData('alice');f.db.prepare("DELETE FROM auth_accounts WHERE id='alice'").run();
   assert.equal(f.feed.company(f.id).setup.state,'in_progress');assert.equal(f.progress.pending().items.length,1);
 });
@@ -247,7 +241,7 @@ test('operator CLI works on shared storage for the state group', async t => {
   } finally { process.umask(priorMask); }
 });
 
-for(const grant of ['standard','legacy','paid'])test(`known-company priority HTTP admits active ${grant} access and enforces session, Origin, CSRF and exact locale policy`,async t=>{
+for(const grant of ['standard','paid'])test(`known-company priority HTTP admits active ${grant} access and enforces session, Origin, CSRF and exact locale policy`,async t=>{
   const f=fixture(t),origin='https://preview.example',token='a'.repeat(43);
   const config={allowedOrigin:origin,sourceCommit:'a'.repeat(40),csrfSecret:'x'.repeat(32),policiesReviewed:true,
     policyLocales:{fr:{privacyUrl:origin+'/privacy.fr.html',usageUrl:origin+'/usage.fr.html',version:'reviewed-fr',reviewed:true}},
@@ -263,11 +257,11 @@ for(const grant of ['standard','legacy','paid'])test(`known-company priority HTT
   assert.equal((await post({Origin:'https://other.example'})).status,403);
   assert.equal((await post({'X-CSRF-Token':'b'.repeat(43)})).status,403);
   const free=await post();assert.equal(free.status,403);assert.equal((await free.json()).error.code,'access_denied');
-  if(grant==='paid')f.paid('alice');else f.free('alice',grant);
+  if(grant==='paid')f.paid('alice');else f.free('alice');
   assert.equal((await post({'X-Justup-Locale':'en'})).status,503);
   const accepted=await post();assert.equal(accepted.status,200);const request=(await accepted.json()).request;assert.equal(request.setup.priority,'premium');
   assert.equal((await post()).status,200);assert.equal(f.db.prepare('SELECT count(*) n FROM justup_company_requests').get().n,1);
-  f.advance(grant==='paid'?60_001:(grant==='legacy'?30:7)*86_400_000);
+  f.advance(grant==='paid'?60_001:7*86_400_000);
   assert.equal((await post()).status,200);assert.equal((await post({},'after-expiry')).status,403);
 });
 

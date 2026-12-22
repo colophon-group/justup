@@ -12,5 +12,6 @@ console.log(`Seeded ${seeded.paths.dbPath}
   ${seeded.companies.imported} imported companies, ${seeded.companies.requested} requested companies
 
 Start the site with \`npm run local\` and open ${LOCAL_ORIGIN}.
-Without signing in you are a visitor. To sign in as an account, choose "Sign in" and use:
-${seeded.accounts.map(account => `  ${account.username.padEnd(11)} password ${account.password}   ${account.description}`).join('\n')}`);
+Without signing in you are a visitor. To sign in as an account, choose "Sign in" and enter its address.
+\`npm run local\` prints the code. Any other address creates a new account.
+${seeded.accounts.map(account => `  ${account.email.padEnd(24)} ${account.description}`).join('\n')}`);

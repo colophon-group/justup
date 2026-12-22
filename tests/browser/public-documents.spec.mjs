@@ -199,7 +199,7 @@ test('private fragments, catalogue queries and account dialogs keep noindex thro
 });
 
 test('a requester opens a company being added, also after a reload; signed out it does not exist', async ({ page }) => {
-  let user = { id: 'reader', username: 'tester' };
+  let user = { id: 'reader', email: 'tester@example.test' };
   const missing = { status: 404, body: { error: { code: 'not_found', message: 'Not found.' } } };
   await mockApi(page, { 'GET /session': () => session({ user }),
     'GET /companies/missing': () => user ? { id: 'missing', name: 'Quillmoss', coverage: { state: 'being_added' } } : missing, 'GET /companies/missing/report': missing });

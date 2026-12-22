@@ -244,7 +244,8 @@ class DeployTest(unittest.TestCase):
             "JUSTUP_CSRF_SECRT is not a setting of api.env, JUSTUP_CSRF_SECRET is missing": replaced("api.env", "JUSTUP_CSRF_SECRET=", "JUSTUP_CSRF_SECRT="),
             "TUNNEL_TOKEN is missing in tunnel.env": {**CONFIG, "tunnel.env": b"TUNNEL_TOKEN=\n"},
             "ANTHROPIC_API_KEY is missing in runner.env": replaced("runner.env", "ANTHROPIC_API_KEY=", "# "),
-            "JUSTUP_EMAIL_MAX_DAILY is missing in runner.json": without("emailVerification", "maxDaily"),
+            "JUSTUP_MAIL_MAX_DAILY is missing in runner.json": without("signInMail", "maxDaily"),
+            "JUSTUP_SIGN_IN_CODE_KEY is missing in runner.json, JUSTUP_SIGN_IN_RESEND_API_KEY is missing in runner.json": {**CONFIG, "runner.json": json.dumps({key: value for key, value in runner.items() if key != "signInMail"}).encode()},
             "JUSTUP_STRIPE_TEST_BILLING_ENABLED is missing in runner.json": {**CONFIG, "runner.json": json.dumps({key: value for key, value in runner.items() if key != "stripeBilling"}).encode()},
             "matching is not a setting of runner.json": edited(matching={}),
             "stripeBilling.apikey is not a setting of runner.json": edited(stripeBilling={**runner["stripeBilling"], "apikey": "x"}),
@@ -262,9 +263,9 @@ class DeployTest(unittest.TestCase):
     def test_what_is_off_needs_no_settings(self):
         self.install()
         off = "\n".join(line.replace("=true", "=false") if not line.startswith("JUSTUP_POLICIES") else line for line in CONFIG["api.env"].decode().splitlines()
-                        if not line.startswith(("JUSTUP_STRIPE_TEST_A", "JUSTUP_STRIPE_TEST_O", "JUSTUP_STRIPE_TEST_P", "JUSTUP_STRIPE_TEST_W", "JUSTUP_INVITE")))
+                        if not line.startswith(("JUSTUP_STRIPE_TEST_A", "JUSTUP_STRIPE_TEST_O", "JUSTUP_STRIPE_TEST_P", "JUSTUP_STRIPE_TEST_W")))
         runner = json.loads(CONFIG["runner.json"])
-        self.deploy(0, config={**CONFIG, "api.env": f"{off}\n".encode(), "runner.env": b"", "runner.json": json.dumps({key: runner[key] for key in ("dbPath", "sharedState")}).encode()})
+        self.deploy(0, config={**CONFIG, "api.env": f"{off}\n".encode(), "runner.env": b"", "runner.json": json.dumps({key: runner[key] for key in ("dbPath", "sharedState", "signInMail")}).encode()})
 
     def deploy_kind(self, kind, **options):
         archive, build, _ = BUILDS[kind]

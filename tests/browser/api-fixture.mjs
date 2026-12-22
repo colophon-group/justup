@@ -6,7 +6,7 @@ export const postingLanguageCatalogue = { postingLanguages: [{ id: 'en', name: '
 export const company = { id: 'library', name: 'Test Library', description: 'A test-only public library.', coverage: { state: 'imported_snapshot' }, sources: [{ url: 'https://employer.test/careers' }] };
 export const job = index => ({ id: `job-${index}`, title: `Librarian ${index}`, company, sourceUrl: `https://employer.test/careers/${index}`, firstObserved: '2026-10-31T08:00:00Z', locations: [{ name: 'London', workplace: 'remote' }], employmentTypes: ['full_time'], postingLanguages: ['en'], salary: null });
 export const session = (overrides = {}) => {
-  const result = { user: { id: 'reader', username: 'tester' }, visitor: null, csrfToken: 'test-only-csrf', access: overrides.user === null ? access.visitor : { ...access.plus, until: '9999-12-31T23:59:59.000Z' }, capabilities: { search: true, companyRequests: true, follows: false, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false }, authentication: { method: 'username_password', loginEnabled: true, registrationEnabled: true, reason: null }, policies: { locale:'en', reviewedLocale:'en', fallback:false, reviewed: true, version: 'test-v1', privacyUrl: '/privacy.html', usageUrl: '/usage.html' }, ...overrides };
+  const result = { user: { id: 'reader', email: 'tester@example.test' }, visitor: null, csrfToken: 'test-only-csrf', access: overrides.user === null ? access.visitor : { ...access.plus, until: '9999-12-31T23:59:59.000Z' }, capabilities: { search: true, companyRequests: true, follows: false, viewed: false, preferences: false, sse: false, hiddenMatchCounts: false }, authentication: { method: 'email_code', loginEnabled: true, codesEnabled: true, reason: null, pendingCode: null, codesResumeAt: null }, policies: { locale:'en', reviewedLocale:'en', fallback:false, reviewed: true, version: 'test-v1', privacyUrl: '/privacy.html', usageUrl: '/usage.html' }, ...overrides };
   if (result.user === null && result.policies.reviewed) {
     // Most browser journeys use the real clock; deadline behavior has its own clock-controlled tests.
     if (!Object.hasOwn(overrides, 'visitor')) result.visitor = { expiresAt: '9999-12-31T23:59:59.000Z' };
@@ -21,7 +21,7 @@ export const access = {
   paidEnded: { kind: 'expired', ended: 'paid', fullAccess: false, legacy: false, billingEnabled: false, description: 'Paid access has ended.' },
   freeWeek: { kind: 'free', fullAccess: true, legacy: false, billingEnabled: false, until: '2026-12-17T12:00:00.000Z' },
   welcomeMonth: { kind: 'free', fullAccess: true, legacy: true, billingEnabled: false, until: '2027-01-05T12:00:00.000Z' },
-  plus: { kind: 'paid', fullAccess: true, legacy: false, billingEnabled: false, until: '2027-01-10T12:00:00.000Z' },
+  plus: { kind: 'paid', subscribed: true, fullAccess: true, legacy: false, billingEnabled: false, until: '2027-01-10T12:00:00.000Z' },
 };
 export const capture = async (page, name) => {
   const directory = process.env.JUSTUP_CAPTURE_DIR;
@@ -76,6 +76,7 @@ export async function mockApi(page, handlers = {}) {
         if (!state.viewed.some(item => item.jobId === call.body.jobId)) state.viewed.push({ jobId: call.body.jobId, firstViewedAt: '2026-11-01T12:00:00.000Z' });
         result = { viewed: true };
       }
+      else if (key === 'POST /auth/code' || key === 'POST /account/deletion-code') result = { requested: true };
       else if (key === 'GET /companies') result = { items: [company] };
       else if (key === 'GET /companies/library') result = company;
       else result = { status: 503, body: { error: { code: 'unavailable', message: 'Endpoint unavailable in this test.' } } };
@@ -101,7 +102,7 @@ export async function mockApi(page, handlers = {}) {
       owner = next;
     }
     if (result.abort) { await route.abort(); return; }
-    await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(result.body || result) });
+    await route.fulfill({ status, contentType: 'application/json', headers: result.headers || {}, body: JSON.stringify(result.body || result) });
   });
   return calls;
 }

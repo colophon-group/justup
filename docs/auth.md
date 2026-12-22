@@ -1,89 +1,112 @@
 ---
-summary: Local accounts, admission controls, session security and deletion.
-read_when: Changing authentication, registration admission, sessions or account deletion.
+summary: Email-code sign-in, accounts, sessions, code limits and account deletion.
+read_when: Changing sign-in, code delivery or limits, sessions or account deletion.
 ---
 
 # Accounts and sessions
 
-Justup implements local username/password accounts in [`server/auth.mjs`](../server/auth.mjs), using Node 24 built-in crypto and SQLite. Accounts are durable by default. Sign-out and session expiry revoke authentication without deleting the account, its saved searches or its company requests. New accounts have limited access. A trusted ownership proof makes the free period ready; a separate deliberate activation starts seven days, or one calendar month when former-Jobseek eligibility is proved. [Email verification](account-verification.md) provides mailbox ownership proof through the existing queue; it does not establish former-Jobseek eligibility or activate access. [Test billing](account-billing.md) verifies provider notifications and reconciles current paid state through the queue; it defaults off. Password recovery and a former-user proof source are not implemented.
+A person signs in with an email address and a one-time code sent to it. The first sign-in with an address creates its account. The same kind of code confirms account deletion. There is no password.
 
-## Configure admission and lifetime
+| File | Owns |
+| --- | --- |
+| [`server/sign-in-codes.mjs`](../server/sign-in-codes.mjs) | Code requests and checks in the API; the code generator and mail loop in the runner. |
+| [`server/auth.mjs`](../server/auth.mjs) | Accounts, policy acceptance, sessions and deletion. |
+| [`server/http.mjs`](../server/http.mjs) | Routes, cookies, Origin and CSRF checks, request limits. |
+| [`server/account-provider-clients.mjs`](../server/account-provider-clients.mjs) | Address normalisation, mail templates and the Resend client. |
 
-Open one SQLite `DatabaseSync` connection and call `createAuth({db,config,now,deleteAccountData})`. The core composes this with every feature deletion hook. `now` defaults to `Date.now`; tests inject a trusted fixed clock. The module itself reads no environment variables.
+## Sign in
 
-| Config | Default | Behavior |
+| Request | Response |
+| --- | --- |
+| `POST /auth/code` with exactly `{email,acceptance}` | `202 {requested:true}` and the `__Host-justup_code` cookie. |
+| `POST /auth/session` with exactly `{code}` | `201` for a new account, `200` for an existing one: the `/session` body plus `visitorHandoff`. |
+
+Both are guest requests with the usual exact Origin, CSRF token and bounded JSON.
+
+1. The API stores a challenge: the address, purpose, language, accepted policy scope and the hash of the cookie's token. A new request from the same browser replaces its previous challenge; a refused one leaves it working.
+2. The runner's mail loop draws an eight-digit code with `crypto.randomInt`, stores its HMAC and sends the code.
+3. The browser sends the code. The address, purpose and language come from the challenge, never from this request. One transaction spends the code, creates the account on first use, records the acceptance, revokes this browser's previous session, issues a session and [transfers the visitor's work](visitor-search.md). A failing step undoes all of them.
+
+The reply to `POST /auth/code` is the same for an address with an account, without one or that rejects mail, and it never waits for the mail provider. An address that is not valid answers `email_invalid` (400). No account exists before the code is confirmed.
+
+A code is valid for ten minutes, works once, and works only in the browser that requested it. It allows five wrong attempts; each is stored before the comparison, which is constant-time. A correct code whose later step fails stays usable. `code_invalid` (400) is a wrong code; `code_expired` (410) means there is no usable challenge and a new code is needed.
+
+`acceptance` is `{usageVersion,locale,adultAndCapable:true}`: the person agrees to the Terms and confirms they are at least 18 and legally able to agree. The version must be the currently admitted one and the locale must equal the request's language. A new account stores it in `auth_registration_acceptance` with the acceptance time and the exact notice identities (URLs, version, fallback, source commit and page hashes). If the notices change between the two steps, the code answers `code_expired`. An existing account's record does not change. `POST /auth/code` and `POST /auth/session` are closed until the policies are reviewed ([processing admission](processing-admission.md)).
+
+Addresses are compared after `normalizedEmail`: ASCII syntax check and lower case. Plus and dot variants are different accounts. `auth_accounts.email` is unique.
+
+`/session` reports `authentication:{method:'email_code',loginEnabled,codesEnabled,codesResumeAt,reason,pendingCode}`. `codesEnabled` is false while no code can be sent; a code already received still works. When the codes are used up, requests answer `codes_paused` (503) and `codesResumeAt` is the time when codes are sent again, also given by `Retry-After`. After a used-up monthly provider quota that time is unknown: `codesResumeAt` is null and the header is absent. `pendingCode` is null or `{purpose,email,expiresAt}` for the unused request of this browser, so a reload can return to the code step; `email` is shortened to `r…@example.test`.
+
+## Limits
+
+| Limit | Default | When reached |
 | --- | --- | --- |
-| `requiresInvitation` | `true` | With `true`, a protected nonempty `inviteCode` is required. With `false`, public registration needs no invite. |
-| `inviteCode` | absent | Empty/absent closes invite-only registration. It never closes explicitly public registration. |
-| `maxAccounts` | `30` | Positive safe integer admission cap; explicit `null` removes this application cap. Deployment resource limits still apply. |
-| `sessionTtlMs` | seven days | Positive fixed session lifetime. Reads do not extend it. |
-| `accountTtlMs` | `null` | Optional positive lifetime for **new** temporary accounts. No automatic account age deletion when null. |
-| `accountExpiresAt` | `null` | Optional Unix-millisecond deployment deadline for **new** temporary accounts. The earlier of this and the relative lifetime wins. |
+| Codes per address and network | 5 an hour | `429` |
+| Networks with that allowance per address | 20 an hour | A further network gets one code an hour, then `429` |
+| Codes per network, all addresses | 30 an hour for an IPv4 address or IPv6 /64; a [share of the day's codes](#configure-mail) for an IPv4 address or IPv6 /48 | `429` |
+| Code entries per address and network | 15 an hour | `429` |
+| New accounts per network | 10 an hour | `429` |
+| All sign-in codes | see the mail settings below | `codesEnabled` is false until the next UTC day or month |
 
-Main maps these to `JUSTUP_REQUIRES_INVITATION`, `JUSTUP_INVITE_CODE`, `JUSTUP_MAX_ACCOUNTS`, `JUSTUP_SESSION_TTL_MS`, `JUSTUP_ACCOUNT_TTL_MS` and `JUSTUP_ACCOUNT_EXPIRES_AT`. Nullable environment settings accept `none`. Booleans accept only `true` or `false`; malformed values stop startup without printing their contents.
+Every `429` carries the true wait in `Retry-After`. It depends on requests only, never on whether an account exists. Unless the table says otherwise, a network is an IPv4 address or an IPv6 /64.
 
-Registration stores the resolved account deadline once. Changing or removing deployment policy never invents, extends or removes existing account deadlines. Existing databases receive an additive nullable `account_expires_at` column; existing accounts retain identity, credentials and sessions and acquire no automatic deadline. A passed absolute deployment deadline closes new registration. Invitation checking, account capacity and the final account deadline are enforced on the server, including after password hashing finishes.
+Requests from other networks do not use up an owner's allowance for an address. Two limits are accepted:
 
-Invitations occupy at most 256 UTF-8 bytes and compare fixed-size SHA-256 digests in constant time. No invitation is stored or included in errors. Usernames are trimmed/lowercased 3–32 ASCII letters, digits, underscores or hyphens, starting with a letter or digit. Passwords remain exact, need at least 12 Unicode characters and occupy at most 256 UTF-8 bytes.
+- Someone on the owner's own network can use up that network's allowance for the address, for at most an hour.
+- Guesses at one address from many networks are bounded only by the limit for all sign-in codes, because each guess needs a sent code and every code allows five. A stricter limit per address would let others lock the owner out.
 
-## Session and HTTP contract
+The daily count of a network is stored in `justup_sign_in_network_usage` under a hash keyed with the code key and the day. Cleanup deletes it after the UTC day ends, as the privacy notice says. The other per-network limits are counted in the API process ([`server/rate-limit.mjs`](../server/rate-limit.mjs)) and reset with it.
 
-`register({username,password,inviteCode?})` and `login({username,password})` return `{account,token,expiresAt}` to the server. `account` is `{id,username,expiresAt}`, where its expiry is an ISO UTC string or `null`; the outer `expiresAt` is the session's Unix-millisecond deadline. `session(token)` returns `{account,expiresAt,access}` or null. Access is a current server-owned projection: limited, ready, free, paid, cancelled, past_due, pending or expired. It includes `fullAccess`, `legacy`, `premium`, `billingEnabled`, nullable `until`, `canActivateFreePeriod` and a safe description. Only a live verified grant or settled paid period provides full access; an invitation or an authenticated session does not. Sessions are capped at a temporary account's stored deadline.
+## Configure mail
 
-The HTTP `/session` response publishes `user` with nullable account expiry, an ISO `expiresAt` session deadline (null for guests), and `authentication.requiresInvitation`. The backend's `registrationState()` supplies `{enabled,reason}` with `registration_closed`, `account_limit` or null. HTTP also checks reviewed policies, working deletion protections and successful maintenance. The browser cannot authorize registration or infer it from an invite input. A missing `requiresInvitation` must be treated conservatively by clients.
+The runner configuration takes `signInMail:{apiKey,codeKey,maxDaily,maxMonthly,alertReserveDaily,alertReserveMonthly}`; all are required. On a host they come from the [host settings](../deploy/host/settings.md).
 
-Login and registration stay unavailable until reviewed HTTPS Privacy/Usage URLs and a reviewed policy version are configured ([processing admission](processing-admission.md)). The server default `product-draft-5` is unreviewed. Model availability is independent of account login and deletion.
+| Setting | Meaning |
+| --- | --- |
+| `maxDaily`, `maxMonthly` | The mails a day and a month that the [Resend plan](https://resend.com/docs/knowledge-base/account-quotas-and-limits) allows. Received mails count towards it too. |
+| `alertReserveDaily`, `alertReserveMonthly` | How many of the day's mails, and of the month's, are kept for operator alerts. Sign-in and deletion codes stop at each limit minus its reserve. |
 
-Public `POST /auth/register` additionally requires
-`acceptance:{usageVersion,locale,adultAndCapable:true}`. The declaration accompanies
-the explicit registration action: the person agrees to Usage and confirms they
-are at least 18 and legally able to agree where they live. It requires no date of
-birth, separate promotional consent or extra claim ceremony. The version must
-match the server's currently admitted Usage version; locale must equal the
-server-resolved requested language. Missing, false, extra-field, stale-version or
-wrong-locale declarations fail before password work. The server selects exact
-policy metadata and rechecks it after password work and before commit. Approval
-of one locale never approves another; an explicitly approved fallback records
-both requested and reviewed page language.
+Each is a positive whole number, no daily number exceeds its monthly one, and each reserve is smaller than its limit. For a plan without a daily limit, set `maxDaily` to the monthly one. At least two code mails a day must be left. The rest follows from these settings:
 
-One `auth_registration_acceptance` row is written atomically with the account,
-session and visitor handoff. It stores the account ID, server acceptance time,
-Usage version, requested/reviewed locale, affirmative adult/capacity value and
-bounded `policyScopes` metadata: canonical notice URLs, version, fallback,
-frontend origin, source commit, retained-assets hash and both page hashes. It
-stores no birth date, submitted credentials, browser language list or runtime
-configuration. The record is private and is absent from session projections.
-Registration and acceptance grant no free period; independent email control and
-explicit activation remain separate actions.
+- Code mails are the limits without the reserves. One day uses at most a tenth of the month's.
+- The last twentieth of the code mails is only for deletion codes, so an account can be deleted when sign-in codes have stopped.
+- One network can request a twentieth of a day's sign-in codes, but at least ten, and never more than a quarter. Deletion codes count towards it.
 
-The feature-owned table is additive within the schema epoch. Reopening existing storage
-creates no historical acceptance, changes no prior identity or deadline and
-never infers agreement from an invitation or current notice. The trusted
-low-level `auth.register(input,{registrationAcceptance})` option supplies the
-same declaration; omitting it is reserved for synthetic/local bootstrap callers
-and creates no acceptance claim. It is not the public real-user registration
-path. Future OAuth account creation must supply this acceptance through the same
-transaction without requiring a placeholder local password. Existing accounts
-with no historical record stay distinguishable; no backfill is performed.
+What this gives for two plan sizes:
 
-When registration is offered, the browser states beside account creation that the person must be at least 18 and legally able to agree to the Terms. The form does not collect a date of birth or independently verify age; the existing policy links remain available in the same dialog. This disclosure does not replace the server's policy and deletion admission checks.
+| Plan | Reserve, day and month | Code mails a day | Sign-in codes a day | One network a day |
+| --- | --- | --- | --- | --- |
+| 100 a day, 3,000 a month | 10 and 300 | 90 | 86 | 10 |
+| 50,000 a month, no daily limit | 100 and 1,000 | 4,900 | 4,655 | 232 |
 
-Only the HTTP server receives a raw 32-byte session token. It sets `__Host-justup_session` with `HttpOnly; Secure; SameSite=Lax; Path=/` and no Domain. The guest anti-forgery cookie is `__Host-justup_csrf`. Explicit localhost HTTP uses `justup_session` and `justup_csrf`; it cannot enable insecure cookies for a public origin. Tokens never enter response JSON, URLs, browser storage or logs. Every mutation checks the exact allowed Origin, a session-bound or guest-bound CSRF token, bounded JSON, admission rate limits and timeouts before feature code. Public registration retains all these checks.
+The runner stores the result at its start and the API reads it from there. When the sign-in codes are used up, nobody can request one until the next UTC day or month. If Resend reports a used-up quota, which mail outside this service can cause, all code requests close until the next UTC day and are then tried again; restarting the runner tries at once. `apiKey` is the Resend sending key; the API never holds it. `codeKey` is a random printable ASCII secret of 32 to 512 bytes. The API reads the same value from `JUSTUP_SIGN_IN_CODE_KEY`. The runner stores the key's SHA-256; if the API's key differs, `codesEnabled` stays false.
 
-Passwords use asynchronous scrypt (`N=32768,r=8,p=3,maxmem=64 MiB`) with independent 16-byte salts and 64-byte hashes. Unknown-user login pays the same hashing work and fixed failure as a wrong password. Malformed credentials fail before hashing. At most two hashes run per process; the HTTP admission limit bounds their queue. This is not a claim of constant total network response time.
+The runner reports `signInCodes` in its heartbeat while it can send. Its mail loop is separate from the task queue, so a full queue or a paused model does not delay codes. It checks for queued codes every 500 ms and sends them on four workers, starting at most five requests a second; [Resend accepts ten a second per team](https://resend.com/docs/api-reference/rate-limit). A failed send is tried three times with the same code and Resend idempotency key. A throttled one waits as long as Resend asks and is tried again until the code expires. A runner that stops while sending draws a new code for the request when it starts. When a mail cannot be sent, the challenge is marked failed and the browser is not told.
 
-## Deletion and recovery
+The runner logs JSON events without addresses: `sign_in_mail_limit_near` when 80% of the sign-in codes are used, `sign_in_mail_limit_reached` when all are, `sign_in_mail_quota_exhausted` when Resend refuses for its quota and `sign_in_mail_failed` for a mail that was given up. The limit events follow the state, so a lowered limit or a restart reports it again.
 
-`logout(token)` revokes only that session and returns whether SQLite removed it; repeating it is harmless. HTTP rechecks authority after reading the body and publishes logout cookies only for the successful revocation, so competing requests or API processes cannot publish different guest seeds. Successful logout clears the account cookie and establishes a fresh guest CSRF seed plus the current stateless visitor hint before tabs revalidate. It allocates no visitor or private workspace. Unchanged CSRF and unallocated-hint reads send no replacement cookies. Live-visitor reads still publish the fixed owner deadline to repair a lost allocation acknowledgement; account invalidation cancels pending browser session reads before their stale cookies can publish. Existing cookie deadlines are not refreshed by unchanged reads; CSRF cookies last one hour from issuance and stateless hints at most 24 hours. See [visitor ownership](visitor-search.md) for expiry and generation rules. `deleteAccount(token,password)` requires a live session and the current password. A wrong password returns `invalid_credentials` without revoking the valid session. After hashing, it checks any asynchronous provider-termination precondition outside SQL. Pending/unavailable billing termination preserves the account and offers an explicit retry path. Once ready, it rechecks the session inside a short `BEGIN IMMEDIATE` transaction, revokes all account sessions, runs every synchronous private-data deletion hook and removes the registration acceptance and account. Network work, promises and nested transactions are forbidden in these hooks.
+Mail is plain text from `Justup <accounts@notify.justup.work>` in the request's language, with one fixed template per purpose. `npm run local` prints the code instead of sending it.
 
-The deletion is written to the [deletion journal](../server/README.md#private-deletion-and-recovery) before the private SQL deletion. A failure of the journal or of any hook rolls back the account, its sessions and private changes together; the account can be deleted again later.
+## Sessions
 
-`cleanup()` removes expired sessions and only accounts with an explicit stored deadline, using the same atomic deletion hooks. Failure rolls back the entire cleanup, including earlier deletions. The core runs it at startup and once per minute; a maintenance failure closes authentication until a successful retry. Expired temporary rows still consume the admission cap until cleanup succeeds. Durable accounts have no inactivity/age deletion in this module.
+`JUSTUP_SESSION_TTL_MS` sets the session lifetime, seven days by default. Reads do not extend it. The browser holds a random 32-byte token in `__Host-justup_session`; the database stores its SHA-256. All account cookies are `HttpOnly; Secure; SameSite=Lax; Path=/` without a Domain. Local HTTP uses the names without `__Host-`. Tokens, codes and addresses never enter URLs, logs or error text.
 
-`invalidateAllSessions()` is a protected restore helper, never a public route. It deletes restored token hashes, clears one-time email challenges and hosted billing URLs, and invalidates billing-termination proof while preserving accounts, their stored deadlines and factual registration acceptance. The explicit main restore-preparation command invokes it on a separate database, after repeating deletions and before feature cleanup. Backups and WAL can contain earlier bytes; preparing a restored backup [repeats the deletions](../server/README.md#private-deletion-and-recovery) made since. Logical deletion alone does not erase every historical file. Imported public job evidence is not account-owned.
+`session(token)` returns `{account:{id,email},expiresAt,access}`. `access` is the current projection of [free and paid access](account-billing.md). A new account is `ready`; `POST /access/activate` starts its free week.
 
-## Errors and verification
+Signing out revokes one session. The reply also sets a fresh guest CSRF seed and visitor hint, so open tabs agree before they reload. Only the request that actually revoked the session publishes cookies. [Visitor search](visitor-search.md) describes guest ownership.
 
-Errors expose only stable codes and fixed messages: invalid registration input (400), `invalid_credentials` (401), `registration_closed` or `account_limit` (403), `username_taken` (409), and `unauthenticated` (401). Database and callback failures use the HTTP layer's sanitized server error. No submitted values reach diagnostics.
+## Delete an account
 
-Run `node --test server/auth.test.mjs server/http.test.mjs server/main.test.mjs server/registration-acceptance.test.mjs`. The account suite uses isolated SQLite and fixed clocks; real scrypt takes roughly 10–25 seconds. It covers durable accounts across maintenance/reopen, additive migration, explicit temporary expiry, public/invite registration, capacity races, session expiry, deletion rollback, restore invalidation and concurrent sign-out/deletion. HTTP contracts verify cookies, Origin, CSRF, policy and maintenance gates and server-owned registration. The registration-acceptance suite owns all five exact locale bindings, no signup free grant, policy-change and handoff rollback, additive reopen without backfill, restore preservation and deletion. No test calls a provider or a deployed service.
+`POST /account/deletion-code` with `{}` sends a code to the account's address (`202`). `DELETE /account` with exactly `{code}` uses it. A sign-in code cannot delete an account, and a deletion code cannot sign in. Both routes work while processing is closed.
+
+Billing must stop first. While Stripe termination is pending the request answers `billing_termination_pending`, and the account and the code stay valid for a retry. Then one transaction rechecks the session, spends the code, revokes all sessions and outstanding codes for the address, runs every feature's synchronous deletion hook, and removes the acceptance and the account. The deletion is written to the [deletion journal](../server/README.md#private-deletion-and-recovery) in that transaction, before the private rows go. If the journal or any hook fails, everything rolls back, the code included.
+
+## Cleanup and restore
+
+The API removes expired sessions and challenges at startup and once a minute. If cleanup fails, sign-in closes until it succeeds. Accounts have no age limit.
+
+Preparing a restored database [repeats the deletions](../server/README.md#private-deletion-and-recovery) made since the backup, revokes every session and outstanding code, counts at least half of the current day's and month's code mails as used, clears hosted billing URLs and invalidates billing-termination proof. Accounts and acceptance records remain.
+
+## Tests
+
+Run `node --test server/sign-in-codes.test.mjs server/auth.test.mjs server/registration-acceptance.test.mjs server/http.test.mjs`. They use real HTTP, SQLite and the mail loop with a captured mailbox ([`server/sign-in-test-helper.mjs`](../server/sign-in-test-helper.mjs)); nothing is sent.

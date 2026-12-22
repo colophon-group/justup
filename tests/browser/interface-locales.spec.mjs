@@ -146,7 +146,7 @@ test('account changes discard prior account preferences and late writes', async 
   let owner='reader';let release;const pending=new Promise(resolve => {release=resolve});
   let patchStarted=false;
   await mockApi(page, {
-    'GET /session':() => session({user:{id:owner,username:owner},capabilities:{preferences:true}}),
+    'GET /session':() => session({user:{id:owner,email:`${owner}@example.test`},capabilities:{preferences:true}}),
     'GET /preferences':() => preferences(owner==='reader'?'de':null,0,owner),
     'PATCH /preferences':async () => {patchStarted=true;await pending;return preferences('es',1,'reader')},
     'POST /session/logout':() => {owner='other';return {}},
