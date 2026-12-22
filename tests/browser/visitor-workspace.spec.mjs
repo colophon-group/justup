@@ -448,19 +448,59 @@ test('a viewed mark that keeps failing does not hold back deleting a search', as
 
 test('visitor expiry clears old rows and offers a fresh-session reconnect without forcing account sign-in', async ({ page }) => {
   let expired = false;
-  await mockApi(page, {
+  const calls = await mockApi(page, {
     'GET /session': () => guest(), 'GET /visitor/searches': () => ({ items: expired ? [] : [search()] }),
     'GET /visitor/workspace': () => expired ? empty() : { ...empty(), revision: 1, state: { activeSearchId: 'search-1', drafts: {} } },
+    'PATCH /visitor/workspace': call => ({ ...empty(), revision: call.body.expectedRevision + 1, state: { activeSearchId: call.body.activeSearchId, drafts: call.body.drafts } }),
     'GET /visitor/searches/search-1/results': () => {
       if (expired) return { status: 401, body: { error: { code: 'unauthenticated', message: 'Visitor expired.' } } };
       return completed([visibleJob(1)]);
     },
   });
-  await page.goto('/'); await expect(page.locator('[data-job="job-1"]')).toBeVisible(); expired = true;
+  await page.goto('/'); await expect(page.locator('[data-job="job-1"]')).toBeVisible();
+  await page.locator('#query').fill('Typed before the end'); expired = true;
   await page.locator('#refresh-results').click(); await expect(page.locator('[data-job]')).toHaveCount(0);
-  await expect(page.locator('#service-notice')).toContainText('visitor search session expired');
+  await expect(page.locator('#service-notice')).toContainText('Your searches without an account no longer exist.');
   await expect(page.locator('#sign-in-dialog')).not.toBeVisible(); await page.locator('#retry-session').click();
   await expect(page.locator('#job-search button[type=submit]')).toBeEnabled(); await expect(page.locator('#search-tabs [role=tab]')).toHaveCount(0);
+  await expect(page.locator('#query')).toHaveValue('Typed before the end'); await expect(page.locator('#service-notice')).toBeHidden();
+  // The kept text starts no new visitor by itself, also not on leaving the field; an edit does.
+  const saves = () => calls.filter(call => call.key === 'PATCH /visitor/workspace').map(call => call.body.drafts.new), before = saves().length;
+  await page.locator('#query').focus(); await page.locator('#header-sign-in').focus(); await page.waitForTimeout(1500);
+  expect(saves()).toHaveLength(before);
+  await page.locator('#query').fill('Typed after the end'); await page.locator('#header-sign-in').focus();
+  await expect.poll(() => saves().slice(before)).toEqual(['Typed after the end']);
+});
+
+test('a page opened before its first save says when that visitor\'s searches end and keeps the text', async ({ page }) => {
+  let saved = false, ended = false;
+  const expiresAt = new Date(Date.now() + 86_400_000).toISOString(), visitor = () => saved && !ended ? { id: 'visitor-1', expiresAt } : null;
+  const calls = await mockApi(page, {
+    'GET /session': () => ({ ...guest(), visitor: visitor() }), 'GET /visitor/searches': { items: [] }, 'GET /visitor/workspace': empty(),
+    'PATCH /visitor/workspace': call => { saved = true; return { ...empty(), revision: call.body.expectedRevision + 1, state: { activeSearchId: null, drafts: call.body.drafts } }; },
+  });
+  const reads = () => calls.filter(call => call.key === 'GET /session').length;
+  await page.clock.install(); await page.goto('/'); await expect(page.locator('#job-search button[type=submit]')).toBeEnabled();
+  const before = reads();
+  await page.locator('#query').fill('My first words'); await expect.poll(() => saved).toBe(true);
+  await expect.poll(reads).toBe(before + 1); await expect(page.locator('#query')).toHaveValue('My first words');
+  ended = true; await page.clock.fastForward(86_401_000);
+  await expect(page.locator('#search-status')).toContainText('Your searches without an account no longer exist.');
+  await expect(page.locator('#query')).toHaveValue('My first words');
+});
+
+test('a signed-out reader reads beside saved searches how long they are kept, and an account does not', async ({ page }) => {
+  let user = null, items = [];
+  await mockApi(page, { 'GET /session': () => user ? session() : guest(), 'GET /visitor/searches': () => ({ items }), 'GET /searches': { items: [search()] },
+    'GET /visitor/searches/search-1/results': completed(), 'GET /searches/search-1/results': completed() });
+  const line = page.locator('#visitor-retention');
+  await page.goto('/'); await expect(page.locator('#job-search button[type=submit]')).toBeEnabled(); await expect(line).toHaveCount(0);
+  items = [search()]; await page.reload();
+  await expect(line).toContainText('Without an account, all your searches are deleted at the latest 24 hours after the first one.');
+  await line.getByRole('button', { name: 'Sign in to keep them' }).click();
+  await expect(page.locator('#sign-in-reason')).toHaveText('Sign in to keep your searches and continue.');
+  user = 'reader'; await page.reload();
+  await expect(page.getByRole('tab', { name: 'Library desk', exact: true })).toBeVisible(); await expect(line).toHaveCount(0);
 });
 
 test('sign-in restores transferred searches, latest draft and viewed state alongside an existing member search', async ({ page, context }) => {

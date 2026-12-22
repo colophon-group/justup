@@ -105,6 +105,14 @@ test('a code request carries the address and acceptance; confirming carries the 
   }
 });
 
+test('a sign-in tells whether the server created the account', async () => {
+  for (const status of [200, 201]) {
+    const client = new ApiClient({ fetch: async () => json({}, status) });
+    client.setSession(session());
+    assert.equal(await client.signIn('12345678'), status === 201);
+  }
+});
+
 test('suspension cancels a recorded task poll while it is between GET requests', async () => {
   let reads = 0;
   const client = new ApiClient({ fetch: async () => {
@@ -414,6 +422,14 @@ test("a renewal never sends the request for another reader, for an account or fo
 test("a visitor workspace that started after the last session read keeps the reader", async () => {
   const server = lapsed(() => ({ visitor: { id: "visitor-1", expiresAt: "2026-12-22T12:00:00.000Z" } })), client = new ApiClient({ fetch: server.fetcher });
   client.setSession(session()); assert.deepEqual(await post(client, "/visitor/searches"), { ok: true });
+});
+test("the visitor of a first save is read once, and nobody else is asked for", async () => {
+  const visitor = { id: "visitor-1", expiresAt: "2026-12-22T12:00:00.000Z" }, server = lapsed(() => ({ visitor })), found: unknown[] = [];
+  const client = new ApiClient({ fetch: server.fetcher, onGuestTokenRenewed: renewed => found.push(renewed) });
+  await client.learnVisitor(); assert.equal(server.reads(), 0);
+  client.setSession(session()); await Promise.all([client.learnVisitor(), client.learnVisitor()]); await client.learnVisitor();
+  assert.equal(server.reads(), 1); assert.deepEqual(found, [{ csrfToken: "renewed-1", visitor }]);
+  client.setSession({ ...session(), user: { id: "reader", email: "reader@example.test" } }); await client.learnVisitor(); assert.equal(server.reads(), 1);
 });
 test("a visitor found by a renewal is the reader a later renewal compares with", async () => {
   let id = "visitor-1", valid = "renewed-1", reads = 0, changed = 0;
