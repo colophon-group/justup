@@ -1,5 +1,6 @@
 import { translateCount } from "../../i18n/messages.ts";
 import { useInterfaceLocale } from "../../i18n/LocaleProvider.tsx";
+import { formattingLocale } from "../../i18n/locales.ts";
 import type { LiveUnavailable } from "../../api/liveResults.ts";
 import { useLiveResults } from "./useLiveResults.ts";
 import { useReadingAnchor } from "./useReadingAnchor.ts";
@@ -79,6 +80,10 @@ export function ResultFeed({
   const followedOnly = search.options?.followedOnly === true;
   // Without a stream the reader checks by hand, and a check replaces the list.
   const streams = session?.capabilities.sse === true && stream.status !== "full";
+  // From the server: once listings are not current, the page says when they were updated and calls nothing live or new.
+  const current = feed.coverage?.current !== false, live = current && stream.status === "live";
+  const updated = !current && feed.coverage?.verifiedAt
+    ? t("Listings updated {time}", { time: new Intl.DateTimeFormat(formattingLocale(locale), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(feed.coverage.verifiedAt)) }) : null;
   const limitedCoverage = feed.coverage?.state === "limited_coverage" && feed.coverage.stale === false;
   let status;
   if (feed.error)
@@ -119,7 +124,7 @@ export function ResultFeed({
     else if (feed.jobs.length)
       status = <>
         <span className="end-mark" aria-hidden="true">—</span>{t("You’ve reached the back page.")}
-        <span className="end-note">{t(stream.status === "live" ? "No more matches in the last 14 days. Live updates stay on." : "No more matches in the last 14 days.")}</span>
+        <span className="end-note">{t(live ? "No more matches in the last 14 days. Live updates stay on." : "No more matches in the last 14 days.")}</span>
       </>;
     else if (followedOnly && followsNothing)
       status = <>{t("Follow a company to start your edition.")}<span className="end-note"><a className="text-link" href={pageHref("companies", locale)}>{t("Browse companies ↗")}</a></span></>;
@@ -140,7 +145,7 @@ export function ResultFeed({
   return (
     <>
       <p id="live-status" className="small-print" role="status">
-        {streams ? t(stream.status === "live" ? "Live results connected." : stream.status === "connecting" ? "Connecting live results…" : "Live results paused. Check again to reconnect.") : t("Check the latest results without changing your search.")}{" "}
+        {!current ? updated : streams ? t(stream.status === "live" ? "Live results connected." : stream.status === "connecting" ? "Connecting live results…" : "Live results paused. Check again to reconnect.") : t("Check the latest results without changing your search.")}{" "}
         <button className="text-link" id="refresh-results" disabled={feed.loading || paused} onClick={() => { capture(); refresh(!streams); stream.reconnect(); }}>{t("Check for new positions")}</button>
       </p>
       <p id="live-arrivals" className="sr-only" role="status" aria-live="polite">{feed.arrivalBatch ? <span key={feed.arrivalBatch.sequence}>{[feed.arrivalBatch.count ? translateCount(locale, feed.arrivalBatch.count, { one: "{count} new matching position added.", other: "{count} new matching positions added." }) : "",
@@ -152,7 +157,7 @@ export function ResultFeed({
       }}>{t("{count} new ↑", { count: newJobs.length })}</button> : null}</div>
       <div id="search-results">
         <div className="section-heading feed-heading">
-          <h1>{t("Just in.")}</h1>
+          <h1>{t(feed.received && current ? "Just in." : "Positions")}</h1>
           <span className="eyebrow">{t("Last 14 days")}</span>
           <span className="feed-order">{t("Newest first")}</span>
         </div>
@@ -162,7 +167,7 @@ export function ResultFeed({
           <span>{t("Employer / source")}</span>
           <span>{t("Open")}</span>
         </div>
-        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} onSignIn={() => onSignIn()} /> : null}
+        {feed.received ? <AccessNotice access={access} hidden={feed.hiddenMatches} current={current} onSignIn={() => onSignIn()} /> : null}
         <div id="feed">
           {visible.map((job, index) => (
             <JobRow
@@ -171,7 +176,7 @@ export function ResultFeed({
               viewed={viewed.has(job.id) || job.viewed === true}
               onViewed={onViewed}
               animated={!feed.immediateIds.has(job.id) && index >= initialCount}
-              liveArrival={feed.immediateIds.has(job.id)}
+              liveArrival={current && feed.immediateIds.has(job.id)}
               reducedMotion={reducedMotion}
             />
           ))}

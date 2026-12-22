@@ -55,6 +55,28 @@ test('at 1280x720 a visitor gets the first page without scrolling, and focus sta
   await expect(page.getByRole('heading', { level: 2, name: '2 recent matches hidden' })).toBeVisible();
 });
 
+for (const [state, current] of [['visitor', 'See what just came in.'], ['freePeriodEnded', 'Keep your search fresh.']]) {
+  test(`the notice for ${state} promises nothing new while listings are not current or paused`, async ({ page }) => {
+    const { session: signedIn, prefix } = states[state], updated = new Date(now.getTime() - 3_600_000).toISOString();
+    const coverage = { kind: 'imported_snapshot', verifiedAt: updated, current: true, stale: false, changesAt: null };
+    let result = { ...completed([row(1)]), hiddenMatches: { status: 'exact', count: 0 }, coverage };
+    await page.clock.setFixedTime(now);
+    await mockApi(page, { 'GET /session': signedIn, [`GET ${prefix}/searches`]: { items: [search()] }, [`GET ${prefix}/searches/search-1/results`]: () => result });
+    const title = page.locator('#hidden-matches-title'), refresh = page.locator('#refresh-results');
+    await page.goto('/');
+    await expect(title).toHaveText(current);
+    result = { ...result, coverage: { ...coverage, current: false } };
+    await refresh.click();
+    await expect(title).toHaveText('Full access.');
+    await expect(page.locator('#live-status')).toContainText('Listings updated');
+    result = { ...completed([]), continuation: { state: 'paused', cursor: null, retryAfterMs: 5000 },
+      coverage: { ...coverage, current: false, stale: true, state: 'import_unavailable' } };
+    await refresh.click();
+    await expect(page.locator('#feed-status')).toContainText('Listings are out of date. Results return with the next update.');
+    await expect(title).toHaveText('Full access.');
+  });
+}
+
 for (const width of [1411, 390]) {
   test.describe(`at ${width}px`, () => {
     test.beforeEach(async ({ page }) => { await page.setViewportSize({ width, height: 900 }); });

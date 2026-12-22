@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readAnthropicApiKey, readModelChoice, readModelLimits, WORKLOADS } from '../../server/anthropic.mjs';
 import { descriptionConfigFromEnv } from '../../server/descriptions.mjs';
-import { SOURCE_TTL_MS, SWEEP_TTL_MS } from '../../server/feed.mjs';
+import { CURRENT_TTL_MS, SWEEP_TTL_MS } from '../../server/feed.mjs';
 import { ingestConfigFromEnv } from '../../server/ingest.mjs';
 import { readJevApiKey, readJevLimits } from '../../server/jev.mjs';
 import { configFromEnv } from '../../server/main.mjs';
@@ -101,7 +101,7 @@ test('the fallbacks in the list are the ones the code uses', () => {
   const given = Object.fromEntries(SETTINGS.filter(({ fallback }) => fallback !== undefined).map(({ name, fallback }) => [name, fallback]));
   for (const read of [readModelLimits, readJevLimits, descriptionConfigFromEnv, ingestConfigFromEnv]) assert.deepEqual(read(given), read({}));
   assert.deepEqual(readModelChoice(given), Object.fromEntries(Object.entries(WORKLOADS).map(([name, { model }]) => [name, model])));
-  assert.deepEqual([Number(given.JUSTUP_SWEEP_TTL_MS), Number(given.JUSTUP_SOURCE_TTL_MS)], [SWEEP_TTL_MS, SOURCE_TTL_MS]);
+  assert.deepEqual([Number(given.JUSTUP_CURRENT_TTL_MS), Number(given.JUSTUP_SWEEP_TTL_MS)], [CURRENT_TTL_MS, SWEEP_TTL_MS]);
 });
 
 test('a complete set opens the site in every language, in private files that pass the check', async () => {
@@ -169,7 +169,7 @@ test('a value the services refuse is refused by the name of its setting', async 
   const day = 86_400_000, offers = change => JSON.stringify({ ...JSON.parse(FULL.JUSTUP_STRIPE_TEST_OFFERS), ...change });
   const wrong = {
     // The bounds of createFeed and createAuth.
-    JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_SOURCE_TTL_MS: String(7 * day + 1), JUSTUP_SESSION_TTL_MS: '9007199254740991',
+    JUSTUP_SWEEP_TTL_MS: String(day + 1), JUSTUP_CURRENT_TTL_MS: String(day + 1), JUSTUP_SESSION_TTL_MS: '9007199254740991',
     JUSTUP_STRIPE_TEST_OFFERS: offers({ weekly: { priceId: 'price_week', currency: 'USD', amount: 300 } }),
     JUSTUP_ANTHROPIC_MONTHLY_LIMIT_NANODOLLARS: '46000000000', JUSTUP_ANTHROPIC_SEARCH_MODEL: 'another-model', JUSTUP_JEV_MONTHLY_LIMIT_NANODOLLARS: '5000000000',
     JUSTUP_INGEST_KEY_URL: 'http://source.example.test', JUSTUP_INGEST_DEADLINE_MS: '300000', JUSTUP_DESCRIPTION_ORIGIN: 'http://assets.example.test',
@@ -180,7 +180,7 @@ test('a value the services refuse is refused by the name of its setting', async 
     assert.ok(problems[0].startsWith(`${name} is refused by the server: `), `${name}: ${problems}`);
   }
   // The largest values the services take.
-  await write({ ...FULL, JUSTUP_SWEEP_TTL_MS: String(day), JUSTUP_SOURCE_TTL_MS: String(7 * day) });
+  await write({ ...FULL, JUSTUP_SWEEP_TTL_MS: String(day), JUSTUP_CURRENT_TTL_MS: String(day) });
   assert.equal((await problemsOf(writeConfig(release, await place(), { env: { ...FULL, JUSTUP_SESSION_TTL_MS: '9007199254740991', JUSTUP_SWEEP_TTL_MS: String(day + 1) }, ...options }))).length, 2);
 });
 
