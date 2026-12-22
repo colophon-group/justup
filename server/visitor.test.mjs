@@ -715,8 +715,19 @@ test(`a session read after a restart that closed the site (${reason}) names the 
   }
   assert.deepEqual(stored(),kept);
   const other=s.client();assert.equal((await other.session()).body.visitor,null);
-  const expiring=c.snapshot();s.advance(DAY/2);assert.equal((await c.session()).body.visitor,null,'expired');
-  c.restore(expiring);assert.equal((await c.session()).body.visitor,null);
+  s.advance(DAY/2);assert.equal((await c.session()).body.visitor,null,'expired');assert.notEqual(c.jar.get('__Host-justup_visitor'),cookie);
+  assert.deepEqual(stored(),kept,'maintenance deletes the expired visitor, not the read');
+});
+
+test('an expired visitor that cannot be deleted is not named, and its cookie is replaced and starts no visitor',async t=>{
+  const s=await setup(t),c=s.client();await c.session();await s.create(c);const old=c.snapshot(),token=c.jar.get('__Host-justup_visitor'),db=s.app.store.db;
+  db.exec("CREATE TRIGGER synthetic_failure BEFORE DELETE ON justup_visitors BEGIN SELECT RAISE(ABORT,'synthetic cleanup failure'); END");
+  s.advance(DAY);assert.throws(()=>s.visitor.cleanup(),/synthetic cleanup failure/);
+  const stored=()=>['justup_visitors','justup_retired_visitor_tokens','justup_searches','justup_workspaces','justup_tasks'].map(name=>db.prepare(`SELECT * FROM ${name}`).all()),kept=stored();
+  s.config.policiesReviewed=false;assert.equal((await c.session()).body.visitor,null);assert.notEqual(c.jar.get('__Host-justup_visitor'),token);assert.deepEqual(stored(),kept);
+  s.config.policiesReviewed=true;s.identity.refreshAvailability();const fresh=c.snapshot();c.restore(old);
+  assert.equal((await c.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'again'}})).status,401);assert.deepEqual(stored(),kept);
+  c.restore(fresh);assert.equal((await c.request('/visitor/searches',{method:'POST',body:{query:'Engineer',requestKey:'again'}})).status,202);
 });
 
 test('a visitor deleted while the policies are not reviewed is no longer named',async t=>{

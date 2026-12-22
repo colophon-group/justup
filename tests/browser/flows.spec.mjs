@@ -345,6 +345,16 @@ test('while search is unavailable a reader with accepted searches is told that t
   await page.goto('/'); await expect(page.locator('#search-status')).toHaveText('Search interpretation is unavailable right now. Your accepted searches remain available.');
 });
 
+test('a signed-out reader whose searches are on the page is not told that they remain once the site closes', async ({ page }) => {
+  let open = true; const before = session({ user: null });
+  const closed = { ...before, capabilities: { ...before.capabilities, search: false, companyRequests: false, visitorSearch: false }, policies: { ...before.policies, reviewed: false, reviewedLocale: null },
+    authentication: { ...before.authentication, loginEnabled: false, codesEnabled: false, reason: 'policy_unavailable' } };
+  await mockApi(page, { 'GET /session': () => open ? before : closed, 'GET /visitor/searches': { items: [search()] }, 'GET /visitor/searches/search-1/results': completed() });
+  await page.goto('/'); await expect(page.getByRole('tab', { name: 'Library desk' })).toBeVisible(); await expect(page.locator('#search-status')).toHaveText('');
+  open = false; await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  await expect(page.locator('#search-status')).toHaveText('Search is unavailable right now. Try again later.');
+});
+
 test('guest company submission prompts sign-in without a model POST or clearing either draft', async ({ page }) => {
   const calls = await mockApi(page, { 'GET /session': session({ user: null, capabilities: { search: false, companyRequests: true } }) });
   await page.goto('/'); await expect(page.locator('#job-search button[type=submit]')).toBeDisabled(); await page.locator('#query').fill('Part-time museum jobs');
