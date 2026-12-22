@@ -111,6 +111,19 @@ event for a canceled subscription cannot reclaim ownership from its replacement.
 The previous subscription remains bound until current provider evidence proves
 the replacement, and a new checkout fences earlier entitlement reservations.
 
+## Check subscriptions after a restore
+
+Preparing a restored database pauses every subscription that has not ended and
+lists its account. API maintenance queues one reconciliation per listed account,
+at most 32 at a time, with the current policy and configuration. Paid access
+returns only from the provider's current state. A finished check leaves the
+operation history at once. A temporary failure or an interrupted task is checked
+again after five minutes; invalid evidence, such as a refunded charge, is reported
+to the operator and not retried. An account stays in `justup_billing_restored`
+until its check succeeds or nothing of it is paused any more. An account that is closing or has no customer is not
+checked. A subscription bought after the backup is unknown to the restored
+database; the [operator](../server/README.md#operate-backups) ends it in Stripe.
+
 ## Delete only after provider termination
 
 Correct password verification occurs before billing closure. The API durably
@@ -133,8 +146,8 @@ After the generic runner observes terminal completion, billing records the
 outcome in its existing private operation. A bounded startup/before-claim check
 recovers completion-observation crash gaps. This queue-side observation removes
 no receipt. API maintenance and password-confirmed retries release only fully
-absorbed receipts, together with their task pointer, inside the existing private
-deletion transaction and backup-generation barrier. Failed outcomes may be
+absorbed receipts, together with their task pointer, inside the deletion
+transaction. Failed outcomes may be
 absorbed while all original uncertainty, provider idempotency keys and mutation
 times remain in canonical owner storage; absorption never proves deletion.
 Unknown or mismatched task evidence is retained beyond ordinary receipt expiry.

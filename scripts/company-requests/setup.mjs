@@ -1,13 +1,12 @@
 // Private operator read/CAS entry point for shared setup progress. Read the
 // adjacent checklist before use. This command never runs configuration or providers.
 import {lstatSync,readSync,realpathSync} from 'node:fs';
-import {dirname,isAbsolute,join} from 'node:path';
+import {dirname,isAbsolute} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {assertCurrentSchema} from '../../server/schema.mjs';
 import {canonicalCompanyId} from '../../server/company-identities.mjs';
 import {createAccessReader} from '../../server/entitlements.mjs';
-import {privateGeneration} from '../../server/processing-admission.mjs';
 import {createCompanyProgress} from '../../server/company-progress.mjs';
 import {MONITORING_INPUT_LIMIT,readMonitoringApproval,validMonitoringCompanyId} from '../../server/company-monitoring.mjs';
 
@@ -49,11 +48,6 @@ export function companySetupCommand({env=process.env,args=process.argv.slice(2),
       ||parent.uid!==process.getuid()&&!(shared&&parent.uid===0&&process.getgroups().includes(parent.gid)))unavailable();
   const original=protectedFile(path,[fileMode],{shared});
   for(const suffix of ['-wal','-shm'])protectedFile(path+suffix,[fileMode],{shared,optional:true});
-  const generationPath=env.JUSTUP_PRIVATE_GENERATION_PATH??join(directory,'private-generation');
-  const generationFile=protectedFile(generationPath,shared?[0o600,0o640]:[0o600]);
-  if((generationFile.mode&0o7777)===0o640&&(dirname(generationPath)!==directory||generationFile.gid!==parent.gid))unavailable();
-  const generationConfig={dbPath:path,privateGenerationPath:generationPath},generation=privateGeneration(generationConfig);
-  if(!generation)unavailable();
   const priorUmask=process.umask(shared?0o007:0o077);let db;
   try {
     db=new DatabaseSync(path,{readOnly});
@@ -61,7 +55,6 @@ export function companySetupCommand({env=process.env,args=process.argv.slice(2),
     assertCurrentSchema(db);db.exec('PRAGMA busy_timeout=5000');
     db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');
     try {
-      if(privateGeneration(generationConfig)!==generation)unavailable();
       const progress=createCompanyProgress({db,now,canonicalCompanyId:id=>canonicalCompanyId(db,id),accessForAccount:createAccessReader({db,now})});
       let result;
       switch (input.kind) {
@@ -70,7 +63,6 @@ export function companySetupCommand({env=process.env,args=process.argv.slice(2),
         case 'apply-monitoring': result=progress.applyMonitoring(approval);break;
         default: result=progress.update(input);
       }
-      if(privateGeneration(generationConfig)!==generation)unavailable();
       db.exec('COMMIT');return result;
     } catch(error) {if(db.isTransaction)db.exec('ROLLBACK');throw error;}
   } finally {db?.close();process.umask(priorUmask);}

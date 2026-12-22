@@ -47,7 +47,7 @@ test('API advertises queue availability and enqueues work without constructing i
   const tasks={enqueue(input){const task={...input,id:`task-${++serial}`,status:'pending',createdAt:new Date(AT).toISOString(),updatedAt:new Date(AT).toISOString()};queued.set(task.id,task);return task;},get:(owner,id)=>queued.get(id)?.ownerId===owner?queued.get(id):null,delete:(owner,id)=>queued.delete(id),complete:()=>false,publicView:task=>({id:task.id,status:task.status,result:null,error:null})};
   const feed={eligibleJobs:()=>[],publicJob:j=>j,companies:()=>({items:[]}),company:id=>({id}),generation:()=>null,coverage:()=>({stale:true})};
   const config={...f.config,dbPath:':memory:',allowedOrigin:'https://preview.example',policiesReviewed:true,privacyUrl:'https://preview.example/privacy.html',usageUrl:'https://preview.example/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin:'https://preview.example',sourceCommit,version:'fixture'}),get harness(){throw Error('API read harness config');},get jev(){throw Error('API read provider key');},get hiringWire(){throw Error('API read Wire proof/socket');},get sourceCoverage(){throw Error('API read source history path');}};
-  const services=createApiServices({db,feed,tasks,config,visitorAvailability:()=>true,accessForAccount:()=>({kind:'paid',fullAccess:true}),now:()=>AT,beforePrivateDelete:()=>{}}),intent=services[0],company=services[1];
+  const services=createApiServices({db,feed,tasks,config,visitorAvailability:()=>true,accessForAccount:()=>({kind:'paid',fullAccess:true}),now:()=>AT}),intent=services[0],company=services[1];
   assert.equal(intent.capabilities().search,true);assert.equal(company.capabilities().companyRequests,true);
   assert.deepEqual(services.at(-1).publicRoute({method:'GET',path:'/hiring-wire'}),{status:200,body:{state:'unavailable',edition:null}});
   const ctx={method:'POST',path:'/searches',url:new URL('https://preview.example/searches'),body:{query:'backend',requestKey:'one'},viewer:{account:{id:'owner'}},accountId:'owner'};
@@ -60,7 +60,7 @@ test('AI matching follows the classifier version the runner publishes, which rea
   const tasks={enqueue:()=>{throw Error('not queued here');},get:()=>null,delete:()=>false,complete:()=>false,publicView:()=>null};
   const feed={eligibleJobs:()=>[],publicJob:j=>j,companies:()=>({items:[]}),company:id=>({id}),generation:()=>null,coverage:()=>({stale:true})};
   const config={...f.config,dbPath:':memory:',allowedOrigin:'https://preview.example',policiesReviewed:true,privacyUrl:'https://preview.example/privacy.html',usageUrl:'https://preview.example/usage.html',policyVersion:'fixture',policyAssetProof:syntheticPolicyProof({origin:'https://preview.example',sourceCommit,version:'fixture'})};
-  const matching=createApiServices({db,feed,tasks,config,visitorAvailability:()=>true,accessForAccount:()=>({kind:'paid',fullAccess:true}),now:()=>AT,beforePrivateDelete:()=>{}})[2];
+  const matching=createApiServices({db,feed,tasks,config,visitorAvailability:()=>true,accessForAccount:()=>({kind:'paid',fullAccess:true}),now:()=>AT})[2];
   const options={config:f.config,now:()=>AT},on={search:true,companyRequests:true,aiMatching:true};
   f.write({classifierVersion:'fake-jev/fixture',capabilities:on});
   assert.equal(readRunnerStatus(options).classifierVersion,'fake-jev/fixture');assert.equal(matching.capabilities().aiMatching,true);
@@ -131,7 +131,6 @@ test('composed public reads allocate no visitors and localized first-search retr
   assert.equal(retry.search.id,first.search.id);assert.equal(retry.task.id,first.task.id);assert.deepEqual(counts(),[1,1,1]);
   const visitor=app.store.db.prepare('SELECT id,interface_locale FROM justup_visitors').get();assert.equal(visitor.interface_locale,'de');
   const task=app.tasks.get(visitor.id,first.task.id);assert.equal(task.payload.presentationLocale,'de');assert.match(task.payload.policyKey,/^[a-f0-9]{64}$/);
-  assert.equal(app.store.db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='justup_visitor_admission'").get(),undefined);
   assert.equal(JSON.parse(app.store.db.prepare('SELECT policy_scope FROM justup_processing_admission').get().policy_scope).de.reviewed,true);
   policyAssetProof.locales.de.privacySha256='e'.repeat(64);app.services.find(service=>typeof service.refreshAvailability==='function').refreshAvailability();
   const intent=app.services.find(service=>typeof service.runTask==='function'&&typeof service.snapshot==='function');
