@@ -139,6 +139,7 @@ test('composed public reads allocate no visitors and localized first-search retr
   policyAssetProof.locales.de.privacySha256='e'.repeat(64);app.services.find(service=>typeof service.refreshAvailability==='function').refreshAvailability();
   const intent=app.services.find(service=>typeof service.runTask==='function'&&typeof service.snapshot==='function');
   const claimed=app.tasks.claim({workerId:'fixture',kinds:['search_intent']});
-  assert.equal((await intent.runTask(claimed)).errorCode,'processing_unavailable');
+  // Processing is allowed again under the new proof, so the reader can send the text again at once.
+  assert.equal((await intent.runTask(claimed)).errorCode,'task_interrupted');
   assert.equal(app.store.db.prepare('SELECT accepted_json FROM justup_searches').get().accepted_json,null);
 });

@@ -181,6 +181,12 @@ test("cancelling a response body preserves AbortError instead of becoming a cont
     (error) => error instanceof Error && error.name === "AbortError",
   );
 });
+test("the time limit passing while the answer is read is a timeout, not an unreadable answer", async () => {
+  const client = new ApiClient({ timeoutMs: 20, fetch: async () => {
+    const response = json({}); Object.defineProperty(response, "json", { value: () => new Promise(() => {}) }); return response;
+  } });
+  await assert.rejects(client.getSession(), { status: 0, code: "request_timeout", message: "The request timed out. Please try again." });
+});
 test("task states reject failures without a reason and mixed results/errors", () => {
   const task = {
     id: "t",
